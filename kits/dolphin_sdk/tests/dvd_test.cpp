@@ -1,4 +1,404 @@
-// Filled by Project OSP step 6.
+// The SDK's DVD library on a fixture disc in a host directory: files opened by path and by entry number, the
+// current directory changed, reads synchronous and queued in interrupt context, a read canceled, a missing file
+// refused, and the disk ID read from sys/boot.bin.
+#include <sonar/dolphin_sdk/layouts.h>
+#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/fs.h>
+#include <sonar/os.h>
+
 #include "sl_test.hpp"
 
-TEST_CASE("placeholder until the dvd tests land") { CHECK(true); }
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <vector>
+
+extern "C" {
+void DVDInit(void);
+int DVDOpen(char* file_name, sl_dolphin_sdk_dvd_file_info* file_info);
+int DVDFastOpen(int32_t entrynum, sl_dolphin_sdk_dvd_file_info* file_info);
+int DVDClose(sl_dolphin_sdk_dvd_file_info* file_info);
+int32_t DVDReadPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t length, int32_t offset, int32_t prio);
+int DVDReadAsyncPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t length, int32_t offset,
+                     sl_dolphin_sdk_dvd_callback callback, int32_t prio);
+int32_t DVDCancel(volatile sl_dolphin_sdk_dvd_command_block* block);
+int DVDChangeDir(char* dir_name);
+int32_t DVDConvertPathToEntrynum(char* path);
+int DVDCheckDisk(void);
+int32_t DVDGetCommandBlockStatus(const sl_dolphin_sdk_dvd_command_block* block);
+int32_t DVDGetDriveStatus(void);
+int32_t DVDGetTransferredSize(sl_dolphin_sdk_dvd_file_info* file_info);
+sl_dolphin_sdk_dvd_disk_id* DVDGetCurrentDiskID(void);
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// The case's scratch directory: below the build directory, where ctest runs the test.
+fs::path scratch(const char* name) {
+#ifdef SONAR_TEST_TMP_DIR
+    return fs::path(SONAR_TEST_TMP_DIR) / name;
+#else
+    return fs::current_path() / "tmp" / "kit_dolphin_sdk_dvd" / name;
+#endif
+}
+
+void write_file(const fs::path& path, const std::vector<uint8_t>& bytes) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    REQUIRE(out.good());
+}
+
+std::vector<uint8_t> pattern(size_t size, uint8_t seed) {
+    std::vector<uint8_t> bytes(size);
+    for (size_t i = 0; i < size; i++)
+        bytes[i] = static_cast<uint8_t>(seed + i * 7);
+    return bytes;
+}
+
+// An extracted disc, sys/boot.bin and files/, mounted as "dvdtest:" and given to the glue as its disc; with
+// `extracted` false, the files at the mount's root and no sys/. With `os`, core os runs deterministically and the
+// test's thread is a game thread.
+struct Disc {
+    explicit Disc(const char* name, bool extracted = true, bool os = true) : dir(scratch(name)) {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        const fs::path files = extracted ? dir / "files" : dir;
+        if (extracted) {
+            std::vector<uint8_t> boot(0x440, 0);
+            std::memcpy(boot.data(), "GTSE8P", 6);
+            boot[6] = 1;    // disk number
+            boot[7] = 3;    // version
+            boot[8] = 1;    // streaming
+            boot[9] = 0x10; // stream buffer size
+            boot[0x20] = 0xAA;
+            write_file(dir / "sys" / "boot.bin", boot);
+        }
+        write_file(files / "a.bin", pattern(100, 1));
+        write_file(files / "Data" / "b.txt", pattern(40, 2));
+        write_file(files / "Data" / "Sub" / "c.bin", pattern(64, 3));
+        write_file(files / "data2", pattern(8, 4));
+        write_file(files / "z.bin", pattern(256, 5));
+        if (os) {
+            sl_os_desc desc{};
+            desc.deterministic = 1;
+            desc.time_fn = [](void* user) { return static_cast<std::atomic<uint64_t>*>(user)->load(); };
+            desc.time_user = &ns;
+            REQUIRE_EQ(sl_os_start(&desc), SL_OK);
+            sl_os_thread_desc thread{};
+            thread.name = "test-main";
+            REQUIRE_EQ(sl_os_thread_attach(&thread, &self), SL_OK);
+            attached = true;
+        }
+        sl_fs_desc fs_desc{};
+        fs_desc.io_threads = 1;
+        fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
+        REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
+        const std::string root = dir.string();
+        const sl_mount_desc mount{"dvdtest", root.c_str(), SL_MOUNT_CASE_INSENSITIVE, nullptr, 0};
+        sl_mount mounted{};
+        REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+        sl_dolphin_sdk_desc sdk{};
+        sdk.disc = "dvdtest:";
+        REQUIRE_EQ(sl_dolphin_sdk_init(&sdk), SL_OK);
+        DVDInit();
+    }
+    ~Disc() {
+        sl_dolphin_sdk_shutdown();
+        sl_fs_shutdown();
+        if (attached)
+            sl_os_thread_exit(nullptr);
+        sl_os_stop();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    Disc(const Disc&) = delete;
+    Disc& operator=(const Disc&) = delete;
+
+    fs::path dir;
+    std::atomic<uint64_t> ns{0};
+    sl_os_thread self{};
+    bool attached = false;
+};
+
+char* path(const char* p) { return const_cast<char*>(p); }
+
+// A 32-byte-aligned buffer, as the SDK's reads take.
+struct alignas(32) Buffer {
+    uint8_t bytes[512];
+};
+
+struct Completion {
+    int calls = 0;
+    int32_t result = 0;
+    int in_interrupt = 0;
+    sl_dolphin_sdk_dvd_file_info* file = nullptr;
+};
+
+Completion completions[4];
+
+void record(int32_t result, sl_dolphin_sdk_dvd_file_info* file_info, Completion& c) {
+    c.calls++;
+    c.result = result;
+    c.in_interrupt = sl_os_irq_active();
+    c.file = file_info;
+}
+
+void done0(int32_t result, sl_dolphin_sdk_dvd_file_info* file_info) { record(result, file_info, completions[0]); }
+void done1(int32_t result, sl_dolphin_sdk_dvd_file_info* file_info) { record(result, file_info, completions[1]); }
+
+void reset_completions() {
+    for (Completion& c : completions)
+        c = Completion{};
+}
+
+} // namespace
+
+TEST_CASE("files open by path and entry number, under the current directory, without case") {
+    Disc disc("paths");
+    sl_dolphin_sdk_dvd_file_info a{};
+    sl_dolphin_sdk_dvd_file_info b{};
+    REQUIRE(DVDOpen(path("a.bin"), &a));
+    CHECK_EQ(a.length, 100u);
+    CHECK_EQ(a.cb.state, 0);
+    CHECK(a.callback == nullptr);
+    CHECK_EQ(a.start_addr % 32, 0u);
+    REQUIRE(DVDOpen(path("/DATA/b.TXT"), &b));
+    CHECK_EQ(b.length, 40u);
+    CHECK(b.start_addr != a.start_addr);
+
+    // The table is sorted by path: "", "Data", "Data/Sub", "Data/Sub/c.bin", "Data/b.txt", "a.bin", "data2", "z.bin".
+    CHECK_EQ(DVDConvertPathToEntrynum(path("/")), 0);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("Data")), 1);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("data/")), 1);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("Data/Sub/c.bin")), 3);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("data/b.txt")), 4);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin")), 5);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("./data2")), 6);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("Data/../z.bin")), 7);
+    // A name followed by '/' must be a directory.
+    CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin/")), -1);
+
+    sl_dolphin_sdk_dvd_file_info fast{};
+    REQUIRE(DVDFastOpen(4, &fast));
+    CHECK_EQ(fast.start_addr, b.start_addr);
+    CHECK_EQ(fast.length, b.length);
+    CHECK(!DVDFastOpen(1, &fast));
+    CHECK(!DVDFastOpen(8, &fast));
+    CHECK(!DVDFastOpen(-1, &fast));
+
+    REQUIRE(DVDChangeDir(path("data")));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("b.txt")), 4);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("sub/C.BIN")), 3);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("../a.bin")), 5);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("/a.bin")), 5);
+    CHECK_EQ(DVDConvertPathToEntrynum(path(".")), 1);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("..")), 0);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("")), 1);
+    CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin")), -1);
+    REQUIRE(DVDChangeDir(path("Sub")));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("c.bin")), 3);
+    CHECK(!DVDChangeDir(path("c.bin")));
+    CHECK(!DVDChangeDir(path("nowhere")));
+    REQUIRE(DVDChangeDir(path("/")));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin")), 5);
+    CHECK(DVDClose(&a));
+    CHECK(DVDClose(&b));
+}
+
+TEST_CASE("a missing file or a directory does not open") {
+    Disc disc("missing");
+    sl_dolphin_sdk_dvd_file_info file{};
+    CHECK(!DVDOpen(path("nope.bin"), &file));
+    CHECK(!DVDOpen(path("Data/nope.bin"), &file));
+    CHECK(!DVDOpen(path("Data"), &file));
+    CHECK(!DVDOpen(path("Data/"), &file));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("nope/b.txt")), -1);
+}
+
+TEST_CASE("a synchronous read returns its length, with zeros past the file's end") {
+    Disc disc("sync");
+    sl_dolphin_sdk_dvd_file_info file{};
+    REQUIRE(DVDOpen(path("a.bin"), &file));
+    Buffer buffer{};
+    const std::vector<uint8_t> expected = pattern(100, 1);
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 64, 0, 2), 64);
+    CHECK_EQ(std::memcmp(buffer.bytes, expected.data(), 64), 0);
+    CHECK_EQ(file.cb.state, 0);
+    CHECK_EQ(file.cb.transferred_size, 64u);
+    CHECK_EQ(file.cb.offset, file.start_addr);
+    CHECK_EQ(DVDGetTransferredSize(&file), 64);
+
+    std::memset(buffer.bytes, 0xFF, sizeof buffer.bytes);
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 32, 96, 2), 32);
+    CHECK_EQ(std::memcmp(buffer.bytes, expected.data() + 96, 4), 0);
+    for (int i = 4; i < 32; i++)
+        CHECK_EQ(buffer.bytes[i], 0);
+    CHECK_EQ(buffer.bytes[32], 0xFF);
+    CHECK_EQ(file.cb.offset, file.start_addr + 96);
+
+    // Outside the file, as the SDK's check finds it.
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 32, 100, 2), -1);
+    CHECK_EQ(file.cb.state, -1);
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 96, 64, 2), -1);
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 32, -4, 2), -1);
+
+    sl_dolphin_sdk_dvd_file_info deep{};
+    REQUIRE(DVDOpen(path("Data/Sub/c.bin"), &deep));
+    CHECK_EQ(DVDReadPrio(&deep, buffer.bytes, 64, 0, 2), 64);
+    CHECK_EQ(std::memcmp(buffer.bytes, pattern(64, 3).data(), 64), 0);
+}
+
+TEST_CASE("asynchronous reads queue and complete in interrupt context") {
+    Disc disc("async");
+    reset_completions();
+    sl_dolphin_sdk_dvd_file_info a{};
+    sl_dolphin_sdk_dvd_file_info z{};
+    REQUIRE(DVDOpen(path("a.bin"), &a));
+    REQUIRE(DVDOpen(path("z.bin"), &z));
+    Buffer first{};
+    Buffer second{};
+    CHECK_EQ(DVDCheckDisk(), 1);
+    CHECK_EQ(DVDGetDriveStatus(), 0);
+    CHECK(DVDReadAsyncPrio(&a, first.bytes, 96, 0, done0, 2));
+    CHECK(DVDReadAsyncPrio(&z, second.bytes, 128, 64, done1, 2));
+
+    // Nothing ran yet: the first block is busy, the second waits.
+    CHECK_EQ(completions[0].calls, 0);
+    CHECK_EQ(completions[1].calls, 0);
+    CHECK_EQ(a.cb.state, 1);
+    CHECK_EQ(z.cb.state, 2);
+    CHECK_EQ(a.cb.command, 1u);
+    CHECK_EQ(a.cb.length, 96u);
+    CHECK_EQ(z.cb.offset, z.start_addr + 64);
+    CHECK(a.callback == done0);
+
+    // A status call is where the disc's interrupt runs.
+    CHECK_EQ(DVDGetCommandBlockStatus(&a.cb), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[0].result, 96);
+    CHECK_EQ(completions[0].in_interrupt, 1);
+    CHECK(completions[0].file == &a);
+    CHECK_EQ(completions[1].calls, 1);
+    CHECK_EQ(completions[1].result, 128);
+    CHECK_EQ(completions[1].in_interrupt, 1);
+    CHECK_EQ(DVDGetCommandBlockStatus(&z.cb), 0);
+    CHECK_EQ(DVDGetTransferredSize(&a), 96);
+    CHECK_EQ(DVDGetTransferredSize(&z), 128);
+    CHECK_EQ(DVDGetDriveStatus(), 0);
+    CHECK_EQ(std::memcmp(first.bytes, pattern(100, 1).data(), 96), 0);
+    CHECK_EQ(std::memcmp(second.bytes, pattern(256, 5).data() + 64, 128), 0);
+    CHECK(DVDClose(&a));
+    CHECK(DVDClose(&z));
+}
+
+TEST_CASE("the drive is busy while a read is queued, and a waiting read reads none yet") {
+    Disc disc("drive");
+    reset_completions();
+    sl_dolphin_sdk_dvd_file_info a{};
+    sl_dolphin_sdk_dvd_file_info z{};
+    REQUIRE(DVDOpen(path("a.bin"), &a));
+    REQUIRE(DVDOpen(path("z.bin"), &z));
+    Buffer first{};
+    Buffer second{};
+    // With interrupts disabled the status calls cannot run the interrupt.
+    const int disabled = sl_os_irq_disable();
+    CHECK(DVDReadAsyncPrio(&a, first.bytes, 64, 0, done0, 2));
+    CHECK(DVDReadAsyncPrio(&z, second.bytes, 64, 0, done1, 2));
+    CHECK_EQ(DVDGetDriveStatus(), 1);
+    CHECK_EQ(DVDGetCommandBlockStatus(&a.cb), 1);
+    CHECK_EQ(DVDGetCommandBlockStatus(&z.cb), 2);
+    CHECK_EQ(DVDGetTransferredSize(&z), 0);
+    CHECK_EQ(completions[0].calls, 0);
+    sl_os_irq_restore(disabled);
+    CHECK_EQ(DVDGetDriveStatus(), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[1].calls, 1);
+}
+
+TEST_CASE("a canceled read calls back canceled and the next read still completes") {
+    Disc disc("cancel");
+    reset_completions();
+    sl_dolphin_sdk_dvd_file_info a{};
+    sl_dolphin_sdk_dvd_file_info z{};
+    REQUIRE(DVDOpen(path("a.bin"), &a));
+    REQUIRE(DVDOpen(path("z.bin"), &z));
+    Buffer first{};
+    Buffer second{};
+    CHECK(DVDReadAsyncPrio(&a, first.bytes, 64, 0, done0, 2));
+    CHECK(DVDReadAsyncPrio(&z, second.bytes, 64, 0, done1, 2));
+    CHECK_EQ(DVDCancel(&a.cb), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[0].result, -3);
+    CHECK_EQ(completions[0].in_interrupt, 0);
+    CHECK_EQ(a.cb.state, 10);
+    // The waiting read is now the busy one.
+    CHECK_EQ(z.cb.state, 1);
+    CHECK_EQ(DVDGetCommandBlockStatus(&z.cb), 0);
+    CHECK_EQ(completions[1].calls, 1);
+    CHECK_EQ(completions[1].result, 64);
+    CHECK_EQ(completions[0].calls, 1);
+    // An idle block cancels without a callback.
+    CHECK_EQ(DVDCancel(&z.cb), 0);
+    CHECK_EQ(completions[1].calls, 1);
+    CHECK_EQ(z.cb.state, 0);
+    // DVDClose cancels a queued read.
+    CHECK(DVDReadAsyncPrio(&z, second.bytes, 64, 0, done1, 2));
+    CHECK(DVDClose(&z));
+    CHECK_EQ(completions[1].calls, 2);
+    CHECK_EQ(completions[1].result, -3);
+    CHECK_EQ(DVDGetDriveStatus(), 0);
+    CHECK_EQ(completions[1].calls, 2);
+}
+
+TEST_CASE("a read the interrupt cannot finish completes before it returns, and a bad one calls back fatal") {
+    Disc disc("no_os", true, false);
+    reset_completions();
+    sl_dolphin_sdk_dvd_file_info a{};
+    REQUIRE(DVDOpen(path("a.bin"), &a));
+    Buffer buffer{};
+    CHECK(DVDReadAsyncPrio(&a, buffer.bytes, 64, 32, done0, 2));
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[0].result, 64);
+    CHECK_EQ(completions[0].in_interrupt, 0);
+    CHECK_EQ(a.cb.state, 0);
+    CHECK_EQ(std::memcmp(buffer.bytes, pattern(100, 1).data() + 32, 64), 0);
+    CHECK(DVDReadAsyncPrio(&a, buffer.bytes, 32, 128, done0, 2));
+    CHECK_EQ(completions[0].calls, 2);
+    CHECK_EQ(completions[0].result, -1);
+    CHECK_EQ(a.cb.state, -1);
+}
+
+TEST_CASE("the disk ID is sys/boot.bin's header, or zeros on a disc without one") {
+    {
+        Disc disc("disk_id");
+        const sl_dolphin_sdk_dvd_disk_id* id = DVDGetCurrentDiskID();
+        REQUIRE(id != nullptr);
+        CHECK_EQ(std::memcmp(id->game_name, "GTSE", 4), 0);
+        CHECK_EQ(std::memcmp(id->company, "8P", 2), 0);
+        CHECK_EQ(id->disk_number, 1);
+        CHECK_EQ(id->game_version, 3);
+        CHECK_EQ(id->streaming, 1);
+        CHECK_EQ(id->stream_buf_size, 0x10);
+        // The root is files/: sys/ is not on the disc.
+        CHECK_EQ(DVDConvertPathToEntrynum(path("sys/boot.bin")), -1);
+        CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin")), 5);
+    }
+    {
+        Disc disc("plain", false);
+        const sl_dolphin_sdk_dvd_disk_id* id = DVDGetCurrentDiskID();
+        static const uint8_t zeros[32] = {};
+        CHECK_EQ(std::memcmp(id, zeros, sizeof zeros), 0);
+        CHECK_EQ(DVDConvertPathToEntrynum(path("a.bin")), 5);
+        sl_dolphin_sdk_dvd_file_info file{};
+        CHECK(DVDOpen(path("data2"), &file));
+        CHECK_EQ(file.length, 8u);
+    }
+}

@@ -1,5 +1,6 @@
 /* The SDK library PAD, under its own names (decisions.md D53), on kits/pad (D44), whose sl_pad_status is PADStatus.
-   PADInit enables the kit's four channels the first time it is called, with the kit's defaults; PADRead reads them
+   PADInit enables the kit's four channels the first time it is called, reading the view the sdk desc names
+   (pad_tick_view); PADRead reads them
    as the kit does, at its partition's deadline. Reset and recalibration have nothing to do on a host's controllers
    and succeed, as the SDK's report a request accepted. */
 #include "internal.h"
@@ -26,7 +27,9 @@ static int started;
 
 int PADInit(void) {
     if (!started) {
-        (void)sl_pad_init(NULL);
+        sl_pad_desc desc;
+        desc.tick_view = sl_dsdk_desc()->pad_tick_view;
+        (void)sl_pad_init(&desc);
         started = 1;
     }
     return 1;

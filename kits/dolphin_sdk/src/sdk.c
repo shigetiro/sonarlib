@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-static const sl_dolphin_sdk_desc default_desc = {SL_DSDK_MAIN_MEMORY_DEFAULT, SL_DSDK_ARAM_DEFAULT, "game:", 0};
+static const sl_dolphin_sdk_desc default_desc = {SL_DSDK_MAIN_MEMORY_DEFAULT, SL_DSDK_ARAM_DEFAULT, "game:", 0, 0};
 static sl_dolphin_sdk_desc kept;
 static int started;
 static sl_dolphin_sdk_dsp dsp;

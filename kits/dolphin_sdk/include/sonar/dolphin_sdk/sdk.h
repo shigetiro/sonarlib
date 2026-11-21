@@ -7,7 +7,8 @@
    with sonar/dolphin_sdk/layout_check.h. This header is the kit's set-up, the only sl_ API it adds.
 
    The SDK's own init functions start the kits they stand on: OSInit creates main memory, VIInit starts the video
-   kit, PADInit the pad kit and CARDInit the card kit. sl_dolphin_sdk_shutdown stops what they started. */
+   kit, PADInit the pad kit and CARDInit the card kit. sl_dolphin_sdk_shutdown stops what they started. A port sets
+   the pad kit up through the desc, not with its own sl_pad_init, which PADInit's would replace. */
 #ifndef SONAR_DOLPHIN_SDK_SDK_H
 #define SONAR_DOLPHIN_SDK_SDK_H
 
@@ -20,6 +21,7 @@ typedef struct sl_dolphin_sdk_desc {
     uint32_t aram_size;        /* 0: the console's 16 MB */
     const char* disc;          /* the disc package's mount, as sl_fs paths begin, such as "game:"; NULL: "game:" */
     uint32_t tv_format;        /* the SDK's VI_NTSC to VI_EURGB60 (SL_VI_TV_*) */
+    int32_t pad_tick_view;     /* PADInit's pad kit: nonzero reads SL_INPUT_VIEW_TICK, 0 SL_INPUT_VIEW_RETRACE */
 } sl_dolphin_sdk_desc;
 
 /* A DSP microcode a kit runs on the host for the middleware that drove it (D42). The glue's DSP library hands it

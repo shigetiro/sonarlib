@@ -503,6 +503,22 @@ TEST_CASE("PADRead reads the pad kit's channels once PADInit has run; reset and 
     CHECK_EQ(PADRead(status), 0u);
 }
 
+TEST_CASE("PADInit reads the view the sdk desc names") {
+    sl_dolphin_sdk_desc desc{};
+    desc.pad_tick_view = 1;
+    Library library(&desc);
+    REQUIRE(library.started);
+    Pads pads; // the south button down at 10, read at the retrace at 100
+    REQUIRE(pads.started);
+    REQUIRE_EQ(PADInit(), 1);
+    sl_pad_status status[4];
+    PADRead(status);
+    CHECK_EQ(status[0].button, uint16_t{0}); // no tick has begun
+    sl_input_begin_tick(200);
+    PADRead(status);
+    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_GC_BUTTON_A));
+}
+
 TEST_CASE("SI probes a connected pad's channel as a standard controller and every other channel as none") {
     Library library;
     REQUIRE(library.started);

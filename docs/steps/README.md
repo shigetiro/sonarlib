@@ -138,6 +138,7 @@ The steps' rows are in [roadmap.md](../roadmap.md#its-steps). A step's spec is `
 | 3 | [The console's math](pso-3.md) |
 | 4 | [The declarations made ready upstream](pso-4.md) |
 | 5 | [The casts and the calls made clean upstream](pso-5.md) |
+| 6 | [The Dolphin SDK's glue](pso-6.md) |
 
 ## The overlay on RmlUi
 

@@ -2,14 +2,17 @@
    and the footer under the page and the details. Built into the library (src/core/ui/embedded.hpp).
 
    The theme is the variables on body, RCSS's root: a port's theme (ui-3) sets them. RmlUi has no default
-   stylesheet, so every element's display is given here. No box-shadow, filter, gradient or transform: the overlay's
-   renderer draws flat colors and glyphs only, until ui-4. */
+   stylesheet, so every element's display is given here.
+
+   The effects (docs/steps/ui-4.md): the sheet's glass, shadow and opening, the scrim, rounded clipping, gradients and
+   motion. With sonar.ui.effects off, body has the class plain, whose rules at the end draw the sheet flat, as ui-3
+   did: its stream then holds draws alone. */
 
 body {
     --accent: #9d8cff;
     --accent-ink: #120f24;
     --accent-soft: #9d8cff29; /* the accent at 16% */
-    --sheet: #11101cdb;       /* rgba(17, 16, 28, 0.86) */
+    --sheet: #11101cb8;       /* rgba(17, 16, 28, 0.72), over the blur; plain has 0.86 */
     --raise: #ffffff0b;       /* white at 0.045 */
     --raise-2: #ffffff14;     /* 0.08 */
     --line: #ffffff14;        /* 0.08 */
@@ -36,6 +39,8 @@ body {
     font-size: 15dp;
     line-height: 1.45;
     color: var(--fg);
+    /* The scrim, over the game and under the sheet. */
+    decorator: radial-gradient(farthest-corner at center, #08070e40, #08070ea6);
 }
 
 div, p, h1, h2, h3 { display: block; }
@@ -69,7 +74,14 @@ scrollbarhorizontal { height: 0; }
     border: 1dp var(--line);
     border-radius: var(--radius);
     overflow: hidden;
+    backdrop-filter: blur(28dp) saturate(1.3);
+    box-shadow: #0000008c 0 30dp 80dp, #ffffff0f 0 1dp 0 0 inset;
+    animation: 0.22s cubic-out sheet-open;
 }
+/* Each show flips again, which starts the opening anew; its properties go when it ends. */
+#sheet.again { animation: 0.22s cubic-out sheet-open-again; }
+@keyframes sheet-open { from { opacity: 0; transform: scale(0.985); } to { opacity: 1; transform: scale(1); } }
+@keyframes sheet-open-again { from { opacity: 0; transform: scale(0.985); } to { opacity: 1; transform: scale(1); } }
 /* The compact sheet a game's menu opens (sl_ui_open): its pages without the rail, narrower and shorter. */
 #sheet.compact { width: 76%; max-width: 860dp; height: 72%; }
 #sheet.compact #rail { display: none; }
@@ -88,6 +100,7 @@ scrollbarhorizontal { height: 0; }
     width: 30dp; height: 30dp; flex: 0 0 30dp;
     border-radius: var(--radius-mark);
     background-color: var(--accent); color: var(--accent-ink);
+    decorator: linear-gradient(to bottom, #ffffff38, #ffffff00 65%);
     font-weight: bold; font-size: 14dp; line-height: 30dp; text-align: center;
 }
 #brand .name { font-weight: bold; font-size: 15dp; line-height: 1.15; }
@@ -103,6 +116,7 @@ scrollbarhorizontal { height: 0; }
     border-radius: var(--radius-nav);
     color: var(--fg-2);
     cursor: pointer;
+    transition: background-color color 0.18s cubic-out;
 }
 .nav:hover { background-color: var(--raise); color: var(--fg); }
 .nav.current { background-color: var(--accent-soft); color: var(--fg); }
@@ -116,7 +130,14 @@ scrollbarhorizontal { height: 0; }
 
 /* ---- The page ---- */
 
-#page { flex: 1 1 0; min-width: 0; padding: 26dp 30dp 18dp; overflow-y: auto; position: relative; }
+#page {
+    flex: 1 1 0; min-width: 0; padding: 26dp 30dp 18dp; overflow-y: auto; position: relative;
+    animation: 0.12s cubic-out page-in;
+}
+/* A page opened flips again, which fades it in anew. */
+#page.again { animation: 0.12s cubic-out page-in-again; }
+@keyframes page-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes page-in-again { from { opacity: 0; } to { opacity: 1; } }
 #page-head { margin-bottom: 6dp; }
 #page-title { font-size: 26dp; font-weight: bold; line-height: 1.2; }
 #page-lede { color: var(--fg-2); margin-top: 4dp; }
@@ -136,6 +157,7 @@ scrollbarhorizontal { height: 0; }
     display: flex; flex-direction: row; align-items: center; gap: 16dp;
     padding: 11dp 16dp; min-height: 52dp;
     border-top: 1dp var(--line);
+    transition: background-color 0.18s cubic-out;
 }
 .row.first { border-top-width: 0; }
 .row:hover, .row.focus { background-color: var(--raise-2); }
@@ -162,10 +184,12 @@ scrollbarhorizontal { height: 0; }
 .switch {
     width: 44dp; height: 26dp; position: relative; cursor: pointer;
     border-radius: 13dp; border: 1dp var(--line); background-color: var(--raise-2);
+    transition: background-color border-color 0.18s cubic-out;
 }
 .switch .knob {
     position: absolute; top: 3dp; left: 3dp; width: 18dp; height: 18dp; border-radius: 9dp;
     background-color: var(--fg-2);
+    transition: left background-color 0.18s cubic-out;
 }
 .switch.on { background-color: var(--accent); border-color: transparent; }
 .switch.on .knob { left: 21dp; background-color: var(--accent-ink); }
@@ -178,7 +202,10 @@ scrollbarhorizontal { height: 0; }
     padding: 4dp 12dp; border-radius: 13dp; color: var(--fg-2); font-size: 13dp; cursor: pointer; white-space: nowrap;
 }
 .seg .opt:hover { color: var(--fg); }
-.seg .opt.on { background-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.seg .opt.on {
+    background-color: var(--accent); color: var(--accent-ink); font-weight: 600;
+    decorator: linear-gradient(to bottom, #ffffff38, #ffffff00 65%);
+}
 
 .select {
     display: flex; flex-direction: row; align-items: center; gap: 10dp;
@@ -192,7 +219,10 @@ scrollbarhorizontal { height: 0; }
 .slider { display: flex; flex-direction: row; align-items: center; gap: 12dp; }
 .slider .track { width: 170dp; height: 16dp; position: relative; cursor: pointer; }
 .slider .rail { position: absolute; left: 0; right: 0; top: 6dp; height: 4dp; border-radius: 2dp; background-color: var(--raise-2); }
-.slider .fill { position: absolute; left: 0; top: 6dp; height: 4dp; border-radius: 2dp; background-color: var(--accent); }
+.slider .fill {
+    position: absolute; left: 0; top: 6dp; height: 4dp; border-radius: 2dp; background-color: var(--accent);
+    decorator: linear-gradient(to right, var(--accent-soft), var(--accent));
+}
 .slider .thumb {
     position: absolute; top: 0; width: 16dp; height: 16dp; margin-left: -8dp; border-radius: 8dp;
     background-color: var(--fg); border: 3dp var(--accent-soft);
@@ -228,6 +258,7 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
     display: inline-block; text-align: center; vertical-align: middle;
     padding: 7dp 14dp; border-radius: 10dp; cursor: pointer; white-space: nowrap;
     border: 1dp var(--line); background-color: var(--raise); color: var(--fg); font-size: 14dp;
+    transition: background-color border-color 0.18s cubic-out;
 }
 .btn .icon { font-size: 15dp; margin-right: 8dp; }
 .btn:hover { background-color: var(--raise-2); }
@@ -285,6 +316,7 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 .tile {
     flex: 1 1 150dp; padding: 12dp 14dp;
     background-color: var(--raise); border: 1dp var(--line); border-radius: var(--radius-box);
+    overflow: hidden;
 }
 .tile .v { font-family: "JetBrains Mono"; font-weight: 600; font-size: 22dp; }
 .tile .u { font-family: "JetBrains Mono"; font-size: 12dp; color: var(--fg-3); margin-left: 3dp; }
@@ -329,3 +361,14 @@ table.t tr.focus td { background-color: var(--raise-2); }
 .statusline { margin-top: 12dp; color: var(--fg-2); font-size: 13dp; }
 .field-row { display: flex; flex-direction: row; align-items: center; gap: 12dp; padding: 8dp 16dp; }
 .field-row .k { width: 90dp; flex: 0 0 90dp; color: var(--fg-2); }
+
+/* ---- Effects off (sonar.ui.effects) ----
+   The sheet as ui-3 drew it: no backdrop, shadow, scrim, gradient, rounded clipping or motion. A port's --sheet,
+   set on body itself, stays. */
+
+body.plain { --sheet: #11101cdb; decorator: none; }
+.plain #sheet { overflow: visible; backdrop-filter: none; box-shadow: none; animation: none; }
+.plain #page { animation: none; }
+.plain .rows, .plain .tile { overflow: visible; }
+.plain #brand .mark, .plain .seg .opt.on, .plain .slider .fill { decorator: none; }
+.plain .nav, .plain .row, .plain .switch, .plain .switch .knob, .plain .btn { transition: none; }

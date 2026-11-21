@@ -59,6 +59,15 @@ class SwapchainOverlay {
         (void)follows;
         return false;
     }
+    // A texture of target's size and format to draw the letterboxed image into in place of target, a swapchain
+    // image of width x height pixels, when the overlay reads what is under it this present; draw_over then gets
+    // target and copies the texture into it. Null, as by default, to draw into target.
+    virtual gpu::Texture* canvas(gpu::Texture* target, uint32_t width, uint32_t height) {
+        (void)target;
+        (void)width;
+        (void)height;
+        return nullptr;
+    }
     // Records drawing into target, a swapchain image of width x height pixels that holds the letterboxed image,
     // in cmd, which presents it. Draws nothing to leave the image as it is.
     virtual void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) = 0;

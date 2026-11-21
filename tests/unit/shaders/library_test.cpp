@@ -123,6 +123,13 @@ constexpr Expected expected_shaders[] = {
     {"transform.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}}},
     {"ui.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0, 0, 0, {0, 0, 0}}},
     {"ui.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_blur.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_color_matrix.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_composite.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_drop_shadow.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_gradient.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}}},
+    {"ui_mask.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 0, 0, 0, {0, 0, 0}}},
+    {"ui_transform.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}}},
     {"upscale.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}}},
     {"vertex_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 0, 0, 0, {0, 0, 0}}},
 };

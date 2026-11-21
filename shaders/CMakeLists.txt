@@ -32,6 +32,13 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     transform.vert.hlsl
     ui.frag.hlsl
     ui.vert.hlsl
+    ui_blur.frag.hlsl
+    ui_color_matrix.frag.hlsl
+    ui_composite.frag.hlsl
+    ui_drop_shadow.frag.hlsl
+    ui_gradient.frag.hlsl
+    ui_mask.frag.hlsl
+    ui_transform.vert.hlsl
     upscale.frag.hlsl
     vertex_color.frag.hlsl
 STORAGE_SOURCES

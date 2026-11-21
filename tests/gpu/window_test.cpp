@@ -24,6 +24,8 @@
 #include <sonar/window.h>
 #if SONAR_TEST_UI
 #include <sonar/ui.h>
+
+#include "ui/ui.hpp"
 #endif
 
 #include <sonar/base/math.hpp>
@@ -2281,6 +2283,62 @@ TEST_CASE("gpu window: the overlay draws over a virtual window") {
     present(window);
     const Pixels shown(window, width, height);
     CHECK(!(shown == hidden));
+}
+
+TEST_CASE("gpu window: the overlay's effects blur and darken the image, and off leave it beside the sheet") {
+    Library lib;
+    Library::start_render();
+    constexpr uint32_t width = 640, height = 480;
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    sl_ui_frame_desc ui{};
+    ui.width = width;
+    ui.height = height;
+    ui.window = window;
+    ui.delta_seconds = 1.0f; // each frame ends the sheet's motion sooner
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            render_red();
+            REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
+            present(window);
+        }
+    };
+    frames(1);
+    const Pixels hidden(window, width, height);
+
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    frames(4);
+    const Pixels on(window, width, height);
+    sonar::ui::ElementView sheet{};
+    REQUIRE(sonar::ui_find_element("sheet", sheet));
+    REQUIRE(sheet.width > 0);
+    // Above the sheet, halfway to the window's edge: the image, darkened by the scrim and the sheet's shadow.
+    const uint32_t bx = width / 2, by = static_cast<uint32_t>(sheet.y / 2);
+    REQUIRE(by > 0);
+    CHECK_PIXEL(hidden, bx, by, 255, 0, 0, 255);
+    CHECK(on.at(bx, by).r < 220);
+    CHECK(on.at(bx, by).r > on.at(bx, by).g);
+    // The sheet's whole box: more of the red comes through the glass than through the flat sheet.
+    const auto red_in_sheet = [&](const Pixels& p) {
+        uint64_t sum = 0;
+        for (uint32_t y = static_cast<uint32_t>(sheet.y); y < static_cast<uint32_t>(sheet.y + sheet.height); ++y)
+            for (uint32_t x = static_cast<uint32_t>(sheet.x); x < static_cast<uint32_t>(sheet.x + sheet.width); ++x)
+                sum += p.at(x, y).r;
+        return sum;
+    };
+
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.ui.effects"), 0), SL_OK);
+    frames(4); // applied at the first present, flat at the next frame
+    const Pixels off(window, width, height);
+    CHECK(!(off == on));
+    CHECK_PIXEL(off, bx, by, 255, 0, 0, 255); // flat: nothing beside the sheet
+    CHECK(red_in_sheet(on) > red_in_sheet(off));
+    CHECK_EQ(sonar::ui_draw_data().reads_base, false);
+
+    // On again, as it was, once the sheet has opened anew.
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.ui.effects"), 1), SL_OK);
+    frames(6);
+    CHECK(Pixels(window, width, height) == on);
 }
 #endif
 

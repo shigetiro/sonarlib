@@ -39,6 +39,7 @@ constexpr uint32_t ctrl_bits = 0x11, shift_bits = 0x22, alt_bits = 0x44, super_b
 
 // The left stick presses a direction past this much travel and releases it below the other.
 constexpr float stick_press = 0.5f, stick_release = 0.25f;
+constexpr const char* effects_key = "sonar.ui.effects";
 
 // A USB HID usage as RmlUi's key, for a text field; KI_UNKNOWN for one it does not use.
 KI rml_key(uint32_t usage) {
@@ -221,6 +222,23 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     toggle_key_ = (desc.flags & SL_UI_NO_TOGGLE_KEY) ? 0 : desc.toggle_key ? desc.toggle_key : SL_UI_DEFAULT_TOGGLE_KEY;
     if (!render_.init())
         return SL_ERROR_OUT_OF_MEMORY;
+    // The overlay's own setting (docs/steps/ui-4.md), registered once: settings outlive the overlay.
+    effects_ = sl_settings_find(effects_key);
+    if (!effects_.id) {
+        sl_setting_desc setting{};
+        setting.key = effects_key;
+        setting.type = SL_SETTING_BOOL;
+        setting.apply = SL_SETTING_APPLY_FRAME;
+        setting.label = "Overlay effects";
+        setting.help = "Blurs the game behind the overlay and gives it shadows, gradients and motion. Off draws it "
+                       "flat, which costs the GPU less.";
+        setting.default_int = 1;
+        // ui-4's measure: about 350 us a frame at 2560 x 1369 while the sheet shows, over a game frame of about 130.
+        setting.gpu_cost = SL_SETTING_COST_HEAVY;
+        const sl_result registered = sl_settings_register(&setting, &effects_);
+        if (registered != SL_OK)
+            return registered;
+    }
 
     Rml::SetSystemInterface(&system_);
     Rml::SetFileInterface(&files_);
@@ -333,6 +351,11 @@ void Overlay::set_visible(bool visible) {
     visible_ = true;
     want_mouse_ = false;
     stick_held_ = 0;
+    // The sheet opens anew (overlay.rcss): another animation's name restarts it.
+    if (sheet_element_) {
+        sheet_element_->SetClass("again", !sheet_element_->IsClassSet("again"));
+        restarted_ = true;
+    }
     snapshot_.take();
     mouse_moved_ = mouse_known_; // RmlUi learns where the pointer is at the next frame
     update_want_mouse();
@@ -976,7 +999,20 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
         building_ = false;
         want_classes(visible_ && classes_shown_); // its page did not show: classes are found no more for it
 
+        // Off, the sheet is drawn flat: its stream holds draws alone.
+        const bool plain = !sl_settings_get_bool(effects_);
+        if (plain != document_->IsClassSet("plain")) {
+            document_->SetClass("plain", plain);
+            restarted_ = restarted_ || !plain; // the effects back: the sheet opens anew
+        }
         context_->Update();
+        // Plain has no animation; with the effects on, the restarted one's first keyframe is drawn, not its end. RmlUi
+        // starts it at the update that finds it and moves it only when the clock has, so the clock moves a microsecond.
+        if (restarted_ && !plain) {
+            system_.advance(1e-6);
+            context_->Update();
+        }
+        restarted_ = false;
         ++updates_;
         render_.begin_frame(width, height, scale_);
         context_->Render();
@@ -1005,6 +1041,10 @@ bool Overlay::build() {
         return true;
     const bool opened = page->drawn_frame != frame_ - 1;
     page->drawn_frame = frame_;
+    if (opened) { // it fades in anew
+        page_element_->SetClass("again", !page_element_->IsClassSet("again"));
+        restarted_ = true;
+    }
     // A field whose element was replaced, or that lost RmlUi's focus some other way, is no longer edited.
     if (editing() && context_->GetFocusElement() != edited())
         end_edit(true);

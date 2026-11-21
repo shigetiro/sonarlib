@@ -2,6 +2,7 @@
 // data taken by a recording renderer, driven by synthetic input events. Elements are found by their ids through
 // ui_find_element, which gives their boxes in viewport units and their text, and clicked at their boxes.
 #include "fs/file_system.hpp"
+#include "runtime/settings.hpp"
 #include "ui/layout.hpp"
 #include "ui/rml_render.hpp"
 #include "ui/ui.hpp"
@@ -15,6 +16,9 @@
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
+#include <RmlUi/Core/DecorationTypes.h>
+#include <RmlUi/Core/Matrix4.h>
+#include <RmlUi/Core/Variant.h>
 #include <RmlUi/Core/Vertex.h>
 
 #include <algorithm>
@@ -103,16 +107,21 @@ class Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 
-    void frame(int count = 1, const sl_resolved_frame* resolved = nullptr) {
+    void frame(int count = 1, const sl_resolved_frame* resolved = nullptr, float delta_seconds = 0) {
         for (int i = 0; i < count; ++i) {
             sl_ui_frame_desc desc{};
             desc.width = frame_width;
             desc.height = frame_height;
             desc.framebuffer_scale = frame_scale;
+            desc.delta_seconds = delta_seconds;
             desc.resolved = resolved;
             REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
         }
     }
+    // Three frames of a second each, so the sheet's motion (ui-4) is over: a change the overlay makes in the first,
+    // its transitions started in the second and ended in the third. An element is then where its box is, in its
+    // rules' colors.
+    void settle() { frame(3, nullptr, 1.0f); }
 
     // An element of the sheet as of the last frame, or a zero view when there is none.
     static View find(const char* id) {
@@ -159,8 +168,10 @@ class Library {
         }
     }
 
-    // Clicks an element at a fraction of its width, scrolled into the page first, then draws a frame.
+    // Clicks an element at a fraction of its width, scrolled into the page and the motion settled first, then draws a
+    // frame.
     void click(const std::string& id, float across = 0.5f) {
+        settle();
         reveal(id);
         View view;
         if (!sonar::ui_find_element(id.c_str(), view) || view.width <= 0)
@@ -413,25 +424,40 @@ class RecordingRenderer final : public sonar::ui::Renderer {
     void texture_destroy(uint64_t id) override {
         ++destroys;
         live.erase(id);
+        baked.erase(id);
     }
     void draw(const sonar::ui::UiDrawData& data) override {
         ++draws;
         last_commands = data.command_count;
-        textures_known = true;
-        for (uint32_t i = 0; i < data.command_count; ++i) {
-            const sonar::ui::UiCommand& c = data.commands[i];
-            if (!live.count(c.texture) || c.first_index + c.index_count > data.index_count)
-                textures_known = false;
+        last_bakes = data.bake_count;
+        for (uint32_t i = 0; i < data.bake_count; ++i)
+            baked.insert(data.bakes[i].texture);
+        textures_known = known(data);
+        for (uint32_t i = 0; i < data.bake_count; ++i)
+            textures_known = textures_known && known(data.bakes[i].stream);
+    }
+    // Each draw's texture is live or baked, or it has a gradient, and every draw's and mask's indices are in range.
+    bool known(const sonar::ui::UiStream& stream) const {
+        for (uint32_t i = 0; i < stream.command_count; ++i) {
+            const sonar::ui::UiCommand& c = stream.commands[i];
+            if (c.op != sonar::ui::UiOp::draw && c.op != sonar::ui::UiOp::clip_mask)
+                continue;
+            if (c.op == sonar::ui::UiOp::draw &&
+                (c.gradient ? c.gradient > stream.gradient_count : !live.count(c.texture) && !baked.count(c.texture)))
+                return false;
+            if (c.transform > stream.transform_count || c.first_index + c.index_count > stream.index_count)
+                return false;
             for (uint32_t j = 0; j < c.index_count; ++j)
-                if (c.vertex_offset + data.indices[c.first_index + j] >= data.vertex_count)
-                    textures_known = false;
+                if (c.vertex_offset + stream.indices[c.first_index + j] >= stream.vertex_count)
+                    return false;
         }
+        return true;
     }
 
-    std::set<uint64_t> live;
+    std::set<uint64_t> live, baked; // textures with pixels, and those drawn from a bake
     int updates = 0, destroys = 0, draws = 0;
     sonar::ui::UiTexture last_update{};
-    uint32_t last_commands = 0;
+    uint32_t last_commands = 0, last_bakes = 0;
     bool textures_known = false;
 };
 
@@ -1490,7 +1516,11 @@ TEST_CASE("the overlay is driven by keyboard and gamepad") {
     CHECK_EQ(Library::text("page-title"), "Saves");
     library.key(key_q);
     CHECK_EQ(Library::text("page-title"), "Game");
+    library.key(key_q); // Display, which always has the overlay's own setting
+    CHECK_EQ(Library::text("page-title"), "Display");
     library.key(key_q); // the first page: stays
+    CHECK_EQ(Library::text("page-title"), "Display");
+    library.key(key_e);
     CHECK_EQ(Library::text("page-title"), "Game");
 
     // Escape closes a select's list, then the overlay.
@@ -1734,6 +1764,7 @@ TEST_CASE("a hidden frame does nothing") {
     REQUIRE(sonar::ui_set_renderer(&renderer));
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(3);
+    CHECK(sonar::ui_draw_data().reads_base); // the effects on: the sheet's blur
     REQUIRE_EQ(sl_ui_hide(), SL_OK);
     library.frame();
     const uint64_t updates = sonar::ui_update_count();
@@ -1983,8 +2014,9 @@ TEST_CASE("a hidden rule removes a setting's row everywhere, until the rule goes
     CHECK_EQ(rule("sonar.foo.bar", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("port.flag", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.video.pacing", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.ui.effects", SL_UI_SETTING_HIDDEN), SL_OK);
     library.frame();
-    CHECK(!Library::has(nav(display).c_str())); // its one setting hidden
+    CHECK(!Library::has(nav(display).c_str())); // its settings hidden
     CHECK(!Library::has(nav(other).c_str()));
     library.click(nav(game));
     CHECK(!Library::has(Library::row(flag).c_str()));
@@ -2119,7 +2151,7 @@ TEST_CASE("the theme's tokens color the sheet, and the derived ones follow their
     const sl_ui_page saves = sl_ui_find_page("Saves");
     const std::string current = nav(saves);
     REQUIRE_EQ(sl_ui_select_page(saves), SL_OK);
-    library.frame(2);
+    library.settle(); // the rail's colors are past their transitions
     REQUIRE(Library::has_class(current.c_str(), "current"));
     const std::string accent = property("brand-mark", "background-color"),
                       soft = property(current.c_str(), "background-color"),
@@ -2131,7 +2163,7 @@ TEST_CASE("the theme's tokens color the sheet, and the derived ones follow their
     // The accent, and accent-soft after it at sonarlib's alpha until it is set itself.
     REQUIRE_EQ(sl_ui_set_theme_token("accent", "#ff0000"), SL_OK);
     REQUIRE_EQ(sl_ui_set_theme_token("radius", "20dp"), SL_OK);
-    library.frame();
+    library.settle();
     const std::string red = property("brand-mark", "background-color"),
                       red_soft = property(current.c_str(), "background-color");
     CHECK(red != accent);
@@ -2142,12 +2174,12 @@ TEST_CASE("the theme's tokens color the sheet, and the derived ones follow their
     CHECK_EQ(property("sheet", "--radius-mark"), "9dp");
     CHECK(property("brand-mark", "border-top-left-radius") != mark_radius);
     REQUIRE_EQ(sl_ui_set_theme_token("accent", "#f00"), SL_OK);
-    library.frame();
+    library.settle();
     CHECK_EQ(property("brand-mark", "background-color"), red);
     CHECK_EQ(property(current.c_str(), "background-color"), red_soft);
     REQUIRE_EQ(sl_ui_set_theme_token("accent-soft", "#00ff0080"), SL_OK);
     REQUIRE_EQ(sl_ui_set_theme_token("radius-mark", "2dp"), SL_OK);
-    library.frame();
+    library.settle();
     CHECK(property(current.c_str(), "background-color") != red_soft);
     CHECK_EQ(property("sheet", "--accent-soft"), "#00ff0080");
     CHECK_EQ(property("sheet", "--radius-mark"), "2dp");
@@ -2155,8 +2187,8 @@ TEST_CASE("the theme's tokens color the sheet, and the derived ones follow their
     // NULL gives sonarlib's back.
     for (const char* name : {"accent", "accent-soft", "radius", "radius-mark"})
         REQUIRE_EQ(sl_ui_set_theme_token(name, nullptr), SL_OK);
-    library.frame();
-    CHECK_EQ(property("brand-mark", "background-color"), accent);
+    library.settle();
+    CHECK_EQ(property(current.c_str(), "background-color"), soft);
     CHECK_EQ(property(current.c_str(), "background-color"), soft);
     CHECK_EQ(property("brand-mark", "border-top-left-radius"), mark_radius);
 
@@ -2531,6 +2563,397 @@ TEST_CASE("a hidden frame does nothing with the port's rules, theme, sheet and m
     CHECK_EQ(sonar::ui_update_count(), updates);
     CHECK_EQ(renderer.last_commands, 0u);
     CHECK_EQ(port.writes, writes);
+}
+
+// ---- Effects (docs/steps/ui-4.md) ----
+
+namespace {
+
+// What a stream holds.
+struct Ops {
+    uint32_t draws = 0, masks = 0, pushes = 0, pops = 0, composites = 0, from_base = 0, transformed = 0, gradients = 0,
+             masked = 0;
+    bool blur = false, saturate = false; // a composite from the base has them
+    bool baked_drawn = false;            // a draw of a baked texture
+};
+
+Ops ops_of(const sonar::ui::UiStream& stream, const std::set<uint64_t>& baked = {}) {
+    using sonar::ui::UiOp;
+    Ops o;
+    for (uint32_t i = 0; i < stream.command_count; ++i) {
+        const sonar::ui::UiCommand& c = stream.commands[i];
+        o.draws += c.op == UiOp::draw;
+        o.masks += c.op == UiOp::clip_mask;
+        o.pushes += c.op == UiOp::push_layer;
+        o.pops += c.op == UiOp::pop_layer;
+        o.composites += c.op == UiOp::composite;
+        o.transformed += c.transform != 0;
+        o.gradients += c.op == UiOp::draw && c.gradient != 0;
+        o.masked += c.masked;
+        o.baked_drawn = o.baked_drawn || (c.op == UiOp::draw && baked.count(c.texture));
+        if (c.op == UiOp::composite && c.source == 0) {
+            ++o.from_base;
+            for (uint32_t f = c.first_filter; f < c.first_filter + c.filter_count; ++f) {
+                o.blur = o.blur || stream.filters[f].kind == sonar::ui::UiFilterKind::blur;
+                o.saturate = o.saturate || stream.filters[f].kind == sonar::ui::UiFilterKind::color_matrix;
+            }
+        }
+    }
+    return o;
+}
+
+// A stream of draws alone, as the overlay's with its effects off, and as ui-3's.
+bool draws_alone(const sonar::ui::UiDrawData& data) {
+    const Ops o = ops_of(data);
+    return o.draws == data.command_count && o.transformed == 0 && o.gradients == 0 && o.masked == 0 &&
+           !data.reads_base && data.bake_count == 0 && data.transform_count == 0 && data.filter_count == 0 &&
+           data.gradient_count == 0;
+}
+
+void set_effects(bool on) {
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.ui.effects"), on ? 1 : 0), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME); // as the next presented frame does
+}
+
+} // namespace
+
+TEST_CASE("the sheet shown with its effects blurs the game, bakes its shadow, rounds its boxes and opens in motion") {
+    RecordingRenderer renderer;
+    Library library;
+    add_int("sonar.video.render_scale", "Render scale", 100, 50, 200); // a slider: its filled track's gradient
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Picture")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+
+    // Opening: the sheet scaled up from 0.985.
+    library.frame(); // its first frame is the first keyframe's, not the end's
+    CHECK(ops_of(sonar::ui_draw_data()).transformed > 0);
+    CHECK(renderer.textures_known);
+
+    // Open: no transform, and the mock's effects.
+    library.settle();
+    const sonar::ui::UiDrawData data = sonar::ui_draw_data();
+    const Ops open = ops_of(data, renderer.baked);
+    CHECK_EQ(open.transformed, 0u);
+    CHECK(data.reads_base);
+    CHECK_EQ(open.from_base, 1u); // backdrop-filter: blur(28dp) saturate(1.3)
+    CHECK(open.blur);
+    CHECK(open.saturate);
+    CHECK_EQ(open.pushes, open.pops);
+    CHECK(open.masks > 0); // the sheet's and the rows' rounded corners clip what is in them
+    CHECK(open.masked > 0);
+    CHECK(open.gradients >= 3);     // the scrim, the brand's mark, the slider's track
+    CHECK(!renderer.baked.empty()); // the sheet's shadow, baked once
+    CHECK(open.baked_drawn);        // and drawn as its texture
+    CHECK(renderer.textures_known);
+    // Later frames bake nothing more.
+    const size_t baked = renderer.baked.size();
+    library.frame(3);
+    CHECK_EQ(renderer.last_bakes, 0u);
+    CHECK_EQ(renderer.baked.size(), baked);
+
+    // Shown again, it opens again.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame();
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(ops_of(sonar::ui_draw_data()).transformed > 0);
+    library.settle();
+    CHECK_EQ(ops_of(sonar::ui_draw_data()).transformed, 0u);
+    // A new page fades in, from its first keyframe, drawn by its vertices' alpha.
+    library.click(nav(sl_ui_find_page("Display")));
+    const std::string fading = property("page", "opacity");
+    CHECK(!fading.empty());
+    CHECK(std::stof(fading) < 0.5f);
+    library.settle();
+    CHECK_EQ(property("page", "opacity"), "1");
+    sl_ui_shutdown();
+    CHECK(renderer.baked.empty()); // RmlUi released the shadow's texture
+}
+
+TEST_CASE("with the overlay's effects off its stream holds draws alone") {
+    RecordingRenderer renderer;
+    Library library;
+    add_int("sonar.video.render_scale", "Render scale", 100, 50, 200);
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    set_effects(false);
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Picture")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(draws_alone(sonar::ui_draw_data()));
+    library.settle();
+    CHECK(draws_alone(sonar::ui_draw_data()));
+    CHECK(sonar::ui_draw_data().command_count > 0);
+    CHECK(renderer.baked.empty());
+    CHECK(renderer.textures_known);
+    // The flat sheet's --sheet, 0.86, where a port hasn't set it.
+    CHECK_EQ(property("sheet", "background-color"), "#11101cdb");
+    // A page clicked opens flat too.
+    library.click(nav(sl_ui_find_page("Display")));
+    CHECK(draws_alone(sonar::ui_draw_data()));
+
+    // On at the next frame, and off again.
+    set_effects(true);
+    library.settle();
+    CHECK(sonar::ui_draw_data().reads_base);
+    CHECK_EQ(property("sheet", "background-color"), "#11101cb8");
+    set_effects(false);
+    library.settle();
+    CHECK(draws_alone(sonar::ui_draw_data()));
+    // A port's --sheet stays over plain's.
+    REQUIRE_EQ(sl_ui_set_theme_token("sheet", "#203040e0"), SL_OK);
+    library.settle();
+    CHECK_EQ(property("sheet", "background-color"), "#203040e0");
+}
+
+TEST_CASE("the overlay's effects are a setting on the Display page, with its label and cost") {
+    Library library;
+    const sl_setting effects = sl_settings_find("sonar.ui.effects");
+    REQUIRE(effects.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(effects, &info), SL_OK);
+    CHECK_EQ(std::string(info.label), "Overlay effects");
+    CHECK(std::string(info.help).find("Off draws it flat") != std::string::npos);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(sl_settings_get_bool(effects), 1);
+    CHECK_EQ(sl_settings_get_cost(effects, 0), SL_SETTING_COST_HEAVY);
+    CHECK(sonar::ui::layout_has_key("sonar.ui.effects"));
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Display")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    const std::string row = Library::row(effects);
+    REQUIRE(Library::has(row.c_str()));
+    CHECK(Library::text(row.c_str()).find("Overlay effects") != std::string::npos);
+    CHECK(Library::text("page").find("Overlay") != std::string::npos);
+    // Its switch turns them off at the next frame.
+    library.click("sw-" + row);
+    CHECK_EQ(sl_settings_get_bool(effects), 1); // until a frame is presented
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+    library.frame();
+    CHECK_EQ(sl_settings_get_bool(effects), 0);
+    CHECK(draws_alone(sonar::ui_draw_data()));
+
+    // The overlay started again finds its setting and keeps its value.
+    sl_ui_shutdown();
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    CHECK_EQ(sl_settings_find("sonar.ui.effects").id, effects.id);
+    CHECK_EQ(sl_settings_get_bool(effects), 0);
+}
+
+TEST_CASE("the render interface records RmlUi's transforms, clip masks, layers, filters, gradients and bakes") {
+    RecordingRenderer renderer;
+    Library library;
+    sonar::ui::RmlRender render;
+    REQUIRE(render.init());
+    render.set_renderer(&renderer);
+    using sonar::ui::UiOp;
+
+    const Rml::Vertex quad[] = {
+        {{0, 0}, Rml::ColourbPremultiplied(255, 255, 255, 255), {0, 0}},
+        {{10, 0}, Rml::ColourbPremultiplied(255, 255, 255, 255), {1, 0}},
+        {{10, 10}, Rml::ColourbPremultiplied(255, 255, 255, 255), {1, 1}},
+        {{0, 10}, Rml::ColourbPremultiplied(255, 255, 255, 255), {0, 1}},
+    };
+    const int indices[] = {0, 1, 2, 0, 2, 3};
+    const Rml::CompiledGeometryHandle mesh = render.CompileGeometry({quad, 4}, {indices, 6});
+    REQUIRE(mesh != 0);
+
+    // Filters and shaders are compiled at the frame's scale, 2 pixels a viewport unit.
+    render.begin_frame(200, 100, 2);
+    Rml::Dictionary blur_parameters;
+    blur_parameters["sigma"] = Rml::Variant(8.0f);
+    const Rml::CompiledFilterHandle blur = render.CompileFilter("blur", blur_parameters);
+    Rml::Dictionary saturate_parameters;
+    saturate_parameters["value"] = Rml::Variant(1.3f);
+    const Rml::CompiledFilterHandle saturate = render.CompileFilter("saturate", saturate_parameters);
+    REQUIRE(blur != 0);
+    REQUIRE(saturate != 0);
+    CHECK_EQ(render.CompileFilter("nope", {}), Rml::CompiledFilterHandle{0});
+    CHECK_EQ(render.CompileShader("nope", {}), Rml::CompiledShaderHandle{0});
+    Rml::Dictionary gradient_parameters;
+    gradient_parameters["p0"] = Rml::Variant(Rml::Vector2f(0, 0));
+    gradient_parameters["p1"] = Rml::Variant(Rml::Vector2f(10, 0));
+    Rml::ColorStopList stops;
+    stops.push_back(Rml::ColorStop{Rml::ColourbPremultiplied(255, 0, 0, 255), Rml::NumericValue(0, Rml::Unit::NUMBER)});
+    stops.push_back(Rml::ColorStop{Rml::ColourbPremultiplied(0, 0, 255, 255), Rml::NumericValue(1, Rml::Unit::NUMBER)});
+    gradient_parameters["color_stop_list"] = Rml::Variant(std::move(stops));
+    const Rml::CompiledShaderHandle gradient = render.CompileShader("linear-gradient", gradient_parameters);
+    REQUIRE(gradient != 0);
+
+    // A move by (20, 10) of RmlUi's pixels, and the mesh drawn under it at (4, 6).
+    const Rml::Matrix4f move = Rml::Matrix4f::Translate(20, 10, 0);
+    render.SetTransform(&move);
+    render.RenderGeometry(mesh, Rml::Vector2f(4, 6), 0);
+    render.SetTransform(nullptr);
+    // The clip mask set, and a draw tested against it.
+    render.EnableClipMask(true);
+    render.RenderToClipMask(Rml::ClipMaskOperation::SetInverse, mesh, Rml::Vector2f(0, 0));
+    render.RenderToClipMask(Rml::ClipMaskOperation::Intersect, mesh, Rml::Vector2f(2, 2));
+    render.RenderGeometry(mesh, Rml::Vector2f(0, 0), 0);
+    render.EnableClipMask(false);
+    // backdrop-filter: the base into a layer through the filters, and the layer back over it.
+    const Rml::LayerHandle layer = render.PushLayer();
+    CHECK_EQ(layer, Rml::LayerHandle{1});
+    const Rml::CompiledFilterHandle filters[] = {blur, saturate};
+    render.CompositeLayers(0, layer, Rml::BlendMode::Replace, {filters, 2});
+    render.PopLayer();
+    render.CompositeLayers(layer, 0, Rml::BlendMode::Blend, {});
+    // A gradient.
+    render.RenderShader(gradient, mesh, Rml::Vector2f(0, 0), 0);
+    sonar::ui::UiDrawData data{};
+    REQUIRE(render.end_frame(data));
+
+    REQUIRE_EQ(data.command_count, 9u);
+    const sonar::ui::UiCommand* c = data.commands;
+    // The transform is S^-1 M S: the move in viewport units; the mesh's vertices stay in them.
+    CHECK_EQ(c[0].op, UiOp::draw);
+    REQUIRE_EQ(c[0].transform, 1u);
+    REQUIRE_EQ(data.transform_count, 1u);
+    CHECK_NEAR(data.transforms[0].m[12], 10, 1e-4);
+    CHECK_NEAR(data.transforms[0].m[13], 5, 1e-4);
+    CHECK_NEAR(data.transforms[0].m[0], 1, 1e-4);
+    CHECK_NEAR(data.vertices[c[0].vertex_offset + 2].x, (10 + 4) / 2.0, 1e-4);
+    CHECK_NEAR(data.vertices[c[0].vertex_offset + 2].y, (10 + 6) / 2.0, 1e-4);
+    CHECK_EQ(c[1].op, UiOp::clip_mask);
+    CHECK_EQ(c[1].mask_op, sonar::ui::UiMaskOp::set_inverse);
+    CHECK_EQ(c[1].transform, 0u);
+    CHECK_EQ(c[1].index_count, 6u);
+    CHECK_EQ(c[2].mask_op, sonar::ui::UiMaskOp::intersect);
+    CHECK_NEAR(data.vertices[c[2].vertex_offset].x, 1, 1e-4);
+    CHECK_EQ(c[3].op, UiOp::draw);
+    CHECK(c[3].masked);
+    CHECK(!c[0].masked);
+    CHECK_EQ(c[4].op, UiOp::push_layer);
+    CHECK_EQ(c[5].op, UiOp::composite);
+    CHECK_EQ(c[5].source, 0u);
+    CHECK_EQ(c[5].destination, 1u);
+    CHECK_EQ(c[5].blend, sonar::ui::UiBlend::replace);
+    REQUIRE_EQ(c[5].filter_count, 2u);
+    const sonar::ui::UiFilter& f0 = data.filters[c[5].first_filter];
+    CHECK_EQ(f0.kind, sonar::ui::UiFilterKind::blur);
+    CHECK_NEAR(f0.sigma, 4, 1e-4); // in viewport units
+    const sonar::ui::UiFilter& f1 = data.filters[c[5].first_filter + 1];
+    CHECK_EQ(f1.kind, sonar::ui::UiFilterKind::color_matrix);
+    CHECK_NEAR(f1.matrix[0], 0.213f + 0.787f * 1.3f, 1e-4);
+    CHECK_EQ(c[6].op, UiOp::pop_layer);
+    CHECK_EQ(c[7].op, UiOp::composite);
+    CHECK_EQ(c[7].source, 1u);
+    CHECK_EQ(c[7].filter_count, 0u);
+    CHECK_EQ(c[8].op, UiOp::draw);
+    REQUIRE_EQ(c[8].gradient, 1u);
+    CHECK_EQ(c[8].texture, uint64_t{0});
+    REQUIRE_EQ(data.gradient_count, 1u);
+    CHECK_EQ(data.gradients[0].kind, sonar::ui::UiGradientKind::linear);
+    CHECK_EQ(data.gradients[0].stop_count, 2u);
+    CHECK_NEAR(data.gradients[0].v[0], 10, 1e-4);
+    CHECK_NEAR(data.gradients[0].colors[1][2], 1, 1e-4);
+    CHECK(data.reads_base);
+    CHECK_EQ(data.bake_count, 0u);
+    CHECK(renderer.known(data));
+
+    // A box's shadow: a span of its own, saved as a texture and then drawn as it. The span goes to its bake; the
+    // frame keeps the draw of the texture alone.
+    render.begin_frame(200, 100, 2);
+    render.RenderGeometry(mesh, Rml::Vector2f(0, 0), 0);
+    render.PushLayer();
+    render.EnableScissorRegion(true);
+    render.SetScissorRegion(Rml::Rectanglei::FromPositionSize({20, 30}, {40, 50}));
+    render.RenderGeometry(mesh, Rml::Vector2f(30, 40), 0);
+    const Rml::TextureHandle shadow = render.SaveLayerAsTexture();
+    REQUIRE(shadow != 0);
+    render.PopLayer();
+    render.EnableScissorRegion(false);
+    render.RenderGeometry(mesh, Rml::Vector2f(20, 30), shadow);
+    REQUIRE(render.end_frame(data));
+    renderer.draw(data); // as the overlay hands it over
+    CHECK(renderer.textures_known);
+    CHECK_EQ(render.bake_count(), 1u);
+    REQUIRE_EQ(data.bake_count, 1u);
+    const sonar::ui::UiBake& bake = data.bakes[0];
+    CHECK_EQ(bake.width, 40u);
+    CHECK_EQ(bake.height, 50u);
+    CHECK_NEAR(bake.origin[0], 10, 1e-4);
+    CHECK_NEAR(bake.origin[1], 15, 1e-4);
+    CHECK_NEAR(bake.scale, 2, 1e-4);
+    REQUIRE_EQ(bake.stream.command_count, 2u);
+    CHECK_EQ(bake.stream.commands[0].op, UiOp::push_layer);
+    CHECK_EQ(bake.stream.commands[1].op, UiOp::draw);
+    CHECK_EQ(bake.stream.commands[1].vertex_offset, 0u);
+    CHECK_EQ(bake.stream.commands[1].first_index, 0u);
+    CHECK_NEAR(bake.stream.vertices[0].x, 15, 1e-4);
+    REQUIRE_EQ(data.command_count, 2u); // the mesh, and the texture: no layer, no pop
+    CHECK_EQ(data.commands[1].texture, bake.texture);
+    CHECK_EQ(data.vertex_count, 8u);
+    // The next frame draws the texture without its bake; a new renderer gets the bake again.
+    render.begin_frame(200, 100, 2);
+    render.RenderGeometry(mesh, Rml::Vector2f(20, 30), shadow);
+    REQUIRE(render.end_frame(data));
+    CHECK_EQ(data.bake_count, 0u);
+    RecordingRenderer second;
+    render.set_renderer(&second);
+    render.begin_frame(200, 100, 2);
+    REQUIRE(render.end_frame(data));
+    CHECK_EQ(data.bake_count, 1u);
+    // Released, it is destroyed in the renderer at the frame's end.
+    const int destroys = second.destroys;
+    render.begin_frame(200, 100, 2);
+    render.ReleaseTexture(shadow);
+    REQUIRE(render.end_frame(data));
+    CHECK_EQ(second.destroys, destroys + 1);
+    CHECK_EQ(render.bake_count(), 0u);
+
+    // A shadow larger than the window: RmlUi clamps its scissor to the window, and the bake grows to the quad
+    // that shows it, with the clips its span took from that scissor, so the texture is not stretched over it.
+    // Past the largest bake it stays as RmlUi made it.
+    const auto big = [&](float w, float h) {
+        const Rml::Vertex v[] = {
+            {{0, 0}, Rml::ColourbPremultiplied(255, 255, 255, 255), {0, 0}},
+            {{w, 0}, Rml::ColourbPremultiplied(255, 255, 255, 255), {1, 0}},
+            {{w, h}, Rml::ColourbPremultiplied(255, 255, 255, 255), {1, 1}},
+            {{0, h}, Rml::ColourbPremultiplied(255, 255, 255, 255), {0, 1}},
+        };
+        return render.CompileGeometry({v, 4}, {indices, 6});
+    };
+    for (const float side : {160.0f, 5000.0f}) {
+        const Rml::CompiledGeometryHandle shown = big(150, side);
+        REQUIRE(shown != 0);
+        render.begin_frame(200, 100, 2);
+        render.PushLayer();
+        render.EnableScissorRegion(true);
+        render.SetScissorRegion(Rml::Rectanglei::FromSize({200, 100})); // clamped from 150 x side
+        render.RenderGeometry(mesh, Rml::Vector2f(30, 40), 0);
+        const Rml::TextureHandle tall = render.SaveLayerAsTexture();
+        REQUIRE(tall != 0);
+        render.PopLayer();
+        render.EnableScissorRegion(false);
+        render.RenderGeometry(shown, Rml::Vector2f(-10, -20), tall);
+        REQUIRE(render.end_frame(data));
+        REQUIRE_EQ(data.bake_count, 1u);
+        const sonar::ui::UiBake& grown = data.bakes[0];
+        const sonar::ui::UiCommand& drawn = grown.stream.commands[grown.stream.command_count - 1];
+        if (side < 4096) {
+            CHECK_EQ(grown.width, 200u); // the wider of the two
+            CHECK_EQ(grown.height, 160u);
+            CHECK_NEAR(drawn.clip[2], 100, 1e-4);
+            CHECK_NEAR(drawn.clip[3], 80, 1e-4);
+        } else {
+            CHECK_EQ(grown.width, 200u);
+            CHECK_EQ(grown.height, 100u);
+            CHECK_NEAR(drawn.clip[3], 50, 1e-4);
+        }
+        render.begin_frame(200, 100, 2);
+        render.ReleaseTexture(tall);
+        render.ReleaseGeometry(shown);
+        REQUIRE(render.end_frame(data));
+    }
+
+    render.ReleaseFilter(blur);
+    render.ReleaseFilter(saturate);
+    render.ReleaseShader(gradient);
+    render.ReleaseGeometry(mesh);
+    render.set_renderer(nullptr);
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

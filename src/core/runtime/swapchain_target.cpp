@@ -207,14 +207,17 @@ bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {
 }
 
 void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
-    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, target, width, height, follows_)) {
+    // The image goes into the overlay's canvas when it has one this present, and the overlay copies it over.
+    gpu::Texture* canvas = overlay_ ? overlay_->canvas(target, width, height) : nullptr;
+    gpu::Texture* into = canvas ? canvas : target;
+    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, into, width, height, follows_)) {
         // drawn through the overlay
     } else if (image_) {
         const gpu::TextureDesc& source = device_->texture_desc(image_);
         const Letterbox box = letterbox(source.width, source.height, width, height);
         gpu::BlitDesc blit{};
         blit.source = {image_, 0, 0, 0, 0, 0, source.width, source.height, 1};
-        blit.destination = {target, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
+        blit.destination = {into, 0, 0, box.x, box.y, 0, box.width, box.height, 1};
         blit.filter = gpu::Filter::linear;
         blit.load = gpu::LoadOp::clear; // the bars
         blit.clear = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -223,7 +226,7 @@ void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32
     } else {
         gpu::RenderPassDesc pass{};
         pass.color_count = 1;
-        pass.color[0].texture = target;
+        pass.color[0].texture = into;
         pass.color[0].load = gpu::LoadOp::clear;
         pass.color[0].store = gpu::StoreOp::store;
         pass.color[0].clear = {0.0f, 0.0f, 0.0f, 1.0f};

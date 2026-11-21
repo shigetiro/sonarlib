@@ -1242,7 +1242,10 @@ ShaderId mesh_vertex_shader(bool colored, bool points, bool uv, bool skinned) {
     return static_cast<ShaderId>(vs_mesh + (colored ? 1u : 0u) + (points ? 2u : 0u) + (uv ? 4u : 0u));
 }
 // The overlay's renderer's (render/ui_renderer.hpp), which the device must take too.
-constexpr const char* ui_shader_names[] = {"ui.vert", "ui.frag"};
+constexpr const char* ui_shader_names[] = {
+    "ui.vert",           "ui.frag",      "ui_transform.vert",    "ui_gradient.frag",
+    "ui_composite.frag", "ui_blur.frag", "ui_color_matrix.frag", "ui_drop_shadow.frag",
+    "ui_mask.frag"};
 
 gpu::VertexFormat vertex_format(uint32_t format) {
     switch (format) {
@@ -1621,6 +1624,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // present's main pass first, straight into the bound window's image where it may be. Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height,
                     bool follows) override;
+    // The overlay's canvas for this present, when its stream reads what is under it: draw_image and the 2D layer
+    // draw into it, and the overlay copies it into target (ui-4). Main thread.
+    gpu::Texture* canvas(gpu::Texture* target, uint32_t width, uint32_t height) override;
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
     void draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -7882,11 +7888,25 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     uniform_pushes_.fetch_add(uniform_pushes, std::memory_order_relaxed);
 }
 
-void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
-    draw_layer(cmd, target, width, height);
+gpu::Texture* GpuSink::canvas(gpu::Texture* target, uint32_t width, uint32_t height) {
 #if SONAR_WITH_UI
+    return ui_ ? ui_->canvas(target, width, height) : nullptr;
+#else
+    (void)target;
+    (void)width;
+    (void)height;
+    return nullptr;
+#endif
+}
+
+void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+#if SONAR_WITH_UI
+    // The 2D layer goes under the overlay, into its canvas when it has one.
+    draw_layer(cmd, ui_ && ui_->bound_canvas() ? ui_->bound_canvas() : target, width, height);
     if (ui_)
         ui_->draw_over(cmd, target, width, height);
+#else
+    draw_layer(cmd, target, width, height);
 #endif
 }
 

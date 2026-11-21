@@ -209,6 +209,9 @@ class Overlay {
     uint32_t compact_count_ = 0;
     uint64_t frame_ = 0;
     uint64_t updates_ = 0;
+    // An animation was started anew this frame (the sheet opened, a page): RmlUi applies its first keyframe only at an
+    // update after the one that finds it, so the frame updates twice.
+    bool restarted_ = false;
 
     // The settings the layout and Other show, looked up again when a setting registers.
     uint32_t settings_seen_ = UINT32_MAX;
@@ -258,6 +261,7 @@ class Overlay {
     bool rml_ = false; // Rml::Initialise succeeded
     Rml::Context* context_ = nullptr;
     Rml::ElementDocument* document_ = nullptr;
+    sl_setting effects_{}; // sonar.ui.effects
     Rml::Element* body_element_ = nullptr;
     Rml::Element* rail_element_ = nullptr;
     Rml::Element* popup_element_ = nullptr;

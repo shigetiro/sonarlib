@@ -15,6 +15,14 @@
 // then, as its font engine does each time a face's glyphs grow: that texture keeps the id, its generation one more.
 // None are loaded from files. Colors and pixels are premultiplied by alpha, as RmlUi makes them.
 //
+// Effects (docs/steps/ui-4.md). The advanced calls append operations to the stream in RmlUi's order, each with the
+// state they are drawn with: the clip, the transform and the clip mask's test. A layer's handle is its depth in the
+// stack, 0 the base. SaveLayerAsTexture, which RmlUi calls to make a box's shadow, ends a span its own PushLayer
+// began: the span's operations, geometry and tables are moved out of the frame into the texture's bake, which the
+// renderer draws once, and the PopLayer that follows is not recorded. A bake is kept while its texture lives, and
+// handed over again when the renderer changes. RmlUi may make one while it lays out, outside a frame: operations
+// recorded outside a frame are dropped at the next.
+//
 // Main thread, like the overlay.
 #pragma once
 
@@ -63,10 +71,28 @@ class RmlRender final : public Rml::RenderInterface {
     void ReleaseTexture(Rml::TextureHandle texture) override;
     void EnableScissorRegion(bool enable) override;
     void SetScissorRegion(Rml::Rectanglei region) override;
+    void EnableClipMask(bool enable) override;
+    void RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle geometry,
+                          Rml::Vector2f translation) override;
+    void SetTransform(const Rml::Matrix4f* transform) override;
+    Rml::LayerHandle PushLayer() override;
+    void CompositeLayers(Rml::LayerHandle source, Rml::LayerHandle destination, Rml::BlendMode blend_mode,
+                         Rml::Span<const Rml::CompiledFilterHandle> filters) override;
+    void PopLayer() override;
+    Rml::TextureHandle SaveLayerAsTexture() override;
+    Rml::CompiledFilterHandle SaveLayerAsMaskImage() override;
+    Rml::CompiledFilterHandle CompileFilter(const Rml::String& name, const Rml::Dictionary& parameters) override;
+    void ReleaseFilter(Rml::CompiledFilterHandle filter) override;
+    Rml::CompiledShaderHandle CompileShader(const Rml::String& name, const Rml::Dictionary& parameters) override;
+    void RenderShader(Rml::CompiledShaderHandle shader, Rml::CompiledGeometryHandle geometry,
+                      Rml::Vector2f translation, Rml::TextureHandle texture) override;
+    void ReleaseShader(Rml::CompiledShaderHandle shader) override;
 
     // What tests read: the meshes not drawn for their size, and the live textures.
     uint32_t oversized_meshes() const { return oversized_; }
     uint32_t texture_count() const;
+    // The baked textures alive.
+    uint32_t bake_count() const;
 
   private:
     struct Mesh {
@@ -75,16 +101,53 @@ class RmlRender final : public Rml::RenderInterface {
         bool oversized = false;
     };
 
+    // A stream's arrays.
+    struct Arrays {
+        Vector<UiVertex> vertices;
+        Vector<uint16_t> indices;
+        Vector<UiCommand> commands;
+        Vector<UiTransform> transforms;
+        Vector<UiFilter> filters;
+        Vector<UiGradient> gradients;
+        void clear();
+        UiStream stream() const;
+    };
+
+    // A baked texture's span, in a stream of its own.
+    struct Bake {
+        Arrays arrays;
+        float origin[2] = {};
+        float scale = 1;
+        float clip[4] = {};  // the scissor it was made under, in units
+        bool pending = true; // to hand to the renderer at the next frame's end
+    };
+
     struct Texture {
         uint64_t id = 0;
         uint32_t generation = 0;
         uint32_t width = 0, height = 0;
         Vector<uint8_t> pixels;
+        Bake* bake = nullptr; // a baked texture's: it has no pixels
         bool released = false;
+    };
+
+    // Where the frame's arrays were when a layer was pushed; a span baked from it is what follows.
+    struct LayerMark {
+        uint32_t vertices, indices, commands, transforms, filters, gradients;
+        bool baked;
     };
 
     void send(const Texture& texture) const;
     void destroy(Texture* texture);
+    // The clip of the command recorded next, in viewport units.
+    void clip(float out[4]) const;
+    // Appends the mesh's geometry and a command of op; nullptr when it is not drawn, failed_ set when out of memory.
+    UiCommand* append(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, UiOp op);
+    // Appends a command with no geometry; nullptr when out of memory.
+    UiCommand* append(UiOp op);
+    // Moves what followed the top layer's push into bake; false when out of memory.
+    bool extract(const LayerMark& mark, Bake& bake);
+    void fit_bake(Texture& texture, const Mesh& mesh) const;
 
     Renderer* renderer_ = nullptr;
     Vector<Texture*> textures_; // live and released
@@ -99,9 +162,13 @@ class RmlRender final : public Rml::RenderInterface {
     float width_ = 0, height_ = 0;
     bool scissor_ = false;
     float scissor_rect_[4] = {};
-    Vector<UiVertex> vertices_;
-    Vector<uint16_t> indices_;
-    Vector<UiCommand> commands_;
+    Rml::Rectanglei scissor_region_; // in RmlUi's pixels
+    uint32_t transform_ = 0;         // the transform's in the frame's table, as UiCommand::transform
+    bool clip_mask_ = false;
+    bool reads_base_ = false;
+    Arrays frame_;
+    Vector<LayerMark> layers_;
+    Vector<UiBake> bakes_; // the frame's, handed over
 };
 
 } // namespace sonar::ui

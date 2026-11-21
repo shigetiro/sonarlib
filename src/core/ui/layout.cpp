@@ -22,6 +22,7 @@ constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.v
 // ---- Display ----
 constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.ui_scale"};
 constexpr const char* timing[] = {"sonar.video.pacing", "sonar.video.frame_limit", "sonar.video.interpolation"};
+constexpr const char* overlay[] = {"sonar.ui.effects"};
 
 // ---- Audio and input ----
 constexpr const char* sound[] = {"sonar.audio.volume"};
@@ -40,7 +41,7 @@ constexpr LayoutSection section(const char* title, const char* const (&keys)[N])
 constexpr LayoutSection picture[] = {section("Quality", quality), section("Edges and scaling", edges),
                                      section("Textures", textures), section("Light", light),
                                      section("Materials", materials)};
-constexpr LayoutSection display[] = {section("Window", window), section("Timing", timing)};
+constexpr LayoutSection display[] = {section("Window", window), section("Timing", timing), section("Overlay", overlay)};
 constexpr LayoutSection audio_input[] = {section("Sound", sound), section("Controllers", controllers)};
 constexpr LayoutSection console[] = {section("System menu", system_menu)};
 

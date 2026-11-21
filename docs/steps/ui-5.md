@@ -1,0 +1,67 @@
+# The overlay's step ui-5: the HUD, toasts, saves' pictures and the pad's glyphs
+
+A step of the overlay's work. Its row is in the table of steps in [roadmap.md](../roadmap.md#the-overlay-on-rmlui). It builds on [ui-4](ui-4.md)'s effects and finishes the mock the developer chose on 2026-11-20. It adds no API: what it adds is inside the `ui` module, its renderer, the platform layer, the card kit, and two settings.
+
+- **Does:** the rest of the mock: a corner HUD of the frame's statistics, toasts for what the overlay did, saves shown as cards with their pictures, and the gamepad's own glyphs in the hints.
+  - **The HUD,** `sonar.ui.hud`, off by default:
+    - **what it shows:** a small panel in the top right corner while the overlay is closed, as the mock has it: the frames a second and the frame's time, the GPU's time a frame and its share of the frame's interval, and the output's size, draw scale and antialiasing. For example, "**120** fps · 8.33 ms / GPU 0.81 ms · 1.6% / 2560×1369 · 1× · SMAA". Its look is the mock's: glass with a 10 px blur when `sonar.ui.effects` is on, a 1 px line, a radius of 10 and the mono face at 12 px; flat when the effects are off;
+    - **its text** comes from the frame records and the render stats the Statistics page reads, as averages over the last half second. It changes twice a second;
+    - **between changes,** the HUD's draw data is kept and drawn again, and RmlUi is not called. So the HUD's CPU cost is one RmlUi update and render every half second, and the draw of a kept stream each frame;
+    - **the GPU's time:** while the HUD shows, the sink times its presents with its GPU clock, as it does while dynamic resolution has a target. Through a flag inside the library, the clock runs while either wants it. The frame record's `gpu_ns`, always 0 so far, gets the latest timed present, so the Statistics page shows it too. With neither wanting it, the clock stops, as now;
+    - **where it's turned on:** the Statistics page's details have "Show the HUD", and the Display page's Overlay section has the setting. Opening the sheet hides the HUD and closing it shows it again.
+  - **Toasts,** `sonar.ui.toasts`, on by default:
+    - **what they look like:** a short message at the bottom centre, as the mock has it: the solid sheet color, a line, a radius of 12, the mock's shadow when the effects are on, and a colored dot (good, or warn for a failure). It slides up 20 px and fades in over 0.25 s, holds for 1.6 s, and fades out. A newer toast replaces the one showing;
+    - **what makes one:** the overlay's own actions. A setting applied ("Shadows on", with "at the next tick" for one that waits for it), an Undo ("Changes undone"), a page reset ("Page reset to defaults"), a save's export, import or removal ("Exported MemoryCard251", or its error), and the HUD turned on or off;
+    - **after the sheet closes,** a toast still showing finishes over the game. The hidden overlay draws it, as it draws the HUD, until it ends.
+  - **Saves' pictures:**
+    - **the cards:** the Saves page shows its saves as the mock's grid of cards, each at least 190 px wide. Each card has its picture in a 4:3 frame, its name in bold, and "port · play time · date" in the mono face. The chosen card has the accent border, and Export, Import and Remove stay in the details;
+    - **the picture** is the save's `image_rgba8`, made into a texture when the page builds. Its texture is released when the page closes. A save with no picture shows a plain frame with the page's icon;
+    - **the card kit fills it.** It decodes a file's banner when it writes the file's save: 96×32, C8 with its palette or RGB5A3. It finds the banner through `sl_card_graphics_layout` and decodes it with the GX formats' texture decoder, and the decoded banner becomes the save's picture. A file with no banner keeps none.
+  - **The pad's glyphs:**
+    - **in the hints:** while a gamepad drives the overlay, its hints show the pad's own glyphs for the face buttons and shoulders, as key caps;
+    - **the four families:** Xbox's A, B, Y, LB and RB; PlayStation's ✕, ○ and △, with L1 and R1, drawn from the icon font; Nintendo's B, A and X, with L and R, by the pad's labels; and the generic words of now (Bottom, Right, Top, L, R) for any other pad;
+    - **how the overlay learns the family:** the platform layer reads each pad's type and labels from SDL when it opens the pad (`SDL_GetGamepadType`, `SDL_GetGamepadButtonLabel`). The window keeps it with the device, and tells the overlay, through a call inside the library, the family of the pad whose event it hands on.
+  - **Hidden, it still does nothing:** with the HUD off and no toast showing, the hidden overlay does nothing and allocates nothing, as before (D52). With the HUD on, the hidden overlay draws the HUD. Like the shown sheet, the HUD is an exception to the rule that the library allocates nothing per presented frame, but only in the frames where its text changes.
+- **Why:** these are the parts of the mock that ui-1 to ui-4 left out. The HUD is what a player turns on to see what the enhancements cost on their host, without opening the sheet. Toasts say that a change took, which matters most for settings that wait for the next tick. A save is found by its picture faster than by its name. A pad's player reads their own buttons, not "Bottom". The HUD costs while it shows, so it has its off switch, as every enhancement has (sonarlib's rule). Toasts cost only for the seconds they show, but they have an off switch too, for a player or port who wants none.
+- **Not in this step:**
+  - toasts for a port's or a game's events, which need API (after 1.0's review, if a port asks);
+  - a hint while the overlay is closed: the mock's "F1 opens the overlay", which a port shows in its own way, from its menus;
+  - pictures for saves the card kit doesn't write;
+  - the icons' animation of a card file;
+  - glyphs for other pads' layouts beyond the four families;
+  - any change to a port.
+- **Files:**
+  - **the overlay:**
+    - `src/core/ui/overlay.cpp` and `.hpp`: the HUD, the toasts, the settings, the kept stream, and the pad's family;
+    - `src/core/ui/hud.cpp` and `.hpp`: the HUD's text and its averages;
+    - `src/core/ui/saves_page.cpp`: the cards and their textures;
+    - `src/core/ui/stats_page.cpp`: "Show the HUD", and the GPU's time;
+    - `src/core/ui/layout.cpp`: the Overlay section's two settings;
+    - `src/core/ui/rml/overlay.rml` and `overlay.rcss`: the HUD, the toast, and the cards;
+    - `src/core/ui/rml_render.cpp`: a save's texture;
+    - `tools/fonts/lucide_subset.py` and the font it makes: the PlayStation shapes;
+  - **the renderer:** `src/core/render/gpu_sink.cpp`: the clock while the HUD wants it;
+  - **the runtime:** `src/core/runtime/pacer.cpp`: the record's `gpu_ns`; `src/core/runtime/window.cpp`: the pad's family, handed to the overlay;
+  - **the platform layer:** `src/platform/include/platform/platform.hpp` and `sdl3/sdl3_platform.cpp`: the pad's family in its device's event;
+  - **the card kit:** `kits/card/src/card_store.cpp` and its CMake: the banner, decoded and given as the save's picture;
+  - **the docs:** [platform.md](../platform.md)'s Settings, for `sonar.ui.hud` and `sonar.ui.toasts`; the card kit's notes; [roadmap.md](../roadmap.md)'s row.
+- **Tests:**
+  - **`core_ui`:**
+    - **the HUD:** with `sonar.ui.hud` on, the hidden overlay records the HUD and nothing of the sheet. Its text is the records' averages. Between changes, the stream drawn is the kept one, and RmlUi is not called. Opening the sheet hides the HUD, and the effects off give it no blur;
+    - **toasts:** a setting changed, an Undo, a page reset and a save's export each give their toast. A toast's text and dot are right. A newer toast replaces the one showing. A toast ends after its time, shown or hidden, and with `sonar.ui.toasts` off there are none;
+    - **saves:** a save with a picture gives a card with a texture of the picture's size, and one with none gives the plain frame. The page closing releases the textures;
+    - **glyphs:** the hints for each family;
+    - **hidden:** with the HUD off and no toast showing, the hidden frame does nothing and allocates nothing, after a frame that showed both;
+    - **settings:** the two settings' registration, labels and costs.
+  - **`gpu_ui_renderer`:** a kept stream drawn again gives the same pixels.
+  - **`gpu_window`:** the HUD over a window's image, and its pixels against the image's where it isn't. The sink's clock runs while the HUD shows and stops when it goes.
+  - **the card kit's tests:** a file written with a C8 banner, and one with an RGB5A3 banner, give saves whose pictures are the banner's pixels. A file with no banner gives none.
+  - **the platform layer:** each SDL pad type maps to its family.
+- **Measure:**
+  - **hidden:** with the HUD off, the overlay costs what it did. Measured by the headless replay's instructions a tick (`perf/d16t/headless.sh`), against ui-4's, within its spread;
+  - **the HUD:** at 2560×1369, offscreen, over the town's picture, HUD on against HUD off, effects on and off:
+    - **its CPU cost:** instructions a frame (perf stat), the clock's polling thread included;
+    - **its GPU cost:** the GPU's time a frame, by timestamps (perf/gputs);
+    - these give `sonar.ui.hud` its cost band;
+  - **the shown sheet:** with the effects off, within ui-4's spread.
+- **Done when:** the tests and the gate pass, and both measures are in. The shots, checked by eye, show the HUD over the game with glass and flat, a toast, the Saves page's cards with a banner's picture, and the hints with each family's glyphs.

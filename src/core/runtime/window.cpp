@@ -168,6 +168,33 @@ constexpr sl_bloom bloom_levels[] = {SL_BLOOM_OFF, SL_BLOOM_FAINT, SL_BLOOM_SUBT
 constexpr uint32_t bloom_count = std::size(bloom_names);
 static_assert(std::size(bloom_levels) == bloom_count);
 
+// What the overlay shows for the choices, and what each costs the GPU, measured as docs/steps/ui-2.md says.
+constexpr sl_setting_cost cost_unknown = SL_SETTING_COST_UNKNOWN;
+constexpr sl_setting_cost cost_free = SL_SETTING_COST_FREE;
+constexpr sl_setting_cost cost_light = SL_SETTING_COST_LIGHT;
+constexpr sl_setting_cost cost_moderate = SL_SETTING_COST_MODERATE;
+constexpr sl_setting_cost cost_heavy = SL_SETTING_COST_HEAVY;
+constexpr sl_setting_cost cost_saves = SL_SETTING_COST_SAVES;
+constexpr const char* antialiasing_labels[] = {"Off", "SMAA", "SMAA ultra"};
+constexpr sl_setting_cost antialiasing_costs[] = {cost_free, cost_heavy, cost_heavy};
+constexpr const char* upscale_labels[] = {"Bilinear", "Point", "Sharp bilinear", "Area", "Bicubic", "FSR 1"};
+constexpr sl_setting_cost upscale_costs[] = {cost_free,     cost_free,     cost_free,
+                                             cost_moderate, cost_moderate, cost_moderate};
+constexpr const char* sharpen_labels[] = {"Off", "RCAS"};
+constexpr sl_setting_cost sharpen_costs[] = {cost_free, cost_moderate};
+constexpr const char* msaa_labels[] = {"Off", "2\u00d7", "4\u00d7", "8\u00d7"};
+constexpr sl_setting_cost msaa_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
+constexpr const char* anisotropy_labels[] = {"Off", "2\u00d7", "4\u00d7", "8\u00d7", "16\u00d7"};
+constexpr sl_setting_cost bloom_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
+static_assert(std::size(antialiasing_labels) == antialiasing_count &&
+              std::size(antialiasing_costs) == antialiasing_count);
+static_assert(std::size(upscale_labels) == upscale_count && std::size(upscale_costs) == upscale_count);
+static_assert(std::size(sharpen_labels) == sharpen_count && std::size(sharpen_costs) == sharpen_count);
+static_assert(std::size(msaa_labels) == msaa_count && std::size(msaa_costs) == msaa_count);
+static_assert(std::size(anisotropy_labels) == anisotropy_count);
+static_assert(std::size(bloom_costs) == bloom_count);
+constexpr const char* times = "\u00d7";
+
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
 constexpr const char* preset_names[] = {"original", "performance", "enhanced", "ultra", "custom"};
 constexpr uint32_t preset_count = std::size(preset_names);
@@ -203,6 +230,9 @@ constexpr PresetLevel preset_levels[] = {
     {{{video_key::supersampling, 2, nullptr}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "16x"}}},
 };
 static_assert(std::size(preset_levels) == preset_custom);
+// Original is the game's picture; performance only turns dynamic resolution on, which only lowers the resolution.
+constexpr sl_setting_cost preset_costs[] = {cost_free, cost_saves, cost_heavy, cost_heavy, cost_unknown};
+static_assert(std::size(preset_costs) == preset_count);
 
 // The fullscreen keys and the Alt keys, as HID usages.
 constexpr uint32_t key_return = 40;
@@ -231,9 +261,27 @@ void video_watch(void*, sl_setting setting) {
         windows->video_changed(setting);
 }
 
+// How the overlay shows a setting (sl_setting_desc's presentation): zeroed, as its names and numbers.
+struct Look {
+    const char* const* labels = nullptr;
+    sl_setting_cost cost = SL_SETTING_COST_UNKNOWN;
+    const sl_setting_cost* costs = nullptr;
+    const char* unit = nullptr;
+    const char* zero = nullptr;
+};
+
+void apply_look(sl_setting_desc& desc, const Look& look) {
+    desc.choice_labels = look.labels;
+    desc.gpu_cost = look.cost;
+    desc.choice_costs = look.costs;
+    desc.unit = look.unit;
+    desc.zero_label = look.zero;
+}
+
 sl_result register_choice(const char* key, const char* label, const char* const* names, uint32_t count,
-                          uint32_t default_index, const char* help = nullptr) {
+                          uint32_t default_index, const char* help = nullptr, const Look& look = {}) {
     sl_setting_desc desc{};
+    apply_look(desc, look);
     desc.key = key;
     desc.type = SL_SETTING_CHOICE;
     desc.apply = SL_SETTING_APPLY_FRAME;
@@ -247,8 +295,9 @@ sl_result register_choice(const char* key, const char* label, const char* const*
 }
 
 // Registers a video setting that is on or off.
-sl_result register_bool(const char* key, const char* label, const char* help, bool on = true) {
+sl_result register_bool(const char* key, const char* label, const char* help, bool on = true, const Look& look = {}) {
     sl_setting_desc desc{};
+    apply_look(desc, look);
     desc.key = key;
     desc.type = SL_SETTING_BOOL;
     desc.apply = SL_SETTING_APPLY_FRAME;
@@ -261,8 +310,9 @@ sl_result register_bool(const char* key, const char* label, const char* help, bo
 
 // Registers a video setting that is a whole number.
 sl_result register_int(const char* key, const char* label, const char* help, int64_t default_int, int64_t min_int,
-                       int64_t max_int) {
+                       int64_t max_int, const Look& look = {}) {
     sl_setting_desc desc{};
+    apply_look(desc, look);
     desc.key = key;
     desc.type = SL_SETTING_INT;
     desc.apply = SL_SETTING_APPLY_FRAME;
@@ -300,6 +350,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         desc.default_int = frame_limit;
         desc.min_int = 0;
         desc.max_int = max_frame_limit;
+        desc.unit = " Hz";
+        desc.zero_label = "Display";
         sl_setting setting;
         const sl_result result = sl_settings_register(&desc, &setting);
         if (result != SL_OK)
@@ -315,14 +367,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
     if (!sl_settings_find(video_key::widescreen).id) {
         const sl_result result =
             register_bool(video_key::widescreen, "Widescreen",
-                          "Widens the game to the window's shape; off keeps the console's 4:3, with bars at the sides");
+                          "Widens the game to the window's shape; off keeps the console's 4:3, with bars at the sides",
+                          true, Look{nullptr, cost_free});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::render_scale).id) {
-        const sl_result result =
-            register_int(video_key::render_scale, "Render scale",
-                         "0 follows the window's size; 1 is the console's resolution", 0, 0, max_render_scale);
+        const sl_result result = register_int(video_key::render_scale, "Render scale",
+                                              "0 follows the window's size; 1 is the console's resolution", 0, 0,
+                                              max_render_scale, {.cost = cost_heavy, .unit = times, .zero = "Window"});
         if (result != SL_OK)
             return result;
     }
@@ -330,39 +383,42 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         const sl_result result = register_bool(video_key::dynamic_resolution, "Dynamic resolution",
                                                "Lowers the resolution while the GPU cannot keep up with the display, "
                                                "and raises it back as it can, never above the render scale",
-                                               false);
+                                               false, {.cost = cost_saves});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::ui_scale).id) {
         const sl_result result = register_int(video_key::ui_scale, "UI scale",
                                               "The size of menus, text and HUD, in percent of the game's own",
-                                              max_ui_scale, min_ui_scale, max_ui_scale);
+                                              max_ui_scale, min_ui_scale, max_ui_scale, {.unit = "%"});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::antialiasing).id) {
         const sl_result result = register_choice(video_key::antialiasing, "Anti-aliasing", antialiasing_names,
-                                                 antialiasing_count, 0, "Smooths edges after the frame is drawn");
+                                                 antialiasing_count, 0, "Smooths edges after the frame is drawn",
+                                                 {.labels = antialiasing_labels, .costs = antialiasing_costs});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::upscale).id) {
         const sl_result result = register_choice(video_key::upscale, "Scaling filter", upscale_names, upscale_count, 0,
-                                                 "How the frame is scaled to the window's size");
+                                                 "How the frame is scaled to the window's size",
+                                                 {.labels = upscale_labels, .costs = upscale_costs});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::sharpen).id) {
         const sl_result result = register_choice(video_key::sharpen, "Sharpening", sharpen_names, sharpen_count, 0,
-                                                 "Sharpens the frame after it is scaled");
+                                                 "Sharpens the frame after it is scaled",
+                                                 {.labels = sharpen_labels, .costs = sharpen_costs});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::sharpness).id) {
         const sl_result result =
             register_int(video_key::sharpness, "Sharpness", "The strength of sharpening, in percent", default_sharpness,
-                         min_sharpness, max_sharpness);
+                         min_sharpness, max_sharpness, {.cost = cost_free, .unit = "%"});
         if (result != SL_OK)
             return result;
     }
@@ -370,14 +426,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         const sl_result result = register_int(
             video_key::supersampling, "Supersampling",
             "Draws the game at this many times the window's resolution a side and averages it down; 1 is off", 1, 1,
-            max_supersampling);
+            max_supersampling, {.cost = cost_heavy, .unit = times});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::msaa).id) {
         const sl_result result =
             register_choice(video_key::msaa, "Multisampling", msaa_names, msaa_count, 0,
-                            "Smooths the edges of shapes as they are drawn, with this many samples a pixel");
+                            "Smooths the edges of shapes as they are drawn, with this many samples a pixel",
+                            {.labels = msaa_labels, .costs = msaa_costs});
         if (result != SL_OK)
             return result;
     }
@@ -385,7 +442,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
         const sl_result result =
             register_bool(video_key::specialized_shaders, "Specialized shaders",
                           "Draws each material with a shader made for it, compiled in the background; off draws them "
-                          "all with one general shader, which costs the GPU more");
+                          "all with one general shader, which costs the GPU more",
+                          true, {.cost = cost_saves});
         if (result != SL_OK)
             return result;
     }
@@ -394,7 +452,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::exact_materials, "Exact materials",
                           "Computes each material's colors in the GameCube's 8-bit steps, as the original does; off "
                           "computes them in floats, which costs the GPU less and differs by a level or two",
-                          false);
+                          false, {.cost = cost_light});
         if (result != SL_OK)
             return result;
     }
@@ -403,7 +461,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::texture_packs, "Texture packs",
                           "Draws the game's textures from Dolphin texture packs in the textures folder, where one "
                           "holds them; off draws the original textures",
-                          false);
+                          false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
     }
@@ -412,14 +470,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             video_key::mipmaps, "Generated mipmaps",
             "Gives each texture made without smaller levels, the game's or a pack's, the rest of them, which far and "
             "slanted surfaces are drawn from: less shimmer, and less for the GPU to read; off draws them as they are",
-            false);
+            false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::anisotropy).id) {
         const sl_result result =
             register_choice(video_key::anisotropy, "Anisotropic filtering", anisotropy_names, anisotropy_count, 0,
-                            "Keeps textures sharp on surfaces seen at a slant, with up to this many samples a pixel");
+                            "Keeps textures sharp on surfaces seen at a slant, with up to this many samples a pixel",
+                            {.labels = anisotropy_labels, .cost = cost_free});
         if (result != SL_OK)
             return result;
     }
@@ -428,14 +487,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_int(video_key::lod_bias, "LOD bias",
                          "Moves which of a texture's levels is drawn, in hundredths of a level: below 0 sharper, "
                          "above 0 softer",
-                         0, -max_lod_bias, max_lod_bias);
+                         0, -max_lod_bias, max_lod_bias, {.cost = cost_free});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::bloom).id) {
         const sl_result result =
             register_choice(video_key::bloom, "Bloom", bloom_names, bloom_count, 0,
-                            "Makes the scene's bright parts glow into what is around them, by this much");
+                            "Makes the scene's bright parts glow into what is around them, by this much",
+                            {.cost = cost_heavy, .costs = bloom_costs});
         if (result != SL_OK)
             return result;
     }
@@ -444,7 +504,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::ambient_occlusion, "Ambient occlusion",
                           "Darkens the scene's corners and creases and the ground under things, where less light "
                           "would reach",
-                          false);
+                          false, {.cost = cost_heavy});
         if (result != SL_OK)
             return result;
     }
@@ -453,7 +513,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::pixel_lighting, "Per-pixel lighting",
                           "Lights each pixel by the game's own lights, where the original lights each corner of a "
                           "shape and blends between them; smoother highlights and spots, for a little more GPU",
-                          false);
+                          false, {.cost = cost_moderate});
         if (result != SL_OK)
             return result;
     }
@@ -462,7 +522,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::made_normals, "Made normals",
                           "Gives shapes the game made without a surface direction one made from their triangles, "
                           "for per-pixel lighting to light them by; applies to shapes made after it is turned on",
-                          false);
+                          false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
     }
@@ -471,7 +531,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
             register_bool(video_key::added_lights, "Added lights",
                           "Glowing things light what is around them: a lamp, a window by night, a fire; applies to "
                           "textures and shapes made after it is turned on",
-                          false);
+                          false, {.cost = cost_moderate});
         if (result != SL_OK)
             return result;
     }
@@ -490,6 +550,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
     desc.choices = preset_names;
     desc.choice_count = preset_count;
     desc.default_int = 0;
+    desc.gpu_cost = cost_heavy;
+    desc.choice_costs = preset_costs;
     sl_setting setting;
     return sl_settings_register(&desc, &setting);
 }

@@ -794,7 +794,13 @@ void Overlay::write_popup() {
         std::snprintf(head, sizeof head, "<div class=\"opt%s%s\" id=\"pick-%u\" data-act=\"pick\" data-v=\"%u\">",
                       i == at ? " on" : "", i == popup_focus_ ? " focus" : "", i, i);
         markup += head;
-        choice_label(label, sizeof label, sl_settings_choice_name(setting, i));
+        // Each choice's own cost, when the setting gives one: a dot floated to the list's right edge, so it comes
+        // before the label.
+        if (const char* cls = cost_class(sl_settings_get_cost(setting, i))) {
+            std::snprintf(head, sizeof head, "<span id=\"pick-%u-cost\" class=\"cost %s\"></span>", i, cls);
+            markup += head;
+        }
+        choice_text(label, sizeof label, setting, i);
         scratch_.clear();
         if (append_escaped(scratch_, label))
             markup.append(scratch_.c_str(), scratch_.size());

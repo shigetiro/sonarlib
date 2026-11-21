@@ -870,6 +870,8 @@ sl_result sl_audio_settings_bind(void) {
         desc.default_int = 100;
         desc.min_int = 0;
         desc.max_int = 100;
+        desc.unit = "%";
+        desc.zero_label = "Muted";
         sl_setting setting;
         if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
             return result;

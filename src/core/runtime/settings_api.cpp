@@ -208,6 +208,20 @@ bool settings_default_text(sl_setting setting, char* out, size_t capacity) {
     return true;
 }
 
+bool settings_default_number(sl_setting setting, int64_t& i, double& f) {
+    i = 0;
+    f = 0.0;
+    if (!sl_is_initialized())
+        return false;
+    std::lock_guard lock(state().mutex);
+    Settings::Value value;
+    if (!state().settings.fallback(setting.id, value))
+        return false;
+    i = value.i;
+    f = value.f;
+    return true;
+}
+
 const char* settings_check_text(std::string_view key, std::string_view text) {
     std::lock_guard lock(state().mutex);
     return state().settings.check_text(key, text);
@@ -304,6 +318,35 @@ const char* sl_settings_choice_name(sl_setting setting, uint32_t index) {
         return nullptr;
     std::lock_guard lock(state().mutex);
     return state().settings.choice_name(setting.id, index);
+}
+
+const char* sl_settings_choice_label(sl_setting setting, uint32_t index) {
+    if (!sl_is_initialized())
+        return nullptr;
+    std::lock_guard lock(state().mutex);
+    return state().settings.choice_label(setting.id, index);
+}
+
+sl_setting_cost sl_settings_get_cost(sl_setting setting, uint32_t index) {
+    sl_setting_cost cost = SL_SETTING_COST_UNKNOWN;
+    if (!sl_is_initialized())
+        return cost;
+    std::lock_guard lock(state().mutex);
+    return state().settings.cost(setting.id, index, cost) ? cost : SL_SETTING_COST_UNKNOWN;
+}
+
+const char* sl_settings_get_unit(sl_setting setting) {
+    if (!sl_is_initialized())
+        return nullptr;
+    std::lock_guard lock(state().mutex);
+    return state().settings.unit(setting.id);
+}
+
+const char* sl_settings_get_zero_label(sl_setting setting) {
+    if (!sl_is_initialized())
+        return nullptr;
+    std::lock_guard lock(state().mutex);
+    return state().settings.zero_label(setting.id);
 }
 
 int sl_settings_get_bool(sl_setting setting) { return get_value(setting, SL_SETTING_BOOL).i != 0; }

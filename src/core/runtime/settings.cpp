@@ -46,6 +46,40 @@ bool collide(std::string_view a, std::string_view b) {
     return longer.substr(0, shorter.size()) == shorter && longer[shorter.size()] == '.';
 }
 
+// A presentation text: NULL or "" for none, otherwise at most SL_SETTINGS_MAX_LABEL bytes.
+bool label_fits(const char* text) { return !text || std::strlen(text) <= SL_SETTINGS_MAX_LABEL; }
+
+bool cost_valid(sl_setting_cost cost) { return cost >= SL_SETTING_COST_UNKNOWN && cost <= SL_SETTING_COST_SAVES; }
+
+// Why the overlay's presentation fields cannot be registered, or nullptr.
+const char* check_presentation(const sl_setting_desc& desc) {
+    if (!cost_valid(desc.gpu_cost))
+        return "unknown gpu_cost";
+    if (desc.type != SL_SETTING_CHOICE && (desc.choice_labels || desc.choice_costs))
+        return "choice_labels and choice_costs are for a choice setting";
+    for (uint32_t i = 0; desc.choice_labels && i < desc.choice_count; ++i)
+        if (!desc.choice_labels[i] || !desc.choice_labels[i][0] || !label_fits(desc.choice_labels[i]))
+            return "each choice label is 1 to SL_SETTINGS_MAX_LABEL bytes";
+    for (uint32_t i = 0; desc.choice_costs && i < desc.choice_count; ++i)
+        if (!cost_valid(desc.choice_costs[i]))
+            return "unknown choice cost";
+    const bool number = desc.type == SL_SETTING_INT || desc.type == SL_SETTING_FLOAT;
+    const bool has_unit = desc.unit && desc.unit[0], has_zero = desc.zero_label && desc.zero_label[0];
+    if (!number && (has_unit || has_zero))
+        return "unit and zero_label are for an int or float setting";
+    if (!label_fits(desc.unit) || !label_fits(desc.zero_label))
+        return "a unit or zero label is over SL_SETTINGS_MAX_LABEL bytes";
+    if (has_zero) {
+        const bool holds_zero =
+            desc.type == SL_SETTING_INT
+                ? (desc.min_int == 0 && desc.max_int == 0) || (desc.min_int <= 0 && desc.max_int >= 0)
+                : (desc.min_float == 0.0 && desc.max_float == 0.0) || (desc.min_float <= 0.0 && desc.max_float >= 0.0);
+        if (!holds_zero)
+            return "zero_label on a range without 0";
+    }
+    return nullptr;
+}
+
 // Why the descriptor cannot be registered, or nullptr. The key is checked separately.
 const char* check_desc(const sl_setting_desc& desc) {
     if (desc.apply < SL_SETTING_APPLY_NOW || desc.apply > SL_SETTING_APPLY_FRAME)
@@ -83,6 +117,12 @@ const char* check_desc(const sl_setting_desc& desc) {
         return desc.default_int >= 0 && desc.default_int < desc.choice_count ? nullptr : "default is not a choice";
     }
     return "unknown type";
+}
+
+// The descriptor's own checks, then its presentation's.
+const char* check_all(const sl_setting_desc& desc) {
+    const char* why = check_desc(desc);
+    return why ? why : check_presentation(desc);
 }
 
 } // namespace
@@ -186,6 +226,29 @@ const char* Settings::choice_name(uint32_t id, uint32_t index) const {
                                                                                    : nullptr;
 }
 
+const char* Settings::choice_label(uint32_t id, uint32_t index) const {
+    const Slot* slot = registered_slot(id);
+    return slot && index < slot->choice_labels.size() ? slot->choice_labels[index].c_str() : nullptr;
+}
+
+bool Settings::cost(uint32_t id, uint32_t index, sl_setting_cost& out) const {
+    const Slot* slot = registered_slot(id);
+    if (!slot)
+        return false;
+    out = index < slot->choice_costs.size() ? slot->choice_costs[index] : slot->cost;
+    return true;
+}
+
+const char* Settings::unit(uint32_t id) const {
+    const Slot* slot = registered_slot(id);
+    return slot ? slot->unit.c_str() : nullptr;
+}
+
+const char* Settings::zero_label(uint32_t id) const {
+    const Slot* slot = registered_slot(id);
+    return slot ? slot->zero_label.c_str() : nullptr;
+}
+
 bool Settings::reserve_lists() {
     const size_t needed = size_t{slots_.slot_count()} + 1;
     for (size_t mode = 0; mode < mode_count; ++mode)
@@ -199,7 +262,7 @@ sl_result Settings::declare(const sl_setting_desc& desc, uint32_t& id) {
     const std::string_view key = desc.key ? desc.key : "";
     const char* why = check_key(key);
     if (!why)
-        why = check_desc(desc);
+        why = check_all(desc);
     const uint32_t existing = find_any(key);
     if (!why && existing && slots_.get(existing)->registered())
         why = "the key is already registered";
@@ -221,14 +284,34 @@ sl_result Settings::declare(const sl_setting_desc& desc, uint32_t& id) {
     // Everything that allocates comes before the slot counts as registered.
     if (!slot.label.assign(desc.label ? desc.label : "") || !slot.help.assign(desc.help ? desc.help : "") ||
         !slot.fallback.s.assign(desc.type == SL_SETTING_STRING && desc.default_string ? desc.default_string : "") ||
-        !slot.current.s.reserve(slot.fallback.s.size()) || !slot.choices.reserve(desc.choice_count))
+        !slot.current.s.reserve(slot.fallback.s.size()) || !slot.choices.reserve(desc.choice_count) ||
+        !slot.unit.assign(desc.unit ? desc.unit : "") ||
+        !slot.zero_label.assign(desc.zero_label ? desc.zero_label : ""))
         return SL_ERROR_OUT_OF_MEMORY;
+    const bool choice = desc.type == SL_SETTING_CHOICE;
     slot.choices.clear();
-    for (uint32_t i = 0; desc.type == SL_SETTING_CHOICE && i < desc.choice_count; ++i) {
+    slot.choice_labels.clear();
+    slot.choice_costs.clear();
+    if (choice && ((desc.choice_labels && !slot.choice_labels.reserve(desc.choice_count)) ||
+                   (desc.choice_costs && !slot.choice_costs.reserve(desc.choice_count))))
+        return SL_ERROR_OUT_OF_MEMORY;
+    for (uint32_t i = 0; choice && i < desc.choice_count; ++i) {
         String* name = slot.choices.emplace_back();
         if (!name || !name->assign(desc.choices[i]))
             return SL_ERROR_OUT_OF_MEMORY;
+        if (desc.choice_labels) {
+            String* label = slot.choice_labels.emplace_back();
+            if (!label || !label->assign(desc.choice_labels[i]))
+                return SL_ERROR_OUT_OF_MEMORY;
+        }
+        if (desc.choice_costs) {
+            sl_setting_cost* cost = slot.choice_costs.emplace_back();
+            if (!cost)
+                return SL_ERROR_OUT_OF_MEMORY;
+            *cost = desc.choice_costs[i];
+        }
     }
+    slot.cost = desc.gpu_cost;
     slot.apply = desc.apply;
     slot.flags = desc.flags;
     const bool int_bounded = desc.min_int != 0 || desc.max_int != 0;

@@ -43,6 +43,10 @@ class Settings {
     bool info(uint32_t id, sl_setting_info& out) const;
     // A CHOICE setting's name, or null.
     const char* choice_name(uint32_t id, uint32_t index) const;
+    const char* choice_label(uint32_t id, uint32_t index) const;
+    bool cost(uint32_t id, uint32_t index, sl_setting_cost& out) const;
+    const char* unit(uint32_t id) const;
+    const char* zero_label(uint32_t id) const;
 
     // The value in effect. False for an id that names no registered setting.
     bool current(uint32_t id, Value& out) const;
@@ -113,6 +117,12 @@ class Settings {
         String label;
         String help;
         Vector<String> choices;
+        // The overlay's presentation.
+        Vector<String> choice_labels; // empty when the descriptor gave none
+        Vector<sl_setting_cost> choice_costs;
+        sl_setting_cost cost = SL_SETTING_COST_UNKNOWN;
+        String unit;
+        String zero_label;
         int64_t min_i = 0, max_i = 0;
         double min_f = 0.0, max_f = 0.0;
         // Values.
@@ -194,6 +204,8 @@ bool settings_default_int(sl_setting setting, int64_t* out);
 // A registered setting's default as the overlay shows it: "On" or "Off", a number, a choice's name or a string in
 // quotes, cut to fit `capacity`. False for an id that names no registered setting, `out` then "". Any thread.
 bool settings_default_text(sl_setting setting, char* out, size_t capacity);
+// A setting's default as a number: a BOOL's, INT's or CHOICE's in `i` (a choice's index), a FLOAT's in `f`.
+bool settings_default_number(sl_setting setting, int64_t& i, double& f);
 // Settings::check_text on the library's store; "not a registered setting" for a key no one registered.
 const char* settings_check_text(std::string_view key, std::string_view text);
 // Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with

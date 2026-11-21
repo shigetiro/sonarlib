@@ -174,9 +174,13 @@ void setting_toggle(sl_setting setting);
 void setting_step(sl_setting setting, int direction);
 void setting_slide(sl_setting setting, float fraction);
 bool setting_commit(sl_setting setting, const char* text);
-// The setting's choices, by name in the sheet's way: the first letter in capitals and '_' as a space.
+// The setting's choices, each by its label, or by its name in the sheet's way when its descriptor gave none: the
+// first letter in capitals and '_' as a space.
 uint32_t setting_choice_count(sl_setting setting);
-void choice_label(char* out, size_t capacity, const char* name);
+void choice_text(char* out, size_t capacity, sl_setting setting, uint32_t index);
+// A cost's class and word for the sheet ("cost-heavy", "Heavy"); nullptr for SL_SETTING_COST_UNKNOWN.
+const char* cost_class(sl_setting_cost cost);
+const char* cost_word(sl_setting_cost cost);
 // True when the setting's control is a select, whose list opens over the page.
 bool setting_is_select(sl_setting setting);
 // True when it is a text or number field.

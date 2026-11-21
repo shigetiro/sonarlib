@@ -38,11 +38,23 @@ bool segmented(sl_setting setting, const sl_setting_info& info) {
     if (info.choice_count == 0 || info.choice_count > max_segments)
         return false;
     size_t length = 0;
+    char label[SL_SETTINGS_MAX_KEY * 2];
     for (uint32_t i = 0; i < info.choice_count; ++i) {
-        const char* name = sl_settings_choice_name(setting, i);
-        length += name ? std::strlen(name) : 0;
+        choice_text(label, sizeof label, setting, i);
+        length += std::strlen(label);
     }
     return length <= max_segment_text;
+}
+
+// The sheet's way with a choice's name: the first letter in capitals and '_' as a space.
+void name_label(char* out, size_t capacity, const char* name) {
+    if (!capacity)
+        return;
+    std::snprintf(out, capacity, "%s", name ? name : "");
+    for (char* c = out; *c; ++c)
+        if (*c == '_')
+            *c = ' ';
+    out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
 }
 
 // A float as "%.3f" without its trailing zeros.
@@ -59,15 +71,33 @@ void float_text(char* out, size_t capacity, double value) {
         std::snprintf(out, capacity, "0");
 }
 
+// An INT's or FLOAT's value as the sheet shows it: its zero's label for 0, else the number and its unit. `plain`
+// gives the number alone, for a field whose text is edited.
+void number_text(char* out, size_t capacity, sl_setting setting, bool is_int, int64_t i, double f, bool plain) {
+    const bool zero = is_int ? i == 0 : f == 0.0;
+    const char* zero_label = plain ? nullptr : sl_settings_get_zero_label(setting);
+    if (zero && zero_label && zero_label[0]) {
+        std::snprintf(out, capacity, "%s", zero_label);
+        return;
+    }
+    char number[64];
+    if (is_int)
+        std::snprintf(number, sizeof number, "%" PRId64, i);
+    else
+        float_text(number, sizeof number, f);
+    const char* unit = plain ? nullptr : sl_settings_get_unit(setting);
+    std::snprintf(out, capacity, "%s%s", number, unit ? unit : "");
+}
+
 // The setting's target as its row shows it.
-void value_text(char* out, size_t capacity, sl_setting setting, const sl_setting_info& info) {
+void value_text(char* out, size_t capacity, sl_setting setting, const sl_setting_info& info, bool plain = false) {
     switch (info.type) {
     case SL_SETTING_BOOL: std::snprintf(out, capacity, "%s", info.target_int ? "On" : "Off"); break;
-    case SL_SETTING_INT: std::snprintf(out, capacity, "%" PRId64, info.target_int); break;
-    case SL_SETTING_FLOAT: float_text(out, capacity, info.target_float); break;
-    case SL_SETTING_CHOICE:
-        choice_label(out, capacity, sl_settings_choice_name(setting, static_cast<uint32_t>(info.target_int)));
+    case SL_SETTING_INT:
+    case SL_SETTING_FLOAT:
+        number_text(out, capacity, setting, info.type == SL_SETTING_INT, info.target_int, info.target_float, plain);
         break;
+    case SL_SETTING_CHOICE: choice_text(out, capacity, setting, static_cast<uint32_t>(info.target_int)); break;
     case SL_SETTING_STRING:
         if (sl_settings_get_string(setting, out, capacity, nullptr) != SL_OK && capacity)
             out[0] = '\0';
@@ -92,7 +122,7 @@ void write_control(Markup& m, sl_setting setting, const sl_setting_info& info, c
         if (segmented(setting, info)) {
             m.raw("<div class=\"seg\">");
             for (uint32_t i = 0; i < info.choice_count; ++i) {
-                choice_label(value, sizeof value, sl_settings_choice_name(setting, i));
+                choice_text(value, sizeof value, setting, i);
                 m.format("<div class=\"opt%s\" id=\"seg-%s-%u\" data-act=\"choice\" data-v=\"%s:%u\">",
                          static_cast<int64_t>(i) == info.target_int ? " on" : "", row, i, row, i);
                 m.text(value);
@@ -127,7 +157,7 @@ void write_control(Markup& m, sl_setting setting, const sl_setting_info& info, c
         [[fallthrough]];
     }
     case SL_SETTING_STRING:
-        value_text(value, sizeof value, setting, info);
+        value_text(value, sizeof value, setting, info, true);
         m.format("<input type=\"text\" class=\"field%s\" id=\"in-%s\" data-field=\"set:%u\" value=\"",
                  info.type == SL_SETTING_STRING ? "" : " num", row, setting.id);
         m.text(value);
@@ -378,14 +408,34 @@ uint32_t setting_choice_count(sl_setting setting) {
     return visible_info(setting, info) && info.type == SL_SETTING_CHOICE ? info.choice_count : 0;
 }
 
-void choice_label(char* out, size_t capacity, const char* name) {
-    if (!capacity)
-        return;
-    std::snprintf(out, capacity, "%s", name ? name : "");
-    for (char* c = out; *c; ++c)
-        if (*c == '_')
-            *c = ' ';
-    out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
+void choice_text(char* out, size_t capacity, sl_setting setting, uint32_t index) {
+    const char* label = sl_settings_choice_label(setting, index);
+    if (label && capacity)
+        std::snprintf(out, capacity, "%s", label);
+    else
+        name_label(out, capacity, sl_settings_choice_name(setting, index));
+}
+
+const char* cost_class(sl_setting_cost cost) {
+    switch (cost) {
+    case SL_SETTING_COST_FREE: return "cost-free";
+    case SL_SETTING_COST_LIGHT: return "cost-light";
+    case SL_SETTING_COST_MODERATE: return "cost-moderate";
+    case SL_SETTING_COST_HEAVY: return "cost-heavy";
+    case SL_SETTING_COST_SAVES: return "cost-saves";
+    default: return nullptr;
+    }
+}
+
+const char* cost_word(sl_setting_cost cost) {
+    switch (cost) {
+    case SL_SETTING_COST_FREE: return "Free";
+    case SL_SETTING_COST_LIGHT: return "Light";
+    case SL_SETTING_COST_MODERATE: return "Moderate";
+    case SL_SETTING_COST_HEAVY: return "Heavy";
+    case SL_SETTING_COST_SAVES: return "Saves GPU time";
+    default: return nullptr;
+    }
 }
 
 bool setting_is_select(sl_setting setting) {
@@ -413,11 +463,35 @@ bool write_details(String& out, sl_setting setting) {
     const char* applies = info.apply == SL_SETTING_APPLY_TICK    ? "At the next tick, recorded in replays"
                           : info.apply == SL_SETTING_APPLY_FRAME ? "At the next frame"
                                                                  : "Now";
-    char fallback[256], label[256];
-    (void)settings_default_text(setting, fallback, sizeof fallback);
-    if (info.type == SL_SETTING_CHOICE) {
-        choice_label(label, sizeof label, fallback);
-        std::memcpy(fallback, label, sizeof fallback);
+    char fallback[256];
+    int64_t default_i = 0;
+    double default_f = 0.0;
+    switch (info.type) {
+    case SL_SETTING_CHOICE:
+    case SL_SETTING_INT:
+    case SL_SETTING_FLOAT:
+        (void)settings_default_number(setting, default_i, default_f);
+        if (info.type == SL_SETTING_CHOICE)
+            choice_text(fallback, sizeof fallback, setting, static_cast<uint32_t>(default_i));
+        else
+            number_text(fallback, sizeof fallback, setting, info.type == SL_SETTING_INT, default_i, default_f, false);
+        break;
+    default: (void)settings_default_text(setting, fallback, sizeof fallback); break;
+    }
+    // Its cost: a choice's current choice's, a number's at the top of its range, a switch's when on.
+    const sl_setting_cost cost =
+        sl_settings_get_cost(setting, info.type == SL_SETTING_CHOICE ? static_cast<uint32_t>(info.target_int) : 0);
+    const char* cost_cls = cost_class(cost);
+    char cost_text[64] = "";
+    if (cost_cls) {
+        const bool number = info.type == SL_SETTING_INT || info.type == SL_SETTING_FLOAT;
+        const bool saves = cost == SL_SETTING_COST_SAVES;
+        const char* word = cost_word(cost);
+        if (number && !saves)
+            std::snprintf(cost_text, sizeof cost_text, "Up to %c%s", std::tolower(static_cast<unsigned char>(word[0])),
+                          word + 1);
+        else
+            std::snprintf(cost_text, sizeof cost_text, "%s%s", word, info.type == SL_SETTING_BOOL ? " when on" : "");
     }
     bool ok = out.append("<h3>") && append_escaped(out, info.label[0] ? info.label : info.key) &&
               out.append("</h3><div id=\"detail-key\">") && append_escaped(out, info.key) && out.append("</div>");
@@ -425,8 +499,13 @@ bool write_details(String& out, sl_setting setting) {
         ok = out.append("<div id=\"detail-help\">") && append_escaped(out, info.help) && out.append("</div>");
     return ok &&
            out.append("<div class=\"facts\"><div class=\"fact\"><div class=\"k\">Applies</div><div class=\"v\">") &&
-           out.append(applies) &&
-           out.append("</div></div><div class=\"fact\"><div class=\"k\">Default</div><div class=\"v\">") &&
+           out.append(applies) && out.append("</div></div>") &&
+           (!cost_cls ||
+            (out.append("<div class=\"fact\" id=\"detail-cost\"><div class=\"k\">GPU cost</div><div class=\"v\">"
+                        "<span id=\"detail-cost-dot\" class=\"cost ") &&
+             out.append(cost_cls) && out.append("\"></span>") && out.append(cost_text) &&
+             out.append("</div></div>"))) &&
+           out.append("<div class=\"fact\"><div class=\"k\">Default</div><div class=\"v\">") &&
            append_escaped(out, fallback) && out.append("</div></div></div>");
 }
 

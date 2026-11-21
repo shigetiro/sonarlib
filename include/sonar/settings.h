@@ -67,6 +67,20 @@ typedef enum sl_setting_apply {
 #define SL_SETTING_HIDDEN 0x1u    /* not shown in the overlay */
 #define SL_SETTING_TRANSIENT 0x2u /* never written to the file */
 
+/* What a setting costs the GPU, as the overlay shows it: measured on a scene against the same scene with the
+   setting off, as a share of the frame's GPU time. */
+typedef enum sl_setting_cost {
+    SL_SETTING_COST_UNKNOWN = 0,  /* not given: the overlay shows none */
+    SL_SETTING_COST_FREE = 1,     /* under 10% */
+    SL_SETTING_COST_LIGHT = 2,    /* 10% to 30% */
+    SL_SETTING_COST_MODERATE = 3, /* 30% to 100% */
+    SL_SETTING_COST_HEAVY = 4,    /* 100% and over: the frame's GPU time at least doubles */
+    SL_SETTING_COST_SAVES = 5     /* lowers the GPU's time */
+} sl_setting_cost;
+
+/* The most bytes of a choice's label, a unit or a zero's label, without the NUL. */
+#define SL_SETTINGS_MAX_LABEL 63
+
 /* A zeroed field means its documented default. */
 typedef struct sl_setting_desc {
     const char* key;      /* required */
@@ -90,6 +104,19 @@ typedef struct sl_setting_desc {
     /* CHOICE: the names as the file spells them, bare keys, 1 to SL_SETTINGS_MAX_CHOICES of them. */
     const char* const* choices;
     uint32_t choice_count;
+    /* How the overlay presents it. Zeroed, each shows as before. */
+    /* CHOICE: choice_count labels as shown, any text of 1 to SL_SETTINGS_MAX_LABEL bytes; NULL shows each name
+       with its first letter in capitals and '_' as a space. */
+    const char* const* choice_labels;
+    /* What it costs the GPU: a BOOL's when on, an INT's or FLOAT's at the top of its range, a CHOICE's at its
+       heaviest choice. */
+    sl_setting_cost gpu_cost;
+    /* CHOICE: choice_count costs, each choice's own; NULL gives each choice gpu_cost. */
+    const sl_setting_cost* choice_costs;
+    /* INT and FLOAT: text after each value as it is, "%" for "50%" and " Hz" for "60 Hz"; NULL for none. */
+    const char* unit;
+    /* INT and FLOAT whose range holds 0: the text shown for 0 in place of the number, such as "Window". */
+    const char* zero_label;
 } sl_setting_desc;
 
 /* Registers a setting and adopts any value the file or the command line holds for it, logging a warning and
@@ -135,6 +162,18 @@ SL_API sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info)
 /* A CHOICE setting's index-th name as the file spells it, valid until sl_shutdown; NULL for any other setting or
    an index out of range. Any thread. */
 SL_API const char* sl_settings_choice_name(sl_setting setting, uint32_t index);
+
+/* How the overlay presents a setting, as its descriptor gave it. Any thread. */
+/* A CHOICE setting's index-th label, valid until sl_shutdown; NULL when its descriptor gave none, for any other
+   setting or an index out of range. */
+SL_API const char* sl_settings_choice_label(sl_setting setting, uint32_t index);
+/* What it costs the GPU: a CHOICE setting's index-th choice's when its descriptor gave choice_costs and index is
+   in range, otherwise its gpu_cost. SL_SETTING_COST_UNKNOWN for an invalid handle. */
+SL_API sl_setting_cost sl_settings_get_cost(sl_setting setting, uint32_t index);
+/* Its unit and its zero's label, valid until sl_shutdown; "" when the descriptor gave none, NULL for an invalid
+   handle. */
+SL_API const char* sl_settings_get_unit(sl_setting setting);
+SL_API const char* sl_settings_get_zero_label(sl_setting setting);
 
 /* The value in effect. A wrong type or an invalid handle asserts in debug builds and returns zero. Any thread. */
 SL_API int sl_settings_get_bool(sl_setting setting);

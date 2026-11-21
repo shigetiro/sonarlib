@@ -1295,6 +1295,100 @@ TEST_CASE("sonarlib's settings pages follow the layout") {
     CHECK(!Library::has(Library::row(bloom).c_str()));
 }
 
+TEST_CASE("a setting's labels, unit, zero's label and GPU cost show in its row and its details") {
+    Library library;
+    const char* const levels[] = {"off", "smaa", "smaa_ultra"};
+    const char* const level_labels[] = {"Off", "SMAA", "SMAA ultra"};
+    const sl_setting_cost level_costs[] = {SL_SETTING_COST_FREE, SL_SETTING_COST_MODERATE, SL_SETTING_COST_HEAVY};
+    sl_setting_desc desc{};
+    desc.key = "port.aa";
+    desc.type = SL_SETTING_CHOICE;
+    desc.label = "Anti-aliasing";
+    desc.choices = levels;
+    desc.choice_count = 3;
+    desc.choice_labels = level_labels;
+    desc.choice_costs = level_costs;
+    const sl_setting aa = add_setting(desc);
+    const char* const filter_labels[] = {"Sq", "Ci", "Tri", "Hex", "Star"};
+    desc = {};
+    desc.key = "port.filter";
+    desc.type = SL_SETTING_CHOICE;
+    desc.label = "Filter";
+    desc.choices = shapes;
+    desc.choice_count = 5;
+    desc.choice_labels = filter_labels;
+    desc.default_int = 1;
+    desc.gpu_cost = SL_SETTING_COST_LIGHT;
+    const sl_setting filter = add_setting(desc);
+    desc = {};
+    desc.key = "port.limit";
+    desc.type = SL_SETTING_INT;
+    desc.label = "Limit";
+    desc.max_int = 500;
+    desc.default_int = 60;
+    desc.unit = " Hz";
+    desc.zero_label = "Display";
+    desc.gpu_cost = SL_SETTING_COST_HEAVY;
+    const sl_setting limit = add_setting(desc);
+    desc = {};
+    desc.key = "port.fast";
+    desc.type = SL_SETTING_BOOL;
+    desc.label = "Fast";
+    desc.gpu_cost = SL_SETTING_COST_SAVES;
+    const sl_setting fast = add_setting(desc);
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    const sl_ui_item items[] = {{SL_UI_ITEM_SETTING, "port.aa"},
+                                {SL_UI_ITEM_SETTING, "port.filter"},
+                                {SL_UI_ITEM_SETTING, "port.limit"},
+                                {SL_UI_ITEM_SETTING, "port.fast"},
+                                {SL_UI_ITEM_SETTING, "port.flag"}};
+    const sl_ui_page page = add_items_page("Look", items, 5);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    library.click(nav(page));
+
+    // Labels in a segmented control; the current choice's cost in the details.
+    const std::string aa_row = Library::row(aa);
+    CHECK_EQ(Library::text(("seg-" + aa_row + "-1").c_str()), "SMAA");
+    CHECK_EQ(Library::text(("seg-" + aa_row + "-2").c_str()), "SMAA ultra");
+    library.click(aa_row, 0.05f);
+    CHECK(Library::text("details").find("Free") != std::string::npos);
+    CHECK(Library::has_class("detail-cost-dot", "cost-free"));
+    library.click("seg-" + aa_row + "-2");
+    library.frame();
+    CHECK(Library::has_class("detail-cost-dot", "cost-heavy"));
+    CHECK(Library::text("detail-cost").find("Heavy") != std::string::npos);
+    CHECK(Library::text("details").find("Default") != std::string::npos);
+
+    // Labels in a select and its list, each choice's dot after it.
+    const std::string filter_row = Library::row(filter);
+    CHECK(Library::text(("sel-" + filter_row).c_str()).find("Ci") != std::string::npos);
+    library.click("sel-" + filter_row);
+    REQUIRE(Library::has("pick-3"));
+    CHECK_EQ(Library::text("pick-3"), "Hex");
+    CHECK(Library::has_class("pick-3-cost", "cost-light"));
+    library.click("pick-3");
+    CHECK_EQ(sl_settings_get_choice(filter), 3u);
+
+    // A number: its unit, its zero's label, "Up to" and the default with its unit.
+    const std::string limit_row = Library::row(limit);
+    CHECK(Library::text(limit_row.c_str()).find("60 Hz") != std::string::npos);
+    library.click(limit_row, 0.05f);
+    CHECK(Library::text("detail-cost").find("Up to heavy") != std::string::npos);
+    CHECK(Library::text("details").find("60 Hz") != std::string::npos);
+    REQUIRE_EQ(sl_settings_set_int(limit, 0), SL_OK);
+    library.frame();
+    CHECK(Library::text(limit_row.c_str()).find("Display") != std::string::npos);
+
+    // A switch's cost is its cost when on; a setting without one shows none.
+    library.click(Library::row(fast), 0.05f);
+    CHECK(Library::text("detail-cost").find("Saves GPU time when on") != std::string::npos);
+    CHECK(Library::has_class("detail-cost-dot", "cost-saves"));
+    library.click(Library::row(flag), 0.05f);
+    CHECK(Library::text("details").find("Flag") != std::string::npos);
+    CHECK(!Library::has("detail-cost"));
+}
+
 TEST_CASE("Undo sets every changed setting back, and Reset page sets the page's to their defaults") {
     Library library;
     const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");

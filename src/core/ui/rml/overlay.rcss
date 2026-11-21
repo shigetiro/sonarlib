@@ -245,6 +245,13 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 .fact { display: flex; flex-direction: row; gap: 14dp; margin-bottom: 6dp; }
 .fact .k { color: var(--fg-3); width: 70dp; flex: 0 0 70dp; }
 .fact .v { flex: 1 1 0; }
+/* A setting's GPU cost: a dot in its band's color. */
+.cost { display: inline-block; width: 8dp; height: 8dp; border-radius: 4dp; margin-right: 7dp; vertical-align: middle; }
+.cost-free, .cost-saves { background-color: var(--good); }
+.cost-light { background-color: var(--fg-2); }
+.cost-moderate { background-color: var(--warn); }
+.cost-heavy { background-color: var(--bad); }
+#popup .opt .cost { float: right; margin: 5dp 0 0 16dp; }
 
 /* ---- The footer ---- */
 

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -629,4 +630,144 @@ TEST_CASE("settings enumerate in registration order with their descriptors") {
 
     CHECK_EQ(sl_settings_get_info(sl_setting{999}, &info), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_settings_get_info(flag, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("a setting's presentation registers and comes back") {
+    CHECK(sl_settings_choice_label(sl_setting{1}, 0) == nullptr);
+    CHECK_EQ(sl_settings_get_cost(sl_setting{1}, 0), SL_SETTING_COST_UNKNOWN);
+    CHECK(sl_settings_get_unit(sl_setting{1}) == nullptr);
+    CHECK(sl_settings_get_zero_label(sl_setting{1}) == nullptr);
+    Library library;
+
+    // The caller's arrays and texts go away after registration: the library keeps its own copies.
+    sl_setting choice{}, number{}, plain{}, flag{};
+    {
+        std::string labels[] = {"Vulkan", "Metal", "Direct3D 12", "OpenGL"};
+        const char* label_ptrs[] = {labels[0].c_str(), labels[1].c_str(), labels[2].c_str(), labels[3].c_str()};
+        sl_setting_cost costs[] = {SL_SETTING_COST_FREE, SL_SETTING_COST_LIGHT, SL_SETTING_COST_MODERATE,
+                                   SL_SETTING_COST_HEAVY};
+        sl_setting_desc desc{};
+        desc.key = "port.video.backend";
+        desc.type = SL_SETTING_CHOICE;
+        desc.choices = backends;
+        desc.choice_count = 4;
+        desc.choice_labels = label_ptrs;
+        desc.choice_costs = costs;
+        desc.gpu_cost = SL_SETTING_COST_HEAVY;
+        choice = add(desc);
+        for (std::string& label : labels)
+            label.assign(label.size(), 'x');
+        for (sl_setting_cost& cost : costs)
+            cost = SL_SETTING_COST_SAVES;
+
+        std::string unit = " Hz", zero = "Display";
+        desc = {};
+        desc.key = "port.video.limit";
+        desc.type = SL_SETTING_INT;
+        desc.max_int = 500;
+        desc.unit = unit.c_str();
+        desc.zero_label = zero.c_str();
+        desc.gpu_cost = SL_SETTING_COST_LIGHT;
+        number = add(desc);
+        unit.assign(3, 'x');
+        zero.assign(7, 'x');
+    }
+    plain = add_choice("port.video.plain", 0);
+    flag = add_bool("port.video.flag", 0);
+
+    CHECK_EQ(std::string_view(sl_settings_choice_label(choice, 2)), std::string_view("Direct3D 12"));
+    CHECK(sl_settings_choice_label(choice, 4) == nullptr);
+    CHECK_EQ(sl_settings_get_cost(choice, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(choice, 3), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(choice, 9), SL_SETTING_COST_HEAVY); // out of range: gpu_cost
+    CHECK_EQ(std::string_view(sl_settings_get_unit(choice)), std::string_view(""));
+
+    CHECK_EQ(std::string_view(sl_settings_get_unit(number)), std::string_view(" Hz"));
+    CHECK_EQ(std::string_view(sl_settings_get_zero_label(number)), std::string_view("Display"));
+    CHECK_EQ(sl_settings_get_cost(number, 0), SL_SETTING_COST_LIGHT);
+    CHECK(sl_settings_choice_label(number, 0) == nullptr);
+
+    // Zeroed, the presentation is none.
+    CHECK(sl_settings_choice_label(plain, 0) == nullptr);
+    CHECK_EQ(sl_settings_get_cost(plain, 0), SL_SETTING_COST_UNKNOWN);
+    CHECK_EQ(std::string_view(sl_settings_get_unit(flag)), std::string_view(""));
+    CHECK_EQ(std::string_view(sl_settings_get_zero_label(flag)), std::string_view(""));
+    CHECK_EQ(sl_settings_get_cost(flag, 0), SL_SETTING_COST_UNKNOWN);
+
+    CHECK(sl_settings_get_unit(sl_setting{999}) == nullptr);
+    CHECK_EQ(sl_settings_get_cost(sl_setting{999}, 0), SL_SETTING_COST_UNKNOWN);
+}
+
+TEST_CASE("registration refuses a presentation that does not fit") {
+    Library library;
+    const auto rejected = [](sl_setting_desc desc) {
+        sl_setting setting{};
+        return sl_settings_register(&desc, &setting) == SL_ERROR_INVALID_ARGUMENT && setting.id == 0 &&
+               sl_settings_find(desc.key).id == 0;
+    };
+    const std::string long_text(SL_SETTINGS_MAX_LABEL + 1, 'a'), longest(SL_SETTINGS_MAX_LABEL, 'a');
+
+    sl_setting_desc choice{};
+    choice.key = "port.p.choice";
+    choice.type = SL_SETTING_CHOICE;
+    choice.choices = backends;
+    choice.choice_count = 4;
+    const char* const missing[] = {"A", nullptr, "C", "D"};
+    const char* const empty[] = {"A", "", "C", "D"};
+    const char* const too_long[] = {"A", long_text.c_str(), "C", "D"};
+    const char* const fits[] = {"A", longest.c_str(), "C", "D"};
+    for (const char* const* labels : {missing, empty, too_long}) {
+        choice.choice_labels = labels;
+        CHECK(rejected(choice));
+    }
+    choice.choice_labels = nullptr;
+    const sl_setting_cost bad_costs[] = {SL_SETTING_COST_FREE, static_cast<sl_setting_cost>(6), SL_SETTING_COST_FREE,
+                                         SL_SETTING_COST_FREE};
+    choice.choice_costs = bad_costs;
+    CHECK(rejected(choice));
+    choice.choice_costs = nullptr;
+    choice.gpu_cost = static_cast<sl_setting_cost>(7);
+    CHECK(rejected(choice));
+    choice.gpu_cost = SL_SETTING_COST_UNKNOWN;
+    choice.unit = "%";
+    CHECK(rejected(choice)); // a unit is a number's
+    choice.unit = nullptr;
+    choice.choice_labels = fits;
+    add(choice);
+
+    sl_setting_desc flag{};
+    flag.key = "port.p.flag";
+    flag.type = SL_SETTING_BOOL;
+    flag.choice_labels = fits;
+    CHECK(rejected(flag)); // labels are a choice's
+    flag.choice_labels = nullptr;
+    flag.zero_label = "Off";
+    CHECK(rejected(flag));
+
+    sl_setting_desc number{};
+    number.key = "port.p.number";
+    number.type = SL_SETTING_INT;
+    number.default_int = 5;
+    number.min_int = 1;
+    number.max_int = 10;
+    number.zero_label = "None";
+    CHECK(rejected(number)); // 0 is outside 1..10
+    number.zero_label = nullptr;
+    number.unit = long_text.c_str();
+    CHECK(rejected(number));
+    number.unit = longest.c_str();
+    number.min_int = -10;
+    number.zero_label = "None";
+    add(number);
+
+    sl_setting_desc real{};
+    real.key = "port.p.real";
+    real.type = SL_SETTING_FLOAT;
+    real.default_float = 2.0;
+    real.min_float = 1.0;
+    real.max_float = 3.0;
+    real.zero_label = "None";
+    CHECK(rejected(real));
+    real.min_float = real.max_float = 0.0; // unbounded holds 0
+    add(real);
 }

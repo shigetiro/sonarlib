@@ -1429,6 +1429,73 @@ TEST_CASE("window: the bind adopts stored values") {
     sl_shutdown();
 }
 
+TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs") {
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const auto find = [](const char* key) {
+        const sl_setting setting = sl_settings_find(key);
+        REQUIRE(setting.id != 0);
+        return setting;
+    };
+    const auto label = [](sl_setting setting, uint32_t index) {
+        const char* text = sl_settings_choice_label(setting, index);
+        return std::string(text ? text : "(null)");
+    };
+
+    const sl_setting antialiasing = find("sonar.video.antialiasing");
+    CHECK_EQ(label(antialiasing, 0), std::string("Off"));
+    CHECK_EQ(label(antialiasing, 1), std::string("SMAA"));
+    CHECK_EQ(label(antialiasing, 2), std::string("SMAA ultra"));
+    CHECK_EQ(sl_settings_get_cost(antialiasing, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(antialiasing, 1), SL_SETTING_COST_HEAVY);
+
+    const sl_setting msaa = find("sonar.video.msaa");
+    CHECK_EQ(label(msaa, 2), std::string("4×"));
+    CHECK_EQ(sl_settings_get_cost(msaa, 2), SL_SETTING_COST_HEAVY);
+
+    const sl_setting upscale = find("sonar.video.upscale");
+    CHECK_EQ(label(upscale, 5), std::string("FSR 1"));
+    CHECK_EQ(sl_settings_get_cost(upscale, 1), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(upscale, 5), SL_SETTING_COST_MODERATE);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.sharpen"), 1), SL_SETTING_COST_MODERATE);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.widescreen"), 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.interpolation"), 0), SL_SETTING_COST_UNKNOWN);
+
+    const sl_setting render_scale = find("sonar.video.render_scale");
+    CHECK_EQ(std::string(sl_settings_get_unit(render_scale)), std::string("×"));
+    CHECK_EQ(std::string(sl_settings_get_zero_label(render_scale)), std::string("Window"));
+    CHECK_EQ(sl_settings_get_cost(render_scale, 0), SL_SETTING_COST_HEAVY);
+
+    const sl_setting frame_limit = find("sonar.video.frame_limit");
+    CHECK_EQ(std::string(sl_settings_get_unit(frame_limit)), std::string(" Hz"));
+    CHECK_EQ(std::string(sl_settings_get_zero_label(frame_limit)), std::string("Display"));
+    CHECK_EQ(std::string(sl_settings_get_unit(find("sonar.video.ui_scale"))), std::string("%"));
+
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.anisotropy"), 4), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.dynamic_resolution"), 0), SL_SETTING_COST_SAVES);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.ambient_occlusion"), 0), SL_SETTING_COST_HEAVY);
+    const sl_setting bloom = find("sonar.video.bloom");
+    CHECK_EQ(sl_settings_get_cost(bloom, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);
+    const sl_setting preset = find("sonar.video.preset");
+    CHECK_EQ(sl_settings_get_cost(preset, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(preset, 3), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(preset, 4), SL_SETTING_COST_UNKNOWN);
+
+    // The system menu's settings give no cost and no presentation.
+    const sl_setting mode = find("sonar.video.mode");
+    CHECK_EQ(sl_settings_get_cost(mode, 0), SL_SETTING_COST_UNKNOWN);
+    CHECK(sl_settings_choice_label(mode, 0) == nullptr);
+
+    sl_window_destroy(window);
+    sl_window_shutdown();
+    sl_shutdown();
+}
+
 TEST_CASE("window: a bind after a failed one finishes it, with one watch") {
     // The watch cannot be installed, as every slot is taken; the settings are registered meanwhile.
     start();

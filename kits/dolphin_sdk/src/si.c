@@ -18,8 +18,8 @@
 #define SI_GC_CONTROLLER 0x09000000u
 
 typedef void (*SITypeCallback)(int32_t chan, uint32_t type);
-/* The transfer callback as OSSerial.h declares it: the chan and status as long. */
-typedef void (*SITransferCallback)(long chan, unsigned long status, void* context);
+/* SICallback: void (*)(s32 chan, u32 status, OSContext* context) */
+typedef void (*SITransferCallback)(int32_t chan, uint32_t status, void* context);
 /* __OSInterruptHandler: void (*)(__OSInterrupt interrupt, OSContext* context), the interrupt an s16 */
 typedef void (*SIPollingHandler)(int16_t interrupt, void* context);
 
@@ -31,17 +31,17 @@ uint32_t SIGetTypeAsync(int32_t chan, SITypeCallback callback);
 int SIGetResponse(int32_t chan, void* data);
 /* u32 SIGetStatus(s32 chan) */
 uint32_t SIGetStatus(int32_t chan);
-/* void SISetCommand(long chan, unsigned long command) */
+/* void SISetCommand(s32 chan, u32 command) */
 void SISetCommand(int32_t chan, uint32_t command);
-/* int SITransfer(long chan, void* output, unsigned long outputBytes, void* input, unsigned long inputBytes,
-                  void (*callback)(long, unsigned long, struct OSContext*), long long time) */
+/* BOOL SITransfer(s32 chan, void* output, u32 outputBytes, void* input, u32 inputBytes, SICallback callback,
+                   OSTime time) */
 int SITransfer(int32_t chan, void* output, uint32_t output_bytes, void* input, uint32_t input_bytes,
                SITransferCallback callback, int64_t time);
 /* BOOL SIIsChanBusy(s32 chan) */
 int SIIsChanBusy(int32_t chan);
-/* unsigned long SIEnablePolling(unsigned long poll) */
+/* u32 SIEnablePolling(u32 poll) */
 uint32_t SIEnablePolling(uint32_t poll);
-/* unsigned long SIDisablePolling(unsigned long poll) */
+/* u32 SIDisablePolling(u32 poll) */
 uint32_t SIDisablePolling(uint32_t poll);
 /* void SIRefreshSamplingRate(void) */
 void SIRefreshSamplingRate(void);
@@ -100,7 +100,7 @@ static void transfers_done(void* user) {
         pending[chan] = NULL;
         sl_os_irq_restore(disabled);
         if (callback != NULL)
-            callback((long)chan, (unsigned long)SI_ERROR_NO_RESPONSE, NULL);
+            callback(chan, SI_ERROR_NO_RESPONSE, NULL);
     }
 }
 

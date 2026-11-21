@@ -42,7 +42,7 @@ void PADSetSpec(uint32_t spec);
 void PADControlMotor(int32_t chan, uint32_t command);
 
 typedef void (*SITypeCallback)(int32_t, uint32_t);
-typedef void (*SITransferCallback)(long, unsigned long, void*);
+typedef void (*SITransferCallback)(int32_t, uint32_t, void*);
 typedef void (*SIPollingHandler)(int16_t, void*);
 uint32_t SIProbe(int32_t chan);
 uint32_t SIGetTypeAsync(int32_t chan, SITypeCallback callback);
@@ -233,8 +233,8 @@ struct SiSeen {
     int32_t type_chan = -1;
     uint32_t type = 0;
     int types = 0;
-    long transfer_chan = -1;
-    unsigned long transfer_status = 0;
+    int32_t transfer_chan = -1;
+    uint32_t transfer_status = 0;
     int transfers = 0;
     bool transfer_in_interrupt = false;
 };
@@ -245,7 +245,7 @@ void on_type(int32_t chan, uint32_t type) {
     g_si.type = type;
     g_si.types++;
 }
-void on_transfer(long chan, unsigned long status, void*) {
+void on_transfer(int32_t chan, uint32_t status, void*) {
     g_si.transfer_chan = chan;
     g_si.transfer_status = status;
     g_si.transfers++;
@@ -559,8 +559,8 @@ TEST_CASE("SI's transfers complete at once with no response; the polling mask an
     uint8_t in[4] = {};
     CHECK_EQ(SITransfer(1, out, 4, in, 4, on_transfer, 0), 1);
     CHECK_EQ(g_si.transfers, 1);
-    CHECK_EQ(g_si.transfer_chan, 1L);
-    CHECK_EQ(g_si.transfer_status, 0x08UL);
+    CHECK_EQ(g_si.transfer_chan, 1);
+    CHECK_EQ(g_si.transfer_status, 0x08u);
     CHECK_EQ(SIIsChanBusy(1), 0);
     CHECK_EQ(SITransfer(4, out, 4, in, 4, on_transfer, 0), 0);
 
@@ -603,7 +603,7 @@ TEST_CASE("with os, a transfer's callback runs in interrupt context, the channel
     REQUIRE_EQ(sl_os_irq_dispatch(), SL_OK);
     CHECK_EQ(g_si.transfers, 1);
     CHECK(g_si.transfer_in_interrupt);
-    CHECK_EQ(g_si.transfer_chan, 2L);
+    CHECK_EQ(g_si.transfer_chan, 2);
     CHECK_EQ(SIIsChanBusy(2), 0);
 
     // Interrupts enabled: deterministic mode delivers it where it was asked for.

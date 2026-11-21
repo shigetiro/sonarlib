@@ -21,6 +21,7 @@
 #pragma once
 
 #include "ui/draw.hpp"
+#include "ui/markup_page.hpp"
 #include "ui/pages.hpp"
 #include "ui/rml_render.hpp"
 #include "ui/rml_system.hpp"
@@ -65,6 +66,12 @@ class Overlay {
     sl_result remove_page(sl_ui_page page);
     sl_ui_page find_page(const char* title) const;
     sl_result select_page(sl_ui_page page);
+    sl_result set_page_hidden(sl_ui_page page, bool hidden);
+    sl_result set_setting_rule(const sl_ui_setting_rule& rule);
+    sl_result set_theme_token(const char* name, const char* value);
+    sl_result set_stylesheet(const char* rcss);
+    sl_result open(const sl_ui_open_desc* desc);
+    sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
@@ -80,11 +87,13 @@ class Overlay {
     const char* clipboard() const { return system_.clipboard(); }
     const RmlRender& render() const { return render_; }
     uint32_t file_opens() const { return files_.opens(); }
+    // An element's computed property, as RmlUi writes it.
+    bool element_property(const char* id, const char* name, char* out, size_t size);
 
   private:
-    // The rail's groups' order: the Game group (layout, other), the port's (items, saves), Developer (stats,
-    // classes).
-    enum class Kind : uint8_t { layout, other, items, saves, stats, classes };
+    // The rail's groups' order: the Game group (layout, other), the port's (items and markup in the order added,
+    // then saves), Developer (stats, classes).
+    enum class Kind : uint8_t { layout, other, items, markup, saves, stats, classes };
     enum class Nav : uint8_t { up, down, left, right, accept, back, prev_page, next_page, undo };
     enum class Device : uint8_t { keyboard, gamepad };
 
@@ -100,8 +109,16 @@ class Overlay {
         Kind kind = Kind::items;
         uint32_t layout = 0; // Kind::layout: its index in layout_pages()
         char title[SL_UI_MAX_TITLE] = {};
+        String lede;         // the port's, as text; empty: the kind's own
+        bool hidden = false; // sl_ui_set_page_hidden
         Vector<Item> items;
         uint64_t drawn_frame = UINT64_MAX; // the frame this page last showed
+        // Kind::markup: the port's callbacks and what its last write gathered.
+        void (*write)(void* user, sl_ui_writer* writer) = nullptr;
+        void (*act)(void* user, const char* id, const char* value) = nullptr;
+        void (*field)(void* user, const char* id, const char* text) = nullptr;
+        void* user = nullptr;
+        MarkupPageState markup;
     };
 
     // An element of the sheet whose markup is set when it changes.
@@ -127,6 +144,11 @@ class Overlay {
     bool write_rail();
     bool write_body(Page& page, bool opened);
     void write_items(Page& page);
+    void write_markup(Page& page);
+    bool shown(sl_setting setting) const;
+    bool locked_stop(int stop) const; // a setting's row the port locked
+    void port_act(const char* id);
+    void apply_theme();
     bool write_sheet(Page& page);
     void reset_page(Page& page);
 
@@ -178,8 +200,13 @@ class Overlay {
     uint32_t next_page_id_ = 1;
     uint32_t select_request_ = 0;
     uint32_t current_id_ = 0;
+    uint32_t current_at_ = 0;           // the page shown's place in shown_, as of the last frame
     Page* shown_[SL_UI_MAX_PAGES] = {}; // the rail's pages, in its order
     uint32_t shown_count_ = 0;
+    // The compact sheet (sl_ui_open): its pages by id, or the port's own while compact_port_.
+    bool compact_ = false, compact_port_ = false, compact_class_ = false;
+    uint32_t compact_pages_[SL_UI_MAX_PAGES] = {};
+    uint32_t compact_count_ = 0;
     uint64_t frame_ = 0;
     uint64_t updates_ = 0;
 
@@ -187,6 +214,12 @@ class Overlay {
     uint32_t settings_seen_ = UINT32_MAX;
     Vector<sl_setting> layout_settings_; // each layout page's keys in order, as found (0: not registered)
     Vector<OtherSetting> other_;
+    SettingRules rules_;
+    uint32_t rules_seen_ = 0; // rules_.generation() as of refresh_settings
+
+    // The theme: the tokens the port set, by their index in the overlay's table ("" unset), and its stylesheet.
+    String tokens_[19];
+    bool port_sheet_ = false;
 
     // The focus: the stop by id, and its index in the frame before.
     char focus_id_[sizeof Stop::id] = {};
@@ -196,6 +229,7 @@ class Overlay {
     // A text field edited, by its element's id, and its text when the edit began.
     char editing_[64] = {};
     Rml::String edit_start_;
+    uint32_t edit_page_ = 0; // the page shown when the edit began
     // The slider dragged: its row and setting.
     char drag_row_[sizeof Stop::id] = {};
     uint32_t drag_setting_ = 0;
@@ -237,6 +271,7 @@ class Overlay {
     float dp_ = 0;
 
     Markup body_;
+    sl_ui_writer writer_;
     Markup rail_;
     uint32_t body_page_ = 0; // the page body_ last held
     Text title_, lede_, details_, status_, hints_;

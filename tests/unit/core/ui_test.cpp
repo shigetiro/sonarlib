@@ -8,6 +8,7 @@
 
 #include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/log.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
 
@@ -1752,6 +1753,784 @@ TEST_CASE("a hidden frame does nothing") {
     CHECK_EQ(news.load(), uint64_t{0});
     CHECK_EQ(sonar::ui_update_count(), updates);
     CHECK_EQ(renderer.last_commands, 0u);
+}
+
+// ---- A port's overlay (docs/steps/ui-3.md) ----
+
+// An element's computed property as RmlUi writes it; "" when there is none.
+std::string property(const char* id, const char* name) {
+    char out[128] = {};
+    return sonar::ui_element_property(id, name, out, sizeof out) ? out : "";
+}
+
+sl_result rule(const char* key, uint32_t flags, const char* note = nullptr) {
+    sl_ui_setting_rule r{};
+    r.key = key;
+    r.flags = flags;
+    r.note = note;
+    return sl_ui_set_setting_rule(&r);
+}
+
+// The overlay's warnings, as the log gives them.
+struct Warnings {
+    std::vector<std::string> lines;
+
+    static void sink(void* user, const sl_log_record* record) {
+        if (record->level >= SL_LOG_WARN && std::strcmp(record->module, "ui") == 0)
+            static_cast<Warnings*>(user)->lines.emplace_back(record->message);
+    }
+    int count(const char* text) const {
+        int n = 0;
+        for (const std::string& line : lines)
+            n += line.find(text) != std::string::npos;
+        return n;
+    }
+};
+
+class Sink {
+  public:
+    explicit Sink(Warnings& warnings) : id_(sl_log_add_sink(&Warnings::sink, &warnings)) {}
+    ~Sink() { sl_log_remove_sink(id_); }
+    Sink(const Sink&) = delete;
+    Sink& operator=(const Sink&) = delete;
+
+  private:
+    int id_;
+};
+
+// A markup page of the port's: what it writes, and what its callbacks were given.
+struct PortPage {
+    enum class Fault { none, tag, id, repeat, close, deep, text, open, long_value };
+    int writes = 0;
+    Fault fault = Fault::none;
+    bool on = false;
+    std::string text = "Link";
+    std::string lede_text = "a <b> & c";
+    bool try_pages = false;
+    bool refuse = false; // field keeps its text
+    sl_result added = SL_OK, removed = SL_OK, act_added = SL_OK, field_removed = SL_OK;
+    sl_ui_page self{0};
+    std::vector<std::string> acts, fields;
+
+    static void write(void* user, sl_ui_writer* w) {
+        auto& p = *static_cast<PortPage*>(user);
+        ++p.writes;
+        switch (p.fault) {
+        case Fault::none: break;
+        case Fault::tag: sl_ui_write_open(w, "script", nullptr, nullptr); break;
+        case Fault::id: sl_ui_write_leaf(w, "p", "a b", nullptr); break;
+        case Fault::repeat:
+            sl_ui_write_leaf(w, "p", "twice", nullptr);
+            sl_ui_write_leaf(w, "p", "twice", nullptr);
+            break;
+        case Fault::close: sl_ui_write_close(w); break;
+        case Fault::deep:
+            for (int i = 0; i < 17; ++i)
+                sl_ui_write_open(w, "div", nullptr, nullptr);
+            for (int i = 0; i < 17; ++i)
+                sl_ui_write_close(w);
+            break;
+        case Fault::text: sl_ui_write_text(w, "loose"); break;
+        case Fault::open: sl_ui_write_open(w, "div", nullptr, nullptr); return;
+        case Fault::long_value: sl_ui_write_button(w, "b", "B", std::string(64, 'v').c_str()); break;
+        }
+        sl_ui_write_section(w, "Tools");
+        sl_ui_write_button(w, "warp", "Warp", "town");
+        sl_ui_write_toggle(w, "fly", "Fly", p.on);
+        sl_ui_write_field(w, "name", "Name", p.text.c_str());
+        sl_ui_write_setting(w, "port.flag");
+        sl_ui_write_setting(w, "port.unknown"); // nothing while it isn't registered
+        sl_ui_write_section_end(w);
+        sl_ui_write_open(w, "div", "notes", "note");
+        sl_ui_write_leaf(w, "p", "line", "lede");
+        sl_ui_write_text(w, p.lede_text.c_str());
+        sl_ui_write_leaf(w, "span", "rich", nullptr);
+        sl_ui_write_markup(w, "<b>bold</b> text");
+        sl_ui_write_close(w);
+        if (p.try_pages) {
+            sl_ui_page_desc desc{};
+            desc.title = "Inside";
+            p.added = sl_ui_add_page(&desc, nullptr);
+            p.removed = sl_ui_remove_page(p.self);
+        }
+    }
+    static void act(void* user, const char* id, const char* value) {
+        auto& p = *static_cast<PortPage*>(user);
+        p.acts.push_back(std::string(id) + "=" + value);
+        if (std::strcmp(id, "fly") == 0)
+            p.on = value[0] == '1';
+        sl_ui_page_desc desc{};
+        desc.title = "Inside";
+        p.act_added = sl_ui_add_page(&desc, nullptr);
+    }
+    static void field(void* user, const char* id, const char* text) {
+        auto& p = *static_cast<PortPage*>(user);
+        p.fields.push_back(std::string(id) + "=" + text);
+        if (!p.refuse)
+            p.text = text;
+        p.field_removed = sl_ui_remove_page(p.self);
+    }
+
+    sl_ui_page add(const char* title = "Tools", const char* lede = nullptr) {
+        sl_ui_markup_page_desc desc{};
+        desc.title = title;
+        desc.lede = lede;
+        desc.write = &PortPage::write;
+        desc.act = &PortPage::act;
+        desc.field = &PortPage::field;
+        desc.user = this;
+        REQUIRE_EQ(sl_ui_add_markup_page(&desc, &self), SL_OK);
+        return self;
+    }
+};
+
+TEST_CASE("the port's calls are refused before sl_ui_init and after sl_ui_shutdown") {
+    const auto refused = [] {
+        sl_ui_setting_rule r{};
+        r.key = "sonar.video.bloom";
+        r.flags = SL_UI_SETTING_HIDDEN;
+        sl_ui_markup_page_desc page{};
+        page.title = "Port";
+        page.write = &PortPage::write;
+        sl_ui_open_desc open{};
+        CHECK_EQ(sl_ui_set_page_hidden(sl_ui_page{1}, 1), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_set_setting_rule(&r), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_set_theme_token("accent", "#ff0000"), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_set_stylesheet("#sheet { width: 50%; }"), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_open(nullptr), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_open(&open), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_ui_add_markup_page(&page, nullptr), SL_ERROR_NOT_INITIALIZED);
+        // The writer's calls do nothing without a write.
+        sl_ui_write_open(nullptr, "div", nullptr, nullptr);
+        sl_ui_write_text(nullptr, "text");
+        sl_ui_write_close(nullptr);
+    };
+    refused();
+    {
+        Library library;
+        CHECK_EQ(rule("sonar.video.bloom", SL_UI_SETTING_HIDDEN), SL_OK);
+    }
+    refused();
+}
+
+TEST_CASE("a hidden page leaves the rail, is refused, and comes back in its place") {
+    Library library;
+    add_bool("sonar.video.bloom", "Bloom");
+    add_bool("sonar.video.pacing", "Pacing");
+    const sl_ui_item items[] = {{SL_UI_ITEM_TEXT, "A line"}};
+    const sl_ui_page game = add_items_page("Game", items, 1);
+    const sl_ui_page picture = sl_ui_find_page("Picture"), display = sl_ui_find_page("Display");
+    CHECK_EQ(sl_ui_set_page_hidden(sl_ui_page{0}, 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_set_page_hidden(sl_ui_page{999}, 1), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    REQUIRE_EQ(Library::text("page-title"), "Picture");
+
+    // Picture, shown, hidden: the next page on the rail shows.
+    REQUIRE_EQ(sl_ui_set_page_hidden(picture, 1), SL_OK);
+    library.frame(2);
+    CHECK(!Library::has(nav(picture).c_str()));
+    CHECK_EQ(Library::text("page-title"), "Display");
+    CHECK_EQ(sl_ui_select_page(picture), SL_ERROR_INVALID_ARGUMENT);
+    sl_ui_open_desc open{};
+    open.page = picture;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    open.flags = SL_UI_OPEN_COMPACT;
+    open.page = sl_ui_page{0};
+    open.pages = &picture;
+    open.page_count = 1;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    // A port's page likewise.
+    REQUIRE_EQ(sl_ui_set_page_hidden(game, 1), SL_OK);
+    library.frame();
+    CHECK(!Library::has(nav(game).c_str()));
+    CHECK_EQ(sl_ui_select_page(game), SL_ERROR_INVALID_ARGUMENT);
+    open.pages = nullptr;
+    open.page_count = 0;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT); // the port has no page to show
+
+    // Shown again: back in its place, before Display.
+    REQUIRE_EQ(sl_ui_set_page_hidden(picture, 0), SL_OK);
+    REQUIRE_EQ(sl_ui_set_page_hidden(game, 0), SL_OK);
+    library.frame();
+    REQUIRE(Library::has(nav(picture).c_str()));
+    CHECK(Library::find(nav(picture).c_str()).y < Library::find(nav(display).c_str()).y);
+    CHECK(Library::has(nav(game).c_str()));
+    CHECK_EQ(sl_ui_select_page(picture), SL_OK);
+    library.frame();
+    CHECK_EQ(Library::text("page-title"), "Picture");
+}
+
+TEST_CASE("a hidden rule removes a setting's row everywhere, until the rule goes") {
+    Library library;
+    CHECK_EQ(rule("sonar.video.bloom", SL_UI_SETTING_HIDDEN), SL_OK); // before it is registered
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    const sl_setting sharpen = add_bool("sonar.video.sharpen", "Sharpen");
+    const sl_setting pacing = add_bool("sonar.video.pacing", "Pacing");
+    const sl_setting bar = add_bool("sonar.foo.bar", "Bar");
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    const sl_setting count = add_int("port.count", "Count", 3, 0, 10);
+    const sl_ui_item items[] = {{SL_UI_ITEM_SETTING, "port.flag"}, {SL_UI_ITEM_SETTING, "port.count"}};
+    const sl_ui_page game = add_items_page("Game", items, 2);
+    const sl_ui_page picture = sl_ui_find_page("Picture"), display = sl_ui_find_page("Display"),
+                     other = sl_ui_find_page("Other");
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(!Library::has(Library::row(bloom).c_str()));
+    CHECK(Library::has(Library::row(sharpen).c_str()));
+
+    // After they are registered, and while shown.
+    CHECK_EQ(rule("sonar.foo.bar", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("port.flag", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.video.pacing", SL_UI_SETTING_HIDDEN), SL_OK);
+    library.frame();
+    CHECK(!Library::has(nav(display).c_str())); // its one setting hidden
+    CHECK(!Library::has(nav(other).c_str()));
+    library.click(nav(game));
+    CHECK(!Library::has(Library::row(flag).c_str()));
+    CHECK(Library::has_class(Library::row(count).c_str(), "first"));
+
+    // The rules removed: every row back.
+    CHECK_EQ(rule("sonar.video.bloom", 0), SL_OK);
+    CHECK_EQ(rule("sonar.foo.bar", 0), SL_OK);
+    CHECK_EQ(rule("port.flag", 0), SL_OK);
+    CHECK_EQ(rule("sonar.video.pacing", 0), SL_OK);
+    library.frame();
+    CHECK(Library::has(Library::row(flag).c_str()));
+    CHECK(Library::has(nav(display).c_str()));
+    CHECK(Library::has(nav(other).c_str()));
+    library.click(nav(picture));
+    CHECK(Library::has(Library::row(bloom).c_str()));
+    library.click(nav(other));
+    CHECK(Library::has(Library::row(bar).c_str()));
+    library.click(nav(display));
+    CHECK(Library::has(Library::row(pacing).c_str()));
+}
+
+TEST_CASE("a locked setting's row is marked and changes nothing in the overlay") {
+    Library library;
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    const sl_setting count = add_int("port.count", "Count", 3, 0, 10);
+    const sl_setting shape = add_choice("port.shape", "Shape", shapes, 5);
+    const sl_setting name = add_string("port.name", "Name", "link");
+    const sl_setting free = add_bool("port.free", "Free");
+    const sl_ui_item items[] = {{SL_UI_ITEM_SETTING, "port.flag"},
+                                {SL_UI_ITEM_SETTING, "port.count"},
+                                {SL_UI_ITEM_SETTING, "port.shape"},
+                                {SL_UI_ITEM_SETTING, "port.name"},
+                                {SL_UI_ITEM_SETTING, "port.free"}};
+    const sl_ui_page game = add_items_page("Game", items, 5);
+    CHECK_EQ(rule("port.flag", SL_UI_SETTING_LOCKED, "Kept on for the boat race"), SL_OK);
+    CHECK_EQ(rule("port.count", SL_UI_SETTING_LOCKED), SL_OK);
+    CHECK_EQ(rule("port.shape", SL_UI_SETTING_LOCKED), SL_OK);
+    CHECK_EQ(rule("port.name", SL_UI_SETTING_LOCKED), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(game), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    const std::string flag_row = Library::row(flag), count_row = Library::row(count), shape_row = Library::row(shape),
+                      name_row = Library::row(name);
+
+    // Marked, focused like any row, its note in its details.
+    CHECK(Library::has_class(flag_row.c_str(), "locked"));
+    CHECK(!Library::has_class(Library::row(free).c_str(), "locked"));
+    CHECK(Library::text(flag_row.c_str()).find("SET BY PORT") != std::string::npos);
+    CHECK(Library::has_class(flag_row.c_str(), "focus"));
+    CHECK(Library::text("detail-port").find("Kept on for the boat race") != std::string::npos);
+    library.click(count_row, 0.05f);
+    CHECK(Library::has_class(count_row.c_str(), "focus"));
+    CHECK(Library::text("detail-port").find("Set by this port") != std::string::npos);
+
+    // The mouse, keys and the gamepad change nothing.
+    library.click("sw-" + flag_row);
+    library.key(key_return);
+    library.key(key_left);
+    library.key(key_right);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK_EQ(sl_settings_get_bool(flag), 0);
+    library.click("tr-" + count_row, 1.0f);
+    library.key(key_right);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT);
+    const View bar = Library::find(("tr-" + count_row).c_str());
+    library.move(bar.x + 1, bar.y + bar.height * 0.5f);
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
+    library.move(bar.x + bar.width * 0.8f, bar.y + bar.height * 0.5f);
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, false);
+    library.frame();
+    CHECK_EQ(sl_settings_get_int(count), int64_t{3});
+    library.click("sel-" + shape_row);
+    CHECK(Library::has_class("popup", "hidden"));
+    library.key(key_return);
+    CHECK(Library::has_class("popup", "hidden"));
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_choice(shape), 0u);
+    library.click("in-" + name_row);
+    library.replace_text("zelda");
+    CHECK_EQ(string_of(name), "link");
+    library.frame();
+    CHECK_EQ(Library::text(("in-" + name_row).c_str()), "link");
+
+    // The settings API still changes it; Undo and Reset page leave it.
+    REQUIRE_EQ(sl_settings_set_bool(flag, 1), SL_OK);
+    library.click("sw-" + Library::row(free));
+    CHECK_EQ(sl_settings_get_bool(free), 1);
+    library.click("undo");
+    CHECK_EQ(sl_settings_get_bool(free), 0);
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+    REQUIRE_EQ(sl_settings_set_int(count, 7), SL_OK);
+    library.click("reset");
+    CHECK_EQ(sl_settings_get_int(count), int64_t{7});
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+
+    // Unlocked: it changes again.
+    CHECK_EQ(rule("port.flag", 0), SL_OK);
+    library.frame();
+    CHECK(!Library::has_class(flag_row.c_str(), "locked"));
+    library.click("sw-" + flag_row);
+    CHECK_EQ(sl_settings_get_bool(flag), 0);
+}
+
+TEST_CASE("a setting rule is refused when it is not one") {
+    Library library;
+    CHECK_EQ(sl_ui_set_setting_rule(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule(nullptr, SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule("", SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
+    const std::string long_key(SL_SETTINGS_MAX_KEY, 'k'), key(SL_SETTINGS_MAX_KEY - 1, 'k');
+    CHECK_EQ(rule(long_key.c_str(), SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule(key.c_str(), SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("port.x", 0x4), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule("port.x", SL_UI_SETTING_HIDDEN | SL_UI_SETTING_LOCKED), SL_ERROR_INVALID_ARGUMENT);
+    const std::string long_note(SL_UI_MAX_NOTE, 'n'), note(SL_UI_MAX_NOTE - 1, 'n');
+    CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, long_note.c_str()), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, ""), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, note.c_str()), SL_OK);
+    // 256 keys, then no more; a key's rule changed or removed still is.
+    for (int i = 2; i < SL_UI_MAX_SETTING_RULES; ++i)
+        REQUIRE_EQ(rule(("port.k" + std::to_string(i)).c_str(), SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("port.one_more", SL_UI_SETTING_HIDDEN), SL_ERROR_BUSY);
+    CHECK_EQ(rule("port.x", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("port.x", 0), SL_OK);
+    CHECK_EQ(rule("port.one_more", SL_UI_SETTING_HIDDEN), SL_OK);
+}
+
+TEST_CASE("the theme's tokens color the sheet, and the derived ones follow theirs") {
+    Library library;
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    const sl_ui_page saves = sl_ui_find_page("Saves");
+    const std::string current = nav(saves);
+    REQUIRE_EQ(sl_ui_select_page(saves), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has_class(current.c_str(), "current"));
+    const std::string accent = property("brand-mark", "background-color"),
+                      soft = property(current.c_str(), "background-color"),
+                      mark_radius = property("brand-mark", "border-top-left-radius");
+    REQUIRE(!accent.empty());
+    REQUIRE(!soft.empty());
+    REQUIRE(!mark_radius.empty());
+
+    // The accent, and accent-soft after it at sonarlib's alpha until it is set itself.
+    REQUIRE_EQ(sl_ui_set_theme_token("accent", "#ff0000"), SL_OK);
+    REQUIRE_EQ(sl_ui_set_theme_token("radius", "20dp"), SL_OK);
+    library.frame();
+    const std::string red = property("brand-mark", "background-color"),
+                      red_soft = property(current.c_str(), "background-color");
+    CHECK(red != accent);
+    CHECK(red_soft != soft);
+    CHECK(red_soft != red);
+    CHECK_EQ(property("sheet", "--accent"), "#ff0000");
+    CHECK_EQ(property("sheet", "--accent-soft"), "#ff000029");
+    CHECK_EQ(property("sheet", "--radius-mark"), "9dp");
+    CHECK(property("brand-mark", "border-top-left-radius") != mark_radius);
+    REQUIRE_EQ(sl_ui_set_theme_token("accent", "#f00"), SL_OK);
+    library.frame();
+    CHECK_EQ(property("brand-mark", "background-color"), red);
+    CHECK_EQ(property(current.c_str(), "background-color"), red_soft);
+    REQUIRE_EQ(sl_ui_set_theme_token("accent-soft", "#00ff0080"), SL_OK);
+    REQUIRE_EQ(sl_ui_set_theme_token("radius-mark", "2dp"), SL_OK);
+    library.frame();
+    CHECK(property(current.c_str(), "background-color") != red_soft);
+    CHECK_EQ(property("sheet", "--accent-soft"), "#00ff0080");
+    CHECK_EQ(property("sheet", "--radius-mark"), "2dp");
+
+    // NULL gives sonarlib's back.
+    for (const char* name : {"accent", "accent-soft", "radius", "radius-mark"})
+        REQUIRE_EQ(sl_ui_set_theme_token(name, nullptr), SL_OK);
+    library.frame();
+    CHECK_EQ(property("brand-mark", "background-color"), accent);
+    CHECK_EQ(property(current.c_str(), "background-color"), soft);
+    CHECK_EQ(property("brand-mark", "border-top-left-radius"), mark_radius);
+
+    // Refused: a name not a token's, and a value not of its kind.
+    CHECK_EQ(sl_ui_set_theme_token(nullptr, "#fff"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_set_theme_token("nope", "#fff"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_set_theme_token("--accent", "#fff"), SL_ERROR_INVALID_ARGUMENT);
+    for (const char* bad : {"red", "#12", "#12345", "#1234567", "#12345g", "#fff;", "", "4dp"})
+        CHECK_EQ(sl_ui_set_theme_token("accent", bad), SL_ERROR_INVALID_ARGUMENT);
+    for (const char* bad : {"4", "4px", "#fff", "4dp;", "1.2.3dp", "-4dp", "", "12345678901234dp"})
+        CHECK_EQ(sl_ui_set_theme_token("radius", bad), SL_ERROR_INVALID_ARGUMENT);
+    for (const char* good : {"#abc", "#AABBCC", "#aabbcc80"})
+        CHECK_EQ(sl_ui_set_theme_token("sheet", good), SL_OK);
+    for (const char* good : {"4dp", "0dp", "2.5dp"})
+        CHECK_EQ(sl_ui_set_theme_token("radius-box", good), SL_OK);
+}
+
+TEST_CASE("a port's stylesheet wins over sonarlib's, and one RmlUi can't read is refused") {
+    Library library;
+    Warnings warnings;
+    Sink sink(warnings);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    const std::string size = property("page-title", "font-size"), color = property("page-title", "color");
+    REQUIRE(!size.empty());
+
+    // A rule of the port's wins a tie with sonarlib's, and reads the tokens.
+    REQUIRE_EQ(sl_ui_set_stylesheet("#page-title { font-size: 40dp; color: var(--warn); }"), SL_OK);
+    library.frame();
+    const std::string port_size = property("page-title", "font-size");
+    CHECK(port_size != size);
+    CHECK(property("page-title", "color") != color);
+
+    // Refused, the sheet before kept, and RmlUi's message in the log.
+    const size_t before = warnings.lines.size();
+    CHECK_EQ(sl_ui_set_stylesheet("#page-title { font-size: 40dp; color: var(--warn) }} {{ x"),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_set_stylesheet("#page-title { font-size: purple; }"), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(warnings.lines.size() > before);
+    library.frame();
+    CHECK_EQ(property("page-title", "font-size"), port_size);
+    // @import reads no file.
+    const uint64_t opens = sonar::fs::open_count();
+    CHECK_EQ(sl_ui_set_stylesheet("@import \"other.rcss\";\n#page-title { font-size: 12dp; }"),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sonar::fs::open_count(), opens);
+    CHECK_EQ(sonar::ui_file_opens(), 0u);
+    const std::string huge(SL_UI_MAX_STYLESHEET + 1, ' ');
+    CHECK_EQ(sl_ui_set_stylesheet(huge.c_str()), SL_ERROR_INVALID_ARGUMENT);
+    library.frame();
+    CHECK_EQ(property("page-title", "font-size"), port_size);
+
+    // Cleared: sonarlib's alone.
+    REQUIRE_EQ(sl_ui_set_stylesheet(nullptr), SL_OK);
+    library.frame();
+    CHECK_EQ(property("page-title", "font-size"), size);
+    CHECK_EQ(property("page-title", "color"), color);
+    REQUIRE_EQ(sl_ui_set_stylesheet(""), SL_OK);
+}
+
+TEST_CASE("the compact sheet shows the pages it lists, without the rail") {
+    Library library;
+    add_bool("sonar.video.bloom", "Bloom");
+    const sl_ui_item items[] = {{SL_UI_ITEM_TEXT, "A line"}};
+    sl_ui_open_desc open{};
+    open.flags = SL_UI_OPEN_COMPACT;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT); // the port has no page
+    const sl_ui_page map = add_items_page("Map", items, 1), items_page = add_items_page("Items", items, 1);
+    const sl_ui_page saves = sl_ui_find_page("Saves"), picture = sl_ui_find_page("Picture");
+
+    // Refusals.
+    open.flags = 0x2;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    const sl_ui_page listed[] = {items_page, saves};
+    open.flags = 0;
+    open.pages = listed;
+    open.page_count = 2;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT); // pages without COMPACT
+    open.flags = SL_UI_OPEN_COMPACT;
+    open.page = map;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT); // the first page not listed
+    open.page = sl_ui_page{0};
+    const sl_ui_page bad[] = {items_page, sl_ui_page{999}};
+    open.pages = bad;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    const sl_ui_page twice[] = {items_page, items_page};
+    open.pages = twice;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    open.pages = nullptr;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT); // a count without pages
+    open.page_count = SL_UI_MAX_PAGES + 1;
+    open.pages = listed;
+    CHECK_EQ(sl_ui_open(&open), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_is_visible(), 0);
+
+    // Listed: Items and Saves, Items first; Q and E between them alone, the hints' Pages with two.
+    open.pages = listed;
+    open.page_count = 2;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.frame();
+    CHECK(Library::has_class("sheet", "compact"));
+    CHECK_EQ(property("rail", "display"), "none"); // RmlUi lays it out no more: its box is as it was
+    CHECK_EQ(Library::text("page-title"), "Items");
+    CHECK(Library::text("hints").find("Pages") != std::string::npos);
+    library.key(key_e);
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    library.key(key_e);
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    library.key(key_q);
+    library.key(key_q);
+    CHECK_EQ(Library::text("page-title"), "Items");
+    library.pad(SL_INPUT_GAMEPAD_RIGHT_SHOULDER);
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    CHECK_EQ(sl_ui_select_page(picture), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_select_page(map), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_select_page(items_page), SL_OK);
+    library.frame();
+    CHECK_EQ(Library::text("page-title"), "Items");
+    const View sheet = Library::find("sheet");
+
+    // One page: no Pages in the hints. The first page by `page`.
+    open.pages = listed + 1;
+    open.page_count = 1;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    library.frame();
+    CHECK_EQ(Library::text("page-title"), "Saves");
+    CHECK(Library::text("hints").find("Pages") == std::string::npos);
+    open.pages = listed;
+    open.page_count = 2;
+    open.page = saves;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    library.frame();
+    CHECK_EQ(Library::text("page-title"), "Saves");
+
+    // NULL: the port's own, in the rail's order.
+    open.page = sl_ui_page{0};
+    open.pages = nullptr;
+    open.page_count = 0;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    library.frame();
+    CHECK_EQ(Library::text("page-title"), "Map");
+    library.key(key_e);
+    CHECK_EQ(Library::text("page-title"), "Items");
+    library.key(key_e);
+    CHECK_EQ(Library::text("page-title"), "Items");
+    CHECK_EQ(sl_ui_select_page(saves), SL_ERROR_INVALID_ARGUMENT);
+
+    // Hidden and shown again: the whole sheet, wider, with its rail.
+    library.key(key_escape);
+    CHECK_EQ(sl_ui_is_visible(), 0);
+    library.key(key_f1);
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.frame();
+    CHECK(!Library::has_class("sheet", "compact"));
+    CHECK_EQ(property("rail", "display"), "flex");
+    CHECK(Library::find("sheet").width > sheet.width);
+    CHECK(Library::has(nav(picture).c_str()));
+    CHECK_EQ(sl_ui_select_page(saves), SL_OK);
+    // NULL opens it as sl_ui_show does.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    REQUIRE_EQ(sl_ui_open(nullptr), SL_OK);
+    library.frame();
+    CHECK(!Library::has_class("sheet", "compact"));
+}
+
+TEST_CASE("a markup page writes the port's elements and calls it back") {
+    Library library;
+    Warnings warnings;
+    Sink sink(warnings);
+    add_bool("sonar.video.bloom", "Bloom"); // Picture opens first
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    PortPage port;
+    const sl_ui_page tools = port.add("Tools", "Tools of this port");
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK_EQ(port.writes, 0); // another page shows
+    REQUIRE(Library::has(nav(tools).c_str()));
+    library.click(nav(tools));
+    const int writes = port.writes;
+    CHECK(writes > 0);
+    library.frame(3);
+    CHECK_EQ(port.writes, writes + 3); // once a frame
+
+    // What it wrote, its ids as port-<id>.
+    CHECK_EQ(Library::text("page-title"), "Tools");
+    CHECK_EQ(Library::text("page-lede"), "Tools of this port");
+    CHECK(Library::text("page-body").find("Tools") != std::string::npos); // the section's header
+    REQUIRE(Library::has("port-warp"));
+    CHECK(Library::text("port-warp").find("Warp") != std::string::npos);
+    CHECK(Library::has_class("port-warp", "first"));
+    CHECK(Library::has("port-fly"));
+    CHECK(!Library::has_class("port-fly", "first"));
+    CHECK(Library::has("pf-name"));
+    CHECK_EQ(Library::text("pf-name"), "Link");
+    CHECK(Library::has(Library::row(flag).c_str()));
+    CHECK(Library::has_class("port-notes", "note"));
+    CHECK_EQ(Library::text("port-line"), "a <b> & c");
+    CHECK(Library::has_class("port-line", "lede"));
+    CHECK_EQ(Library::text("port-rich"), "bold text");
+    CHECK(!Library::has("warp"));
+
+    // The button by the mouse, Return and South; adding a page inside the callback is refused.
+    library.click("port-warp");
+    REQUIRE_EQ(port.acts.size(), size_t{1});
+    CHECK_EQ(port.acts[0], "warp=town");
+    CHECK_EQ(port.act_added, SL_ERROR_BUSY);
+    CHECK(Library::has_class("port-warp", "focus"));
+    library.key(key_return);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK_EQ(port.acts.size(), size_t{3});
+    // The toggle asks for the value it doesn't show, and shows what the next write says.
+    CHECK(!Library::has_class("port-fly", "on"));
+    library.click("port-fly");
+    CHECK_EQ(port.acts.back(), "fly=1");
+    library.frame();
+    library.key(key_return);
+    CHECK_EQ(port.acts.back(), "fly=0");
+    library.key(key_up);
+    CHECK(Library::has_class("port-warp", "focus"));
+    library.key(key_down);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK_EQ(port.acts.back(), "fly=1");
+
+    // The field: clicked and typed, its text kept from frame to frame while the page writes the same, then given;
+    // removing a page inside the callback is refused.
+    library.click("pf-name");
+    library.event(SL_UI_EVENT_KEY, key_ctrl, true);
+    library.event(SL_UI_EVENT_KEY, key_a, true);
+    library.event(SL_UI_EVENT_KEY, key_a, false);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, false);
+    library.type("Zelda");
+    library.frame(3);
+    CHECK_EQ(Library::text("pf-name"), "Zelda");
+    library.key(key_return);
+    REQUIRE_EQ(port.fields.size(), size_t{1});
+    CHECK_EQ(port.fields[0], "name=Zelda");
+    CHECK_EQ(port.field_removed, SL_ERROR_BUSY);
+    library.frame();
+    CHECK_EQ(Library::text("pf-name"), "Zelda");
+    // By the keys: Return on its row into it, typed, Return gives it.
+    REQUIRE(Library::has_class("port-name", "focus"));
+    library.key(key_return);
+    library.replace_text("Ganon");
+    CHECK_EQ(port.fields.back(), "name=Ganon");
+    // By the gamepad: South into it.
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    library.replace_text("Navi");
+    CHECK_EQ(port.fields.back(), "name=Navi");
+    // Text the port refuses: the field shows what it keeps.
+    port.refuse = true;
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    library.replace_text("Bad");
+    CHECK_EQ(port.fields.back(), "name=Bad");
+    CHECK_EQ(Library::text("pf-name"), "Navi");
+    port.refuse = false;
+    // The setting's row, as on any page.
+    library.click("sw-" + Library::row(flag));
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+    // The details show for a markup page that wrote a setting.
+    CHECK(Library::text("details").find("port.flag") != std::string::npos);
+
+    // Inside write, adding and removing pages is refused.
+    port.try_pages = true;
+    library.frame();
+    port.try_pages = false;
+    CHECK_EQ(port.added, SL_ERROR_BUSY);
+    CHECK_EQ(port.removed, SL_ERROR_BUSY);
+
+    // Each fault: the one line, and the log once until it writes without one.
+    for (const PortPage::Fault fault :
+         {PortPage::Fault::tag, PortPage::Fault::id, PortPage::Fault::repeat, PortPage::Fault::close,
+          PortPage::Fault::deep, PortPage::Fault::text, PortPage::Fault::open, PortPage::Fault::long_value}) {
+        const int logged = warnings.count("could not be drawn");
+        port.fault = fault;
+        library.frame(3);
+        CHECK_EQ(Library::text("pm-fault-text"), "This page could not be drawn");
+        CHECK(!Library::has("port-warp"));
+        CHECK_EQ(warnings.count("could not be drawn"), logged + 1);
+        CHECK_EQ(warnings.count("\"Tools\""), logged + 1);
+        port.fault = PortPage::Fault::none;
+        library.frame();
+        CHECK(Library::has("port-warp"));
+        CHECK(!Library::has("pm-fault-text"));
+    }
+    CHECK(warnings.count("is not one the sheet shows") > 0);
+    CHECK(warnings.count("written twice") > 0);
+    CHECK(warnings.count("text outside a leaf") > 0);
+    CHECK(warnings.count("left open") > 0);
+
+    // Not written while another page shows, nor while hidden.
+    library.key(key_q);
+    REQUIRE(Library::text("page-title") != "Tools");
+    int now = port.writes;
+    library.frame(3);
+    CHECK_EQ(port.writes, now);
+    REQUIRE_EQ(sl_ui_select_page(tools), SL_OK);
+    library.frame();
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    now = port.writes;
+    library.frame(3);
+    CHECK_EQ(port.writes, now);
+
+    // Removed.
+    REQUIRE_EQ(sl_ui_remove_page(tools), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(!Library::has(nav(tools).c_str()));
+}
+
+TEST_CASE("a markup page is refused when it is not one") {
+    Library library;
+    sl_ui_markup_page_desc desc{};
+    CHECK_EQ(sl_ui_add_markup_page(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    desc.write = &PortPage::write;
+    CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_INVALID_ARGUMENT); // no title
+    const std::string long_title(SL_UI_MAX_TITLE, 't');
+    desc.title = long_title.c_str();
+    CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    desc.title = "Port";
+    desc.write = nullptr;
+    CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    PortPage port;
+    desc.write = &PortPage::write;
+    desc.user = &port;
+    sl_ui_page page{0};
+    for (int i = 8; i < SL_UI_MAX_PAGES; ++i)
+        REQUIRE_EQ(sl_ui_add_markup_page(&desc, &page), SL_OK);
+    CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_BUSY);
+    CHECK_EQ(sl_ui_remove_page(page), SL_OK);
+    CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_OK);
+}
+
+TEST_CASE("a hidden frame does nothing with the port's rules, theme, sheet and markup page set") {
+    RecordingRenderer renderer;
+    Library library;
+    add_bool("sonar.video.bloom", "Bloom");
+    add_bool("port.flag", "Flag");
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    PortPage port;
+    const sl_ui_page tools = port.add();
+    REQUIRE_EQ(rule("sonar.video.bloom", SL_UI_SETTING_LOCKED, "Kept"), SL_OK);
+    REQUIRE_EQ(rule("sonar.video.sharpen", SL_UI_SETTING_HIDDEN), SL_OK);
+    REQUIRE_EQ(sl_ui_set_theme_token("accent", "#ff8800"), SL_OK);
+    REQUIRE_EQ(sl_ui_set_theme_token("radius", "6dp"), SL_OK);
+    REQUIRE_EQ(sl_ui_set_stylesheet("#port-warp { margin-top: 4dp; }"), SL_OK);
+    REQUIRE_EQ(sl_ui_set_page_hidden(sl_ui_find_page("Classes"), 1), SL_OK);
+    sl_ui_open_desc open{};
+    open.flags = SL_UI_OPEN_COMPACT;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(tools), SL_OK);
+    library.frame(3);
+    REQUIRE(Library::has("port-warp"));
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame();
+    const uint64_t updates = sonar::ui_update_count();
+    const int writes = port.writes;
+
+    allocations.store(0);
+    news.store(0);
+    counting_new.store(true);
+    for (int i = 0; i < 1000; ++i) {
+        sl_ui_frame_desc desc{};
+        desc.width = width;
+        desc.height = height;
+        if (sl_ui_frame(&desc) != SL_OK)
+            break;
+    }
+    counting_new.store(false);
+    CHECK_EQ(allocations.load(), uint64_t{0});
+    CHECK_EQ(news.load(), uint64_t{0});
+    CHECK_EQ(sonar::ui_update_count(), updates);
+    CHECK_EQ(renderer.last_commands, 0u);
+    CHECK_EQ(port.writes, writes);
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

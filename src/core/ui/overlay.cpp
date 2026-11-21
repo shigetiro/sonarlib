@@ -16,7 +16,10 @@
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
 #include <RmlUi/Core/Elements/ElementFormControl.h>
+#include <RmlUi/Core/Factory.h>
 #include <RmlUi/Core/Input.h>
+#include <RmlUi/Core/Property.h>
+#include <RmlUi/Core/StyleSheetContainer.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -105,13 +108,72 @@ const char* attribute(Rml::Element* element, const char* name, Rml::String& out)
     return out.c_str();
 }
 
-bool shown(sl_setting setting) {
-    sl_setting_info info;
-    return setting.id && sl_settings_get_info(setting, &info) == SL_OK && !(info.flags & SL_SETTING_HIDDEN);
+// The theme's tokens (sl_ui_set_theme_token): a color or a length, and the token one follows until set itself, by
+// sonarlib's alpha or proportion.
+struct Token {
+    const char* name;
+    bool length;
+    int base;          // -1: none
+    const char* alpha; // a color's, as two hex digits
+    float scale;       // a length's
+};
+constexpr Token tokens[] = {
+    {"accent", false, -1, nullptr, 0},         {"accent-ink", false, -1, nullptr, 0},
+    {"accent-soft", false, 0, "29", 0},        {"sheet", false, -1, nullptr, 0},
+    {"raise", false, -1, nullptr, 0},          {"raise-2", false, -1, nullptr, 0},
+    {"line", false, -1, nullptr, 0},           {"fg", false, -1, nullptr, 0},
+    {"fg-2", false, -1, nullptr, 0},           {"fg-3", false, -1, nullptr, 0},
+    {"warn", false, -1, nullptr, 0},           {"warn-soft", false, 10, "24", 0},
+    {"good", false, -1, nullptr, 0},           {"bad", false, -1, nullptr, 0},
+    {"well", false, -1, nullptr, 0},           {"radius", true, -1, nullptr, 0},
+    {"radius-box", true, 15, nullptr, 0.7f},   {"radius-nav", true, 15, nullptr, 0.55f},
+    {"radius-mark", true, 15, nullptr, 0.45f},
+};
+constexpr uint32_t token_count = sizeof tokens / sizeof tokens[0];
+
+bool hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+// #rgb, #rrggbb or #rrggbbaa.
+bool valid_color(const char* value) {
+    const size_t length = std::strlen(value);
+    if (value[0] != '#' || (length != 4 && length != 7 && length != 9))
+        return false;
+    for (size_t i = 1; i < length; ++i)
+        if (!hex(value[i]))
+            return false;
+    return true;
 }
 
-// The group of the rail a page's kind is in: Game, the port's, Developer.
-int group_of(int kind) { return kind <= 1 ? 0 : kind <= 3 ? 1 : 2; }
+// A number, at most one point, and "dp".
+bool valid_length(const char* value) {
+    const size_t length = std::strlen(value);
+    if (length < 3 || length > 15 || std::strcmp(value + length - 2, "dp") != 0)
+        return false;
+    bool digit = false, point = false;
+    for (size_t i = 0; i + 2 < length; ++i) {
+        if (value[i] >= '0' && value[i] <= '9')
+            digit = true;
+        else if (value[i] == '.' && !point)
+            point = true;
+        else
+            return false;
+    }
+    return digit;
+}
+
+// The rail's groups and their order: Game, the port's, Developer.
+int group_of(int kind) {
+    switch (kind) {
+    case 0:
+    case 1: return 0; // layout, other
+    case 2:
+    case 3:
+    case 4: return 1; // items, markup, saves
+    default: return 2;
+    }
+}
+// A kind's place in the rail: items and markup share theirs, in the order added.
+int rank_of(int kind) { return kind <= 2 ? kind : kind - 1; }
 
 void open_section(Markup& m, const char* id, const char* title) {
     m.open("div", id, "section");
@@ -136,6 +198,13 @@ void Overlay::Text::apply(std::string_view markup) {
         return;
     set = last.assign(markup);
     element->SetInnerRML(Rml::String(markup));
+}
+
+bool Overlay::shown(sl_setting setting) const { return setting_shown(setting, rules_); }
+
+bool Overlay::locked_stop(int stop) const {
+    return stop >= 0 && static_cast<uint32_t>(stop) < body_.stop_count() &&
+           body_.stops()[stop].kind == StopKind::setting && rules_.locked(sl_setting{body_.stops()[stop].setting});
 }
 
 Overlay::~Overlay() {
@@ -256,6 +325,7 @@ void Overlay::set_visible(bool visible) {
         close_popup();
         drag_row_[0] = '\0';
         visible_ = false;
+        compact_ = false; // the toggle key next opens the whole sheet
         want_mouse_ = false;
         want_classes(false);
         return;
@@ -495,7 +565,7 @@ void Overlay::nav(Nav to) {
             select_request_ = shown_[next]->id;
         break;
     }
-    case Nav::undo: snapshot_.undo(); break;
+    case Nav::undo: snapshot_.undo(rules_); break;
     }
 }
 
@@ -514,6 +584,8 @@ void Overlay::change_focused(int direction) {
     if (focus_index_ < 0 || static_cast<uint32_t>(focus_index_) >= body_.stop_count())
         return;
     const Stop& stop = body_.stops()[focus_index_];
+    if (locked_stop(focus_index_))
+        return;
     if (stop.kind == StopKind::setting)
         setting_step(sl_setting{stop.setting}, direction);
     else if (stop.kind == StopKind::toggle)
@@ -524,6 +596,8 @@ void Overlay::accept_focused() {
     if (focus_index_ < 0 || static_cast<uint32_t>(focus_index_) >= body_.stop_count())
         return;
     const Stop stop = body_.stops()[focus_index_]; // a copy: acting may change the stops
+    if (locked_stop(focus_index_))
+        return;
     switch (stop.kind) {
     case StopKind::setting: {
         const sl_setting setting{stop.setting};
@@ -554,10 +628,12 @@ void Overlay::act(const char* what, const char* value) {
         value = "";
     const auto setting_of = [&](const char* row) -> uint32_t {
         const int stop = body_.find_stop(row);
-        return stop >= 0 && body_.stops()[stop].kind == StopKind::setting ? body_.stops()[stop].setting : 0;
+        return stop >= 0 && body_.stops()[stop].kind == StopKind::setting && !locked_stop(stop)
+                   ? body_.stops()[stop].setting
+                   : 0;
     };
     if (std::strcmp(what, "undo") == 0) {
-        snapshot_.undo();
+        snapshot_.undo(rules_);
     } else if (std::strcmp(what, "reset") == 0) {
         if (Page* page = find(current_id_))
             reset_page(*page);
@@ -581,9 +657,26 @@ void Overlay::act(const char* what, const char* value) {
             drag_setting_ = id;
             drag_to();
         }
+    } else if (std::strcmp(what, "port") == 0) {
+        port_act(value);
     } else {
         (void)page_act(what, value);
     }
+}
+
+// A markup page's button or toggle: the port's act, with the value its last write gave.
+void Overlay::port_act(const char* id) {
+    Page* page = find(current_id_);
+    const PortControl* control = page && page->kind == Kind::markup ? find_control(page->markup, id) : nullptr;
+    if (!control || !page->act)
+        return;
+    char port_id[sizeof control->id], value[sizeof control->value];
+    std::memcpy(port_id, control->id, sizeof port_id);
+    std::memcpy(value, control->value, sizeof value);
+    const bool was = building_;
+    building_ = true; // pages are not added or removed inside it
+    page->act(page->user, port_id, value);
+    building_ = was;
 }
 
 bool Overlay::page_act(const char* what, const char* value) {
@@ -655,8 +748,15 @@ void Overlay::click() {
     Rml::Element* focused = context_->GetFocusElement();
     if (editing() && edited() != focused)
         end_edit(true);
-    if (!editing() && focused && focused->GetTagName() == "input" && focused->HasAttribute("data-field"))
-        begin_edit(focused);
+    if (!editing() && focused && focused->GetTagName() == "input" && focused->HasAttribute("data-field")) {
+        // A locked setting's field takes no text.
+        const char* name = attribute(focused, "data-field", scratch);
+        if (name && std::strncmp(name, "set:", 4) == 0 &&
+            rules_.locked(sl_setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))}))
+            focused->Blur();
+        else
+            begin_edit(focused);
+    }
 
     char what[sizeof Stop::act] = {}, value[sizeof Stop::value] = {};
     int stop = -1;
@@ -705,6 +805,7 @@ void Overlay::begin_edit(Rml::Element* input) {
         return;
     std::memcpy(editing_, id.c_str(), id.size() + 1);
     edit_start_ = control->GetValue();
+    edit_page_ = current_id_;
 }
 
 void Overlay::end_edit(bool commit) {
@@ -719,8 +820,18 @@ void Overlay::end_edit(bool commit) {
         Rml::String field;
         const char* name = attribute(input, "data-field", field);
         if (name && std::strncmp(name, "set:", 4) == 0) {
-            kept =
-                !setting_commit(sl_setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))}, text.c_str());
+            const sl_setting setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))};
+            kept = rules_.locked(setting) || !setting_commit(setting, text.c_str());
+        } else if (name && std::strncmp(name, "port:", 5) == 0) {
+            Page* page = find(edit_page_);
+            if (page && page->kind == Kind::markup && page->field) {
+                const bool was = building_;
+                building_ = true;
+                page->field(page->user, name + 5, text.c_str());
+                building_ = was;
+            }
+            // As last written until the next write, which shows what the port keeps, the same text included.
+            kept = true;
         } else if (name) {
             saves_page_.field(name, text.c_str());
         }
@@ -746,7 +857,7 @@ void Overlay::focus_field(const Stop& stop) {
 
 void Overlay::open_popup(const char* row) {
     const int stop = body_.find_stop(row);
-    if (stop < 0 || body_.stops()[stop].kind != StopKind::setting)
+    if (stop < 0 || body_.stops()[stop].kind != StopKind::setting || locked_stop(stop))
         return;
     const sl_setting setting{body_.stops()[stop].setting};
     char id[sizeof Stop::id + 4];
@@ -898,8 +1009,13 @@ bool Overlay::build() {
     if (editing() && context_->GetFocusElement() != edited())
         end_edit(true);
 
+    if (compact_ != compact_class_) {
+        compact_class_ = compact_;
+        sheet_element_->SetClass("compact", compact_);
+    }
     bool ok = write_body(*page, opened);
-    ok = write_rail() && ok;
+    if (!compact_)
+        ok = write_rail() && ok; // the compact sheet has none
     ok = write_sheet(*page) && ok;
     if (popup_row_[0]) {
         if (body_.find_stop(popup_row_) < 0)
@@ -919,10 +1035,12 @@ bool Overlay::build() {
 // ---- Pages ----
 
 void Overlay::refresh_settings() {
+    rules_.refresh();
     const uint32_t count = sl_settings_count();
-    if (count == settings_seen_)
+    if (count == settings_seen_ && rules_.generation() == rules_seen_)
         return;
     settings_seen_ = count;
+    rules_seen_ = rules_.generation();
     uint32_t keys = 0;
     for (uint32_t p = 0; p < layout_page_count(); ++p)
         for (uint32_t s = 0; s < layout_pages()[p].section_count; ++s)
@@ -937,7 +1055,7 @@ void Overlay::refresh_settings() {
                 for (uint32_t k = 0; k < layout_pages()[p].sections[s].key_count; ++k)
                     layout_settings_[at++] = sl_settings_find(layout_pages()[p].sections[s].keys[k]);
     }
-    if (!list_other(other_))
+    if (!list_other(other_, rules_))
         settings_seen_ = UINT32_MAX;
 }
 
@@ -982,6 +1100,11 @@ void Overlay::for_each_setting(Page& page, Fn&& fn) {
         }
         break;
     }
+    case Kind::markup:
+        for (const sl_setting& setting : page.markup.settings)
+            if (shown(setting))
+                fn(setting);
+        break;
     case Kind::saves:
     case Kind::stats:
     case Kind::classes: break;
@@ -989,6 +1112,8 @@ void Overlay::for_each_setting(Page& page, Fn&& fn) {
 }
 
 bool Overlay::page_shown(Page& page) {
+    if (page.hidden)
+        return false;
     if (page.kind == Kind::other)
         return !other_.empty();
     if (page.kind != Kind::layout)
@@ -1006,10 +1131,20 @@ uint32_t Overlay::page_changes(Page& page) {
 
 void Overlay::order_pages() {
     shown_count_ = 0;
-    for (int kind = 0; kind <= static_cast<int>(Kind::classes); ++kind)
-        for (uint32_t i = 0; i < page_count_; ++i)
-            if (static_cast<int>(pages_[i]->kind) == kind && page_shown(*pages_[i]))
-                shown_[shown_count_++] = pages_[i];
+    if (compact_ && !compact_port_) {
+        for (uint32_t i = 0; i < compact_count_; ++i)
+            if (Page* page = find(compact_pages_[i]); page && page_shown(*page))
+                shown_[shown_count_++] = page;
+        return;
+    }
+    const int last = rank_of(static_cast<int>(Kind::classes));
+    for (int rank = 0; rank <= last; ++rank)
+        for (uint32_t i = 0; i < page_count_; ++i) {
+            Page& page = *pages_[i];
+            const bool port = page.kind == Kind::items || page.kind == Kind::markup;
+            if (rank_of(static_cast<int>(page.kind)) == rank && (!compact_ || port) && page_shown(page))
+                shown_[shown_count_++] = &page;
+        }
 }
 
 Overlay::Page* Overlay::current_page() {
@@ -1022,10 +1157,14 @@ Overlay::Page* Overlay::current_page() {
     }
     Page* page = nullptr;
     for (uint32_t i = 0; i < shown_count_; ++i)
-        if (shown_[i]->id == current_id_)
+        if (shown_[i]->id == current_id_) {
             page = shown_[i];
+            current_at_ = i;
+        }
     if (!page && shown_count_) {
-        page = shown_[0];
+        // The page shown left the rail: the one now in its place, the next.
+        current_at_ = current_at_ < shown_count_ ? current_at_ : shown_count_ - 1;
+        page = shown_[current_at_];
         current_id_ = page->id;
     }
     if (current_id_ != before) {
@@ -1060,7 +1199,7 @@ bool Overlay::write_body(Page& page, bool opened) {
                     open_section(body_, id, section.title);
                 }
                 std::snprintf(id, sizeof id, "s%u", setting.id);
-                (void)write_setting(body_, setting, id, !open, snapshot_);
+                (void)write_setting(body_, setting, id, !open, snapshot_, rules_);
                 open = true;
             }
             if (open)
@@ -1081,7 +1220,7 @@ bool Overlay::write_body(Page& page, bool opened) {
                 first = true;
             }
             std::snprintf(id, sizeof id, "s%u", other.setting.id);
-            if (write_setting(body_, other.setting, id, first, snapshot_))
+            if (write_setting(body_, other.setting, id, first, snapshot_, rules_))
                 first = false;
         }
         if (open)
@@ -1089,6 +1228,7 @@ bool Overlay::write_body(Page& page, bool opened) {
         break;
     }
     case Kind::items: write_items(page); break;
+    case Kind::markup: write_markup(page); break;
     case Kind::saves: saves_page_.write(body_, opened); break;
     case Kind::stats:
         stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
@@ -1168,7 +1308,7 @@ void Overlay::write_items(Page& page) {
                 std::snprintf(id, sizeof id, "s%u-%u", item.setting.id, repeat);
             else
                 std::snprintf(id, sizeof id, "s%u", item.setting.id);
-            if (write_setting(body_, item.setting, id, first, snapshot_))
+            if (write_setting(body_, item.setting, id, first, snapshot_, rules_))
                 first = false;
             break;
         }
@@ -1176,6 +1316,25 @@ void Overlay::write_items(Page& page) {
     }
     if (open)
         close_section(body_);
+}
+
+void Overlay::write_markup(Page& page) {
+    if (write_markup_page(writer_, body_, snapshot_, rules_, page.markup, page.write, page.user)) {
+        page.markup.fault_logged = false;
+        return;
+    }
+    if (!page.markup.fault_logged) {
+        page.markup.fault_logged = true;
+        SL_LOG(SL_LOG_WARN, "ui", "The page \"%s\" could not be drawn: %s", page.title, writer_.fault);
+    }
+    // Its one line instead, with nothing of the port's to act on.
+    body_.begin();
+    page.markup.controls.clear();
+    page.markup.settings.clear();
+    open_section(body_, "pm-fault", nullptr);
+    body_.leaf("div", "pm-fault-text", "text first");
+    body_.text("This page could not be drawn");
+    close_section(body_);
 }
 
 bool Overlay::write_rail() {
@@ -1194,12 +1353,12 @@ bool Overlay::write_rail() {
                        : (app[0] && std::strcmp(app, "sonarlib") != 0) ? app
                                                                        : "Port");
         }
-        const char* glyph = page.kind == Kind::layout  ? layout_pages()[page.layout].icon
-                            : page.kind == Kind::other ? look_other.icon
-                            : page.kind == Kind::items ? look_port.icon
-                            : page.kind == Kind::saves ? look_saves.icon
-                            : page.kind == Kind::stats ? look_stats.icon
-                                                       : look_classes.icon;
+        const char* glyph = page.kind == Kind::layout                               ? layout_pages()[page.layout].icon
+                            : page.kind == Kind::other                              ? look_other.icon
+                            : page.kind == Kind::items || page.kind == Kind::markup ? look_port.icon
+                            : page.kind == Kind::saves                              ? look_saves.icon
+                            : page.kind == Kind::stats                              ? look_stats.icon
+                                                                                    : look_classes.icon;
         std::snprintf(id, sizeof id, "nav-%u", page.id);
         rail_.leaf("div", id, page.id == current_id_ ? "nav current" : "nav");
         rail_.format("<span class=\"icon\">%s</span><span class=\"title\">", glyph);
@@ -1218,22 +1377,27 @@ bool Overlay::write_sheet(Page& page) {
     title_.apply(scratch_.view());
 
     scratch_.clear();
-    switch (page.kind) {
-    case Kind::layout: ok = scratch_.append(layout_pages()[page.layout].lede) && ok; break;
-    case Kind::other: ok = scratch_.append(look_other.lede) && ok; break;
-    case Kind::items: {
-        const char* app = runtime_app_name();
-        ok = append_escaped(scratch_, app[0] ? app : "The port") && scratch_.append(look_port.lede) && ok;
-        break;
-    }
-    case Kind::saves: ok = scratch_.append(look_saves.lede) && ok; break;
-    case Kind::stats: ok = scratch_.append(look_stats.lede) && ok; break;
-    case Kind::classes: ok = scratch_.append(look_classes.lede) && ok; break;
-    }
+    if (!page.lede.empty()) {
+        ok = append_escaped(scratch_, page.lede.view()) && ok;
+    } else
+        switch (page.kind) {
+        case Kind::layout: ok = scratch_.append(layout_pages()[page.layout].lede) && ok; break;
+        case Kind::other: ok = scratch_.append(look_other.lede) && ok; break;
+        case Kind::items: {
+            const char* app = runtime_app_name();
+            ok = append_escaped(scratch_, app[0] ? app : "The port") && scratch_.append(look_port.lede) && ok;
+            break;
+        }
+        case Kind::markup: break; // none but the port's
+        case Kind::saves: ok = scratch_.append(look_saves.lede) && ok; break;
+        case Kind::stats: ok = scratch_.append(look_stats.lede) && ok; break;
+        case Kind::classes: ok = scratch_.append(look_classes.lede) && ok; break;
+        }
     lede_.apply(scratch_.view());
 
     // The details: the focused setting's, on the pages that have settings.
-    const bool settings = page.kind == Kind::layout || page.kind == Kind::other || page.kind == Kind::items;
+    const bool settings = page.kind == Kind::layout || page.kind == Kind::other || page.kind == Kind::items ||
+                          (page.kind == Kind::markup && !page.markup.settings.empty());
     if (settings != details_shown_) {
         details_shown_ = settings;
         details_element_->SetClass("hidden", !settings);
@@ -1244,14 +1408,14 @@ bool Overlay::write_sheet(Page& page) {
                               : nullptr;
     if (settings) {
         if (focused && focused->kind == StopKind::setting)
-            ok = write_details(scratch_, sl_setting{focused->setting}) && ok;
+            ok = write_details(scratch_, sl_setting{focused->setting}, rules_) && ok;
         else
             ok = scratch_.append("<div class=\"note\">Choose a setting to see what it does.</div>") && ok;
         details_.apply(scratch_.view());
     }
 
     // The footer.
-    const uint32_t changed = snapshot_.changed_count();
+    const uint32_t changed = snapshot_.changed_count(rules_);
     char text[160];
     if (changed == 0)
         std::snprintf(text, sizeof text, "No changes");
@@ -1280,27 +1444,34 @@ bool Overlay::write_sheet(Page& page) {
         std::snprintf(close, sizeof close, "F%u", toggle_key_ - 57);
     else
         std::snprintf(close, sizeof close, "Esc");
+    // Pages only when there is another to go to.
+    const bool pages = shown_count_ > 1;
     char hints[512];
     if (device_ == Device::gamepad)
-        std::snprintf(hints, sizeof hints,
-                      "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Bottom</span> Choose</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Right</span> Back</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Top</span> Undo</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">L</span><span class=\"kbd\">R</span> Pages</span>");
+        std::snprintf(
+            hints, sizeof hints,
+            "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
+            "<span class=\"hint\"><span class=\"kbd\">Bottom</span> Choose</span>"
+            "<span class=\"hint\"><span class=\"kbd\">Right</span> Back</span>"
+            "<span class=\"hint\"><span class=\"kbd\">Top</span> Undo</span>%s",
+            pages ? "<span class=\"hint\"><span class=\"kbd\">L</span><span class=\"kbd\">R</span> Pages</span>" : "");
     else
-        std::snprintf(hints, sizeof hints,
-                      "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">&#x2190;&#x2192;</span> Change</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Q</span><span class=\"kbd\">E</span> Pages</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Close</span>",
-                      close);
+        std::snprintf(
+            hints, sizeof hints,
+            "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
+            "<span class=\"hint\"><span class=\"kbd\">&#x2190;&#x2192;</span> Change</span>%s"
+            "<span class=\"hint\"><span class=\"kbd\">%s</span> Close</span>",
+            pages ? "<span class=\"hint\"><span class=\"kbd\">Q</span><span class=\"kbd\">E</span> Pages</span>" : "",
+            close);
     hints_.apply(hints);
     return ok;
 }
 
 void Overlay::reset_page(Page& page) {
-    for_each_setting(page, [](sl_setting setting) { (void)sl_settings_reset(setting); });
+    for_each_setting(page, [&](sl_setting setting) {
+        if (!rules_.locked(setting))
+            (void)sl_settings_reset(setting);
+    });
 }
 
 // ---- Classes ----
@@ -1366,6 +1537,30 @@ sl_result Overlay::add_page(const sl_ui_page_desc& desc, sl_ui_page* out) {
         (void)remove_page(sl_ui_page{page->id});
         return SL_ERROR_OUT_OF_MEMORY;
     }
+    if (desc.lede && !page->lede.assign(desc.lede)) {
+        (void)remove_page(sl_ui_page{page->id});
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    if (out)
+        *out = sl_ui_page{page->id};
+    return SL_OK;
+}
+
+sl_result Overlay::add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out) {
+    if (!desc.write)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Page* page = nullptr;
+    const sl_result result = add(Kind::markup, desc.title, &page);
+    if (result != SL_OK)
+        return result;
+    page->write = desc.write;
+    page->act = desc.act;
+    page->field = desc.field;
+    page->user = desc.user;
+    if (desc.lede && !page->lede.assign(desc.lede)) {
+        (void)remove_page(sl_ui_page{page->id});
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
     if (out)
         *out = sl_ui_page{page->id};
     return SL_OK;
@@ -1378,7 +1573,7 @@ sl_result Overlay::remove_page(sl_ui_page handle) {
         Page* page = pages_[i];
         if (!handle.id || page->id != handle.id)
             continue;
-        if (page->kind != Kind::items)
+        if (page->kind != Kind::items && page->kind != Kind::markup)
             return SL_ERROR_INVALID_ARGUMENT;
         mem_delete(page);
         for (uint32_t j = i + 1; j < page_count_; ++j)
@@ -1405,14 +1600,171 @@ sl_ui_page Overlay::find_page(const char* title) const {
     return sl_ui_page{0};
 }
 
-sl_result Overlay::select_page(sl_ui_page page) {
-    if (!find(page.id))
+sl_result Overlay::select_page(sl_ui_page handle) {
+    Page* page = find(handle.id);
+    if (!page || page->hidden)
         return SL_ERROR_INVALID_ARGUMENT;
-    select_request_ = page.id;
+    if (compact_) {
+        bool listed = compact_port_ && (page->kind == Kind::items || page->kind == Kind::markup);
+        for (uint32_t i = 0; !compact_port_ && i < compact_count_; ++i)
+            listed = listed || compact_pages_[i] == handle.id;
+        if (!listed)
+            return SL_ERROR_INVALID_ARGUMENT;
+    }
+    select_request_ = handle.id;
+    return SL_OK;
+}
+
+sl_result Overlay::set_page_hidden(sl_ui_page handle, bool hidden) {
+    Page* page = find(handle.id);
+    if (!page)
+        return SL_ERROR_INVALID_ARGUMENT;
+    page->hidden = hidden;
+    return SL_OK;
+}
+
+sl_result Overlay::set_setting_rule(const sl_ui_setting_rule& rule) { return rules_.set(rule); }
+
+sl_result Overlay::open(const sl_ui_open_desc* desc) {
+    if (!desc) {
+        set_visible(true);
+        return SL_OK;
+    }
+    const bool compact = (desc->flags & SL_UI_OPEN_COMPACT) != 0;
+    if ((desc->flags & ~SL_UI_OPEN_COMPACT) || (!compact && (desc->pages || desc->page_count)) ||
+        desc->page_count > SL_UI_MAX_PAGES || (desc->page_count && !desc->pages) || (desc->pages && !desc->page_count))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const auto port = [](const Page& page) { return page.kind == Kind::items || page.kind == Kind::markup; };
+    for (uint32_t i = 0; i < desc->page_count; ++i) {
+        const Page* page = find(desc->pages[i].id);
+        if (!page || page->hidden)
+            return SL_ERROR_INVALID_ARGUMENT;
+        for (uint32_t j = 0; j < i; ++j)
+            if (desc->pages[j].id == desc->pages[i].id)
+                return SL_ERROR_INVALID_ARGUMENT;
+    }
+    // The page shown first: the one asked for, in the list, or the first listed.
+    uint32_t first = 0;
+    if (desc->page.id) {
+        const Page* page = find(desc->page.id);
+        if (!page || page->hidden)
+            return SL_ERROR_INVALID_ARGUMENT;
+        bool listed = !compact || (!desc->pages && port(*page));
+        for (uint32_t i = 0; i < desc->page_count; ++i)
+            listed = listed || desc->pages[i].id == desc->page.id;
+        if (!listed)
+            return SL_ERROR_INVALID_ARGUMENT;
+        first = desc->page.id;
+    } else if (compact && desc->pages) {
+        first = desc->pages[0].id;
+    } else if (compact) {
+        for (uint32_t i = 0; !first && i < page_count_; ++i)
+            if (port(*pages_[i]) && !pages_[i]->hidden)
+                first = pages_[i]->id;
+        if (!first)
+            return SL_ERROR_INVALID_ARGUMENT; // the port has no page to show
+    }
+    compact_ = compact;
+    compact_port_ = compact && !desc->pages;
+    compact_count_ = compact_port_ ? 0 : desc->page_count;
+    for (uint32_t i = 0; i < compact_count_; ++i)
+        compact_pages_[i] = desc->pages[i].id;
+    if (first)
+        select_request_ = first;
+    set_visible(true);
+    return SL_OK;
+}
+
+// ---- The theme ----
+
+sl_result Overlay::set_theme_token(const char* name, const char* value) {
+    uint32_t at = token_count;
+    for (uint32_t i = 0; name && i < token_count; ++i)
+        if (std::strcmp(tokens[i].name, name) == 0)
+            at = i;
+    if (at == token_count || (value && !(tokens[at].length ? valid_length(value) : valid_color(value))))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!value)
+        tokens_[at].reset();
+    else if (!tokens_[at].assign(value))
+        return SL_ERROR_OUT_OF_MEMORY;
+    apply_theme();
+    return SL_OK;
+}
+
+// Each token on body: the port's, else the one it follows at sonarlib's alpha or proportion, else sonarlib's.
+void Overlay::apply_theme() {
+    static_assert(token_count == sizeof tokens_ / sizeof tokens_[0]);
+    if (!document_)
+        return;
+    for (uint32_t i = 0; i < token_count; ++i) {
+        const Token& token = tokens[i];
+        char property[32], value[32];
+        std::snprintf(property, sizeof property, "--%s", token.name);
+        value[0] = '\0';
+        if (!tokens_[i].empty()) {
+            std::snprintf(value, sizeof value, "%s", tokens_[i].c_str());
+        } else if (token.base >= 0 && !tokens_[token.base].empty()) {
+            const char* base = tokens_[token.base].c_str();
+            if (token.length) {
+                std::snprintf(value, sizeof value, "%gdp",
+                              static_cast<double>(std::strtof(base, nullptr) * token.scale));
+            } else if (std::strlen(base) == 4) {
+                std::snprintf(value, sizeof value, "#%c%c%c%c%c%c%s", base[1], base[1], base[2], base[2], base[3],
+                              base[3], token.alpha);
+            } else {
+                std::snprintf(value, sizeof value, "#%.6s%s", base + 1, token.alpha);
+            }
+        }
+        if (value[0])
+            (void)document_->SetProperty(property, value);
+        else
+            document_->RemoveProperty(property);
+    }
+}
+
+sl_result Overlay::set_stylesheet(const char* rcss) {
+    if (!document_)
+        return SL_ERROR_NOT_INITIALIZED;
+    const EmbeddedFile* own = find_embedded("overlay.rcss");
+    if (!own)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const Rml::String sheet(reinterpret_cast<const char*>(own->data), own->size);
+    if (!rcss || !rcss[0]) {
+        if (port_sheet_) {
+            Rml::SharedPtr<Rml::StyleSheetContainer> alone = Rml::Factory::InstanceStyleSheetString(sheet);
+            if (!alone)
+                return SL_ERROR_OUT_OF_MEMORY;
+            document_->SetStyleSheetContainer(alone);
+            port_sheet_ = false;
+        }
+        return SL_OK;
+    }
+    if (std::strlen(rcss) > SL_UI_MAX_STYLESHEET)
+        return SL_ERROR_INVALID_ARGUMENT;
+    // The port's alone first: a fault RmlUi reports in it, or a file it would read, refuses it.
+    const uint32_t faults = system_.faults(), opens = files_.opens();
+    const Rml::String port(rcss);
+    if (!Rml::Factory::InstanceStyleSheetString(port) || system_.faults() != faults || files_.opens() != opens)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Rml::SharedPtr<Rml::StyleSheetContainer> both = Rml::Factory::InstanceStyleSheetString(sheet + "\n" + port);
+    if (!both)
+        return SL_ERROR_OUT_OF_MEMORY;
+    document_->SetStyleSheetContainer(both);
+    port_sheet_ = true;
     return SL_OK;
 }
 
 // ---- What tests read ----
+
+bool Overlay::element_property(const char* id, const char* name, char* out, size_t size) {
+    Rml::Element* element = document_ && id && name ? document_->GetElementById(id) : nullptr;
+    const Rml::Property* property = element ? element->GetProperty(name) : nullptr;
+    if (!property || size == 0)
+        return false;
+    std::snprintf(out, size, "%s", property->ToString().c_str());
+    return true;
+}
 
 bool Overlay::find_element(const char* id, ElementView& out) {
     out = ElementView{};

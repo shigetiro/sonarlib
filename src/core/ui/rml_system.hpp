@@ -26,9 +26,12 @@ class RmlSystem final : public Rml::SystemInterface {
     // What the overlay copies itself (the Classes page's Copy), by the same path as RmlUi's copies.
     void copy(const char* text);
     const char* clipboard() const { return clipboard_; }
+    // RmlUi's warnings and errors so far: a port's stylesheet is refused when parsing it adds one.
+    uint32_t faults() const { return faults_; }
 
   private:
     double time_ = 0;
+    uint32_t faults_ = 0;
     char clipboard_[1024] = {}; // the text copied or pasted last, cut to fit
 };
 

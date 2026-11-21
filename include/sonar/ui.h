@@ -156,6 +156,7 @@ typedef struct sl_ui_page_desc {
     const char* title; /* required: the page's name on the rail, at most SL_UI_MAX_TITLE - 1 bytes */
     const sl_ui_item* items;
     uint32_t item_count; /* at most SL_UI_MAX_PAGE_ITEMS */
+    const char* lede;    /* the line under its title; NULL: none */
 } sl_ui_page_desc;
 
 /* Adds a declarative page after the existing ones. The title and items are copied; a setting may be registered
@@ -167,13 +168,126 @@ SL_API sl_result sl_ui_remove_page(sl_ui_page page);
 /* The first page with this title, or the zero handle. sonarlib's are "Picture", "Display", "Audio and input",
    "Console", "Other", "Saves", "Statistics" and "Classes". Main thread. */
 SL_API sl_ui_page sl_ui_find_page(const char* title);
-/* Makes the page the one shown, from the next frame. Main thread. */
+/* Makes the page the one shown, from the next frame. SL_ERROR_INVALID_ARGUMENT for an invalid or hidden page, and
+   for a page the compact sheet does not list while it shows. Main thread. */
 SL_API sl_result sl_ui_select_page(sl_ui_page page);
 
 /* The store the save manager lists, exports from and imports to; the zero handle clears it. The port keeps the
    store open until it clears it or stops the overlay. Exports and imports go through the file system (fs.h), to a
    virtual path the player types: "user:<save>.slsave" unless changed. Main thread. */
 SL_API sl_result sl_ui_set_save_store(sl_save_store store);
+
+/* ---- A port's control of the overlay (docs/steps/ui-3.md) ----
+
+   Each call below needs sl_ui_init (SL_ERROR_NOT_INITIALIZED otherwise), copies what it is given and is forgotten
+   at sl_ui_shutdown. A call allocates when it is made; hidden, the overlay still allocates nothing. Main thread. */
+
+/* Takes any page off the rail, sonarlib's or the port's (nonzero), or puts it back (zero). A hidden page shows
+   nowhere; when the page shown is hidden, the next page on the rail shows. SL_ERROR_INVALID_ARGUMENT for an invalid
+   handle. */
+SL_API sl_result sl_ui_set_page_hidden(sl_ui_page page, int hidden);
+
+/* Longest note of a setting's rule, including the terminating NUL. */
+#define SL_UI_MAX_NOTE 256
+/* Most keys with a rule at once. */
+#define SL_UI_MAX_SETTING_RULES 256
+
+/* sl_ui_setting_rule.flags */
+#define SL_UI_SETTING_HIDDEN 0x1u /* the overlay shows no row for it */
+#define SL_UI_SETTING_LOCKED 0x2u /* a row, marked, whose control changes nothing */
+
+typedef struct sl_ui_setting_rule {
+    const char* key;  /* required: a setting's key, registered or not yet */
+    uint32_t flags;   /* SL_UI_SETTING_*; 0 removes the key's rule */
+    const char* note; /* LOCKED: why, shown in its details; NULL: "Set by this port" */
+} sl_ui_setting_rule;
+
+/* Sets the overlay's rule for one setting's key. A rule is the overlay's alone: the settings API, settings.toml,
+   the command line and replays change the setting as before, and a setting another one changes (a preset's) still
+   changes. SL_ERROR_INVALID_ARGUMENT for a NULL rule, an empty or long key or note, an unknown flag, and HIDDEN with
+   LOCKED; SL_ERROR_BUSY past SL_UI_MAX_SETTING_RULES keys. */
+SL_API sl_result sl_ui_set_setting_rule(const sl_ui_setting_rule* rule);
+
+/* Sets one of the theme's tokens, by its name without the dashes; a NULL value gives sonarlib's back. Colors, as
+   #rgb, #rrggbb or #rrggbbaa: accent, accent-ink, accent-soft, sheet, raise, raise-2, line, fg, fg-2, fg-3, warn,
+   warn-soft, good, bad, well. Lengths, a number and "dp": radius, radius-box, radius-nav, radius-mark. accent-soft
+   and warn-soft follow accent and warn, and the smaller radii follow radius, until set themselves.
+   SL_ERROR_INVALID_ARGUMENT for an unknown name or a value not of its kind. */
+SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
+
+/* Longest port stylesheet, in bytes. */
+#define SL_UI_MAX_STYLESHEET 65536
+
+/* The port's RCSS, after sonarlib's stylesheet and the tokens, so a rule of the port's wins a tie; NULL or ""
+   clears it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT for one RmlUi reports a fault in, the sheet before kept.
+   The ids and classes a port's sheet may name are listed in platform.md (Settings); anything else is sonarlib's
+   to change. */
+SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
+
+/* sl_ui_open_desc.flags */
+#define SL_UI_OPEN_COMPACT 0x1u /* the compact sheet: the pages listed, without the rail */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_ui_open_desc {
+    sl_ui_page page;         /* the page shown first; zero: the first listed, or the page shown last */
+    uint32_t flags;          /* SL_UI_OPEN_* */
+    const sl_ui_page* pages; /* COMPACT: the pages, in this order; NULL: the port's own, in the rail's order */
+    uint32_t page_count;     /* at most SL_UI_MAX_PAGES */
+} sl_ui_open_desc;
+
+/* Shows the overlay from a game's own menu; NULL does what sl_ui_show does. The compact sheet lasts until the
+   overlay is hidden. Open while shown, it changes what shows and keeps what Undo sets back.
+   SL_ERROR_INVALID_ARGUMENT for an unknown flag, a list with an invalid, hidden or repeated page, pages without
+   COMPACT, a first page not in the list, and a compact sheet with no page to show. */
+SL_API sl_result sl_ui_open(const sl_ui_open_desc* desc);
+
+/* ---- Markup pages ---- */
+
+/* The frame's page being written; valid during its write callback alone. */
+typedef struct sl_ui_writer sl_ui_writer;
+
+typedef struct sl_ui_markup_page_desc {
+    const char* title;                                           /* required, at most SL_UI_MAX_TITLE - 1 bytes */
+    const char* lede;                                            /* the line under the title; NULL: none */
+    void (*write)(void* user, sl_ui_writer* writer);             /* required */
+    void (*act)(void* user, const char* id, const char* value);  /* a button or toggle the page wrote */
+    void (*field)(void* user, const char* id, const char* text); /* a field's text, given */
+    void* user;
+} sl_ui_markup_page_desc;
+
+/* Adds a page the port writes itself each frame it shows, in the rail's port group after the pages added before
+   it. write is called only while the overlay shows and the page is the one shown, once a frame. The callbacks are
+   called from sl_ui_frame and sl_ui_handle_event; inside them the calls that add or remove pages return
+   SL_ERROR_BUSY. SL_ERROR_INVALID_ARGUMENT for a NULL desc or write and a bad title; SL_ERROR_BUSY when
+   SL_UI_MAX_PAGES exist. sl_ui_remove_page removes it. */
+SL_API sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* out);
+
+/* Longest id a markup page gives an element or control, in bytes, and a control's value and a field's text. */
+#define SL_UI_MAX_WRITER_ID 40
+#define SL_UI_MAX_WRITER_VALUE 63
+#define SL_UI_MAX_WRITER_TEXT 255
+
+/* The writer. Ids are the port's, letters, digits, '-' and '_', unique in the page, or NULL for none; each is
+   written as "port-<id>". The tags are div, p, h1, h2, h3, span, em, b, table, tr, td, th, thead and tbody. A page
+   written wrong shows "This page could not be drawn" and its first fault goes to the log once. */
+/* A container, until its close; a leaf, whose content is what is written up to the next element. */
+SL_API void sl_ui_write_open(sl_ui_writer* writer, const char* tag, const char* id, const char* cls);
+SL_API void sl_ui_write_close(sl_ui_writer* writer);
+SL_API void sl_ui_write_leaf(sl_ui_writer* writer, const char* tag, const char* id, const char* cls);
+/* Into the current leaf: text, escaped, and RML as it is. */
+SL_API void sl_ui_write_text(sl_ui_writer* writer, const char* text);
+SL_API void sl_ui_write_markup(sl_ui_writer* writer, const char* rml);
+/* A section in the sheet's look, its header (NULL: none) and its box of rows, until its end. */
+SL_API void sl_ui_write_section(sl_ui_writer* writer, const char* title);
+SL_API void sl_ui_write_section_end(sl_ui_writer* writer);
+/* The setting's row, as on a declarative page, with its rules; nothing while it is not registered. */
+SL_API void sl_ui_write_setting(sl_ui_writer* writer, const char* key);
+/* Rows of the page's own, stops the keys and gamepad move to. act gets a button's id and value; a toggle's id and
+   "1" or "0", the value asked for; field gets a field's id and text when it loses the focus or Return is
+   pressed. */
+SL_API void sl_ui_write_button(sl_ui_writer* writer, const char* id, const char* label, const char* value);
+SL_API void sl_ui_write_toggle(sl_ui_writer* writer, const char* id, const char* label, int on);
+SL_API void sl_ui_write_field(sl_ui_writer* writer, const char* id, const char* label, const char* text);
 
 SL_EXTERN_C_END
 

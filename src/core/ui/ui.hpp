@@ -47,5 +47,8 @@ const char* ui_clipboard();
 
 // The files RmlUi asked the overlay to open, which opens none; 0 while stopped.
 uint32_t ui_file_opens();
+// An element's computed property as RmlUi writes it (sl_ui_set_theme_token, sl_ui_set_stylesheet); false when the
+// overlay, the element or the property is not there.
+bool ui_element_property(const char* id, const char* name, char* out, size_t size);
 
 } // namespace sonar

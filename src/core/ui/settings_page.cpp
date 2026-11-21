@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace sonar::ui {
 namespace {
@@ -203,6 +204,81 @@ Stop action_stop(StopKind kind, const char* act, const char* value) {
     return stop;
 }
 
+// ---- The port's rules ----
+
+sl_result SettingRules::set(const sl_ui_setting_rule& rule) {
+    constexpr uint32_t known = SL_UI_SETTING_HIDDEN | SL_UI_SETTING_LOCKED;
+    if (!rule.key || !rule.key[0] || std::strlen(rule.key) >= SL_SETTINGS_MAX_KEY || (rule.flags & ~known) ||
+        rule.flags == known || (rule.note && (!rule.note[0] || std::strlen(rule.note) >= SL_UI_MAX_NOTE)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    Rule* at = nullptr;
+    for (size_t i = 0; i < rules_.size(); ++i)
+        if (std::strcmp(rules_[i].key, rule.key) == 0) {
+            if (rule.flags == 0) {
+                rules_.erase(i);
+                ++generation_;
+                return SL_OK;
+            }
+            at = &rules_[i];
+        }
+    if (rule.flags == 0)
+        return SL_OK;
+    String note;
+    if (!note.assign(rule.note ? rule.note : "Set by this port"))
+        return SL_ERROR_OUT_OF_MEMORY;
+    if (!at) {
+        if (rules_.size() == SL_UI_MAX_SETTING_RULES)
+            return SL_ERROR_BUSY;
+        at = rules_.emplace_back();
+        if (!at)
+            return SL_ERROR_OUT_OF_MEMORY;
+        std::snprintf(at->key, sizeof at->key, "%s", rule.key);
+        at->setting = sl_settings_find(rule.key).id;
+    }
+    at->flags = rule.flags;
+    at->note = std::move(note);
+    ++generation_;
+    return SL_OK;
+}
+
+void SettingRules::refresh() {
+    const uint32_t count = sl_settings_count();
+    if (count == seen_)
+        return;
+    seen_ = count;
+    for (Rule& rule : rules_)
+        if (!rule.setting)
+            rule.setting = sl_settings_find(rule.key).id;
+}
+
+void SettingRules::clear() {
+    rules_.reset();
+    ++generation_;
+}
+
+const SettingRules::Rule* SettingRules::find(uint32_t setting) const {
+    if (setting)
+        for (const Rule& rule : rules_)
+            if (rule.setting == setting)
+                return &rule;
+    return nullptr;
+}
+
+uint32_t SettingRules::flags(sl_setting setting) const {
+    const Rule* rule = find(setting.id);
+    return rule ? rule->flags : 0;
+}
+
+const char* SettingRules::note(sl_setting setting) const {
+    const Rule* rule = find(setting.id);
+    return rule && (rule->flags & SL_UI_SETTING_LOCKED) ? rule->note.c_str() : nullptr;
+}
+
+bool setting_shown(sl_setting setting, const SettingRules& rules) {
+    sl_setting_info info;
+    return visible_info(setting, info) && !rules.hidden(setting);
+}
+
 // ---- The snapshot ----
 
 void Snapshot::take() {
@@ -266,18 +342,18 @@ bool Snapshot::changed(sl_setting setting) {
     return false;
 }
 
-uint32_t Snapshot::changed_count() {
+uint32_t Snapshot::changed_count(const SettingRules& rules) {
     uint32_t count = 0;
     for (Entry& entry : entries_)
-        count += differs(entry) ? 1u : 0u;
+        count += rules.flags(sl_setting{entry.id}) == 0 && differs(entry) ? 1u : 0u;
     return count;
 }
 
-void Snapshot::undo() {
+void Snapshot::undo(const SettingRules& rules) {
     for (Entry& entry : entries_) {
-        if (!differs(entry))
-            continue;
         const sl_setting setting{entry.id};
+        if (rules.locked(setting) || !differs(entry))
+            continue;
         switch (entry.type) {
         case SL_SETTING_BOOL: (void)sl_settings_set_bool(setting, entry.i ? 1 : 0); break;
         case SL_SETTING_INT: (void)sl_settings_set_int(setting, entry.i); break;
@@ -290,17 +366,21 @@ void Snapshot::undo() {
 
 // ---- Rows ----
 
-bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, Snapshot& snapshot) {
+bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, Snapshot& snapshot,
+                   const SettingRules& rules) {
     sl_setting_info info;
-    if (!visible_info(setting, info))
+    if (!visible_info(setting, info) || rules.hidden(setting))
         return false;
     const bool dirty = snapshot.changed(setting);
-    char cls[24];
-    std::snprintf(cls, sizeof cls, "row%s%s", first ? " first" : "", dirty ? " dirty" : "");
+    const bool locked = rules.locked(setting);
+    char cls[32];
+    std::snprintf(cls, sizeof cls, "row%s%s%s", first ? " first" : "", dirty ? " dirty" : "", locked ? " locked" : "");
     m.stop("div", row, cls, setting_stop(setting.id));
     m.raw("<div class=\"lbl\"><div class=\"dot\"></div><span class=\"name\">");
     m.text(info.label[0] ? info.label : info.key);
     m.raw("</span>");
+    if (locked)
+        m.raw("<span class=\"tag locked\">SET BY PORT</span>");
     if (info.apply == SL_SETTING_APPLY_TICK)
         m.raw("<span class=\"tag\">SIM</span>");
     if (info.pending) {
@@ -455,11 +535,12 @@ bool setting_is_field(sl_setting setting) {
     }
 }
 
-bool write_details(String& out, sl_setting setting) {
+bool write_details(String& out, sl_setting setting, const SettingRules& rules) {
     out.clear();
     sl_setting_info info;
-    if (!visible_info(setting, info))
+    if (!visible_info(setting, info) || rules.hidden(setting))
         return true;
+    const char* note = rules.note(setting);
     const char* applies = info.apply == SL_SETTING_APPLY_TICK    ? "At the next tick, recorded in replays"
                           : info.apply == SL_SETTING_APPLY_FRAME ? "At the next frame"
                                                                  : "Now";
@@ -506,19 +587,24 @@ bool write_details(String& out, sl_setting setting) {
              out.append(cost_cls) && out.append("\"></span>") && out.append(cost_text) &&
              out.append("</div></div>"))) &&
            out.append("<div class=\"fact\"><div class=\"k\">Default</div><div class=\"v\">") &&
-           append_escaped(out, fallback) && out.append("</div></div></div>");
+           append_escaped(out, fallback) && out.append("</div></div>") &&
+           (!note || (out.append("<div class=\"fact\" id=\"detail-port\"><div class=\"k\">Port</div>"
+                                 "<div class=\"v\">") &&
+                      append_escaped(out, note) && out.append("</div></div>"))) &&
+           out.append("</div>");
 }
 
 // ---- Other ----
 
-bool list_other(Vector<OtherSetting>& out) {
+bool list_other(Vector<OtherSetting>& out, const SettingRules& rules) {
     out.clear();
     const uint32_t count = sl_settings_count();
     // Each setting with its group, the key's second part, in order of registration.
     for (uint32_t i = 0; i < count; ++i) {
         const sl_setting setting = sl_settings_at(i);
         sl_setting_info info;
-        if (!visible_info(setting, info) || std::strncmp(info.key, "sonar.", 6) != 0 || layout_has_key(info.key))
+        if (!visible_info(setting, info) || rules.hidden(setting) || std::strncmp(info.key, "sonar.", 6) != 0 ||
+            layout_has_key(info.key))
             continue;
         const char* segment = info.key + 6;
         const char* dot = std::strchr(segment, '.');

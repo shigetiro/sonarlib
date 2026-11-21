@@ -133,6 +133,39 @@ bool append_escaped(String& out, std::string_view text);
 
 // ---- Settings ----
 
+// The port's rules for settings' keys (sl_ui_set_setting_rule): hidden, no row anywhere; locked, a row whose control
+// changes nothing. A key is looked up when its rule is set and again when settings register, as rows' keys are.
+class SettingRules {
+  public:
+    sl_result set(const sl_ui_setting_rule& rule);
+    // Looks up the keys not yet registered, when a setting registered since the last call.
+    void refresh();
+    void clear();
+    uint32_t flags(sl_setting setting) const;
+    bool hidden(sl_setting setting) const { return (flags(setting) & SL_UI_SETTING_HIDDEN) != 0; }
+    bool locked(sl_setting setting) const { return (flags(setting) & SL_UI_SETTING_LOCKED) != 0; }
+    // A locked setting's note; nullptr when it is not locked.
+    const char* note(sl_setting setting) const;
+    // Changes with each rule set, for the pages that keep what they found.
+    uint32_t generation() const { return generation_; }
+
+  private:
+    struct Rule {
+        char key[SL_SETTINGS_MAX_KEY];
+        uint32_t flags;
+        uint32_t setting; // 0 while not registered
+        String note;
+    };
+    const Rule* find(uint32_t setting) const;
+
+    Vector<Rule> rules_;
+    uint32_t seen_ = UINT32_MAX; // sl_settings_count() at the last refresh
+    uint32_t generation_ = 0;
+};
+
+// True when the setting is registered, not SL_SETTING_HIDDEN and not hidden by a rule.
+bool setting_shown(sl_setting setting, const SettingRules& rules);
+
 // The settings' values when the overlay opened, for Undo and the rows' marks.
 class Snapshot {
   public:
@@ -140,10 +173,11 @@ class Snapshot {
     void take();
     // The setting's target differs from the one kept; a setting registered since is kept now, unchanged.
     bool changed(sl_setting setting);
-    uint32_t changed_count();
+    // The settings changed, but those a rule hides or locks.
+    uint32_t changed_count(const SettingRules& rules);
     void clear() { entries_.clear(); }
-    // Sets each setting changed back to the target kept, through the settings API.
-    void undo();
+    // Sets each setting changed back to the target kept, through the settings API, but the locked.
+    void undo(const SettingRules& rules);
 
   private:
     struct Entry {
@@ -165,8 +199,10 @@ class Snapshot {
 // A setting's row in a page, with the id `row`: its label, marks and control, as a stop. Its controls' actions
 // name the row: "toggle", "open" and "slide" the row's id, "choice" the id, ':' and the choice. The controls' ids are
 // the row's after "sw-" (a switch), "sel-" (a select), "tr-" (a slider's track) or "in-" (a field), and a segment's
-// "seg-", the row's, '-' and the choice. Nothing for a hidden or unregistered setting; false then.
-bool write_setting(Markup& markup, sl_setting setting, const char* row, bool first, Snapshot& snapshot);
+// "seg-", the row's, '-' and the choice. A locked setting's row has the class "locked" and the tag "SET BY PORT".
+// Nothing for a hidden or unregistered setting; false then.
+bool write_setting(Markup& markup, sl_setting setting, const char* row, bool first, Snapshot& snapshot,
+                   const SettingRules& rules);
 
 // What the controls do. `fraction` is a slider's place, 0 to 1. A field's text is parsed by the setting's type and
 // clamped; false when it is not a value of it, the field then shown as before.
@@ -186,8 +222,9 @@ bool setting_is_select(sl_setting setting);
 // True when it is a text or number field.
 bool setting_is_field(sl_setting setting);
 
-// The details of a setting: its label, key, help, when a change applies and its default, as markup.
-bool write_details(String& out, sl_setting setting);
+// The details of a setting: its label, key, help, when a change applies, its cost, its default and, locked, the
+// rule's note, as markup.
+bool write_details(String& out, sl_setting setting, const SettingRules& rules);
 
 // Every visible sonar.* setting not on sonarlib's settings pages, as the page Other lists them: a section per the
 // key's second part, in order of registration.
@@ -195,7 +232,7 @@ struct OtherSetting {
     sl_setting setting;
     char section[SL_SETTINGS_MAX_KEY]; // the section's title; empty: the section goes on
 };
-bool list_other(Vector<OtherSetting>& out);
+bool list_other(Vector<OtherSetting>& out, const SettingRules& rules);
 
 // ---- sonarlib's other pages ----
 

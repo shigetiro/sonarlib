@@ -123,6 +123,7 @@ if(SONAR_WITH_UI)
         ui/graph.cpp
         ui/layout.cpp
         ui/markup.cpp
+        ui/markup_page.cpp
         ui/overlay.cpp
         ui/rml_render.cpp
         ui/rml_system.cpp

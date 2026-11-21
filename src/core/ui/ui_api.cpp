@@ -144,6 +144,11 @@ uint32_t ui_file_opens() {
     return u ? u->file_opens() : 0;
 }
 
+bool ui_element_property(const char* id, const char* name, char* out, size_t size) {
+    Use u;
+    return u && u->element_property(id, name, out, size);
+}
+
 } // namespace sonar
 
 using namespace sonar;
@@ -250,6 +255,40 @@ sl_result sl_ui_set_save_store(sl_save_store store) {
         return SL_ERROR_NOT_INITIALIZED;
     u->set_save_store(store);
     return SL_OK;
+}
+
+sl_result sl_ui_set_page_hidden(sl_ui_page page, int hidden) {
+    Use u;
+    return u ? u->set_page_hidden(page, hidden != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_set_setting_rule(const sl_ui_setting_rule* rule) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    return rule ? u->set_setting_rule(*rule) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_set_theme_token(const char* name, const char* value) {
+    Use u;
+    return u ? u->set_theme_token(name, value) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_set_stylesheet(const char* rcss) {
+    Use u;
+    return u ? u->set_stylesheet(rcss) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_open(const sl_ui_open_desc* desc) {
+    Use u;
+    return u ? u->open(desc) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* out) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    return desc ? u->add_markup_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
 }
 
 } // extern "C"

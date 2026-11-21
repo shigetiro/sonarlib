@@ -18,6 +18,8 @@ bool RmlSystem::LogMessage(Rml::Log::Type type, const Rml::String& message) {
     case Rml::Log::LT_INFO: level = SL_LOG_INFO; break;
     default: break;
     }
+    if (level == SL_LOG_ERROR || level == SL_LOG_WARN)
+        ++faults_;
     SL_LOG(level, "ui", "RmlUi: %s", message.c_str());
     return true;
 }

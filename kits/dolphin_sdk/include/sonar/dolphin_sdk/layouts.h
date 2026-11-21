@@ -86,24 +86,34 @@ typedef struct sl_dolphin_sdk_calendar_time {
 
 /* ---- end OS ------------------------------------------------------------------------------------------------ */
 
-
-
 /* ---- DVD and CARD ------------------------------------------------------------------------------------------ */
-
 
 /* ---- end DVD and CARD -------------------------------------------------------------------------------------- */
 
-
-
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */
-
 
 /* ---- end devices ------------------------------------------------------------------------------------------- */
 
-
-
 /* ---- matrices ---------------------------------------------------------------------------------------------- */
 
+/* The SDK's Mtx (Mtx34), three rows of four, and Mtx44. */
+typedef float sl_dolphin_sdk_mtx[3][4];
+typedef float sl_dolphin_sdk_mtx44[4][4];
+
+/* Vec. */
+typedef struct sl_dolphin_sdk_vec {
+    float x;
+    float y;
+    float z;
+} sl_dolphin_sdk_vec;
+
+/* Quaternion, and PSQuaternion as four floats in the same order. */
+typedef struct sl_dolphin_sdk_quaternion {
+    float x;
+    float y;
+    float z;
+    float w;
+} sl_dolphin_sdk_quaternion;
 
 /* ---- end matrices ------------------------------------------------------------------------------------------ */
 

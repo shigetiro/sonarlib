@@ -106,19 +106,33 @@ calls by a `Dolphin_` name would reach nothing. The change:
 - gives the 19 SDK functions their SDK names back: the `#define` lines go, and every call by a `Dolphin_` name in the
   game's code becomes a call by the SDK's name;
 - updates `symbols.txt` to the new names;
-- puts `si.h`, `os/OSSerial.h` and `os/OSAudioSystem.h` inside `extern "C"`, as the SDK's other headers are, so a
-  C++ unit's calls reach the glue's C names.
+- puts `si.h` and `os/OSSerial.h` inside `extern "C"`, as the SDK's other headers are, so a C++ unit's calls reach
+  the glue's C names (`os/OSAudioSystem.h` declares nothing);
 - types as `uaddr` the main-memory addresses the SDK's headers hold in `u32`, as Animal Crossing's headers type them:
   `ARQRequest`'s `owner`, `source` and `dest`, the same parameters of `ARQPostRequest`, `ARQCallback`'s parameter and
-  `AIInitDMA`'s start, with the casts at their callers;
-- declares in the SDK's headers the functions the game calls that none declares, such as GBA's three, which the game
-  declares where it calls them.
+  `AIInitDMA`'s start, and the game's own prototypes of them in `QuestDownloadServer.h`, `TAdWarningBaseGC_8032CE1C.cpp`,
+  `TNowLoading.cpp` and MusyX's runtime header. MusyX's second prototype of `ARQPostRequest`, on its own request
+  type, is left for step 12;
+- declares in the SDK's headers the functions the game calls that none declares: GBA's public declarations move from
+  the private `gba/__gba.h` to a new `dolphin/gba.h`, and `mtx.h` gains `C_MTXFrustum` and `PSMTXMultVecArray`. The
+  game's units use these in place of the prototypes they wrote where they call them, and the GBA unit's wrapper of
+  `GBAInit` becomes `void (void)`, as the SDK's is.
+
+`C_MTXLightFrustum` stays declared in the game only: the game calls it with eight floats, `transT` missing, so on
+the console it takes whatever `f9` holds. The SDK's prototype would need a ninth argument and other bytes. The glue
+defines it as the SDK does; on a host the missing argument is the caller's register too.
 
 Each of these keeps every object the same bytes, and is a commit of its own.
 
 The bytes don't change, only names: built clean, the DOL is the same bytes and every unit still matches in full in
 objdiff's report. The objects differ only in the renamed symbols' names, which a check of each object's code and
 data sections with its symbol names left out shows. The changes are commits on `osp` in Project OSP's `decomp/`.
+
+Done 2026-11-20, five commits on `osp`, bffae113c..e63a74323: `fcc86592d` (the seven), `aa13f1585` (the 19),
+`62447960b` (C linkage), `e856b62a5` (`uaddr`), `e63a74323` (declarations). Each object compares the same but for
+names, and upstream's `tools/check_pr.py` passes on the series against bffae113c: the DOL's SHA-1 holds, no
+regressions, 26 renamed functions, and all 2,448 units link exact. OSP's pin moved there in 3be4925, its shadow of
+`dolphin/types.h` keeping the port's side.
 
 ## sonarlib
 

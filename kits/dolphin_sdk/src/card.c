@@ -10,10 +10,10 @@
    mounted.
 
    The serial number is the XOR of the four big-endian words of the card's serial, which the kit keeps in the card's
-   header save; when the port's kit holds a store the glue does not know, it is the card name's FNV-1a hash. The
-   unique code, which the SDK took from the console's record of the card's flash ID, is that same hash of the card's
-   name, the part of the kit's serial that stands for the flash ID. The disk ID a slot is set to is kept per slot and
-   handed back; the files' owner stays the disc's game, the one the kit was started for. */
+   header. The unique code, which the SDK took from the console's record of the card's flash ID, is the FNV-1a hash
+   of the card's name, the part of the kit's serial that stands for the flash ID. The disk ID a slot is set to is
+   kept per slot and handed back, and its game and maker codes become the slot's owner in the kit
+   (sl_memcard_set_owner): the files its calls find by name, create and change, as the SDK's diskID was. */
 #include "internal.h"
 
 #include <sonar/base/log.h>
@@ -120,8 +120,6 @@ static sl_save_store store;
 static uint8_t game_code[4];
 static uint8_t maker_code[2];
 static channel channels[CHANNELS];
-static int warned_owner;
-static int warned_serial;
 static int warned_init;
 
 static int bad(int32_t chan) { return !initialized || chan < 0 || chan >= CHANNELS; }
@@ -331,24 +329,17 @@ static uint64_t load_be64(const uint8_t* bytes) {
 }
 
 int32_t CARDGetSerialNo(int32_t chan, uint64_t* serial_no) {
-    const channel* const c = &channels[chan < 0 || chan >= CHANNELS ? 0 : chan];
-    sl_card_image_info info;
+    uint8_t serial[32];
     uint64_t code = 0;
     int i;
-    const int32_t result = control(chan);
+    int32_t result = control(chan);
     if (result != RESULT_READY)
         return result;
-    if (store.id != 0 && !sl_os_irq_active() && c->name[0] != '\0' &&
-        sl_memcard_store_info(store, c->name, &info) == RESULT_READY) {
-        for (i = 0; i < 4; i++)
-            code ^= load_be64(info.serial + 8 * i);
-    } else {
-        if (!warned_serial) {
-            SL_WARN("card", "CARDGetSerialNo: the card's store is not the glue's; the serial is the name's hash");
-            warned_serial = 1;
-        }
-        code = name_hash(c->name);
-    }
+    result = sl_memcard_get_serial((uint32_t)chan, serial);
+    if (result != RESULT_READY)
+        return result;
+    for (i = 0; i < 4; i++)
+        code ^= load_be64(serial + 8 * i);
     if (serial_no != NULL)
         *serial_no = code;
     return RESULT_READY;
@@ -363,26 +354,17 @@ int32_t CARDGetUniqueCode(int32_t chan, uint64_t* unique_code) {
     return RESULT_READY;
 }
 
+/* NULL is the disc's own ID, as the SDK's was the one at address 0. */
 int32_t CARDSetDiskID(int32_t chan, const sl_dolphin_sdk_dvd_disk_id* disk_id) {
-    const int disabled = sl_os_irq_disable();
-    if (bad(chan)) {
-        sl_os_irq_restore(disabled);
+    const sl_dolphin_sdk_dvd_disk_id* id;
+    int32_t result;
+    if (bad(chan))
         return RESULT_FATAL;
-    }
-    if (sl_memcard_get_result((uint32_t)chan) == RESULT_BUSY) {
-        sl_os_irq_restore(disabled);
-        return RESULT_BUSY;
-    }
-    channels[chan].disk_id = disk_id != NULL ? disk_id : DVDGetCurrentDiskID();
-    sl_os_irq_restore(disabled);
-    if (!warned_owner && (memcmp(channels[chan].disk_id->game_name, game_code, sizeof game_code) != 0 ||
-                          memcmp(channels[chan].disk_id->company, maker_code, sizeof maker_code) != 0)) {
-        SL_WARN("card", "CARDSetDiskID: %.4s%.2s is kept for CARDGetDiskID; the card's files stay %.4s%.2s's",
-                channels[chan].disk_id->game_name, channels[chan].disk_id->company, (const char*)game_code,
-                (const char*)maker_code);
-        warned_owner = 1;
-    }
-    return RESULT_READY;
+    id = disk_id != NULL ? disk_id : DVDGetCurrentDiskID();
+    result = sl_memcard_set_owner((uint32_t)chan, (const uint8_t*)id->game_name, (const uint8_t*)id->company);
+    if (result == RESULT_READY)
+        channels[chan].disk_id = id;
+    return result;
 }
 
 const sl_dolphin_sdk_dvd_disk_id* CARDGetDiskID(int32_t chan) {
@@ -594,6 +576,6 @@ void sl_dsdk_card_shutdown(void) {
     memset(channels, 0, sizeof channels);
     memset(game_code, 0, sizeof game_code);
     memset(maker_code, 0, sizeof maker_code);
-    warned_owner = warned_serial = warned_init = 0;
+    warned_init = 0;
     initialized = 0;
 }

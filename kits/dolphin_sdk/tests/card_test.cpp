@@ -482,6 +482,18 @@ TEST_CASE("the disk ID, the serial number and the unique code") {
     CHECK(serial != serial_of("card-a", formatted));
     CHECK_EQ(CARDGetUniqueCode(0, &unique), READY);
     CHECK_EQ(unique, fnv("card-a"));
+
+    // The disk ID's codes own the files the slot's calls create and find by name, as PSO's loader reads another
+    // game's saves.
+    sl_dolphin_sdk_card_file_info file{};
+    CHECK_EQ(CARDSetDiskID(0, &other), READY);
+    CHECK_EQ(CARDCreate(0, "theirs", BLOCK, &file), READY);
+    CHECK_EQ(CARDSetDiskID(0, nullptr), READY);
+    CHECK_EQ(CARDOpen(0, "theirs", &file), NOFILE);
+    CHECK_EQ(CARDCreate(0, "theirs", BLOCK, &file), READY); // the disc game's own file of that name
+    CHECK_EQ(CARDSetDiskID(0, &other), READY);
+    CHECK_EQ(CARDOpen(0, "theirs", &file), READY);
+    CHECK_EQ(file.file_no, 0);
 }
 
 TEST_CASE("results before init, for a bad channel and with no card") {
@@ -535,6 +547,7 @@ TEST_CASE("results before init, for a bad channel and with no card") {
 
 TEST_CASE("the card kit started by the port") {
     Console console("port", true);
+    const uint64_t inserted = sl_os_ticks();
     const sl_memcard_card_desc desc{"port-card", 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     CARDInit();
@@ -549,10 +562,10 @@ TEST_CASE("the card kit started by the port") {
     sl_save save{};
     REQUIRE_EQ(sl_save_load(console.port_store, "port-card-f000", &save, nullptr), SL_OK); // in the port's store
     sl_save_release(save);
-    // The glue does not hold the port's store: the serial is the name's hash.
+    // The serial is the card's, from the port's kit.
     uint64_t serial = 0;
     CHECK_EQ(CARDGetSerialNo(0, &serial), READY);
-    CHECK_EQ(serial, fnv("port-card"));
+    CHECK_EQ(serial, serial_of("port-card", inserted));
 
     // The glue's shutdown leaves the port's kit running, its card in.
     sl_dolphin_sdk_shutdown();

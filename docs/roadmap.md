@@ -20,6 +20,7 @@ The work is in M6, the first port, built one step at a time ([M6's steps](#steps
 - **Chosen after 17g:** the developer chose the hardware's ray queries, added to SDL_GPU by sonarlib itself, for Vulkan, Direct3D 12 and Metal alike, and never proposed upstream, as SDL_GPU does not intend ray tracing. They take the compute tracer's place in 17l (D51, proposed; [the overview](steps/m6-17h-to-17m.md#ray-tracing)).
 - **Next:** 17j to 17m: dynamic shadows, dynamic reflections, and ray tracing by the hardware through sonarlib's own SDL_GPU extension, its shadows and occlusion and then its reflections ([their overview](steps/m6-17h-to-17m.md)). Then 17n, the town against Dolphin, and 17o, the `gl` backend, sonarlib's own for OpenGL 3.3 and GLES 3.0, which M2 lists and nothing has built yet ([rendering.md](rendering.md), GPU layer). Each is specified before it starts ([How a step is built](#how-a-step-is-built), [17g's and 17n's survey](steps/m6-presentation.md)).
 - **Beside M6:** M7's steps 1a to 1c, the port layout, built at the developer's direction on 2026-11-17: a port as a repository of its own, its decompilation a pinned submodule it never edits, and `tp-sonarlib` and `pso-sonarlib` on it, neither compiling a unit yet ([M7's steps](#m7s-steps)). Animal Crossing's port stays as it is until 1e. Phantasy Star Online's port no longer waits for 1.0: on 2026-11-20 the developer started its work beside M6 and M7, as Project OSP. Its steps 1 to 4 are built: the repository, the host's headers, the console's math and the declarations made ready upstream, whose changes to pso-decomp wait on the branch `osp` in the port's `decomp/` until pso-decomp takes them. Step 5, the casts and the calls made clean upstream, is in progress: its first four sessions' commits are on `osp`, the casts a host rejects down from 21,014 to 1,449, the calls by mangled name from 4,939 after the second to 3,436, and 1,716 of the game's 2,277 units compile on a 64-bit host ([Phantasy Star Online](#phantasy-star-online-project-osp)).
+- **Beside M6, the overlay:** asked for on 2026-11-20, its steps ui-1 to ui-5 rebuild it on RmlUi in place of Dear ImGui, in a design the developer chose, and give ports control of it ([the overlay on RmlUi](#the-overlay-on-rmlui)). ui-1 is specified and next.
 - **Waiting for their hosts:** 16w to 16y, the rest of the native renderer ([their overview](steps/m6-native-renderer.md)). 16w waits for a Mac and 16x for a Windows host, and 16y for both ([Order](#steps)). 17l's ray queries on Metal and Direct3D 12 wait with them.
 
 M6's other work and its exit are under [M6](#m6-first-port-animal-crossing).
@@ -418,6 +419,20 @@ Work:
 - Animal Crossing's and Twilight Princess's ports pass their gates linked to the shared library, as they do linked to the static one.
 - The ABI check runs in the gate. The same headers built by GCC and by Clang give the same ABI.
 - The conventions state the ABI's rules, and every public header follows them.
+
+## The overlay on RmlUi
+
+On 2026-11-20 the developer asked for the overlay ([platform.md](platform.md), Settings) to be rebuilt, much cleaner, more modern and prettier than Dear ImGui draws it, and not only for settings, with each port able to make it its own: which pages and settings show, which a player may change, its theme, and opening it from the game's own menus, F1 staying the default on a PC. They chose the sheet's design from a mock that day, settings that apply as they change with an Undo, and ImGui removed from the build (D52).
+
+The steps are built as [How a step is built](#how-a-step-is-built) says, beside M6 and Project OSP, and change only the `ui` module, its renderer and the settings' descriptions. ui-1 comes first because each later step builds on its document and render interface. ui-2 and ui-3 add API, so they come before 1.0's review ([1.0](#10-a-stable-api-and-abi)); ui-4 and ui-5 add none.
+
+| Step | Work | Proof |
+|---|---|---|
+| [ui-1](steps/ui-1.md) | RmlUi in place of Dear ImGui: the sheet in the chosen design, sonarlib's settings in pages of their own, the port's declarative pages, Saves, Statistics and Classes as now, Undo and Reset, keyboard, mouse and gamepad; ImGui and `sl_ui_add_custom_page` removed | Every overlay test rewritten to RmlUi's elements and passing, with new cases for the layout, Undo, navigation, the render interface, no files read and a hidden frame doing nothing; the town walk's hashes and instructions unchanged; a picture of each page beside the mock's |
+| ui-2 | A setting's presentation: its choices' labels and its cost to the GPU, appended to `sl_setting_desc` and shown by the overlay; sonarlib's settings given both | Specified later |
+| ui-3 | A port's control of the overlay: which pages and settings show and which are locked, the theme's tokens and a stylesheet of the port's, the sheet opened at a page or with the port's pages alone from a game's menu, and custom pages of markup and C callbacks | Specified later |
+| ui-4 | Effects: RmlUi's clip masks, transforms, layers, filters and shaders in the render interface and the GPU renderer, for the blur behind the sheet, its shadows, gradients, rounded clipping and motion; each off with the overlay hidden | Specified later |
+| ui-5 | The rest of the design: a corner HUD of the frame's statistics, toasts, saves' pictures, and the gamepad's glyphs in the hints | Specified later |
 
 ## M8: Enhancements, scene understanding and mods
 

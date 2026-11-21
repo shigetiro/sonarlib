@@ -139,6 +139,14 @@ The steps' rows are in [roadmap.md](../roadmap.md#its-steps). A step's spec is `
 | 4 | [The declarations made ready upstream](pso-4.md) |
 | 5 | [The casts and the calls made clean upstream](pso-5.md) |
 
+## The overlay on RmlUi
+
+The steps' rows are in [roadmap.md](../roadmap.md#the-overlay-on-rmlui).
+
+| Step | Spec |
+|---|---|
+| ui-1 | [RmlUi in place of Dear ImGui](ui-1.md) |
+
 ## Numbers before 2026-11-11
 
 Until 2026-11-11 a step kept the number it was first given, so steps put before others had numbers out of order. M6's steps after 9b were renumbered then in the order they were built, and the documents, the code's comments and the port's notes and tests use the new numbers. Commit messages and other records from before use the old ones:

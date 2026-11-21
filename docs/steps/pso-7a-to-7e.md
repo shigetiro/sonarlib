@@ -88,11 +88,12 @@ libraries.
 
 ## The steps
 
-**7a: the functions only in assembly,** specified in full in [Step 7a](pso-7a.md). Upstream, the five words folded
-back into `LaunchDol`, the game's function at 0x803E3110 given a name of its own, C tried for three, and the 13
-units' other errors fixed where the match keeps. In sonarlib, the console's instructions the fallbacks need that
-`legacy_fp.h` and `legacy_math.h` lack, `-Wno-changes-meaning`, the override locator taking an `asm` function whole,
-and `sl_port.py census`. In Project OSP, the C fallbacks as overrides, line for line against the assembly, and
+**7a: the functions only in assembly,** specified in full in [Step 7a](pso-7a.md), and done on 2026-11-21. Upstream,
+the five words that a boundary cut from `LaunchDol` built only for CodeWarrior, where a fold was planned
+([as built](pso-7a.md#as-built)), the game's function at 0x803E3110 given a name of its own, C tried for three, and
+the 13 units' other errors fixed where the match keeps. In sonarlib, the console's instructions the fallbacks need
+that `legacy_fp.h` and `legacy_math.h` lack, `-Wno-changes-meaning`, the override locator taking an `asm` function
+whole, and `sl_port.py census`. In Project OSP, the C fallbacks as overrides, line for line against the assembly, and
 `LaunchDol` reported unsupported. The 13 units compile, and the union's six lose its errors.
 
 **7b: declarations, linkage and returns upstream** ([its spec](pso-7b.md)). The 549 declaration errors by zkit's

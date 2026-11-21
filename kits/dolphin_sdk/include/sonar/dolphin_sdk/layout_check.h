@@ -97,6 +97,58 @@ _Static_assert(OS_RESET_RESTART == SL_DOLPHIN_OS_RESET_RESTART && OS_RESET_HOTRE
 
 /* ---- DVD and CARD ------------------------------------------------------------------------------------------ */
 
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_DVD
+SL_DOLPHIN_SDK_SAME_SIZE(DVDDiskID, sl_dolphin_sdk_dvd_disk_id);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, gameName, game_name);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, company, company);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, diskNumber, disk_number);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, gameVersion, game_version);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, streaming, streaming);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDDiskID, sl_dolphin_sdk_dvd_disk_id, streamBufSize, stream_buf_size);
+SL_DOLPHIN_SDK_SAME_SIZE(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, next, next);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, prev, prev);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, command, command);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, state, state);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, offset, offset);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, length, length);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, addr, addr);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, currTransferSize, curr_transfer_size);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, transferredSize, transferred_size);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, id, id);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, callback, callback);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDCommandBlock, sl_dolphin_sdk_dvd_command_block, userData, user_data);
+SL_DOLPHIN_SDK_SAME_SIZE(DVDFileInfo, sl_dolphin_sdk_dvd_file_info);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDFileInfo, sl_dolphin_sdk_dvd_file_info, cb, cb);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDFileInfo, sl_dolphin_sdk_dvd_file_info, startAddr, start_addr);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDFileInfo, sl_dolphin_sdk_dvd_file_info, length, length);
+SL_DOLPHIN_SDK_SAME_FIELD(DVDFileInfo, sl_dolphin_sdk_dvd_file_info, callback, callback);
+#endif
+
+#ifndef SL_DOLPHIN_SDK_CHECK_NO_CARD
+SL_DOLPHIN_SDK_SAME_SIZE(CARDFileInfo, sl_dolphin_sdk_card_file_info);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDFileInfo, sl_dolphin_sdk_card_file_info, chan, chan);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDFileInfo, sl_dolphin_sdk_card_file_info, fileNo, file_no);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDFileInfo, sl_dolphin_sdk_card_file_info, offset, offset);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDFileInfo, sl_dolphin_sdk_card_file_info, length, length);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDFileInfo, sl_dolphin_sdk_card_file_info, iBlock, i_block);
+SL_DOLPHIN_SDK_SAME_SIZE(CARDStat, sl_dolphin_sdk_card_stat);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, fileName, file_name);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, length, length);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, time, time);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, gameName, game_name);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, company, company);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, bannerFormat, banner_format);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, iconAddr, icon_addr);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, iconFormat, icon_format);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, iconSpeed, icon_speed);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, commentAddr, comment_addr);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetBanner, offset_banner);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetBannerTlut, offset_banner_tlut);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetIcon, offset_icon);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetIconTlut, offset_icon_tlut);
+SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetData, offset_data);
+#endif
 
 /* ---- end DVD and CARD -------------------------------------------------------------------------------------- */
 

@@ -88,6 +88,76 @@ typedef struct sl_dolphin_sdk_calendar_time {
 
 /* ---- DVD and CARD ------------------------------------------------------------------------------------------ */
 
+/* DVDDiskID: the disc header's first 32 bytes. */
+typedef struct sl_dolphin_sdk_dvd_disk_id {
+    char game_name[4];
+    char company[2];
+    uint8_t disk_number;
+    uint8_t game_version;
+    uint8_t streaming;
+    uint8_t stream_buf_size;
+    uint8_t padding[22];
+} sl_dolphin_sdk_dvd_disk_id;
+
+typedef struct sl_dolphin_sdk_dvd_command_block sl_dolphin_sdk_dvd_command_block;
+typedef struct sl_dolphin_sdk_dvd_file_info sl_dolphin_sdk_dvd_file_info;
+
+/* DVDCBCallback and DVDCallback. */
+typedef void (*sl_dolphin_sdk_dvd_cb_callback)(int32_t result, sl_dolphin_sdk_dvd_command_block* block);
+typedef void (*sl_dolphin_sdk_dvd_callback)(int32_t result, sl_dolphin_sdk_dvd_file_info* file_info);
+
+/* DVDCommandBlock. */
+struct sl_dolphin_sdk_dvd_command_block {
+    sl_dolphin_sdk_dvd_command_block* next;
+    sl_dolphin_sdk_dvd_command_block* prev;
+    uint32_t command;
+    int32_t state;
+    uint32_t offset;
+    uint32_t length;
+    void* addr;
+    uint32_t curr_transfer_size;
+    uint32_t transferred_size;
+    sl_dolphin_sdk_dvd_disk_id* id;
+    sl_dolphin_sdk_dvd_cb_callback callback;
+    void* user_data;
+};
+
+/* DVDFileInfo. */
+struct sl_dolphin_sdk_dvd_file_info {
+    sl_dolphin_sdk_dvd_command_block cb;
+    uint32_t start_addr;
+    uint32_t length;
+    sl_dolphin_sdk_dvd_callback callback;
+};
+
+/* CARDFileInfo. */
+typedef struct sl_dolphin_sdk_card_file_info {
+    int32_t chan;
+    int32_t file_no;
+    int32_t offset;
+    int32_t length;
+    uint16_t i_block;
+} sl_dolphin_sdk_card_file_info;
+
+/* CARDStat. */
+typedef struct sl_dolphin_sdk_card_stat {
+    char file_name[32];
+    uint32_t length;
+    uint32_t time;
+    uint8_t game_name[4];
+    uint8_t company[2];
+    uint8_t banner_format;
+    uint32_t icon_addr;
+    uint16_t icon_format;
+    uint16_t icon_speed;
+    uint32_t comment_addr;
+    uint32_t offset_banner;
+    uint32_t offset_banner_tlut;
+    uint32_t offset_icon[8];
+    uint32_t offset_icon_tlut;
+    uint32_t offset_data;
+} sl_dolphin_sdk_card_stat;
+
 /* ---- end DVD and CARD -------------------------------------------------------------------------------------- */
 
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */

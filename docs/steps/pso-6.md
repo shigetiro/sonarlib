@@ -108,10 +108,17 @@ calls by a `Dolphin_` name would reach nothing. The change:
 - updates `symbols.txt` to the new names;
 - puts `si.h`, `os/OSSerial.h` and `os/OSAudioSystem.h` inside `extern "C"`, as the SDK's other headers are, so a
   C++ unit's calls reach the glue's C names.
+- types as `uaddr` the main-memory addresses the SDK's headers hold in `u32`, as Animal Crossing's headers type them:
+  `ARQRequest`'s `owner`, `source` and `dest`, the same parameters of `ARQPostRequest`, `ARQCallback`'s parameter and
+  `AIInitDMA`'s start, with the casts at their callers;
+- declares in the SDK's headers the functions the game calls that none declares, such as GBA's three, which the game
+  declares where it calls them.
+
+Each of these keeps every object the same bytes, and is a commit of its own.
 
 The bytes don't change, only names: built clean, the DOL is the same bytes and every unit still matches in full in
 objdiff's report. The objects differ only in the renamed symbols' names, which a check of each object's code and
-data sections with its symbol names left out shows. The change is one commit on `osp` in Project OSP's `decomp/`.
+data sections with its symbol names left out shows. The changes are commits on `osp` in Project OSP's `decomp/`.
 
 ## sonarlib
 

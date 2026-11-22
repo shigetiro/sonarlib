@@ -334,7 +334,7 @@ Work:
 
 - **Kits:** the rest of `kits/jsys` (J3D, JPA, JFW) and of `kits/jaudio` (JAudio2). J3D's models compile at import into core models, through M6's retained path: shapes' display lists through `formats/gx`, envelopes as weighted skinning, joints from `J3DMtxBuffer`, and animated material values as instance values. JPA's particles are particle sets. J3D's model data gives its draws their classes, for M6's steps 17h to 17m.
 - **Port:**
-  - Twilight Princess's game seam files: weather, the draw list, `m_Do_graphic`, `m_Do_ext`;
+  - Twilight Princess's game seam files: weather, the draw list, `m_Do_graphic`, `m_Do_ext`, and every other file that calls GX, each on a kit from the port's first build, never on the GX front end (D20);
   - the depth query adapted for `GXPeekZ` callers;
   - copy-based effects as named passes;
   - the save seam: `m_Do_MemCard` replaced by `sl_save`, with export to original files;
@@ -358,7 +358,7 @@ M7 is built in the order of this table, each step as [How a step is built](#how-
 - Port goldens match Dolphin.
 - Behavior driven by depth queries matches the original in its replay tests.
 - M6's lights, shadows, reflections and ray tracing (steps 17h to 17m) work in Twilight Princess with rule files and culling hooks only ([decisions.md](decisions.md) R19). No other game code is edited for them.
-- Seam audit counts are published.
+- Seam audit counts are published, with no transitional file at any step: the port's build never links the GX front end.
 - A comparison with Dusklight is published: lines of port code, decompilation files edited, CPU time per tick and per presented frame at 144 Hz and 360 Hz, GPU draw calls per frame, and snaps per hour of replay.
 
 ## Phantasy Star Online: Project OSP

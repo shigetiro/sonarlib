@@ -61,7 +61,7 @@ sonarlib is a modern runtime that decompiled games run on natively. It is not a 
    - the GX front end, which draws the seam files that still call GX (D20);
    - 32-bit host builds (D35).
 
-   The seam audit counts every use, and a port is finished only without them: 64-bit, and with a player's build that links no GX front end (*seam complete*, `transitional 0`). The front end then stays in the repository for tests and as an aid when a new system is brought up, never in a player's build. Removing it is what lets the native design make every decision above. A result measured through the front end, for interpolation, an enhancement or performance, does not prove the library. Its proof is taken again on the native path.
+   Animal Crossing's port booted on the front end. The ports after it, Twilight Princess's and Phantasy Star Online's, never link it, not even to boot (D20). The seam audit counts every use, and a port is finished only without them: 64-bit, and with a player's build that links no GX front end (*seam complete*, `transitional 0`). The front end then stays in the repository for tests and as an aid when a new system is brought up, never in a player's build. Removing it is what lets the native design make every decision above. A result measured through the front end, for interpolation, an enhancement or performance, does not prove the library. Its proof is taken again on the native path.
 8. **Proved, step by step.** With enhancements off, output is shown to match the original ([validation.md](docs/validation.md)) through several checks:
    - Dolphin's FIFO logs and goldens;
    - the console's own middleware in a differential test;

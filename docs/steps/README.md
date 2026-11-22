@@ -149,6 +149,10 @@ The steps' rows are in [roadmap.md](../roadmap.md#the-overlay-on-rmlui).
 | Step | Spec |
 |---|---|
 | ui-1 | [RmlUi in place of Dear ImGui](ui-1.md) |
+| ui-2 | [A setting's presentation](ui-2.md) |
+| ui-3 | [A port's control of the overlay](ui-3.md) |
+| ui-4 | [Effects](ui-4.md) |
+| ui-5 | [The HUD, toasts, saves' pictures and the pad's glyphs](ui-5.md) |
 
 ## Numbers before 2026-11-11
 

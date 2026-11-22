@@ -26,13 +26,13 @@ The library owns the clock, threads, memory and the frame, so it also sees what 
 
 Status: early development, built and tested on Linux so far. In place:
 
-- the runtime with its clock, pacer and console CPU model; windows, input with recording and replay, settings, files and saves; state hashes and dumps;
+- the runtime with its clock, pacer and console CPU model; windows, input with recording and replay, settings and their overlay on RmlUi, files and saves; state hashes and dumps;
 - frame recording with interpolation of transforms, cameras, draw parameters, frame meshes and particles, prepared on workers and batched, and retained models with skinning on the GPU;
-- the GPU layer on SDL_GPU with its shader toolchain, and render sinks that check frames or draw them: render scale, widescreen, the 2D anchored and scaled apart from the 3D view, multisampling, supersampling, dynamic resolution, FSR 1, SMAA and motion vectors, each with its off switch;
+- the GPU layer on SDL_GPU with its shader toolchain, and render sinks that check frames or draw them: render scale, widescreen, the 2D anchored and scaled apart from the 3D view, multisampling, supersampling, dynamic resolution, FSR 1, SMAA, motion vectors, Dolphin's texture packs, bloom, ambient occlusion and dynamic lighting, each with its off switch;
 - the GX display-list, texture and material decoders, a mesh builder that welds decoded vertices, a reader for Dolphin's FIFO logs, a GameCube disc reader with a tool that verifies and extracts the player's image, and GameCube memory card images and GCI files;
-- kits for the Dolphin SDK's OS, video and pad libraries, Animal Crossing's emu64, JSystem's J2D, fonts and display, JAudio's DSP microcode and banks, and the memory card, a virtual one that keeps each file in the save store.
+- kits for the Dolphin SDK's OS, video and pad libraries and the SDK's functions under their own names for any GameCube port, Animal Crossing's emu64, JSystem's J2D, fonts and display, JAudio's DSP microcode and banks, and the memory card, a virtual one that keeps each file in the save store.
 
-Animal Crossing, the first port, plays on it, in its own repository, with goldens against Dolphin, input replays and state hashes. On a device that takes SPIR-V each classic material draws with a vertex and a fragment shader written for it (M6 step 16c). Elsewhere one general shader still runs GX's TEV and lighting for every pixel and vertex, until M6's steps 16w and 16x bring the native shaders to Metal and Direct3D 12 and 16y deletes it ([docs/roadmap.md](docs/roadmap.md), Active work).
+Animal Crossing, the first port, plays on it, in its own repository, with goldens against Dolphin, input replays and state hashes. On a device that takes SPIR-V each classic material draws with a vertex and a fragment shader written for it (M6 step 16c). Elsewhere one general shader still runs GX's TEV and lighting for every pixel and vertex, until M6's steps 16w and 16x bring the native shaders to Metal and Direct3D 12 and 16y deletes it ([docs/roadmap.md](docs/roadmap.md), Active work). Phantasy Star Online's port, Project OSP, is being brought up beside it.
 
 ## Goals
 
@@ -69,33 +69,9 @@ sonarlib is a modern runtime that decompiled games run on natively. It is not a 
 
    Enhancements are proved by a few lean scene tests: the off switch gives the 1x picture, and the rest is checked by hashes and by eye. Every step is specified before it is built and gated before it is merged ([roadmap.md](docs/roadmap.md), How a step is built).
 
-## How sonarlib differs from a compatibility layer
+## sonarlib and aurora
 
-[aurora](https://github.com/encounter/aurora) is a source-level GameCube SDK compatibility layer. The game keeps calling `GXSetTevOp`, `PADRead` and `DVDOpen`. aurora reimplements those calls by decoding an emulated GPU command stream and running a GX state machine per draw. That approach is the fastest way to get a decompilation running, and several ports ship on it.
-
-sonarlib answers a different question. It asks what a modern runtime for decompiled games should look like, and how game code should talk to it.
-
-| | SDK compatibility layer (aurora) | sonarlib |
-|---|---|---|
-| What the game calls | The console SDK: GX, VI, PAD, DVD, CARD, OS | The sonarlib API, reached through middleware kits at a few seams per game |
-| GPU work model | Global GX state changed per draw and decoded from an emulated FIFO | Retained frames: immutable meshes and materials, plus transforms tagged with stable identities |
-| Console data formats | Decoded at runtime on each use | Converted when the player's build imports the game; runtime decoding only for data the game builds itself, cached |
-| Time | The game's own vsync loop | The runtime owns the simulation clock and presentation: fixed or variable tick, any display rate, interpolation |
-| Resolution and post-processing | Internal resolution scale | Render resolution separate from output, supersampling, dynamic resolution, upscalers, a post-processing chain, HUD anchoring |
-| Audio, threads, OS semantics | Not provided | A voice engine with console-equivalent effects, and a console CPU model for threads and interrupts |
-| Platforms | GameCube and Wii SDKs | GameCube, then Wii on the same GPU path, then Switch; the API is not shaped like any one console's SDK |
-| Validation | Not provided | Dolphin FIFO-log oracle, golden frames, frame-rate sweeps |
-| Mods | Built by each port (Dusklight's mod system is about 23,000 lines) | Library feature: loader, services, events and function hooks. Ports add game services. |
-
-Ports built on aurora add these features one game at a time. Dusklight, the Twilight Princess port, adds simulation decoupled from presentation, interpolation, render scale, bloom and texture replacement. That takes about 75,000 lines of its own code, edits in about 1,660 decompilation files, and interpolation handlers per subsystem ([reference-projects.md](docs/reference-projects.md)). sonarlib's bet is that most of that work belongs in a library, shared by every game that uses the same middleware.
-
-GameCube knowledge does not disappear. It has a fixed home:
-
-- **`formats/`** holds the GX texture, display-list and material decoders, THP video, disc images and original save files.
-- **`kits/`** holds the middleware adapters.
-- **`gx-frontend`** is the transitional GX front end, which ports may link while they convert seam files.
-
-Core sonarlib never includes any of them. The materials model can express everything the GameCube's TEV pipeline can, because the content was authored for TEV. That expressiveness lives in an immutable material object created at load time, not in a per-draw global state machine.
+[aurora](https://github.com/encounter/aurora) takes the other route: a GameCube and Wii SDK compatibility layer, where the game keeps calling GX, PAD and DVD and aurora implements those calls on WebGPU. It is the quickest way to get a decompilation running, and ports such as Dusklight, the Twilight Princess port, ship on it and add interpolation, render scale and other enhancements one game at a time ([reference-projects.md](docs/reference-projects.md)). sonarlib replaces the SDK at the middleware seams instead, keeps what the game draws as retained models, and gives every port those features as library code ([decisions.md](docs/decisions.md) D1, D43).
 
 ## Principles
 

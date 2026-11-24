@@ -17,6 +17,7 @@
 #include "sl_test.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -43,6 +44,7 @@ using sonar::render::classes_want;
 using sonar::render::classes_want_goldens;
 using sonar::render::classes_want_lights;
 using sonar::render::classes_want_page;
+using sonar::render::classes_want_shadows;
 using sonar::render::classes_wanted;
 using sonar::render::ClassesRow;
 using sonar::render::ClassesSnapshot;
@@ -63,7 +65,7 @@ constexpr uint32_t no_depth_write = SL_MATERIAL_NO_DEPTH_WRITE;
 
 // Wants and hidden classes are the module's, across inits: each case starts and ends with none.
 void unwant() {
-    classes_want(classes_want_page | classes_want_goldens | classes_want_lights, false);
+    classes_want(classes_want_page | classes_want_goldens | classes_want_lights | classes_want_shadows, false);
     classes_set_hidden(0);
 }
 
@@ -1611,6 +1613,89 @@ TEST_CASE("nothing is done while lighting is off") {
     f = frame(cube, textures, 3);
     CHECK_EQ(sl_render_frame_hash(), lit_hash);
     CHECK_EQ(stats().lights_added - before.lights_added, uint64_t{1});
+}
+
+TEST_CASE("the blob shadows hidden") {
+    // docs/steps/m6-17j.md, The blob shadows: while the GPU sink draws shadows, the classes are wanted and a blob
+    // shadow's draw is hidden, but for one whose shown color is bright, a luminance above one half: a glow the model
+    // takes for a shadow. One whose texture has no means, made before, is hidden. The user's mask is not changed, and
+    // the frame's hash is the same; with shadows off, nothing is hidden.
+    using sonar::render::shown_luminance;
+    CHECK_EQ(shown_luminance(0), 0.0f);
+    CHECK_EQ(shown_luminance(sonar::render::light_color_set | 0xFFFFFFu), 1.0f);
+    CHECK(std::fabs(shown_luminance(sonar::render::light_color_set | 0x00FF00u) - 0.7152f) < 1e-6f);
+
+    Scene scene("classes_blob_shadows");
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
+    const sl_texture t_before = make_texture(); // white, but made before shadows: no means
+    CHECK(!classes_wanted());
+    classes_want(classes_want_shadows, true);
+    CHECK(classes_wanted());
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const uint8_t dark_texels[8] = {0, 0, 0, 255, 40, 40, 40, 128}; // a shadow's: (13, 13, 13), shown at 77% alpha
+    const uint8_t glow_texels[4] = {255, 255, 150, 255};            // a window's glow at night
+    const sl_texture t_dark = make_texels(dark_texels, 2), t_glow = make_texels(glow_texels, 1);
+    const auto record = [&]() {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_texture_binding dark[1] = {binding(t_dark)}, glow[1] = {binding(t_glow)},
+                                 before[1] = {binding(t_before)};
+        const auto textured = [](sl_draw_desc d, const sl_texture_binding* t) {
+            d.textures = t;
+            d.texture_count = 1;
+            return d;
+        };
+        r.draw_at(0, w, draw_of(box, opaque));
+        r.draw_at(1, w, textured(draw_of(flat, decal), dark)); // the model's decal
+        r.draw_at(2, w, textured(draw_of(flat, decal), glow));
+        r.draw_at(3, w, textured(draw_of(flat, decal), before));
+        sl_draw_desc kit = textured(draw_of(box, opaque), dark); // the kit's class
+        kit.cls = SL_DRAW_CLASS_BLOB_SHADOW;
+        r.draw_at(4, w, kit);
+        r.submit();
+        return r.f;
+    };
+    const auto classed = [&](const sl_frame* f) {
+        CHECK_CLASS(f, 1, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_CLASS(f, 2, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+        CHECK_CLASS(f, 3, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
+    };
+
+    // Shadows on: the dark one, the one without means and the kit's are hidden, the glow kept.
+    const sl_render_stats before = stats();
+    const sl_frame* f = record();
+    CHECK_OK(f, 1, 0, 1, 0, 0);
+    classed(f);
+    CHECK_EQ(f->classes[4].cls, uint8_t{SL_DRAW_CLASS_BLOB_SHADOW});
+    CHECK_EQ(classes_hidden(), 0u);
+    CHECK_EQ(stats().blob_shadows_hidden - before.blob_shadows_hidden, uint64_t{3});
+    const uint64_t hash = sl_render_frame_hash();
+    CHECK(hash != 0);
+
+    // With the user's mask hiding the HUD, the same; the mask as it was.
+    sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
+    f = record();
+    CHECK_OK(f, 1, 0, 1, 0, 0);
+    CHECK_EQ(classes_hidden(), 1u << SL_DRAW_CLASS_HUD);
+    sl_render_set_hidden_classes(0);
+
+    // Off, with classes still wanted for the page: none hidden, nothing counted, the frame's hash the same.
+    classes_want(classes_want_page, true);
+    classes_want(classes_want_shadows, false);
+    const uint64_t counted = stats().blob_shadows_hidden;
+    f = record();
+    CHECK_OK(f, 1, 1, 1, 1, 1);
+    classed(f);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    // Not wanted at all: the same.
+    classes_want(classes_want_page, false);
+    CHECK(!classes_wanted());
+    f = record();
+    CHECK_OK(f, 1, 1, 1, 1, 1);
+    CHECK_EQ(sl_render_frame_hash(), hash);
+    CHECK_EQ(stats().blob_shadows_hidden, counted);
 }
 
 // ---- Hidden classes -------------------------------------------------------------------------------------------

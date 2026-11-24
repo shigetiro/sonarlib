@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <string_view>
 
@@ -447,9 +448,9 @@ sl_result sl_goldens_open(const char* scenes, const char* out_dir) {
     // off, but a run with a display takes its window's sonar.video.texture_packs, off unless the run sets it; and
     // without generated mipmaps, anisotropy or a LOD bias, but for a display's sonar.video.mipmaps, anisotropy and
     // lod_bias, off unless the run sets them. Bloom and ambient occlusion are held off the same way, but for a
-    // display's sonar.video.bloom and ambient_occlusion, and so is the lighting, but for a display's
-    // sonar.video.pixel_lighting, made_normals and added_lights. The frames' classes are found through the run, each
-    // scene's written beside its picture, its rules loaded at the first submit.
+    // display's sonar.video.bloom and ambient_occlusion, and so are the lighting and shadows, but for a display's
+    // sonar.video.pixel_lighting, made_normals, added_lights and shadows. The frames' classes are found through the
+    // run, each scene's written beside its picture, its rules loaded at the first submit.
     (void)sl_render_set_shader_wait(1);
     (void)sl_render_set_specialized_shaders(1);
     sonar::render_hold_whole_scale(true);
@@ -514,6 +515,14 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     (void)sl_render_set_lighting((on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
                                  (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u) |
                                  (on("sonar.video.added_lights") ? SL_LIGHTING_ADDED : 0u));
+    // And its shadows, read by their chosen name as the window reads them: off for a name that is none of them.
+    const sl_setting shadows = sl_settings_find("sonar.video.shadows");
+    const char* const shadows_name =
+        shadows.id ? sl_settings_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;
+    constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
+    for (uint32_t i = 0; shadows_name && i < std::size(shadows_names); ++i)
+        if (!std::strcmp(shadows_name, shadows_names[i]))
+            (void)sl_render_set_shadows(static_cast<sl_shadows>(i));
     g.display = window;
     return SL_OK;
 }
@@ -639,6 +648,7 @@ void sl_goldens_close(void) {
         (void)sl_render_set_bloom(SL_BLOOM_OFF);
         (void)sl_render_set_ambient_occlusion(0);
         (void)sl_render_set_lighting(0);
+        (void)sl_render_set_shadows(SL_SHADOWS_OFF);
     }
 }
 

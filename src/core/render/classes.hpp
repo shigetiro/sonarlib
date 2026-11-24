@@ -59,9 +59,10 @@ void class_flags_text(uint32_t flags, char (&out)[96]);
 
 // ---- Wanted, hidden and the snapshot: any thread --------------------------------------------------------------
 
-constexpr uint32_t classes_want_page = 1;    // the overlay's Classes page is drawn
-constexpr uint32_t classes_want_goldens = 2; // a goldens run is open: its rules load at once, at the submit
-constexpr uint32_t classes_want_lights = 8;  // the GPU sink adds lights (SL_LIGHTING_ADDED)
+constexpr uint32_t classes_want_page = 1;     // the overlay's Classes page is drawn
+constexpr uint32_t classes_want_goldens = 2;  // a goldens run is open: its rules load at once, at the submit
+constexpr uint32_t classes_want_lights = 8;   // the GPU sink adds lights (SL_LIGHTING_ADDED)
+constexpr uint32_t classes_want_shadows = 16; // the GPU sink draws shadows (sl_render_set_shadows); blob shadows hide
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);
@@ -207,6 +208,7 @@ class Classes {
     std::atomic<uint64_t> lights_added_{0};
     std::atomic<uint64_t> lights_dropped_{0};
     std::atomic<uint64_t> lights_unshaped_{0};
+    std::atomic<uint64_t> blobs_hidden_{0}; // blob shadows hidden while shadows are drawn (step 17j)
 };
 
 } // namespace sonar::render

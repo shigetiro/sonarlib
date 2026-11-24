@@ -15,8 +15,9 @@ constexpr const char* edges[] = {"sonar.video.antialiasing", "sonar.video.msaa",
                                  "sonar.video.sharpen", "sonar.video.sharpness"};
 constexpr const char* textures[] = {"sonar.video.texture_packs", "sonar.video.mipmaps", "sonar.video.anisotropy",
                                     "sonar.video.lod_bias"};
-constexpr const char* light[] = {"sonar.video.bloom", "sonar.video.ambient_occlusion", "sonar.video.pixel_lighting",
-                                 "sonar.video.made_normals", "sonar.video.added_lights"};
+constexpr const char* light[] = {"sonar.video.bloom",          "sonar.video.ambient_occlusion",
+                                 "sonar.video.pixel_lighting", "sonar.video.made_normals",
+                                 "sonar.video.added_lights",   "sonar.video.shadows"};
 constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----

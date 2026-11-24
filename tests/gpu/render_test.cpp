@@ -5748,7 +5748,7 @@ struct ListFile {
     uint32_t word(uint32_t n, uint32_t w) { return sl_load_le32(record(0, n) + 4 * w); }
     void set_word(uint32_t n, uint32_t w, uint32_t value) { sl_store_le32(record(0, n) + 4 * w, value); }
     // The specialization key n names, from 1, or 0.
-    uint16_t named(uint32_t n) { return sl_load_le16(record(1, n) + 60); }
+    uint16_t named(uint32_t n) { return sl_load_le16(record(1, n) + 62); }
     void name(uint32_t n, uint16_t special) { sl_store_le16(record(1, n) + 60, special); }
     uint32_t naming(uint16_t special) {
         uint32_t keys = 0;
@@ -5899,13 +5899,13 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("gpu render: a list of key version 10 is not read, and the run writes version 11") {
+TEST_CASE("gpu render: a list of key version 11 is not read, and the run writes version 12") {
     const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_version";
     const std::string path = (dir / "pipelines.slpc").string();
     const Listed a = list_scene(path);
     ListFile list(path);
-    REQUIRE_EQ(list.key_version, 11u);
-    list.key_version = 10;
+    REQUIRE_EQ(list.key_version, 12u);
+    list.key_version = 11;
     list.write(path);
     {
         // Nothing is read: the frame's pipelines are made at its submit, and draw A's picture.
@@ -5924,9 +5924,9 @@ TEST_CASE("gpu render: a list of key version 10 is not read, and the run writes 
         CHECK_EQ(drawn.listed, 0u);
         CHECK_EQ(drawn.drawn, listed_draws);
     }
-    // Its shutdown wrote version 11 with every key.
+    // Its shutdown wrote version 12 with every key.
     const ListFile rewritten(path);
-    CHECK_EQ(rewritten.key_version, 11u);
+    CHECK_EQ(rewritten.key_version, 12u);
     CHECK_EQ(rewritten.count(1), a.stats.pipelines + a.stats.made);
     std::filesystem::remove_all(dir);
 }
@@ -5962,10 +5962,10 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     const Listed a = list_scene(path);
     const ListFile list(path);
     REQUIRE_EQ(list.format, 2u);
-    REQUIRE_EQ(list.key_version, 11u);
+    REQUIRE_EQ(list.key_version, 12u);
     REQUIRE_EQ(list.sizes.size(), size_t{2});
     REQUIRE_EQ(list.sizes[0], 364u);
-    REQUIRE_EQ(list.sizes[1], 62u);
+    REQUIRE_EQ(list.sizes[1], 64u);
     REQUIRE_EQ(list.count(1), a.stats.pipelines + a.stats.made);
 
     // Each way a file is altered, and the specialized keys and the general ones it has the sink refuse.

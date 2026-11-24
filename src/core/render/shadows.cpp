@@ -237,13 +237,14 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
     }
 
     // The light's axes from its direction alone: forward the way its light travels, right across the world axis
-    // least along it.
+    // least along it, and up as a camera's, right across up being back, so the casters keep their winding and their
+    // culling.
     const V3 forward = t * (-1.0 / length(t));
     const double ax = std::fabs(forward.x), ay = std::fabs(forward.y), az = std::fabs(forward.z);
     const V3 helper = ax <= ay && ax <= az ? V3{1, 0, 0} : ay <= az ? V3{0, 1, 0} : V3{0, 0, 1};
     V3 right = cross(helper, forward);
     right = right * (1.0 / length(right));
-    const V3 up = cross(forward, right);
+    const V3 up = cross(right, forward);
 
     for (uint32_t i = 0; i < count; ++i) {
         Cascade& c = out.cascades[i];

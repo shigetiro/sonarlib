@@ -40,6 +40,10 @@ struct TextureMean {
 // that reads the source alone, and 0 for one that subtracts.
 uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count);
 
+// The luminance of a color as shown_light gives it, by 0.2126, 0.7152 and 0.0722, from 0 to 1: 0 for none. A blob
+// shadow above one half stays while shadows are drawn, a glow the classes took for a shadow (classes.cpp, step 17j).
+float shown_luminance(uint32_t color);
+
 // A light at a present: its place in the world, its reach in the world's units, and its color from 0 to 255.
 struct PlacedLight {
     float position[3];

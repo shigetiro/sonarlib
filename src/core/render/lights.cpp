@@ -159,6 +159,14 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha) {
     return packed;
 }
 
+float shown_luminance(uint32_t color) {
+    if (color == 0)
+        return 0.0f;
+    return (0.2126f * static_cast<float>(color >> 16 & 255u) + 0.7152f * static_cast<float>(color >> 8 & 255u) +
+            0.0722f * static_cast<float>(color & 255u)) /
+           255.0f;
+}
+
 uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count) {
     const auto unit = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
     // Texture t's means, 0 to 1, or false for none; one the draw does not bind reads 1.

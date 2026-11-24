@@ -123,6 +123,7 @@ constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* added_lights = "sonar.video.added_lights";
+constexpr const char* shadows = "sonar.video.shadows";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -168,6 +169,12 @@ constexpr const char* bloom_names[] = {"off", "faint", "subtle", "strong"};
 constexpr sl_bloom bloom_levels[] = {SL_BLOOM_OFF, SL_BLOOM_FAINT, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG};
 constexpr uint32_t bloom_count = std::size(bloom_names);
 static_assert(std::size(bloom_levels) == bloom_count);
+// sonar.video.shadows's, read by name, from none to the most cascades and texels, and the level each is: the first
+// its default.
+constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
+constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH};
+constexpr uint32_t shadows_count = std::size(shadows_names);
+static_assert(std::size(shadows_levels) == shadows_count);
 
 // What the overlay shows for the choices, and what each costs the GPU, measured as docs/steps/ui-2.md says.
 constexpr sl_setting_cost cost_unknown = SL_SETTING_COST_UNKNOWN;
@@ -194,6 +201,8 @@ static_assert(std::size(sharpen_labels) == sharpen_count && std::size(sharpen_co
 static_assert(std::size(msaa_labels) == msaa_count && std::size(msaa_costs) == msaa_count);
 static_assert(std::size(anisotropy_labels) == anisotropy_count);
 static_assert(std::size(bloom_costs) == bloom_count);
+constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
+static_assert(std::size(shadows_costs) == shadows_count);
 constexpr const char* times = "\u00d7";
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
@@ -533,6 +542,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t
                           "Glowing things light what is around them: a lamp, a window by night, a fire; applies to "
                           "textures and shapes made after it is turned on",
                           false, {.cost = cost_moderate});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::shadows).id) {
+        const sl_result result = register_choice(
+            video_key::shadows, "Shadows", shadows_names, shadows_count, 0,
+            "Things cast shadows from the sun or the brightest far light, on themselves and what is under them, in "
+            "place of the game's round ones; higher is sharper and reaches farther, for more GPU",
+            {.cost = cost_heavy, .costs = shadows_costs});
         if (result != SL_OK)
             return result;
     }
@@ -1388,7 +1406,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::ambient_occlusion)) ||
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
-             same(setting, sl_settings_find(video_key::added_lights)))
+             same(setting, sl_settings_find(video_key::added_lights)) ||
+             same(setting, sl_settings_find(video_key::shadows)))
         apply_video_picture();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
@@ -1559,6 +1578,7 @@ void WindowSystem::apply_video_picture() {
     const sl_setting added_lights = sl_settings_find(video_key::added_lights);
     if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
         lighting_ |= SL_LIGHTING_ADDED;
+    shadows_ = shadows_levels[read_choice(sl_settings_find(video_key::shadows), shadows_names, shadows_count)];
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1628,6 +1648,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.bloom = bloom_;
         followed_.occlusion = occlusion_;
         followed_.lighting = lighting_;
+        followed_.shadows = shadows_;
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =

@@ -534,6 +534,11 @@ sl_result sl_render_set_lighting(uint32_t flags) {
     return r ? r->set_lighting(flags) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_shadows(sl_shadows level) {
+    Use r;
+    return r ? r->set_shadows(static_cast<uint32_t>(level)) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_set_texture_packs(int on) {
     Use r;
     return r ? r->set_texture_packs(on != 0) : SL_ERROR_NOT_INITIALIZED;

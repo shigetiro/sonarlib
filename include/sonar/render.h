@@ -1656,6 +1656,15 @@ typedef struct sl_render_stats {
     uint64_t lights_added;
     uint64_t lights_dropped;
     uint64_t lights_unshaped;
+    /* The shadows (sl_render_set_shadows), while they are on: the presents drawn with maps; those whose frame had no
+       key light, or no view of the world, drawn without; the caster batches drawn, summed over the cascades; the
+       casters not drawn, their pipeline not made yet or refused, counted once a present; and the blob shadows
+       hidden, summed over the frames submitted. 0 on the null sink. */
+    uint64_t shadow_presents;
+    uint64_t shadow_keyless;
+    uint64_t shadow_casters;
+    uint64_t shadow_casters_unmade;
+    uint64_t blob_shadows_hidden;
 } sl_render_stats;
 
 /* Counters since sl_render_init. Zeroed while stopped. Any thread. */
@@ -1890,6 +1899,31 @@ SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
    (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_lighting(uint32_t flags);
+/* sl_render_set_shadows's levels: the cascades and the side of their maps. */
+typedef enum sl_shadows {
+    SL_SHADOWS_OFF = 0,
+    SL_SHADOWS_LOW = 1,    /* 2 cascades of 1,024 texels a side */
+    SL_SHADOWS_MEDIUM = 2, /* 3 of 2,048 */
+    SL_SHADOWS_HIGH = 3    /* 4 of 4,096 */
+} sl_shadows;
+/* Dynamic shadows from the key light (rendering.md, Shadows), at a level; off at sl_render_init. The Liberty tier.
+   The key light is one of the frame's lights (sl_frame_light), placed by a transform at least 100 times the far
+   distance of the first view of the world from its camera (a perspective view of the main target, not 2D, whose
+   near is above 0), so it shines one way across the view as a directional light does: the brightest by its color's
+   luminance, kept until another is 1.25 times brighter. Its view is split from near to far into cascades, each a map
+   the GPU sink draws its casters into from the light, its square snapped to a whole texel so it does not crawl as the
+   camera moves. The scene's classes are wanted while shadows are on: a draw of the world or a character that blends
+   nothing and writes depth casts (SL_DRAW_CASTS_SHADOWS); one of the world, a character or water in a material that
+   lights a channel receives (SL_DRAW_RECEIVES_SHADOWS, SL_DRAW_LIT), lit at each pixel even with
+   SL_LIGHTING_PER_PIXEL off, the key light's share of its light darkened where the maps shadow it, its other lights
+   and ambient as they are. The game's blob shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is
+   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). Frames and their hashes
+   do not change. A change of level draws by the general shader, unshadowed, until its pipelines are made, and a
+   caster whose pipeline is not made does not cast (sl_render_stats.shadow_casters_unmade). Where the device takes no
+   native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a level not defined here;
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.shadows sets it (sl_window_settings_bind,
+   window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_shadows(sl_shadows level);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

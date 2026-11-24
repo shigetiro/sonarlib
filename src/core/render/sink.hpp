@@ -408,6 +408,11 @@ class RenderSink {
         (void)flags;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_shadows's level, a defined one (render.h), applied at once.
+    virtual sl_result set_shadows(uint32_t level) {
+        (void)level;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Any thread: sl_render_set_shader_wait.
     virtual sl_result set_shader_wait(bool on) {
         (void)on;

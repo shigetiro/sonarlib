@@ -788,6 +788,7 @@ void Classes::shutdown(Resources& r, bool keep_mesh_data) {
     lights_added_.store(0, std::memory_order_relaxed);
     lights_dropped_.store(0, std::memory_order_relaxed);
     lights_unshaped_.store(0, std::memory_order_relaxed);
+    blobs_hidden_.store(0, std::memory_order_relaxed);
 }
 
 void Classes::set_names(Texture& t, const char* const* names, uint32_t count) {
@@ -819,6 +820,7 @@ void Classes::stats(sl_render_stats& out) const {
     out.lights_added = lights_added_.load(std::memory_order_relaxed);
     out.lights_dropped = lights_dropped_.load(std::memory_order_relaxed);
     out.lights_unshaped = lights_unshaped_.load(std::memory_order_relaxed);
+    out.blob_shadows_hidden = blobs_hidden_.load(std::memory_order_relaxed);
     out.classes_frames = frames_.load(std::memory_order_relaxed);
     out.classes_unshaped = unshaped_.load(std::memory_order_relaxed);
     out.classes_textures_named = named_.load(std::memory_order_relaxed);
@@ -863,6 +865,8 @@ void Classes::classify(Frame& f, Resources& r) {
     frames_.fetch_add(1, std::memory_order_relaxed);
     s.unshaped = 0;
     const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
+    const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
+    uint64_t blobs_hidden = 0;
     if (lights)
         f.given_lights.clear();
     else if (f.given_lights.capacity())
@@ -1118,12 +1122,11 @@ void Classes::classify(Frame& f, Resources& r) {
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
         out.flags = flags;
 
-        // Its light, at its box's center, its color the rule's or the one it shows.
-        if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
-            continue;
-        const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
-        uint32_t color = rule ? rule->light : 0;
-        if (color == 0 && material) {
+        // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
+        // texture it binds has none.
+        const auto shown = [&] {
+            if (!material)
+                return 0u;
             TextureMean means[SL_DRAW_MAX_TEXTURES];
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             for (uint32_t t = 0; t < bound; ++t) {
@@ -1135,8 +1138,24 @@ void Classes::classify(Frame& f, Resources& r) {
                     means[t].alpha = texture->mean_alpha;
                 }
             }
-            color = shown_light(*material, d, means, bound);
+            return shown_light(*material, d, means, bound);
+        };
+
+        // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
+        // the model takes for a shadow (step 17j).
+        if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW && !(shown_luminance(shown()) > 0.5f)) {
+            f.draw_ok[i] = 0;
+            ++blobs_hidden;
+            continue;
         }
+
+        // Its light, at its box's center, its color the rule's or the one it shows.
+        if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
+            continue;
+        const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
+        uint32_t color = rule ? rule->light : 0;
+        if (color == 0)
+            color = shown();
         const float reach =
             rule && rule->reach > 0.0f ? rule->reach : 4.0f * shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
         if (!shape.ok || own || primitive == SL_PRIMITIVE_PARTICLES || color == 0 || !(reach > 0.0f) ||
@@ -1154,6 +1173,8 @@ void Classes::classify(Frame& f, Resources& r) {
             ++unshaped_lights;
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
+    if (blobs_hidden)
+        blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
     // The lights nearest the camera of the first view of the world, by their distance then draw.
     if (lights) {

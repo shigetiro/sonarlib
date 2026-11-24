@@ -6,13 +6,15 @@
 // render/gpu_sink.hpp). Every frame's pixels, and its motion vectors when the case draws them, must be the same byte
 // for byte. In floats (docs/steps/m6-16p.md, Proof), cells that fit are drawn natively in floats against GX's steps:
 // each channel within a bound each case states, and the alpha test's pixels the same where the alpha is a step or
-// more from its reference. Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device
-// is llvmpipe.
+// more from its reference. With shadows (docs/steps/m6-17j.md, Proof), a floor under a caster: its shadowed pixels
+// lit by the ambient alone, the rest as drawn without shadows. Registered again on Linux as
+// gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include "render/classes.hpp"
 #include "render/gpu_sink.hpp"
 #include "render/material_lowering.hpp"
 #include "render/normals.hpp"
+#include "render/shadows.hpp"
 
 #include <gpu/device.hpp>
 #include <sonar/render.h>
@@ -31,6 +33,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace render = sonar::render;
@@ -1634,6 +1637,511 @@ TEST_CASE("material lowering: clustering the added lights changes no pixel") {
             lit += grid.pixels[0][i] != alone.pixels[0][i] ? 1u : 0u;
         std::printf("  %s: %zu bytes lit by the lamps\n", floats ? "floats" : "GX's steps", lit);
         CHECK(lit > 0);
+    }
+}
+
+// ---- A shadow by numbers --------------------------------------------------------------------------------------------
+
+// docs/steps/m6-17j.md, Proof: a camera at the origin tipped 45° down, its near plane 0.5 and its far 100, a quarter
+// turn across, over a floor lit at each pixel by an ambient of 20 and the key light from far away. The floor lies at
+// eye depth w under the camera's forward, h = w / √2 below it, and the caster floats over the floor where the forward
+// meets it, its size and height a share of w: each picture is the last one larger, its shadow in the cascade w is in.
+constexpr uint32_t shadow_target = 128;
+constexpr float shadow_near = 0.5f, shadow_far = 100.0f;
+constexpr double tip = 0.70710678118654752; // the cosine and sine of 45°
+constexpr uint8_t key_color = 200;
+
+struct ShadowScene {
+    sl_shadows level;
+    double w;     // the floor's eye depth under the camera's forward
+    bool slanted; // the key light 45° from overhead, over +x; or overhead
+    bool cutout;  // the caster: the cut-out quad; or the box
+    bool key;     // the key light's color key_color; or black, so the floor's frame is its shadow's
+    bool second;  // a second light in the floor's draw, near it
+};
+
+// A scene's caster in the world: the box between lo and hi, or the quad's square at lo[1] = hi[1] with a square hole
+// of half side hole about its center.
+struct ShadowCaster {
+    double lo[3], hi[3];
+    double hole;
+};
+
+ShadowCaster shadow_caster(const ShadowScene& s) {
+    const double h = s.w * tip;
+    const double half = (s.cutout ? 0.15 : 0.08) * s.w, above = (s.cutout ? 0.3 : 0.2) * s.w;
+    const double top = s.cutout ? 0.0 : 2.0 * half;
+    return {{-half, -h + above, -h - half}, {half, -h + above + top, -h + half}, s.cutout ? half / 2.0 : 0.0};
+}
+
+void shadow_toward(const ShadowScene& s, double (&out)[3]) {
+    out[0] = s.slanted ? tip : 0.0;
+    out[1] = s.slanted ? tip : 1.0;
+    out[2] = 0.0;
+}
+
+// The camera: its view tips the world by 45° about x, so its forward is (0, -sin 45°, -cos 45°) in the world.
+sl_view_desc shadow_view() {
+    sl_view_desc vd{};
+    vd.camera.view = sl_mat34_identity();
+    vd.camera.view.m[1][1] = static_cast<float>(tip);
+    vd.camera.view.m[1][2] = static_cast<float>(-tip);
+    vd.camera.view.m[2][1] = static_cast<float>(tip);
+    vd.camera.view.m[2][2] = static_cast<float>(tip);
+    vd.camera.projection = sl_mat44_identity();
+    vd.camera.projection.m[2][2] = -shadow_far / (shadow_far - shadow_near);
+    vd.camera.projection.m[2][3] = -shadow_near * shadow_far / (shadow_far - shadow_near);
+    vd.camera.projection.m[3][2] = -1.0f;
+    vd.camera.projection.m[3][3] = 0.0f;
+    vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    vd.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+    vd.clear_depth = 1.0f;
+    return vd;
+}
+
+// The transform that takes the unit cube [0, 1]^3 to lo..hi, the quad's y kept at 0 when lo[1] = hi[1].
+sl_mat34 span(const double (&lo)[3], const double (&hi)[3]) {
+    sl_mat34 m = sl_mat34_identity();
+    for (int k = 0; k < 3; ++k) {
+        m.m[k][k] = hi[k] > lo[k] ? static_cast<float>(hi[k] - lo[k]) : 1.0f;
+        m.m[k][3] = static_cast<float>(lo[k]);
+    }
+    return m;
+}
+
+struct ShadowFrames {
+    std::vector<std::vector<uint8_t>> pixels; // each scene's, RGBA8 rows
+    sl_render_stats stats{};
+};
+
+// Each scene drawn as three frames in one library, at its level, the last one's pixels kept.
+ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
+    ShadowFrames out;
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.api_version = SL_API_VERSION;
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = shadow_target;
+    desc.height = shadow_target;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_exact_materials(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+
+    // The floor, at y = 0 and wider than the view reaches.
+    struct SurfaceVertex {
+        float position[3];
+        float normal[3];
+    };
+    const sl_vertex_attribute floor_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                    {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    const SurfaceVertex floor_vertices[4] = {{{-400, 0, 10}, {0, 1, 0}},
+                                             {{400, 0, 10}, {0, 1, 0}},
+                                             {{400, 0, -400}, {0, 1, 0}},
+                                             {{-400, 0, -400}, {0, 1, 0}}};
+    const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = sizeof(SurfaceVertex);
+    md.attributes = floor_attributes;
+    md.attribute_count = 2;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = floor_vertices;
+    md.indices = quad_indices;
+    const sl_mesh floor = sl_mesh_create(&md);
+    REQUIRE(floor.id != 0);
+    // The box: the unit cube.
+    float cube[8][3];
+    for (uint32_t v = 0; v < 8; ++v) {
+        cube[v][0] = static_cast<float>((v & 1) ^ ((v >> 1) & 1));
+        cube[v][1] = static_cast<float>((v >> 1) & 1);
+        cube[v][2] = static_cast<float>((v >> 2) & 1);
+    }
+    const uint16_t cube_indices[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                       3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    const sl_vertex_attribute position_only[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    sl_mesh_desc cd = md;
+    cd.vertex_count = 8;
+    cd.vertex_stride = 12;
+    cd.attributes = position_only;
+    cd.attribute_count = 1;
+    cd.index_count = 36;
+    cd.vertices = cube;
+    cd.indices = cube_indices;
+    const sl_mesh box = sl_mesh_create(&cd);
+    REQUIRE(box.id != 0);
+    // The cut-out quad: the unit square at y = 0, its coordinates across it, wound to face up.
+    const float cut_vertices[4][5] = {{0, 0, 0, 0, 0}, {0, 0, 1, 0, 1}, {1, 0, 1, 1, 1}, {1, 0, 0, 1, 0}};
+    const sl_vertex_attribute cut_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    sl_mesh_desc qd = md;
+    qd.vertex_stride = sizeof(cut_vertices[0]);
+    qd.attributes = cut_attributes;
+    qd.vertices = cut_vertices;
+    const sl_mesh cut = sl_mesh_create(&qd);
+    REQUIRE(cut.id != 0);
+    // Its texture: 4 x 4 texels, the middle 2 x 2 clear, so that the alpha test opens the middle half each way.
+    uint8_t cut_texels[4 * 4 * 4];
+    for (uint32_t t = 0; t < 16; ++t) {
+        const uint32_t x = t % 4, y = t / 4;
+        const bool hole = x >= 1 && x <= 2 && y >= 1 && y <= 2;
+        cut_texels[t * 4 + 0] = 230;
+        cut_texels[t * 4 + 1] = 230;
+        cut_texels[t * 4 + 2] = 120;
+        cut_texels[t * 4 + 3] = hole ? 0 : 255;
+    }
+    sl_texture_desc td{};
+    td.width = 4;
+    td.height = 4;
+    td.format = SL_TEXTURE_RGBA8;
+    td.data = cut_texels;
+    const sl_texture cut_texture = sl_texture_create(&td);
+    REQUIRE(cut_texture.id != 0);
+
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    // The floor: channel 0 lit by the draw's lights 0 and 1, by GX's spot attenuation, its alpha unlit.
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            3, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_SPOT};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_material_desc material{};
+    material.cull = SL_CULL_NONE;
+    material.combiner = &combiner;
+    const sl_material lit = sl_material_create(&material);
+    REQUIRE(lit.id != 0);
+    // The box: register 0's color, unlit, so it neither receives nor differs from frame to frame.
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.channel = SL_COLOR_ZERO;
+    combiner.channel_count = 0;
+    combiner.lighting[0] = {};
+    combiner.lighting[2] = {};
+    const sl_material unlit = sl_material_create(&material);
+    REQUIRE(unlit.id != 0);
+    // The quad: its texture, unlit, and kept where its alpha is above 127; one-sided, its back culled, so the light's
+    // passes must keep its winding.
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.texture = 0;
+    stage.texcoord = 0;
+    combiner.alpha_test = 1;
+    combiner.alpha_comp[0] = SL_COMPARE_GREATER;
+    combiner.alpha_comp[1] = SL_COMPARE_ALWAYS;
+    combiner.alpha_ref[0] = 127;
+    combiner.alpha_op = SL_AOP_AND;
+    material.cull = SL_CULL_BACK;
+    const sl_material cutout = sl_material_create(&material);
+    REQUIRE(cutout.id != 0);
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 20;
+        params.material[0][k] = 255;
+    }
+    params.registers[1][0] = 255;
+    params.registers[1][1] = 100;
+    params.registers[1][2] = 60;
+    params.registers[1][3] = 255;
+    sl_texture_binding cut_binding{};
+    cut_binding.texture = cut_texture;
+    cut_binding.sampler.wrap_u = cut_binding.sampler.wrap_v = SL_WRAP_CLAMP;
+    cut_binding.sampler.min_filter = cut_binding.sampler.mag_filter = SL_FILTER_NEAREST;
+
+    const sl_view_desc vd = shadow_view();
+    const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
+    for (const ShadowScene& s : scenes) {
+        REQUIRE_EQ(sl_render_set_shadows(s.level), SL_OK);
+        const double h = s.w * tip;
+        const ShadowCaster c = shadow_caster(s);
+        double toward[3];
+        shadow_toward(s, toward);
+        for (uint32_t pass = 0; pass < 3; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view view = sl_frame_view(frame, &vd);
+            REQUIRE(view.id != 0);
+            const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
+            const sl_xform floor_xf = sl_xform_set(frame, 0xA00u, &floor_at, 0);
+            const sl_mat34 caster_at = span(c.lo, c.hi);
+            const sl_xform caster_xf = sl_xform_set(frame, 0xA01u, &caster_at, 0);
+            // The key light, 100,000 from the camera: a thousand times its far distance.
+            const sl_mat34 key_at =
+                translation(static_cast<float>(toward[0] * 1e5), static_cast<float>(toward[1] * 1e5),
+                            static_cast<float>(toward[2] * 1e5));
+            const sl_xform key_xf = sl_xform_set(frame, 0xA02u, &key_at, 0);
+            // The second light, a twentieth of w over the middle of the caster's shadow, reaching about 0.15 w.
+            const double mid[3] = {(c.lo[0] + c.hi[0]) / 2.0, (c.lo[1] + c.hi[1]) / 2.0, (c.lo[2] + c.hi[2]) / 2.0};
+            const double drop = (mid[1] + h) / toward[1];
+            const sl_mat34 second_at =
+                translation(static_cast<float>(mid[0] - toward[0] * drop), static_cast<float>(-h + 0.05 * s.w),
+                            static_cast<float>(mid[2] - toward[2] * drop));
+            const sl_xform second_xf = sl_xform_set(frame, 0xA03u, &second_at, 0);
+            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id));
+            const uint8_t k = s.key ? key_color : 0;
+            const sl_light_desc key_desc = {key_xf, {k, k, k, 255}, {1, 0, 0}, {1, 0, 0}};
+            const float reach = static_cast<float>(0.15 * s.w);
+            const sl_light_desc second_desc = {
+                second_xf, {40, 90, 160, 255}, {1, 0, 0}, {1, 0, 1.0f / (reach * reach)}};
+            const sl_light lights[2] = {sl_frame_light(frame, &key_desc), sl_frame_light(frame, &second_desc)};
+            REQUIRE((lights[0].id && lights[1].id));
+
+            sl_draw_desc d{};
+            d.mesh = floor;
+            d.material = lit;
+            d.xforms = &floor_xf;
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.combiner_params = &params;
+            d.lights = lights;
+            d.light_count = s.second ? 2 : 1;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            sl_draw_desc cdraw{};
+            cdraw.mesh = s.cutout ? cut : box;
+            cdraw.material = s.cutout ? cutout : unlit;
+            cdraw.xforms = &caster_xf;
+            cdraw.xform_count = 1;
+            cdraw.color = {1, 1, 1, 1};
+            cdraw.cls = SL_DRAW_CLASS_WORLD;
+            cdraw.combiner_params = &params;
+            if (s.cutout) {
+                cdraw.textures = &cut_binding;
+                cdraw.texture_count = 1;
+            }
+            REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        }
+        std::vector<uint8_t> pixels(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        out.pixels.push_back(std::move(pixels));
+    }
+    sl_render_get_stats(&out.stats);
+    return out;
+}
+
+// Whether a ray from o along d meets the caster's solid part grown by e on every side (shrunk where e is below 0):
+// the box by slabs; the quad where the ray crosses its plane, inside its square and outside its hole.
+bool meets_caster(const ShadowCaster& c, const double (&o)[3], const double (&d)[3], double e) {
+    if (c.hole > 0.0) {
+        if (std::fabs(d[1]) < 1e-12)
+            return false;
+        const double t = (c.lo[1] - o[1]) / d[1];
+        if (t <= 0.0)
+            return false;
+        const double cx = (c.lo[0] + c.hi[0]) / 2.0, cz = (c.lo[2] + c.hi[2]) / 2.0, half = (c.hi[0] - c.lo[0]) / 2.0;
+        const double dx = std::fabs(o[0] + d[0] * t - cx), dz = std::fabs(o[2] + d[2] * t - cz);
+        return dx <= half + e && dz <= half + e && std::max(dx, dz) >= c.hole - e;
+    }
+    double t0 = 0.0, t1 = 1e30;
+    for (int k = 0; k < 3; ++k) {
+        const double lo = c.lo[k] - e, hi = c.hi[k] + e;
+        if (lo > hi)
+            return false;
+        if (std::fabs(d[k]) < 1e-12) {
+            if (o[k] < lo || o[k] > hi)
+                return false;
+            continue;
+        }
+        double a = (lo - o[k]) / d[k], b = (hi - o[k]) / d[k];
+        if (a > b)
+            std::swap(a, b);
+        t0 = std::max(t0, a);
+        t1 = std::min(t1, b);
+    }
+    return t0 <= t1;
+}
+
+// Whether the ray crosses the quad's plane inside its hole shrunk by e: the floor lit through it.
+bool through_hole(const ShadowCaster& c, const double (&o)[3], const double (&d)[3], double e) {
+    if (c.hole <= 0.0 || std::fabs(d[1]) < 1e-12)
+        return false;
+    const double t = (c.lo[1] - o[1]) / d[1];
+    const double cx = (c.lo[0] + c.hi[0]) / 2.0, cz = (c.lo[2] + c.hi[2]) / 2.0;
+    return t > 0.0 && std::max(std::fabs(o[0] + d[0] * t - cx), std::fabs(o[2] + d[2] * t - cz)) <= c.hole - e;
+}
+
+struct ShadowCheck {
+    uint32_t deep = 0, lit = 0, edge = 0, hole = 0, off = 0;
+    uint32_t deep_cascades = 0; // a bit for each cascade a deep pixel's depth is in
+    int brightest_deep = 0;     // the brightest red, green or blue of a deep pixel
+};
+
+// A scene's pixels against its frame without shadows (lit) and its frame with the key light black (dark), the
+// pixels classed by hand. Through each pixel's center, a ray from the camera: where it surely meets the caster, or
+// meets the floor, which the caster surely leaves in the key light's view, the pixel is lit's, bit for bit; where the
+// caster surely stands between the floor and the key light, a deep pixel, dark's, bit for bit, and without the second
+// light, dark's is the ambient's by hand within 1; between, each channel from dark's to lit's within 1. Surely: by a
+// margin of 6 texels of the pixel's cascade (and of the next, over its last tenth) about the caster from the light,
+// and of 2 pixels from the camera.
+ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, const std::vector<uint8_t>& lit,
+                         const std::vector<uint8_t>& dark) {
+    ShadowCheck out;
+    const sl_view_desc vd = shadow_view();
+    double toward[3];
+    shadow_toward(s, toward);
+    render::CascadeFit fit;
+    REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, toward, render::shadow_cascades(s.level),
+                                 render::shadow_map_size(s.level), true, fit));
+    const ShadowCaster c = shadow_caster(s);
+    const double h = s.w * tip, eye_margin = s.w / 32.0;
+    const int by_hand = (255 * (20 + (20 >> 7))) >> 8;
+    for (uint32_t py = 0; py < shadow_target; ++py)
+        for (uint32_t px = 0; px < shadow_target; ++px) {
+            const double xe = (px + 0.5) * 2.0 / shadow_target - 1.0, ye = 1.0 - (py + 0.5) * 2.0 / shadow_target;
+            // The eye's (xe, ye, -1) in the world, and its depth w at a distance t along it is t.
+            const double ray[3] = {xe, tip * ye - tip, -tip * ye - tip};
+            const double camera[3] = {0.0, 0.0, 0.0};
+            enum { same, deep, between } kind = same;
+            bool hole = false;
+            uint32_t cascade = 0;
+            if (meets_caster(c, camera, ray, eye_margin)) {
+                kind = meets_caster(c, camera, ray, -eye_margin) ? same : between;
+            } else if (ray[1] < 0.0 && -h / ray[1] < shadow_far) {
+                const double t = -h / ray[1];
+                const double at[3] = {ray[0] * t, -h, ray[2] * t};
+                while (cascade + 1 < fit.count && t > fit.splits[cascade + 1])
+                    ++cascade;
+                const double from = fit.splits[cascade + 1] - 0.1 * (fit.splits[cascade + 1] - fit.splits[cascade]);
+                const bool blends = t > from;
+                double margin = 6.0 * fit.cascades[cascade].texel;
+                if (blends && cascade + 1 < fit.count)
+                    margin = std::max(margin, 6.0 * fit.cascades[cascade + 1].texel);
+                if (meets_caster(c, at, toward, -margin) && !(blends && cascade + 1 == fit.count))
+                    kind = deep;
+                else if (meets_caster(c, at, toward, margin))
+                    kind = between;
+                hole = kind == same && through_hole(c, at, toward, margin);
+            }
+            const size_t at = (size_t{py} * shadow_target + px) * 4;
+            bool ok = true;
+            for (size_t k = 0; k < 4; ++k) {
+                const int g = got[at + k], l = lit[at + k], d = dark[at + k];
+                if (kind == same)
+                    ok = ok && g == l;
+                else if (kind == deep)
+                    ok = ok && g == d && (s.second || std::abs(d - (k < 3 ? by_hand : 255)) <= 1);
+                else
+                    ok = ok && g >= std::min(l, d) - 1 && g <= std::max(l, d) + 1;
+            }
+            if (kind == deep) {
+                ++out.deep;
+                out.deep_cascades |= 1u << cascade;
+                for (size_t k = 0; k < 3; ++k)
+                    out.brightest_deep = std::max(out.brightest_deep, int{got[at + k]});
+            }
+            out.lit += kind == same ? 1u : 0u;
+            out.edge += kind == between ? 1u : 0u;
+            out.hole += hole ? 1u : 0u;
+            if (!ok && out.off++ < 4)
+                std::printf("  pixel (%u, %u), %s: %u %u %u %u; lit %u %u %u %u; dark %u %u %u %u\n", px, py,
+                            kind == same   ? "lit"
+                            : kind == deep ? "deep"
+                                           : "between",
+                            got[at], got[at + 1], got[at + 2], got[at + 3], lit[at], lit[at + 1], lit[at + 2],
+                            lit[at + 3], dark[at], dark[at + 1], dark[at + 2], dark[at + 3]);
+        }
+    return out;
+}
+
+TEST_CASE("material lowering: a shadow by numbers") {
+    // docs/steps/m6-17j.md, Proof: the box over the floor in each cascade at each level, the key light overhead and
+    // slanted 45°; the cut-out quad; and the box with a second light. Each scene drawn with shadows, without, and
+    // without with the key light black.
+    struct Case {
+        ShadowScene scene;
+        uint32_t cascade; // the cascade its shadow is in
+    };
+    std::vector<Case> cases;
+    for (const bool slanted : {false, true})
+        for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH}) {
+            const uint32_t count = render::shadow_cascades(level);
+            render::CascadeFit fit;
+            const double up[3] = {0.0, 1.0, 0.0};
+            const sl_view_desc vd = shadow_view();
+            REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, count,
+                                         render::shadow_map_size(level), true, fit));
+            for (uint32_t c = 0; c < count; ++c) {
+                // Seven tenths of the way across the cascade's own part: past the last's blend, not near the next.
+                const double from = c == 0 ? double{shadow_near} : fit.splits[c];
+                const double to = fit.splits[c + 1] - 0.1 * (fit.splits[c + 1] - fit.splits[c]);
+                cases.push_back({{level, from + 0.7 * (to - from), slanted, false, true, false}, c});
+            }
+        }
+    {
+        render::CascadeFit fit;
+        const double up[3] = {0.0, 1.0, 0.0};
+        const sl_view_desc vd = shadow_view();
+        REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, 3, 2048, true, fit));
+        const double w = fit.splits[1] + 0.7 * (0.9 * (fit.splits[2] - fit.splits[1]));
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true}, 1});
+    }
+    std::vector<ShadowScene> scenes;
+    for (const Case& c : cases) {
+        ShadowScene off = c.scene;
+        off.level = SL_SHADOWS_OFF;
+        ShadowScene black = off;
+        black.key = false;
+        scenes.insert(scenes.end(), {c.scene, off, black});
+    }
+    const ShadowFrames frames = draw_shadows(scenes);
+    REQUIRE_EQ(frames.pixels.size(), scenes.size());
+    std::printf("  %llu presents with shadows, %llu without a key, %llu caster batches, %llu not made\n",
+                static_cast<unsigned long long>(frames.stats.shadow_presents),
+                static_cast<unsigned long long>(frames.stats.shadow_keyless),
+                static_cast<unsigned long long>(frames.stats.shadow_casters),
+                static_cast<unsigned long long>(frames.stats.shadow_casters_unmade));
+    CHECK_EQ(frames.stats.shadow_presents, uint64_t{cases.size() * 3});
+    CHECK_EQ(frames.stats.shadow_keyless, uint64_t{0});
+    CHECK(frames.stats.shadow_casters > 0);
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const ShadowScene& s = cases[i].scene;
+        const ShadowCheck r = check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + 2]);
+        std::printf("  %s, level %u, cascade %u, w %.2f%s: %u deep (cascades %#x, brightest %d), %u lit, %u between, "
+                    "%u through the hole, %u off\n",
+                    s.slanted ? "slanted" : "overhead", unsigned{s.level}, cases[i].cascade, s.w,
+                    s.cutout   ? ", cut out"
+                    : s.second ? ", a second light"
+                               : "",
+                    r.deep, r.deep_cascades, r.brightest_deep, r.lit, r.edge, r.hole, r.off);
+        CHECK_EQ(r.off, 0u);
+        CHECK(r.deep >= 8);
+        CHECK_EQ(r.deep_cascades, 1u << cases[i].cascade);
+        if (s.cutout)
+            CHECK(r.hole >= 4);
+        // The second light reaches into the shadow; without it, the shadow is the ambient's.
+        if (s.second)
+            CHECK(r.brightest_deep > 20);
+        else
+            CHECK(r.brightest_deep <= 20);
+        // Its frame without shadows differs from it: the shadow is drawn.
+        CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
     }
 }
 

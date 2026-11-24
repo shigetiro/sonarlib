@@ -1530,6 +1530,10 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     const sl_setting bloom = find("sonar.video.bloom");
     CHECK_EQ(sl_settings_get_cost(bloom, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);
+    const sl_setting shadows = find("sonar.video.shadows");
+    CHECK_EQ(sl_settings_get_cost(shadows, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(shadows, 1), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(shadows, 3), SL_SETTING_COST_HEAVY);
     const sl_setting preset = find("sonar.video.preset");
     CHECK_EQ(sl_settings_get_cost(preset, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(preset, 3), SL_SETTING_COST_HEAVY);
@@ -2750,6 +2754,83 @@ TEST_CASE("window: the lighting settings") {
         CHECK_EQ(sl_settings_get_bool(made), 0);
         CHECK_EQ(sl_settings_get_bool(added), 0);
     }
+    sl_shutdown();
+}
+
+TEST_CASE("window: the shadows setting") {
+    // docs/steps/m6-17j.md: sonar.video.shadows, a choice of off, low, medium and high, off by default, read by its
+    // chosen name, applied at a frame, which the preset never sets.
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting shadows = sl_settings_find("sonar.video.shadows");
+    REQUIRE(shadows.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(shadows, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(std::strcmp(info.label, "Shadows"), 0);
+    const char* const names[] = {"off", "low", "medium", "high"};
+    REQUIRE_EQ(info.choice_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(std::strcmp(sl_settings_choice_name(shadows, i), names[i]), 0);
+    CHECK_EQ(sl_settings_get_choice(shadows), 0u);
+
+    // What the bound window's frames record: off by default, each level by the next frame's begin.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.shadows, SL_SHADOWS_OFF);
+    const sl_shadows levels[] = {SL_SHADOWS_HIGH, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_OFF};
+    const char* const chosen[] = {"high", "low", "medium", "off"};
+    for (uint32_t i = 0; i < 4; ++i) {
+        REQUIRE_EQ(sl_settings_set_text(shadows, chosen[i]), SL_OK);
+        present_frame(window);
+        REQUIRE(windows->followed(&followed));
+        CHECK_EQ(followed.shadows, levels[i]);
+    }
+    // The preset never sets it.
+    REQUIRE_EQ(sl_settings_set_text(shadows, "medium"), SL_OK);
+    const sl_setting preset = sl_settings_find("sonar.video.preset");
+    REQUIRE(preset.id != 0);
+    for (uint32_t level = 0; level < 4; ++level) {
+        REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
+        CHECK_EQ(target(shadows), 2);
+    }
+    sl_shutdown();
+
+    // A port that registered it first keeps its own list, read by name, a name of no level as off.
+    start();
+    const char* const mine_names[] = {"high", "soft", "off"};
+    sl_setting_desc mine{};
+    mine.key = "sonar.video.shadows";
+    mine.type = SL_SETTING_CHOICE;
+    mine.apply = SL_SETTING_APPLY_FRAME;
+    mine.label = "Mine";
+    mine.choices = mine_names;
+    mine.choice_count = 3;
+    sl_setting registered{};
+    REQUIRE_EQ(sl_settings_register(&mine, &registered), SL_OK);
+    const sl_window again = sl_window_create(&desc);
+    REQUIRE(again.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(again), SL_OK);
+    windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.shadows, SL_SHADOWS_HIGH);
+    REQUIRE_EQ(sl_settings_set_text(registered, "soft"), SL_OK);
+    present_frame(again);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.shadows, SL_SHADOWS_OFF);
     sl_shutdown();
 }
 

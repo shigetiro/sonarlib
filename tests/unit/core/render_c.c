@@ -163,6 +163,12 @@ int sl_test_render_c(void) {
          sl_render_set_lighting(SL_LIGHTING_ADDED) == SL_ERROR_UNSUPPORTED && stats.normals_made == 0 &&
          stats.normals_missing == 0 && stats.lights_added == 0 && stats.lights_dropped == 0 &&
          stats.lights_unshaped == 0;
+    /* Shadows: the null sink draws none, and an undefined level is refused first. */
+    ok = ok && sl_render_set_shadows((sl_shadows)4) == SL_ERROR_INVALID_ARGUMENT &&
+         sl_render_set_shadows(SL_SHADOWS_OFF) == SL_ERROR_UNSUPPORTED &&
+         sl_render_set_shadows(SL_SHADOWS_HIGH) == SL_ERROR_UNSUPPORTED && stats.shadow_presents == 0 &&
+         stats.shadow_keyless == 0 && stats.shadow_casters == 0 && stats.shadow_casters_unmade == 0 &&
+         stats.blob_shadows_hidden == 0;
 
     sl_mesh_release(mesh);
     sl_material_release(material);
@@ -171,6 +177,7 @@ int sl_test_render_c(void) {
     sl_shutdown();
     sl_render_get_stats(&stats);
     ok = ok && !sl_render_is_initialized() && stats.frames_submitted == 0 && sl_frame_begin() == NULL &&
-         sl_model_create(&model_desc).id == 0 && sl_frame_instance(NULL, view, &instance) == SL_ERROR_NOT_INITIALIZED;
+         sl_model_create(&model_desc).id == 0 && sl_frame_instance(NULL, view, &instance) == SL_ERROR_NOT_INITIALIZED &&
+         sl_render_set_shadows(SL_SHADOWS_LOW) == SL_ERROR_NOT_INITIALIZED;
     return ok ? 0 : 2;
 }

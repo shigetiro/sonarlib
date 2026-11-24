@@ -212,6 +212,9 @@ class Renderer {
     }
     static constexpr uint32_t lighting_flags =
         SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS; // render.h
+    sl_result set_shadows(uint32_t level) {
+        return level > SL_SHADOWS_HIGH ? SL_ERROR_INVALID_ARGUMENT : sink_->set_shadows(level);
+    }
     // sl_render_set_texture_packs; a present takes it, or the followed window's sonar.video.texture_packs, unless
     // goldens hold packs off (hold_texture_packs_off, any thread).
     sl_result set_texture_packs(bool on);
@@ -508,9 +511,9 @@ void render_set_gpu_frame_ns(uint64_t ns);
 // sonar.video.exact_materials or sl_render_set_exact_materials asks: goldens are of the Exact tier. Nothing while
 // stopped. Main thread.
 void render_hold_exact_materials(bool hold);
-// The goldens library's: holds the GPU sink's lighting off while `hold` (sl_render_set_lighting's flags 0), whatever
-// sonar.video.pixel_lighting or sl_render_set_lighting asks, but for a run with a display, which releases it. Nothing
-// while stopped. Main thread.
+// The goldens library's: holds the GPU sink's lighting and shadows off while `hold` (sl_render_set_lighting's flags 0,
+// SL_SHADOWS_OFF), whatever sonar.video.pixel_lighting, sonar.video.shadows or their calls ask, but for a run with a
+// display, which releases it. Nothing while stopped. Main thread.
 void render_hold_lighting_off(bool hold);
 // Goldens hold texture packs off while they run, whatever sl_render_set_texture_packs or a window asks.
 void render_hold_texture_packs_off(bool hold);

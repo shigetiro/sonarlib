@@ -183,7 +183,7 @@ TEST_CASE("the cascades") {
     }
 
     // Every corner of each slice lies in its cascade's square and depth, and the light's axes are unit ones at right
-    // angles, forward away from the light.
+    // angles, forward away from the light, and a camera's: right across up is back, so a caster's winding stays.
     const sl_mat34 view = camera(at, 0.7, -0.25);
     CascadeFit fit;
     REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, fit));
@@ -193,6 +193,10 @@ TEST_CASE("the cascades") {
         CHECK_NEAR(dot3(c.axes[1], c.axes[1]), 1.0, 1e-12);
         CHECK_NEAR(dot3(c.axes[0], c.axes[1]), 0.0, 1e-12);
         CHECK_NEAR(dot3(c.axes[2], toward), -1.0, 1e-12);
+        const double across[3] = {c.axes[0][1] * c.axes[1][2] - c.axes[0][2] * c.axes[1][1],
+                                  c.axes[0][2] * c.axes[1][0] - c.axes[0][0] * c.axes[1][2],
+                                  c.axes[0][0] * c.axes[1][1] - c.axes[0][1] * c.axes[1][0]};
+        CHECK_NEAR(dot3(across, c.axes[2]), -1.0, 1e-12);
         CHECK_NEAR(c.texel, 2.0 * c.half / 4096.0, 1e-12);
         CHECK_NEAR(c.half, c.radius + c.texel, 1e-9);
         const double ws[2] = {fit.begins[i], fit.splits[i + 1]};

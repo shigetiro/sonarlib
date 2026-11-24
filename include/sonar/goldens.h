@@ -70,9 +70,9 @@ typedef struct sl_golden_rect {
    sl_goldens_close; a run with a display takes its window's sonar.video.texture_packs instead, off unless the run
    sets it. Generated mipmaps, anisotropy and the LOD bias are held off the same way, and a run with a display takes
    its window's sonar.video.mipmaps, anisotropy and lod_bias; so are bloom and ambient occlusion, and a run with a
-   display takes its window's sonar.video.bloom and ambient_occlusion; and so is the lighting (sl_render_set_lighting),
-   and a run with a display takes its window's sonar.video.pixel_lighting, made_normals and added_lights. Main thread,
-   after sl_render_init. */
+   display takes its window's sonar.video.bloom and ambient_occlusion; and so are the lighting (sl_render_set_lighting)
+   and shadows (sl_render_set_shadows), and a run with a display takes its window's sonar.video.pixel_lighting,
+   made_normals, added_lights and shadows. Main thread, after sl_render_init. */
 SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
 
 /* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens nothing

@@ -129,6 +129,11 @@ void depth_write(Builder& b);
 void mark(Builder& b);
 // Discards odd columns and writes 0 to target 0, with early fragment tests or without.
 void early_discard(Builder& b, bool early);
+// Shadows (step 17j). shadow_cast: depth_out (frag_coord.x + 0.5) / 16 and no color; shadow_cast_flat (a scene
+// only): nothing at all. shadow_compare: discards column 7, then in a loop over layers 0 and 1 of shadow texture 0
+// adds (layer + 1) where 0.21875 ≤ the stored depth at the texel centre; the sum as U to target 0.
+void shadow_cast(Builder& b);
+void shadow_compare(Builder& b);
 // The exact flag on each of its seven operations, and on no other.
 void exact_seven(Builder& b);
 // 16 textures, 8 storage buffers and 4 uniform buffers of 256 rows.
@@ -196,12 +201,15 @@ extern const uint32_t exact_operands[2];
 inline constexpr uint32_t exact_marked_result = 0;
 // derivatives' results, within 2^-12.
 extern const uint32_t derivative_expected[4];
+// shadow_compare's result by column, after shadow_cast into layer 0 and 0.28125 into layer 1.
+extern const uint32_t shadow_compared[side];
 // The depth scene's marks by column: 4 to 7. The early scenes' marks: none after E, the odd columns after C.
 extern const uint32_t depth_marks[side];
 extern const uint32_t odd_columns[side];
 // Float bits used by the scenes.
 inline constexpr uint32_t z_depth_pass = 0x3E900000; // 0.28125
-inline constexpr uint32_t z_half = 0x3F000000;       // 0.5
+inline constexpr uint32_t f0_21875 = 0x3E600000;
+inline constexpr uint32_t z_half = 0x3F000000; // 0.5
 inline constexpr uint32_t z_three_quarters = 0x3F400000;
 inline constexpr uint32_t corner_two = 0x40000000;  // 2: 1/8 a pixel
 inline constexpr uint32_t corner_four = 0x40800000; // 4: 2 texels a pixel

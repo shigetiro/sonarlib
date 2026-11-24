@@ -1,5 +1,5 @@
 // The material IR (rendering.md, Classic materials' shaders; docs/steps/m6-16b.md): a typed program in SSA form, of
-// 65 operations, without branches but for a counted loop (step 17i), with its resources declared by kind and slot. Core
+// 66 operations, without branches but for a counted loop (step 17i), with its resources declared by kind and slot. Core
 // lowers classic materials into it (D47), and the SPIR-V writer (material_ir/spirv.hpp) writes it. Nothing of GX, the
 // GPU layer or SDL is named here.
 //
@@ -125,8 +125,12 @@ enum class Op : uint8_t {
     loop_end,   // → none
     // Math, appended with the loop: the depth slices of 17i's light cells are spaced by ratio.
     log2, // F×n
+    // A shadow texture's comparison, appended with 17j's shadows: level 0, so it may stand in a loop or after a
+    // discard_if.
+    sample_compare, // F×3 (u, v, layer), reference F → F: the share of the bilinear footprint whose depth passes the
+                    // sampler's comparison with the reference. Literals: the shadow texture's slot.
 };
-inline constexpr uint32_t op_count = 65;
+inline constexpr uint32_t op_count = 66;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -177,8 +181,9 @@ enum class Code : uint8_t {
                     // second one; a loop_end before every carry's loop_next; a program that ends in a loop
     loop_scope,     // an operand made in a loop that has ended, but its carries; a loop_carry's made in its loop
     not_in_loop,    // an output, discard_if, ddx, ddy, sample or sample_bias in a loop
+    texture_kind,   // a sample_compare of a texture that is not a shadow texture, or another sample of one that is
 };
-inline constexpr uint32_t code_count = 25;
+inline constexpr uint32_t code_count = 26;
 
 inline constexpr uint32_t no_instruction = 0xFFFFFFFF;
 inline constexpr uint8_t no_operand = 0xFF;
@@ -207,6 +212,7 @@ class Program {
     Stage stage() const { return stage_; }
     std::span<const Instruction> instructions() const { return {instructions_.data(), instructions_.size()}; }
     uint32_t textures() const { return textures_; }
+    uint32_t shadow_textures() const { return shadow_textures_; } // a bit for each slot that is a shadow texture
     uint32_t storage_buffers() const { return storage_buffers_; }
     std::span<const uint32_t> uniform_rows() const { return {uniform_rows_.data(), uniform_count_}; } // per slot
     bool early_fragment_tests() const { return early_fragment_tests_; }
@@ -216,6 +222,7 @@ class Program {
     Vector<Instruction> instructions_;
     std::array<uint32_t, max_uniform_buffers> uniform_rows_{};
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
+    uint32_t shadow_textures_ = 0;
     Stage stage_ = Stage::vertex;
     bool early_fragment_tests_ = false;
     bool finished_ = false;
@@ -231,6 +238,9 @@ class Builder {
 
     // Each returns its slot: 0, 1, ... of its kind. Past the kind's limit, finish reports too_many_resources.
     uint32_t declare_texture();
+    // A depth texture array read only by sample_compare, through a comparison sampler; its slot is among the
+    // textures'.
+    uint32_t declare_shadow_texture();
     uint32_t declare_storage_buffer();
     uint32_t declare_uniform_buffer(uint32_t rows); // rows: 1-256 uvec4s; the caller pushes at least rows * 16 bytes
     void set_early_fragment_tests();
@@ -252,6 +262,7 @@ class Builder {
     uint32_t count_ = 0;                 // emitted, stored or not
     uint32_t unstored_ = no_instruction; // the first instruction an allocation failed for
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
+    uint32_t shadow_textures_ = 0;
     Stage stage_;
     bool early_fragment_tests_ = false;
 };

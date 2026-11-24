@@ -125,6 +125,7 @@ Counts counts(Op op, Type result) {
     case Op::sample_bias:
     case Op::sample_level: return {2, 2, 1, 1};
     case Op::sample_grad: return {3, 3, 1, 1};
+    case Op::sample_compare: return {2, 2, 1, 1};
     case Op::color_out: return {1, 1, 1, 1};
     case Op::varying_out: return {1, 1, 2, 2};
     case Op::loop_begin:
@@ -176,6 +177,7 @@ Verdict exactly(const Instruction& in, const Types& t, std::initializer_list<Typ
 
 constexpr Type f1 = scalar_type(Scalar::f32);
 constexpr Type f2 = scalar_type(Scalar::f32, 2);
+constexpr Type f3 = scalar_type(Scalar::f32, 3);
 constexpr Type f4 = scalar_type(Scalar::f32, 4);
 constexpr Type u1 = scalar_type(Scalar::u32);
 constexpr Type u4 = scalar_type(Scalar::u32, 4);
@@ -317,6 +319,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::sample_bias:
     case Op::sample_level: return exactly(in, t, {f2, f1}, f4);
     case Op::sample_grad: return exactly(in, t, {f2, f2, f2}, f4);
+    case Op::sample_compare: return exactly(in, t, {f3, f1}, f1);
     case Op::discard_if: return t[0] == b1 ? pass : fail(Code::operand_type, 0);
     case Op::color_out:
     case Op::varying_out: return fiu(t[0]) ? pass : fail(Code::operand_type, 0);
@@ -411,6 +414,7 @@ bool claim(bool& flag) { return !std::exchange(flag, true); }
 struct Resources {
     uint32_t textures, storage_buffers, uniform_buffers;
     bool early;
+    uint32_t shadow_textures; // a bit for each shadow texture's slot
 };
 
 // The loops' rules: structure, scope, then what is not in a loop. The instruction's index is prior's size.
@@ -530,10 +534,16 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
     case Op::sample_bias:
     case Op::sample_grad:
     case Op::sample_level:
+    case Op::sample_compare: {
         if (in.literals[0] >= res.textures) {
             return fail(Code::undeclared_resource, 0);
         }
+        const bool shadow = in.literals[0] < 32 && (res.shadow_textures >> in.literals[0] & 1u) != 0;
+        if (shadow != (in.op == Op::sample_compare)) {
+            return fail(Code::texture_kind, 0);
+        }
         break;
+    }
     default: break;
     }
     if (in.exact && !may_be_exact(in)) {
@@ -648,10 +658,11 @@ Verdict check(const Instruction& in, std::span<const Instruction> prior, Stage s
 
 Program::Program(Program&& other) noexcept
     : instructions_(std::move(other.instructions_)), uniform_rows_(other.uniform_rows_), textures_(other.textures_),
-      storage_buffers_(other.storage_buffers_), uniform_count_(other.uniform_count_), stage_(other.stage_),
+      storage_buffers_(other.storage_buffers_), uniform_count_(other.uniform_count_),
+      shadow_textures_(other.shadow_textures_), stage_(other.stage_),
       early_fragment_tests_(other.early_fragment_tests_), finished_(other.finished_) {
     other.uniform_rows_ = {};
-    other.textures_ = other.storage_buffers_ = other.uniform_count_ = 0;
+    other.textures_ = other.storage_buffers_ = other.uniform_count_ = other.shadow_textures_ = 0;
     other.stage_ = Stage::vertex;
     other.early_fragment_tests_ = other.finished_ = false;
 }
@@ -663,6 +674,7 @@ Program& Program::operator=(Program&& other) noexcept {
         textures_ = std::exchange(other.textures_, 0);
         storage_buffers_ = std::exchange(other.storage_buffers_, 0);
         uniform_count_ = std::exchange(other.uniform_count_, 0);
+        shadow_textures_ = std::exchange(other.shadow_textures_, 0);
         stage_ = std::exchange(other.stage_, Stage::vertex);
         early_fragment_tests_ = std::exchange(other.early_fragment_tests_, false);
         finished_ = std::exchange(other.finished_, false);
@@ -673,6 +685,12 @@ Program& Program::operator=(Program&& other) noexcept {
 uint32_t Builder::declare_texture() {
     const uint32_t slot = textures_;
     textures_ += textures_ < UINT32_MAX ? 1u : 0u;
+    return slot;
+}
+
+uint32_t Builder::declare_shadow_texture() {
+    const uint32_t slot = declare_texture();
+    shadow_textures_ |= slot < 32 ? 1u << slot : 0u;
     return slot;
 }
 
@@ -756,7 +774,7 @@ sl_result Builder::finish(Program* out, Error* error) && {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     // Each instruction, then the program.
-    const Resources res{textures_, storage_buffers_, uniform_count_, early_fragment_tests_};
+    const Resources res{textures_, storage_buffers_, uniform_count_, early_fragment_tests_, shadow_textures_};
     const std::span<const Instruction> all{instructions_.data(), instructions_.size()};
     Seen seen{};
     for (uint32_t i = 0; i < all.size(); ++i) {
@@ -776,6 +794,7 @@ sl_result Builder::finish(Program* out, Error* error) && {
     out->instructions_ = std::move(instructions_);
     out->uniform_rows_ = uniform_rows_;
     out->textures_ = textures_;
+    out->shadow_textures_ = shadow_textures_;
     out->storage_buffers_ = storage_buffers_;
     out->uniform_count_ = uniform_count_;
     out->stage_ = stage_;
@@ -811,6 +830,7 @@ const char* describe(Code code) {
     case Code::loop_structure: return "loop_structure";
     case Code::loop_scope: return "loop_scope";
     case Code::not_in_loop: return "not_in_loop";
+    case Code::texture_kind: return "texture_kind";
     }
     return "unknown";
 }

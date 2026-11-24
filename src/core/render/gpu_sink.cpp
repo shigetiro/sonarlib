@@ -6171,7 +6171,8 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
                   gpu::StoreOp::dont_care,
                   depth,
                   0,
-                  first};
+                  first,
+                  0};
     return device_->begin_render_pass(cmd, desc);
 }
 

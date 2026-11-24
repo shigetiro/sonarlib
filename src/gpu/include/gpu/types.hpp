@@ -383,6 +383,7 @@ struct DepthAttachment {
     float clear_depth;
     uint8_t clear_stencil;
     bool cycle;
+    uint32_t layer; // of a 2D array texture: the layer drawn into; 0 for a 2D texture
 };
 
 struct RenderPassDesc {

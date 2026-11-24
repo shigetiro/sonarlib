@@ -1,8 +1,8 @@
 // The material IR's programs drawn on the device (step 16b): every operation at each scalar kind through the harness,
 // frag_coord, NaN compares, the exact flag, the fusing probe (step 16c), derivatives, sampling, discard, loops (step
-// 17i), the vertex stage, bindings, depth and early tests. SPIR-V on Vulkan; registered again on Linux as
-// gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without
-// one every case fails rather than skips.
+// 17i), the vertex stage, bindings, depth and early tests, and shadow textures (step 17j). SPIR-V on Vulkan; registered
+// again on Linux as gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend
+// can use; without one every case fails rather than skips.
 #include <gpu/device.hpp>
 #include <material_ir/spirv.hpp>
 
@@ -889,5 +889,94 @@ TEST_CASE("early_tests") {
         device->release(draws[1].pipeline);
         device->release(draws[0].pipeline);
     }
+    close(device);
+}
+
+// ---- Shadow textures ------------------------------------------------------------------------------------------------
+
+// Shadow textures (step 17j): a D16 2D array of two layers, each cleared to 0 and drawn in its own pass without a
+// color target, layer 0 by shadow_cast and layer 1 at z 0.28125; then shadow_compare reads both through a comparison
+// sampler, in a loop and after a discard.
+TEST_CASE("shadow_compare") {
+    gpu::Device* device = open();
+    gpu::TextureDesc shadow_desc{};
+    shadow_desc.type = gpu::TextureType::tex2d_array;
+    shadow_desc.format = gpu::Format::d16_unorm;
+    shadow_desc.usage = gpu::texture_depth_target | gpu::texture_sampler;
+    shadow_desc.width = side;
+    shadow_desc.height = side;
+    shadow_desc.depth_or_layers = 2;
+    shadow_desc.debug_name = "shadow";
+    gpu::Texture* shadow = device->create_texture(shadow_desc);
+    REQUIRE(shadow != nullptr);
+    const char* const casters[2][2] = {{"triangle", "shadow_cast"}, {"triangle_depth_pass", "shadow_cast_flat"}};
+    for (uint32_t layer = 0; layer < 2; ++layer) {
+        gpu::Shader* vs = compile(*device, scene(casters[layer][0]));
+        gpu::Shader* fs = compile(*device, scene(casters[layer][1]));
+        gpu::GraphicsPipelineDesc desc{};
+        desc.vertex = vs;
+        desc.fragment = fs;
+        desc.depth_format = gpu::Format::d16_unorm;
+        desc.depth_stencil.depth_test = true;
+        desc.depth_stencil.depth_write = true;
+        desc.depth_stencil.depth_compare = gpu::CompareOp::always;
+        desc.debug_name = casters[layer][1];
+        gpu::GraphicsPipeline* caster = device->create_pipeline(desc);
+        device->release(vs);
+        device->release(fs);
+        REQUIRE(caster != nullptr);
+        gpu::RenderPassDesc pass_desc{};
+        pass_desc.depth.texture = shadow;
+        pass_desc.depth.load = gpu::LoadOp::clear;
+        pass_desc.depth.store = gpu::StoreOp::store;
+        pass_desc.depth.stencil_load = gpu::LoadOp::dont_care;
+        pass_desc.depth.stencil_store = gpu::StoreOp::dont_care;
+        pass_desc.depth.clear_depth = 0;
+        pass_desc.depth.layer = layer;
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        REQUIRE(cmd != nullptr);
+        gpu::RenderPass* pass = device->begin_render_pass(cmd, pass_desc);
+        REQUIRE(pass != nullptr);
+        device->set_viewport(pass, {0, 0, static_cast<float>(side), static_cast<float>(side), 0, 1});
+        device->bind_pipeline(pass, caster);
+        device->draw(pass, 3, 1, 0, 0);
+        device->end_render_pass(pass);
+        finish(*device, cmd);
+        device->release(caster);
+    }
+    gpu::SamplerDesc sampler_desc{};
+    sampler_desc.min_filter = gpu::Filter::nearest;
+    sampler_desc.mag_filter = gpu::Filter::nearest;
+    sampler_desc.mipmap_mode = gpu::MipmapMode::nearest;
+    sampler_desc.address_u = gpu::AddressMode::clamp_to_edge;
+    sampler_desc.address_v = gpu::AddressMode::clamp_to_edge;
+    sampler_desc.address_w = gpu::AddressMode::clamp_to_edge;
+    sampler_desc.compare = true;
+    sampler_desc.compare_op = gpu::CompareOp::less_equal;
+    sampler_desc.debug_name = "shadow";
+    gpu::Sampler* sampler = device->create_sampler(sampler_desc);
+    REQUIRE(sampler != nullptr);
+    Draw draw;
+    draw.pipeline = pipeline(*device, "triangle", "shadow_compare", {});
+    draw.fragment_sampler = {shadow, sampler};
+    Image out[1];
+    render(*device, draw, 1, out);
+    uint32_t expected[pixels];
+    for (uint32_t p = 0; p < pixels; ++p) {
+        expected[p] = shadow_compared[p % side];
+    }
+    expect_exact("shadow_compare", out[0], 0, expected);
+    // A layer past the texture's is refused.
+    gpu::RenderPassDesc outside{};
+    outside.depth = {
+        shadow, gpu::LoadOp::clear, gpu::StoreOp::store, gpu::LoadOp::dont_care, gpu::StoreOp::dont_care, 0, 0, false,
+        2};
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    CHECK(device->begin_render_pass(cmd, outside) == nullptr);
+    device->cancel(cmd);
+    device->release(draw.pipeline);
+    device->release(sampler);
+    device->release(shadow);
     close(device);
 }

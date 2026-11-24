@@ -38,7 +38,8 @@ constexpr uint32_t ConstantTrue = 41, ConstantFalse = 42, Constant = 43, Constan
 constexpr uint32_t Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62, AccessChain = 65;
 constexpr uint32_t Decorate = 71, MemberDecorate = 72;
 constexpr uint32_t CompositeConstruct = 80;
-constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88;
+constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88, ImageSampleDrefExplicitLod = 90;
+constexpr uint32_t TypeImage = 25, TypeSampledImage = 27;
 constexpr uint32_t IAdd = 128, FAdd = 129, FSub = 131, FMul = 133, FDiv = 136, VectorTimesScalar = 142,
                    VectorTimesMatrix = 144, Dot = 148;
 constexpr uint32_t Select = 169, ULessThan = 176, FOrdLessThan = 184;
@@ -428,6 +429,30 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
             CHECK_EQ((*value)[5], spec::Lod);
             break;
         }
+        break;
+    }
+    case Op::sample_compare: {
+        // The reference, then Lod 0; the image a 2D depth array, beside the color texture's 2D image.
+        CHECK_EQ(value->opcode, spec::ImageSampleDrefExplicitLod);
+        REQUIRE_EQ(value->w.size(), size_t{8});
+        CHECK_EQ((*value)[6], spec::Lod);
+        const Inst* lod = m.def((*value)[7]);
+        REQUIRE(lod != nullptr);
+        CHECK_EQ(lod->opcode, spec::Constant);
+        CHECK_EQ((*lod)[3], 0u);
+        const Inst* sampled = m.def((*value)[3]);
+        REQUIRE(sampled != nullptr);
+        const Inst* variable = loaded(m, *sampled);
+        CHECK_EQ(m.decoration((*variable)[2], spec::Binding), 1u);
+        const Inst* sampled_type = m.def((*sampled)[1]);
+        REQUIRE(sampled_type != nullptr);
+        CHECK_EQ(sampled_type->opcode, spec::TypeSampledImage);
+        const Inst* image = m.def((*sampled_type)[2]);
+        REQUIRE(image != nullptr);
+        REQUIRE_EQ(image->opcode, spec::TypeImage);
+        CHECK_EQ((*image)[4], 1u); // Depth
+        CHECK_EQ((*image)[5], 1u); // Arrayed
+        CHECK_EQ(m.count(spec::TypeImage), size_t{2});
         break;
     }
     case Op::discard_if: {

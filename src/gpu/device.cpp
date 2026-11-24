@@ -113,6 +113,8 @@ Texture* Device::create_texture(const TextureDesc& in) {
         return refuse(call, desc.debug_name, "a 2D texture has one layer");
     if (desc.type == TextureType::cube && (desc.depth_or_layers != 6 || desc.width != desc.height))
         return refuse(call, desc.debug_name, "a cube has 6 square layers");
+    if (info.depth && desc.depth_or_layers > 255)
+        return refuse(call, desc.debug_name, "a depth target has at most 255 layers");
     if (desc.type == TextureType::tex3d && (info.depth || info.block_size != 1))
         return refuse(call, desc.debug_name, "a 3D texture needs an uncompressed color format");
     const uint32_t largest =
@@ -347,6 +349,8 @@ RenderPass* Device::begin_render_pass(CommandBuffer* cmd, const RenderPassDesc& 
             return refuse(call, nullptr, "bad load or store op");
         if (!(d.clear_depth >= 0 && d.clear_depth <= 1))
             return refuse(call, nullptr, "clear_depth outside 0 to 1");
+        if (d.layer >= layers(t))
+            return refuse(call, nullptr, "the depth attachment's layer is outside its texture");
         if (!same(t.width, t.height, t.samples))
             return refuse(call, nullptr, "attachments differ in size or samples");
     }

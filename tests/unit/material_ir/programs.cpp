@@ -398,6 +398,7 @@ constexpr Extra extras[] = {
     {"sample_bias", Op::sample_bias, Stage::fragment, Scalar::f32, 0},
     {"sample_grad", Op::sample_grad, Stage::fragment, Scalar::f32, 0},
     {"sample_level", Op::sample_level, Stage::fragment, Scalar::f32, 0},
+    {"sample_compare", Op::sample_compare, Stage::fragment, Scalar::f32, 0},
     {"discard_if", Op::discard_if, Stage::fragment, Scalar::boolean, 0},
     {"color_out_f", Op::color_out, Stage::fragment, Scalar::f32, 0},
     {"color_out_i", Op::color_out, Stage::fragment, Scalar::i32, 0},
@@ -504,6 +505,15 @@ void extra_row(Builder& b, uint32_t n) {
         emit(b, Op::color_out, no_type, {s}, {0});
         break;
     }
+    case Op::sample_compare: {
+        // A color texture at slot 0 and the shadow texture at 1, so both kinds are declared.
+        b.declare_texture();
+        const uint32_t shadow = b.declare_shadow_texture();
+        const Value coords = emit(b, Op::varying, F3, {}, {0, smooth});
+        const Value s = emit(b, Op::sample_compare, F1, {coords, f32(b, f0_5)}, {shadow});
+        emit(b, Op::color_out, no_type, {s}, {0});
+        break;
+    }
     case Op::discard_if: {
         const Value v = emit(b, Op::varying, F1, {}, {0, smooth});
         const Value below = emit(b, Op::lt, B1, {v, f32(b, f0_5)});
@@ -595,6 +605,9 @@ const Scene scenes[] = {
     {"mark", Stage::fragment, [](Builder& b, uint32_t) { mark(b); }, 0},
     {"early_discard_e", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, true); }, 0},
     {"early_discard_c", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, false); }, 0},
+    {"shadow_cast", Stage::fragment, [](Builder& b, uint32_t) { shadow_cast(b); }, 0},
+    {"shadow_cast_flat", Stage::fragment, [](Builder&, uint32_t) {}, 0},
+    {"shadow_compare", Stage::fragment, [](Builder& b, uint32_t) { shadow_compare(b); }, 0},
     {"exact_seven", Stage::fragment, [](Builder& b, uint32_t) { exact_seven(b); }, 0},
     {"fusing_mul_add_marked", Stage::fragment, fusing, uint32_t(Fusing::mul_add) | fusing_marked},
     {"fusing_mul_add_unmarked", Stage::fragment, fusing, uint32_t(Fusing::mul_add)},
@@ -993,6 +1006,33 @@ void early_discard(Builder& b, bool early) {
     emit(b, Op::color_out, no_type, {u32(b, 0)}, {0});
 }
 
+void shadow_cast(Builder& b) {
+    const Value fc = emit(b, Op::frag_coord, F4);
+    const Value x = emit(b, Op::extract, F1, {fc}, {0});
+    const Value shifted = emit(b, Op::add, F1, {x, f32(b, f0_5)});
+    emit(b, Op::depth_out, no_type, {emit(b, Op::mul, F1, {shifted, f32(b, f0_0625)})});
+}
+
+void shadow_compare(Builder& b) {
+    const uint32_t shadow = b.declare_shadow_texture();
+    const Pixel px = pixel(b);
+    emit(b, Op::discard_if, no_type, {emit(b, Op::eq, B1, {px.x, u32(b, side - 1)})});
+    const Value uv = texel_centres(b, px.frag_coord);
+    const Value u = emit(b, Op::extract, F1, {uv}, {0});
+    const Value v = emit(b, Op::extract, F1, {uv}, {1});
+    const Value reference = f32(b, f0_21875);
+    const Value zero = f32(b, 0);
+    const Value i = emit(b, Op::loop_begin, U1, {u32(b, 2)});
+    const Value sum = emit(b, Op::loop_carry, F1, {zero});
+    const Value layer = emit(b, Op::convert, F1, {i});
+    const Value coords = emit(b, Op::construct, F3, {u, v, layer});
+    const Value passed = emit(b, Op::sample_compare, F1, {coords, reference}, {shadow});
+    const Value weight = emit(b, Op::add, F1, {layer, f32(b, f1)});
+    emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, F1, {sum, emit(b, Op::mul, F1, {passed, weight})})});
+    emit(b, Op::loop_end, no_type);
+    emit(b, Op::color_out, no_type, {emit(b, Op::convert, U1, {sum})}, {0});
+}
+
 void exact_seven(Builder& b) {
     const Value a = f32(b, f1_5);
     const Value c = f32(b, f2_5);
@@ -1175,6 +1215,7 @@ const uint32_t nan_expected[4] = {1, 0, 0, 1};
 // 1 + 2^-12, and -(1 + 2^-11): the product rounds to 1 + 2^-11 under either mode, a fused sum is 2^-24.
 const uint32_t exact_operands[2] = {0x3F800800, 0xBF801000};
 const uint32_t derivative_expected[4] = {0x3E000000, 0, 0, 0xBE000000};
+const uint32_t shadow_compared[side] = {2, 2, 2, 3, 3, 3, 3, 0};
 const uint32_t depth_marks[side] = {0, 0, 0, 0, 1, 1, 1, 1};
 const uint32_t odd_columns[side] = {0, 1, 0, 1, 0, 1, 0, 1};
 

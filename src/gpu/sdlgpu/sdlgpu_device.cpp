@@ -913,6 +913,7 @@ class SdlDevice final : public Device {
             depth.stencil_store_op = to_sdl(d.stencil_store);
             depth.cycle = d.cycle;
             depth.clear_stencil = d.clear_stencil;
+            depth.layer = static_cast<Uint8>(d.layer);
         }
         SDL_GPURenderPass* pass =
             SDL_BeginGPURenderPass(sdl(cmd), colors, desc.color_count, d.texture ? &depth : nullptr);

@@ -137,6 +137,7 @@ class Writer {
     std::array<uint32_t, max_storage_buffers> storage_buffers_{};
     std::array<uint32_t, max_uniform_buffers> uniform_buffers_{};
     uint32_t sampled_image_type_ = 0;
+    uint32_t shadow_image_type_ = 0; // a shadow texture's sampled image: depth, arrayed
     uint32_t next_id_ = function_type_id + 1;
     uint32_t label_ = 0; // the block being written
     // The open loop: its blocks, its index and the index's phi's word for the next index.
@@ -209,16 +210,31 @@ void Writer::resources() {
     const bool vertex = program_.stage() == Stage::vertex;
     const uint32_t resource_set = vertex ? 0 : 2, uniform_set = vertex ? 1 : 3;
     if (program_.textures() > 0) {
+        // A program without a shadow texture writes the words it wrote before 17j.
+        const uint32_t shadows = program_.shadow_textures();
         const uint32_t sampled = scalar_type(Scalar::f32);
-        const uint32_t image = new_id();
-        put(globals_, spv::Op::OpTypeImage,
-            {image, sampled, word(spv::Dim::Dim2D), 0, 0, 0, 1, word(spv::ImageFormat::Unknown)});
-        sampled_image_type_ = new_id();
-        put(globals_, spv::Op::OpTypeSampledImage, {sampled_image_type_, image});
-        const uint32_t ptr = pointer(spv::StorageClass::UniformConstant, sampled_image_type_);
+        uint32_t ptr = 0, shadow_ptr = 0;
+        if ((((1u << program_.textures()) - 1) & ~shadows) != 0) {
+            const uint32_t image = new_id();
+            put(globals_, spv::Op::OpTypeImage,
+                {image, sampled, word(spv::Dim::Dim2D), 0, 0, 0, 1, word(spv::ImageFormat::Unknown)});
+            sampled_image_type_ = new_id();
+            put(globals_, spv::Op::OpTypeSampledImage, {sampled_image_type_, image});
+            ptr = pointer(spv::StorageClass::UniformConstant, sampled_image_type_);
+        }
+        if (shadows != 0) {
+            const uint32_t image = new_id();
+            put(globals_, spv::Op::OpTypeImage,
+                {image, sampled, word(spv::Dim::Dim2D), 1, 1, 0, 1, word(spv::ImageFormat::Unknown)});
+            shadow_image_type_ = new_id();
+            put(globals_, spv::Op::OpTypeSampledImage, {shadow_image_type_, image});
+            shadow_ptr = pointer(spv::StorageClass::UniformConstant, shadow_image_type_);
+        }
         for (uint32_t slot = 0; slot < program_.textures(); ++slot) {
             textures_[slot] = new_id();
-            put(globals_, spv::Op::OpVariable, {ptr, textures_[slot], word(spv::StorageClass::UniformConstant)});
+            put(globals_, spv::Op::OpVariable,
+                {(shadows >> slot & 1u) != 0 ? shadow_ptr : ptr, textures_[slot],
+                 word(spv::StorageClass::UniformConstant)});
             decorate(textures_[slot], Order::set, spv::Decoration::DescriptorSet, resource_set);
             decorate(textures_[slot], Order::binding, spv::Decoration::Binding, slot);
         }
@@ -525,6 +541,16 @@ uint32_t Writer::instruction(uint32_t index) {
                 {t, id, image, arg(in, 0), word(spv::ImageOperandsMask::Lod), arg(in, 1)});
             break;
         }
+        return id;
+    }
+    case Op::sample_compare: {
+        const uint32_t t = type(in.type);
+        const uint32_t lod = constant(Scalar::f32, 0);
+        const uint32_t image = new_id();
+        put(function_, spv::Op::OpLoad, {shadow_image_type_, image, textures_[in.literals[0]]});
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpImageSampleDrefExplicitLod,
+            {t, id, image, arg(in, 0), arg(in, 1), word(spv::ImageOperandsMask::Lod), lod});
         return id;
     }
     case Op::discard_if: {

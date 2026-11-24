@@ -592,6 +592,13 @@ TEST_CASE("gpu: bad descriptors are refused") {
     bad.format = gpu::Format::d32_float; // a depth format without depth target usage
     CHECK(device->create_texture(bad) == nullptr);
     bad = good;
+    bad.type = gpu::TextureType::tex2d_array; // a depth array past SDL's 255 layers
+    bad.format = gpu::Format::d16_unorm;
+    bad.usage = gpu::texture_depth_target | gpu::texture_sampler;
+    bad.mip_levels = 1;
+    bad.depth_or_layers = 256;
+    CHECK(device->create_texture(bad) == nullptr);
+    bad = good;
     bad.format = gpu::Format::bc1_unorm;
     bad.usage = gpu::texture_color_target;
     CHECK(device->create_texture(bad) == nullptr);

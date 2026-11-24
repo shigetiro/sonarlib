@@ -950,6 +950,85 @@ TEST_CASE("not_in_loop: outputs, discard_if, ddx, ddy, sample and sample_bias") 
     });
 }
 
+TEST_CASE("texture_kind: sample_compare of a color texture, or another sample of a shadow texture") {
+    // 0: varying F2, 1-2: smallest, 3: constant F3, 4: constant F; the sample at 5.
+    const auto inputs = [](Builder& b) {
+        emit(b, Op::varying, F2, {}, {0, smooth});
+        smallest(b);
+        emit(b, Op::constant, F3, {}, {0, 0, 0});
+        f32(b, 0);
+    };
+    expect(
+        "sample_compare of a color texture", fragment,
+        [&](Builder& b) {
+            b.declare_texture();
+            inputs(b);
+            emit(b, Op::sample_compare, F1, {Value{3}, Value{4}}, {0});
+        },
+        Code::texture_kind, 5, 0);
+    for (const Op op : {Op::sample, Op::sample_bias, Op::sample_grad, Op::sample_level}) {
+        expect(
+            "a color sample of a shadow texture", fragment,
+            [&](Builder& b) {
+                b.declare_shadow_texture();
+                inputs(b);
+                switch (op) {
+                case Op::sample: emit(b, op, F4, {Value{0}}, {0}); break;
+                case Op::sample_grad: emit(b, op, F4, {Value{0}, Value{0}, Value{0}}, {0}); break;
+                default: emit(b, op, F4, {Value{0}, Value{4}}, {0}); break;
+                }
+            },
+            Code::texture_kind, 5, 0);
+    }
+    expect(
+        "sample_compare of an undeclared slot", fragment,
+        [&](Builder& b) {
+            b.declare_shadow_texture();
+            inputs(b);
+            emit(b, Op::sample_compare, F1, {Value{3}, Value{4}}, {1});
+        },
+        Code::undeclared_resource, 5, 0);
+    expect(
+        "sample_compare of F×2 coordinates", fragment,
+        [&](Builder& b) {
+            b.declare_shadow_texture();
+            inputs(b);
+            emit(b, Op::sample_compare, F1, {Value{0}, Value{4}}, {0});
+        },
+        Code::operand_type, 5, 0);
+    expect(
+        "sample_compare to F×4", fragment,
+        [&](Builder& b) {
+            b.declare_shadow_texture();
+            inputs(b);
+            emit(b, Op::sample_compare, F4, {Value{3}, Value{4}}, {0});
+        },
+        Code::result_type, 5, no_operand);
+    // In a loop, after a discard, in a vertex program, and beside color textures, whose slots it shares.
+    Builder b(fragment);
+    b.declare_texture();
+    const uint32_t shadow = b.declare_shadow_texture();
+    b.declare_texture();
+    CHECK_EQ(shadow, 1u);
+    inputs(b);
+    emit(b, Op::discard_if, no_type, {emit(b, Op::constant, B1, {}, {0})});
+    emit(b, Op::loop_begin, U1, {Value{1}});
+    emit(b, Op::sample_compare, F1, {Value{3}, Value{4}}, {shadow});
+    emit(b, Op::loop_end, no_type);
+    emit(b, Op::sample_level, F4, {Value{0}, Value{4}}, {2});
+    Program program;
+    Error error{};
+    CHECK_EQ(std::move(b).finish(&program, &error), SL_OK);
+    CHECK_EQ(program.textures(), 3u);
+    CHECK_EQ(program.shadow_textures(), 2u);
+    accept("sample_compare in a vertex program", vertex, [](Builder& vb) {
+        vb.declare_shadow_texture();
+        const Value coords = emit(vb, Op::constant, F3, {}, {0, 0, 0});
+        emit(vb, Op::sample_compare, F1, {coords, f32(vb, 0)}, {0});
+        position(vb);
+    });
+}
+
 // ---- The first of two errors ----------------------------------------------------------------------------------------
 
 TEST_CASE("order: memory, count, declarations, instructions, then the program") {
@@ -1182,7 +1261,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 295u);
+    CHECK_EQ(program_count(), 299u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();
@@ -1309,7 +1388,7 @@ TEST_CASE("describe names every code, and unknown past the last") {
         "missing_position",     "derivative_after_discard",
         "exact_not_arithmetic", "early_tests_with_depth",
         "loop_structure",       "loop_scope",
-        "not_in_loop",
+        "not_in_loop",          "texture_kind",
     };
     for (uint32_t k = 0; k < code_count; ++k) {
         CHECK_EQ(describe(static_cast<Code>(k)), names[k]);

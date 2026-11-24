@@ -79,7 +79,7 @@ Game code never runs per presented frame. Each tick's transforms are uploaded on
 
 A port that re-runs game draw code for every presented frame pays the game's draw cost at every presented frame: at 360 Hz, twelve times a 30 Hz tick's worth. Dusklight works this way. M7 measures both on the same game.
 
-Views encode into separate command buffers on worker threads, so shadow maps and reflections do not lengthen the main thread's frame.
+Views encode into separate command buffers on worker threads, so shadow maps and reflections do not lengthen the main thread's frame. As built (17j), the shadow maps are drawn by the main pass's own batches, records and indirect arguments, in the present's command buffer before the main pass: a cascade adds a uniform and the batches' draw calls, and no record or job ([rendering.md](rendering.md), Classic materials, Shadows).
 
 ### Across cores
 
@@ -114,7 +114,7 @@ This applies only to results the game never reads back. Joint matrices that game
 ### GPU-driven rendering
 
 - **Batching.** Draws that a kit marks order-independent, such as opaque geometry with depth writes, are sorted by pipeline, instanced, and submitted as indirect draws. Draws whose order matters keep their recorded order, because GameCube content depends on it, and neighbors among them that bind nothing new share indirect draws too, drawn in their order.
-- **Culling for extra views.** Shadow cascades and reflection views cull the recorded draws in a compute pass that writes indirect arguments.
+- **Culling for extra views.** Shadow cascades and reflection views cull the recorded draws in a compute pass that writes indirect arguments. As built (17j), each cascade draws every caster the game drew and the GPU clips what falls outside its square; culling by cascade waits for a step that finds the casters' vertices cost.
 - **Pixels.** Render scale, dynamic resolution and temporal upscaling put pixel cost under the GPU budget. Dynamic resolution holds a frame-time target measured with fences.
 - **Copies and readbacks.** Copies stay on the GPU. Readbacks are asynchronous queries answered a fixed number of ticks later, one by default. Synchronous readback is kept only for validation at 1x.
 
@@ -167,7 +167,7 @@ The runtime owns the tick clock, so time controls work for every game:
 
 A recorded frame can be rendered again from another camera, within the same tick:
 
-- shadow maps from the frame's own lights;
+- shadow maps from the frame's own lights; as built (17j), cascaded maps from its key light, the brightest far one, with off, low, medium and high ([rendering.md](rendering.md), Classic materials, Shadows);
 - planar reflections for water and floors;
 - reflection probes;
 - photo mode with a free camera;
@@ -176,7 +176,7 @@ A recorded frame can be rendered again from another camera, within the same tick
 
 This works because a view carries its camera, and kits record world transforms ([decisions.md](decisions.md) D30). GX receives matrices already multiplied by the camera, so a translation layer has no camera to replace without knowing each game.
 
-**Limit.** The game culls objects against its own camera. Another camera can show holes where culled objects should be. Culling hooks in kits and ports cover this, and extra views are limited to the angles those hooks cover ([decisions.md](decisions.md) R19).
+**Limit.** The game culls objects against its own camera. Another camera can show holes where culled objects should be. Culling hooks in kits and ports cover this, and extra views are limited to the angles those hooks cover ([decisions.md](decisions.md) R19). As built (17j), a caster the game did not draw, as a tree just off the screen, casts nothing until D40's hooks (M8).
 
 ### Scene understanding
 
@@ -187,7 +187,7 @@ Shadows, reflections and lights need to know what each draw is. pso-rewritten ta
 3. analysis;
 4. rule files, which are data that a tool proposes and the overlay edits live; as built (17h), files of texture names in `user:classes`, which the overlay's Classes page shows and reloads, the tool and the editing later.
 
-Per-game code is never one of the sources. As built (17h), core finds the classes only while something reads them: the Classes page, a hidden class, a goldens run, added lights (17i), and later the other effects that read them. Off, they cost a check. [rendering.md](rendering.md#scene-understanding) has the details. M6's steps 17h to 17m build the classes, and the lighting, shadows, reflections and rays that read them ([their overview](steps/m6-17h-to-17m.md)).
+Per-game code is never one of the sources. As built (17h), core finds the classes only while something reads them: the Classes page, a hidden class, a goldens run, added lights (17i), shadows (17j), and later the other effects that read them. Off, they cost a check. [rendering.md](rendering.md#scene-understanding) has the details. M6's steps 17h to 17m build the classes, and the lighting, shadows, reflections and rays that read them ([their overview](steps/m6-17h-to-17m.md)).
 
 ### Ray tracing
 

@@ -53,6 +53,11 @@ struct PlacedLight {
 bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
                   Vector<PlacedLight>& out);
 
+// The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false
+// unless it is a perspective one with a near distance above 0. A far that is not past near, as an infinite one,
+// is taken as 65536 times near.
+bool depth_range(const sl_mat44& projection, float* near, float* far);
+
 // Whether a view bins lights, so its draws may receive them: a perspective view of the main target that is not 2D,
 // its near distance above 0.
 bool lights_view(const sl_view_desc& view);

@@ -55,9 +55,22 @@ Mat34 presented(const Frame& cur, const Frame* prev, const Pairing& pairing, uin
     return blend_trs(prev->trs[p], cur.trs[i], t);
 }
 
-// The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false
-// unless it is a perspective one with a near distance above 0. A far that is not past near, as an infinite one,
-// is taken as 65536 times near.
+float dot4(const float (&a)[4], const float (&e)[3]) { return a[0] * e[0] + a[1] * e[1] + a[2] * e[2] + a[3]; }
+
+// A cell coordinate's range, inclusive, of a span from lo to hi in cells, widened by the margin and clamped to
+// the n cells; NaN spans take them all.
+void cell_span(float lo, float hi, uint32_t n, uint16_t* first, uint16_t* last) {
+    const float top = static_cast<float>(n - 1);
+    if (!(lo == lo) || !(hi == hi)) { // NaN
+        *first = 0, *last = static_cast<uint16_t>(n - 1);
+        return;
+    }
+    *first = static_cast<uint16_t>(std::floor(std::clamp(lo - cell_margin, 0.0f, top)));
+    *last = static_cast<uint16_t>(std::floor(std::clamp(hi + cell_margin, 0.0f, top)));
+}
+
+} // namespace
+
 bool depth_range(const sl_mat44& projection, float* near, float* far) {
     const auto& m = projection.m;
     if (m[3][2] == 0.0f || m[2][2] == 0.0f)
@@ -75,22 +88,6 @@ bool depth_range(const sl_mat44& projection, float* near, float* far) {
     *far = f;
     return true;
 }
-
-float dot4(const float (&a)[4], const float (&e)[3]) { return a[0] * e[0] + a[1] * e[1] + a[2] * e[2] + a[3]; }
-
-// A cell coordinate's range, inclusive, of a span from lo to hi in cells, widened by the margin and clamped to
-// the n cells; NaN spans take them all.
-void cell_span(float lo, float hi, uint32_t n, uint16_t* first, uint16_t* last) {
-    const float top = static_cast<float>(n - 1);
-    if (!(lo == lo) || !(hi == hi)) { // NaN
-        *first = 0, *last = static_cast<uint16_t>(n - 1);
-        return;
-    }
-    *first = static_cast<uint16_t>(std::floor(std::clamp(lo - cell_margin, 0.0f, top)));
-    *last = static_cast<uint16_t>(std::floor(std::clamp(hi + cell_margin, 0.0f, top)));
-}
-
-} // namespace
 
 uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha) {
     *alpha = 0;

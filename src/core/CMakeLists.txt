@@ -57,6 +57,7 @@ add_library(sonar_core STATIC
     render/render_api.cpp
     render/renderer.cpp
     render/resolve.cpp
+    render/shadows.cpp
     render/texture_convert.cpp
     render/texture_levels.cpp
     render/texture_pack.cpp

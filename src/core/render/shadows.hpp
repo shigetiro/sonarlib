@@ -1,0 +1,115 @@
+// Dynamic shadows from the key light (rendering.md, Shadows; step 17j), on the CPU: the key light's choice, the
+// cascades' fit to the first view of the world, and the matrices and block the GPU sink pushes for its casters and
+// receivers. Apart from the sink so unit tests reach them.
+//
+// Threads: the free functions on any thread; a KeyLight on the thread that owns it, the sink's render thread.
+#pragma once
+
+#include <sonar/render.h>
+
+#include <cstdint>
+
+namespace sonar::render {
+
+constexpr uint32_t max_cascades = 4;
+constexpr uint32_t shadow_disc_taps = 16;
+
+// A level's cascades and its maps' side in texels: 2 and 1,024 at low (1), 3 and 2,048 at medium (2), 4 and 4,096
+// at high (3); 0 and 0 for off or a level past them.
+uint32_t shadow_cascades(uint32_t level);
+uint32_t shadow_map_size(uint32_t level);
+
+// A light of the frame as the key's choice reads it.
+struct KeyCandidate {
+    uint64_t identity; // its transform's id; 0: none, so it never stays the key from one frame to the next
+    float position[3]; // where its transform places it, in the world
+    float color[3];    // 0 to 255
+};
+
+// The camera's place in the world and the distance from it past which a light is far enough to be a candidate:
+// 100 times the view's far distance, in the world's units. False for a view that is not a perspective one
+// (lights.hpp, depth_range) or whose matrix cannot be inverted.
+struct KeyReach {
+    double camera[3];
+    double reach;
+};
+bool key_reach(const sl_view_desc& view, KeyReach& out);
+
+// The key light (17j): a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722)
+// above 0, is a candidate, and the brightest candidate is the key, the first of equals. The key stays while it is a
+// candidate, by its transform's identity, until another is 1.25 times brighter.
+class KeyLight {
+  public:
+    // The key's index among the frame's lights, or UINT32_MAX when none is a candidate.
+    uint32_t choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach);
+    // Forgets the key, so the next choice takes the brightest.
+    void reset() { identity_ = 0; }
+
+  private:
+    uint64_t identity_ = 0;
+};
+
+// Whether a light is the key or the key given again, as a kit that sets the lights for each of its owners gives the
+// sun once for each: a candidate whose direction from the camera is within a hundredth of the key's and whose color
+// is the key's.
+bool same_key(const KeyCandidate& light, const KeyCandidate& key, const KeyReach& reach);
+
+// A cascade: a square on the light's plane around the bounding sphere of its slice of the view, its center snapped
+// to a whole texel, and its depth across the sphere along the light.
+struct Cascade {
+    double axes[3][3]; // the light's right, up and forward (the way its light travels) in the world
+    double sphere[3];  // the sphere's center in the world
+    double radius;     // the sphere's, in the world's units
+    double half;       // the square's half side: the radius and a texel
+    double texel;      // a texel's side, in the world's units
+    double origin[2];  // the square's center on the light's plane, a whole number of texels
+    double depth[2];   // the depth's range along the light's forward axis
+    double clip[3][4]; // the map's clip from the world: x and y from -1 to 1, y up, and depth from 0 to 1; w is 1
+};
+
+struct CascadeFit {
+    uint32_t count = 0;
+    double splits[max_cascades + 1] = {}; // the view's split distances, as w, from its near to its far
+    double begins[max_cascades] = {};     // where each cascade's slice begins: its split, less the last tenth of the
+                                          // cascade before it, which the two blend over
+    double eye_scale = 1.0;               // the view's eye units in a world unit
+    Cascade cascades[max_cascades] = {};
+};
+
+// Fits count cascades (1 to max_cascades) with maps size texels a side to a view's camera, its projection as its
+// draws have it, toward the light: the unit direction from the scene to the key light. The split distances are the
+// mean of the logarithmic and the uniform split. Without depth clamping, each cascade's depth reaches toward the
+// light by the last cascade's diameter more. False, with no cascades, for a view that is not a perspective one, a
+// matrix that cannot be inverted, or a direction that is not a unit one.
+bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], uint32_t count,
+                  uint32_t size, bool depth_clamp, CascadeFit& out);
+
+// A caster's matrix for a cascade: the cascade's clip from the world times the inverse of the view's clip from the
+// world, as the draws' records hold it, so the light's clip of a vertex is this times its clip in the view. Made in
+// doubles. False when clip_from_world cannot be inverted.
+bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]);
+
+// The receivers' block in fragment uniform slot 0, for each view: what their fragment programs read
+// (material_lowering.cpp, the receiver variant). A view that is not the one fitted has count 0, and is lit fully.
+struct ShadowUniforms {
+    float maps[max_cascades][3][4];      // each cascade's map u, v (0 to 1, down) and depth from the view's eye space
+    float w_row[4];                      // the eye depth w of a point in eye space: the projection's last row
+    float ends[4];                       // each cascade's far split, as w
+    float blends[4];                     // where each cascade's last tenth begins, as w
+    float texels[4];                     // each cascade's texel, in eye units
+    float info[4];                       // the count of cascades, then 0
+    float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, at a radius
+                                         // of 1.5 texels; the first 4 around its edge
+};
+static_assert(sizeof(ShadowUniforms) == 25 * 16);
+
+// The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
+extern const float shadow_disc[shadow_disc_taps][2];
+
+// The block of a fitted view: its eye from world and its projection's last row, with maps size texels a side.
+void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
+                       ShadowUniforms& out);
+// The block of a view that has no cascades.
+void empty_receiver_uniforms(ShadowUniforms& out);
+
+} // namespace sonar::render

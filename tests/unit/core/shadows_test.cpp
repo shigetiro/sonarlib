@@ -19,8 +19,6 @@ using sonar::render::KeyCandidate;
 using sonar::render::KeyLight;
 using sonar::render::KeyReach;
 
-constexpr double pi = 3.14159265358979323846;
-
 // A perspective projection as sl_camera has it: looking down -z, y up, depth 0 at near and w at far.
 sl_mat44 perspective(float fov_y, float aspect, float near, float far) {
     const float f = 1.0f / std::tan(fov_y * 0.5f);

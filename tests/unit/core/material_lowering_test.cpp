@@ -7,10 +7,14 @@
 // vector_times_matrix is written; a null out is refused; every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves
 // the out alone and leaks nothing; and a record and variant's text reads back as them. In floats (docs/steps/m6-16p.md,
 // Proof): spirv-val accepts every module of the corpus drawn in floats; a record that fits converts no float to an
-// integer in its fragment program, and one that does not lowers to GX's steps' words.
+// integer in its fragment program, and one that does not lowers to GX's steps' words. With shadows
+// (docs/steps/m6-17j.md, Proof): every record lowered with the caster variant and with the receiver's at each level is
+// accepted; a caster writes no color, and nothing without an alpha test; a receiver declares the shadow texture after
+// the material's 8 and one uniform buffer, and reads the key's mark from the distance row.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
+#include "render/shadows.hpp"
 
 #include <material_ir/ir.hpp>
 #include <material_ir/spirv.hpp>
@@ -46,13 +50,14 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[200];
+    char text[240];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d",
+                  "blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d caster %d "
+                  "shadows %u",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
                   v.particles, v.skinned, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-                  unsigned{v.lighting}, v.made_normals);
+                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows});
     return text;
 }
 
@@ -131,7 +136,8 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients &&
-           a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting && a.made_normals == b.made_normals;
+           a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting && a.made_normals == b.made_normals &&
+           a.caster == b.caster && a.shadows == b.shadows;
 }
 
 // The unit's corpus drawn in floats.
@@ -221,6 +227,40 @@ std::vector<Lowered> lit_full_corpus() {
     return out;
 }
 
+// The shadow casters' variant (docs/steps/m6-17j.md): the unit's corpus's records but a particle's and one whose
+// material writes its depth, lit at each vertex, without motion, depth color or a cover, as the sink builds them, in
+// GX's steps and in floats in turn.
+std::vector<Lowered> caster_corpus() {
+    std::vector<Lowered> out;
+    for (Lowered& c : full_corpus()) {
+        if (c.variant.particles || c.variant.combiner == combiner_writes_depth) {
+            continue;
+        }
+        c.variant.caster = true;
+        c.variant.lighting = lighting_vertices;
+        c.variant.made_normals = false;
+        c.variant.motion = false;
+        c.variant.depth_color = false;
+        c.variant.cover = cover_none;
+        c.variant.floats = (out.size() & 1) != 0;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+// The receivers' variant (m6-17j.md): lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in
+// turn.
+std::vector<Lowered> receiver_corpus() {
+    std::vector<Lowered> out;
+    for (std::vector<Lowered> from : {lighting_corpus(), added_corpus()}) {
+        for (Lowered& c : from) {
+            c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
@@ -237,6 +277,12 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> added = added_corpus();
     REQUIRE(!added.empty());
     cases.insert(cases.end(), std::make_move_iterator(added.begin()), std::make_move_iterator(added.end()));
+    std::vector<Lowered> casters = caster_corpus();
+    REQUIRE(!casters.empty());
+    cases.insert(cases.end(), std::make_move_iterator(casters.begin()), std::make_move_iterator(casters.end()));
+    std::vector<Lowered> receivers = receiver_corpus();
+    REQUIRE(!receivers.empty());
+    cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -378,7 +424,12 @@ TEST_CASE("the alpha test folds by the table") {
 }
 
 TEST_CASE("no lowered instruction is unused") {
-    for (const Lowered& c : lit_full_corpus()) {
+    std::vector<Lowered> cases = lit_full_corpus();
+    std::vector<Lowered> casters = caster_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(casters.begin()), std::make_move_iterator(casters.end()));
+    std::vector<Lowered> receivers = receiver_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
+    for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
         if (!lower(c, &programs)) {
@@ -393,8 +444,9 @@ TEST_CASE("no lowered instruction is unused") {
                     read[in.operands[k]] = true;
                 }
             }
+            // A loop's index is its structure, whether its body reads it or not.
             for (size_t i = 0; i < code.size(); ++i) {
-                if (makes_value(code[i].op) && !read[i]) {
+                if (makes_value(code[i].op) && code[i].op != Op::loop_begin && !read[i]) {
                     CHECK(read[i]);
                     std::printf("    instruction %zu, op %u, is unused\n", i, unsigned(code[i].op));
                     break;
@@ -603,9 +655,10 @@ TEST_CASE("lit at each pixel, the fragment reads the light rows from the base in
 
 TEST_CASE("with added lights, location 12 takes the view's row, and the fragment loops over its cell's lights") {
     // docs/steps/m6-17i.md, Lights added: location 12 is the block's row, the light rows' base and the view's row,
-    // flat, in both programs; the fragment reads the lights buffer at storage slot 1, in one loop. A record that
-    // lights no channel, without made normals, and a particle draw the programs they draw per vertex.
-    size_t lit = 0, unlit = 0;
+    // flat, in both programs; the fragment reads the lights buffer at storage slot 1, in one loop, where what the
+    // lights add is shown: none where the colors they add to are not read. A record that lights no channel, without
+    // made normals, and a particle draw the programs they draw per vertex.
+    size_t lit = 0, unlit = 0, looped = 0;
     for (const Lowered& c : added_corpus()) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -625,9 +678,9 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
             buffer = buffer || (in.op == Op::storage_load && in.literals[0] == 1);
             loops += in.op == Op::loop_begin ? 1u : 0u;
         }
-        CHECK(row);
-        CHECK(buffer);
-        CHECK_EQ(loops, 1u);
+        CHECK(loops <= 1u);
+        CHECK(loops == 0 || (row && buffer));
+        looped += loops;
         for (const ir::Instruction& in : programs.vertex.instructions()) {
             CHECK(in.op != Op::loop_begin);
             if (in.op == Op::varying_out && in.literals[0] == 12) {
@@ -641,9 +694,11 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
             return;
         }
     }
-    std::printf("  added lights: %zu lit records, %zu that light no channel, by made normals\n", lit, unlit);
+    std::printf("  added lights: %zu lit records, %zu that light no channel, by made normals; %zu loop\n", lit, unlit,
+                looped);
     CHECK(lit > 0);
     CHECK(unlit > 0);
+    CHECK(looped > 0);
     size_t same = 0;
     for (const Lowered& c : full_corpus()) {
         if (lights_channels(c.special) && !c.variant.particles) {
@@ -732,6 +787,122 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
     CHECK(same > 0);
     CHECK(read > 0);
     CHECK(unread > 0);
+}
+
+// How many of a program's loads may read a light's distance row's fourth component, the key light's mark (m6-17j.md):
+// a load of the records at an index that adds 4 * (2 + 5 * i + 4) + 3 to a base, as to the light block's for light i.
+size_t key_mark_loads(const ir::Program& p) {
+    const auto code = p.instructions();
+    size_t out = 0;
+    for (const ir::Instruction& in : code) {
+        if (in.op != Op::storage_load || in.literals[0] != 0 || code[in.operands[0]].op != Op::add) {
+            continue;
+        }
+        const ir::Instruction& index = code[in.operands[0]];
+        for (uint32_t k = 0; k < 2; ++k) {
+            const ir::Instruction& v = code[index.operands[k]];
+            if (v.op == Op::constant && v.literals[0] >= 27 && v.literals[0] < 27 + 8 * 20 &&
+                (v.literals[0] - 27) % 20 == 0) {
+                ++out;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+TEST_CASE("a caster writes no color, and a receiver reads its maps after the material's textures") {
+    // docs/steps/m6-17j.md: a caster's fragment program has no output, its alpha test's discards alone (GX's and the
+    // material's cutoff), and none without one; its vertex program reads the light's clip from the four rows of uniform
+    // slot 0.
+    size_t tested = 0, empty = 0;
+    for (const Lowered& c : caster_corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        size_t discards = 0;
+        for (const ir::Instruction& in : programs.fragment.instructions()) {
+            CHECK(in.op != Op::color_out);
+            CHECK(in.op != Op::depth_out);
+            discards += in.op == Op::discard_if ? 1u : 0u;
+        }
+        if (discards == 0) {
+            CHECK(programs.fragment.instructions().empty());
+            ++empty;
+        } else {
+            ++tested;
+        }
+        // Neither GX's alpha test nor the material's cutoff.
+        if ((c.special.constants[special_alpha_test] >> 24) == 0 && (c.special.constants[special_flags] & 2) == 0) {
+            CHECK_EQ(discards, size_t{0});
+        }
+        CHECK(programs.fragment.uniform_rows().empty());
+        CHECK_EQ(programs.vertex.uniform_rows().size(), size_t{1});
+        if (programs.vertex.uniform_rows().size() == 1) {
+            CHECK_EQ(programs.vertex.uniform_rows()[0], 4u);
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  casters: %zu discard by their alpha test, %zu write no instruction\n", tested, empty);
+    CHECK(tested > 0);
+    CHECK(empty > 0);
+    // A particle's caster, and one whose material writes its depth, are refused.
+    for (const Lowered& c : full_corpus()) {
+        if (!c.variant.particles && c.variant.combiner != combiner_writes_depth) {
+            continue;
+        }
+        ShaderVariant v = c.variant;
+        v.caster = true;
+        LoweredPrograms programs;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    }
+
+    // A receiver's fragment program declares the material's 8 textures, read or not, and the shadow texture after
+    // them, which each comparison samples, and one uniform buffer of the block's rows; and where it compares, it reads
+    // the key's mark, which the same record without shadows does not read.
+    size_t compared = 0, marked = 0;
+    for (const Lowered& c : receiver_corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs, plain;
+        Lowered off = c;
+        off.variant.shadows = 0;
+        if (!lower(c, &programs) || !lower(off, &plain)) {
+            print_case(c, before);
+            return;
+        }
+        const ir::Program& f = programs.fragment;
+        CHECK_EQ(f.textures(), 9u);
+        CHECK_EQ(f.shadow_textures(), 1u << 8);
+        REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
+        CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>(sizeof(sonar::render::ShadowUniforms) / 16));
+        bool compares = false;
+        for (const ir::Instruction& in : f.instructions()) {
+            if (in.op == Op::sample_compare) {
+                CHECK_EQ(in.literals[0], 8u);
+                compares = true;
+            }
+        }
+        // Other blocks' words may sit at the same offsets from their bases: the loads the plain record makes there.
+        const size_t marks = key_mark_loads(programs.vertex) + key_mark_loads(f);
+        const size_t others = key_mark_loads(plain.vertex) + key_mark_loads(plain.fragment);
+        CHECK(marks >= others);
+        CHECK_EQ(compares, marks > others);
+        compared += compares ? 1u : 0u;
+        marked += marks > others ? 1u : 0u;
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  receivers: %zu compare with the maps, %zu read the key's mark\n", compared, marked);
+    CHECK(compared > 0);
+    CHECK(marked > 0);
 }
 
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
@@ -869,6 +1040,10 @@ TEST_CASE("a record and variant's text reads back as them") {
         c.variant.cover = cover_none;
         cases.push_back(c);
     }
+    std::vector<Lowered> casters = caster_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(casters.begin()), std::make_move_iterator(casters.end()));
+    std::vector<Lowered> receivers = receiver_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
@@ -914,9 +1089,28 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 1 2").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 6 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 1").c_str(), &special, &variant));
+    // Five fields add the caster and the shadows, one of the two not 0; a seventeenth is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_none);
+    CHECK_EQ(variant.lighting, lighting_vertices);
+    CHECK(variant.caster);
+    CHECK_EQ(variant.shadows, 0u);
+    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 3").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_color);
+    CHECK_EQ(variant.lighting, lighting_pixels);
+    CHECK(variant.made_normals);
+    CHECK(!variant.caster);
+    CHECK_EQ(variant.shadows, 3u);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 1 1 1").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);
+    CHECK(!variant.caster);
+    CHECK_EQ(variant.shadows, 0u);
     std::string upper = text;
     for (char& ch : upper) {
         ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;

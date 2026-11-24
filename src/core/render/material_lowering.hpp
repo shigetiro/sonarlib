@@ -85,6 +85,14 @@ struct ShaderVariant {
     uint8_t lighting;
     // Location 12 read from the mesh's made normals rather than its own (m6-17i.md, Normals made).
     bool made_normals;
+    // A shadow caster's programs (docs/steps/m6-17j.md): its position the light's clip in a cascade, the four rows
+    // of vertex uniform slot 0 times the draw's own clip; and no fragment output, the alpha test's discards alone. A
+    // mesh's whose material does not write its depth.
+    bool caster;
+    // A receiver's level of shadows, 1 to 3 (m6-17j.md), where its channels are lit per pixel: the key light's share
+    // darkened where the maps at texture slot 8, after the material's 8, shadow it, its cascades in fragment uniform
+    // slot 0 (shadows.hpp, ShadowUniforms). 0: none.
+    uint8_t shadows;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 
@@ -102,7 +110,8 @@ struct LoweredShaders {
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats, then cover where it is not
-// cover_none, or where lighting or made_normals is not 0, and then those two.
+// cover_none, or where lighting, made_normals, caster or shadows is not 0, and then lighting and made_normals where
+// one of the four is not 0, and then caster and shadows where one of those is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);
@@ -115,8 +124,8 @@ struct LoweredPrograms {
 };
 
 // SL_OK: *out holds both modules. SL_ERROR_OUT_OF_MEMORY: an allocation failed. SL_ERROR_INVALID_ARGUMENT: a null
-// out, or a program the IR refused, its first error in *error when that is not null: the lowering's bug. *out is
-// unchanged unless SL_OK.
+// out; a caster of particles or of a material that writes its depth; or a program the IR refused, its first error in
+// *error when that is not null: the lowering's bug. *out is unchanged unless SL_OK.
 [[nodiscard]] sl_result lower_material(const Specialization& special, const ShaderVariant& variant, LoweredShaders* out,
                                        material_ir::Error* error);
 // lower_material's first half: the programs it writes. The same results.

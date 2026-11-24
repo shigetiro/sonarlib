@@ -365,6 +365,9 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.blends[i] = static_cast<float>(fit.splits[i + 1] - 0.1 * (fit.splits[i + 1] - fit.splits[i]));
         out.texels[i] = static_cast<float>(c.texel * fit.eye_scale);
     }
+    // Past the count, the far: a point is past a cascade's end only past the view's far.
+    for (uint32_t i = fit.count; i < max_cascades; ++i)
+        out.ends[i] = static_cast<float>(fit.splits[fit.count]);
     for (int k = 0; k < 4; ++k)
         out.w_row[k] = projection.m[3][k];
     out.info[0] = static_cast<float>(fit.count);

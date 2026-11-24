@@ -5,11 +5,14 @@
 // vertex program writes only the varyings and components it reads.
 #include "render/material_lowering.hpp"
 
+#include "render/shadows.hpp"
+
 #include <sonar/base/vector.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,7 +115,8 @@ bool evaluate(Op op, Scalar s, uint32_t a, uint32_t b, uint32_t c, uint32_t* r) 
 // What a program declares beside its textures, which are those its samples use.
 struct Resources {
     uint32_t storage_buffers;
-    uint32_t uniform_rows; // 0: no uniform buffer
+    uint32_t uniform_rows;   // 0: no uniform buffer
+    uint32_t shadow_texture; // a receiver's shadow texture's slot, declared whether it is read or not; UINT32_MAX: none
 };
 
 // The varyings a fragment program reads: each location's type, interpolation and the components read.
@@ -231,6 +235,10 @@ class Graph {
     }
     Value sample_grad(uint32_t slot, Value at, Value dx, Value dy) {
         return make(Op::sample_grad, of(f32, 4), {at, dx, dy}, std::span<const uint32_t>(&slot, 1));
+    }
+    // The shadow texture at slot, which finish declares after the textures below it (m6-17j.md).
+    Value sample_compare(uint32_t slot, Value at, Value reference) {
+        return make(Op::sample_compare, of(f32), {at, reference}, std::span<const uint32_t>(&slot, 1));
     }
 
     // Inputs and fetches.
@@ -798,10 +806,20 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
     if (!live.resize(count) || !remap.resize(count)) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // Live: the outputs, discards and loops, and what they read; each operand is earlier than its reader.
+    // Live: the outputs and discards, each loop that a carry read after it or an output or discard in it needs, and
+    // what they read; each operand is earlier than its reader. Loops do not nest.
+    bool loop_live = false;
     for (size_t i = count; i-- > 0;) {
         const ir::Instruction& in = nodes_[i];
-        if (makes_no_value(in.op) || is_loop(in.op)) {
+        if (in.op == Op::loop_end) {
+            // Only what comes after the loop has marked its carries yet.
+            loop_live = false;
+            for (size_t j = i; j-- > 0 && nodes_[j].op != Op::loop_begin && !loop_live;) {
+                loop_live = (nodes_[j].op == Op::loop_carry && live[j] != 0) ||
+                            (makes_no_value(nodes_[j].op) && !is_loop(nodes_[j].op));
+            }
+        }
+        if (is_loop(in.op) ? loop_live : makes_no_value(in.op)) {
             live[i] = 1;
         }
         if (live[i] != 0) {
@@ -811,6 +829,7 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
         }
     }
     uint32_t textures = 0;
+    uint32_t shadow = resources.shadow_texture; // the shadow texture's slot, where one is declared or read
     Varyings read{};
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = nodes_[i];
@@ -819,6 +838,9 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
         }
         if (is_sample(in.op)) {
             textures = std::max(textures, in.literals[0] + 1u);
+        }
+        if (in.op == Op::sample_compare) {
+            shadow = in.literals[0];
         }
         for (uint32_t k = 0; k < in.operand_count; ++k) {
             const ir::Instruction& v = nodes_[in.operands[k]];
@@ -833,8 +855,15 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
         }
     }
     ir::Builder builder(stage_);
+    // The textures below the shadow texture, read or not, and then it.
+    if (shadow != UINT32_MAX) {
+        textures = std::max(textures, shadow);
+    }
     for (uint32_t t = 0; t < textures; ++t) {
         builder.declare_texture();
+    }
+    if (shadow != UINT32_MAX) {
+        builder.declare_shadow_texture();
     }
     for (uint32_t b = 0; b < resources.storage_buffers; ++b) {
         builder.declare_storage_buffer();
@@ -915,6 +944,12 @@ class ChannelLighting {
     // (lights.hpp): the lights of the point's cell, each added to the lit channels' sums of lights in their color
     // parts, and where scale_unlit, scaling the color of a channel that lights nothing (m6-17i.md, Lights added).
     void add_lights(Value view, bool scale_unlit);
+    // The key light's visibility at the point, 0 to 1 (docs/steps/m6-17j.md): a light whose distance row has 1 in its
+    // fourth component is the key, and its share of the color parts is scaled by it.
+    void shadow(Value visibility) {
+        visibility_ = visibility;
+        shadowed_ = true;
+    }
 
     // The point lit, in eye space, and its unit normal there.
     F3 eye_position{}, eye_normal{};
@@ -951,7 +986,8 @@ class ChannelLighting {
     Value light4_{};
     std::array<Value, 4> channel_words_{}, light_colors_{};
     F3 added_{}; // the added lights' color at the point, 0 to 255 a light
-    bool added_on_ = false, scale_unlit_ = false;
+    Value visibility_{};
+    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
 };
 
 void ChannelLighting::add_lights(Value view, bool scale_unlit) {
@@ -1078,8 +1114,14 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
             const Value on = g_.ne(g_.band(w, g_.cu(1u << (8 + i))), g_.cu(0));
             const F4 color = light(i * 5 + 2);
             const Value scale = light_scale(i, c);
+            // The key light's share of the color, where the maps shadow it; its alpha and the others' as they are.
+            Value color_scale = scale;
+            if (shadowed_ && part == 0) {
+                const Value key = g_.gt(light(i * 5 + 4)[3], g_.cf(0.5f));
+                color_scale = g_.mul(scale, g_.sel(key, visibility_, g_.cf(1.0f)));
+            }
             for (uint32_t k = 0; k < 4; ++k) {
-                l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], scale)), l[k]);
+                l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], k < 3 ? color_scale : scale)), l[k]);
             }
         }
         // The added lights, one more of GX's lights each, in the color parts alone.
@@ -1134,6 +1176,114 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
         }
     }
     return result;
+}
+
+// The rows of a receiver's cascades in fragment uniform slot 0 (shadows.hpp, ShadowUniforms).
+constexpr uint32_t shadow_uniform_rows = sizeof(ShadowUniforms) / 16;
+constexpr uint32_t shadow_w_row = offsetof(ShadowUniforms, w_row) / 16,
+                   shadow_ends_row = offsetof(ShadowUniforms, ends) / 16;
+constexpr uint32_t shadow_blends_row = offsetof(ShadowUniforms, blends) / 16;
+constexpr uint32_t shadow_texels_row = offsetof(ShadowUniforms, texels) / 16;
+constexpr uint32_t shadow_info_row = offsetof(ShadowUniforms, info) / 16,
+                   shadow_disc_row = offsetof(ShadowUniforms, disc) / 16;
+static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_disc_taps / 2 == shadow_uniform_rows);
+// The maps' slot: after the material's 8 textures.
+constexpr uint32_t shadow_texture_slot = 8;
+
+// A receiver's visibility of the key light at a pixel, 0 to 1 (docs/steps/m6-17j.md, Its visibility), at level 1 to
+// 3: its cascade by its eye depth w, its eye position moved along its unit normal by a texel of that cascade, and the
+// cascade's map read by taps of the Poisson disc turned by an angle made from the pixel's position. 4 taps at low; at
+// medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
+// last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
+// out. 1 where the block has no cascades.
+Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level) {
+    const Value zero = g.cf(0.0f), one = g.cf(1.0f), quarter = g.cf(0.25f);
+    const auto row = [&g](Value r) { return g.cast(g.uniform_load(0, r), f32); };
+    const auto dot_point = [&g](Value r, const F3& p) {
+        Value sum = g.mul(g.extract(r, 0), p[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            sum = g.add(sum, g.mul(g.extract(r, k), p[k]));
+        }
+        return g.add(sum, g.extract(r, 3));
+    };
+    // Component i of a row, by selects: a uniform's row is read whole.
+    const auto pick = [&g](Value v, Value i) {
+        return g.sel(
+            g.eq(i, g.cu(0)), g.extract(v, 0),
+            g.sel(g.eq(i, g.cu(1)), g.extract(v, 1), g.sel(g.eq(i, g.cu(2)), g.extract(v, 2), g.extract(v, 3))));
+    };
+    const Value w = dot_point(row(g.cu(shadow_w_row)), eye);
+    const Value ends = row(g.cu(shadow_ends_row)), blends = row(g.cu(shadow_blends_row));
+    const Value texels = row(g.cu(shadow_texels_row));
+    const Value count = g.to(g.extract(row(g.cu(shadow_info_row)), 0), u32);
+    // The cascade: the ends the point is past, at most the last. Past the count, the ends are the far.
+    Value past = g.cu(0);
+    for (uint32_t k = 0; k + 1 < max_cascades; ++k) {
+        past = g.add(past, g.sel(g.gt(w, g.extract(ends, k)), g.cu(1), g.cu(0)));
+    }
+    const Value last = g.sub(g.max(count, g.cu(1)), g.cu(1));
+    const Value cascade = g.min(past, last);
+    // The disc's turn: an interleaved gradient noise of the pixel, a fraction from -1/2 to 1/2 of a turn.
+    const auto fraction = [&g](Value v) { return g.sub(v, g.round_even(v)); };
+    const Value noise = fraction(g.mul(
+        fraction(g.add(g.mul(g.extract(frag, 0), g.cf(0.06711056f)), g.mul(g.extract(frag, 1), g.cf(0.00583715f)))),
+        g.cf(52.9829189f)));
+    const Value angle = g.mul(noise, g.cf(6.28318531f));
+    const Value cs = g.cos(angle), sn = g.sin(angle);
+    // A cascade's map u, v and depth at the point moved along its normal by the cascade's texel, and its layer.
+    struct MapPoint {
+        Value u, v, depth, layer;
+    };
+    const auto map_point = [&](Value c) {
+        const Value texel = pick(texels, c);
+        F3 p{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            p[k] = g.add(eye[k], g.mul(normal[k], texel));
+        }
+        const Value base = g.mul(c, g.cu(3));
+        return MapPoint{dot_point(row(base), p), dot_point(row(g.add(base, g.cu(1))), p),
+                        dot_point(row(g.add(base, g.cu(2))), p), g.to(c, f32)};
+    };
+    // Tap k of the disc, turned, at a point of a map.
+    const auto tap = [&](const MapPoint& m, Value k) {
+        const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1))));
+        const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
+        const Value ox = g.sel(odd, g.extract(r, 2), g.extract(r, 0));
+        const Value oy = g.sel(odd, g.extract(r, 3), g.extract(r, 1));
+        const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
+        return g.sample_compare(shadow_texture_slot, g.construct({g.add(m.u, du), g.add(m.v, dv), m.layer}), m.depth);
+    };
+    const auto outer = [&](const MapPoint& m) {
+        Value sum = tap(m, g.cu(0));
+        for (uint32_t k = 1; k < 4; ++k) {
+            sum = g.add(sum, tap(m, g.cu(k)));
+        }
+        return sum;
+    };
+    const MapPoint here = map_point(cascade);
+    const Value sum4 = outer(here);
+    Value visibility = g.mul(sum4, quarter);
+    if (level >= 2) {
+        // The 12 inner taps, where the 4 outer ones do not agree.
+        const Value agree = g.lor(g.le(sum4, zero), g.ge(sum4, g.cf(4.0f)));
+        const Value i = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps - 4)));
+        const Value inner = g.loop_carry(zero);
+        g.loop_next(inner, g.add(inner, tap(here, g.add(i, g.cu(4)))));
+        g.loop_end();
+        visibility = g.sel(agree, visibility, g.mul(g.add(sum4, inner), g.cf(1.0f / shadow_disc_taps)));
+    }
+    // Over a cascade's last tenth, toward the next cascade's, or toward 1 over the last's.
+    const Value from = pick(blends, cascade), end = pick(ends, cascade);
+    const Value t = g.clamp(g.div(g.sub(w, from), g.sub(end, from)), zero, one);
+    const Value is_last = g.ge(cascade, last);
+    const Value blending = g.land(g.gt(t, zero), g.lnot(is_last));
+    g.loop_begin(g.sel(blending, g.cu(1), g.cu(0)));
+    const Value next = g.loop_carry(one);
+    g.loop_next(next, g.mul(outer(map_point(g.add(cascade, g.cu(1)))), quarter));
+    g.loop_end();
+    const Value toward = g.sel(is_last, one, next);
+    visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
+    return g.sel(g.eq(count, g.cu(0)), one, visibility);
 }
 
 // The fragment program of a combiner draw: mesh_combiner.frag.hlsl for one material, its stages unrolled with what
@@ -1243,6 +1393,10 @@ void FragmentLowering::read_row() {
     lighting_->normalize_nonzero(lighting_->eye_normal);
     if (added) {
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals);
+    }
+    if (variant_.shadows != 0 && !variant_.caster) {
+        lighting_->shadow(
+            shadow_visibility(g_, lighting_->eye_position, lighting_->eye_normal, position(), variant_.shadows));
     }
 }
 
@@ -1718,6 +1872,13 @@ void FragmentLowering::run() {
 }
 
 void FragmentLowering::finish(Value color, Value z) {
+    // A caster writes the maps' depth alone: its discards stay, and what they read (m6-17j.md).
+    if (variant_.caster) {
+        if (variant_.combiner == combiner_early_depth) {
+            g_.set_early_fragment_tests();
+        }
+        return;
+    }
     g_.color_out(color, 0);
     if (variant_.motion) {
         const Value current = g_.varying(10, of(f32, 4), Interpolation::smooth);
@@ -2117,7 +2278,16 @@ void MeshVertex::run() {
         position_ = input_position;
     }
     const F4 clip = times4(rec4, 1, point(position_));
-    g_.position_out(g_.construct(clip));
+    if (variant_.caster) {
+        // The light's clip in a cascade: its four rows in vertex uniform slot 0 times the draw's clip (m6-17j.md).
+        F4 light{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            light[k] = dot4(components(g_.cast(g_.uniform_load(0, g_.cu(k)), f32), 4), clip);
+        }
+        g_.position_out(g_.construct(light));
+    } else {
+        g_.position_out(g_.construct(clip));
+    }
 
     gen4_ = g_.mul(head[0], g_.cu(4));
     const uint32_t vertex_inputs = variant_.vertex_inputs;
@@ -2688,7 +2858,7 @@ bool floats_fit(const Specialization& special) {
 
 sl_result lower_programs(const Specialization& special, const ShaderVariant& variant, LoweredPrograms* out,
                          material_ir::Error* error) {
-    if (out == nullptr) {
+    if (out == nullptr || (variant.caster && (variant.particles || variant.combiner == combiner_writes_depth))) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -2714,8 +2884,13 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     LoweredPrograms lowered;
     Varyings varyings{};
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp).
-    const uint32_t fragment_buffers = variant.lighting == lighting_added && lit_per_pixel(special, variant) ? 2 : 1;
-    sl_result result = fs->finish({fragment_buffers, 0}, &lowered.fragment, &varyings, error);
+    const bool per_pixel = lit_per_pixel(special, variant);
+    const uint32_t fragment_buffers = variant.lighting == lighting_added && per_pixel ? 2 : 1;
+    // A receiver's cascades (m6-17j.md).
+    const uint32_t fragment_rows = variant.shadows != 0 && !variant.caster && per_pixel ? shadow_uniform_rows : 0;
+    const uint32_t shadow_texture = fragment_rows != 0 ? shadow_texture_slot : UINT32_MAX;
+    sl_result result =
+        fs->finish({fragment_buffers, fragment_rows, shadow_texture}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }
@@ -2726,7 +2901,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         }
     }
     Graph vertex(Stage::vertex);
-    Resources vertex_resources{1, 0};
+    Resources vertex_resources{1, 0, UINT32_MAX};
     Value row{};
     if (variant.particles) {
         ParticleVertex lowering(vertex, varyings, variant);
@@ -2739,6 +2914,9 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         row = lowering.fragment_row();
         if (variant.skinned) {
             vertex_resources.storage_buffers = variant.motion ? 4 : 3;
+        }
+        if (variant.caster) {
+            vertex_resources.uniform_rows = 4;
         }
     }
     if (!hoisted.slots.empty() && !write_hoisted(fragment, hoisted, row, vertex)) {
@@ -2786,7 +2964,11 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
         unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended}, unsigned{variant.points},
         unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.lighting != lighting_vertices || variant.made_normals) {
+    if (variant.caster || variant.shadows != 0) {
+        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x", unsigned{variant.cover},
+                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
+                      unsigned{variant.shadows});
+    } else if (variant.lighting != lighting_vertices || variant.made_normals) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x", unsigned{variant.cover}, unsigned{variant.lighting},
                       unsigned{variant.made_normals});
     } else if (variant.cover != cover_none) {
@@ -2828,10 +3010,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0.
-    uint32_t extra[3] = {cover_none, lighting_vertices, 0};
+    // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
+    // then the caster and the shadows, when either is not 0.
+    uint32_t extra[5] = {cover_none, lighting_vertices, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 3 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 5 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -2841,8 +3024,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     const uint32_t cover = extra[0];
-    if (extras == 2 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 ||
-        (extras == 1 && cover == cover_none) || (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0)) {
+    if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 || extra[3] > 1 ||
+        extra[4] > 3 || (extras == 1 && cover == cover_none) ||
+        (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
+        (extras == 5 && extra[3] == 0 && extra[4] == 0)) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -2871,6 +3056,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->cover = static_cast<uint8_t>(cover);
     variant->lighting = static_cast<uint8_t>(extra[1]);
     variant->made_normals = extra[2] != 0;
+    variant->caster = extra[3] != 0;
+    variant->shadows = static_cast<uint8_t>(extra[4]);
     return true;
 }
 

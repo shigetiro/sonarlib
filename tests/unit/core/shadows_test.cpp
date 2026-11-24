@@ -324,6 +324,14 @@ TEST_CASE("the cascades") {
         }
         CHECK_NEAR(block.disc[0][0], sonar::render::shadow_disc[0][0] * 1.5f / 4096.0f, 1e-9);
         CHECK_NEAR(block.disc[7][3], sonar::render::shadow_disc[15][1] * 1.5f / 4096.0f, 1e-9);
+        // At low, the ends past its two cascades are the far, which the receivers' choice of cascade counts.
+        CascadeFit low;
+        REQUIRE(sonar::render::fit_cascades(view, p, toward, 2, 1024, true, low));
+        sonar::render::receiver_uniforms(low, view, p, 1024, block);
+        CHECK_EQ(block.info[0], 2.0f);
+        CHECK_EQ(block.ends[1], static_cast<float>(low.splits[2]));
+        CHECK_EQ(block.ends[2], block.ends[1]);
+        CHECK_EQ(block.ends[3], block.ends[1]);
         sonar::render::empty_receiver_uniforms(block);
         CHECK_EQ(block.info[0], 0.0f);
     }

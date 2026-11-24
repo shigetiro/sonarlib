@@ -94,7 +94,7 @@ bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, floa
 struct ShadowUniforms {
     float maps[max_cascades][3][4];      // each cascade's map u, v (0 to 1, down) and depth from the view's eye space
     float w_row[4];                      // the eye depth w of a point in eye space: the projection's last row
-    float ends[4];                       // each cascade's far split, as w
+    float ends[4];                       // each cascade's far split, as w; past the count, the view's far
     float blends[4];                     // where each cascade's last tenth begins, as w
     float texels[4];                     // each cascade's texel, in eye units
     float info[4];                       // the count of cascades, then 0

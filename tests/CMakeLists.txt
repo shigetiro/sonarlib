@@ -305,7 +305,7 @@ if(SONAR_WITH_SDL3)
     # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
                 scenes/gx_scenes.cpp scenes/texture_scenes.cpp scenes/combiner_scenes.cpp scenes/copy_scenes.cpp
-                scenes/blend_scenes.cpp scenes/picture_scenes.cpp scenes/effect_scenes.cpp
+                scenes/blend_scenes.cpp scenes/picture_scenes.cpp scenes/effect_scenes.cpp scenes/shadow_scenes.cpp
                 LIBRARIES sonar_core_internal $<TARGET_NAME_IF_EXISTS:sonar_material_ir>
                 sonar::gx_frontend ${SONAR_SDL3_TARGET})
     if(TARGET gpu_scenes)

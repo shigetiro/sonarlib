@@ -130,7 +130,7 @@ int sl_test_render_c(void) {
     sl_material cached = sl_material_cache_get(cache, &material_desc);
     material_desc.debug_name = "again";
     ok = ok && cached.id != 0 && sl_material_cache_get(cache, &material_desc).id == cached.id;
-    sl_material_cache_frame(cache);
+    sl_material_cache_advance(cache);
     sl_material_cache_destroy(cache);
 
     /* A model of the triangle, and two instances of it by one joint: the second skips its only section. */

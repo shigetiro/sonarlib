@@ -6,6 +6,7 @@
 
 #include <sonar/fmt/gx/copy.h>
 #include <sonar/fmt/gx/texture.h>
+#include <sonar/fmt/gx/texture_cache.h>
 
 #include <sonar/endian.h>
 #include <sonar/hash.h>
@@ -288,12 +289,6 @@ void fog_params(const sl_gx_material_params& p, sl_combiner_params& out) {
     out.fog_range_center = p.fog_range_center;
     for (uint32_t i = 0; i < 10; ++i)
         out.fog_range_k[i] = p.fog_range_k[i ^ 1u];
-}
-
-sl_wrap native_wrap(uint32_t wrap) {
-    if (wrap == SL_GX_CLAMP)
-        return SL_WRAP_CLAMP;
-    return wrap == SL_GX_MIRROR ? SL_WRAP_MIRROR : SL_WRAP_REPEAT; // 3 repeats
 }
 
 // Bytes core takes one level of a texture in target in: sl_texture_desc's packing.
@@ -794,7 +789,7 @@ struct sl_gxf {
         sl_gx_texmap map;
         if (!sl_gx_texmap_decode(&registers, index, &map))
             return f;
-        sl_gxf_sampler(&map, &f.sampler);
+        sl_gx_sampler(&map, &f.sampler);
         // A map at a copy's address, of its size and read as its format writes, is the copy's texture.
         for (size_t i = 0; i < copy_targets.size() && !map.preloaded; ++i) {
             CopyTarget& t = copy_targets[i];
@@ -1486,24 +1481,6 @@ int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, s
     if (out)
         *out = draws ? d : sl_material_desc{};
     return draws ? 1 : 0;
-}
-
-void sl_gxf_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out) {
-    if (!out)
-        return;
-    *out = {};
-    if (!texmap)
-        return;
-    const uint32_t min = texmap->min_filter;
-    out->wrap_u = native_wrap(texmap->wrap_s);
-    out->wrap_v = native_wrap(texmap->wrap_t);
-    out->min_filter = min == SL_GX_NEAR || min == SL_GX_NEAR_MIP_NEAR || min == SL_GX_NEAR_MIP_LIN ? SL_FILTER_NEAREST
-                                                                                                   : SL_FILTER_LINEAR;
-    out->mag_filter = texmap->mag_filter == SL_GX_NEAR ? SL_FILTER_NEAREST : SL_FILTER_LINEAR;
-    out->mip_filter = min == SL_GX_NEAR_MIP_LIN || min == SL_GX_LIN_MIP_LIN ? SL_FILTER_LINEAR : SL_FILTER_NEAREST;
-    out->min_lod = texmap->min_lod;
-    out->max_lod = texmap->max_lod;
-    out->lod_bias = texmap->lod_bias;
 }
 
 uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices) {

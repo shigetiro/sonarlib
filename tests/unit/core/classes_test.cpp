@@ -481,7 +481,7 @@ TEST_CASE("classes come from each source in order") {
         r.submit();
     }
     CHECK(scene.lines.has("scene classes: 3 rules from 1 file in user:classes/GAFE01, 0 bad lines skipped"));
-    REQUIRE(sl_texture_names_generation() != 0);
+    REQUIRE(sl_texture_get_names_generation() != 0);
     const char* const water_names[] = {"tex_water"};
     const char* const sky_names[] = {"tex_sky"};
     const char* const plain_names[] = {"tex_plain"};

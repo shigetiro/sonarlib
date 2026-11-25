@@ -202,26 +202,6 @@ typedef struct sl_input_binding {
     sl_input_source sources[SL_INPUT_MAX_COMBO];
 } sl_input_binding;
 
-/* Stick settings, in device space: magnitudes from 0 at rest to 1 at full deflection. Not a descriptor: every
-   field is a value, so read the current settings, change what is needed, and set them back. */
-typedef struct sl_input_stick_settings {
-    float deadzone;         /* radial: deflections at or below it read as rest; above it the rest rescales from 0.
-                               Default 0.08. */
-    float saturation;       /* deflections at or above it read as full. Default 0.95. */
-    uint8_t octagonal_gate; /* nonzero: restrict a round stick to the GameCube's octagonal gate. Default 0. */
-    int8_t origin_x;        /* the calibrated origin's offset from the 8-bit center: shifts the reachable range as a
-                               controller whose stick rests off-center did. Default 0. */
-    int8_t origin_y;
-    uint8_t reserved;
-} sl_input_stick_settings;
-
-/* Trigger settings, in device space: 0 released, 1 fully pressed. */
-typedef struct sl_input_trigger_settings {
-    float deadzone;   /* default 0.03 */
-    float saturation; /* default 0.95 */
-    float click;      /* the digital click, at or above this value after the deadzone and saturation. Default 1. */
-} sl_input_trigger_settings;
-
 /* ---- Devices and the backend ------------------------------------------------------------------------------- */
 
 typedef enum sl_input_device_kind {
@@ -366,15 +346,10 @@ SL_API void sl_input_update(void);
 
 /* ---- Main side: ports and settings ------------------------------------------------------------------------- */
 
-/* Moves a device to `port`, or out of every port with SL_INPUT_PORT_NONE: the player's reassignment. The change
-   happens at time_ns. Main thread. */
-SL_API sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
 /* The device's port, or SL_INPUT_PORT_NONE. Main thread. */
 SL_API uint32_t sl_input_device_port(sl_input_device device);
 /* Devices assigned to `port`. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
-/* The port's profile; changing it reconnects the port in the new profile at time_ns. Main thread. */
-SL_API sl_result sl_input_port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
 
 /* Writes up to `capacity` of a profile's default bindings and returns how many it has. Any thread, started or
    not. */
@@ -386,17 +361,8 @@ SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_bindin
 /* Writes up to `capacity` of the port's bindings and returns how many it has. Main thread. */
 SL_API uint32_t sl_input_port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
 
-/* A stick's or trigger's settings on a port, effective at time_ns. Main thread. */
-SL_API sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
-                                         uint64_t time_ns);
-SL_API sl_result sl_input_port_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out);
-SL_API sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
-                                           uint64_t time_ns);
-SL_API sl_result sl_input_port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out);
-
-/* Scales the port's rumble: 0 turns it off, 1 (the default) is full strength. A running rumble takes the new
-   strength at the next sl_input_update. Any thread. */
-SL_API sl_result sl_input_port_set_rumble_strength(uint32_t port, float strength);
+/* The port's rumble strength, from 0 (off) to 1 (full, the default), which sl_input_settings_bind sets. Any
+   thread. */
 SL_API float sl_input_port_rumble_strength(uint32_t port);
 
 /* Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay

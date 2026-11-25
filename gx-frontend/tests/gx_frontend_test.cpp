@@ -2148,37 +2148,6 @@ TEST_CASE("gx front end: the texture maps a material's stages read bind in their
     sl_gxf_destroy(gxf);
 }
 
-TEST_CASE("gx front end: texture maps sample as native samplers") {
-    sl_gx_texmap map{};
-    map.wrap_s = 3;
-    map.wrap_t = SL_GX_CLAMP;
-    map.min_filter = SL_GX_NEAR_MIP_LIN;
-    map.mag_filter = SL_GX_NEAR;
-    map.min_lod = 1.0f;
-    map.max_lod = 4.0f;
-    map.lod_bias = -0.5f;
-    sl_sampler_desc s;
-    sl_gxf_sampler(&map, &s);
-    CHECK_EQ(s.wrap_u, SL_WRAP_REPEAT);
-    CHECK_EQ(s.wrap_v, SL_WRAP_CLAMP);
-    CHECK_EQ(s.min_filter, SL_FILTER_NEAREST);
-    CHECK_EQ(s.mag_filter, SL_FILTER_NEAREST);
-    CHECK_EQ(s.mip_filter, SL_FILTER_LINEAR);
-    CHECK_EQ(s.min_lod, 1.0f);
-    CHECK_EQ(s.max_lod, 4.0f);
-    CHECK_EQ(s.lod_bias, -0.5f);
-    map.wrap_s = SL_GX_MIRROR;
-    map.min_filter = SL_GX_LIN_MIP_NEAR;
-    sl_gxf_sampler(&map, &s);
-    CHECK_EQ(s.wrap_u, SL_WRAP_MIRROR);
-    CHECK_EQ(s.min_filter, SL_FILTER_LINEAR);
-    CHECK_EQ(s.mip_filter, SL_FILTER_NEAREST);
-    s.min_lod = 9.0f;
-    sl_gxf_sampler(nullptr, &s);
-    CHECK_EQ(s.min_lod, 0.0f);
-    sl_gxf_sampler(&map, nullptr);
-}
-
 TEST_CASE("gx front end: the header is valid C") {
     Library library;
     CHECK_EQ(sl_test_gx_frontend_c(), 0);

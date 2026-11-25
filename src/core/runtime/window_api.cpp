@@ -120,8 +120,8 @@ sl_result sl_window_present(sl_window window, float alpha) {
     return g_windows ? g_windows->present(window, alpha) : SL_ERROR_NOT_INITIALIZED;
 }
 
-sl_result sl_window_read_pixels(sl_window window, void* out, uint32_t row_bytes) {
-    return g_windows ? g_windows->read_pixels(window, out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
+sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes) {
+    return g_windows ? g_windows->read_pixels(window, out, capacity, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
 uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) {

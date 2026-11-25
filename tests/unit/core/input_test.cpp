@@ -829,14 +829,14 @@ TEST_CASE("gamepad sticks and triggers reach the GameCube pad quantized") {
     CHECK_EQ(rig.pad().stick_x, int8_t{0});
 
     // The octagonal gate, then a click threshold, through the settings calls.
-    sl_input_stick_settings stick{};
+    StickSettings stick{};
     REQUIRE_EQ(rig.in.port_stick(0, SL_GC_STICK_MAIN, &stick), SL_OK);
     CHECK_NEAR(stick.deadzone, 0.08, 1e-6);
     stick.octagonal_gate = 1;
     REQUIRE_EQ(rig.in.port_set_stick(0, SL_GC_STICK_MAIN, &stick, 31), SL_OK);
     rig.axis(pad, 32, SL_INPUT_GAMEPAD_LEFT_X, 30273); // 22.5 degrees up-right at full deflection
     rig.axis(pad, 33, SL_INPUT_GAMEPAD_LEFT_Y, -12539);
-    sl_input_trigger_settings trigger{};
+    TriggerSettings trigger{};
     REQUIRE_EQ(rig.in.port_trigger(0, SL_GC_TRIGGER_R, &trigger), SL_OK);
     trigger.click = 0.5f;
     REQUIRE_EQ(rig.in.port_set_trigger(0, SL_GC_TRIGGER_R, &trigger, 34), SL_OK);

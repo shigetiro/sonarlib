@@ -218,7 +218,7 @@ class WindowSystem {
     static bool overlay_visible();
     sl_result present(sl_window window, float alpha);
     uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
-    sl_result read_pixels(sl_window window, void* out, uint32_t row_bytes);
+    sl_result read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
 
     // GPU presentation. A window presents through a swapchain on a device once it has one, else through its
     // software surface. The device must outlive the windows that use it, or be replaced in them first.
@@ -397,7 +397,7 @@ class WindowSystem {
 
 // The library's window system; null while sl_window_init has not run. For core's internals and tests.
 WindowSystem* window_system();
-// The bound window's display, for what records a frame on another thread than the window's (sl_render_widening):
+// The bound window's display, for what records a frame on another thread than the window's (sl_render_get_widening):
 // its size in pixels and sonar.video.widescreen, as sl_window_settings_bind read them and then each
 // sl_window_frame_begin of that window, a window with no size keeping the last. So it changes only at those calls,
 // never at a present.

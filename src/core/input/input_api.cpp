@@ -462,11 +462,6 @@ void sl_input_update(void) {
         input->update();
 }
 
-sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns) {
-    Use input;
-    return input ? input->device_set_port(device, port, time_ns) : SL_ERROR_NOT_INITIALIZED;
-}
-
 uint32_t sl_input_device_port(sl_input_device device) {
     Use input;
     return input ? input->device_port(device) : SL_INPUT_PORT_NONE;
@@ -480,11 +475,6 @@ uint32_t sl_input_port_count(void) {
 uint32_t sl_input_port_device_count(uint32_t port) {
     Use input;
     return input ? input->port_device_count(port) : 0;
-}
-
-sl_result sl_input_port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns) {
-    Use input;
-    return input ? input->port_set_profile(port, profile, time_ns) : SL_ERROR_NOT_INITIALIZED;
 }
 
 uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* out, uint32_t capacity) {
@@ -505,33 +495,6 @@ sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bind
 uint32_t sl_input_port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) {
     Use input;
     return input ? input->port_bindings(port, out, capacity) : 0;
-}
-
-sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
-                                  uint64_t time_ns) {
-    Use input;
-    return input ? input->port_set_stick(port, stick, settings, time_ns) : SL_ERROR_NOT_INITIALIZED;
-}
-
-sl_result sl_input_port_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out) {
-    Use input;
-    return input ? input->port_stick(port, stick, out) : SL_ERROR_NOT_INITIALIZED;
-}
-
-sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
-                                    uint64_t time_ns) {
-    Use input;
-    return input ? input->port_set_trigger(port, trigger, settings, time_ns) : SL_ERROR_NOT_INITIALIZED;
-}
-
-sl_result sl_input_port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) {
-    Use input;
-    return input ? input->port_trigger(port, trigger, out) : SL_ERROR_NOT_INITIALIZED;
-}
-
-sl_result sl_input_port_set_rumble_strength(uint32_t port, float strength) {
-    Use input;
-    return input ? input->port_set_rumble_strength(port, strength) : SL_ERROR_NOT_INITIALIZED;
 }
 
 float sl_input_port_rumble_strength(uint32_t port) {

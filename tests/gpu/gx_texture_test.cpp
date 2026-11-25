@@ -128,7 +128,7 @@ class Target {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         pixels_.assign(size_t{size} * size * 4, 0);
-        REQUIRE_EQ(sl_render_read_pixels(pixels_.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels_.data(), pixels_.size(), 0), SL_OK);
         return pixels_;
     }
 
@@ -333,7 +333,7 @@ class Plane {
             return {};
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         std::vector<uint8_t> pixels(size_t{size} * size * 4);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
         return pixels;
     }
     // The frame once a change of the settings has had its frames: applied at a present, the levels made at the next
@@ -598,9 +598,9 @@ TEST_CASE("gpu gx textures: a pack's BC1, BC7 and PNG replacements sample in pla
     const auto packs_on = [&] {
         REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+        while (sl_texture_get_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        REQUIRE(sl_texture_pack_generation() != 0);
+        REQUIRE(sl_texture_get_pack_generation() != 0);
     };
     // Draws each until `replaced` replacements are handed over, then checks each samples its replacement and kept
     // its handle.
@@ -826,9 +826,9 @@ TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with 
     REQUIRE(game.id != 0);
     REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+    while (sl_texture_get_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    REQUIRE(sl_texture_pack_generation() != 0);
+    REQUIRE(sl_texture_get_pack_generation() != 0);
     // Draws the texture as the cache finds it again until its replacement is handed over `replaced` times, `made`
     // of them given levels and handed those after; with present false, submits its frames without a present.
     const auto loaded = [&](uint64_t replaced, uint64_t made, bool present = true) {

@@ -203,18 +203,20 @@ SL_API sl_result sl_render_get_target_layout(sl_target_layout* out);
    destroyed the display the target followed last, until an aspect is asked. A target the GPU sink made narrower than
    the display asks, at a large render scale or when the GPU could not make it, shows less than this says, and the
    hook's objects past its edge are clipped. The render scale is no part of it. Any thread. */
-SL_API float sl_render_widening(void);
+SL_API float sl_render_get_widening(void);
 
-/* Copies the GPU sink's main target, as the latest sl_render_present left it, to out: its pixels
+/* Copies the GPU sink's main target, as the latest sl_render_present left it, to out, capacity bytes: its pixels
    (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4),
-   whatever the target's format. After a present the bound window drew straight into its image (window.h,
-   Following), the present's main pass is drawn again into the target first.
+   whatever the target's format. They take (height - 1) * row_bytes + width * 4 bytes, which the read checks capacity
+   against, as the target can change size before it (a window's resize, dynamic resolution). After a present the
+   bound window drew straight into its image (window.h, Following), the present's main pass is drawn again into the
+   target first.
    On a display wider than the logical size they hold the added columns too (sl_render_get_target_layout). Below
    the ceiling the frame is in the drawn region at the top-left, and the rest of the target is black.
    Black before the first present. It waits for the GPU, so it is for captures and tests, not every frame.
-   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 4,
-   SL_ERROR_IO when the GPU fails. Main thread. */
-SL_API sl_result sl_render_read_pixels(void* out, uint32_t row_bytes);
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_INVALID_ARGUMENT for a NULL out, row_bytes below width * 4 or a
+   capacity below the pixels', SL_ERROR_IO when the GPU fails. Main thread. */
+SL_API sl_result sl_render_read_pixels(void* out, size_t capacity, uint32_t row_bytes);
 
 SL_EXTERN_C_END
 

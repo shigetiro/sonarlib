@@ -145,7 +145,7 @@ SL_API int sl_view_spans_width(const sl_view_desc* view, uint32_t width);
    of part of the width, which sits among what is drawn around it. Also for a NULL view and a width of 0.
    It is a default: a kit that knows what a view is for sets the anchor from that. It reads only its arguments. Any
    thread, with or without the render module. */
-SL_API sl_anchor sl_view_wide_anchor(const sl_view_desc* view, uint32_t width);
+SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width);
 
 /* sl_xform_set flags */
 #define SL_XF_LERP 0x1u /* blend the matrix element by element instead of decomposed: for shear */
@@ -380,7 +380,7 @@ typedef struct sl_instance_desc {
    With an id, each of its draws matches the previous frame's draw of the same instance id, model and section,
    whatever order the instances were recorded in, and blends when both draw the same range of the same mesh in the
    same material and its first transform blends. An id given to more than one instance in a frame matches nothing
-   in it or in the next frame. sl_xform_forget and sl_owner_snap stop an owner's instances matching.
+   in it or in the next frame. sl_owner_forget and sl_owner_snap stop an owner's instances matching.
 
    SL_ERROR_INVALID_ARGUMENT for a NULL frame or desc, a view not of this frame, a zero, stale or released model, a
    joint_count other than the model's, a zero joint or one not of this frame, and an instance section's texture, texture
@@ -393,11 +393,11 @@ SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_insta
    copied into the frame. Joints (SL_VERTEX_JOINTS) make the desc invalid. The handle draws it in this frame only, as
    sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives SL_ID(owner, n), n counting that
    owner's frame meshes from 0 apart from its transforms, and 0 outside any owner gives none. The presenter matches it
-   with the previous frame's mesh of the same id, vertex count, stride and attributes,
-   and blends its vertices. sl_xform_snap, sl_owner_snap, sl_xform_forget, sl_frame_snap_all and a cut
-   of a view that draws it snap it as they snap a transform. The zero handle when the frame is not the one being
-   recorded or the desc is NULL or invalid, and, counted as an overflow, when the frame has max_frame_meshes meshes or
-   its data would pass max_frame_mesh_bytes. Game thread. */
+   with the previous frame's mesh of the same id, vertex count, stride and attributes, and blends its vertices.
+   sl_xform_snap, sl_owner_snap, sl_owner_forget, sl_frame_snap_all and a cut of a view that draws it snap it as they
+   snap a transform. The zero handle when the frame is not the one being recorded or the desc is NULL or invalid, and,
+   counted as an overflow, when the frame has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes.
+   Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
 /* One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */
@@ -510,7 +510,7 @@ SL_API void sl_frame_snap_all(sl_frame* frame);
 /* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform, frame mesh or
    instance of SL_ID(owner, n) matches the frame before. Needs no frame. SL_ERROR_BUSY past max_snaps calls between
    submits. Game thread. */
-SL_API sl_result sl_xform_forget(uint64_t owner);
+SL_API sl_result sl_owner_forget(uint64_t owner);
 
 /* Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first (the
    sink), then leaves a worker to prepare it for presenting. The frame it replaces, when that holds a copy and no

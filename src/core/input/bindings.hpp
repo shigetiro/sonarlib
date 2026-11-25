@@ -51,8 +51,8 @@ struct PortSettings {
     const ProfileDesc* profile = nullptr;
     sl_input_binding bindings[SL_INPUT_MAX_BINDINGS] = {};
     uint32_t binding_count = 0;
-    sl_input_stick_settings sticks[SL_INPUT_MAX_STICKS] = {};
-    sl_input_trigger_settings triggers[SL_INPUT_MAX_TRIGGERS] = {};
+    StickSettings sticks[SL_INPUT_MAX_STICKS] = {};
+    TriggerSettings triggers[SL_INPUT_MAX_TRIGGERS] = {};
 
     // The profile's defaults: bindings, sticks and triggers. A null profile clears everything.
     void reset(const ProfileDesc* desc) noexcept;

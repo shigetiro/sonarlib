@@ -477,7 +477,7 @@ void on_tick(void* user, const sl_tick_info* info) {
     res.dropped += info->dropped;
     const float dt = static_cast<float>(info->rate.den) / static_cast<float>(info->rate.num);
     if (info->index == forget_tick) {
-        CHECK_EQ(sl_xform_forget(owner_body + 4), SL_OK);
+        CHECK_EQ(sl_owner_forget(owner_body + 4), SL_OK);
         run.forget_pending = true;
     }
     step(run.game, info->index, dt);

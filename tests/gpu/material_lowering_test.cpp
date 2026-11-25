@@ -736,11 +736,14 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
                 if (page == 0 && frame_index == 0)
                     out.first_present = std::chrono::steady_clock::now();
                 out.pixels.resize(out.pixels.size() + frame_bytes);
-                REQUIRE_EQ(sl_render_read_pixels(out.pixels.data() + out.pixels.size() - frame_bytes, 0), SL_OK);
+                REQUIRE_EQ(sl_render_read_pixels(out.pixels.data() + out.pixels.size() - frame_bytes, frame_bytes, 0),
+                           SL_OK);
                 if (options.motion) {
                     const size_t floats = size_t{out.target_width} * out.target_height * 2;
                     out.motion.resize(out.motion.size() + floats);
-                    REQUIRE_EQ(sl_render_read_motion(out.motion.data() + out.motion.size() - floats, 0), SL_OK);
+                    REQUIRE_EQ(sl_render_read_motion(out.motion.data() + out.motion.size() - floats,
+                                                     floats * sizeof(float), 0),
+                               SL_OK);
                 }
             }
             for (const sl_mesh m : meshes)
@@ -1535,7 +1538,7 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
             REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         std::vector<uint8_t> pixels(frame_bytes);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
         out.pixels.push_back(std::move(pixels));
     }
     sl_render_get_stats(&out.stats);
@@ -1933,7 +1936,7 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
             REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         std::vector<uint8_t> pixels(frame_bytes);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
         out.pixels.push_back(std::move(pixels));
     }
     sl_render_get_stats(&out.stats);

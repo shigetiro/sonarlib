@@ -314,7 +314,7 @@ class Packs {
         for (;;) {
             for (const char* end : ends)
                 if (lines.has(end))
-                    return sl_texture_pack_generation() != 0;
+                    return sl_texture_get_pack_generation() != 0;
             REQUIRE(std::chrono::steady_clock::now() < deadline);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -389,7 +389,7 @@ TEST_CASE("texture packs: the ID's folder, else its first three characters', and
         CHECK_EQ(stats().pack_files, 4u);
         CHECK(packs.lines.has("user:textures/GAFE01 is in use"));
         CHECK(packs.lines.has("user:textures/Mine is in use"));
-        CHECK((find("tex1_a_6") >> 32) == sl_texture_pack_generation());
+        CHECK((find("tex1_a_6") >> 32) == sl_texture_get_pack_generation());
     }
     {
         Packs packs("texture_pack_folders", "GAFE01");
@@ -531,11 +531,11 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
         sl_resolved_frame r{};
         REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     };
-    const uint64_t without = sl_texture_pack_generation();
+    const uint64_t without = sl_texture_get_pack_generation();
     REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
-    CHECK_EQ(sl_texture_pack_generation(), without);
+    CHECK_EQ(sl_texture_get_pack_generation(), without);
     present();
-    const uint64_t with = sl_texture_pack_generation();
+    const uint64_t with = sl_texture_get_pack_generation();
     CHECK(with != 0);
     CHECK(with != without);
 
@@ -564,8 +564,8 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
     // Off: the generation changes again, and a replacement loads as its file holds it.
     REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
     present();
-    CHECK(sl_texture_pack_generation() != with);
-    CHECK(sl_texture_pack_generation() != 0);
+    CHECK(sl_texture_get_pack_generation() != with);
+    CHECK(sl_texture_get_pack_generation() != 0);
     const uint64_t loads = stats().pack_loads;
     make("tex1_one_6");
     CHECK(submit_until([&](const sl_render_stats& s) { return s.pack_loads == loads + 1; }));
@@ -775,7 +775,7 @@ TEST_CASE("texture packs: a released texture's replacement is dropped, and the c
 
     // Off and on again: a new generation, its index built again, and nothing cached from before.
     REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
-    CHECK_EQ(sl_texture_pack_generation(), 0u);
+    CHECK_EQ(sl_texture_get_pack_generation(), 0u);
     CHECK_EQ(find("tex1_ok_6"), 0u);
     packs.file("GAFE01/tex1_ok_6.dds", rgba_dds(16, 16));
     packs.lines.clear();

@@ -123,7 +123,7 @@ class Text {
         CHECK_EQ(stats.refused, 0u);
         CHECK_EQ(stats.empty, 0u);
         pixels_.assign(size_t{size} * size * 4, 0);
-        REQUIRE_EQ(sl_render_read_pixels(pixels_.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels_.data(), pixels_.size(), 0), SL_OK);
         return pixels_;
     }
 

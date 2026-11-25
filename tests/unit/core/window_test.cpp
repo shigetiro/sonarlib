@@ -197,11 +197,11 @@ TEST_CASE("window: a virtual window has its desc's size and rate, and reads back
     // Without a GPU device it shows black, with rows where row_bytes puts them.
     uint8_t pixels[9][80];
     std::memset(pixels, 0x55, sizeof(pixels));
-    CHECK_EQ(sl_window_read_pixels(window, pixels, 63), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_window_read_pixels(window, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_read_pixels(window, pixels, sizeof pixels, 63), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_read_pixels(window, nullptr, 0, 0), SL_ERROR_INVALID_ARGUMENT);
     CHECK(sl_window_frame_begin(window) != 0);
     CHECK_EQ(sl_window_present(window, 0.25f), SL_OK);
-    REQUIRE_EQ(sl_window_read_pixels(window, pixels, 80), SL_OK);
+    REQUIRE_EQ(sl_window_read_pixels(window, pixels, sizeof pixels, 80), SL_OK);
     bool black = true;
     for (uint32_t y = 0; y < 9; ++y) {
         for (uint32_t x = 0; x < 16; ++x)
@@ -225,10 +225,10 @@ TEST_CASE("window: a virtual window has its desc's size and rate, and reads back
     plain.width = 64;
     const sl_window other = sl_window_create(&plain);
     REQUIRE(other.id != 0);
-    CHECK_EQ(sl_window_read_pixels(other, pixels, 0), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_window_read_pixels(other, pixels, sizeof pixels, 0), SL_ERROR_UNSUPPORTED);
     sl_window_destroy(other);
     sl_window_destroy(window);
-    CHECK_EQ(sl_window_read_pixels(window, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_read_pixels(window, pixels, sizeof pixels, 0), SL_ERROR_INVALID_ARGUMENT);
     sl_shutdown();
 }
 
@@ -3252,8 +3252,9 @@ TEST_CASE("window: a window's size") {
     CHECK_EQ(info.pixel_height, 12u);
     uint8_t pixels[12][20 * 4];
     std::memset(pixels, 0x55, sizeof(pixels));
-    CHECK_EQ(sl_window_read_pixels(window, pixels, 20 * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
-    REQUIRE_EQ(sl_window_read_pixels(window, pixels, 0), SL_OK);
+    CHECK_EQ(sl_window_read_pixels(window, pixels, sizeof pixels, 20 * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_read_pixels(window, pixels, sizeof pixels - 1, 0), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_window_read_pixels(window, pixels, sizeof pixels, 0), SL_OK);
     bool black = true;
     for (const auto& row : pixels)
         for (uint32_t x = 0; x < 20; ++x)

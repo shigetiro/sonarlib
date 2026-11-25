@@ -169,7 +169,7 @@ struct sl_frame {
     sonar::Vector<sl_light> light_refs;
     sonar::Vector<uint64_t> snaps;       // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> owner_snaps; // owner prefixes (the id >> 24), from sl_owner_snap
-    sonar::Vector<uint64_t> forgets;     // owner prefixes, from sl_xform_forget before submit
+    sonar::Vector<uint64_t> forgets;     // owner prefixes, from sl_owner_forget before submit
     // The frame's own meshes (sl_frame_mesh), each with its id. mesh_descs[i].attributes points at
     // mesh_attributes[i * SL_MESH_MAX_ATTRIBUTES], its data into mesh_data; its debug_name is NULL.
     sonar::Vector<sl_mesh_desc> mesh_descs;

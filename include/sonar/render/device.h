@@ -78,7 +78,7 @@ typedef struct sl_render_desc {
     uint32_t max_xforms;       /* per frame; 0: 4096 */
     uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
     uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
-    /* per frame: sl_xform_snap and sl_owner_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    /* per frame: sl_xform_snap and sl_owner_snap calls, and sl_owner_forget calls between submits; 0: 256 */
     uint32_t max_snaps;
     uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
     uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */

@@ -158,10 +158,6 @@ typedef struct sl_gxf_vertex {
     float uv[8][2];
 } sl_gxf_vertex;
 
-/* The native sampler for a texture map: its wrap modes (3 repeats), its filters, the nearer level or a blend of two
-   between levels as its MIP filter picks, and its LOD range and bias. Zeroed for a NULL texmap. */
-SL_API void sl_gxf_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out);
-
 /* The vertices of the last record, by sl_gxf_record or sl_gxf_record_more, for tests and tools; valid until the
    next record or destroy. A record_more that added nothing leaves them as they were. */
 SL_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);

@@ -48,6 +48,13 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
   blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
 - `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.
+- `sl_render_read_pixels`, `sl_window_read_pixels` and `sl_render_read_motion` take the buffer's size in bytes
+  before `row_bytes`, and refuse a buffer smaller than the pixels with `SL_ERROR_INVALID_ARGUMENT`:
+  `sl_render_read_pixels(out, 0)` becomes `sl_render_read_pixels(out, size, 0)`.
+- Renamed, with no old names kept: `sl_xform_forget` to `sl_owner_forget`, `sl_render_widening` to
+  `sl_render_get_widening`, `sl_texture_pack_generation` to `sl_texture_get_pack_generation`,
+  `sl_texture_names_generation` to `sl_texture_get_names_generation`, `sl_material_cache_frame` to
+  `sl_material_cache_advance` and `sl_view_wide_anchor` to `sl_view_default_anchor`.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 
@@ -67,3 +74,7 @@ The first release, 0.2.0. Earlier development was not released.
   `SL_RENDER_MOTION_VECTORS` and `SL_RENDER_CAPTURE_FRAMES`. A port sets what they set through a window's
   `sonar.video.*` settings (`sl_window_settings_bind`, `sonar/window.h`).
 - `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.
+- Seven input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile`,
+  `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and
+  `sl_input_port_set_rumble_strength`, with `sl_input_stick_settings` and `sl_input_trigger_settings`. The rumble
+  strength is set through `sl_input_settings_bind`.

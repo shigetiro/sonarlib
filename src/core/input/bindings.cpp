@@ -69,9 +69,9 @@ void PortSettings::reset(const ProfileDesc* desc) noexcept {
     profile = desc;
     binding_count = 0;
     for (uint32_t i = 0; i < SL_INPUT_MAX_STICKS; ++i)
-        sticks[i] = desc ? desc->stick_defaults[i] : sl_input_stick_settings{};
+        sticks[i] = desc ? desc->stick_defaults[i] : StickSettings{};
     for (uint32_t i = 0; i < SL_INPUT_MAX_TRIGGERS; ++i)
-        triggers[i] = desc ? desc->trigger_defaults[i] : sl_input_trigger_settings{};
+        triggers[i] = desc ? desc->trigger_defaults[i] : TriggerSettings{};
     if (!desc)
         return;
     for (uint32_t i = 0; i < desc->default_binding_count && i < SL_INPUT_MAX_BINDINGS; ++i)

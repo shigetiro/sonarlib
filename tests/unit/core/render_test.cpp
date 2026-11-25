@@ -427,8 +427,8 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(sl_xform_snap(f, SL_ID(1, 1)), SL_ERROR_BUSY); // overflow 5
     CHECK_EQ(sl_xform_snap(f, 0), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_camera_cut(f, sl_view{5}), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_xform_forget(3), SL_OK);
-    CHECK_EQ(sl_xform_forget(4), SL_ERROR_BUSY); // overflow 6
+    CHECK_EQ(sl_owner_forget(3), SL_OK);
+    CHECK_EQ(sl_owner_forget(4), SL_ERROR_BUSY); // overflow 6
 
     CHECK_EQ(sl_frame_submit(nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
@@ -2714,7 +2714,7 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     };
 
     record(0, false, false, false);
-    CHECK_EQ(sl_xform_forget(7), SL_OK); // between frames: applies to the next submitted
+    CHECK_EQ(sl_owner_forget(7), SL_OK); // between frames: applies to the next submitted
     record(1, true, false, false);
     sl_resolved_frame r;
     REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
@@ -3539,7 +3539,7 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
     };
 
     record(false, false, 2);
-    CHECK_EQ(sl_xform_forget(55), SL_OK);
+    CHECK_EQ(sl_owner_forget(55), SL_OK);
     record(true, false, 4);
     sl_resolved_frame r;
     REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
@@ -4173,7 +4173,7 @@ TEST_CASE("instances with ids match by id, model and section, whatever order the
     record({{a, white, {0}}, {b, white, {0}}});
     REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(blended(r, 0), 1);
-    CHECK_EQ(sl_xform_forget(5), SL_OK);
+    CHECK_EQ(sl_owner_forget(5), SL_OK);
     record({{a, red, {0}}, {b, red, {0}}});
     REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t d = 0; d < 6; ++d)
@@ -5273,7 +5273,7 @@ TEST_CASE("recording, submitting and presenting allocate nothing after warm-up")
         if (n % 7 == 0)
             CHECK_EQ(sl_xform_snap(f, SL_ID(3, 0)), SL_OK);
         if (n % 11 == 0)
-            CHECK_EQ(sl_xform_forget(4), SL_OK);
+            CHECK_EQ(sl_owner_forget(4), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         CHECK_EQ(sl_render_present(0.25f), SL_OK);
         CHECK_EQ(sl_render_present(0.75f), SL_OK);
@@ -5342,7 +5342,7 @@ TEST_CASE("the game thread records while the main thread presents, and neither w
 
 TEST_CASE("a view's anchor on a wider display") {
     // It reads only its arguments: no render module runs here.
-    const auto anchor = [](const sl_view_desc& v) { return static_cast<int>(sl_view_wide_anchor(&v, 640)); };
+    const auto anchor = [](const sl_view_desc& v) { return static_cast<int>(sl_view_default_anchor(&v, 640)); };
     const int stretch = SL_ANCHOR_STRETCH, center = SL_ANCHOR_CENTER;
     const sl_viewport whole_viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     const sl_rect whole_scissor = {0, 0, 640, 480};
@@ -5405,10 +5405,10 @@ TEST_CASE("a view's anchor on a wider display") {
 
     // Nothing to read, and no width.
     const sl_view_desc world = perspective_view_desc();
-    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(nullptr, 640)), center);
-    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 0)), center);
+    CHECK_EQ(static_cast<int>(sl_view_default_anchor(nullptr, 640)), center);
+    CHECK_EQ(static_cast<int>(sl_view_default_anchor(&world, 0)), center);
     // The width is the caller's: the same view is a part of a wider frame.
-    CHECK_EQ(static_cast<int>(sl_view_wide_anchor(&world, 641)), center);
+    CHECK_EQ(static_cast<int>(sl_view_default_anchor(&world, 641)), center);
 
     // The columns' half of the rule alone, which an orthographic view passes too: no viewport and no scissor, both
     // the whole frame, and both reaching past it.
@@ -5886,10 +5886,10 @@ TEST_CASE("the dynamic resolution calls") {
 }
 
 TEST_CASE("the widening is 1 with nothing to widen") {
-    CHECK_EQ(sl_render_widening(), 1.0f); // stopped
+    CHECK_EQ(sl_render_get_widening(), 1.0f); // stopped
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
-    CHECK_EQ(sl_render_widening(), 1.0f); // the null sink shows nothing
+    CHECK_EQ(sl_render_get_widening(), 1.0f); // the null sink shows nothing
 }
 
 TEST_CASE("the render header compiles and works as C") { CHECK_EQ(sl_test_render_c(), 0); }

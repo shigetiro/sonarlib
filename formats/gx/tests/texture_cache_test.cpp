@@ -123,9 +123,9 @@ void submit() {
 void packs_on() {
     REQUIRE_EQ(sl_render_set_texture_packs(1), SL_OK);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (sl_texture_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
+    while (sl_texture_get_pack_generation() == 0 && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    REQUIRE(sl_texture_pack_generation() != 0);
+    REQUIRE(sl_texture_get_pack_generation() != 0);
 }
 
 // Shows every class at a case's end, however it ends: the hidden classes, and with them the classes wanted, are the
@@ -148,7 +148,7 @@ uint32_t classes_on(uint32_t rules) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     REQUIRE_EQ(stats().classes_rules, rules);
-    const uint32_t generation = sl_texture_names_generation();
+    const uint32_t generation = sl_texture_get_names_generation();
     REQUIRE(generation != 0);
     return generation;
 }
@@ -157,7 +157,7 @@ uint32_t classes_on(uint32_t rules) {
 void classes_off() {
     sl_render_set_hidden_classes(0);
     submit();
-    REQUIRE_EQ(sl_texture_names_generation(), 0u);
+    REQUIRE_EQ(sl_texture_get_names_generation(), 0u);
 }
 
 // The textures given names (sl_texture_set_names) since sl_init.
@@ -674,7 +674,7 @@ TEST_CASE("gx texture cache: while a pack is in use, a texture is made with its 
 
     // Packs off: every texture is kept as it is, and nothing is looked up.
     REQUIRE_EQ(sl_render_set_texture_packs(0), SL_OK);
-    CHECK_EQ(sl_texture_pack_generation(), 0u);
+    CHECK_EQ(sl_texture_get_pack_generation(), 0u);
     submit();
     sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 3u);
@@ -727,7 +727,7 @@ TEST_CASE("gx texture cache: a texture is named at its make only while the names
     const sl_texture first = get(t);
     REQUIRE(first.id != 0);
     sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
-    CHECK_EQ(sl_texture_names_generation(), 0u);
+    CHECK_EQ(sl_texture_get_names_generation(), 0u);
     const sl_texture second = get(u);
     REQUIRE(second.id != 0);
     CHECK_EQ(named(), 0u);
@@ -763,7 +763,7 @@ TEST_CASE("gx texture cache: a texture is named at its make only while the names
             CHECK(get(*each).id != 0);
     }
     CHECK_EQ(named(), 3u);
-    CHECK_EQ(sl_texture_names_generation(), generation);
+    CHECK_EQ(sl_texture_get_names_generation(), generation);
 
     // Not wanted: a texture made now is not named, nor any found again after the cache's frame.
     classes_off();

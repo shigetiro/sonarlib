@@ -28,7 +28,7 @@ struct CachedTexture {
     bool stale;     // made before the packs in use or the names generation changed, and not found since: in stale
     uint64_t used;  // the frame that last found it
     uint32_t packs; // the texture packs' generation it was made or looked up in; 0: none
-    uint32_t names; // the names generation it was named in (sl_texture_names_generation); 0: none
+    uint32_t names; // the names generation it was named in (sl_texture_get_names_generation); 0: none
 };
 
 sl_wrap native_wrap(uint32_t wrap) {
@@ -159,8 +159,8 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         const char* const* list = name_list();
         return list ? sl_texture_pack_find(list, sonar::gx::PackNames::count) : uint64_t{0};
     };
-    const uint32_t packs = sl_texture_pack_generation();
-    const uint32_t classes = sl_texture_names_generation();
+    const uint32_t packs = sl_texture_get_pack_generation();
+    const uint32_t classes = sl_texture_get_names_generation();
 
     // A texture made before the packs or the names generation changed: looked up in the packs in use, or named, it
     // keeps its handle.
@@ -236,8 +236,8 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     ++cache->frame;
     // Packs turned on or to others: every texture is looked up in them when found again. Turned off, the render
     // module draws every texture as it is. So too for the names, while classes are wanted.
-    const uint32_t packs = sl_texture_pack_generation();
-    const uint32_t names = sl_texture_names_generation();
+    const uint32_t packs = sl_texture_get_pack_generation();
+    const uint32_t names = sl_texture_get_names_generation();
     if ((packs != cache->packs && packs != 0) || (names != cache->names && names != 0)) {
         for (size_t i = 0; i < cache->textures.size(); ++i) {
             CachedTexture& t = cache->textures[i];

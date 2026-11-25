@@ -1597,8 +1597,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                  const Pairing* pairing) override;
     void release_shown(bool kept) override;
     void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) override;
-    sl_result read_pixels(void* out, uint32_t row_bytes) override;
-    sl_result read_motion(void* out, uint32_t row_bytes) override;
+    sl_result read_pixels(void* out, size_t capacity, uint32_t row_bytes) override;
+    sl_result read_motion(void* out, size_t capacity, uint32_t row_bytes) override;
     sl_result wait_gpu(uint64_t* gpu_ns) override;
     sl_result set_scale(uint32_t scale) override;
     sl_result set_aspect(uint32_t width, uint32_t height) override;
@@ -8535,9 +8535,11 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
     return true;
 }
 
-sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
+sl_result GpuSink::read_pixels(void* out, size_t capacity, uint32_t row_bytes) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (row_bytes != 0 && row_bytes < target_width_ * 4)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (capacity < gpu::read_bytes(target_width_, target_height_, 4, row_bytes))
         return SL_ERROR_INVALID_ARGUMENT;
     // The target as the latest present left it: its pass, still to be drawn or drawn into a window's image alone,
     // drawn into it.
@@ -8563,13 +8565,13 @@ sl_result GpuSink::read_pixels(void* out, uint32_t row_bytes) {
     return SL_OK;
 }
 
-sl_result GpuSink::read_motion(void* out, uint32_t row_bytes) {
+sl_result GpuSink::read_motion(void* out, size_t capacity, uint32_t row_bytes) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     if (!motion_)
         return SL_ERROR_UNSUPPORTED;
     flush_pending();
     const uint32_t row = row_bytes ? row_bytes : target_width_ * 8;
-    if (row < target_width_ * 8)
+    if (row < target_width_ * 8 || capacity < gpu::read_bytes(target_width_, target_height_, 8, row))
         return SL_ERROR_INVALID_ARGUMENT;
     // Each row lands in the first half of its place as half floats, then widens from its end.
     gpu::TextureRegion region{};

@@ -191,9 +191,9 @@ class Renderer {
         out = last_presented_;
         return has_presented_;
     }
-    sl_result read_pixels(void* out, uint32_t row_bytes);
-    sl_result read_motion(void* out, uint32_t row_bytes) {
-        return out ? sink_->read_motion(out, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
+    sl_result read_pixels(void* out, size_t capacity, uint32_t row_bytes);
+    sl_result read_motion(void* out, size_t capacity, uint32_t row_bytes) {
+        return out ? sink_->read_motion(out, capacity, row_bytes) : SL_ERROR_INVALID_ARGUMENT;
     }
     sl_result wait_gpu(uint64_t* gpu_ns) {
         if (gpu_ns)

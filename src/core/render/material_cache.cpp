@@ -111,7 +111,7 @@ sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_de
 }
 
 // The render module keeps a released material until the frames that drew it are done with it.
-void sl_material_cache_frame(sl_material_cache* cache) {
+void sl_material_cache_advance(sl_material_cache* cache) {
     if (!cache)
         return;
     ++cache->frame;

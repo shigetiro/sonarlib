@@ -74,7 +74,7 @@ class Recorder final : public Visitor {
     // The copy clear (sl_emu64_set_clear): a view of the whole display before the first view this task adds clears
     // colour and depth to these.
     void set_clear(const sl_vec4& color, float depth);
-    // The display's widening (sl_render_widening), taken once as the task begins: G_CULLDL tests a list's volume
+    // The display's widening (sl_render_get_widening), taken once as the task begins: G_CULLDL tests a list's volume
     // against it where the list draws into the scene's view under a mark of the center's column. 1 until set,
     // emu64's test.
     void set_widening(float widening);

@@ -22,7 +22,7 @@
 
 namespace sonar::render {
 
-// sl_texture_pack_generation: 0 while no pack is in use. Any thread.
+// sl_texture_get_pack_generation: 0 while no pack is in use. Any thread.
 uint32_t texture_pack_generation();
 
 // A pack entry's parts: the generation of the packs it is of, in its top 32 bits; the GX format its name ends in,

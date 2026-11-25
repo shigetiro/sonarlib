@@ -79,7 +79,7 @@ uint32_t classes_parse_hidden(std::string_view names);
 // Asks the next submit to load the rule files again.
 void classes_reload();
 // 0 while classes are not wanted; otherwise a number that changes when they start and when the rules finish loading
-// (sl_texture_names_generation).
+// (sl_texture_get_names_generation).
 uint32_t classes_names_generation();
 
 constexpr uint32_t class_text_max = 96;

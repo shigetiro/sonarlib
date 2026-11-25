@@ -41,6 +41,24 @@
 
 namespace sonar::input {
 
+// A stick's settings, in device space: magnitudes from 0 at rest to 1 at full deflection.
+struct StickSettings {
+    float deadzone;         // radial: deflections at or below it read as rest; above it the rest rescales from 0
+    float saturation;       // deflections at or above it read as full
+    uint8_t octagonal_gate; // nonzero: restrict a round stick to the GameCube's octagonal gate
+    int8_t origin_x;        // the calibrated origin's offset from the 8-bit center: shifts the reachable range as a
+                            // controller whose stick rests off-center did
+    int8_t origin_y;
+    uint8_t reserved;
+};
+
+// A trigger's settings, in device space: 0 released, 1 fully pressed.
+struct TriggerSettings {
+    float deadzone;
+    float saturation;
+    float click; // the digital click, at or above this value after the deadzone and saturation
+};
+
 struct StickDesc {
     uint8_t axis_x; // the profile axes it fills
     uint8_t axis_y;
@@ -71,8 +89,8 @@ struct ProfileDesc {
     uint8_t trigger_count;
     StickDesc sticks[SL_INPUT_MAX_STICKS];
     TriggerDesc triggers[SL_INPUT_MAX_TRIGGERS];
-    sl_input_stick_settings stick_defaults[SL_INPUT_MAX_STICKS];
-    sl_input_trigger_settings trigger_defaults[SL_INPUT_MAX_TRIGGERS];
+    StickSettings stick_defaults[SL_INPUT_MAX_STICKS];
+    TriggerSettings trigger_defaults[SL_INPUT_MAX_TRIGGERS];
     const sl_input_binding* default_bindings;
     uint32_t default_binding_count;
     const ButtonName* button_names; // one for each valid button bit
@@ -92,13 +110,13 @@ uint32_t max_profile_events() noexcept;
 int32_t round_half_away(double v) noexcept;
 
 // Step 1: radial deadzone and saturation in device space. The result's magnitude is at most 1.
-void apply_stick_deadzone(const sl_input_stick_settings& settings, double& x, double& y) noexcept;
+void apply_stick_deadzone(const StickSettings& settings, double& x, double& y) noexcept;
 // The same for a trigger's travel, 0 to 1.
-double apply_trigger_deadzone(const sl_input_trigger_settings& settings, double t) noexcept;
+double apply_trigger_deadzone(const TriggerSettings& settings, double t) noexcept;
 // Step 2: the unit circle, or the octagonal gate when `octagonal`.
 void gate_stick(bool octagonal, double& x, double& y) noexcept;
 // Steps 2 to 4: a device-space vector after the deadzone (y positive down) to the profile's two axis values.
-void quantize_stick(const StickDesc& stick, const sl_input_stick_settings& settings, double x, double y, int32_t& out_x,
+void quantize_stick(const StickDesc& stick, const StickSettings& settings, double x, double y, int32_t& out_x,
                     int32_t& out_y) noexcept;
 // One axis's steps 3 and 4: an offset in counts from rest, through the converter and the origin clamp.
 int32_t stick_counts_to_value(const StickDesc& stick, int32_t counts, int32_t origin) noexcept;

@@ -5,6 +5,7 @@
 #include <sonar/dev/gx_frontend.h>
 #include <sonar/dev/render.h>
 #include <sonar/dev/render_capture.h>
+#include <sonar/fmt/gx/texture_cache.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
@@ -215,7 +216,7 @@ TEST_CASE("gx front end: a lit, generated and textured GX scene captures as its 
     REQUIRE(bound.texture.id != 0);
     sl_gx_texmap map;
     REQUIRE(sl_gx_texmap_decode(&r, 0, &map));
-    sl_gxf_sampler(&map, &bound.sampler);
+    sl_gx_sampler(&map, &bound.sampler);
 
     const sl_vertex_attribute attributes[3] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(Vertex, position)},
                                                {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(Vertex, normal)},

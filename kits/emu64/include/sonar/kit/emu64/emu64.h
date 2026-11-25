@@ -3,7 +3,7 @@
    replay, and records each of emu64's tasks into a frame, for the port's emu64 glue to call from emu64's entry points.
    It is made and destroyed while the render module runs, whose materials, textures and models it makes. A NULL emu is
    ignored. Game thread, as the render module's frames are.
-   A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_wide_anchor). A perspective
+   A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_default_anchor). A perspective
    view of the whole frame's columns is the scene: stretched, so a display wider than the frame
    (sonar.video.widescreen, window.h) shows more of it. Every other is the game's 2D, an orthographic view, the
    rectangles' and a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale
@@ -16,7 +16,7 @@
    A fill rectangle of the whole frame, a fade or a clear, in a view that spans the frame's width
    (sl_view_spans_width) is stretched whatever the mark, so it covers the display.
    G_CULLDL, which only draws, tests a list's volume against the display's sides in place of the frame's
-   (sl_render_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
+   (sl_render_get_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
    column is the center, and as emu64 tests it everywhere else.
    A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx: its
    EFB copies to textures become core's copies, each in a view of its own after the frame's draws so far, into a copy
@@ -74,7 +74,7 @@ SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
    (render.h, sl_render_hold_begin), so its one callback, the memory map, must wait for no other thread. Texels must
    not change while it runs: a tile's texels a draw of the task bound are not read again (texture.h). */
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
-/* The owner is gone: sl_xform_forget(owner) before the next task. */
+/* The owner is gone: sl_owner_forget(owner) before the next task. */
 SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);
 /* The owner jumped: sl_owner_snap(owner) in the next task's frame. A refusal, or a queue that cannot grow, counts
    in refused. */

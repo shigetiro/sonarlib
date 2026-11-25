@@ -327,15 +327,18 @@ class RenderSink {
         (void)frame;
         (void)current;
     }
-    // Main thread: sl_render_read_pixels, with its arguments checked.
-    virtual sl_result read_pixels(void* out, uint32_t row_bytes) {
+    // Main thread: sl_render_read_pixels, with out checked; the sink checks row_bytes and capacity against the
+    // target's size, which only it holds still.
+    virtual sl_result read_pixels(void* out, size_t capacity, uint32_t row_bytes) {
         (void)out;
+        (void)capacity;
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
-    // Main thread: sl_render_read_motion, with out checked.
-    virtual sl_result read_motion(void* out, uint32_t row_bytes) {
+    // Main thread: sl_render_read_motion, with out checked, as read_pixels.
+    virtual sl_result read_motion(void* out, size_t capacity, uint32_t row_bytes) {
         (void)out;
+        (void)capacity;
         (void)row_bytes;
         return SL_ERROR_UNSUPPORTED;
     }
@@ -376,7 +379,7 @@ class RenderSink {
         (void)layout;
         return false;
     }
-    // Any thread: sl_render_widening, the display's width over the logical width; 1 when the sink has no display.
+    // Any thread: sl_render_get_widening, the display's width over the logical width; 1 when the sink has no display.
     virtual float widening() const { return 1.0f; }
     // Any thread: the main target's samples a pixel; 0 when the sink has none.
     virtual uint32_t samples() const { return 0; }

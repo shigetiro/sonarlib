@@ -190,11 +190,11 @@ TEST_CASE("material cache: a material nothing finds for 30 frames is released") 
     REQUIRE(kept_one.id != 0);
     REQUIRE(sl_material_cache_get(cache, &alpha).id != 0);
     for (int frame = 0; frame < 30; ++frame) {
-        sl_material_cache_frame(cache);
+        sl_material_cache_advance(cache);
         CHECK_EQ(sl_material_cache_get(cache, &opaque).id, kept_one.id);
     }
     CHECK_EQ(kept(), 2u);
-    sl_material_cache_frame(cache);
+    sl_material_cache_advance(cache);
     CHECK_EQ(kept(), 1u);
     CHECK_EQ(sl_material_cache_get(cache, &opaque).id, kept_one.id);
     const sl_material again = sl_material_cache_get(cache, &alpha);
@@ -227,7 +227,7 @@ TEST_CASE("material cache: a description the render module refuses is not kept")
     CHECK(sl_material_cache_get(cache, &refused).id != 0);
     CHECK_EQ(sl_material_cache_get(cache, nullptr).id, 0u);
     CHECK_EQ(sl_material_cache_get(nullptr, &opaque).id, 0u);
-    sl_material_cache_frame(nullptr);
+    sl_material_cache_advance(nullptr);
     sl_material_cache_destroy(nullptr);
     sl_material_cache_destroy(cache);
 }

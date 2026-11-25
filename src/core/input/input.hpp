@@ -83,11 +83,10 @@ class Input {
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
     sl_result port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
     uint32_t port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) const;
-    sl_result port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings, uint64_t time_ns);
-    sl_result port_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out) const;
-    sl_result port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
-                               uint64_t time_ns);
-    sl_result port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) const;
+    sl_result port_set_stick(uint32_t port, uint32_t stick, const StickSettings* settings, uint64_t time_ns);
+    sl_result port_stick(uint32_t port, uint32_t stick, StickSettings* out) const;
+    sl_result port_set_trigger(uint32_t port, uint32_t trigger, const TriggerSettings* settings, uint64_t time_ns);
+    sl_result port_trigger(uint32_t port, uint32_t trigger, TriggerSettings* out) const;
     sl_result port_set_rumble_strength(uint32_t port, float strength);
     float port_rumble_strength(uint32_t port) const;
     // Devices added and not removed.

@@ -35,10 +35,5 @@ int sl_test_gx_frontend_c(void) {
     sl_gxf_channel_color(NULL, NULL, NULL, NULL, 0, color);
     if (color[0] != 0 || color[3] != 0)
         return 7;
-    sl_sampler_desc sampler;
-    sampler.lod_bias = 1.0f;
-    sl_gxf_sampler(NULL, &sampler);
-    if (sampler.lod_bias != 0.0f || sampler.wrap_u != SL_WRAP_REPEAT)
-        return 8;
     return 0;
 }

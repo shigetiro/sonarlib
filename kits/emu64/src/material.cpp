@@ -662,7 +662,7 @@ int sl_emu64_material(sl_emu64_materials* m, uint32_t draw, uint32_t tile, sl_em
 void sl_emu64_materials_frame(sl_emu64_materials* m) {
     if (!m)
         return;
-    sl_material_cache_frame(m->cache);
+    sl_material_cache_advance(m->cache);
     m->last_valid = false;
 }
 

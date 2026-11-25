@@ -396,7 +396,7 @@ void sl_frame_snap_all(sl_frame* frame) {
         r->snap_all(frame);
 }
 
-sl_result sl_xform_forget(uint64_t owner) {
+sl_result sl_owner_forget(uint64_t owner) {
     Use r;
     return r ? r->forget(owner) : SL_ERROR_NOT_INITIALIZED;
 }
@@ -423,14 +423,14 @@ uint64_t sl_render_frame_hash(void) {
     return r ? r->frame_hash() : 0;
 }
 
-sl_result sl_render_read_pixels(void* out, uint32_t row_bytes) {
+sl_result sl_render_read_pixels(void* out, size_t capacity, uint32_t row_bytes) {
     Use r;
-    return r ? r->read_pixels(out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
+    return r ? r->read_pixels(out, capacity, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
-sl_result sl_render_read_motion(void* out, uint32_t row_bytes) {
+sl_result sl_render_read_motion(void* out, size_t capacity, uint32_t row_bytes) {
     Use r;
-    return r ? r->read_motion(out, row_bytes) : SL_ERROR_NOT_INITIALIZED;
+    return r ? r->read_motion(out, capacity, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_wait_gpu(uint64_t* gpu_ns) {
@@ -483,7 +483,7 @@ sl_result sl_render_get_target_layout(sl_target_layout* out) {
     return r ? r->target_layout(out) : SL_ERROR_NOT_INITIALIZED;
 }
 
-float sl_render_widening(void) {
+float sl_render_get_widening(void) {
     Use r;
     return r ? r->widening() : 1.0f;
 }
@@ -503,7 +503,7 @@ int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
     return 1;
 }
 
-sl_anchor sl_view_wide_anchor(const sl_view_desc* view, uint32_t width) {
+sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width) {
     if (!view || !width)
         return SL_ANCHOR_CENTER;
     // An orthographic projection's clip w is the same everywhere.
@@ -588,7 +588,7 @@ void sl_texture_set_pack(sl_texture texture, uint64_t pack) {
         r->texture_set_pack(texture, pack);
 }
 
-uint32_t sl_texture_pack_generation(void) { return render::texture_pack_generation(); }
+uint32_t sl_texture_get_pack_generation(void) { return render::texture_pack_generation(); }
 
 void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t count) {
     if (!names || render::classes_names_generation() == 0)
@@ -597,7 +597,7 @@ void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t
         r->texture_set_names(texture, names, count);
 }
 
-uint32_t sl_texture_names_generation(void) { return render::classes_names_generation(); }
+uint32_t sl_texture_get_names_generation(void) { return render::classes_names_generation(); }
 
 void sl_render_set_hidden_classes(uint32_t mask) { render::classes_set_hidden(mask); }
 

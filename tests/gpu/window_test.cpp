@@ -111,7 +111,7 @@ sl_window virtual_window(uint32_t width, uint32_t height) {
 class Pixels {
   public:
     Pixels(sl_window window, uint32_t width, uint32_t height) : width_(width), data_(size_t{width} * height * 4) {
-        REQUIRE_EQ(sl_window_read_pixels(window, data_.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_window_read_pixels(window, data_.data(), data_.size(), 0), SL_OK);
     }
     Rgba at(uint32_t x, uint32_t y) const {
         const uint8_t* p = data_.data() + (size_t{y} * width_ + x) * 4;
@@ -277,7 +277,7 @@ TargetSize target_size() {
 std::vector<uint8_t> target_pixels() {
     const TargetSize s = target_size();
     std::vector<uint8_t> pixels(size_t{s.width} * s.height * 4);
-    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
     return pixels;
 }
 
@@ -404,7 +404,7 @@ TEST_CASE("gpu window: the 2D layer draws over the main target at the window's r
 
     // The main target holds none of it.
     uint8_t target[size * size * 4];
-    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(target, sizeof target, 0), SL_OK);
     const uint8_t* middle = target + (size_t{8} * size + 8) * 4;
     CHECK(near({middle[0], middle[1], middle[2], middle[3]}, {255, 0, 0, 255}));
 
@@ -540,7 +540,7 @@ TEST_CASE("gpu window: the post chain scales the main target into the letterbox 
     REQUIRE_EQ(sl_render_set_post(nullptr), SL_OK);
     CHECK(shown(edge) == bilinear);
     uint8_t target[size * size * 4];
-    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(target, sizeof target, 0), SL_OK);
     const uint8_t* white = target + (size_t{8} * size + 5) * 4;
     CHECK(near({white[0], white[1], white[2], white[3]}, {255, 255, 255, 255}));
     const uint8_t* black = target + (size_t{8} * size + 6) * 4;
@@ -645,7 +645,7 @@ TEST_CASE("gpu window: SMAA blends a staircase's steps and leaves the rest, at b
     stairs.show(window);
     CHECK(Pixels(window, size, size) == hard);
     uint8_t target[size * size * 4];
-    REQUIRE_EQ(sl_render_read_pixels(target, 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(target, sizeof target, 0), SL_OK);
     CHECK_EQ(target[(size_t{9} * size + 9) * 4], 0);
 }
 
@@ -1051,10 +1051,10 @@ TEST_CASE("gpu window: the widening follows the bound window") {
     Library lib;
     Library::start_render_at(640, 480);
     const sl_window window = virtual_window(1280, 720);
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
     // From the bind, before the window's first frame and any present: 16:9's 854 columns.
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
-    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 854.0f / 640.0f);
     const Middle scene;
     const auto finish = [&] {
         scene.submit();
@@ -1063,27 +1063,27 @@ TEST_CASE("gpu window: the widening follows the bound window") {
     };
     // A new size is the widening's as the window's next frame begins, before that frame's present: 21:9's 1120.
     REQUIRE_EQ(sl_window_set_size(window, 1680, 720), SL_OK);
-    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 854.0f / 640.0f);
     REQUIRE(sl_window_frame_begin(window) != 0);
-    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 1120.0f / 640.0f);
     finish();
     // sonar.video.widescreen is its off switch, read as a frame begins.
     const sl_setting widescreen = sl_settings_find("sonar.video.widescreen");
     REQUIRE(widescreen.id != 0);
     REQUIRE_EQ(sl_settings_set_bool(widescreen, 0), SL_OK);
-    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 1120.0f / 640.0f);
     REQUIRE(sl_window_frame_begin(window) != 0);
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
     finish();
     REQUIRE_EQ(sl_settings_set_bool(widescreen, 1), SL_OK);
     REQUIRE(sl_window_frame_begin(window) != 0);
-    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 1120.0f / 640.0f);
     finish();
     // The window gone, it is the display the target followed last and keeps, until an aspect is asked.
     sl_window_destroy(window);
-    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 1120.0f / 640.0f);
     REQUIRE_EQ(sl_render_set_aspect(4, 3), SL_OK);
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
 }
 
 TEST_CASE("gpu window: following refuses the explicit calls") {

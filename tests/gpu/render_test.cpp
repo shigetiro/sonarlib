@@ -88,7 +88,7 @@ class Library {
 class Pixels {
   public:
     explicit Pixels(uint32_t scale = 1) : scale_(scale), data_(size_t{size} * size * scale * scale * 4) {
-        REQUIRE_EQ(sl_render_read_pixels(data_.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(data_.data(), data_.size(), 0), SL_OK);
     }
     // Logical pixel (x, y), from the top-left: the target's pixel at its top-left corner.
     Rgba at(uint32_t x, uint32_t y) const {
@@ -200,9 +200,17 @@ TEST_CASE("gpu render: the main target is black until a present, then the view's
     const Pixels unclear;
     CHECK_PIXEL(unclear, 32, 32, 0, 0, 0, 255);
 
-    uint8_t small[4];
-    CHECK_EQ(sl_render_read_pixels(nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_render_read_pixels(small, size * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+    // The pixels take (height - 1) rows at row_bytes and the last row's pixels; a buffer a byte short is refused.
+    std::vector<uint8_t> tight(size_t{size} * size * 4);
+    CHECK_EQ(sl_render_read_pixels(nullptr, 0, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_read_pixels(tight.data(), tight.size(), size * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_read_pixels(tight.data(), tight.size() - 1, 0), SL_ERROR_INVALID_ARGUMENT);
+    std::vector<uint8_t> wide(size_t{size - 1} * size * 8 + size * 4);
+    CHECK_EQ(sl_render_read_pixels(wide.data(), wide.size() - 1, size * 8), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_render_read_pixels(tight.data(), tight.size(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(wide.data(), wide.size(), size * 8), SL_OK);
+    for (uint32_t y = 0; y < size; ++y)
+        CHECK_EQ(std::memcmp(wide.data() + size_t{y} * size * 8, tight.data() + size_t{y} * size * 4, size * 4), 0);
 }
 
 TEST_CASE("gpu render: counter-clockwise faces are front faces, culled as the material says") {
@@ -526,7 +534,7 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
         std::vector<float> motion(size_t{size} * size * 2);
         // Motion at pixel (x, y): the last present's place less this one's.
         const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
-            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
             const float* m = &motion[(size_t{y} * size + x) * 2];
             return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
         };
@@ -616,7 +624,7 @@ TEST_CASE("gpu render: particles face the view and blend each from its own previ
         const sl_material opaque = material();
         std::vector<float> motion(size_t{size} * size * 2);
         const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
-            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
             const float* m = &motion[(size_t{y} * size + x) * 2];
             return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
         };
@@ -869,14 +877,16 @@ TEST_CASE("gpu render: motion vectors follow each draw's transform and camera fr
     for (const sl_render_sink sink : {SL_RENDER_SINK_NULL, SL_RENDER_SINK_GPU}) {
         Library lib(sink);
         float none[2];
-        CHECK_EQ(sl_render_read_motion(none, 0), SL_ERROR_UNSUPPORTED);
+        CHECK_EQ(sl_render_read_motion(none, sizeof none, 0), SL_ERROR_UNSUPPORTED);
     }
     for (const uint32_t scale : {1u, 2u}) {
         Library lib(SL_RENDER_SINK_GPU, "", scale, SL_RENDER_MOTION_VECTORS);
         const uint32_t side = size * scale;
         std::vector<float> motion(size_t{side} * side * 2);
-        CHECK_EQ(sl_render_read_motion(nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
-        CHECK_EQ(sl_render_read_motion(motion.data(), side * 8 - 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_read_motion(nullptr, 0, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), side * 8 - 1),
+                 SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float) - 1, 0), SL_ERROR_INVALID_ARGUMENT);
         // Motion at logical pixel (x, y), in the target's pixels.
         const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
             const float* m = &motion[(size_t{y * scale} * side + x * scale) * 2];
@@ -903,14 +913,14 @@ TEST_CASE("gpu render: motion vectors follow each draw's transform and camera fr
         // The first present has no history: nothing moves.
         submit({-0.5f, 0.0f, 0.0f}, {0.5f, -0.5f, 0.0f}, 0.0f, false);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         CHECK(moved(16, 32, 0.0f, 0.0f));
 
         // Halfway to (0.5, 0.5) the quad is at pixel (32, 24), from (16, 32) at the last present. The blended quad
         // writes none, so where it is shows the clear's.
         submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.0f, false);
         REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(32, 24).r, 255);
         CHECK(moved(32, 24, -16.0f, 8.0f));
         CHECK(moved(32, 48, 0.0f, 0.0f));
@@ -920,14 +930,14 @@ TEST_CASE("gpu render: motion vectors follow each draw's transform and camera fr
         // The quad stays and the camera pans right by half the view: shown at (32, 16), from (32, 24).
         submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, false);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(32, 16).r, 255);
         CHECK(moved(32, 16, 0.0f, 8.0f));
 
         // A snapped quad has no history, and the camera stood still.
         submit({0.0f, -0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, true);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(16, 48).r, 255);
         CHECK(moved(16, 48, 0.0f, 0.0f));
         CHECK(moved(32, 16, 0.0f, 0.0f));
@@ -1167,8 +1177,8 @@ TEST_CASE("gpu render: the render scale multiplies the main target, viewports an
         CHECK_EQ(h, size * scale);
         present_quadrants();
         pixels.resize(size_t{w} * h * 4);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
-        CHECK_EQ(sl_render_read_pixels(pixels.data(), w * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        CHECK_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), w * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
         return sl_render_frame_hash();
     };
     std::vector<uint8_t> one, three;
@@ -1223,7 +1233,7 @@ TEST_CASE("gpu render: a new render scale applies at the next present, copy targ
         CHECK_EQ(w, size * scale);
         CHECK_EQ(h, size * scale);
         std::vector<uint8_t> pixels(size_t{w} * h * 4);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
         return pixels;
     };
     // The copy target drawn over the whole target, a texel to a logical pixel.
@@ -1324,7 +1334,7 @@ class Target {
     Target() {
         REQUIRE_EQ(sl_render_get_target_size(&width_, &height_), SL_OK);
         data_.resize(size_t{width_} * height_ * 4);
-        REQUIRE_EQ(sl_render_read_pixels(data_.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(data_.data(), data_.size(), 0), SL_OK);
     }
     uint32_t width() const { return width_; }
     const std::vector<uint8_t>& bytes() const { return data_; }
@@ -1531,8 +1541,8 @@ TEST_CASE("gpu render: order-independent draws, drawn as instances, look and mov
         REQUIRE_EQ(w, 2 * size);
         pixels.resize(size_t{w} * h * 4);
         motion.resize(size_t{w} * h * 2);
-        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
     };
     std::vector<uint8_t> in_order, batched;
     std::vector<float> in_order_motion, batched_motion;
@@ -1590,7 +1600,7 @@ std::vector<uint8_t> target_pixels() {
     uint32_t w = 0, h = 0;
     REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
     std::vector<uint8_t> data(size_t{w} * h * 4);
-    REQUIRE_EQ(sl_render_read_pixels(data.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(data.data(), data.size(), 0), SL_OK);
     return data;
 }
 
@@ -1657,8 +1667,8 @@ TEST_CASE("gpu render: a mesh with joints draws each vertex by its joint's trans
         for (const float alpha : {0.0f, 0.5f, 1.0f}) {
             REQUIRE_EQ(sl_render_present(alpha), SL_OK);
             Shown s{std::vector<uint8_t>(size_t{size} * size * 4), std::vector<float>(size_t{size} * size * 2)};
-            REQUIRE_EQ(sl_render_read_pixels(s.pixels.data(), 0), SL_OK);
-            REQUIRE_EQ(sl_render_read_motion(s.motion.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_pixels(s.pixels.data(), s.pixels.size(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(s.motion.data(), s.motion.size() * sizeof(float), 0), SL_OK);
             shown.push_back(std::move(s));
         }
         return shown;
@@ -1738,7 +1748,7 @@ TEST_CASE("gpu render: order-independent draws by joints, drawn as instances, lo
         pixels = target_pixels();
         if (render_flags & SL_RENDER_MOTION_VECTORS) {
             motion.resize(pixels.size() / 2);
-            REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         }
     };
     for (const uint32_t render_flags : {0u, SL_RENDER_MOTION_VECTORS}) {
@@ -3235,7 +3245,7 @@ TEST_CASE("gpu render: motion vectors below the render scale are in the drawn re
     // From logical (16, 32) to (48, 16), at 1.5 pixels a logical pixel drawn (24, 48) to (72, 24).
     const uint32_t side = size * 2;
     std::vector<float> motion(size_t{side} * side * 2);
-    REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
     const auto moved = [&](uint32_t x, uint32_t y, float mx, float my) {
         const float* m = &motion[(size_t{y} * side + x) * 2];
         return std::fabs(m[0] - mx) < 0.05f && std::fabs(m[1] - my) < 0.05f;
@@ -3482,16 +3492,16 @@ TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init to
 
 TEST_CASE("gpu render: the widening follows the aspect asked") {
     Library640 lib;
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
     // From the call, before any present: the display the frames recorded now will show on.
     REQUIRE_EQ(sl_render_set_aspect(16, 9), SL_OK);
-    CHECK_EQ(sl_render_widening(), 854.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 854.0f / 640.0f);
     REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK);
-    CHECK_EQ(sl_render_widening(), 1120.0f / 640.0f);
+    CHECK_EQ(sl_render_get_widening(), 1120.0f / 640.0f);
     REQUIRE_EQ(sl_render_set_aspect(4, 3), SL_OK);
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
     REQUIRE_EQ(sl_render_set_aspect(1, 1), SL_OK); // narrower than the logical size: never below 1
-    CHECK_EQ(sl_render_widening(), 1.0f);
+    CHECK_EQ(sl_render_get_widening(), 1.0f);
 }
 
 TEST_CASE("gpu render: the post chain is checked, and set at init too") {
@@ -3613,7 +3623,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
             REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
             const size_t at = out.size();
             out.resize(at + size_t{w} * h * 4);
-            REQUIRE_EQ(sl_render_read_pixels(out.data() + at, 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_pixels(out.data() + at, out.size() - at, 0), SL_OK);
         };
         for (const uint32_t scale : {1u, 2u}) {
             REQUIRE_EQ(sl_render_set_scale(scale), SL_OK);
@@ -3753,7 +3763,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
-    REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
     const float* m = &motion[(size_t{32} * size + 32) * 2];
     CHECK(std::fabs(m[0] + 16.0f) < 0.05f);
     CHECK(std::fabs(m[1]) < 0.05f);
@@ -4012,7 +4022,7 @@ TEST_CASE("gpu render: the samples change at a present, to what a library starte
             if (asked && x < 0.0f)
                 REQUIRE_EQ(sl_render_set_samples(asked), SL_OK);
         }
-        REQUIRE_EQ(sl_render_read_motion(out.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(out.data(), out.size() * sizeof(float), 0), SL_OK);
         return out;
     };
     const std::vector<float> changed = motion(0, 4), four = motion(4, 0);
@@ -4500,7 +4510,7 @@ TEST_CASE("gpu render: a batch past one push's instance limits is one call, each
         grid(3.0f);
         CHECK(present_adds({200, 1, 1, 1, 0, 2, 0}));
         std::vector<float> motion(size_t{size} * size * 2);
-        REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_motion(motion.data(), motion.size() * sizeof(float), 0), SL_OK);
         {
             const Pixels p;
             for (uint32_t i = 0; i < 200; ++i) {

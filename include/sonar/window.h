@@ -264,12 +264,12 @@ typedef struct sl_frame_record {
     uint32_t reserved;
 } sl_frame_record;
 
-/* Reads the image a virtual window showed at its latest present into out: pixel_height rows of pixel_width RGBA8
-   pixels, top row first, row_bytes apart (0: pixel_width * 4). Black before the first present, and for presents
-   without a GPU device. Waits for the GPU: for tests and goldens. SL_ERROR_UNSUPPORTED for a window that is not
-   virtual, SL_ERROR_INVALID_ARGUMENT for a stale window, a null out or row_bytes below pixel_width * 4. Main
-   thread. */
-SL_API sl_result sl_window_read_pixels(sl_window window, void* out, uint32_t row_bytes);
+/* Reads the image a virtual window showed at its latest present into out, capacity bytes: pixel_height rows of
+   pixel_width RGBA8 pixels, top row first, row_bytes apart (0: pixel_width * 4), in (pixel_height - 1) * row_bytes +
+   pixel_width * 4 bytes. Black before the first present, and for presents without a GPU device. Waits for the GPU:
+   for tests and goldens. SL_ERROR_UNSUPPORTED for a window that is not virtual, SL_ERROR_INVALID_ARGUMENT for a stale
+   window, a null out, row_bytes below pixel_width * 4 or a capacity below the pixels'. Main thread. */
+SL_API sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
 
 /* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
    returns how many it wrote. Main thread. */

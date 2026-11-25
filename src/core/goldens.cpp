@@ -304,7 +304,7 @@ sl_result capture_window(Goldens& g, uint64_t frame, const uint32_t* scenes, siz
     if (result == SL_OK && !g.pixels.resize(size_t{info.pixel_width} * info.pixel_height * 4))
         return SL_ERROR_OUT_OF_MEMORY;
     if (result == SL_OK)
-        result = sl_window_read_pixels(g.display, g.pixels.data(), 0);
+        result = sl_window_read_pixels(g.display, g.pixels.data(), g.pixels.size(), 0);
     if (result != SL_OK) {
         SL_ERROR("goldens", "frame %llu: the display's window picture failed: %s",
                  static_cast<unsigned long long>(frame), sl_result_string(result));
@@ -350,7 +350,7 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
     const uint32_t out_width = (shown.width + layout.added_columns) * scale;
     if (!g.pixels.resize(size_t{width} * height * 4))
         return SL_ERROR_OUT_OF_MEMORY;
-    if ((result = sl_render_read_pixels(g.pixels.data(), 0)) != SL_OK) {
+    if ((result = sl_render_read_pixels(g.pixels.data(), g.pixels.size(), 0)) != SL_OK) {
         SL_ERROR("goldens", "frame %llu: the read back failed: %s", static_cast<unsigned long long>(frame),
                  sl_result_string(result));
         return result;

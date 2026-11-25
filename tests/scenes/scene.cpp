@@ -175,7 +175,7 @@ Image draw_native(const Backend& backend, uint32_t scale, void (*draw)(), Native
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
         draw();
-        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), actual.rgba.size(), 0), SL_OK);
         sl_render_stats stats{};
         sl_render_get_stats(&stats);
         if (native)
@@ -285,7 +285,7 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
         {
             Library lib(backend.backend, scale);
             draw();
-            REQUIRE_EQ(sl_render_read_pixels(general.rgba.data(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_pixels(general.rgba.data(), general.rgba.size(), 0), SL_OK);
         }
         if (general.rgba != actual.rgba) {
             save_png((out + ".native.png").c_str(), actual);
@@ -315,7 +315,7 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
         Library lib(backend.backend, scale);
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         draw();
-        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), 0), SL_OK);
+        REQUIRE_EQ(sl_render_read_pixels(actual.rgba.data(), actual.rgba.size(), 0), SL_OK);
     }
 #endif
     check(name, backend, tolerance, actual);
@@ -347,7 +347,7 @@ Image show(const Backend& backend, void (*draw)(), uint32_t window_width, uint32
     REQUIRE(sl_window_frame_begin(window) != 0);
     draw();
     REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
-    REQUIRE_EQ(sl_window_read_pixels(window, actual.rgba.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_window_read_pixels(window, actual.rgba.data(), actual.rgba.size(), 0), SL_OK);
     if (samples)
         REQUIRE_EQ(sl_render_get_samples(samples), SL_OK);
     return actual;

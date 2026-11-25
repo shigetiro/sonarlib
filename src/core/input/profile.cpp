@@ -61,8 +61,8 @@ constexpr sl_input_binding gc_bindings[] = {
 };
 static_assert(sizeof gc_bindings / sizeof gc_bindings[0] <= SL_INPUT_MAX_BINDINGS);
 
-constexpr sl_input_stick_settings default_stick = {0.08f, 0.95f, 0, 0, 0, 0};
-constexpr sl_input_trigger_settings default_trigger = {0.03f, 0.95f, 1.0f};
+constexpr StickSettings default_stick = {0.08f, 0.95f, 0, 0, 0, 0};
+constexpr TriggerSettings default_trigger = {0.03f, 0.95f, 1.0f};
 
 // Dolphin's averages of genuine controllers, as fractions of the converter's 127 counts.
 constexpr double gc_main_radius = 0.7937125 * 127.0;
@@ -148,7 +148,7 @@ int32_t round_half_away(double v) noexcept {
     return static_cast<int32_t>(r);
 }
 
-void apply_stick_deadzone(const sl_input_stick_settings& settings, double& x, double& y) noexcept {
+void apply_stick_deadzone(const StickSettings& settings, double& x, double& y) noexcept {
     const double m = std::sqrt(x * x + y * y);
     const double scaled = rescale(m, settings.deadzone, settings.saturation);
     if (scaled == 0.0 || !(m > 0.0)) {
@@ -159,7 +159,7 @@ void apply_stick_deadzone(const sl_input_stick_settings& settings, double& x, do
     y = y / m * scaled;
 }
 
-double apply_trigger_deadzone(const sl_input_trigger_settings& settings, double t) noexcept {
+double apply_trigger_deadzone(const TriggerSettings& settings, double t) noexcept {
     return rescale(t, settings.deadzone, settings.saturation);
 }
 
@@ -196,7 +196,7 @@ int32_t stick_counts_to_value(const StickDesc& stick, int32_t counts, int32_t or
     return static_cast<int32_t>(s - origin);
 }
 
-void quantize_stick(const StickDesc& stick, const sl_input_stick_settings& settings, double x, double y, int32_t& out_x,
+void quantize_stick(const StickDesc& stick, const StickSettings& settings, double x, double y, int32_t& out_x,
                     int32_t& out_y) noexcept {
     gate_stick(settings.octagonal_gate != 0, x, y);
     const int32_t cx = round_half_away(x * stick.radius);

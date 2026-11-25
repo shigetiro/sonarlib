@@ -301,7 +301,7 @@ bool Recorder::describe(const sl_mat34& camera, const float (&p)[4][4], uint8_t 
         return false;
     // On a wider display a perspective view of the whole frame shows more of its scene, and every other view is
     // laid out against the frame.
-    d.anchor = sl_view_wide_anchor(&d, frame_width);
+    d.anchor = sl_view_default_anchor(&d, frame_width);
     return true;
 }
 

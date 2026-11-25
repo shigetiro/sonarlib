@@ -269,7 +269,7 @@ TEST_CASE("gpu goldens: each scene is its first matching frame, read back before
     game.join();
     // The scenes' last frame is still the main target: the PPM is its crop, byte for byte.
     std::vector<uint8_t> pixels(size_t{size} * size * 4);
-    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
     sl_goldens_close();
 
     REQUIRE_EQ(game.submitted.size(), size_t{8});
@@ -362,7 +362,7 @@ TEST_CASE("gpu goldens: a goldens run draws with specialized shaders") {
     CHECK_EQ(stats().draws_specialized, run.draws_specialized);
     CHECK_EQ(stats().draws, run.draws + 1);
     std::vector<uint8_t> pixels(size_t{size} * size * 4);
-    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
     std::string crop;
     for (uint32_t y = 0; y < shown.height; ++y)
         for (uint32_t x = 0; x < shown.width; ++x)

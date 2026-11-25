@@ -198,7 +198,7 @@ class Fixture {
     }
 
     // emu64_init, a task recorded into a frame, submitted and presented into r: at alpha 1, the frame as recorded.
-    // widening is the display's, which the kit takes from sl_render_widening: 1 on the null sink.
+    // widening is the display's, which the kit takes from sl_render_get_widening: 1 on the null sink.
     emu64::RecordCounts record(const Gfx* list, sl_resolved_frame& r, float alpha = 1.0f, float widening = 1.0f) {
         sl_emu64_materials_reset(materials);
         sl_emu64_textures_reset(textures);
@@ -597,13 +597,13 @@ TEST_CASE(
 
     // Forgetting owner 7 forgets its own transforms, 0 and 3, and not its part's; forgetting the part forgets 1 and 2.
     check_counts(f.record(parts.data(), r));
-    REQUIRE_EQ(sl_xform_forget(7), SL_OK);
+    REQUIRE_EQ(sl_owner_forget(7), SL_OK);
     check_counts(f.record(parts.data(), r, 0.5f));
     REQUIRE_EQ(r.xform_count, 4u);
     const uint8_t owner_forgot[4] = {SL_SNAP_FORGET, SL_SNAP_NONE, SL_SNAP_NONE, SL_SNAP_FORGET};
     for (uint32_t i = 0; i < 4; ++i)
         CHECK_EQ(r.snaps[i], owner_forgot[i]);
-    REQUIRE_EQ(sl_xform_forget(p3), SL_OK);
+    REQUIRE_EQ(sl_owner_forget(p3), SL_OK);
     check_counts(f.record(parts.data(), r, 0.5f));
     const uint8_t part_forgot[4] = {SL_SNAP_NONE, SL_SNAP_FORGET, SL_SNAP_FORGET, SL_SNAP_NONE};
     for (uint32_t i = 0; i < 4; ++i)
@@ -1310,7 +1310,7 @@ TEST_CASE("kit emu64 record: instances' and frame meshes' texture matrices take 
     CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_NONE});
 
     // Forgetting owner 7 forgets its texture matrices, the frame meshes' with the instances', and not owner 8's.
-    REQUIRE_EQ(sl_xform_forget(7), SL_OK);
+    REQUIRE_EQ(sl_owner_forget(7), SL_OK);
     check_counts(f.record(list.data(), r, 0.5f));
     REQUIRE_EQ(r.draw_count, 8u);
     for (uint32_t d = 0; d < 8; ++d) {

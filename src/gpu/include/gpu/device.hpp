@@ -262,6 +262,12 @@ ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_se
 // Reads a texture region back to CPU memory, row by row at out_row_bytes apart (0: tightly packed), waiting for
 // the GPU with a fence. Stalls: for tests and Exact-tier synchronous reads.
 sl_result read_texture(Device& device, const TextureRegion& region, void* out, uint32_t out_row_bytes);
+// The bytes such a read of width by height pixels, pixel_bytes each, writes at row_bytes apart (0: tightly packed):
+// each row but the last at row_bytes, and the last row's pixels.
+inline size_t read_bytes(uint32_t width, uint32_t height, uint32_t pixel_bytes, uint32_t row_bytes) {
+    const size_t pixels = size_t{width} * pixel_bytes;
+    return height ? (size_t{height} - 1) * (row_bytes ? row_bytes : pixels) + pixels : 0;
+}
 // Reads a buffer region back to CPU memory the same way.
 sl_result read_buffer(Device& device, const BufferRegion& region, void* out);
 

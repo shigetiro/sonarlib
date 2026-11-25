@@ -432,7 +432,7 @@ TEST_CASE("gpu measure: open turns specialized shaders on") {
     CHECK_EQ(render.draws_unspecialized, uint64_t{0});
     CHECK_EQ(render.pipelines_specialized, 1u);
     std::vector<uint8_t> pixels(size_t{size} * size * 4);
-    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
     const uint8_t* middle = &pixels[(size_t{size / 2} * size + size / 2) * 4];
     CHECK_EQ(middle[0], 255);
     CHECK_EQ(middle[1], 128);
@@ -501,7 +501,7 @@ TEST_CASE("gpu measure: frames presented at the display's times in their ticks, 
     // The last present, display time 23, is at alpha 7/12 of tick 9: the strip blended from 32 to 36 pixels has its
     // left edge at 34.33, so of its middle row pixel 33 is black, 34 and 41 lit, and 42 black.
     std::vector<uint8_t> pixels(size_t{size} * size * 4);
-    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
     const auto red = [&](uint32_t x) { return pixels[(size_t{size / 2} * size + x) * 4]; };
     CHECK_EQ(red(33), 0);
     CHECK(red(34) > 128);

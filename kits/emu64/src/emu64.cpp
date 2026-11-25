@@ -117,7 +117,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     sl_emu64_stats& s = emu->stats;
     // The marks queued: the forgets, then the owner snaps, then the snap-all.
     for (const uint64_t owner : emu->forgets)
-        if (sl_xform_forget(owner) != SL_OK)
+        if (sl_owner_forget(owner) != SL_OK)
             ++s.refused;
     emu->forgets.clear();
     for (const uint64_t owner : emu->snaps)
@@ -138,7 +138,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
 
     // emu64_taskstart.
     Recorder recorder(frame, emu->textures.textures);
-    recorder.set_widening(sl_render_widening());
+    recorder.set_widening(sl_render_get_widening());
     recorder.set_memory(emu->memory, emu->memory_user);
     if (emu->clears)
         recorder.set_clear(emu->clear_color, emu->clear_depth);
@@ -167,7 +167,7 @@ void sl_emu64_forget(sl_emu64* emu, uint64_t owner) {
     if (!emu || owner == 0)
         return;
     // An owner the queue cannot hold is forgotten at once.
-    if (!emu->forgets.push_back(owner) && sl_xform_forget(owner) != SL_OK)
+    if (!emu->forgets.push_back(owner) && sl_owner_forget(owner) != SL_OK)
         ++emu->stats.refused;
 }
 

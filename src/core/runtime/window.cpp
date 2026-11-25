@@ -6,6 +6,7 @@
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
+#include <gpu/device.hpp>
 #include <gpu/types.hpp>
 #include <platform/platform.hpp>
 
@@ -1713,7 +1714,7 @@ uint32_t WindowSystem::frame_records(sl_window window, sl_frame_record* out, uin
     return w ? w->pacer.records(out, capacity) : 0;
 }
 
-sl_result WindowSystem::read_pixels(sl_window window, void* out, uint32_t row_bytes) {
+sl_result WindowSystem::read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes) {
     Window* w = windows_.get(window);
     if (!w || !out)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -1722,7 +1723,7 @@ sl_result WindowSystem::read_pixels(sl_window window, void* out, uint32_t row_by
     const uint32_t tight = w->width * 4;
     if (row_bytes == 0)
         row_bytes = tight;
-    if (row_bytes < tight)
+    if (row_bytes < tight || capacity < gpu::read_bytes(w->width, w->height, 4, row_bytes))
         return SL_ERROR_INVALID_ARGUMENT;
     if (w->swapchain.read_pixels(out, row_bytes))
         return SL_OK;

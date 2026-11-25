@@ -259,7 +259,7 @@ SL_API void sl_material_cache_destroy(sl_material_cache* cache);
    for a NULL desc or one sl_material_create refuses, which is not kept, so a later call tries again. */
 SL_API sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_desc* desc);
 /* Starts a new frame: materials nothing has found for 30 frames are released. Once per frame drawn. */
-SL_API void sl_material_cache_frame(sl_material_cache* cache);
+SL_API void sl_material_cache_advance(sl_material_cache* cache);
 
 /* Creates a texture. The zero handle when the module is stopped, the desc is invalid (a side of 0 or above 16384,
    an unknown format or flag, more levels than the sides halve to, no data, or a copy target of another format or
@@ -275,7 +275,7 @@ SL_API void sl_texture_release(sl_texture texture);
    or names is NULL. Give it as sl_texture_desc.pack. Game thread. */
 SL_API uint64_t sl_texture_pack_find(const char* const* names, uint32_t count);
 /* Gives a texture made before the packs in use were the packs' entry that replaces it, as sl_texture_desc.pack
-   gives one at a make: a texture cache looks up the textures it finds again after sl_texture_pack_generation
+   gives one at a make: a texture cache looks up the textures it finds again after sl_texture_get_pack_generation
    changed. The texture keeps its handle, so frames and their hashes do not change, and its replacement is drawn in
    its place from a later frame. Ignored for a copy target, for a texture that has an entry of the packs in use
    already, and while no pack is in use; 0 or an entry of packs no longer in use gives none, and counts the texture
@@ -284,20 +284,20 @@ SL_API void sl_texture_set_pack(sl_texture texture, uint64_t pack);
 /* 0 while no texture pack is in use, otherwise a number that changes whenever the packs in use change. A texture
    cache reads it at a miss, computing names only when it is not 0, and when it changes looks up again the textures
    it made before (sl_texture_set_pack). One atomic read. Any thread. */
-SL_API uint32_t sl_texture_pack_generation(void);
+SL_API uint32_t sl_texture_get_pack_generation(void);
 
 /* ---- Scene classes ------------------------------------------------------------------------------------------ */
 
 /* Gives a texture its names for the scene's classes: count names as sl_texture_pack_find takes them, Dolphin's, which
    formats/gx's texture cache computes. The first is the one the overlay's Classes page and a goldens run's classes
    show, and the first that a rule file rules gives the texture its rule, which its draws then have from the next frame
-   submitted. Ignored while classes are not wanted (sl_texture_names_generation is 0), for a released texture, and for a
-   NULL names. Game thread. */
+   submitted. Ignored while classes are not wanted (sl_texture_get_names_generation is 0), for a released texture, and
+   for a NULL names. Game thread. */
 SL_API void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t count);
 /* 0 while the scene's classes are not wanted, otherwise a number that changes when they start being wanted and when
    their rule files finish loading. A texture cache reads it at a miss, computing names only when it is not 0, and
    when it changes names again the textures it made before (sl_texture_set_names). One atomic read. Any thread. */
-SL_API uint32_t sl_texture_names_generation(void);
+SL_API uint32_t sl_texture_get_names_generation(void);
 
 SL_EXTERN_C_END
 

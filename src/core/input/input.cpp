@@ -382,8 +382,7 @@ uint32_t Input::port_bindings(uint32_t port, sl_input_binding* out, uint32_t cap
     return p->settings.binding_count;
 }
 
-sl_result Input::port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
-                                uint64_t time_ns) {
+sl_result Input::port_set_stick(uint32_t port, uint32_t stick, const StickSettings* settings, uint64_t time_ns) {
     MainPort* p = port_at(port);
     if (!p || !settings || !p->settings.profile || stick >= p->settings.profile->stick_count ||
         !valid_float_range(0.0f, 1.0f, settings->deadzone) || !valid_float_range(0.0f, 1.0f, settings->saturation) ||
@@ -398,7 +397,7 @@ sl_result Input::port_set_stick(uint32_t port, uint32_t stick, const sl_input_st
     return SL_OK;
 }
 
-sl_result Input::port_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out) const {
+sl_result Input::port_stick(uint32_t port, uint32_t stick, StickSettings* out) const {
     const MainPort* p = port_at(port);
     if (!p || !out || !p->settings.profile || stick >= p->settings.profile->stick_count)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -406,8 +405,7 @@ sl_result Input::port_stick(uint32_t port, uint32_t stick, sl_input_stick_settin
     return SL_OK;
 }
 
-sl_result Input::port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
-                                  uint64_t time_ns) {
+sl_result Input::port_set_trigger(uint32_t port, uint32_t trigger, const TriggerSettings* settings, uint64_t time_ns) {
     MainPort* p = port_at(port);
     if (!p || !settings || !p->settings.profile || trigger >= p->settings.profile->trigger_count ||
         !valid_float_range(0.0f, 1.0f, settings->deadzone) || !valid_float_range(0.0f, 1.0f, settings->saturation) ||
@@ -421,7 +419,7 @@ sl_result Input::port_set_trigger(uint32_t port, uint32_t trigger, const sl_inpu
     return SL_OK;
 }
 
-sl_result Input::port_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) const {
+sl_result Input::port_trigger(uint32_t port, uint32_t trigger, TriggerSettings* out) const {
     const MainPort* p = port_at(port);
     if (!p || !out || !p->settings.profile || trigger >= p->settings.profile->trigger_count)
         return SL_ERROR_INVALID_ARGUMENT;

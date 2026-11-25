@@ -180,7 +180,7 @@ void check_log(const fs::path& path) {
             continue;
         }
         Image actual{width, height, std::vector<uint8_t>(size_t{width} * height * 4)};
-        if (sl_render_read_pixels(actual.rgba.data(), 0) != SL_OK) {
+        if (sl_render_read_pixels(actual.rgba.data(), actual.rgba.size(), 0) != SL_OK) {
             fail(format("%s: the main target could not be read", label.c_str()));
             break;
         }

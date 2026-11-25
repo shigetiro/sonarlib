@@ -26,7 +26,7 @@ struct Counts {
 // A device-space direction at full deflection, angle counterclockwise from right with up positive (device y is
 // positive down), through deadzone, gate and quantization.
 Counts full(uint32_t stick, double degrees, bool octagonal = false) {
-    sl_input_stick_settings settings = gc().stick_defaults[stick];
+    StickSettings settings = gc().stick_defaults[stick];
     settings.octagonal_gate = octagonal ? 1 : 0;
     double x = std::cos(degrees * pi / 180.0);
     double y = -std::sin(degrees * pi / 180.0);
@@ -38,7 +38,7 @@ Counts full(uint32_t stick, double degrees, bool octagonal = false) {
 
 // A main-stick deflection of `magnitude` straight right, through the default deadzone.
 int32_t right(double magnitude) {
-    const sl_input_stick_settings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
+    const StickSettings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
     double x = magnitude, y = 0.0;
     apply_stick_deadzone(settings, x, y);
     Counts c{};
@@ -174,7 +174,7 @@ TEST_CASE("the stick deadzone applies in device space, before quantization") {
     CHECK_EQ(right(0.95), 101);
     CHECK_EQ(right(1.0), 101);
     // Radial: a diagonal whose components are each inside the deadzone is past it as a whole.
-    const sl_input_stick_settings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
+    const StickSettings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
     double x = 0.06, y = 0.06;
     apply_stick_deadzone(settings, x, y);
     CHECK(x > 0.0);
@@ -202,7 +202,7 @@ TEST_CASE("a calibrated origin shrinks one side of the range, as ClampS8 did") {
 
 TEST_CASE("triggers map travel onto 0..255") {
     const TriggerDesc& l = gc().triggers[SL_GC_TRIGGER_L];
-    const sl_input_trigger_settings& settings = gc().trigger_defaults[SL_GC_TRIGGER_L];
+    const TriggerSettings& settings = gc().trigger_defaults[SL_GC_TRIGGER_L];
     CHECK_EQ(l.click_bit, int8_t{SL_GC_BIT_L});
     CHECK_EQ(quantize_trigger(l, apply_trigger_deadzone(settings, 0.0)), 0);
     CHECK_EQ(quantize_trigger(l, apply_trigger_deadzone(settings, 0.02)), 0);

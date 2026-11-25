@@ -31,7 +31,7 @@ typedef enum sl_snap_cause {
     SL_SNAP_NONE = 0,      /* blended */
     SL_SNAP_UNMATCHED = 1, /* no id, or nothing with its id in the previous frame (a frame mesh: and its layout) */
     SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap, sl_owner_snap or SL_XF_SNAP */
-    SL_SNAP_FORGET = 3,    /* sl_xform_forget on its owner */
+    SL_SNAP_FORGET = 3,    /* sl_owner_forget on its owner */
     SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
     SL_SNAP_ALL = 5,       /* sl_frame_snap_all */
     SL_SNAP_DUPLICATE = 6, /* its id appears twice in one of the two frames */
@@ -148,7 +148,7 @@ SL_API sl_result sl_render_set_specialized_shaders(int on);
 SL_API sl_result sl_render_set_exact_materials(int on);
 /* Whether Dolphin's texture packs replace the game's textures, on or off; off at sl_render_init. On, a job finds the
    packs of the game's ID (sl_init_desc.game_id) in user:textures and indexes their files, and once it is done
-   sl_texture_pack_generation turns nonzero: a texture made with an entry (sl_texture_desc.pack) is drawn with its
+   sl_texture_get_pack_generation turns nonzero: a texture made with an entry (sl_texture_desc.pack) is drawn with its
    pack's file in its place, loaded off the game's thread, from the frame submitted after the load, at most 8 MiB of
    texels a frame. The replacement is drawn at the texture's size, so frames and their hashes do not change, and
    render-to-texture copies are never replaced. Off, or on with other packs, every texture is drawn as it is again from
@@ -173,7 +173,7 @@ SL_API sl_result sl_render_set_texture_packs(int on);
    from the frame its load is taken at, as with the setting off, and with its levels from a later frame, once they
    are made; where the device cannot sample its file's format, with its levels from the first. A draw that minifies
    one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
-   first level alone. A change while a pack is in use changes sl_texture_pack_generation, so its replacements load
+   first level alone. A change while a pack is in use changes sl_texture_get_pack_generation, so its replacements load
    again. Off, every texture is drawn as it is again. */
 SL_API sl_result sl_render_set_mipmaps(int on);
 /* Anisotropic filtering: 0 or 1 off, or 2, 4, 8 or 16 samples. On, each sampler a draw uses whose minifying or
@@ -358,16 +358,17 @@ SL_API sl_result sl_render_set_ui_scale(uint32_t percent);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_API sl_result sl_render_set_post(const sl_post_desc* post);
 
-/* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out: for each pixel of the
-   main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8). Each is how far the
-   surface the pixel shows moved back since the previous present: where it was, less where it is, in the target's
-   pixels, y down; below the ceiling, in the drawn region's pixels, at its top-left. Draws that blend nothing
-   and write color and depth write them; the rest leave them, and clears and pixels nothing drew have none (0, 0). A
-   transform without history (sl_resolved_frame) moves with its view's camera alone, and a view without history not at
-   all. Like sl_render_read_pixels, it waits for the GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU
-   that draws them, or on the null sink; SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 8;
-   SL_ERROR_IO when the GPU fails. Main thread. */
-SL_API sl_result sl_render_read_motion(void* out, uint32_t row_bytes);
+/* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out, capacity bytes: for each
+   pixel of the main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8), in
+   (height - 1) * row_bytes + width * 8 bytes. Each is how far the surface the pixel shows moved back since the
+   previous present: where it was, less where it is, in the target's pixels, y down; below the ceiling, in the drawn
+   region's pixels, at its top-left. Draws that blend nothing and write color and depth write them; the rest leave
+   them, and clears and pixels nothing drew have none (0, 0). A transform without history (sl_resolved_frame) moves
+   with its view's camera alone, and a view without history not at all. Like sl_render_read_pixels, it waits for the
+   GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU that draws them, or on the null sink;
+   SL_ERROR_INVALID_ARGUMENT for a NULL out, row_bytes below width * 8 or a capacity below the vectors'; SL_ERROR_IO
+   when the GPU fails. Main thread. */
+SL_API sl_result sl_render_read_motion(void* out, size_t capacity, uint32_t row_bytes);
 
 /* Waits until the GPU has finished every present submitted. gpu_ns, when not NULL, receives the time from the latest
    present's submit to the end of the wait, on the host clock (sl_time_now_ns), or 0 before the first present: that

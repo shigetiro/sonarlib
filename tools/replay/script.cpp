@@ -7,6 +7,7 @@
 #include "input/stream.hpp"
 
 #include <sonar/base/hash.h>
+#include <sonar/version.h>
 
 #include <cstdio>
 #include <span>
@@ -515,9 +516,11 @@ std::string word(std::string_view s) { return s.empty() ? "-" : std::string(s); 
 
 void show_start(const input::RecordStart& start, std::string& out) {
     if (start.has_program)
-        out += "program api " + std::to_string(start.api_version) + " app " + word(start.app) + " port-version " +
-               word(start.port_version) + " package-version " + word(start.package_version) + " build-id " +
-               word(hex(start.build_id)) + "\n";
+        out += "program library " + std::to_string(SL_VERSION_GET_MAJOR(start.library_version)) + "." +
+               std::to_string(SL_VERSION_GET_MINOR(start.library_version)) + "." +
+               std::to_string(SL_VERSION_GET_PATCH(start.library_version)) + " app " + word(start.app) +
+               " port-version " + word(start.port_version) + " package-version " + word(start.package_version) +
+               " build-id " + word(hex(start.build_id)) + "\n";
     if (start.has_packages) {
         out += "packages " + std::to_string(start.package_count) + "\n";
         input::read_packages(

@@ -74,7 +74,6 @@ class Library {
   public:
     Library(uint32_t width, uint32_t height) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "oracle";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

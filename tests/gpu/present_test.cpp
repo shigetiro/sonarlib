@@ -171,7 +171,6 @@ TEST_CASE("gpu present: presents that keep failing are reported once and tried o
 
 TEST_CASE("gpu present: a window moves to a swapchain and back") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_window_init_desc window_init{};
@@ -237,7 +236,6 @@ TEST_CASE("gpu present: a window moves to a swapchain and back") {
 
 TEST_CASE("gpu present: sl_shutdown releases swapchains") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_window_init_desc window_init{};
@@ -265,7 +263,6 @@ TEST_CASE("gpu present: sl_shutdown releases swapchains") {
 // display's driver the window manager decides them, and a size it changes fails here.
 TEST_CASE("gpu present: the main target follows a platform window") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_window_init_desc window_init{};

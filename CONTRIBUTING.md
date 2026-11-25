@@ -58,8 +58,18 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   overlay is the one exception while it is shown, because RmlUi allocates as it lays out text.
 - **Booleans** in structs are `int32_t`. In a callback, the user pointer is the first argument.
 
-Before 1.0, a change to the public API or ABI is allowed in any minor release. It goes into the
-[changelog](CHANGELOG.md), with what callers have to change.
+## Versions and deprecation
+
+The version is the one in `project()` in the top `CMakeLists.txt`. The build writes it into `sonar/version.h`, the
+package's version file and the library itself.
+
+- **Before 1.0**, a change to the public API or ABI is allowed in any minor release. Patch releases keep both.
+- **From 1.0**, a minor release may add to the API but changes nothing callers already use. Only a major release
+  removes or changes something.
+- **Deprecation.** A name that is replaced keeps working, marked `SL_DEPRECATED("use sl_new_name")`, for at least one
+  minor release before it is removed. This starts with the first release.
+- **Changelog.** Every change to the API, the ABI, a file format or a command-line tool goes under `[Unreleased]` in
+  the [changelog](CHANGELOG.md), with what callers have to change.
 
 ## Third-party code
 

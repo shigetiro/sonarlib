@@ -34,7 +34,6 @@ class Library {
   public:
     explicit Library(uint32_t render_flags = 0) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "kit-emu64-record-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

@@ -46,7 +46,6 @@ bool on_rumble(void*, Uint16 low, Uint16) {
 
 void start() {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_window_init_desc desc{};

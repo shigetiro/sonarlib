@@ -404,7 +404,7 @@ TEST_CASE("show prints a recording worked by hand") {
     CHECK_AT(out == "version 2\n"
                     "ports 1\n"
                     "ticks 2 retraces 2 events 4\n"
-                    "program api 4096 app app port-version 1.0 package-version - build-id abcd\n"
+                    "program library 0.1.0 app app port-version 1.0 package-version - build-id abcd\n"
                     "packages 1\n"
                     "package game importer acgc 3 hash 0123456789abcdef\n"
                     "calendar year 2001 month 12 day 14 hour 12 minute 0 second 0 millisecond 0 microsecond 0 "

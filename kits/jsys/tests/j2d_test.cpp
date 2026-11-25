@@ -23,7 +23,6 @@ class Library {
   public:
     explicit Library(uint32_t max_views = 0, uint32_t max_frame_meshes = 0) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "kit-jsys-j2d-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -584,7 +583,6 @@ TEST_CASE("kit jsys j2d: NULLs, counts of lines it cannot draw and unknown blend
 
 TEST_CASE("kit jsys j2d: the object needs the render module") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);

@@ -42,7 +42,6 @@ class Library {
   public:
     explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, bool windows = false) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-goldens-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

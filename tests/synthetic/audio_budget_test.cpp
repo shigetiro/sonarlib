@@ -122,7 +122,6 @@ void measure(const char* name, sl_audio_tier tier, uint32_t output_rate, sl_audi
              const sl_audio_effect_desc& aux_a, const sl_audio_effect_desc* aux_b) {
     Run run;
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "audio-budget";
     init.log_level = SL_LOG_WARN;
     init.flags = SL_INIT_NO_LOG_FILE;

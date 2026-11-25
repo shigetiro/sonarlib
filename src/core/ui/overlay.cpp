@@ -354,8 +354,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         name->SetInnerRML(Rml::String(scratch_.view()));
     }
     if (Rml::Element* version = by_id("version")) {
-        std::snprintf(text, sizeof text, "sonarlib %d.%d.%d", SL_API_VERSION_MAJOR, SL_API_VERSION_MINOR,
-                      SL_API_VERSION_PATCH);
+        std::snprintf(text, sizeof text, "sonarlib %s", SL_VERSION_STRING);
         version->SetInnerRML(text);
     }
     std::snprintf(text, sizeof text, "<span class=\"icon\">%s</span>Undo changes", icon::undo);

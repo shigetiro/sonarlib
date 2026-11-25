@@ -28,7 +28,6 @@ class Library {
   public:
     explicit Library(const Limits& limits) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "kit-jsys-font-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

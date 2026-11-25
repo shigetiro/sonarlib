@@ -13,8 +13,32 @@ The first release, 0.2.0. Earlier development was not released.
 
 - `CONTRIBUTING.md`, this changelog and `.editorconfig`.
 - An SPDX license identifier at the top of every source file.
+- `sonar/version.h`, generated from the project's version: `SL_VERSION_MAJOR`, `SL_VERSION_MINOR`, `SL_VERSION_PATCH`,
+  `SL_VERSION_STRING`, `SL_VERSION`, `SL_MAKE_VERSION`, the `SL_VERSION_GET_*` macros and `SL_VERSION_AT_LEAST`.
+- `sl_get_version` and `sl_get_version_string`: the version of the library a program runs on.
+- `sl_init_versioned`, which takes the version of the caller's headers. `sl_init` is now a macro that passes
+  `SL_VERSION` to it.
+- `SL_DEPRECATED(message)`, which marks a declaration deprecated.
+- The installed package installs the Dolphin SDK kit's headers and `sonar/version.h`.
 
 ### Changed
 
 - The README describes the library, its build and its use. The development notes and plans are no longer part of the
   repository.
+- `sl_init` refuses headers of another major version, of another minor version before 1.0, or of a newer minor
+  version from 1.0, with `SL_ERROR_VERSION_MISMATCH`. The check can no longer be skipped. Callers remove the
+  `api_version` line from their `sl_init_desc`.
+- `sl_replay_info.api_version` is now `library_version`, the `sl_get_version` of the library that recorded the
+  replay. The recording format is unchanged.
+- `sl-replay show` prints the recording library's version as `library 0.1.0`.
+- The installed package's version file accepts only the same minor version before 1.0, and the same major version
+  from 1.0, the rule `sl_init` applies.
+- On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
+  include `sonar/legacy_compiler.h`, which redefines `__declspec`, still import correctly.
+
+### Removed
+
+- `sl_init_desc.api_version`, `SL_API_VERSION`, `SL_API_VERSION_MAJOR`, `SL_API_VERSION_MINOR` and `sl_api_version`.
+  `sonar/version.h` and `sl_get_version` replace them.
+- The GX front end is no longer installed. Only sonarlib's own tests use it.
+- base's C++ headers are no longer installed; they were never part of the API.

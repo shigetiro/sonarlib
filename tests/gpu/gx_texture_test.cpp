@@ -40,7 +40,6 @@ class Library {
   public:
     explicit Library(const char* game_id = nullptr, const char* user_root = nullptr) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-gx-texture-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

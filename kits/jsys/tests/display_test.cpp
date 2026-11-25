@@ -20,7 +20,6 @@ class Fixture {
   public:
     explicit Fixture(uint32_t max_views = 0) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "kit-jsys-display-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

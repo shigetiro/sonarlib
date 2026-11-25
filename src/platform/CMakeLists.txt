@@ -11,6 +11,6 @@ endif()
 target_include_directories(sonar_platform
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
     # The input.h types the events carry; the backend calls nothing in core.
-    PRIVATE "${PROJECT_SOURCE_DIR}/include")
+    PRIVATE "${PROJECT_SOURCE_DIR}/include" "${SONAR_GENERATED_INCLUDE_DIR}")
 target_link_libraries(sonar_platform PUBLIC sonar::base)
 sl_target_defaults(sonar_platform)

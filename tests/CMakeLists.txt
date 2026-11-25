@@ -43,7 +43,7 @@ if(SONAR_PROFILE STREQUAL "GENERATE" AND NOT APPLE)
         "-DDIR=${SONAR_PROFILE_DIR}" "-DCOMPILER=${CMAKE_C_COMPILER_ID}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/unit/base/profile_exit_check.cmake")
 endif()
-sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar::core)
+sl_add_test(core_init TIER unit SOURCES unit/core/init_test.cpp unit/core/c_headers.c LIBRARIES sonar_core_internal)
 sl_add_test(core_time_source TIER unit SOURCES unit/core/time_source_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_tick_clock TIER unit SOURCES unit/core/tick_clock_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_retrace_clock TIER unit SOURCES unit/core/retrace_clock_test.cpp LIBRARIES sonar_core_internal)

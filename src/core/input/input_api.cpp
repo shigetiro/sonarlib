@@ -159,7 +159,7 @@ sl_result write_start_block(const sl_input_record_desc& desc, ByteBuffer& block,
         ProgramNames names;
         log_program(names);
         input::ByteWriter w(program);
-        w.varint(sl_api_version());
+        w.varint(sl_get_version());
         w.string(names.app);
         w.string(names.port_version);
         w.string(names.package_version);
@@ -272,16 +272,18 @@ void warn_other_program(const input::RecordStart& start) {
                                                : std::span<const uint8_t>{};
     const bool same_build = build.size() == start.build_id.size() &&
                             (build.empty() || std::memcmp(build.data(), start.build_id.data(), build.size()) == 0);
-    if (start.api_version == sl_api_version() && start.app == names.app && start.port_version == names.port_version &&
-        start.package_version == names.package_version && same_build)
+    if (start.library_version == sl_get_version() && start.app == names.app &&
+        start.port_version == names.port_version && start.package_version == names.package_version && same_build)
         return;
     SL_WARN(log_module,
-            "replay: recorded by %.*s %.*s (package %.*s, API %u%s); this is %s %s (package %s, API %u): it may play "
-            "differently",
+            "replay: recorded by %.*s %.*s (package %.*s, sonarlib %u.%u.%u%s); this is %s %s (package %s, sonarlib "
+            "%s): it may play differently",
             static_cast<int>(start.app.size()), start.app.data(), static_cast<int>(start.port_version.size()),
             start.port_version.data(), static_cast<int>(start.package_version.size()), start.package_version.data(),
-            start.api_version, same_build ? "" : ", another build", names.app, names.port_version,
-            names.package_version, sl_api_version());
+            unsigned{SL_VERSION_GET_MAJOR(start.library_version)},
+            unsigned{SL_VERSION_GET_MINOR(start.library_version)},
+            unsigned{SL_VERSION_GET_PATCH(start.library_version)}, same_build ? "" : ", another build", names.app,
+            names.port_version, names.package_version, sl_get_version_string());
 }
 
 // Input::replay_start's begin: checks the packages and the program, then turns the settings layer on with the
@@ -632,7 +634,7 @@ sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_repl
     out->port_count = head.port_count;
     if (start.has_program) {
         out->has_program = 1;
-        out->api_version = start.api_version;
+        out->library_version = start.library_version;
         copy_name(out->app, start.app);
         copy_name(out->port_version, start.port_version);
         copy_name(out->package_version, start.package_version);

@@ -26,8 +26,7 @@ static void write_page(void* user, sl_ui_writer* writer) {
 int sl_test_ui_c(void) {
     if (sl_ui_init(NULL) != SL_ERROR_NOT_INITIALIZED || sl_ui_is_initialized())
         return 1;
-    sl_init_desc init = {
-        .api_version = SL_API_VERSION, .app_name = "ui-c", .log_level = SL_LOG_WARN, .flags = SL_INIT_NO_LOG_FILE};
+    sl_init_desc init = {.app_name = "ui-c", .log_level = SL_LOG_WARN, .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&init) != SL_OK)
         return 2;
     sl_ui_desc bad = {.flags = 0x100u};

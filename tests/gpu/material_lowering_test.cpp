@@ -533,7 +533,6 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
     {
         const Library library(&native_hook);
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-material-lowering";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -1372,7 +1371,6 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     const OneCell grid(one_cell);
     const Library library(nullptr);
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "gpu-material-lowering";
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
@@ -1716,7 +1714,6 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     ShadowFrames out;
     const Library library(nullptr);
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "gpu-material-lowering";
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;

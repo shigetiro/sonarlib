@@ -98,7 +98,6 @@ class Library {
   public:
     explicit Library(const sl_ui_desc* desc = nullptr) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "ui-test";
         init.log_level = SL_LOG_WARN;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -561,7 +560,6 @@ TEST_CASE("the overlay reports its lifecycle errors") {
     CHECK_EQ(sl_ui_is_initialized(), 0);
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "ui-test";
     init.log_level = SL_LOG_WARN;
     init.flags = SL_INIT_NO_LOG_FILE;
@@ -1768,7 +1766,6 @@ TEST_CASE("the render interface flattens RmlUi's draws") {
 
 TEST_CASE("the overlay reads no files") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "ui-test";
     init.log_level = SL_LOG_WARN;
     init.flags = SL_INIT_NO_LOG_FILE;

@@ -51,7 +51,6 @@ class Library {
   public:
     Library() {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "audio-device-test";
         init.log_level = SL_LOG_WARN;
         init.flags = SL_INIT_NO_LOG_FILE;

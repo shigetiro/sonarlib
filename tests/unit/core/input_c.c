@@ -8,7 +8,7 @@ int sl_test_input_c(void) {
     sl_input_desc desc = {.port_count = 2, .keyboard_port = SL_INPUT_PORT_NONE};
     if (sl_input_init(&desc) != SL_ERROR_NOT_INITIALIZED || sl_input_is_initialized())
         return 4;
-    sl_init_desc init = {.api_version = SL_API_VERSION, .app_name = "input-c", .log_level = SL_LOG_WARN};
+    sl_init_desc init = {.app_name = "input-c", .log_level = SL_LOG_WARN};
     if (sl_init(&init) != SL_OK)
         return 1;
     /* An unknown profile: a value C can store in the enum, but C++ cannot. */

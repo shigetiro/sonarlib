@@ -125,7 +125,6 @@ void record(const Mat34* world, const sl_mesh* mesh, const Materials& set, uint3
 
 TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay within budget") {
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "render-budget";
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);

@@ -31,23 +31,31 @@ char app_name[64] = {}; // sl_init_desc.app_name, for the overlay's rail
 
 const char* runtime_app_name() { return app_name; }
 
+bool version_compatible(uint32_t header, uint32_t library) {
+    const uint32_t major = SL_VERSION_GET_MAJOR(library);
+    const uint32_t minor = SL_VERSION_GET_MINOR(library);
+    if (SL_VERSION_GET_MAJOR(header) != major)
+        return false;
+    // Before 1.0 any minor release may change the API; from 1.0 a newer minor only adds to it.
+    return major == 0 ? SL_VERSION_GET_MINOR(header) == minor : SL_VERSION_GET_MINOR(header) <= minor;
+}
+
 } // namespace sonar
 
 using namespace sonar;
 
 extern "C" {
 
-sl_result sl_init(const sl_init_desc* desc) {
+sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version) {
+    if (!version_compatible(header_version, SL_VERSION)) {
+        SL_ERROR("sonar", "the caller was built against sonarlib %u.%u.%u headers, which sonarlib %s cannot run",
+                 unsigned{SL_VERSION_GET_MAJOR(header_version)}, unsigned{SL_VERSION_GET_MINOR(header_version)},
+                 unsigned{SL_VERSION_GET_PATCH(header_version)}, SL_VERSION_STRING);
+        return SL_ERROR_VERSION_MISMATCH;
+    }
     const sl_init_desc defaults{};
     if (!desc)
         desc = &defaults;
-    if (desc->api_version) {
-        const uint32_t major = desc->api_version >> 22;
-        const uint32_t minor = (desc->api_version >> 12) & 0x3ff;
-        // Before 1.0 any minor release may change the API.
-        if (major != SL_API_VERSION_MAJOR || (major == 0 && minor != SL_API_VERSION_MINOR))
-            return SL_ERROR_VERSION_MISMATCH;
-    }
     bool expected = false;
     if (!initialized.compare_exchange_strong(expected, true))
         return SL_ERROR_ALREADY_INITIALIZED;
@@ -56,9 +64,8 @@ sl_result sl_init(const sl_init_desc* desc) {
     sl_mem_set_allocator(desc->allocator);
     sl_log_set_level(nullptr, desc->log_level);
     sonar::log_start(*desc);
-    SL_INFO("sonar", "sonarlib %d.%d.%d starting for %s, version %s, packages %s", SL_API_VERSION_MAJOR,
-            SL_API_VERSION_MINOR, SL_API_VERSION_PATCH, desc->app_name ? desc->app_name : "sonarlib",
-            desc->port_version ? desc->port_version : "unknown",
+    SL_INFO("sonar", "sonarlib %s starting for %s, version %s, packages %s", SL_VERSION_STRING,
+            desc->app_name ? desc->app_name : "sonarlib", desc->port_version ? desc->port_version : "unknown",
             desc->package_version ? desc->package_version : "unknown");
     if (!render::user_files_set_game_id(desc->game_id))
         SL_WARN("sonar",
@@ -95,7 +102,9 @@ void sl_shutdown(void) {
 
 int sl_is_initialized(void) { return initialized.load() ? 1 : 0; }
 
-uint32_t sl_api_version(void) { return SL_API_VERSION; }
+uint32_t sl_get_version(void) { return SL_VERSION; }
+
+const char* sl_get_version_string(void) { return SL_VERSION_STRING; }
 
 const char* sl_result_string(sl_result result) {
     switch (result) {

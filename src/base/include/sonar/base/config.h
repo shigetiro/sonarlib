@@ -31,17 +31,32 @@
 #endif
 
 /* sonarlib builds as a static library; a shared build defines SONAR_SHARED, and SONAR_BUILDING when compiling the
-   library. */
+   library. GCC and Clang get the attribute spelling, which a port's game units keep: sonar/legacy_compiler.h
+   redefines __declspec in them. */
 #if defined(SONAR_SHARED) && defined(SL_PLATFORM_WINDOWS)
-#ifdef SONAR_BUILDING
+#if defined(SL_COMPILER_MSVC) && defined(SONAR_BUILDING)
 #define SL_API __declspec(dllexport)
-#else
+#elif defined(SL_COMPILER_MSVC)
 #define SL_API __declspec(dllimport)
+#elif defined(SONAR_BUILDING)
+#define SL_API __attribute__((dllexport))
+#else
+#define SL_API __attribute__((dllimport))
 #endif
 #elif defined(SONAR_SHARED)
 #define SL_API __attribute__((visibility("default")))
 #else
 #define SL_API
+#endif
+
+/* Marks a declaration deprecated, with the message compilers show where it is used. It goes after SL_API, before the
+   return type. A name sonarlib replaces stays, deprecated, for at least one minor release before it is removed. */
+#if defined(SL_COMPILER_MSVC)
+#define SL_DEPRECATED(message) __declspec(deprecated(message))
+#elif defined(__GNUC__) || defined(__clang__)
+#define SL_DEPRECATED(message) __attribute__((deprecated(message)))
+#else
+#define SL_DEPRECATED(message)
 #endif
 
 #if defined(SL_COMPILER_MSVC)

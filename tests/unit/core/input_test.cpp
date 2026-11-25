@@ -256,7 +256,6 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     input_shutdown();
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     desc.port_count = 9;
@@ -317,7 +316,6 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
 TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     CHECK_EQ(sl_input_settings_bind(), SL_ERROR_NOT_INITIALIZED);
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     // Bound before sl_input_init: refused, and nothing registered.
@@ -1226,7 +1224,7 @@ TEST_CASE("a recording's info") {
     CHECK_EQ(info.version, 2u);
     CHECK_EQ(info.port_count, 1u);
     CHECK_EQ(info.has_program, 1);
-    CHECK_EQ(info.api_version, 5u);
+    CHECK_EQ(info.library_version, 5u);
     CHECK(std::strcmp(info.app, "app") == 0);
     CHECK(std::strcmp(info.port_version, "2.0") == 0);
     CHECK(std::strcmp(info.package_version, "p1") == 0);
@@ -1439,7 +1437,6 @@ struct Library {
     Vector<sl_save_store> stores;
     Library() {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.log_level = SL_LOG_WARN;
         REQUIRE_EQ(sl_init(&init), SL_OK);
         REQUIRE_EQ(sl_input_init(nullptr), SL_OK);

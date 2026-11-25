@@ -351,7 +351,6 @@ static sl_result start_dump(const tick30_options* options) {
 static sl_result start(const tick30_options* options, run_context* c) {
     sl_init_desc init;
     memset(&init, 0, sizeof init);
-    init.api_version = SL_API_VERSION;
     init.app_name = "tick30";
     init.log_level = SL_LOG_WARN;
     sl_result result = sl_init(&init);

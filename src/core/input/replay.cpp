@@ -180,7 +180,7 @@ bool read_record(Reader& r, uint32_t port_count, uint32_t version, Record& out) 
 
 bool read_program(Reader& r, RecordStart& out) {
     std::span<const uint8_t> rest;
-    if (!r.varint32(out.api_version) || !r.string(out.app, record_name_size) ||
+    if (!r.varint32(out.library_version) || !r.string(out.app, record_name_size) ||
         !r.string(out.port_version, record_name_size) || !r.string(out.package_version, record_name_size) ||
         !r.bytes(r.size - r.pos, rest) || rest.size() > record_max_build_id)
         return false;

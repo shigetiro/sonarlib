@@ -268,11 +268,7 @@ void write_crash_report(NativeFile out, const CrashCause& cause, const CrashInfo
     w.put("\npackage version: ");
     w.put_or(info.package_version, "unknown");
     w.put("\nsonarlib version: ");
-    w.put_dec(SL_API_VERSION_MAJOR);
-    w.put(".");
-    w.put_dec(SL_API_VERSION_MINOR);
-    w.put(".");
-    w.put_dec(SL_API_VERSION_PATCH);
+    w.put(SL_VERSION_STRING);
     w.put("\nprocess: ");
     w.put_dec(current_process_id());
     char time[24];

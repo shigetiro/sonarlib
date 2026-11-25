@@ -31,7 +31,7 @@
 //     varint    chunk count, then each chunk:
 //       4 bytes id, varint length, then length bytes. A reader skips a chunk it doesn't know; a known chunk
 //       twice, or one whose bytes are not exactly its fields, is invalid.
-//     PROG      varint API version (sl_api_version), string app name, string port version, string package
+//     PROG      varint library version (sl_get_version), string app name, string port version, string package
 //               version (each below 64 bytes, sl_init_desc's), then the build id's bytes, at most 32
 //     PKGS      varint count, then each mounted package: string mount name (below 32 bytes), string importer id
 //               (below 32 bytes), varint importer version, u64 tables hash
@@ -136,7 +136,7 @@ class ByteWriter {
 // A recording's start block, pointing into the recording's bytes. Version 1 has none: every has_ is false.
 struct RecordStart {
     bool has_program = false;
-    uint32_t api_version = 0;
+    uint32_t library_version = 0;
     std::string_view app;
     std::string_view port_version;
     std::string_view package_version;

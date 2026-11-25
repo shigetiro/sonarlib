@@ -39,7 +39,6 @@ class Library {
   public:
     explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, uint32_t width = size, uint32_t height = size) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-measure-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

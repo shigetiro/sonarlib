@@ -8,11 +8,7 @@
 #include <sonar/base/config.h>
 #include <sonar/base/log.h>
 #include <sonar/base/result.h>
-
-#define SL_API_VERSION_MAJOR 0
-#define SL_API_VERSION_MINOR 1
-#define SL_API_VERSION_PATCH 0
-#define SL_API_VERSION ((SL_API_VERSION_MAJOR << 22) | (SL_API_VERSION_MINOR << 12) | SL_API_VERSION_PATCH)
+#include <sonar/version.h>
 
 SL_EXTERN_C_BEGIN
 
@@ -22,8 +18,6 @@ SL_EXTERN_C_BEGIN
 
 /* A zeroed field means its documented default. */
 typedef struct sl_init_desc {
-    /* SL_API_VERSION of the headers the caller compiled against; 0 skips the check. */
-    uint32_t api_version;
     /* The allocator for every library allocation; NULL uses the system allocator. */
     const sl_allocator* allocator;
     /* Shown in logs and used for the user directory; NULL means "sonarlib". */
@@ -43,16 +37,24 @@ typedef struct sl_init_desc {
 } sl_init_desc;
 
 /* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log
-   file (log.h). NULL means every default. Main thread. */
-SL_API sl_result sl_init(const sl_init_desc* desc);
+   file (log.h). NULL means every default. SL_ERROR_VERSION_MISMATCH when the caller's headers are not compatible
+   with the library: another major version, another minor before 1.0, or a newer minor from 1.0. Main thread. */
+#define sl_init(desc) sl_init_versioned((desc), SL_VERSION)
+/* sl_init with the version of the caller's headers given explicitly, SL_VERSION, for callers that cannot use the
+   macro, such as another language's bindings. Main thread. */
+SL_API sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version);
 /* Stops the library and every module still running, as each one's own shutdown does; every object must have been
    released. Main thread, not a game thread. */
 SL_API void sl_shutdown(void);
 /* Nonzero between sl_init and sl_shutdown. Any thread. */
 SL_API int sl_is_initialized(void);
 
-/* SL_API_VERSION of the compiled library. Any thread. */
-SL_API uint32_t sl_api_version(void);
+/* The running library's version, SL_VERSION as it was built, which may differ from the caller's headers'. Any
+   thread. */
+SL_API uint32_t sl_get_version(void);
+/* The running library's version as text, SL_VERSION_STRING as it was built: "major.minor.patch". Never NULL. Any
+   thread. */
+SL_API const char* sl_get_version_string(void);
 /* A short English description, never NULL. Any thread. */
 SL_API const char* sl_result_string(sl_result result);
 

@@ -102,7 +102,10 @@ find_package(sonarlib REQUIRED)      # or add_subdirectory(sonarlib)
 target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::kit_pad sonar::kit_vi)
 ```
 
-`cmake --install build/dev --prefix <dir>` installs the package. [`examples/tick30`](examples/tick30) is a small
+`cmake --install build/dev --prefix <dir>` installs the package. `find_package` takes a version too: before 1.0 it
+accepts only the same minor version, from 1.0 the same major version. `sl_init` makes the same check between the
+headers a port was built with and the library it runs on, and fails with `SL_ERROR_VERSION_MISMATCH` when they do not
+agree. `sonar/version.h` has the version macros. [`examples/tick30`](examples/tick30) is a small
 program that runs a game loop on the library: fixed ticks, input, a recorded frame, interpolation and state hashes.
 
 ## Contributing

@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
-   reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
-   the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a
-   tile's native texture, renders a frame of the JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's
-   clear and a quad in a port of no area, asks the video kit for the retrace count and the pad kit for a read of
-   nothing, neither started, and shuts down. */
+/* Starts sonarlib headless from its installed package, checks that its headers, the package and the library agree on
+   the version, asks the disc reader about an empty image and the card reader about a short one, asks the Dolphin OS
+   kit for the bus clock and the memory card kit, not started, for a slot's result, stops the Dolphin SDK kit, not
+   started, asks the emu64 kit for a culled draw's material and a tile's native texture, renders a frame of the
+   JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the
+   video kit for the retrace count and the pad kit for a read of nothing, neither started, and shuts down. */
 #include <sonar/card/format.h>
 #include <sonar/card/memcard.h>
 #include <sonar/disc/disc.h>
 #include <sonar/dolphin_os/os.h>
+#include <sonar/dolphin_sdk/layouts.h>
+#include <sonar/dolphin_sdk/sdk.h>
 #include <sonar/emu64/material.h>
 #include <sonar/emu64/texture.h>
-#include <sonar/gx_frontend.h>
 #include <sonar/jaudio/dsp.h>
 #include <sonar/jsys/display.h>
 #include <sonar/jsys/font.h>
 #include <sonar/jsys/j2d.h>
 #include <sonar/pad/pad.h>
 #include <sonar/sonar.h>
+#include <sonar/version.h>
 #include <sonar/vi/vi.h>
 
 #include <stdio.h>
+#include <string.h>
 
 static int read_nothing(void* user, uint64_t offset, void* buffer, size_t size) {
     (void)user;
@@ -31,7 +34,6 @@ static int read_nothing(void* user, uint64_t offset, void* buffer, size_t size) 
 
 int main(void) {
     sl_init_desc init = {0};
-    init.api_version = SL_API_VERSION;
     init.app_name = "package-test";
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
@@ -39,8 +41,10 @@ int main(void) {
         fprintf(stderr, "package test: sonarlib did not start\n");
         return 1;
     }
-    sl_gxf* gxf = sl_gxf_create(NULL);
-    int failed = gxf == NULL || sl_gxf_commands(gxf, NULL, 0, NULL) != SL_GX_DL_OK;
+    int failed = SL_VERSION != SL_MAKE_VERSION(PACKAGE_VERSION_MAJOR, PACKAGE_VERSION_MINOR, PACKAGE_VERSION_PATCH) ||
+                 sl_get_version() != SL_VERSION || strcmp(sl_get_version_string(), SL_VERSION_STRING) != 0;
+    if (failed)
+        fprintf(stderr, "package test: the headers, the package and the library name different versions\n");
     sl_disc_source empty = {0};
     empty.read = read_nothing;
     sl_disc_format format;
@@ -50,6 +54,7 @@ int main(void) {
     failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED;
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
+    sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
     sl_emu64_textures* textures = sl_emu64_textures_create();
     sl_emu64_materials* materials = sl_emu64_materials_create(textures);
     sl_emu64_draw_material draw;
@@ -85,9 +90,8 @@ int main(void) {
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
-    sl_gxf_destroy(gxf);
     sl_shutdown();
     if (failed)
-        fprintf(stderr, "package test: the front end, the disc or card reader or the kits failed\n");
+        fprintf(stderr, "package test: the version, the disc or card reader or the kits failed\n");
     return failed;
 }

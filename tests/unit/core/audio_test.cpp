@@ -58,7 +58,6 @@ class Library {
   public:
     explicit Library(const sl_audio_desc& desc) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "audio-test";
         init.log_level = SL_LOG_WARN;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -155,7 +154,6 @@ TEST_CASE("audio starts after sl_init with a checked desc and stops with sl_shut
     CHECK_EQ(sl_voice_create().id, 0u);
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     CHECK_EQ(sl_audio_init(nullptr), SL_ERROR_INVALID_ARGUMENT);

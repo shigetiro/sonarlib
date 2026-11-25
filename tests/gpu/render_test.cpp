@@ -66,7 +66,6 @@ class Library {
     explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0,
                      uint32_t flags = 0, uint32_t samples = 0) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -1184,7 +1183,6 @@ TEST_CASE("gpu render: the render scale multiplies the main target, viewports an
 
     // The scaled target's side is limited, not the logical one's.
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
@@ -2439,7 +2437,6 @@ class Library640 {
   public:
     explicit Library640(sl_render_sink sink = SL_RENDER_SINK_GPU) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -2889,7 +2886,6 @@ class LibraryAt {
   public:
     LibraryAt(uint32_t width, uint32_t height, uint32_t scale) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-render-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
@@ -3466,7 +3462,6 @@ TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init to
     }
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
@@ -3546,7 +3541,6 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     }
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);

@@ -17,12 +17,12 @@
 
 int sl_test_c_headers(void);
 
+/* Declared only: the attribute must parse in C. */
+SL_DEPRECATED("not for use") int sl_test_deprecated(void);
+
 int sl_test_c_headers(void) {
-    sl_init_desc desc = {.api_version = SL_API_VERSION,
-                         .app_name = "c-test",
-                         .log_level = SL_LOG_WARN,
-                         .port_version = "1.0",
-                         .flags = SL_INIT_NO_LOG_FILE};
+    sl_init_desc desc = {
+        .app_name = "c-test", .log_level = SL_LOG_WARN, .port_version = "1.0", .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&desc) != SL_OK)
         return 1;
     unsigned char bytes[4];
@@ -42,7 +42,8 @@ int sl_test_c_headers(void) {
              sl_is_initialized() && !sl_window_is_initialized() && sl_window_create(&window).id == 0 &&
              sl_dump_pending() == 0 && sl_state_hash() == 0 && !sl_render_is_initialized() && SL_ID(1, 0) != 0 &&
              sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED &&
-             sl_measure_frame() == SL_ERROR_NOT_INITIALIZED;
+             sl_measure_frame() == SL_ERROR_NOT_INITIALIZED && sl_get_version() == SL_VERSION &&
+             SL_VERSION_AT_LEAST(SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH);
 #ifdef SONAR_WITH_UI
     ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;
 #endif

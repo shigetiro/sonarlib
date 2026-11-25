@@ -46,7 +46,6 @@ class Library {
   public:
     explicit Library(sl_render_desc desc = hashing()) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "render-test";
         init.log_level = SL_LOG_ERROR; // the cases below provoke the sink's warnings on purpose
         init.flags = SL_INIT_NO_LOG_FILE;

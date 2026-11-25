@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* sonarlib's version, written by the build from its CMake project version: the version of these headers, which
+   sl_init passes to the library it runs on (sonar.h). sonarlib follows semantic versioning. Before 1.0 a minor
+   release may change the API and the ABI; from 1.0 only a major release does. Valid C11 and C++20. */
+#ifndef SONAR_VERSION_H
+#define SONAR_VERSION_H
+
+#include <stdint.h>
+
+#define SL_VERSION_MAJOR @sonarlib_VERSION_MAJOR@
+#define SL_VERSION_MINOR @sonarlib_VERSION_MINOR@
+#define SL_VERSION_PATCH @sonarlib_VERSION_PATCH@
+#define SL_VERSION_STRING "@sonarlib_VERSION_MAJOR@.@sonarlib_VERSION_MINOR@.@sonarlib_VERSION_PATCH@"
+
+/* A version in one 32-bit number, which orders as the versions do: the major in the top 10 bits, the minor in the
+   next 10, the patch in the low 12. */
+#define SL_MAKE_VERSION(major, minor, patch)                                                                        \
+    (((uint32_t)(major) << 22) | ((uint32_t)(minor) << 12) | (uint32_t)(patch))
+#define SL_VERSION_GET_MAJOR(version) ((uint32_t)(version) >> 22)
+#define SL_VERSION_GET_MINOR(version) (((uint32_t)(version) >> 12) & 0x3ffu)
+#define SL_VERSION_GET_PATCH(version) ((uint32_t)(version) & 0xfffu)
+
+/* These headers' version. */
+#define SL_VERSION SL_MAKE_VERSION(SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH)
+/* Nonzero when these headers are the given version or newer, for code that builds against several. */
+#define SL_VERSION_AT_LEAST(major, minor, patch) (SL_VERSION >= SL_MAKE_VERSION(major, minor, patch))
+
+#endif

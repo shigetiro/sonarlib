@@ -8,6 +8,14 @@ if(SONAR_HOST_BIG_ENDIAN)
     message(FATAL_ERROR "Big-endian hosts are not supported.")
 endif()
 
+# The one version: the project's, written into the headers as sonar/version.h. Its packed form has 10 bits for the
+# major and the minor and 12 for the patch.
+if(sonarlib_VERSION_MAJOR GREATER 1023 OR sonarlib_VERSION_MINOR GREATER 1023 OR sonarlib_VERSION_PATCH GREATER 4095)
+    message(FATAL_ERROR "sonarlib ${sonarlib_VERSION} does not fit SL_MAKE_VERSION's packing")
+endif()
+set(SONAR_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/include")
+configure_file(include/sonar/version.h.in "${SONAR_GENERATED_INCLUDE_DIR}/sonar/version.h" @ONLY)
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(SonarTargets)

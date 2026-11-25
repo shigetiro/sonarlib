@@ -276,5 +276,9 @@ bool runtime_is_tick_thread();
 // sl_init_desc.app_name as sl_init was given it, cut to 63 bytes, or "sonarlib" for none; "" before sl_init. Main
 // thread, between sl_init and sl_shutdown.
 const char* runtime_app_name();
+// Whether a caller built against headers of version `header` may run on a library of version `library`, both
+// SL_MAKE_VERSION numbers: the same major; before 1.0 the same minor, from 1.0 a minor no newer than the library's.
+// The patch is ignored.
+bool version_compatible(uint32_t header, uint32_t library);
 
 } // namespace sonar

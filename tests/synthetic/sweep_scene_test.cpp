@@ -528,7 +528,6 @@ std::unique_ptr<Result> run_sweep(sl_rate present_rate, bool uncapped = false) {
     run->frames = std::make_unique<FrameRecord[]>(ticks + 2);
 
     sl_init_desc init{};
-    init.api_version = SL_API_VERSION;
     init.app_name = "sweep_scene";
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);

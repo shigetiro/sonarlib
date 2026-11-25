@@ -54,7 +54,6 @@ struct Session {
 
     explicit Session(const char* app = "record-test") {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = app;
         init.log_level = SL_LOG_WARN; // the other program's warning
         REQUIRE_EQ(sl_init(&init), SL_OK);

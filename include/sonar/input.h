@@ -446,7 +446,7 @@ SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command)
 /* ---- Game side: recording and replay ----------------------------------------------------------------------- */
 
 /* A recording holds the profile events and partitions the game side saw, and a start block: how the run started.
-   The block holds the program (sl_init_desc's app name, port version and package version, sl_api_version and the
+   The block holds the program (sl_init_desc's app name, port version and package version, sl_get_version and the
    build id), the packages fs has mounted, the calendar os started at, every registered TICK setting's value in
    effect (settings.h), the port's own bytes, and, given a save store, every save it holds. At each tick boundary
    the recording also holds the TICK settings whose value in effect that boundary changed, and those registered
@@ -492,7 +492,7 @@ typedef struct sl_input_replay_info {
     uint32_t version;
     uint32_t port_count;
     int has_program; /* the fields to build_id_size are zero without */
-    uint32_t api_version;
+    uint32_t library_version;            /* sl_get_version of the library that recorded it */
     char app[SL_INPUT_REPLAY_NAME_SIZE]; /* NUL-terminated */
     char port_version[SL_INPUT_REPLAY_NAME_SIZE];
     char package_version[SL_INPUT_REPLAY_NAME_SIZE];

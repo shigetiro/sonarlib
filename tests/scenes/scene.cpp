@@ -59,7 +59,6 @@ class Library {
   public:
     Library(sl_gpu_backend backend, uint32_t scale, bool windows = false) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "gpu-scenes";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;

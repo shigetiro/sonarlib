@@ -21,7 +21,6 @@ class Library {
   public:
     explicit Library(uint32_t flags = SL_RENDER_HASH_FRAMES | SL_RENDER_CAPTURE_FRAMES) {
         sl_init_desc init{};
-        init.api_version = SL_API_VERSION;
         init.app_name = "render-capture-test";
         init.log_level = SL_LOG_ERROR; // some cases provoke the sink's warnings on purpose
         init.flags = SL_INIT_NO_LOG_FILE;

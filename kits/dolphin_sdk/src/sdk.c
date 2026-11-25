@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The kit's set-up (sonar/kit/dolphin_sdk/sdk.h). */
+/* The kit's set-up (sonar/kit/dolphin_sdk/dolphin_sdk.h). */
 #include "internal.h"
 
 #include <string.h>

@@ -4,7 +4,7 @@
 #define SONAR_DOLPHIN_SDK_INTERNAL_H
 
 #include <sonar/kit/dolphin_sdk/layouts.h>
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 
 #include <stdint.h>
 

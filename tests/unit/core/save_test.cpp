@@ -6,6 +6,7 @@
 #include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/fs.h>
+#include <sonar/save.h>
 
 #include "fs_test_util.hpp"
 

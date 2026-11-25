@@ -5,7 +5,7 @@
 #ifndef SONAR_KIT_DOLPHIN_SDK_LAYOUTS_H
 #define SONAR_KIT_DOLPHIN_SDK_LAYOUTS_H
 
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN

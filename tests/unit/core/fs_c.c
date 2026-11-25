@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: fs.h must be valid C, because C game code calls the API directly. Drives the global file
+/* Compiled as C11: fs.h and save.h must be valid C, because C game code calls the API directly. Drives the global file
    system and a memory save store through the C API. */
 #include "fs/dispatch.h"
 
 #include <sonar/fs.h>
+#include <sonar/save.h>
 
 #include <string.h>
 

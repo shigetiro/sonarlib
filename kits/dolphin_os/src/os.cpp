@@ -6,7 +6,7 @@
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 
 #include <atomic>
 #include <cstdint>

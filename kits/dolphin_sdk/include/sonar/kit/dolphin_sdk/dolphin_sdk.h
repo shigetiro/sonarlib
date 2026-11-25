@@ -10,8 +10,8 @@
    The SDK's own init functions start the kits they stand on: OSInit creates main memory, VIInit starts the video
    kit, PADInit the pad kit and CARDInit the card kit. sl_dolphin_sdk_shutdown stops what they started. A port sets
    the pad kit up through the desc, not with its own sl_pad_init, which PADInit's would replace. */
-#ifndef SONAR_KIT_DOLPHIN_SDK_SDK_H
-#define SONAR_KIT_DOLPHIN_SDK_SDK_H
+#ifndef SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
+#define SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
 
 #include <sonar/sonar.h>
 

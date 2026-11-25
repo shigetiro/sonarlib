@@ -11,6 +11,7 @@
 
 #include <sonar/dev/render.h>
 #include <sonar/fs.h>
+#include <sonar/save.h>
 #include <sonar/input.h>
 #include <sonar/log.h>
 #include <sonar/settings.h>

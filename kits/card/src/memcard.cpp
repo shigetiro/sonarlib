@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The virtual memory card (memcard.h): each slot's card in memory, every file as its GCI bytes, written through to
+// The virtual memory card (card.h): each slot's card in memory, every file as its GCI bytes, written through to
 // the save store, and a file a view covers in the host's layout too, once read or written. One lock guards the
 // slots; it is never held across a core os call or a callback, since raising the completion interrupt may deliver
 // it at once and its callback may call back in. On a game thread reading the time is a dispatch point too, so a call
@@ -11,7 +11,7 @@
 #include <sonar/log.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/kit/card/store.h>
 #include <sonar/os.h>
 #include <sonar/settings.h>
@@ -392,7 +392,7 @@ void raise_completion(bool raise) {
         sl_os_irq_raise(kit().irq);
 }
 
-// A busy slot as a dispatch point (memcard.h): on a game thread in deterministic mode, outside interrupt context, a
+// A busy slot as a dispatch point (card.h): on a game thread in deterministic mode, outside interrupt context, a
 // call that finds the slot busy first delivers os's pending interrupts, so its completion's callback runs where
 // normal mode ran it, at the raise. With interrupts disabled the dispatch delivers nothing and the slot stays busy.
 void deliver_if_busy(uint32_t slot) {

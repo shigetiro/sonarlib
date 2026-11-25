@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The kit's set-up: the desc's defaults and limits, init once until shutdown, and the DSP's microcode.
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 
 #include "sl_test.hpp"
 
 extern "C" int sl_test_dolphin_sdk_c(void);
 
-TEST_CASE("sdk.h and layouts.h compile as C") { CHECK_EQ(sl_test_dolphin_sdk_c(), 0); }
+TEST_CASE("dolphin_sdk.h and layouts.h compile as C") { CHECK_EQ(sl_test_dolphin_sdk_c(), 0); }
 
 TEST_CASE("init takes the console's sizes and refuses others, once until shutdown") {
     sl_dolphin_sdk_desc desc{};

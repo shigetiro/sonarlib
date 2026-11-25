@@ -6,11 +6,11 @@
    asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the video kit for the retrace
    count and the pad kit for a read of nothing, neither started, and shuts down. */
 #include <sonar/fmt/card/card.h>
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/fmt/disc/disc.h>
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 #include <sonar/kit/emu64/emu64.h>
 #include <sonar/kit/jaudio/dsp.h>
 #include <sonar/kit/jsys/display.h>

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The console card library's virtual memory card on the save store (memcard.h), and the store's cards read and changed
+# The console card library's virtual memory card on the save store (card.h), and the store's cards read and changed
 # outside a running game (store.h). Depends on core, formats/card, and formats/gx for a file's banner, decoded as its
 # save's picture.
 add_library(sonar_kit_card STATIC src/card_store.cpp src/memcard.cpp src/store.cpp)

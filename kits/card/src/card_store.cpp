@@ -3,7 +3,7 @@
 #include "card_store.hpp"
 
 #include <sonar/endian.h>
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/fmt/gx/texture.h>
 
 #include <cstdio>

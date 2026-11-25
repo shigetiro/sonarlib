@@ -3,7 +3,7 @@
 // boot runs on a clock the test moves, from time base 0.
 #pragma once
 
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 
 #include "os/hold.h"
 

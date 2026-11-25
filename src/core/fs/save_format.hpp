@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// sonarlib's save container: the bytes of one save file ("<name>.slsave", fs.h Save store). Every integer is
+// sonarlib's save container: the bytes of one save file ("<name>.slsave", save.h). Every integer is
 // little-endian. All offsets are from the start of the file.
 //
 // Header, 64 bytes at offset 0:
@@ -49,6 +49,7 @@
 #include "fs/path.hpp"
 
 #include <sonar/base/vector.hpp>
+#include <sonar/save.h>
 
 namespace sonar::fs::save {
 

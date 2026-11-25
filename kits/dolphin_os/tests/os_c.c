@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: os.h must be valid C. */
-#include <sonar/kit/dolphin_os/os.h>
+/* Compiled as C11: dolphin_os.h must be valid C. */
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 
 int sl_test_dolphin_os_c(void);
 

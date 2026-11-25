@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Dolphin SDK's OS objects on core os: queues keep the SDK's fields and order, wake blocked threads and rebind
 // in place; a queue and a mutex initialized write every byte; interrupt state and time read as the SDK's.
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 
 #include "boot.hpp"
 #include "sl_test.hpp"
@@ -259,4 +259,4 @@ TEST_CASE("the time base and bus clock are the GameCube's") {
     CHECK(sl_dolphin_os_get_time() >= time);
 }
 
-TEST_CASE("os.h compiles as C") { CHECK_EQ(sl_test_dolphin_os_c(), 0); }
+TEST_CASE("dolphin_os.h compiles as C") { CHECK_EQ(sl_test_dolphin_os_c(), 0); }

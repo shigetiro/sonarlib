@@ -6,7 +6,7 @@
 #include <sonar/audio.h>
 #include <sonar/dev/audio.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 #include <sonar/input.h>
 #include <sonar/os.h>
 #include <sonar/kit/pad/pad.h>

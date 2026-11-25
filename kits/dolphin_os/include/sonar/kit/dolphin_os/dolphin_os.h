@@ -15,8 +15,8 @@
 
    Callers are as in sonar/os.h: an SDK function that core os lets only game threads call is the same here, and the
    non-blocking forms are also for interrupt context. */
-#ifndef SONAR_KIT_DOLPHIN_OS_OS_H
-#define SONAR_KIT_DOLPHIN_OS_OS_H
+#ifndef SONAR_KIT_DOLPHIN_OS_DOLPHIN_OS_H
+#define SONAR_KIT_DOLPHIN_OS_DOLPHIN_OS_H
 
 #include <sonar/mem.h>
 #include <sonar/os.h>

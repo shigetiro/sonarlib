@@ -42,7 +42,10 @@ The first release, 0.2.0. Earlier development was not released.
   - the legacy headers moved from `sonar/legacy_<name>.h` to `sonar/legacy/<name>.h`;
   - the format modules' headers moved under `sonar/fmt/`: `sonar/gx/*.h` to `sonar/fmt/gx/`, `sonar/disc/disc.h` to
     `sonar/fmt/disc/disc.h` and `sonar/card/format.h` to `sonar/fmt/card/card.h`;
-  - the kits' headers moved under `sonar/kit/`, such as `sonar/pad/pad.h` to `sonar/kit/pad/pad.h`;
+  - the kits' headers moved under `sonar/kit/`, such as `sonar/pad/pad.h` to `sonar/kit/pad/pad.h`, and a kit's main
+    header is named after it: `sonar/card/memcard.h` is `sonar/kit/card/card.h`, `sonar/dolphin_os/os.h` is
+    `sonar/kit/dolphin_os/dolphin_os.h` and `sonar/dolphin_sdk/sdk.h` is `sonar/kit/dolphin_sdk/dolphin_sdk.h`;
+  - the save store moved from `sonar/fs.h` to its own header, `sonar/save.h`;
   - the test, measurement and porting tools' headers moved under `sonar/dev/`: `goldens.h`, `measure.h`,
     `render_capture.h`, `dump.h`, `state.h` and `gx_frontend.h` keep their names, and `sonar/gx/dff.h` is
     `sonar/dev/gx_dff.h`.
@@ -101,8 +104,8 @@ The first release, 0.2.0. Earlier development was not released.
   `SL_SAVE_NAME_MAX_LEN` and `SL_SAVE_SECTION_MAX_LEN`, `SL_MEMCARD_CARD_NAME_MAX` is `SL_MEMCARD_CARD_NAME_MAX_LEN`
   and `SL_CARD_NAME_MAX` is `SL_CARD_NAME_MAX_LEN`.
 - `sl_emu64_part` is an exported function rather than an inline one.
-- `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/memcard.h`, beside the results it
-  describes. `store.h` includes `memcard.h`, so its callers change nothing.
+- `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/card.h`, beside the results it
+  describes. `store.h` includes `card.h`, so its callers change nothing.
 - Callbacks take their `user` pointer first: `sl_os_alarm_fn` is `(void* user, sl_os_alarm alarm)`, and in
   `sonar/dev/state.h` `sl_state_hash_fn` is `(void* user, sl_state_hasher* hasher)` and `sl_state_listen_fn` is
   `(void* user, uint64_t tick, uint64_t hash)`. Callers swap their callbacks' parameters.

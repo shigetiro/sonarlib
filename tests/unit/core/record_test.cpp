@@ -6,6 +6,7 @@
 #include "fs/file_system.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/save.h>
 #include <sonar/input.h>
 #include <sonar/dev/input_script.h>
 #include <sonar/os.h>

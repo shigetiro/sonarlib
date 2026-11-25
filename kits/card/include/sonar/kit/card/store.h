@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The cards of a save store, read and changed outside a running game: by sl-card (tools/card). A card is what
-   sl_memcard_insert would show: its header save and its file saves as memcard.h names them. A file save that is damaged
+   sl_memcard_insert would show: its header save and its file saves as card.h names them. A file save that is damaged
    or not a GCI, past slot 126, a second file of one name, or past the card's space is left out and left in the store,
    logged as at insert. Files are given in slot order.
 
@@ -34,8 +34,8 @@
 #define SONAR_KIT_CARD_STORE_H
 
 #include <sonar/fmt/card/card.h>
-#include <sonar/kit/card/memcard.h>
-#include <sonar/fs.h>
+#include <sonar/kit/card/card.h>
+#include <sonar/save.h>
 
 SL_EXTERN_C_BEGIN
 

@@ -3,7 +3,7 @@
 // dispatch, files reached by owner and permission, and every change in the save store, where a card read back is the
 // card written.
 #include <sonar/endian.h>
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/kit/card/store.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>

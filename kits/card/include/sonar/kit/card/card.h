@@ -27,11 +27,11 @@
 
    Calls come from game threads under the CPU token or from interrupt context, as the card library's did; a
    callback may start the slot's next operation. */
-#ifndef SONAR_KIT_CARD_MEMCARD_H
-#define SONAR_KIT_CARD_MEMCARD_H
+#ifndef SONAR_KIT_CARD_CARD_H
+#define SONAR_KIT_CARD_CARD_H
 
 #include <sonar/fmt/card/card.h>
-#include <sonar/fs.h>
+#include <sonar/save.h>
 
 SL_EXTERN_C_BEGIN
 

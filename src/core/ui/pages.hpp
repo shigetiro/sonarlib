@@ -31,6 +31,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/fs.h>
+#include <sonar/save.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
 

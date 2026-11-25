@@ -18,10 +18,10 @@
 #include "internal.h"
 
 #include <sonar/log.h>
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/kit/card/store.h>
-#include <sonar/kit/dolphin_os/os.h>
-#include <sonar/fs.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
+#include <sonar/save.h>
 #include <sonar/os.h>
 
 #include <stdint.h>

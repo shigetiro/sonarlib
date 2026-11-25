@@ -2,11 +2,12 @@
 // The SDK's card library on the virtual memory card, its cards in memory: mounting, files created, written, read
 // back, renamed and deleted, status and attributes, free blocks, probing, the disk ID, the serial and unique code, and
 // the SDK's results for a bad channel, no card, a busy slot and the kit started by the port.
-#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/kit/card/store.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 #include <sonar/fs.h>
+#include <sonar/save.h>
 #include <sonar/os.h>
 
 #include "sl_test.hpp"

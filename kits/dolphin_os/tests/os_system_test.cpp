@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's settings, reset and main memory on core: the settings read and set as the SDK's values, a reset's code
 // reads back at the next boot as the console reported it, and main memory starts as the console's boot left it.
-#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/dolphin_os.h>
 
 #include "sl_test.hpp"
 

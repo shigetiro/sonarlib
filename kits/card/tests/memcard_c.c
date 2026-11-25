@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: card/memcard.h must be valid C. Runs with the kit started and both slots empty. */
-#include <sonar/kit/card/memcard.h>
+/* Compiled as C11: kit/card/card.h must be valid C. Runs with the kit started and both slots empty. */
+#include <sonar/kit/card/card.h>
 
 #include <string.h>
 

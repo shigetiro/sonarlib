@@ -3,7 +3,7 @@
 // several heaps, the current heap, bad handles and pointers, and the reset on sl_dolphin_sdk_shutdown.
 #include "sl_test.hpp"
 
-#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 
 #include <cstddef>
 #include <cstdint>

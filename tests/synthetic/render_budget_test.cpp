@@ -1,4 +1,4 @@
-// The render module's CPU budgets (validation.md, Performance budgets) for a tick of 5,000 draws: recording it,
+// The render module's CPU budgets for a tick of 5,000 draws: recording it,
 // submitting it and the worker's preparation of it, and presenting it blended with the tick before; once with every
 // draw in order and once with every draw order-independent, which sinks may batch; and each of those with plain
 // materials and with classic ones, a combiner's, whose draws carry their combiner parameters as a port's do. The render

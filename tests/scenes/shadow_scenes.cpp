@@ -1,9 +1,8 @@
-// The shadow scene: one frame of what dynamic shadows change (render.h, sl_render_set_shadows; rendering.md, Shadows;
-// step 17j), shown in a window at each level of sonar.video.shadows (validation.md, Synthetic scenes). Its goldens are
-// of the Liberty tier and were checked by eye once: with shadows off, the floor and the boxes are lit by the key light
-// and the ambient alone; at each level the boxes and the quad cast onto the floor away from the key light, the
-// quad's shadow open where its texture is clear, the boxes' sides away from the light dark as they are off, and the
-// shadows' edges sharper from low to high.
+// The shadow scene: one frame of what dynamic shadows change (render.h, sl_render_set_shadows), shown in a window at
+// each level of sonar.video.shadows. Its goldens are of the Liberty tier and were checked by eye once: with shadows
+// off, the floor and the boxes are lit by the key light and the ambient alone; at each level the boxes and the quad
+// cast onto the floor away from the key light, the quad's shadow open where its texture is clear, the boxes' sides
+// away from the light dark as they are off, and the shadows' edges sharper from low to high.
 #include "scene.hpp"
 
 #include <cmath>

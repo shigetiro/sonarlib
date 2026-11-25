@@ -1,14 +1,14 @@
-// A copy of the main target into a texture (rendering.md, Copies), drawn with fullscreen.vert over the copy's size:
-// GX's copy pipeline as Dolphin writes it (Source/Core/VideoCommon/TextureConverterShaderGen.cpp), in integers. It
-// reads each pixel's color, or its 24-bit depth as three bytes, averaged over 2 x 2 blocks for a half copy; filters
-// red, green and blue across the rows above and below; applies the gamma and the YUV conversion; and keeps what
-// the format keeps, as a texture of that format samples it. Fragment uniform buffer 0 holds the copy (gpu_sink.cpp,
-// CopyUniforms); fragment textures 0 and 1 are the main target's color and depth.
+// A copy of the main target into a texture, drawn with fullscreen.vert over the copy's size: GX's copy pipeline as
+// Dolphin writes it (Source/Core/VideoCommon/TextureConverterShaderGen.cpp), in integers. It reads each pixel's color,
+// or its 24-bit depth as three bytes, averaged over 2 x 2 blocks for a half copy; filters red, green and blue across
+// the rows above and below; applies the gamma and the YUV conversion; and keeps what the format keeps, as a texture of
+// that format samples it. Fragment uniform buffer 0 holds the copy (gpu_sink.cpp, CopyUniforms); fragment textures 0
+// and 1 are the main target's color and depth.
 //
-// Below the render scale (rendering.md, Dynamic resolution), or at a followed window's box, the target's top-left
-// holds the frame in a drawn region that is not the render scale's size: each pixel read, in the render scale's
-// pixels, is mapped into that region, its color sampled linearly with the position kept to the region's outer pixel
-// centers, its depth at the drawn pixel it falls in.
+// Below the render scale, or at a followed window's box, the target's top-left holds the frame in a drawn region that
+// is not the render scale's size: each pixel read, in the render scale's pixels, is mapped into that region, its color
+// sampled linearly with the position kept to the region's outer pixel centers, its depth at the drawn pixel it falls
+// in.
 #include "fullscreen.hlsli"
 
 cbuffer Copy : register(b0, space3) {

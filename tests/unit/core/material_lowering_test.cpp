@@ -1,16 +1,15 @@
-// material_lowering (docs/steps/m6-16c.md, Proof): spirv-val vulkan1.0 accepts every module of the corpus (the
-// hand-made edges with their variants and seeded records of random words, material_records.hpp, and every record and
-// variant the synthetic scenes lower, tests/data/material_lowering/scenes.txt); one record and variant always give the
-// same bytes; the alpha test folds by the table; no lowered instruction is unused; a record's unused generators and
-// channels write no varying; the fragment's block words are read once a vertex and passed flat (docs/steps/m6-16o.md);
-// every F add, sub, mul and div is exact and no dot, vector_times_scalar or
-// vector_times_matrix is written; a null out is refused; every failing allocation gives SL_ERROR_OUT_OF_MEMORY, leaves
-// the out alone and leaks nothing; and a record and variant's text reads back as them. In floats (docs/steps/m6-16p.md,
-// Proof): spirv-val accepts every module of the corpus drawn in floats; a record that fits converts no float to an
-// integer in its fragment program, and one that does not lowers to GX's steps' words. With shadows
-// (docs/steps/m6-17j.md, Proof): every record lowered with the caster variant and with the receiver's at each level is
-// accepted; a caster writes no color, and nothing without an alpha test; a receiver declares the shadow texture after
-// the material's 8 and one uniform buffer, and reads the key's mark from the distance row.
+// material_lowering: spirv-val vulkan1.0 accepts every module of the corpus (the hand-made edges with their variants
+// and seeded records of random words, material_records.hpp, and every record and variant the synthetic scenes lower,
+// tests/data/material_lowering/scenes.txt); one record and variant always give the same bytes; the alpha test folds by
+// the table; no lowered instruction is unused; a record's unused generators and channels write no varying; the
+// fragment's block words are read once a vertex and passed flat; every F add, sub, mul and div is exact and no dot,
+// vector_times_scalar or vector_times_matrix is written; a null out is refused; every failing allocation gives
+// SL_ERROR_OUT_OF_MEMORY, leaves the out alone and leaks nothing; and a record and variant's text reads back as them.
+// In floats: spirv-val accepts every module of the corpus drawn in floats; a record that fits converts no float to an
+// integer in its fragment program, and one that does not lowers to GX's steps' words. With shadows: every record
+// lowered with the caster variant and with the receiver's at each level is accepted; a caster writes no color, and
+// nothing without an alpha test; a receiver declares the shadow texture after the material's 8 and one uniform buffer,
+// and reads the key's mark from the distance row.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -160,8 +159,8 @@ std::vector<Lowered> cover_corpus() {
     return out;
 }
 
-// The unit's corpus's records that light a channel, lit at each pixel (docs/steps/m6-17i.md), in GX's steps and in
-// floats in turn, with and without motion.
+// The unit's corpus's records that light a channel, lit at each pixel, in GX's steps and in floats in turn, with and
+// without motion.
 std::vector<Lowered> lighting_corpus() {
     std::vector<Lowered> out;
     for (Lowered& c : full_corpus()) {
@@ -190,9 +189,9 @@ std::vector<Lowered> made_normals_corpus() {
     return out;
 }
 
-// The added lights' variant (docs/steps/m6-17i.md, Lights added): lighting_corpus()'s records, every fourth pair of
-// triangles, retained, by made normals; then with made normals the records of triangles, retained, that light no
-// channel but have one, which a world draw receives in, in GX's steps and in floats in turn.
+// The added lights' variant: lighting_corpus()'s records, every fourth pair of triangles, retained, by made normals;
+// then with made normals the records of triangles, retained, that light no channel but have one, which a world draw
+// receives in, in GX's steps and in floats in turn.
 std::vector<Lowered> added_corpus() {
     std::vector<Lowered> out;
     for (Lowered& c : lighting_corpus()) {
@@ -227,9 +226,9 @@ std::vector<Lowered> lit_full_corpus() {
     return out;
 }
 
-// The shadow casters' variant (docs/steps/m6-17j.md): the unit's corpus's records but a particle's and one whose
-// material writes its depth, lit at each vertex, without motion, depth color or a cover, as the sink builds them, in
-// GX's steps and in floats in turn.
+// The shadow casters' variant: the unit's corpus's records but a particle's and one whose material writes its depth,
+// lit at each vertex, without motion, depth color or a cover, as the sink builds them, in GX's steps and in floats in
+// turn.
 std::vector<Lowered> caster_corpus() {
     std::vector<Lowered> out;
     for (Lowered& c : full_corpus()) {
@@ -248,8 +247,7 @@ std::vector<Lowered> caster_corpus() {
     return out;
 }
 
-// The receivers' variant (m6-17j.md): lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in
-// turn.
+// The receivers' variant: lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in turn.
 std::vector<Lowered> receiver_corpus() {
     std::vector<Lowered> out;
     for (std::vector<Lowered> from : {lighting_corpus(), added_corpus()}) {
@@ -343,9 +341,8 @@ TEST_CASE("one record and variant always give the same bytes") {
     }
 }
 
-// The alpha test's folding (docs/steps/m6-16c.md, The fragment side): compare 0 is false, 7 true, the others
-// variable; the operation folds by the table; a test that passes writes no discard, one that fails discard_if(true),
-// any other discard_if(!passes).
+// The alpha test's folding: compare 0 is false, 7 true, the others variable; the operation folds by the table; a test
+// that passes writes no discard, one that fails discard_if(true), any other discard_if(!passes).
 enum class Fold { pass, fail, variable };
 
 Fold folded(uint32_t comp) { return comp == 0 ? Fold::fail : comp == 7 ? Fold::pass : Fold::variable; }
@@ -525,9 +522,9 @@ TEST_CASE("unused generators and channels write no varying") {
 }
 
 TEST_CASE("a fragment's block words are read once a vertex and passed flat") {
-    // docs/steps/m6-16o.md: the values the same over a draw that the fragment program reads, the block's words and
-    // what is computed from them alone, are computed by the vertex program and passed flat. So the fragment program
-    // loads no word at an index the same over a draw, unless every location it may read is taken.
+    // The values the same over a draw that the fragment program reads, the block's words and what is computed from them
+    // alone, are computed by the vertex program and passed flat. So the fragment program loads no word at an index the
+    // same over a draw, unless every location it may read is taken.
     size_t passed = 0;
     for (const Lowered& c : lit_full_corpus()) {
         const int before = sonar::test::case_failures();
@@ -578,9 +575,9 @@ TEST_CASE("a fragment's block words are read once a vertex and passed flat") {
 }
 
 TEST_CASE("lit at each pixel, the fragment reads the light rows from the base in location 12") {
-    // docs/steps/m6-17i.md: the variant's location 12 is the block's row and the light rows' base, flat, in both
-    // programs; what of the rows the fragment still loads, not hoisted to the vertex, it loads from that base. The
-    // vertex program passes the eye's position and normal in 13 and 14, smooth, where the channels read them.
+    // The variant's location 12 is the block's row and the light rows' base, flat, in both programs; what of the rows
+    // the fragment still loads, not hoisted to the vertex, it loads from that base. The vertex program passes the eye's
+    // position and normal in 13 and 14, smooth, where the channels read them.
     size_t from_base = 0, eye = 0;
     for (const Lowered& c : lighting_corpus()) {
         const int before = sonar::test::case_failures();
@@ -654,10 +651,10 @@ TEST_CASE("lit at each pixel, the fragment reads the light rows from the base in
 }
 
 TEST_CASE("with added lights, location 12 takes the view's row, and the fragment loops over its cell's lights") {
-    // docs/steps/m6-17i.md, Lights added: location 12 is the block's row, the light rows' base and the view's row,
-    // flat, in both programs; the fragment reads the lights buffer at storage slot 1, in one loop, where what the
-    // lights add is shown: none where the colors they add to are not read. A record that lights no channel, without
-    // made normals, and a particle draw the programs they draw per vertex.
+    // Location 12 is the block's row, the light rows' base and the view's row, flat, in both programs; the fragment
+    // reads the lights buffer at storage slot 1, in one loop, where what the lights add is shown: none where the colors
+    // they add to are not read. A record that lights no channel, without made normals, and a particle draw the programs
+    // they draw per vertex.
     size_t lit = 0, unlit = 0, looped = 0;
     for (const Lowered& c : added_corpus()) {
         const int before = sonar::test::case_failures();
@@ -717,9 +714,9 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
 }
 
 TEST_CASE("made normals light as a normal stream does, and no generator reads them") {
-    // docs/steps/m6-17i.md: the made normals are at location 12, three floats, read for the lighting alone. A record
-    // whose generators read no normal writes the same programs by made normals as by its own normal stream; one
-    // whose generators do reads the stream's normal as zero by made normals.
+    // The made normals are at location 12, three floats, read for the lighting alone. A record whose generators read no
+    // normal writes the same programs by made normals as by its own normal stream; one whose generators do reads the
+    // stream's normal as zero by made normals.
     size_t same = 0, generated = 0, unread = 0, read = 0;
     const auto reads_of_12 = [](const LoweredPrograms& programs) {
         size_t reads = 0;
@@ -789,8 +786,8 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
     CHECK(unread > 0);
 }
 
-// How many of a program's loads may read a light's distance row's fourth component, the key light's mark (m6-17j.md):
-// a load of the records at an index that adds 4 * (2 + 5 * i + 4) + 3 to a base, as to the light block's for light i.
+// How many of a program's loads may read a light's distance row's fourth component, the key light's mark: a load of the
+// records at an index that adds 4 * (2 + 5 * i + 4) + 3 to a base, as to the light block's for light i.
 size_t key_mark_loads(const ir::Program& p) {
     const auto code = p.instructions();
     size_t out = 0;
@@ -812,9 +809,8 @@ size_t key_mark_loads(const ir::Program& p) {
 }
 
 TEST_CASE("a caster writes no color, and a receiver reads its maps after the material's textures") {
-    // docs/steps/m6-17j.md: a caster's fragment program has no output, its alpha test's discards alone (GX's and the
-    // material's cutoff), and none without one; its vertex program reads the light's clip from the four rows of uniform
-    // slot 0.
+    // A caster's fragment program has no output, its alpha test's discards alone (GX's and the material's cutoff), and
+    // none without one; its vertex program reads the light's clip from the four rows of uniform slot 0.
     size_t tested = 0, empty = 0;
     for (const Lowered& c : caster_corpus()) {
         const int before = sonar::test::case_failures();

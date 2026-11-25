@@ -1,6 +1,6 @@
-// material_ir_validate (docs/steps/m6-16b.md, Proof): every validation error from a program that breaks only its
-// rule, with its instruction and operand; the first of two errors in the order; the edges accepted; every test
-// program finishing; describe; and out of memory at every allocation, leaking nothing.
+// material_ir_validate: every validation error from a program that breaks only its rule, with its instruction and
+// operand; the first of two errors in the order; the edges accepted; every test program finishing; describe; and out of
+// memory at every allocation, leaking nothing.
 #include "programs.hpp"
 
 #include <cstdio>
@@ -757,7 +757,7 @@ TEST_CASE("early_tests_with_depth: at the depth_out") {
     });
 }
 
-// The loops (step 17i). After smallest: 2 the count 5, 3 the loop_begin.
+// The loops. After smallest: 2 the count 5, 3 the loop_begin.
 void loop_first(Builder& b) {
     smallest(b);
     emit(b, Op::loop_begin, U1, {u32(b, 5)});

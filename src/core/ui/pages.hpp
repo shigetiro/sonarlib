@@ -1,5 +1,5 @@
-// The overlay's pages as markup (docs/steps/ui-1.md): what each page writes into the sheet's page each frame it
-// shows, and what its controls do.
+// The overlay's pages as markup: what each page writes into the sheet's page each frame it shows, and what its controls
+// do.
 //
 // Markup. A page writes its body each frame as a tree of elements of two kinds: containers, which hold elements,
 // and leaves, which hold markup of their own. The overlay keeps the tree it last gave RmlUi. When this frame's has
@@ -317,9 +317,9 @@ class SavesPage {
     // What the last action did, for its toast, once: false when nothing is new. warn: it failed.
     static constexpr size_t notice_size = SL_SAVE_MAX_NAME + 96;
     bool take_notice(char (&out)[notice_size], bool& warn);
-    // The saves' pictures (docs/steps/ui-5.md): each card's <img> has the source "sl-save:<list>/<row>", made into a
-    // texture by the renderer from picture(). release is how a picture's texture is let go (Rml::ReleaseTexture):
-    // drop_pictures() lets go of those of the list shown, as the page closes and before the list is read again.
+    // The saves' pictures: each card's <img> has the source "sl-save:<list>/<row>", made into a texture by the renderer
+    // from picture(). release is how a picture's texture is let go (Rml::ReleaseTexture): drop_pictures() lets go of
+    // those of the list shown, as the page closes and before the list is read again.
     using Release = void (*)(const char* source);
     void set_release(Release release) { release_ = release; }
     bool picture(const char* source, const uint8_t*& rgba, uint32_t& width, uint32_t& height) const;

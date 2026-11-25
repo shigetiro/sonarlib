@@ -1,5 +1,5 @@
-<!-- The overlay's sheet (docs/steps/ui-1.md, The design): the rail, the page, the details and the footer; and the
-     HUD and the toast (docs/steps/ui-5.md), which show over the game with the sheet closed too. Built into
+<!-- The overlay's sheet: the rail, the page, the details and the footer; and the
+     HUD and the toast, which show over the game with the sheet closed too. Built into
      the library (src/core/ui/embedded.hpp); the overlay puts overlay.rcss in the head and fills the elements by
      their ids each frame it shows. -->
 <rml>

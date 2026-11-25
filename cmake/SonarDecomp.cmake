@@ -1,5 +1,5 @@
-# A port's build from a decompilation's units (porting-model.md, Types and compiler rules): which sources it compiles,
-# and the flags of the original build that change what the code means.
+# A port's build from a decompilation's units: which sources it compiles, and the flags of the original build that
+# change what the code means.
 
 # sonar_decomp_read_units(PREFIX <prefix> OBJDIFF <objdiff.json>)
 #
@@ -50,9 +50,9 @@ endfunction()
 # Adds the units' sources to a target, read by sonar_decomp_read_units, each with its char signedness and its macros,
 # and without CMake's scan for C++20 modules, which decompiled code has none of.
 # A unit with <prefix>_UNIT_<name>_OVERLAY, which sonar_port_read sets, compiles that file in place of its source.
-# DROP_DEFINES leaves out macros that select the matching build, such as MUST_MATCH. Host contraction stays off
-# whatever the original did (porting-model.md, Floating-point determinism), so FP_CONTRACT is not applied. Units
-# without a source, and assembly units, are an error: a port leaves them out or substitutes its own file.
+# DROP_DEFINES leaves out macros that select the matching build, such as MUST_MATCH. Host contraction stays off whatever
+# the original did, so FP_CONTRACT is not applied. Units without a source, and assembly units, are an error: a port
+# leaves them out or substitutes its own file.
 function(sonar_decomp_add_units target)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "PREFIX;ROOT" "UNITS;DROP_DEFINES")
     if(NOT arg_PREFIX OR NOT arg_ROOT)

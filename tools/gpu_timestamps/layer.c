@@ -1,5 +1,5 @@
 // VK_LAYER_SONAR_gpu_timestamps: a Vulkan layer that stamps the GPU's clock at the begin and the end of every primary
-// command buffer a program records, for gpu_timestamps.py (validation.md, Measured runs). With GPU_TIMESTAMPS_OUT
+// command buffer a program records, for gpu_timestamps.py. With GPU_TIMESTAMPS_OUT
 // naming a file, it writes one row a command buffer there:
 //
 //     seq cpu_begin gpu_start gpu_end cpu_record_ns thread

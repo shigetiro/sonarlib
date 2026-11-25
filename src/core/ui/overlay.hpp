@@ -1,5 +1,4 @@
-// The overlay (include/sonar/ui.h, docs/steps/ui-1.md): one RmlUi context holding the sheet, its pages, input and
-// output.
+// The overlay (include/sonar/ui.h): one RmlUi context holding the sheet, its pages, input and output.
 //
 // The sheet. One document, built into the library (ui/rml), holds the rail, the page, the details and the footer.
 // Each frame it shows, the rail and the page's body are written as markup (ui/pages.hpp) and handed to RmlUi where
@@ -14,7 +13,7 @@
 // (ui/rml_render.hpp). A frame while hidden draws the HUD (sonar.ui.hud) and a toast still showing, the document's
 // body having the class closed; between changes of their text it hands the renderer the frame before's draw data
 // again and leaves RmlUi alone. With neither, it hands the renderer empty geometry and leaves RmlUi alone,
-// allocating nothing (docs/steps/ui-5.md).
+// allocating nothing.
 //
 // Toasts. The overlay's own actions say what they did in a toast (sonar.ui.toasts): a setting changed by its
 // controls, Undo, a page reset and a save's action.

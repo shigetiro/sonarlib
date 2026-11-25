@@ -1,5 +1,4 @@
-// The presenter's half of the renderer (render.hpp): matching a pair of frames and blending it at alpha
-// (time-and-interpolation.md, Interpolation).
+// The presenter's half of the renderer (render.hpp): matching a pair of frames and blending it at alpha.
 #include "render/render.hpp"
 #include "runtime/window.hpp"
 
@@ -163,9 +162,9 @@ bool params_changed(const sl_draw_desc& a, const sl_draw_desc& b) {
            (both_params(a, b) && std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) != 0);
 }
 
-// A combiner's parameters between two draws' at 0 < t < 1 (time-and-interpolation.md, Model): colors, registers,
-// fog and indirect matrices lerped, rounded where they are integers. A value with no blend, such as a fog b of
-// another shift, or a fog coefficient that is not finite, is the current one.
+// A combiner's parameters between two draws' at 0 < t < 1: colors, registers, fog and indirect matrices lerped, rounded
+// where they are integers. A value with no blend, such as a fog b of another shift, or a fog coefficient that is not
+// finite, is the current one.
 void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, float t, sl_combiner_params& out) {
     out = b;
     for (int r = 0; r < 4; ++r)
@@ -709,9 +708,9 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     wait_prepared(cur_slot, present_waits_, present_wait_ns_);
     const Frame& cur = frames_[cur_slot];
     const Frame* prev = prev_slot == none ? nullptr : &frames_[prev_slot];
-    // The effects first, since the target keeps a cover while the occlusion is on (rendering.md, Main target); then
-    // the target this present draws into, before anything is drawn into it; and the texture packs asked for, or a
-    // followed window's settings ask for, unless goldens hold them off.
+    // The effects first, since the target keeps a cover while the occlusion is on; then the target this present draws
+    // into, before anything is drawn into it; and the texture packs asked for, or a followed window's settings ask for,
+    // unless goldens hold them off.
     apply_effects();
     sink_->fit_target();
     bool packs = packs_asked_;
@@ -720,8 +719,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     packs_.set(packs && !packs_held_off_.load(std::memory_order_relaxed));
     apply_texture_detail();
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
-    // (rendering.md, Copies). Drawn into the target the present fitted, as its own present would have drawn it, and
-    // before the match, which leaves the presenter's state as it was.
+    // before a later frame binds their targets. Drawn into the target the present fitted, as its own present would have
+    // drawn it, and before the match, which leaves the presenter's state as it was.
     if (prev && copies_pending(*prev))
         draw_unpresented(prev_slot);
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial)

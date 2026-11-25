@@ -1,5 +1,5 @@
 """No game object calls the host's math library: a port computes the game's math with the decompilation's own MSL,
-under sonar/legacy_libm.h's names (porting-model.md, Floating-point determinism; docs/steps/pso-3.md)."""
+under sonar/legacy_libm.h's names."""
 
 import subprocess
 

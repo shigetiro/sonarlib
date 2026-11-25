@@ -1,6 +1,6 @@
-// Dynamic shadows from the key light (rendering.md, Shadows; step 17j), on the CPU: the key light's choice, the
-// cascades' fit to the first view of the world, and the matrices and block the GPU sink pushes for its casters and
-// receivers. Apart from the sink so unit tests reach them.
+// Dynamic shadows from the key light, on the CPU: the key light's choice, the cascades' fit to the first view of the
+// world, and the matrices and block the GPU sink pushes for its casters and receivers. Apart from the sink so unit
+// tests reach them.
 //
 // Threads: the free functions on any thread; a KeyLight on the thread that owns it, the sink's render thread.
 #pragma once
@@ -35,9 +35,9 @@ struct KeyReach {
 };
 bool key_reach(const sl_view_desc& view, KeyReach& out);
 
-// The key light (17j): a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722)
-// above 0, is a candidate, and the brightest candidate is the key, the first of equals. The key stays while it is a
-// candidate, by its transform's identity, until another is 1.25 times brighter.
+// The key light: a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722) above 0, is
+// a candidate, and the brightest candidate is the key, the first of equals. The key stays while it is a candidate, by
+// its transform's identity, until another is 1.25 times brighter.
 class KeyLight {
   public:
     // The key's index among the frame's lights, or UINT32_MAX when none is a candidate.

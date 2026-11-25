@@ -8,11 +8,11 @@
 // frame, and every window presenting through the device shows it, scaled from the overlay's viewport to the
 // window's pixels.
 //
-// Effects (docs/steps/ui-4.md). A stream of draws alone is drawn in one pass straight over the window's image, as
-// before ui-4. Layers, the clip mask (a stencil texture) and the filters' scratch textures are made at the window's
-// size and format when a stream first needs them. A stream that reads the base layer gets a canvas from canvas():
-// the window's image and the 2D layer are drawn into it in place of the swapchain's image, which can't be sampled,
-// and draw_over() blits it into the swapchain's image after the overlay. Filters follow RmlUi's GL3 renderer.
+// Effects. A stream of draws alone is drawn in one pass straight over the window's image. Layers, the clip mask (a
+// stencil texture) and the filters' scratch textures are made at the window's size and format when a stream first needs
+// them. A stream that reads the base layer gets a canvas from canvas(): the window's image and the 2D layer are drawn
+// into it in place of the swapchain's image, which can't be sampled, and draw_over() blits it into the swapchain's
+// image after the overlay. Filters follow RmlUi's GL3 renderer.
 //
 // Textures. RGBA8, sampled with linear filtering and clamped edges. An update uploads only its rectangle, after
 // every draw already submitted; a destroyed texture is released, which the device defers until the GPU is done.

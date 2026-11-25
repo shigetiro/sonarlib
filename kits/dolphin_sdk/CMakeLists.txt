@@ -1,5 +1,5 @@
-# The Dolphin SDK's functions under their own names, for any GameCube port (decisions.md D53). The one kit that rests
-# on other kits: the SDK's own, dolphin_os, vi, pad and card (architecture.md rule 4).
+# The Dolphin SDK's functions under their own names, for any GameCube port. The one kit that rests on other kits: the
+# SDK's own, dolphin_os, vi, pad and card.
 add_library(sonar_kit_dolphin_sdk STATIC
             src/sdk.c src/os.c src/os_alloc.c src/ppc.c src/dvd.c src/card.c src/vi.c src/pad.c src/si.c src/exi.c
             src/gba.c src/ar.c src/ai.c src/dsp.c src/mtx.c)

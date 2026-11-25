@@ -1,8 +1,7 @@
-// A level of the GPU sink's bloom (rendering.md, The effects), drawn with fullscreen.vert into its top-left: the
-// level it is made from through a 9-tap tent, a texel of that level apart, weighted 1 2 1, 2 4 2, 1 2 1. Down the
-// levels it draws over the level; up them it is added to it. Fragment uniform buffer 0 holds the pass
-// (effect_chain.cpp, PassUniforms, its threshold and knee unused); fragment texture 0 is the level it is made from,
-// with a sampler that filters linearly and clamps.
+// A level of the GPU sink's bloom, drawn with fullscreen.vert into its top-left: the level it is made from through a
+// 9-tap tent, a texel of that level apart, weighted 1 2 1, 2 4 2, 1 2 1. Down the levels it draws over the level; up
+// them it is added to it. Fragment uniform buffer 0 holds the pass (effect_chain.cpp, PassUniforms, its threshold and
+// knee unused); fragment texture 0 is the level it is made from, with a sampler that filters linearly and clamps.
 #include "fullscreen.hlsli"
 
 cbuffer Pass : register(b0, space3) {

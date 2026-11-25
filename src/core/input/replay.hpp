@@ -1,5 +1,5 @@
 // Input recordings: the partitioned profile event stream, written as the game side begins partitions and read
-// back to reproduce the same snapshots (platform.md, Input; validation.md, replays).
+// back to reproduce the same snapshots.
 //
 // A recording holds what the game saw, not what devices did: profile events (after bindings, deadzones and
 // quantization) and, for every tick and every retrace begun, how far into the event stream that partition

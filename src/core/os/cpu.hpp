@@ -1,5 +1,5 @@
-// The console CPU model's internals (platform.md, Console CPU model): one lock over every scheduler object, the
-// token, the ready list, interrupt sources and the alarm list. The public API is include/sonar/os.h.
+// The console CPU model's internals: one lock over every scheduler object, the token, the ready list, interrupt sources
+// and the alarm list. The public API is include/sonar/os.h.
 //
 // The token. `running` is the game thread that holds it. Game code runs only on that thread's host thread, without
 // the lock; every os call takes the lock, does its work and then reaches a handoff point (handoff()), where the
@@ -213,9 +213,9 @@ void wait_token(Lock& lock, Cpu& c, Thread* thread);
 // Ends the calling host thread's part in the model for good: it parks without unwinding.
 [[noreturn]] void abandon(Lock& lock, Cpu& c, Thread* thread);
 void handoff(Lock& lock, Cpu& c, Thread* self, bool yield = false);
-// Debug builds, at each retrace, from the thread that drives retraces: warns once when a game thread has held the
-// token since the last call without reaching a handoff point, as a spin loop does (platform.md). Nothing when the
-// caller holds the token itself, and nothing in release builds.
+// Debug builds, at each retrace, from the thread that drives retraces: warns once when a game thread has held the token
+// since the last call without reaching a handoff point, as a spin loop does. Nothing when the caller holds the token
+// itself, and nothing in release builds.
 void check_token_hold();
 void block(Lock& lock, Cpu& c, Thread* self, ThreadList* list);
 // After an operation by `ctx` that may have readied threads: a game thread reaches a handoff point, interrupt

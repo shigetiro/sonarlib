@@ -1,5 +1,5 @@
-/* The SDK library card, under its own names (decisions.md D53), on kits/card's virtual memory card: two slots whose
-   cards keep each file in the save store, with the SDK's results, values included.
+/* The SDK library card, under its own names, on kits/card's virtual memory card: two slots whose cards keep each file
+   in the save store, with the SDK's results, values included.
 
    CARDInit starts the kit for the disc's game, its game and maker codes from DVDGetCurrentDiskID, in the console's
    font encoding, on the save store at user:saves, or on a store in memory when that cannot be opened. When the port

@@ -4,7 +4,7 @@
    presents by state sampling at a chosen rate. A retrace callback counts A presses per retrace, as a console pad
    manager did, so presses shorter than a tick still count. Each tick ends with a hash of the game's state and records
    a frame of the player and the balls for the null render sink (render.h), which hashes it. The frame-rate sweep
-   (validation.md) compares both hashes across presentation rates; the images blend the two latest frames by identity.
+   compares both hashes across presentation rates; the images blend the two latest frames by identity.
 
    The game's state is plain globals named tick30_*, so a state dump can find each one by name. */
 #ifndef SONAR_EXAMPLE_TICK30_SCENE_H

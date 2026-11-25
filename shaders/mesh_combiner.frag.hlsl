@@ -1,11 +1,10 @@
-// The fragment shader of a combiner draw (rendering.md, Classic materials): it runs the material's stages one after
-// another with the GameCube's integer arithmetic, as Dolphin's pixel shader generator writes it out
-// (Source/Core/VideoCommon/PixelShaderGen.cpp), discards the fragment its alpha test fails, applies its fog, and
-// discards the fragment below the material's alpha cutoff. Its coordinates are fixed point, in 128ths of a texel, as
-// Dolphin's are, so that the indirect lookups offset them as the hardware does. mesh_combiner_early.frag defines
-// SL_COMBINER_EARLY_DEPTH before including it, to test and write depth before it runs, and mesh_combiner_depth.frag
-// SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives. MESH_MOTION and MESH_DEPTH_COLOR also
-// write motion and depth (targets.hlsli).
+// The fragment shader of a combiner draw: it runs the material's stages one after another with the GameCube's integer
+// arithmetic, as Dolphin's pixel shader generator writes it out (Source/Core/VideoCommon/PixelShaderGen.cpp), discards
+// the fragment its alpha test fails, applies its fog, and discards the fragment below the material's alpha cutoff. Its
+// coordinates are fixed point, in 128ths of a texel, as Dolphin's are, so that the indirect lookups offset them as the
+// hardware does. mesh_combiner_early.frag defines SL_COMBINER_EARLY_DEPTH before including it, to test and write depth
+// before it runs, and mesh_combiner_depth.frag SL_COMBINER_WRITES_DEPTH, to write the depth its depth texture gives.
+// MESH_MOTION and MESH_DEPTH_COLOR also write motion and depth (targets.hlsli).
 // The draw's fragment block in fragment storage buffer 0, the present's records (mesh.hlsli), at the row location 12
 // names, holds the stages, packed as the GPU sink packs them (gpu_sink.cpp, CombinerUniforms), and the draw's starting
 // registers and konst colors. Fragment textures 0 to 7 are the draw's, white where it binds none. Every float
@@ -81,14 +80,13 @@ uint4 texture_size(uint n) { return block_uint4(26u + n); }
 // the matrix in 4 from bit 9, the wraps in 3 each from bits 13 and 16, and the add at bit 19.
 uint4 stages(uint n) { return block_uint4(28u + n); }
 
-// The specialization (rendering.md, Shaders): the words of the block that a material fixes, as specialization
-// constants 0 to 75, which the GPU sink sets in a copy of the SPIR-V before it makes a material's own pipeline. With
-// bit 0 of special set the shader reads them in place of the block's, so that a driver's compiler folds the stages
-// into the few operations the material needs; without it, as built, it interprets the block. Bit 1: the material
-// has an alpha cutoff; bit 2: a constant alpha. What a draw may change stays the block's either way: the alpha
-// test's references, the cutoff's value, the constant alpha's value and its pass's bit, the view's parity, and every
-// word this list does not name. DXIL has no specialization constants: there they are plain constants of 0, and the
-// shader interprets.
+// The specialization: the words of the block that a material fixes, as specialization constants 0 to 75, which the GPU
+// sink sets in a copy of the SPIR-V before it makes a material's own pipeline. With bit 0 of special set the shader
+// reads them in place of the block's, so that a driver's compiler folds the stages into the few operations the material
+// needs; without it, as built, it interprets the block. Bit 1: the material has an alpha cutoff; bit 2: a constant
+// alpha. What a draw may change stays the block's either way: the alpha test's references, the cutoff's value, the
+// constant alpha's value and its pass's bit, the view's parity, and every word this list does not name. DXIL has no
+// specialization constants: there they are plain constants of 0, and the shader interprets.
 #ifdef __hlsl_dx_compiler
 #define SPECIAL(id, name) static const uint name = 0u
 #define SPECIAL_UNROLL
@@ -222,9 +220,8 @@ float2 coords(Input input, uint n) {
 }
 
 // The registers, and the stage's texture, rasterized and konst values, as the current stage reads them. The shader
-// indexes its arrays only with constants, reading and writing an element known only when it runs by comparing
-// with each index in turn: an array indexed otherwise leaves the registers for memory on some GPUs, and made the
-// shader about three times slower on one.
+// indexes its arrays only with constants, reading and writing an element known only when it runs by comparing with each
+// index in turn: an array indexed otherwise leaves the registers for memory on some GPUs, which slows the shader there.
 static int4 reg[4];
 static int4 tex;
 static int4 ras;

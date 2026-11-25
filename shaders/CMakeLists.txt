@@ -1,4 +1,4 @@
-# sonarlib's own shaders, written once in HLSL (rendering.md, Shaders), as the library sonar::builtin_shaders in
+# sonarlib's own shaders, written once in HLSL, as the library sonar::builtin_shaders in
 # <sonar/shaders/builtin_shaders.hpp>.
 add_library(sonar_shaders STATIC)
 add_library(sonar::shaders ALIAS sonar_shaders)

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""tools_port: tools/port/sl_port.py and cmake/SonarPort.cmake on a fixture decompilation and its port
-(docs/steps/m7-1a.md).
+"""tools_port: tools/port/sl_port.py and cmake/SonarPort.cmake on a fixture decompilation and its port.
 
 fixture/decomp is a decompilation in dtk-template's form, a DOL and two RELs with C and C++ units, and a configure.py
 that writes objdiff.json and compile_commands.json; fixture/port is a port of it with three overrides, a shadowed

@@ -1,7 +1,6 @@
-// The material IR's test programs (docs/steps/m6-16b.md, Proof), shared by material_ir_validate, material_ir_spirv
-// and gpu_material_ir: the smallest module, one program per row of the operations table and scalar kind, the GPU
-// test's cases and scenes, and programs at each resource limit. Every expected value here is a literal worked by
-// hand; none is computed on the CPU.
+// The material IR's test programs, shared by material_ir_validate, material_ir_spirv and gpu_material_ir: the smallest
+// module, one program per row of the operations table and scalar kind, the GPU test's cases and scenes, and programs at
+// each resource limit. Every expected value here is a literal worked by hand; none is computed on the CPU.
 #pragma once
 
 #include <material_ir/ir.hpp>
@@ -71,7 +70,7 @@ uint32_t rows(const Case& c);
 // ---- Programs -------------------------------------------------------------------------------------------------------
 // Fragment programs write r32_uint targets unless noted; vertex programs cover the 8 × 8 target.
 
-// 0: constant U [7], 1: color_out [0] (0): the 62 words of the spec.
+// 0: constant U [7], 1: color_out [0] (0): the 62 words of spirv_test.cpp's smallest_words.
 void smallest(Builder& b);
 // The harness: p = y · 8 + x from frag_coord, the case's operands from storage buffer 0 at p · operand_words, its
 // operation, and result component c to target c (F and I by bitcast, B by select to 1 or 0).
@@ -89,11 +88,11 @@ void float_out(Builder& b);
 void nan_compares(Builder& b);
 // a · a + c, a and c the words at p · 2 and p · 2 + 1, both operations marked exact or neither.
 void exact_flag(Builder& b, bool marked);
-// The fusing probe (step 16c), on exact_operands' a and c: kind 0 is a · a + c, 1 dot((a, 1), (a, c)), 2 the first
-// component of (a, 1) times the 2 × 2 matrix of columns (a, c) and (0, 0), 3 of (a, 1, 0, 0) times the 4 × 4 matrix
-// whose first column is (a, c, 0, 0) and the rest 0; every float operation marked exact or none. In a fragment shader
-// the operands are the words at p · 2 and p · 2 + 1 and the result goes to target 0; in a vertex shader they are words
-// 0 and 1, the vertex is triangle's, and the result goes flat to varying 0, which fusing_out writes.
+// The fusing probe, on exact_operands' a and c: kind 0 is a · a + c, 1 dot((a, 1), (a, c)), 2 the first component of
+// (a, 1) times the 2 × 2 matrix of columns (a, c) and (0, 0), 3 of (a, 1, 0, 0) times the 4 × 4 matrix whose first
+// column is (a, c, 0, 0) and the rest 0; every float operation marked exact or none. In a fragment shader the operands
+// are the words at p · 2 and p · 2 + 1 and the result goes to target 0; in a vertex shader they are words 0 and 1, the
+// vertex is triangle's, and the result goes flat to varying 0, which fusing_out writes.
 enum class Fusing : uint32_t { mul_add, dot, matrix2, matrix4 };
 inline constexpr uint32_t fusing_kinds = 4;
 inline constexpr uint32_t fusing_marked = 4, fusing_vertex = 8; // the arg's bits beside the kind
@@ -108,8 +107,8 @@ enum class Sampling : uint32_t { level0, grad0, level1, level2, level3, grad1, g
 void sampling(Builder& b, Sampling sampling);
 // Discards where x ^ y is odd; the survivors write 0xFFFFFFFF.
 void discard_checker(Builder& b);
-// Two loops one after the other (step 17i): the first, x times, sums its index and makes p = 3p + 1 from 0; the
-// second, y times, counts on from the sum. The count to target 0 and p to target 1.
+// Two loops one after the other: the first, x times, sums its index and makes p = 3p + 1 from 0; the second, y
+// times, counts on from the sum. The count to target 0 and p to target 1.
 void loops(Builder& b);
 // The vertex stage: a point of size 1 at column vi & 7 and row vi >> 3, with flat varyings: 0 7 · vi + 1; 1 the U×2
 // attribute at location 0; 2 storage buffer 0's word vi; 3 component 2 of uniform buffer 0's row vi & 1; 4 the
@@ -129,9 +128,9 @@ void depth_write(Builder& b);
 void mark(Builder& b);
 // Discards odd columns and writes 0 to target 0, with early fragment tests or without.
 void early_discard(Builder& b, bool early);
-// Shadows (step 17j). shadow_cast: depth_out (frag_coord.x + 0.5) / 16 and no color; shadow_cast_flat (a scene
-// only): nothing at all. shadow_compare: discards column 7, then in a loop over layers 0 and 1 of shadow texture 0
-// adds (layer + 1) where 0.21875 ≤ the stored depth at the texel centre; the sum as U to target 0.
+// Shadows. shadow_cast: depth_out (frag_coord.x + 0.5) / 16 and no color; shadow_cast_flat (a scene only): nothing
+// at all. shadow_compare: discards column 7, then in a loop over layers 0 and 1 of shadow texture 0 adds (layer + 1)
+// where 0.21875 ≤ the stored depth at the texel centre; the sum as U to target 0.
 void shadow_cast(Builder& b);
 void shadow_compare(Builder& b);
 // The exact flag on each of its seven operations, and on no other.

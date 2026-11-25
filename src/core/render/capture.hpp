@@ -1,5 +1,5 @@
-// Frame captures (include/sonar/render_capture.h; rendering.md, Captures): a submitted frame's draws flattened into
-// triangles, evaluated per vertex as the GPU sink's vertex shader evaluates them (shaders/mesh.hlsli), and compared.
+// Frame captures (include/sonar/render_capture.h): a submitted frame's draws flattened into triangles, evaluated per
+// vertex as the GPU sink's vertex shader evaluates them (shaders/mesh.hlsli), and compared.
 #pragma once
 
 #include "render/frame.hpp"

@@ -7,8 +7,8 @@ function(sl_target_defaults target)
     set_target_properties(${target} PROPERTIES
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
         CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-    # Floating-point contraction is off on every host, so simulation code gives the same results everywhere
-    # (decisions.md D27). MSVC's /fp:precise fuses nothing unless /fp:contract is also given.
+    # Floating-point contraction is off on every host, so simulation code gives the same results everywhere.
+    # MSVC's /fp:precise fuses nothing unless /fp:contract is also given.
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /fp:precise)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -26,8 +26,8 @@ endfunction()
 # sl_add_test(<name> TIER <tier> SOURCES <files...> [LIBRARIES <targets...>])
 # sl_add_test(<name> TIER <tier> COMMAND <command...>)
 #
-# Registers a test in one tier (validation.md). A test whose tier this build does not run is not built, and
-# the configure log lists it. check-tests fails when a registered test of an enabled tier did not run and pass.
+# Registers a test in one tier. A test whose tier this build does not run is not built, and the configure log lists it.
+# check-tests fails when a registered test of an enabled tier did not run and pass.
 function(sl_add_test name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "TIER" "SOURCES;LIBRARIES;COMMAND")
     if(NOT arg_TIER IN_LIST SONAR_KNOWN_TIERS)

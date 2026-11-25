@@ -1,8 +1,8 @@
-# basis_universal's transcoder (third_party/basisu, architecture.md, Licenses) as the static library sonar_basisu,
-# for the BC7 levels of a texture pack's replacements (rendering.md, Texture replacement): its BC7 decoder and its
-# encoder, bc7f. Built without sonarlib's warning set, as RmlUi is, its headers system headers to sonarlib. Every
-# transcoder format sonarlib does not use is left out; XUASTC, which holds bc7f, and the ASTC and UASTC code it
-# needs stay in. Sections apart, so a link that collects garbage keeps only what is called.
+# basis_universal's transcoder (third_party/basisu) as the static library sonar_basisu, for the BC7 levels of a texture
+# pack's replacements: its BC7 decoder and its encoder, bc7f. Built without sonarlib's warning set, as RmlUi is, its
+# headers system headers to sonarlib. Every transcoder format sonarlib does not use is left out; XUASTC, which holds
+# bc7f, and the ASTC and UASTC code it needs stay in. Sections apart, so a link that collects garbage keeps only what is
+# called.
 
 add_library(sonar_basisu STATIC "${PROJECT_SOURCE_DIR}/third_party/basisu/transcoder/basisu_transcoder.cpp")
 target_include_directories(sonar_basisu SYSTEM PUBLIC

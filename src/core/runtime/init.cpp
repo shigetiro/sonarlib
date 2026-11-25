@@ -43,7 +43,7 @@ sl_result sl_init(const sl_init_desc* desc) {
     if (desc->api_version) {
         const uint32_t major = desc->api_version >> 22;
         const uint32_t minor = (desc->api_version >> 12) & 0x3ff;
-        // Before 1.0 any minor release may change the API (architecture.md, Versioning).
+        // Before 1.0 any minor release may change the API.
         if (major != SL_API_VERSION_MAJOR || (major == 0 && minor != SL_API_VERSION_MINOR))
             return SL_ERROR_VERSION_MISMATCH;
     }

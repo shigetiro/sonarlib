@@ -1,5 +1,5 @@
-// Packages mounted by fs (SL_MOUNT_PACKAGE; roadmap.md, M6 step 6b), written by sonar::import: reads, directories,
-// case folding, layering, every damage and mismatch, refused writes, and sl-package verify on each.
+// Packages mounted by fs (SL_MOUNT_PACKAGE), written by sonar::import: reads, directories, case folding, layering,
+// every damage and mismatch, refused writes, and sl-package verify on each.
 #include "fs/file_system.hpp"
 #include "fs/package_format.hpp"
 

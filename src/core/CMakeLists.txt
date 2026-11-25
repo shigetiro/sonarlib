@@ -1,4 +1,4 @@
-# core: the native API games and kits call (architecture.md). Never includes formats/ or kits/.
+# core: the native API games and kits call. Never includes formats/ or kits/.
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".
 add_library(sonar_core STATIC
@@ -85,8 +85,7 @@ if(SONAR_BUILD_SHADERS)
         render/material_lowering.cpp render/post_chain.cpp)
     # SMAA's area and search textures, which the post chain uploads.
     target_include_directories(sonar_core PRIVATE "${PROJECT_SOURCE_DIR}/third_party/smaa")
-    # Each classic material's native shaders, lowered through the material IR (rendering.md, Classic materials'
-    # shaders).
+    # Each classic material's native shaders, lowered through the material IR.
     target_link_libraries(sonar_core PRIVATE sonar_shaders sonar_material_ir)
 else()
     target_sources(sonar_core PRIVATE render/gpu_sink_none.cpp)

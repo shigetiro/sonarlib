@@ -1,5 +1,5 @@
-// The game-thread loop (time-and-interpolation.md, Loop modes): sl_tick_wait and sl_retrace_wait over the tick
-// clock and the retrace clock, on one clock that is either the host's or virtual time.
+// The game-thread loop: sl_tick_wait and sl_retrace_wait over the tick clock and the retrace clock, on one clock that
+// is either the host's or virtual time.
 //
 // The game's frame thread ends each tick with wait_tick(), which sleeps until the next tick is due, begins it and
 // runs the tick boundary's work. Retraces fire at their wall deadlines while anyone waits: the frame thread
@@ -12,18 +12,18 @@
 // current tick's retraces waits for the tick thread to begin the next tick: retraces never run ahead of the
 // ticks. One thread at a time drives ticks; a second wait_tick() meanwhile fails with SL_ERROR_BUSY.
 //
-// Virtual time (deterministic mode, decisions.md D29). With a virtual clock a wait moves time forward to its
-// deadline at once, so ticks and retraces depend only on the waits made, never on the host. Only the thread
-// driving ticks moves time; other threads wait for it. While the tick thread waits outside the runtime, the
-// library's idle driver moves time one retrace at a time with idle_retrace(), as the tick thread's own retrace
-// wait would, whenever its hooks say nothing else can run.
+// Virtual time (deterministic mode). With a virtual clock a wait moves time forward to its deadline at once, so ticks
+// and retraces depend only on the waits made, never on the host. Only the thread driving ticks moves time; other
+// threads wait for it. While the tick thread waits outside the runtime, the library's idle driver moves time one
+// retrace at a time with idle_retrace(), as the tick thread's own retrace wait would, whenever its hooks say nothing
+// else can run.
 //
-// Paced runs (time-and-interpolation.md, Paced runs). A virtual clock paced by a host clock keeps a schedule:
-// virtual time t falls at host time t + offset, the offset set at start. A wait that would move time to a
-// deadline first sleeps, without the lock and holding no more of the CPU than before, until the host reaches the
-// deadline's time, at most one retrace period per sleep, then goes round. Time still moves only to deadlines, so
-// the run is the unpaced run's; only when it happens on the host changes. A jump more than one retrace period
-// late moves the schedule to it, and resume sets it again, so the run never hurries through time it missed.
+// Paced runs. A virtual clock paced by a host clock keeps a schedule: virtual time t falls at host time t + offset, the
+// offset set at start. A wait that would move time to a deadline first sleeps, without the lock and holding no more of
+// the CPU than before, until the host reaches the deadline's time, at most one retrace period per sleep, then goes
+// round. Time still moves only to deadlines, so the run is the unpaced run's; only when it happens on the host changes.
+// A jump more than one retrace period late moves the schedule to it, and resume sets it again, so the run never hurries
+// through time it missed.
 //
 // Normal mode. While the tick thread waits outside the runtime, the same driver fires each retrace at its wall
 // deadline with realtime_retrace(), beginning ticks as they fall due, whenever its hooks say the tick thread waits.

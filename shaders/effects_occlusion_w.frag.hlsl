@@ -1,8 +1,7 @@
-// The GPU sink's ambient occlusion's w (rendering.md, The effects), drawn with fullscreen.vert into the top-left of a
-// half-size r32_float texture: each texel the w of the main depth's pixel under its center, which the estimator
-// (effects_occlusion.frag) reads at every tap in place of the depth and its projection. Fragment uniform buffer 0
-// holds the occlusion (effects.hlsli); fragment texture 0 is the main depth, or its resolved color, read by its
-// texels. A pixel at the far plane, 0.
+// The GPU sink's ambient occlusion's w, drawn with fullscreen.vert into the top-left of a half-size r32_float texture:
+// each texel the w of the main depth's pixel under its center, which the estimator (effects_occlusion.frag) reads at
+// every tap in place of the depth and its projection. Fragment uniform buffer 0 holds the occlusion (effects.hlsli);
+// fragment texture 0 is the main depth, or its resolved color, read by its texels. A pixel at the far plane, 0.
 #include "effects.hlsli"
 
 Texture2D<float4> depth_texture : register(t0, space2);

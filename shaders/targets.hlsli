@@ -1,9 +1,9 @@
-// The main target's color targets past the color (rendering.md, Main target): motion vectors at target 1 in the
-// variants that define MESH_MOTION (motion.hlsli), then the fragment's depth as a color in those that define
-// MESH_DEPTH_COLOR, for a multisampled target, whose depth copies read it resolved since its depth cannot be, then
-// the cover in those that define MESH_COVER (rendering.md, Main target), which only clears write among the built-in
-// shaders. Mesh variants for a multisampled target define MESH_COVERAGE too, and write the samples their alpha cutoff
-// covers (cutoff.hlsli) in place of discarding below it.
+// The main target's color targets past the color: motion vectors at target 1 in the variants that define MESH_MOTION
+// (motion.hlsli), then the fragment's depth as a color in those that define MESH_DEPTH_COLOR, for a multisampled
+// target, whose depth copies read it resolved since its depth cannot be, then the cover, where see-through layers mark
+// what they hide for the ambient occlusion to keep its darkening from them, in those that define MESH_COVER, which only
+// clears write among the built-in shaders. Mesh variants for a multisampled target define MESH_COVERAGE too, and write
+// the samples their alpha cutoff covers (cutoff.hlsli) in place of discarding below it.
 #ifndef SONAR_SHADERS_TARGETS_HLSLI
 #define SONAR_SHADERS_TARGETS_HLSLI
 

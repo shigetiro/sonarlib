@@ -1,9 +1,9 @@
-/* The SDK library VI, under its own names (decisions.md D53), on kits/vi (D44). VIInit starts the kit with the
-   desc's TV format when the port has not started it, and the rest forward to it: the retrace count and callbacks are
-   the runtime's retrace, and a frame buffer or black set takes effect at the retrace after the next VIFlush.
-   VIConfigure gives the kit the render mode's frame buffer as its pan, as the SDK's does, and keeps whether the mode
-   is interlaced: on an interlaced mode the next field alternates with the retrace count, from the field above on an
-   even count, and on any other it is always the field below. */
+/* The SDK library VI, under its own names, on kits/vi. VIInit starts the kit with the desc's TV format when the port
+   has not started it, and the rest forward to it: the retrace count and callbacks are the runtime's retrace, and a
+   frame buffer or black set takes effect at the retrace after the next VIFlush. VIConfigure gives the kit the render
+   mode's frame buffer as its pan, as the SDK's does, and keeps whether the mode is interlaced: on an interlaced mode
+   the next field alternates with the retrace count, from the field above on an even count, and on any other it is
+   always the field below. */
 #include "internal.h"
 
 #include <sonar/vi/vi.h>

@@ -12,7 +12,7 @@ namespace sonar {
 namespace {
 
 /* The C allocator, never the replaceable global operator new: a port may replace that with its game's, which can
-   call back into the library and take a lock the caller holds (porting-model.md, Statically linked modules). */
+   call back into the library and take a lock the caller holds. */
 void* system_alloc(void*, size_t size, size_t align) {
     // Both are powers of two, so the larger is a multiple of sizeof(void*), as posix_memalign needs.
     if (align < alignof(std::max_align_t))

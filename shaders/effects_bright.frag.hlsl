@@ -1,8 +1,8 @@
-// The bright pass of the GPU sink's bloom (rendering.md, The effects), drawn with fullscreen.vert into the top-left
-// of the first level: each texel averages 4 bilinear taps of the scene's pixels in the main target, each tap's color
-// kept times smoothstep(threshold - knee, threshold + knee, peak), its peak the largest of its red, green and blue,
-// as pso-rewritten's BloomExtract.frag.hlsl keeps them. Fragment uniform buffer 0 holds the pass (effect_chain.cpp,
-// PassUniforms); fragment texture 0 is the main target's color, with a sampler that filters linearly and clamps.
+// The bright pass of the GPU sink's bloom, drawn with fullscreen.vert into the top-left of the first level: each texel
+// averages 4 bilinear taps of the scene's pixels in the main target, each tap's color kept times smoothstep(threshold -
+// knee, threshold + knee, peak), its peak the largest of its red, green and blue, as pso-rewritten's
+// BloomExtract.frag.hlsl keeps them. Fragment uniform buffer 0 holds the pass (effect_chain.cpp, PassUniforms);
+// fragment texture 0 is the main target's color, with a sampler that filters linearly and clamps.
 #include "fullscreen.hlsli"
 
 cbuffer Pass : register(b0, space3) {

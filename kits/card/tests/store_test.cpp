@@ -799,7 +799,7 @@ TEST_CASE("store.h is valid C, and needs only a store") {
     CHECK_EQ(sl_test_card_store_c(s.store), 0);
 }
 
-// A file's banner is its save's picture (docs/steps/ui-5.md): C8 with its palette, or RGB5A3, decoded to RGBA8.
+// A file's banner is its save's picture: C8 with its palette, or RGB5A3, decoded to RGBA8.
 TEST_CASE("a file's banner, C8 or RGB5A3, becomes its save's picture; a file with none gives none") {
     Store s("store_banner");
     sl_card_format_desc format{};

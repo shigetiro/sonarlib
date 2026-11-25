@@ -1,6 +1,6 @@
 // A linear (bump) arena: allocation advances an offset through one block, and memory comes back only all at once
 // (reset) or back to a mark (reset_to). For scratch memory with a clear lifetime, such as one tick's or one load's
-// temporaries; allocating from it never touches the heap. Not related to the game arenas of os (platform.md).
+// temporaries; allocating from it never touches the heap. Not related to the game arenas of os.
 //
 // The block is either the caller's buffer, which the arena never frees, or one block from sl_mem, allocated by
 // init and freed by release or the destructor. Not thread-safe: one thread at a time per arena.

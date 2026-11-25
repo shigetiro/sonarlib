@@ -1,18 +1,18 @@
-// The vertex shader of a mesh draw (rendering.md, GPU sink), one variant per vertex input set: the file that
-// includes this defines MESH_COLOR when the mesh has colors, MESH_UV when a textured draw reads its texture
-// coordinates, MESH_COMBINER for a combiner draw, which reads every set, and MESH_POINTS for point lists, which must
-// write a point size. Vertex storage buffer 0 holds the present's records, among them each instance's transform;
-// attribute 0 is the position, attribute 1 the color, attribute 2 the texture coordinates and attribute 15 the
-// instance's table entry, from the table's vertex buffer after the mesh's. A combiner draw's attribute 3 is color 1,
-// attributes 4 to 10 are texture coordinates 1 to 7 and 12 to 14 the normal, binormal and tangent; its record names
-// its coordinate generators' block and its lights' block, and its coordinates go out as s, t and q. MESH_MOTION adds
-// the last present's transforms and the motion varyings (motion.hlsli). MESH_BLEND, for a frame mesh, adds attribute
-// 11, the previous frame's position from vertex buffer 1, which the present's blend in records row 0 blends toward
-// the current one; its table is vertex buffer 2. MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's
-// joints, moves the table entry to attribute 11, and adds the vertex storage buffers of the frame's transforms, the
-// draws' handles to them and, with MESH_MOTION, the last present's transforms: the transform x of its joints names
-// takes the vertex to world space, its normal matrix takes the normal, binormal and tangent there, and the rest
-// draws it as a rigid draw whose model is the identity. The fragment block's row goes out at location 12.
+// The vertex shader of a mesh draw, one variant per vertex input set: the file that includes this defines MESH_COLOR
+// when the mesh has colors, MESH_UV when a textured draw reads its texture coordinates, MESH_COMBINER for a combiner
+// draw, which reads every set, and MESH_POINTS for point lists, which must write a point size. Vertex storage buffer 0
+// holds the present's records, among them each instance's transform; attribute 0 is the position, attribute 1 the
+// color, attribute 2 the texture coordinates and attribute 15 the instance's table entry, from the table's vertex
+// buffer after the mesh's. A combiner draw's attribute 3 is color 1, attributes 4 to 10 are texture coordinates 1 to 7
+// and 12 to 14 the normal, binormal and tangent; its record names its coordinate generators' block and its lights'
+// block, and its coordinates go out as s, t and q. MESH_MOTION adds the last present's transforms and the motion
+// varyings (motion.hlsli). MESH_BLEND, for a frame mesh, adds attribute 11, the previous frame's position from vertex
+// buffer 1, which the present's blend in records row 0 blends toward the current one; its table is vertex buffer 2.
+// MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints, moves the table entry to attribute 11, and
+// adds the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the last
+// present's transforms: the transform x of its joints names takes the vertex to world space, its normal matrix takes
+// the normal, binormal and tangent there, and the rest draws it as a rigid draw whose model is the identity. The
+// fragment block's row goes out at location 12.
 // Every float operation is exact, so that no driver fuses a multiply and an add: each float local is precise, each
 // float a helper computes is assigned to a precise local before it is returned, and a dot product is written as its
 // multiplies and adds (exact.hlsli), a matrix times a vector as one for each component, never as OpDot or a matrix

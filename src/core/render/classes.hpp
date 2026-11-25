@@ -1,5 +1,5 @@
-// The scene's classes (rendering.md, Scene understanding; step 17h): each draw's class, scene flags and the reason
-// for its class, found from what the frame already states, and only while something wants them.
+// The scene's classes: each draw's class, scene flags and the reason for its class, found from what the frame already
+// states, and only while something wants them.
 //
 // Wanted while the overlay's Classes page is open, while a class is hidden, and through a goldens run. The game
 // thread classes each frame at its submit, after the sink's checks and the capture, into the frame's side table
@@ -127,7 +127,7 @@ struct ClassRule {
     float reach;    // reach=N, in the world's units; 0: none, four times the box's largest side
 };
 
-// The rules of a game's rule files (rendering.md, Rule files).
+// The rules of a game's rule files.
 struct RuleSet {
     Vector<char> chars;     // names and file paths, NUL-terminated
     Vector<uint32_t> files; // offsets in chars
@@ -208,7 +208,7 @@ class Classes {
     std::atomic<uint64_t> lights_added_{0};
     std::atomic<uint64_t> lights_dropped_{0};
     std::atomic<uint64_t> lights_unshaped_{0};
-    std::atomic<uint64_t> blobs_hidden_{0}; // blob shadows hidden while shadows are drawn (step 17j)
+    std::atomic<uint64_t> blobs_hidden_{0}; // blob shadows hidden while shadows are drawn
 };
 
 } // namespace sonar::render

@@ -1,6 +1,6 @@
 # emu64's materials and textures on cached native materials and native textures (emu64/material.h,
 # emu64/texture.h), and its entry points, which record its tasks into frames (emu64/emu64.h). Depends on core and
-# formats/gx (architecture.md rule 4).
+# formats/gx.
 add_library(sonar_kit_emu64 STATIC src/combine.cpp src/compile.cpp src/emu64.cpp src/material.cpp src/record.cpp
     src/render_mode.cpp src/replay.cpp src/texconv.cpp src/texture.cpp src/tiles.cpp)
 add_library(sonar::kit_emu64 ALIAS sonar_kit_emu64)

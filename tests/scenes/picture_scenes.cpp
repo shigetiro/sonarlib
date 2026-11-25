@@ -1,5 +1,5 @@
-// The picture scene: one frame of what a window's picture settings change, shown in a window once in each mode
-// (validation.md, Synthetic scenes). Its goldens are what the window showed, the main target through the post chain
+// The picture scene: one frame of what a window's picture settings change, shown in a window once in each mode. Its
+// goldens are what the window showed, the main target through the post chain
 // the settings choose (window.h, sl_window_settings_bind), so the scene has none of the main target alone.
 #include "scene.hpp"
 
@@ -196,7 +196,7 @@ SCENE_SHOWN(picture, smaa_ultra, 400, 300, "sonar.video.render_scale=1", "sonar.
 SCENE_SHOWN(picture, area, 400, 300, "sonar.video.render_scale=4", "sonar.video.upscale=area")
 // Every setting at its default: the target is the window's box, 400 x 300, drawn at its own size.
 SCENE_SHOWN(picture, default, 400, 300)
-// A render scale of 3, the default's picture before the target followed the box: 480 x 360 filtered into the window.
+// A render scale of 3: 480 x 360 filtered into the window.
 SCENE_SHOWN(picture, scale3, 400, 300, "sonar.video.render_scale=3")
 // A factor of 2: a scale of 5, 800 x 600, averaged to the window's 400 x 300.
 SCENE_SHOWN(picture, supersampled, 400, 300, "sonar.video.supersampling=2")

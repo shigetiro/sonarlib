@@ -9,7 +9,7 @@
 // window not bound timed once a present, and a followed window's target at its box: presented pixel for pixel,
 // supersampled, copied, at a draw scale below its ceiling, resized, and held at the whole scale for the goldens
 // library; and a present's main pass drawn straight into the bound window's image and its first clear as the pass's
-// load op (step 16f), against the pass drawn through the main target, byte for byte. Needs a GPU, and for dynamic
+// load op, against the pass drawn through the main target, byte for byte. Needs a GPU, and for dynamic
 // resolution one whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL
 // 3.4's backends does.
 //
@@ -768,7 +768,7 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
 
 namespace {
 
-// Frames that copy (rendering.md, Copies): frame X(k) draws a quad in a color of its own k over a clear and copies its
+// Frames that copy: frame X(k) draws a quad in a color of its own k over a clear and copies its
 // view into a copy target; frame Y draws that target across the whole frame, point sampled, and copies nothing.
 struct CopyScene {
     sl_mesh square;
@@ -1091,7 +1091,7 @@ TEST_CASE("gpu window: following refuses the explicit calls") {
     const sl_window window = virtual_window(854, 480);
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
     const Middle scene;
-    // Bound, with no frame yet: as before, and what they ask for gives way at the window's first frame.
+    // Bound, with no frame yet: the calls are taken, and what they ask for gives way at the window's first frame.
     CHECK_EQ(sl_render_set_scale(2), SL_OK);
     CHECK_EQ(sl_render_set_aspect(21, 9), SL_OK);
     CHECK_TARGET(640, 480);
@@ -1432,7 +1432,7 @@ TEST_CASE("gpu window: the 2D follows the settings") {
     pass();
     check(640, {600, 450, 640, 480}, {600, 390, 640, 420}, 50);
 
-    // The developer's maximized window, 2560 x 1369: 898 columns, each window pixel 2.85 of the frame's, the main
+    // A maximized window, 2560 x 1369: 898 columns, each window pixel 2.85 of the frame's, the main
     // target's rectangle in the window's bottom right corner, by pixels clear of its edges' filtering.
     REQUIRE_EQ(sl_window_set_size(window, 2560, 1369), SL_OK);
     const auto corner = [&](uint32_t inside_x, uint32_t inside_y, uint32_t outside_x, uint32_t outside_y) {
@@ -1933,7 +1933,7 @@ sl_target_layout target_layout() {
     return layout;
 }
 
-// The display letterboxed in a window, as the window's present places it (rendering.md, The window followed): the
+// The display letterboxed in a window, as the window's present places it: the
 // side that binds is the window's, the other rounded to the nearest pixel, halves up, and the box centered.
 struct Box {
     uint32_t x, y, width, height;
@@ -2416,9 +2416,9 @@ TEST_CASE("gpu window: the HUD draws over the image in its corner, and the sink 
 
 namespace {
 
-// Step 16f's frame (docs/steps/m6-16f.md, Proof), at a logical 64 x 48: a first view clearing color and depth over
-// the whole frame, or over its left half alone, then a quad in front of the clear's depth and one behind it, which
-// shows only where the clear's depth is wrong.
+// The frame of the cases of a pass drawn straight into the window's image, at a logical 64 x 48: a first view
+// clearing color and depth over the whole frame, or over its left half alone, then a quad in front of the clear's
+// depth and one behind it, which shows only where the clear's depth is wrong.
 constexpr uint32_t passes_width = 64, passes_height = 48;
 
 class Passes {

@@ -1,6 +1,6 @@
-// material_ir_spirv (docs/steps/m6-16b.md, Proof): spirv-val vulkan1.0 on every test program's module, and a module
-// broken by hand rejected; the smallest module word for word; the same words twice; the opcode or GLSL.std.450 number
-// of each row; NoContraction on the exact instructions alone; each resource's set and binding; and out of memory.
+// material_ir_spirv: spirv-val vulkan1.0 on every test program's module, and a module broken by hand rejected; the
+// smallest module word for word; the same words twice; the opcode or GLSL.std.450 number of each row; NoContraction on
+// the exact instructions alone; each resource's set and binding; and out of memory.
 #include "fs_test_util.hpp"
 #include "programs.hpp"
 

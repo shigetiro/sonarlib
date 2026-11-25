@@ -1,6 +1,5 @@
-// Bindings (platform.md, Virtual controllers and Accessibility): from one device's raw state to what that device
-// contributes to its port's profile controls, and from the contributions of every device on a port to the
-// port's profile values.
+// Bindings: from one device's raw state to what that device contributes to its port's profile controls, and from the
+// contributions of every device on a port to the port's profile values.
 //
 // The steps, all on the main side and in event order, so the result is a function of the event stream:
 //   evaluate  one device's raw state through the port's bindings. Digital bindings (buttons, stick directions,

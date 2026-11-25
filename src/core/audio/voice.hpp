@@ -1,6 +1,6 @@
-// One voice's work for a frame (audio.md, Voice engine): read the source as the DSP's accelerator did, step through
-// it at the voice's pitch, apply the envelope and filter, and add it to the buses. Pure: the engine owns the
-// voices and the buses and calls this with its lock held.
+// One voice's work for a frame: read the source as the DSP's accelerator did, step through it at the voice's pitch,
+// apply the envelope and filter, and add it to the buses. Pure: the engine owns the voices and the buses and calls this
+// with its lock held.
 #pragma once
 
 #include <sonar/audio.h>
@@ -19,10 +19,10 @@ uint32_t raw(const E& value) {
     return bits;
 }
 
-// The Liberty tier's resampler (audio.md, Voice engine): a Kaiser-windowed sinc, `sinc_reach` zero crossings a side,
-// read from a table of `sinc_resolution` points per crossing. Above a step of one source sample per output sample
-// its cutoff falls with the step, as far as sinc_max_stretch steps, so the taps a side grow to sinc_reach times the
-// step. sinc_history holds the source samples they read.
+// The Liberty tier's resampler: a Kaiser-windowed sinc, `sinc_reach` zero crossings a side, read from a table of
+// `sinc_resolution` points per crossing. Above a step of one source sample per output sample its cutoff falls with the
+// step, as far as sinc_max_stretch steps, so the taps a side grow to sinc_reach times the step. sinc_history holds the
+// source samples they read.
 constexpr uint32_t sinc_reach = 8;
 constexpr uint32_t sinc_resolution = 512;
 constexpr uint32_t sinc_max_stretch = 8;

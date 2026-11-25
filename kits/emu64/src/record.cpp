@@ -387,10 +387,10 @@ bool Recorder::copy_view(sl_view& out) {
     return add_view(d, ViewClass::copy, out);
 }
 
-// A list the game built, which emu64 hands GXCallDisplayList, read once as data (rendering.md, Retained models):
-// the GPU's bytes, its length rounded down to 32, decoded by formats/gx into a register state of the list's own,
-// emu64_init's RGBA6_Z24 pixel format its one register set. Its copies are recorded as core's, in its order, once
-// the whole list has decoded. Anything else it does refuses the whole list, recording nothing, counted in refused.
+// A list the game built, which emu64 hands GXCallDisplayList, read once as data: the GPU's bytes, its length rounded
+// down to 32, decoded by formats/gx into a register state of the list's own, emu64_init's RGBA6_Z24 pixel format its
+// one register set. Its copies are recorded as core's, in its order, once the whole list has decoded. Anything else it
+// does refuses the whole list, recording nothing, counted in refused.
 void Recorder::gx_list(const Replay&, const GxList& list) {
     list_copies_.clear();
     ListDecode d{};

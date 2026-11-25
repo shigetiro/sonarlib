@@ -1,9 +1,8 @@
-/* The SDK library SI, the serial interface, under its own names (decisions.md D53). A channel where kits/pad reads
-   a connected controller probes as the SDK's standard controller, and every other channel as no device, which is
-   the SDK's no-response error. No device answers a transfer or a command: a transfer completes at once with the
-   no-response error, its callback in interrupt context after SITransfer returns, and SIGetResponse has nothing to
-   give. The polling mask is kept with the SDK's arithmetic, and polling handlers are kept and never called, as
-   no device polls. */
+/* The SDK library SI, the serial interface, under its own names. A channel where kits/pad reads a connected controller
+   probes as the SDK's standard controller, and every other channel as no device, which is the SDK's no-response error.
+   No device answers a transfer or a command: a transfer completes at once with the no-response error, its callback in
+   interrupt context after SITransfer returns, and SIGetResponse has nothing to give. The polling mask is kept with the
+   SDK's arithmetic, and polling handlers are kept and never called, as no device polls. */
 #include "internal.h"
 
 #include <sonar/os.h>

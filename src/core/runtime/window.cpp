@@ -176,7 +176,8 @@ constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHAD
 constexpr uint32_t shadows_count = std::size(shadows_names);
 static_assert(std::size(shadows_levels) == shadows_count);
 
-// What the overlay shows for the choices, and what each costs the GPU, measured as docs/steps/ui-2.md says.
+// What the overlay shows for the choices, and what each costs the GPU: the band its share of a frame's GPU time falls
+// in, measured on a reference scene against the same scene with the setting off.
 constexpr sl_setting_cost cost_unknown = SL_SETTING_COST_UNKNOWN;
 constexpr sl_setting_cost cost_free = SL_SETTING_COST_FREE;
 constexpr sl_setting_cost cost_light = SL_SETTING_COST_LIGHT;

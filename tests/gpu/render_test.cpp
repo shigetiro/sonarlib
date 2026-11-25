@@ -1,4 +1,4 @@
-// The GPU sink through the C API (render.h, rendering.md GPU sink), headless: frames drawn into a 64 x 64 main target
+// The GPU sink through the C API (render.h), headless: frames drawn into a 64 x 64 main target
 // and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
 // order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null sink's,
@@ -4132,7 +4132,7 @@ bool present_adds(const DrawCounts& want) {
 } // namespace
 
 TEST_CASE("gpu render: draw counts in sl_render_stats") {
-    // Counts worked by hand from GpuSink::write_view and draw_view (roadmap.md, Steps 7a, 7d and 7g): one view unless
+    // Counts worked by hand from GpuSink::write_view and draw_view: one view unless
     // given, draws in recorded order unless given, pooled quads of positions only, an opaque material and no
     // transforms. Each view binds its records to both stages at its first call, and nothing is pushed. Neighbors that
     // bind nothing new are one indirect call.
@@ -4168,7 +4168,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     submit(whole_target, opaque, 65, SL_DRAW_ORDER_INDEPENDENT);
     CHECK(present_adds({65, 1, 1, 1, 0, 2, 0}));
 
-    // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers (Step 7c), so
+    // (d) Indexed meshes A, B, A: one vertex and one index binding, the meshes sharing their buffers, so
     // one call.
     const float corners[] = {-1, -1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f, -1, 1, 0.5f};
     const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
@@ -4304,8 +4304,8 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
 
 TEST_CASE("gpu render: a batch past the old push limits is one call, each instance by its own values") {
     // Order-independent draws of one pooled mesh, each a square on a grid by its own transform, past the instances
-    // one push held: 64, 31 with motion vectors, 32 lit, 28 by joints (roadmap.md, Step 7d). Counts as the draw
-    // counts case works them. Squares are whole pixels, their edges between pixel centers.
+    // one push would hold: 64, 31 with motion vectors, 32 lit, 28 by joints. Counts as the draw counts case works
+    // them. Squares are whole pixels, their edges between pixel centers.
     // Clip space's place of logical pixel edge (x, y) at depth z.
     const auto clip_at = [](float x, float y, float z) { return Vec3{-1.0f + x / 32.0f, 1.0f - y / 32.0f, z}; };
     constexpr float pixel = 1.0f / 32.0f;
@@ -4613,13 +4613,13 @@ void submit_ranges(sl_material opaque, std::initializer_list<Ranged> draws) {
 } // namespace
 
 TEST_CASE("gpu render: shared mesh buffers") {
-    // Retained meshes of one stride and index size share buffers, each drawn from its first vertex and index
-    // (roadmap.md, Step 7c). Counts worked by hand from GpuSink::write_view and draw_view, as in the draw counts case.
+    // Retained meshes of one stride and index size share buffers, each drawn from its first vertex and index.
+    // Counts worked by hand from GpuSink::write_view and draw_view, as in the draw counts case.
     Library lib;
     const sl_material opaque = material();
     const Rgba white{255, 255, 255, 255};
 
-    // (a) A, B and C, one square each: one vertex and one index binding for the three, and one call (Step 7g).
+    // (a) A, B and C, one square each: one vertex and one index binding for the three, and one call.
     const sl_mesh a = squares({left}), b = squares({middle}), c = squares({right});
     submit_ranges(opaque, {{a}, {b}, {c}});
     CHECK(present_adds({3, 1, 1, 2, 0, 2, 0}));
@@ -4700,9 +4700,9 @@ TEST_CASE("gpu render: shared mesh buffers") {
 }
 
 TEST_CASE("gpu render: indirect draws") {
-    // Runs of calls that bind nothing new, each drawn by one indirect call, its draws in their order (roadmap.md,
-    // Step 7g). Counts worked by hand from GpuSink::write_view and draw_view, as in the draw counts case. Squares as
-    // in the shared mesh buffers case, at equal depth, so each draws over those before it.
+    // Runs of calls that bind nothing new, each drawn by one indirect call, its draws in their order. Counts worked
+    // by hand from GpuSink::write_view and draw_view, as in the draw counts case. Squares as in the shared mesh
+    // buffers case, at equal depth, so each draws over those before it.
     Library lib;
     const sl_material opaque = material();
     const Rgba white{255, 255, 255, 255}, red{255, 0, 0, 255}, green{0, 255, 0, 255}, blue{0, 0, 255, 255},
@@ -4884,7 +4884,7 @@ TEST_CASE("gpu render: indirect draws") {
 }
 
 TEST_CASE("gpu render: at most three presents in flight, and waiting for the GPU") {
-    // roadmap.md, Step 7e. Render scale 8, so the 16 blended quads over the whole target are heavy for the GPU.
+    // Render scale 8, so the 16 blended quads over the whole target are heavy for the GPU.
     Library lib(SL_RENDER_SINK_GPU, "", 8);
     const auto waits = [] {
         sl_render_stats s{};
@@ -4934,8 +4934,8 @@ TEST_CASE("gpu render: at most three presents in flight, and waiting for the GPU
 }
 
 TEST_CASE("gpu render: new textures and meshes are copied to the GPU by the next present") {
-    // roadmap.md, Step 7h: each one made since the last present is staged, and that present's command buffer copies
-    // them all before its draws.
+    // Each one made since the last present is staged, and that present's command buffer copies them all before its
+    // draws.
     Library lib;
     const sl_material opaque = material();
     const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
@@ -5101,7 +5101,7 @@ sl_material classic(const sl_combiner_desc& combiner, sl_blend blend = SL_BLEND_
     return m;
 }
 
-// What the specialized shader cases draw (rendering.md, Shaders): eleven quads, each with something a specialized
+// What the specialized shader cases draw: eleven quads, each with something a specialized
 // shader fixes, 16 pixels a side and in a cell of its own but the third, and a triangle. Every vertex is 204, 102, 51
 // with an alpha that rises from 0 at its quad's left edge to 1 at its right, and its coordinates cover a texture once.
 // Texel (x, y) of texture 0's 8 by 8 is x * 32 + 16, y * 32 + 16, 100, 255, and of texture 1's 0, 0, y * 32 + 16,
@@ -5705,7 +5705,7 @@ TEST_CASE("gpu render: a full specialization table") {
 
 namespace {
 
-// A pipeline list's file as its format lays it out (rendering.md, Pipeline list): "SLPL", the format, the key version
+// A pipeline list's file as its format lays it out: "SLPL", the format, the key version
 // and the table count, each table's record size and count, the tables' records, and sl_hash64 of all before, seeded
 // "SLPL". The GPU sink's tables: 0, the specializations, 91 words each: 76 constants, the generator count, the
 // projected bits, the channel count, 8 generators' words and 4 channels'; 1, the keys, a key of 60 bytes, whose byte
@@ -6282,7 +6282,7 @@ bool same_box(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint
 TEST_CASE("gpu render: a see-through draw hides the occlusion behind it by its share, from the first present on") {
     Library lib;
     // A native see-through pane, a grey of 3/4 at alpha 1 and written by no depth: it hides all of what is behind it,
-    // which the occlusion reads, so the occlusion leaves it alone (rendering.md, Main target).
+    // which the occlusion reads, so the occlusion leaves it alone.
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
     sl_combiner_desc grey = stage_of(SL_CC_KONST, SL_CA_KONST);
@@ -6324,7 +6324,7 @@ TEST_CASE("gpu render: a see-through draw hides the occlusion behind it by its s
 TEST_CASE("gpu render: the occlusion leaves open ground alone at any angle it is seen at") {
     Library lib;
     // The floor below the wall's crease is open out to the near plane, seen from 14 to 39 degrees down; within the
-    // reach of the crease it darkens, and nowhere past it (rendering.md, The effects).
+    // reach of the crease it darkens, and nowhere past it.
     sl_effects_tuning tuning{};
     tuning.occlusion_radius = 0.25f;
     REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);

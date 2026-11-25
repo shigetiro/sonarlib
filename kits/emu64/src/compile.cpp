@@ -667,7 +667,7 @@ bool compile(Program& program, const StaticRanges& ranges, const sl_emu64_gfx* l
     for (uint32_t c = 0; c < program.capture_order.size(); ++c)
         program.capture_order[c] = c;
     // The index breaks ties, so the order is std::stable_sort's without the buffer it takes from the global operator
-    // new, which a port may give its game's heap (porting-model.md, Statically linked modules).
+    // new, which a port may give its game's heap.
     std::sort(program.capture_order.begin(), program.capture_order.end(), [&](uint32_t a, uint32_t b) {
         const uint32_t op_a = program.captures[a].op, op_b = program.captures[b].op;
         return op_a != op_b ? op_a < op_b : a < b;

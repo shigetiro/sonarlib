@@ -147,8 +147,8 @@ struct Texture {
     }
 };
 
-// The textures' detail (rendering.md, Texture detail): levels made for textures of one level, the anisotropy,
-// 0 for off or 2 to 16, and a bias added to each texture's own, in hundredths of a level from -200 to 200.
+// The textures' detail: levels made for textures of one level, the anisotropy, 0 for off or 2 to 16, and a bias added
+// to each texture's own, in hundredths of a level from -200 to 200.
 struct TextureDetail {
     bool mipmaps = false;
     uint8_t anisotropy = 0;
@@ -159,8 +159,8 @@ struct TextureDetail {
 // sl_effects_tuning's defaults (render.h).
 inline constexpr sl_effects_tuning default_effects_tuning = {0.6f, 0.2f, 0.6f, 1.5f, 0.04f, 1.0f, 0.5f, 0.3f};
 
-// The effects (render.h, sl_render_set_bloom; rendering.md, The effects): bloom's level, ambient occlusion, and the
-// port's tuning with each 0 replaced by its default.
+// The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0
+// replaced by its default.
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
     bool occlusion = false;
@@ -255,12 +255,12 @@ class RenderSink {
     // target's may be null: it starts at zero.
     virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
     virtual void texture_destroyed(uint32_t id) = 0;
-    // Its texture pack's replacement for an alive texture given an entry (Texture::pack), in a format the sink
-    // samples (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present
-    // after the call, at the texture's size, until the texture is destroyed or textures_unreplaced. data as
-    // texture_created's. At most twice a texture between two textures_unreplaced: its file's one level first, then
-    // with levels_made, when the pack loader makes its levels after it (17c). The later takes the earlier's place
-    // from a present after it, and an earlier one not yet in place never is.
+    // Its texture pack's replacement for an alive texture given an entry (Texture::pack), in a format the sink samples
+    // (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present after the
+    // call, at the texture's size, until the texture is destroyed or textures_unreplaced. data as texture_created's. At
+    // most twice a texture between two textures_unreplaced: its file's one level first, then with levels_made, when the
+    // pack loader makes its levels after it. The later takes the earlier's place from a present after it, and an
+    // earlier one not yet in place never is.
     // levels_made: the pack loader made the replacement's levels past its first (TexturePacks::set_levels), drawn
     // by the texture detail's rules for made levels (set_texture_detail).
     virtual void texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) {
@@ -316,10 +316,10 @@ class RenderSink {
     // when a present ran since the last submit, calls nothing. A sink that draws a present later than present()
     // draws it here at the latest, and with kept, whatever of the target it still has to.
     virtual void release_shown(bool kept) { (void)kept; }
-    // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run (rendering.md,
-    // Copies): a frame with copies replaced before any present showed it. The main thread at a present, after its
-    // fit_target(), or the game thread at the submit that replaces it, into the target the last present fitted,
-    // holding the renderer's present lock either way, so never during present(). What the next present and each
+    // Draw the frame unpresented, resolved at alpha 1 from `current` alone, so its copies run before a later frame
+    // binds their targets: a frame with copies replaced before any present showed it. The main thread at a present,
+    // after its fit_target(), or the game thread at the submit that replaces it, into the target the last present
+    // fitted, holding the renderer's present lock either way, so never during present(). What the next present and each
     // window show stays the last present's.
     virtual void draw_unpresented(const sl_resolved_frame& frame, const Frame& current) {
         (void)frame;

@@ -1,6 +1,6 @@
-// The save store behind fs.h (decisions.md D36): files, backups, recovery and migrations. One SaveStore holds
-// its saves either in a host directory or in memory; both run the same steps through a SaveStorage, so a memory
-// store behaves exactly like a file store.
+// The save store behind fs.h: files, backups, recovery and migrations. One SaveStore holds its saves either in a host
+// directory or in memory; both run the same steps through a SaveStorage, so a memory store behaves exactly like a file
+// store.
 //
 // A write, for save "s" with backups enabled:
 //   1. Encode the save. Its sequence is one more than the newest good copy's (1 when there is none).

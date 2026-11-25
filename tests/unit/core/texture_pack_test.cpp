@@ -1,6 +1,6 @@
-// Dolphin's texture packs in the render module (rendering.md, Texture replacement): the DDS reader, the folders a
-// game's ID picks, the files indexed, the loads and their checks, and the replacements' delivery at each submit,
-// through the null sink, from a user directory each case makes below the build directory.
+// Dolphin's texture packs in the render module: the DDS reader, the folders a game's ID picks, the files indexed, the
+// loads and their checks, and the replacements' delivery at each submit, through the null sink, from a user directory
+// each case makes below the build directory.
 #include "render/dds.hpp"
 
 #include <sonar/base/log.h>
@@ -539,7 +539,7 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
     CHECK(with != without);
 
     // One level of RGBA8 gets every level down to 1 x 1; a file with its own levels is kept as it is; BC1 becomes BC7.
-    // Those given levels are handed over again with them (17c).
+    // Those given levels are handed over again with them.
     uint64_t replaced = 0, leveled = 0, cached = 0;
     const auto settle = [&](const char* name, uint64_t bytes, bool levels) {
         make(name);

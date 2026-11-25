@@ -34,7 +34,7 @@ sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sona
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_time TIER unit SOURCES unit/base/time_test.cpp LIBRARIES sonar::base)
 if(SONAR_PROFILE STREQUAL "GENERATE" AND NOT APPLE)
-    # A profile-generating build's run that ends by a quick exit writes its counts (M6 step 16r).
+    # A profile-generating build's run that ends by a quick exit writes its counts.
     add_executable(base_profile_exit_probe unit/base/profile_exit_probe.c)
     sl_target_defaults(base_profile_exit_probe)
     target_link_libraries(base_profile_exit_probe PRIVATE sonar::base)
@@ -244,11 +244,11 @@ if(SONAR_WITH_SDL3)
     endif()
 endif()
 sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_gpu)
-# The gpu tier needs a GPU, and the present test a video driver that can present with it (validation.md, gpu tier).
+# The gpu tier needs a GPU, and the present test a video driver that can present with it.
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
-    # The material IR's programs drawn on the device (step 16b): SPIR-V only, so not on Apple's platforms. On Linux
+    # The material IR's programs drawn on the device: SPIR-V only, so not on Apple's platforms. On Linux
     # it runs again on lavapipe, and fails there when the device it gets is not llvmpipe.
     if(TARGET sonar_material_ir AND NOT APPLE)
         sl_add_test(gpu_material_ir TIER gpu SOURCES gpu/material_ir_test.cpp unit/material_ir/programs.cpp
@@ -259,8 +259,8 @@ if(SONAR_WITH_SDL3)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             sl_add_test(gpu_material_ir_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_material_ir>)
         endif()
-        # Each classic material's native shaders against the general shader, a feature at a time (step 16c), on
-        # Linux again on lavapipe as gpu_material_ir is.
+        # Each classic material's native shaders against the general shader, a feature at a time, on Linux again on
+        # lavapipe as gpu_material_ir is.
         if(SONAR_BUILD_SHADERS)
             sl_add_test(gpu_material_lowering TIER gpu SOURCES gpu/material_lowering_test.cpp
                         LIBRARIES sonar_core_internal sonar_gpu sonar_material_ir)
@@ -272,8 +272,8 @@ if(SONAR_WITH_SDL3)
     sl_add_test(gpu_present TIER gpu SOURCES gpu/present_test.cpp
                 LIBRARIES sonar_core_internal sonar_gpu ${SONAR_SDL3_TARGET})
     sl_add_test(gpu_render TIER gpu SOURCES gpu/render_test.cpp LIBRARIES sonar::core)
-    # The blend between ticks on the GPU against the CPU's, byte for byte (step 16e), through the sink's test hook. On
-    # Linux again with lavapipe as the only driver, so a second compiler's code gives the same bytes.
+    # The blend between ticks on the GPU against the CPU's, byte for byte, through the sink's test hook. On Linux
+    # again with lavapipe as the only driver, so a second compiler's code gives the same bytes.
     if(SONAR_BUILD_SHADERS)
         sl_add_test(gpu_blend TIER gpu SOURCES gpu/blend_test.cpp LIBRARIES sonar_core_internal)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -287,7 +287,7 @@ if(SONAR_WITH_SDL3)
         target_compile_definitions(gpu_gx_textures PRIVATE
             SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_gx_textures")
     endif()
-    # JUTResFont's glyphs through the jsys kit (step 14e), against values worked by hand at RGBA8 and RGBA6.
+    # JUTResFont's glyphs through the jsys kit, against values worked by hand at RGBA8 and RGBA6.
     sl_add_test(gpu_jsys_text TIER gpu SOURCES gpu/jsys_text_test.cpp LIBRARIES sonar::kit_jsys)
     if(TARGET gpu_render)
         target_compile_definitions(gpu_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_render")
@@ -301,8 +301,8 @@ if(SONAR_WITH_SDL3)
     # Measured runs (measure.h): each frame of a game thread presented once, or at a display's times in its tick, and
     # timed on the main thread, no window.
     sl_add_test(gpu_measure TIER gpu SOURCES gpu/measure_test.cpp LIBRARIES sonar::core)
-    # Synthetic scenes against their goldens (validation.md, Synthetic scenes). SONAR_SCENES_UPDATE=1 rewrites them.
-    # The GX scenes come through the front end, which sonarlib's tests may link (architecture.md rule 5).
+    # Synthetic scenes against their goldens. SONAR_SCENES_UPDATE=1 rewrites them.
+    # The GX scenes come through the front end, which sonarlib's tests may link.
     sl_add_test(gpu_scenes TIER gpu SOURCES scenes/scene.cpp scenes/image.cpp scenes/basic_scenes.cpp
                 scenes/gx_scenes.cpp scenes/texture_scenes.cpp scenes/combiner_scenes.cpp scenes/copy_scenes.cpp
                 scenes/blend_scenes.cpp scenes/picture_scenes.cpp scenes/effect_scenes.cpp scenes/shadow_scenes.cpp
@@ -316,8 +316,8 @@ if(SONAR_WITH_SDL3)
             SONAR_SCENES_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/scenes"
             SONAR_SCENES_NATIVE=$<AND:$<BOOL:${SONAR_BUILD_SHADERS}>,$<TARGET_EXISTS:sonar_material_ir>>)
     endif()
-    # The FIFO-log oracle (validation.md): the developer's logs, which SONAR_CORPUS_DIR names when it runs, against
-    # Dolphin's software renderer. It renders on the GPU sink as the scenes do.
+    # The FIFO-log oracle: a corpus of FIFO logs, which SONAR_CORPUS_DIR names when it runs, against Dolphin's
+    # software renderer. It renders on the GPU sink as the scenes do.
     sl_add_test(oracle TIER corpus SOURCES oracle/oracle_test.cpp scenes/image.cpp
                 LIBRARIES sonar::core sonar::gx_frontend ${SONAR_SDL3_TARGET})
     if(TARGET oracle)
@@ -375,7 +375,7 @@ if(SONAR_WITH_SDL3)
             "GPU_TIMESTAMPS_OUT=${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_timestamps_layer/rows")
     endif()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
-    # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver (validation.md, gpu tier).
+    # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver.
     if((TEST gpu_present OR TEST gpu_material_ir_lavapipe OR TEST gpu_material_lowering_lavapipe)
        AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
@@ -430,7 +430,7 @@ endif()
 # format's validator where the host has one.
 if(TARGET sonar_shaders)
     sl_add_test(shaders_library TIER unit SOURCES unit/shaders/library_test.cpp LIBRARIES sonar::shaders)
-    # The exact float paths of the mesh, particle and combiner shaders (step 16c).
+    # The exact float paths of the mesh, particle and combiner shaders.
     sl_add_test(shaders_precise TIER unit SOURCES unit/shaders/precise_test.cpp LIBRARIES sonar::shaders)
     if(TARGET shaders_library)
         set(_sl_test_dxil 0)
@@ -446,7 +446,7 @@ if(TARGET sonar_shaders)
                 -DSPIRV_VAL=${SONAR_SPIRV_VAL} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_shaders.cmake")
 endif()
 
-# The material IR (step 16b): its validation, and its SPIR-V writer's modules through spirv-val.
+# The material IR: its validation, and its SPIR-V writer's modules through spirv-val.
 if(TARGET sonar_material_ir)
     sl_add_test(material_ir_validate TIER unit SOURCES unit/material_ir/validate_test.cpp unit/material_ir/programs.cpp
                 LIBRARIES sonar_material_ir)
@@ -462,7 +462,7 @@ if(TARGET sonar_material_ir)
     endif()
 endif()
 
-# The lowering of classic materials (step 16c): its programs and modules from a corpus of records, and its cost.
+# The lowering of classic materials: its programs and modules from a corpus of records, and its cost.
 if(TARGET sonar_material_ir)
     sl_add_test(material_lowering TIER unit SOURCES unit/core/material_lowering_test.cpp
                 LIBRARIES sonar_core_internal sonar_material_ir)
@@ -525,7 +525,7 @@ if(Python3_Interpreter_FOUND)
     endif()
 
     # A port in a repository of its own on a decompilation it never edits (tools/port/sl_port.py,
-    # cmake/SonarPort.cmake, docs/steps/m7-1a.md), on a fixture decompilation and port. Needs Python 3.11 for tomllib,
+    # cmake/SonarPort.cmake), on a fixture decompilation and port. Needs Python 3.11 for tomllib,
     # git, and clang's Python bindings with their library.
     if(Python3_VERSION VERSION_LESS 3.11)
         message(STATUS "tools_port: no test, since Python ${Python3_VERSION} is older than 3.11")
@@ -567,7 +567,7 @@ if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/synthetic/dump_tick30.cmake")
 endif()
 
-# A profile-guided build's training (M6 step 16r): the budget runs, the library's own loads of a game's frames and
+# A profile-guided build's training: the budget runs, the library's own loads of a game's frames and
 # mix, train a SONAR_PROFILE=GENERATE build by ctest -L profile_training, beside any a port adds.
 foreach(test IN ITEMS render_budget gpu_render_budget audio_budget)
     if(TEST ${test})

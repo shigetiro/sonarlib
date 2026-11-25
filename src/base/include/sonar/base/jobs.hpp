@@ -1,5 +1,5 @@
 // The job system: worker threads for asset loading, texture transcoding, pipeline compilation and frame
-// preparation (architecture.md, Threads). C++ only.
+// preparation. C++ only.
 //
 // A job is a borrowed callable and the group it counts against. Submitting copies two pointers into a queue
 // allocated at start, so steady-state submission never allocates. Queued jobs start in submission order on

@@ -1,13 +1,13 @@
-/* The SDK library os_alloc, under its own names (decisions.md D53): the SDK's heaps on the arena range a game gives
-   OSInitAlloc, as the retail SDK keeps them. OSInitAlloc puts the heap descriptors at the start of that range, 12
-   bytes each as on the console, and returns the first 32-byte boundary after them. A heap is one address range in
-   it; its memory is cells, each a 32-byte header followed by its payload, every cell 32-byte aligned and a multiple
-   of 32 bytes long. OSAllocFromHeap takes the first free cell large enough, first fit, and splits off the rest
-   unless that would leave less than 64 bytes; OSFreeToHeap puts a cell back in the address-ordered free list and
-   joins it with the free cells beside it. The descriptors hold their lists as offsets from the descriptor array, so
-   their size does not depend on the host's pointers, and the cells' headers hold host pointers. Where the SDK only
-   asserted (a bad handle, a pointer outside the arena), the glue logs once and does nothing, or returns NULL or -1.
-   Not thread-safe, as on the console: a game calls these with interrupts disabled or from one thread. */
+/* The SDK library os_alloc, under its own names: the SDK's heaps on the arena range a game gives OSInitAlloc, as the
+   retail SDK keeps them. OSInitAlloc puts the heap descriptors at the start of that range, 12 bytes each as on the
+   console, and returns the first 32-byte boundary after them. A heap is one address range in it; its memory is cells,
+   each a 32-byte header followed by its payload, every cell 32-byte aligned and a multiple of 32 bytes long.
+   OSAllocFromHeap takes the first free cell large enough, first fit, and splits off the rest unless that would leave
+   less than 64 bytes; OSFreeToHeap puts a cell back in the address-ordered free list and joins it with the free cells
+   beside it. The descriptors hold their lists as offsets from the descriptor array, so their size does not depend on
+   the host's pointers, and the cells' headers hold host pointers. Where the SDK only asserted (a bad handle, a pointer
+   outside the arena), the glue logs once and does nothing, or returns NULL or -1. Not thread-safe, as on the console: a
+   game calls these with interrupts disabled or from one thread. */
 #include "internal.h"
 
 #include <sonar/base/log.h>

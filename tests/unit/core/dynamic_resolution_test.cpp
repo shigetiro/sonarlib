@@ -1,5 +1,5 @@
 // Dynamic resolution's numbers: the drawn size, the clock's polls, spans and reports, and the controller against
-// reports of the tests' own, with its two cases worked by hand in docs/steps/m6-15b.md.
+// reports of the tests' own, with its two cases worked by hand.
 #include "render/dynamic_resolution.hpp"
 
 #include "sl_test.hpp"
@@ -154,8 +154,8 @@ TEST_CASE("dynamic resolution: the floor at 16 and the ceiling held") {
 }
 
 TEST_CASE("dynamic resolution: a run under L always fits at least one sixteenth more") {
-    // The spec's claim that n' >= n + 1 when M < L, over every target to 4096 ns and every scale below 16x, at the
-    // largest M under L. (n + 1)^2 / n^2 is at most 1.129, and (L - 1) / A under 11/13 at any T.
+    // The claim that n' >= n + 1 when M < L, over every target to 4096 ns and every scale below 16x, at the largest M
+    // under L. (n + 1)^2 / n^2 is at most 1.129, and (L - 1) / A under 11/13 at any T.
     using sonar::render::fitting_scale;
     uint32_t short_of = 0;
     for (uint64_t t = 2; t <= 4096; ++t) {

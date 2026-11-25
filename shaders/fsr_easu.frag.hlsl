@@ -1,8 +1,8 @@
-// The FSR 1 upscale of the GPU sink's post chain (rendering.md, Post-processing and upscaling): AMD FidelityFX Super
-// Resolution 1's EASU, edge-adaptive spatial upsampling, drawn with fullscreen.vert over a window's letterbox. It is
-// ffxFsrEasuFloat, the non-packed 32-bit version, with its approximations kept, reading the 12 texels by Load where
-// the original gathers them. Fragment uniform buffer 0 holds its constants (post_chain.cpp, EasuUniforms); fragment
-// texture 0 is the source. Alpha, which EASU leaves out, is filtered bilinearly from the four nearest texels.
+// The FSR 1 upscale of the GPU sink's post chain: AMD FidelityFX Super Resolution 1's EASU, edge-adaptive spatial
+// upsampling, drawn with fullscreen.vert over a window's letterbox. It is ffxFsrEasuFloat, the non-packed 32-bit
+// version, with its approximations kept, reading the 12 texels by Load where the original gathers them. Fragment
+// uniform buffer 0 holds its constants (post_chain.cpp, EasuUniforms); fragment texture 0 is the source. Alpha, which
+// EASU leaves out, is filtered bilinearly from the four nearest texels.
 //
 // Adapted from AMD's FidelityFX SDK v2.4.0 (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK): FSR 1,
 // Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr1/ffx_fsr1.h, and the approximations of

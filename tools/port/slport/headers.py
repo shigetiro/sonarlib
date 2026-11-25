@@ -1,5 +1,5 @@
 """The headers each unit a port compiles opens, listed by preprocessing it with its own compile command: none may be
-under one of the decompilation's stand-ins for the host's headers (docs/steps/pso-2.md)."""
+under one of the decompilation's stand-ins for the host's headers."""
 
 import json
 import os

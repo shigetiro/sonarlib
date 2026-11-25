@@ -1,7 +1,7 @@
 // The platform backend: windows, displays, the platform's event queue, gamepads and the audio device, behind neutral
-// types so that nothing above it names SDL (architecture.md, rule 7). The runtime's window system
-// (src/core/runtime/window.cpp) turns its events into window state and input.h calls, and the audio module
-// (src/core/audio) plays through its audio device, so the backend never links core.
+// types so that nothing above it names SDL. The runtime's window system (src/core/runtime/window.cpp) turns its events
+// into window state and input.h calls, and the audio module (src/core/audio) plays through its audio device, so the
+// backend never links core.
 //
 // Two builds: SDL3 (sdl3/sdl3_platform.cpp), and none (null_platform.cpp), where init fails with
 // SL_ERROR_UNSUPPORTED and the rest of the library runs headless.
@@ -104,8 +104,8 @@ enum class EventKind : uint8_t {
     window_focus // window, focused: it gained or lost the keyboard focus
 };
 
-// A gamepad's buttons as the overlay's hints name them (docs/steps/ui-5.md): its family, and the letters on its
-// south, east and north buttons, '\0' for a shape or none.
+// A gamepad's buttons as the overlay's hints name them: its family, and the letters on its south, east and north
+// buttons, '\0' for a shape or none.
 enum class PadFamily : uint8_t { generic, xbox, playstation, nintendo };
 struct PadGlyphs {
     PadFamily family = PadFamily::generic;
@@ -155,8 +155,8 @@ bool clipboard_text(char* out, size_t cap);
 
 // ---- The window surface -------------------------------------------------------------------------------------------
 
-// A window's software surface, presented black: what presentation runs on until the render module (M2) brings
-// swapchains. Bits of swap modes, as the presenter numbers them.
+// A window's software surface, presented black: what presentation runs on while the window has no swapchain. Bits of
+// swap modes, as the presenter numbers them.
 inline constexpr uint32_t swap_fifo = 1;
 inline constexpr uint32_t swap_mailbox = 2;
 inline constexpr uint32_t swap_immediate = 4;

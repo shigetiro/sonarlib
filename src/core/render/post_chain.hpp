@@ -1,7 +1,6 @@
-// The GPU sink's post chain (render.h, sl_render_set_post; rendering.md, Post-processing and upscaling): draws the
-// main target into each window's letterbox through an optional antialias, an upscale and an optional sharpen, in
-// place of the swapchain's linear blit. The GPU sink makes one on its device and calls it from its overlay's
-// draw_image.
+// The GPU sink's post chain (render.h, sl_render_set_post): draws the main target into each window's letterbox through
+// an optional antialias, an upscale and an optional sharpen, in place of the swapchain's linear blit. The GPU sink
+// makes one on its device and calls it from its overlay's draw_image.
 //
 // Antialiasing. SMAA (smaa_edges.frag, smaa_weights.frag, smaa_blend.frag; the first two at the ultra preset too,
 // as smaa_edges_ultra.frag and smaa_weights_ultra.frag) antialiases the main target at its own size, into textures
@@ -51,10 +50,10 @@ class PostChain {
     // Takes a checked post chain (valid_post), for the next draw(). With average, a supersampled target's, a
     // letterbox smaller than the image in either axis is drawn by area whatever the chain's upscale is.
     void set(const sl_post_desc& post, bool average);
-    // Records drawing image into target, a window image of width x height pixels, with black bars, in cmd: into
-    // the letterbox of an image of box_width x box_height, the image's own size or, for the drawn region of a
-    // target below its render scale, the target's (rendering.md, Dynamic resolution). False when it draws nothing,
-    // leaving it to the swapchain or the sink: draws() is false, or the device cannot make what it needs.
+    // Records drawing image into target, a window image of width x height pixels, with black bars, in cmd: into the
+    // letterbox of an image of box_width x box_height, the image's own size or, for the drawn region of a target below
+    // its render scale, the target's. False when it draws nothing, leaving it to the swapchain or the sink: draws() is
+    // false, or the device cannot make what it needs.
     bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_width, uint32_t box_height,
               gpu::Texture* target, uint32_t width, uint32_t height);
     // Whether draw() would draw an image of image_width x image_height so: the chain antialiases, sharpens,

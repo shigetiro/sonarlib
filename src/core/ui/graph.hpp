@@ -1,5 +1,5 @@
-// The overlay's line graph, the element <sl-graph> (docs/steps/ui-1.md, Statistics): its points as a line in its
-// `color` over a faint fill, from 0 at its bottom to a top the page gives, in RmlUi's geometry.
+// The overlay's line graph, the element <sl-graph>: its points as a line in its `color` over a faint fill, from 0 at
+// its bottom to a top the page gives, in RmlUi's geometry.
 #pragma once
 
 #include <cstdint>

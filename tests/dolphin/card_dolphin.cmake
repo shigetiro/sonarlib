@@ -1,6 +1,6 @@
-# sl-card's cards against Dolphin's own card code (validation.md, Test tiers): Dolphin's image and GCI folder
-# imported and their files extracted byte for byte, sl-card's exports valid in Dolphin with the same files, an export
-# of an export the same bytes, GCS and SAV files added, and the game's own writes through kits/card exported.
+# sl-card's cards against Dolphin's own card code: Dolphin's image and GCI folder imported and their files extracted
+# byte for byte, sl-card's exports valid in Dolphin with the same files, an export of an export the same bytes, GCS
+# and SAV files added, and the game's own writes through kits/card exported.
 #
 # cmake -DFIXTURES=<card_fixtures> -DSL_CARD=<sl-card> -DCHECKER=<card_checker> -DWORK_DIR=<dir> -P card_dolphin.cmake
 

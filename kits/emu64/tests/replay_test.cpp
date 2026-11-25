@@ -1,11 +1,11 @@
-// emu64's replay (step 4b): compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX,
-// section materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX
-// lists and view changes, step 5's owner markers and joints' G_MTX addresses, step 6j's G_SETCOMBINE as emu64's
-// rewrite of it, step 9b's part markers, step 16k's instance after a bigger one, and step 16q's kept transient list
-// drawing a new color. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation
-// (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX, set_position, setup_1tri_2tri_1quad, dl_G_CULLDL,
-// guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL, dl_G_MOVEWORD, dl_G_MOVEMEM, dl_G_SETSCISSOR, dl_G_NOOP,
-// dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and emu64_taskstart_r), never taken from a run.
+// emu64's replay: compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX, section
+// materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX lists and
+// view changes, owner markers and joints' G_MTX addresses, G_SETCOMBINE as emu64's rewrite of it, part markers, an
+// instance after a bigger one, and a kept transient list drawing a new color. Each expected value is worked by hand
+// from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_POPMTX, dl_G_VTX, set_position,
+// setup_1tri_2tri_1quad, dl_G_CULLDL, guMtxXFM1F_dol2, dl_G_DL, dl_G_BRANCH_Z, dl_G_ENDDL, dl_G_MOVEWORD, dl_G_MOVEMEM,
+// dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and emu64_taskstart_r), never taken from
+// a run.
 // The matrices hold small integers, so each product is exact.
 #include <sonar/emu64/gfx.h>
 #include <sonar/emu64/material.h>

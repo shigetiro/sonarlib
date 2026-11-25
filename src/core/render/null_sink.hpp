@@ -1,5 +1,5 @@
-// The null render sink (rendering.md, Null render sink): no GPU device. It checks each submitted frame, logs the
-// first problems it finds and counts all of them, and can hash the frame.
+// The null render sink: no GPU device. It checks each submitted frame, logs the first problems it finds and counts all
+// of them, and can hash the frame.
 //
 // Checks, per frame:
 //   - every draw's mesh, material and textures are alive and were not released before the frame began, or its mesh
@@ -14,13 +14,12 @@
 //   - owners balance: no sl_owner_end without a begin, none left open, none nested past max_owner_depth;
 //   - no transform id, and no frame mesh id, appears twice.
 //
-// The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws
-// with their texture bindings and combiner parameters, copies, frame meshes with their vertices' attribute values
-// and their indices, snaps and forgets; then, each only in a frame that has them, so that other frames hash as
-// before, the draws' instances, the normal matrices, and the owner snaps (sl_owner_snap), their count and their
-// sorted owners. Each value is written little-endian at its own size, floats by their bits (decisions.md D27),
-// handles by their ids, and nothing else: no padding, no pointers, no serials. The same frame hashes the same on
-// every host.
+// The hash (hash_frame) covers what the game recorded, in recording order: counts, then views, transforms, draws with
+// their texture bindings and combiner parameters, copies, frame meshes with their vertices' attribute values and their
+// indices, snaps and forgets; then, each only in a frame that has them, so that a frame's hash does not depend on what
+// it does not use, the draws' instances, the normal matrices, and the owner snaps (sl_owner_snap), their count and
+// their sorted owners. Each value is written little-endian at its own size, floats by their bits, handles by their ids,
+// and nothing else: no padding, no pointers, no serials. The same frame hashes the same on every host.
 #pragma once
 
 #include "render/sink.hpp"

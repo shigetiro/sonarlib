@@ -45,8 +45,8 @@ int collect_file_save(void* user, const char* name) {
 
 constexpr uint32_t banner_width = 96, banner_height = 32;
 
-// A file's banner as RGBA8 (docs/steps/ui-5.md): 96x32, C8 with its RGB5A3 palette or RGB5A3, where
-// sl_card_graphics_layout puts it in the file's data. False for a file with none, or one too short to hold it.
+// A file's banner as RGBA8: 96x32, C8 with its RGB5A3 palette or RGB5A3, where sl_card_graphics_layout puts it in the
+// file's data. False for a file with none, or one too short to hold it.
 bool decode_banner(const sl_card_dir_entry& entry, const void* gci, size_t size,
                    uint8_t (&out)[banner_width * banner_height * 4]) {
     if (size < SL_CARD_GCI_HEADER_SIZE)

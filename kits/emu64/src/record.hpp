@@ -1,7 +1,7 @@
-// emu64's recorder (rendering.md, Retained models): the replay's visitor, which records each task's events into a
-// frame as instances, transforms, normal matrices, lights, views and frame meshes. Everything is recorded in world
-// space under a view whose camera is emu64's position matrix, V, so that core's view-space values are GX's, and the
-// recorder gives every id itself, from the owner and part markers the frame's own lists hold. Game thread.
+// emu64's recorder: the replay's visitor, which records each task's events into a frame as instances, transforms,
+// normal matrices, lights, views and frame meshes. Everything is recorded in world space under a view whose camera is
+// emu64's position matrix, V, so that core's view-space values are GX's, and the recorder gives every id itself, from
+// the owner and part markers the frame's own lists hold. Game thread.
 #pragma once
 
 #include "replay.hpp"

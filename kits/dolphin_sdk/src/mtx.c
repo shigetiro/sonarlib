@@ -1,12 +1,11 @@
-/* The SDK library mtx, under its own names (decisions.md D53): the matrix and vector functions in C, each computing
-   in the order the console's code does. Where its paired-single code multiplies and adds in one instruction, the
-   glue calls fmaf, so the sum is rounded once as there; every other product and sum is rounded on its own, and the
-   build contracts nothing else (-ffp-contract=off). The console's reciprocal and reciprocal square root estimates
-   are the host's exact quotients here, refined by the same Newton step, so those results can differ from the
-   console's in the last place. The C_ functions are the SDK's C code, which fuses nothing. sinf, cosf and tanf are
-   the host C library's. An Mtx is three rows of four floats, the fourth column the translation; an Mtx44 four rows.
-   A function whose source and destination are the same matrix or vector reads all of the source first, as the
-   console's code does. */
+/* The SDK library mtx, under its own names: the matrix and vector functions in C, each computing in the order the
+   console's code does. Where its paired-single code multiplies and adds in one instruction, the glue calls fmaf, so the
+   sum is rounded once as there; every other product and sum is rounded on its own, and the build contracts nothing else
+   (-ffp-contract=off). The console's reciprocal and reciprocal square root estimates are the host's exact quotients
+   here, refined by the same Newton step, so those results can differ from the console's in the last place. The C_
+   functions are the SDK's C code, which fuses nothing. sinf, cosf and tanf are the host C library's. An Mtx is three
+   rows of four floats, the fourth column the translation; an Mtx44 four rows. A function whose source and destination
+   are the same matrix or vector reads all of the source first, as the console's code does. */
 #include "internal.h"
 
 #include <math.h>

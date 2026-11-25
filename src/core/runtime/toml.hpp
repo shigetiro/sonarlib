@@ -1,8 +1,8 @@
-// The TOML subset that settings files use (platform.md, Settings): comments, [table] headers, and key = value
-// lines whose values are booleans, integers (decimal, 0x, 0o, 0b), floats (with inf and nan) and single-line
-// strings, basic or literal. Every other TOML feature (arrays, inline tables, arrays of tables, multi-line strings,
-// dates) is reported as unsupported with its line, never misread. Key segments are bare keys ([A-Za-z0-9_-]+);
-// a quoted segment is accepted when its contents are a bare key, so every key has one dotted spelling.
+// The TOML subset that settings files use: comments, [table] headers, and key = value lines whose values are booleans,
+// integers (decimal, 0x, 0o, 0b), floats (with inf and nan) and single-line strings, basic or literal. Every other TOML
+// feature (arrays, inline tables, arrays of tables, multi-line strings, dates) is reported as unsupported with its
+// line, never misread. Key segments are bare keys ([A-Za-z0-9_-]+); a quoted segment is accepted when its contents are
+// a bare key, so every key has one dotted spelling.
 //
 // The parser flattens the document into entries keyed by their full dotted name, in file order. It does not reject
 // a key defined twice or used both as a value and a table; the settings store reports those, because it knows which

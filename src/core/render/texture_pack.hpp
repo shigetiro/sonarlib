@@ -1,6 +1,5 @@
-// Dolphin's texture packs (rendering.md, Texture replacement): the index of the packs of the game's ID in
-// user:textures, the loads of their files off the game's thread, the cache of loaded replacements, and their
-// delivery to the sink at each frame submit.
+// Dolphin's texture packs: the index of the packs of the game's ID in user:textures, the loads of their files off the
+// game's thread, the cache of loaded replacements, and their delivery to the sink at each frame submit.
 //
 // Threads: set() and set_levels() on the main thread; find(), texture_made(), texture_released(), follow_packs() and
 // deliver() on the game thread; the index and the loads on the packs' own jobs, started when packs first turn on;
@@ -51,10 +50,10 @@ class TexturePacks {
     // off, the index goes and the generation reads 0 at once.
     void set(bool on);
     bool on() const { return on_; }
-    // Main thread, at each present: sonar.video.mipmaps (17b). On, a replacement of one level is given the rest on
-    // its load's worker (texture_levels.hpp): handed over at its file's level first and with them after (17c), or with
-    // them at once where the device cannot sample its file's format. A change while a pack is in use changes the
-    // generation, so every texture is looked up again and its replacement loaded again, with or without levels.
+    // Main thread, at each present: sonar.video.mipmaps. On, a replacement of one level is given the rest on its load's
+    // worker (texture_levels.hpp): handed over at its file's level first and with them after, or with them at once
+    // where the device cannot sample its file's format. A change while a pack is in use changes the generation, so
+    // every texture is looked up again and its replacement loaded again, with or without levels.
     void set_levels(bool on);
 
     // Game thread: sl_texture_pack_find.
@@ -106,7 +105,7 @@ class TexturePacks {
         Vector<uint8_t> bytes;
         Vector<uint8_t> first; // a load's whose levels follow it: a copy of its one level, for its levels job
     };
-    // A load's levels, made on a worker from a copy of its one level once the game thread has taken the load (17c).
+    // A load's levels, made on a worker from a copy of its one level once the game thread has taken the load.
     struct LevelJob {
         uint32_t file = 0;
         uint32_t generation = 0;

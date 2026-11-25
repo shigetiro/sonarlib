@@ -1,7 +1,7 @@
-// The transitional GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views
-// each change of projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and
-// those dropped, the materials, combiners and textures, and the projection, viewport, scissor and texture
-// coordinates as Dolphin computes them.
+// The GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views each change of
+// projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and those dropped, the
+// materials, combiners and textures, and the projection, viewport, scissor and texture coordinates as Dolphin computes
+// them.
 #include <sonar/gx_frontend.h>
 #include <sonar/render_capture.h>
 

@@ -1,8 +1,7 @@
-// sl-capture (roadmap.md, M6 step 6n): `dolphin` on a stand-in Dolphin (capture_standin.cpp) that plays a script of
-// MemoryWatcher fields and frame dumps — the frames' keys and lag, differences of locations, scenes on each side,
-// --check-counter, the SIGINT and the timeout, each failure and the cache — and `compare` on images the test writes.
-// Every case runs in its own directory below the build directory, with relative paths, as a Unix socket's path is
-// short.
+// sl-capture: `dolphin` on a stand-in Dolphin (capture_standin.cpp) that plays a script of MemoryWatcher fields and
+// frame dumps — the frames' keys and lag, differences of locations, scenes on each side, --check-counter, the SIGINT
+// and the timeout, each failure and the cache — and `compare` on images the test writes. Every case runs in its own
+// directory below the build directory, with relative paths, as a Unix socket's path is short.
 #include "capture.hpp"
 
 #include "fs_test_util.hpp"

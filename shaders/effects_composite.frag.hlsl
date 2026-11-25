@@ -1,9 +1,8 @@
-// The GPU sink's effects drawn into the main target (rendering.md, The effects), with fullscreen.vert over the
-// scene's pixels in the main pass: the bloom's first level times its strength as the color, and the occlusion as
-// the alpha, which the blend multiplies the target by (dst * occlusion + bloom; the target's alpha kept). Fragment
-// uniform buffer 0 holds the composite (effect_chain.cpp, CompositeUniforms); fragment texture 0 is the occlusion at
-// the target's size, read by its texels, and 1 the bloom's first level, with a sampler that filters linearly and
-// clamps. An effect not drawn is not read.
+// The GPU sink's effects drawn into the main target, with fullscreen.vert over the scene's pixels in the main pass: the
+// bloom's first level times its strength as the color, and the occlusion as the alpha, which the blend multiplies the
+// target by (dst * occlusion + bloom; the target's alpha kept). Fragment uniform buffer 0 holds the composite
+// (effect_chain.cpp, CompositeUniforms); fragment texture 0 is the occlusion at the target's size, read by its texels,
+// and 1 the bloom's first level, with a sampler that filters linearly and clamps. An effect not drawn is not read.
 #include "fullscreen.hlsli"
 
 cbuffer Composite : register(b0, space3) {

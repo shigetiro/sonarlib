@@ -1,6 +1,5 @@
 # The JAudio DSP microcode rendered on the host (jaudio/dsp.h), the Nas_* engine's audio ROM laid out for the host
-# (jaudio/nas_rom.h), and JAudio1's banks and wave sets laid out for the host (jaudio/jaudio1.h). Depends on core only
-# (architecture.md rule 4).
+# (jaudio/nas_rom.h), and JAudio1's banks and wave sets laid out for the host (jaudio/jaudio1.h). Depends on core only.
 add_library(sonar_kit_jaudio STATIC src/dsp.cpp src/jaudio1.cpp src/nas_rom.cpp)
 add_library(sonar::kit_jaudio ALIAS sonar_kit_jaudio)
 target_include_directories(sonar_kit_jaudio PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

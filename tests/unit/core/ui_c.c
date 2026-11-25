@@ -1,6 +1,5 @@
 /* Compiled as C11: the overlay header is valid C, and a C caller can start the overlay, add a page, route an event
-   and build a frame, and make the overlay its own (ui-3): rules, tokens, a stylesheet, a markup page and the
-   compact sheet. */
+   and build a frame, and make the overlay its own: rules, tokens, a stylesheet, a markup page and the compact sheet. */
 #include <sonar/ui.h>
 
 int sl_test_ui_c(void);

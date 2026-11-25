@@ -1,6 +1,6 @@
-# base: allocators, containers, hashing, math, endian, logging, jobs, embedded shader blobs. Depends on the C and
-# C++ standard libraries and the OS's threads, time and intrinsics, which its headers do not expose (architecture.md
-# rule 1); xxHash is vendored and private.
+# base: allocators, containers, hashing, math, endian, logging, jobs, embedded shader blobs. Depends on the C and C++
+# standard libraries and the OS's threads, time and intrinsics, which its headers do not expose; xxHash is vendored and
+# private.
 add_library(sonar_base STATIC
     adpcm.cpp
     alloc.cpp
@@ -29,10 +29,9 @@ if(SONAR_PROFILE STREQUAL "GENERATE")
 endif()
 sl_target_defaults(sonar_base)
 
-# legacy: what a port's game units compile with (porting-model.md, Types and compiler rules): CodeWarrior's
-# extensions and intrinsics from sonar/legacy_compiler.h and the console's math library's names from
-# sonar/legacy_libm.h, included before each C and C++ source, and the exact-sim flags. GCC and Clang only; on MSVC it
-# is empty until MSVC is supported.
+# legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy_compiler.h
+# and the console's math library's names from sonar/legacy_libm.h, included before each C and C++ source, and the
+# exact-sim flags. GCC and Clang only; on MSVC it is empty.
 add_library(sonar_legacy INTERFACE)
 add_library(sonar::legacy ALIAS sonar_legacy)
 target_link_libraries(sonar_legacy INTERFACE sonar::base)

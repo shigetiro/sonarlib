@@ -1,7 +1,7 @@
-// The overlay's layers drawn into one another (docs/steps/ui-4.md), with fullscreen.vert: fragment texture 0 at the
-// pass's coordinates, scaled and moved, times a factor. With the factor 1 it copies a layer, with opacity's value
-// it fades one, with 0 it clears; scaled by a half into a viewport of half the size, it halves one for a blur.
-// Fragment uniform buffer 0 holds the pass (ui_renderer.cpp, CompositeUniforms).
+// The overlay's layers drawn into one another, with fullscreen.vert: fragment texture 0 at the pass's coordinates,
+// scaled and moved, times a factor. With the factor 1 it copies a layer, with opacity's value it fades one, with 0 it
+// clears; scaled by a half into a viewport of half the size, it halves one for a blur. Fragment uniform buffer 0 holds
+// the pass (ui_renderer.cpp, CompositeUniforms).
 #include "fullscreen.hlsli"
 
 cbuffer Composite : register(b0, space3) {

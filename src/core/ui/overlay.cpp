@@ -235,7 +235,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         },
         this);
     saves_page_.set_release([](const char* source) { (void)Rml::ReleaseTexture(source); });
-    // The overlay's own setting (docs/steps/ui-4.md), registered once: settings outlive the overlay.
+    // The overlay's own setting, registered once: settings outlive the overlay.
     effects_ = sl_settings_find(effects_key);
     if (!effects_.id) {
         sl_setting_desc setting{};
@@ -246,7 +246,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         setting.help = "Blurs the game behind the overlay and gives it shadows, gradients and motion. Off draws it "
                        "flat, which costs the GPU less.";
         setting.default_int = 1;
-        // ui-4's measure: about 350 us a frame at 2560 x 1369 while the sheet shows, over a game frame of about 130.
+        // Heavy: while the sheet shows, its effects can take more of the GPU's time than the game's frame does.
         setting.gpu_cost = SL_SETTING_COST_HEAVY;
         const sl_result registered = sl_settings_register(&setting, &effects_);
         if (registered != SL_OK)
@@ -262,7 +262,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         setting.help = "Shows the frame rate, the frame's and the GPU's time and the picture's size in a corner "
                        "while the overlay is closed.";
         setting.default_int = 0;
-        // Measured in ui-5 at 2560x1369: glass ~0.1 ms of GPU a frame, flat ~15 us; ~0.3M instructions a frame.
+        // The HUD's glass is what costs the GPU; drawn flat, with the effects off, it costs far less.
         setting.gpu_cost = SL_SETTING_COST_MODERATE;
         const sl_result registered = sl_settings_register(&setting, &hud_);
         if (registered != SL_OK)
@@ -1655,8 +1655,8 @@ bool Overlay::write_sheet(Page& page) {
     const bool pages = shown_count_ > 1;
     char hints[768];
     if (device_ == Device::gamepad) {
-        // The pad's own glyphs (docs/steps/ui-5.md): Xbox's and Nintendo's letters as their labels have them,
-        // PlayStation's shapes from the icon font, and words for any other pad.
+        // The pad's own glyphs: Xbox's and Nintendo's letters as their labels have them, PlayStation's shapes from the
+        // icon font, and words for any other pad.
         char face[3][48];
         const char* left = "L";
         const char* right = "R";

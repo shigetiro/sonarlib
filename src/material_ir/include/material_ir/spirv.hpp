@@ -1,6 +1,6 @@
-// The SPIR-V writer (docs/steps/m6-16b.md, The writer): a validated Program as SPIR-V 1.0 for Vulkan 1.0, its
-// resources where SDL_GPU binds them (textures, then storage buffers, in set 0 or 2; uniform buffers in set 1 or 3).
-// The same program always gives the same words. The writer adds no float arithmetic of its own.
+// The SPIR-V writer: a validated Program as SPIR-V 1.0 for Vulkan 1.0, its resources where SDL_GPU binds them
+// (textures, then storage buffers, in set 0 or 2; uniform buffers in set 1 or 3). The same program always gives the
+// same words. The writer adds no float arithmetic of its own.
 //
 // Threads. write_spirv is a pure function, safe on any thread for its own objects.
 #pragma once

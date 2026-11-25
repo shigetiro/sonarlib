@@ -1,4 +1,4 @@
-/* Compiled as C11: os.h is valid C, and the CPU model works when called from C, as game code calls it (D8). */
+/* Compiled as C11: os.h is valid C, and the CPU model works when called from C, as game code calls it. */
 #include <sonar/mem.h>
 #include <sonar/os.h>
 

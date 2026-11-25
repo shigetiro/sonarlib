@@ -1,4 +1,4 @@
-// The frame-rate sweep (validation.md) on the tick30 example: the same input sequence at every presentation rate
+// The frame-rate sweep on the tick30 example: the same input sequence at every presentation rate
 // gives the same simulation state and the same recorded frame per tick (requirement 1), live and replayed, and
 // presented images never step back in simulation time. Deterministic mode runs the rates in virtual time; one uncapped
 // run uses the host's.
@@ -159,11 +159,10 @@ TEST_CASE("uncapped presentation in real time simulates the same ticks") {
 }
 
 TEST_CASE("the reference run is the same on every host") {
-    // Deterministic mode takes nothing from the host, and contraction is off (decisions.md D27), so every host and
+    // Deterministic mode takes nothing from the host, and contraction is off, so every host and
     // compiler gives these values, the recording's apart from its build id. A change to the scene, the input
     // script, the recording format or the library's API version changes them on purpose: update them in the same
-    // commit. The frame hash changes with the scene's frame too, and with the null render sink's encoding
-    // (rendering.md, Null render sink).
+    // commit. The frame hash changes with the scene's frame too, and with the null render sink's encoding.
     constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
     constexpr uint64_t final_frame = 0x80b743cb1630ef3full;
     constexpr uint64_t recording = 0xa5d96e2d75bcbd8cull;

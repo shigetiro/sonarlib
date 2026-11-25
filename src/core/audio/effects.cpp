@@ -1,8 +1,8 @@
-// The console SDK's aux effects (audio.h, Effects), written from the behavior of its AXFX library as decomps show
-// it: reverb_std.c, reverb_hi.c, reverb_hi_4ch.c, chorus.c and delay.c. Nothing of it is copied (decisions.md,
-// D7); the chorus's interpolation table is the DSP coefficient ROM's second bank (polyphase.hpp), the one the SDK's
-// table holds. Samples are in the SDK's 16-bit units, 32768 to a float's 1.0. Where the SDK fused a multiply and an
-// add, so does this; where it rounded to an integer, so does this.
+// The console SDK's aux effects (audio.h, Effects), written from the behavior of its AXFX library as decomps show it:
+// reverb_std.c, reverb_hi.c, reverb_hi_4ch.c, chorus.c and delay.c. Nothing of it is copied, since sonarlib holds no
+// Nintendo code or data; the chorus's interpolation table is the DSP coefficient ROM's second bank (polyphase.hpp), the
+// one the SDK's table holds. Samples are in the SDK's 16-bit units, 32768 to a float's 1.0. Where the SDK fused a
+// multiply and an add, so does this; where it rounded to an integer, so does this.
 #include "audio/polyphase.hpp"
 #include "audio/voice.hpp"
 

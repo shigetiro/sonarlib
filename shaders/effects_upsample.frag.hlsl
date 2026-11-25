@@ -1,12 +1,12 @@
-// The GPU sink's ambient occlusion at the target's size (rendering.md, The effects), drawn with fullscreen.vert over
-// the scene's pixels: the four nearest half-size texels, each weighted bilinearly and by how near its w is to the
-// pixel's. A pixel at the far plane, or with no texel near, is not darkened. Fragment uniform buffer 0 holds the
-// occlusion (effects.hlsli; origin the scene's top-left, ratio half-size texels a pixel, low and high the half-size
-// part); fragment texture 0 is the main depth, 1 the blurred occlusion and 2 the cover, read by their texels.
+// The GPU sink's ambient occlusion at the target's size, drawn with fullscreen.vert over the scene's pixels: the four
+// nearest half-size texels, each weighted bilinearly and by how near its w is to the pixel's. A pixel at the far plane,
+// or with no texel near, is not darkened. Fragment uniform buffer 0 holds the occlusion (effects.hlsli; origin the
+// scene's top-left, ratio half-size texels a pixel, low and high the half-size part); fragment texture 0 is the main
+// depth, 1 the blurred occlusion and 2 the cover, read by their texels.
 //
-// The cover (rendering.md, Main target), with mode 1: where a see-through layer lies in front of the pixel by more
-// than a tenth of the darkening's reach, the share of the pixel it hides is kept from the darkening, faded in up to
-// three tenths. A decal on the surface keeps all of it, and a pixel with no darkening does not read the cover.
+// The cover, with mode 1: where a see-through layer lies in front of the pixel by more than a tenth of the darkening's
+// reach, the share of the pixel it hides is kept from the darkening, faded in up to three tenths. A decal on the
+// surface keeps all of it, and a pixel with no darkening does not read the cover.
 #include "effects.hlsli"
 
 Texture2D<float4> depth_texture : register(t0, space2);

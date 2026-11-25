@@ -1,6 +1,6 @@
-// The GPU sink (rendering.md, GPU sink): checks and hashes frames as the null sink does, mirrors meshes into device
-// buffers, and draws each presented frame into the main target, a texture of a fixed size. Windows show that
-// texture: the sink hands it to the window system, whose swapchains letterbox it.
+// The GPU sink: checks and hashes frames as the null sink does, mirrors meshes into device buffers, and draws each
+// presented frame into the main target, a texture of a fixed size. Windows show that texture: the sink hands it to the
+// window system, whose swapchains letterbox it.
 //
 // Drawing. Each present clears the main target to black and its depth to far, then takes the views in their
 // order: a view sets its viewport and scissor, clears what its flags ask inside them, and draws its draws in
@@ -32,10 +32,10 @@ sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint3
 struct Specialization;
 struct ShaderVariant;
 
-// The tests' hook into the native shaders (render/material_lowering.hpp; docs/steps/m6-16c.md, Proof), which no
-// build of a port sets: told each record and variant a sink lowers, and asked which records draw natively, so a
-// picture that differs from the general shader's is bisected to one record. A sink takes the hook set when it is
-// made; set it before sl_render_init and clear it after sl_render_shutdown.
+// The tests' hook into the native shaders (render/material_lowering.hpp), which no build of a port sets: told each
+// record and variant a sink lowers, and asked which records draw natively, so a picture that differs from the general
+// shader's is bisected to one record. A sink takes the hook set when it is made; set it before sl_render_init and clear
+// it after sl_render_shutdown.
 struct NativeHook {
     void* user = nullptr;
     // Whether a material of this record draws natively; false keeps it on the general shader. Game thread, as the
@@ -47,9 +47,9 @@ struct NativeHook {
 // Null clears it. Main thread.
 void set_native_hook(const NativeHook* hook);
 
-// The tests' hook into the blend between ticks (docs/steps/m6-16e.md, Proof), which no build of a port sets: it keeps
-// a sink's blend on the CPU, and is told each present's records and transforms as the GPU drew them, so the two
-// paths are compared byte for byte. A sink takes the hook set when it is made, as set_native_hook's.
+// The tests' hook into the blend between ticks, which no build of a port sets: it keeps a sink's blend on the CPU, and
+// is told each present's records and transforms as the GPU drew them, so the two paths are compared byte for byte. A
+// sink takes the hook set when it is made, as set_native_hook's.
 struct BlendHook {
     bool cpu = false; // blend on the CPU though the device could on the GPU
     void* user = nullptr;
@@ -64,14 +64,14 @@ struct BlendHook {
 // Null clears it. Main thread.
 void set_blend_hook(const BlendHook* hook);
 
-// The tests' switches for a present's passes (docs/steps/m6-16f.md, Proof), which no build of a port turns off: off,
-// a present's main pass draws into the main target rather than straight into the bound window's image, and its first
-// view's clear is drawn rather than done as the pass's load op, so the pictures are compared byte for byte. Both on
-// by default. Read by each present. Main thread.
+// The tests' switches for a present's passes, which no build of a port turns off: off, a present's main pass draws into
+// the main target rather than straight into the bound window's image, and its first view's clear is drawn rather than
+// done as the pass's load op, so the pictures are compared byte for byte. Both on by default. Read by each present.
+// Main thread.
 void set_pass_switches(bool straight, bool first_clear);
-// The tests' switch for the added lights (docs/steps/m6-17i.md, Proof), which no build of a port turns on: on, each
-// view's grid is one cell, so a light reaches every receiver within its reach wherever the bins would put it. Off by
-// default. Read by each present. Main thread.
+// The tests' switch for the added lights, which no build of a port turns on: on, each view's grid is one cell, so a
+// light reaches every receiver within its reach wherever the bins would put it. Off by default. Read by each present.
+// Main thread.
 void set_light_grid_one_cell(bool on);
 // What the presents' passes did since the library started, for the tests to see that a case ran the way it means
 // to: the main passes drawn straight into a window's image, the first views' clears done as a pass's load op, and

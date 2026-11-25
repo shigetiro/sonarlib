@@ -1,5 +1,5 @@
-// The timestamp tool's analysis (tools/gpu_timestamps/gpu_timestamps.py, validation.md, Measured runs): analyze on
-// the fixed rows and fps lines in tests/data/gpu_timestamps/ gives the figures worked out by hand below.
+// The timestamp tool's analysis (tools/gpu_timestamps/gpu_timestamps.py): analyze on the fixed rows and fps lines in
+// tests/data/gpu_timestamps/ gives the figures worked out by hand below.
 //
 // The rows start at T0 = 1794000000000000077 ns, a stamp of NVIDIA's Unix-epoch clock that a double would round to
 // 256 ns, so each figure holds only if the analysis keeps exact integers. Twenty frames' rows, a millisecond apart:

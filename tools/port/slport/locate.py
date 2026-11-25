@@ -29,7 +29,7 @@ class Symbol:
 
 
 def find_symbol(decomp, module, section, address):
-    """Steps 1 to 3: the symbol, its split and its unit, which must have a C or C++ source."""
+    """The symbol, its split and its unit, which must have a C or C++ source."""
     symbols = decomp.symbols(module)
     found = symbols.get((section, address))
     if found is None:

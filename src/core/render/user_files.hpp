@@ -1,6 +1,5 @@
-// The user's files a render feature reads from its folder of user:, by the game's ID: texture packs in
-// user:textures (17a) and the scene's rule files in user:classes (17h). The game's ID, a folder's walk and a file's
-// read, shared by both.
+// The user's files a render feature reads from its folder of user:, by the game's ID: texture packs in user:textures
+// and the scene's rule files in user:classes. The game's ID, a folder's walk and a file's read, shared by both.
 //
 // Threads: user_files_set_game_id at sl_init and sl_shutdown; the rest on any thread, a walk and its listings on
 // one.

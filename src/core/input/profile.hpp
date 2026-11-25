@@ -1,10 +1,9 @@
-// Virtual controller profiles (platform.md, Virtual controllers): what a profile's controls are, and how a
-// device-space value becomes the value the console reported. A profile is data: its buttons, its sticks and
-// triggers and the axes they fill, how each is quantized, and its default bindings. Wii and Switch profiles
-// add a table each; a new kind of control (the Wii Remote's pointer and motion) adds a member here and a branch
-// in bindings.cpp.
+// Virtual controller profiles: what a profile's controls are, and how a device-space value becomes the value the
+// console reported. A profile is data: its buttons, its sticks and triggers and the axes they fill, how each is
+// quantized, and its default bindings. Wii and Switch profiles add a table each; a new kind of control (the Wii
+// Remote's pointer and motion) adds a member here and a branch in bindings.cpp.
 //
-// The GameCube stick, as platform.md specifies it and the console's PAD library reported it:
+// The GameCube stick, as the console's PAD library reported it:
 //
 //   1. Deadzone, in device space (apply_stick_deadzone). Radial: deflections at or below the deadzone read as
 //      rest, and the range above it rescales to start from 0, so small deflections still reach the game and its
@@ -56,7 +55,7 @@ struct TriggerDesc {
     int32_t max;      // fully pressed
 };
 
-// A button's name in replay scripts (platform.md, Replay scripts): lowercase, unique within its profile.
+// A button's name in replay scripts: lowercase, unique within its profile.
 struct ButtonName {
     const char* name;
     uint8_t bit;

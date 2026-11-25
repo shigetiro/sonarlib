@@ -295,8 +295,8 @@ class SdlDevice final : public Device {
             SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu_), SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr);
         SDL_strlcpy(caps_.device_name, name ? name : "", sizeof(caps_.device_name));
         caps_.shader_formats = shader_formats_from_sdl(SDL_GetGPUShaderFormats(gpu_)) & requested_formats;
-        // SDL_GPU has no logic ops, geometry shaders or timestamp queries, and cannot sample multisampled depth
-        // (rendering.md, SDL_GPU gaps). Metal has no sampler LOD bias. Depth clamping is required at creation.
+        // SDL_GPU has no logic ops, geometry shaders or timestamp queries, and cannot sample multisampled depth. Metal
+        // has no sampler LOD bias. Depth clamping is required at creation.
         caps_.logic_ops = false;
         caps_.geometry_shaders = false;
         caps_.timestamp_queries = false;

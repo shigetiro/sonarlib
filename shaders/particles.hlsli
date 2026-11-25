@@ -1,11 +1,10 @@
-// The vertex shader of a particle set's draw (rendering.md, Particles): each instance is a particle, an sl_particle
-// record from vertex buffer 0 at attributes 0 to 3, and the same particle's previous record from vertex buffer 1 at
-// attributes 4 to 7. Its six vertices are a quad facing the view, from SV_VertexID. Vertex uniform buffer 0 holds
-// the rows of the draw's record and its fragment block in vertex storage buffer 0, the present's records
-// (mesh.hlsli): the record's first row as an instance's, its transform as an instance's, then the view's x and y axes
-// in clip space; the present's blend in row 0 blends each particle toward its current record. The file that includes
-// this defines MESH_COMBINER for a combiner draw and MESH_MOTION for motion vectors (motion.hlsli). Every float
-// operation is exact, as mesh.hlsli's are.
+// The vertex shader of a particle set's draw: each instance is a particle, an sl_particle record from vertex buffer 0
+// at attributes 0 to 3, and the same particle's previous record from vertex buffer 1 at attributes 4 to 7. Its six
+// vertices are a quad facing the view, from SV_VertexID. Vertex uniform buffer 0 holds the rows of the draw's record
+// and its fragment block in vertex storage buffer 0, the present's records (mesh.hlsli): the record's first row as an
+// instance's, its transform as an instance's, then the view's x and y axes in clip space; the present's blend in row 0
+// blends each particle toward its current record. The file that includes this defines MESH_COMBINER for a combiner draw
+// and MESH_MOTION for motion vectors (motion.hlsli). Every float operation is exact, as mesh.hlsli's are.
 #ifndef SONAR_SHADERS_PARTICLES_HLSLI
 #define SONAR_SHADERS_PARTICLES_HLSLI
 

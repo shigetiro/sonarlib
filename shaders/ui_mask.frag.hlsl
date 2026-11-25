@@ -1,5 +1,5 @@
-// The overlay's mask image (docs/steps/ui-4.md), as RmlUi's GL3 renderer has it: the layer times the mask's alpha,
-// with fullscreen.vert. Fragment texture 0 is the layer and 1 the mask, the layer saved by SaveLayerAsMaskImage.
+// The overlay's mask image, as RmlUi's GL3 renderer has it: the layer times the mask's alpha, with fullscreen.vert.
+// Fragment texture 0 is the layer and 1 the mask, the layer saved by SaveLayerAsMaskImage.
 #include "fullscreen.hlsli"
 
 Texture2D<float4> layer_texture : register(t0, space2);

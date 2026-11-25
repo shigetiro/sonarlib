@@ -159,8 +159,8 @@ struct PipelineKey {
     uint16_t tangent_offset = 0;
     // The joints' offset, for a triangle mesh with joints, whose shader reads x of them at vertex location 15.
     uint16_t joints_offset = no_joints;
-    // A shadow receiver's level, 1 to 3, whose fragment program reads the shadow maps (step 17j): a specialized key
-    // lit at each pixel, of the main target; 0: none.
+    // A shadow receiver's level, 1 to 3, whose fragment program reads the shadow maps: a specialized key lit at each
+    // pixel, of the main target; 0: none.
     uint8_t shadows = 0;
     uint8_t spare = 0;
     // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline,
@@ -179,11 +179,11 @@ constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_com
 constexpr uint8_t shadow_target = static_cast<uint8_t>(gpu::Format::d16_unorm);
 constexpr float caster_bias_constant = 1.0f, caster_bias_slope = 2.0f;
 
-// The pipeline list's two tables (render/pipeline_list.hpp; rendering.md, Pipeline list). Table 0, specializations:
-// each one's words in order, little-endian, the constants, the generator count, the projected bits, the channel
-// count, the generators' words and the channels'. Table 1, keys: a key's fields in order, little-endian, without its
-// specialization, then a u16 naming it: 0 for a general key, n for one specialized by table 0's n-th record. Bump the
-// version when a field changes meaning.
+// The pipeline list's two tables (render/pipeline_list.hpp). Table 0, specializations: each one's words in order,
+// little-endian, the constants, the generator count, the projected bits, the channel count, the generators' words and
+// the channels'. Table 1, keys: a key's fields in order, little-endian, without its specialization, then a u16 naming
+// it: 0 for a general key, n for one specialized by table 0's n-th record. Bump the version when a field changes
+// meaning.
 constexpr uint32_t list_specializations = 0, list_keys = 1;
 constexpr uint32_t key_record_size = 62;
 constexpr uint32_t special_counts = special_constants + 3; // where the generators' words start
@@ -456,8 +456,8 @@ struct MeshMirror {
     uint32_t vertex_bytes = 0, index_bytes = 0;
 };
 
-// A device buffer retained meshes share, at ranges of their own (rendering.md, Meshes). Never moved or made again
-// while a mesh is in it: the presenter binds it while the game thread creates meshes. Game thread.
+// A device buffer retained meshes share, at ranges of their own. Never moved or made again while a mesh is in it: the
+// presenter binds it while the game thread creates meshes. Game thread.
 struct SharedBuffer {
     gpu::Buffer* buffer = nullptr;
     // A vertex buffer's made normals, three floats for each vertex it has room for, made with the first mesh given
@@ -556,8 +556,8 @@ uint32_t combiner_inputs(const PipelineKey& layout, uint32_t texgen_count, uint3
     return inputs;
 }
 
-// The present's records (rendering.md, GPU sink, Draws): 16-byte rows that the mesh and particle shaders read as a
-// storage buffer, each block laid out as the shaders read it.
+// The present's records: 16-byte rows that the mesh and particle shaders read as a storage buffer, each block laid out
+// as the shaders read it.
 struct Row {
     uint32_t words[4];
 };
@@ -577,8 +577,8 @@ constexpr uint32_t clip_rows = 4, eye_rows = 6, axes_rows = 4;
 constexpr uint32_t least_records = 512u << 10, most_records = 128u << 20;
 // The added lights' buffer's least bytes, which hold the empty headers of 16380 views.
 constexpr uint32_t light_buffer_least = 64u << 10;
-// A two-pass batch's instances a call, as one push of transforms held before records (rendering.md, Draws): each
-// call's first pass then its second keeps the depth each instance's second pass sees.
+// A two-pass batch's instances a call, as one push of transforms held before records: each call's first pass then its
+// second keeps the depth each instance's second pass sees.
 constexpr uint32_t max_instances = 64, max_motion_instances = 31, max_skin_instances = 51,
                    max_skin_motion_instances = 28, max_lit_instances = 32;
 // Records row 0 (mesh.hlsli, MESH_BLEND, and particles.hlsli): the present's alpha, and the alpha that stands for
@@ -622,12 +622,11 @@ struct LightUniforms {
 };
 static_assert(sizeof(LightUniforms) == 42 * sizeof(Row));
 
-// The blend between ticks on the GPU (time-and-interpolation.md, The blend on the GPU; shaders/blend.comp.hlsl). A
-// pair's first present records a template of the rows no alpha changes and the operations that write the others; each
-// present then pushes its own rows and one dispatch writes the records, in place, and the transforms at its alpha.
-// An operation, 48 bytes: kind | flags << 8, its first row in the records, a transform index or blend_none (a copy's
-// first row in the present's rows), a view index (a copy's row count); the depth offset and the place's a, b and s;
-// the place's r.
+// The blend between ticks on the GPU (shaders/blend.comp.hlsl). A pair's first present records a template of the rows
+// no alpha changes and the operations that write the others; each present then pushes its own rows and one dispatch
+// writes the records, in place, and the transforms at its alpha. An operation, 48 bytes: kind | flags << 8, its first
+// row in the records, a transform index or blend_none (a copy's first row in the present's rows), a view index (a
+// copy's row count); the depth offset and the place's a, b and s; the place's r.
 struct BlendOp {
     uint32_t a[4];
     uint32_t b[4];
@@ -702,7 +701,7 @@ struct CopyUniforms {
     int32_t column_max;
     float gamma_rcp;
     uint32_t filter[3];
-    uint32_t lowered; // nonzero: the drawn region is not the render scale's size (rendering.md, Dynamic resolution)
+    uint32_t lowered; // nonzero: the drawn region is not the render scale's size
     float texel[2];
     float ratio[2]; // lowered: the drawn region's pixels a pixel of the render scale
     float drawn[2]; // lowered: the drawn region's size
@@ -815,8 +814,8 @@ struct PreparedBatch {
     bool specialized = false;   // its pipelines are its material's specialized ones
     bool unspecialized = false; // a combiner material's, drawn by the general shader with specialized shaders on
     bool made_normals = false;  // its specialized pipelines read the mesh's made normals from vertex buffer 1
-    // Shadows (step 17j): it casts, its pass drawn into the maps by caster once that is made; it receives, its
-    // specialized pipeline reading the maps at texture slot 8.
+    // Shadows: it casts, its pass drawn into the maps by caster once that is made; it receives, its specialized
+    // pipeline reading the maps at texture slot 8.
     bool casts = false;
     bool receives = false;
     gpu::GraphicsPipeline* caster = nullptr;
@@ -1361,8 +1360,8 @@ gpu::ColorTarget color_target(uint32_t blend, const sl_blend_equation& equation 
     return t;
 }
 
-// The main target's motion vectors (rendering.md, Motion vectors): written by the draws that blend nothing and write
-// color and depth, the surfaces a temporal pass can follow; left as they are by the rest.
+// The main target's motion vectors: written by the draws that blend nothing and write color and depth, the surfaces a
+// temporal pass can follow; left as they are by the rest.
 constexpr gpu::Format motion_format = gpu::Format::rg16_float;
 
 bool writes_motion(const PipelineKey& key) {
@@ -1377,8 +1376,8 @@ gpu::ColorTarget motion_target(bool writes) {
     return t;
 }
 
-// The cover (rendering.md, Main target): where see-through layers lie over the scene, for the occlusion, which keeps
-// from its darkening what they hide. Cleared to 0 with the color.
+// The cover: where see-through layers lie over the scene, for the occlusion, which keeps from its darkening what they
+// hide. Cleared to 0 with the color.
 constexpr gpu::Format cover_format = gpu::Format::rg16_float;
 
 // What a main-target draw marks in the cover. A see-through draw, blended without writing depth, marks 1 - z and the
@@ -1659,13 +1658,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         use_shadows(lighting_held_off_ ? 0u : level);
         return SL_OK;
     }
-    // Each window's present: the main target into its letterbox, through the post chain; below the render scale,
-    // its drawn region into the same letterbox (rendering.md, Dynamic resolution). In the held command buffer, the
-    // present's main pass first, straight into the bound window's image where it may be. Main thread.
+    // Each window's present: the main target into its letterbox, through the post chain; below the render scale, its
+    // drawn region into the same letterbox. In the held command buffer, the present's main pass first, straight into
+    // the bound window's image where it may be. Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height,
                     bool follows) override;
-    // The overlay's canvas for this present, when its stream reads what is under it: draw_image and the 2D layer
-    // draw into it, and the overlay copies it into target (ui-4). Main thread.
+    // The overlay's canvas for this present, when its stream reads what is under it: draw_image and the 2D layer draw
+    // into it, and the overlay copies it into target. Main thread.
     gpu::Texture* canvas(gpu::Texture* target, uint32_t width, uint32_t height) override;
     // Each window's present, after the letterboxed main target: the 2D layer's views of the frame presented last,
     // then the overlay. Main thread.
@@ -1869,9 +1868,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 && (lighting_ & SL_LIGHTING_MADE_NORMALS) &&
                mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES && mesh.normals;
     }
-    // A shadow receiver's level (step 17j), once its classes are made: shadows are on, its flags have
-    // receives_shadows and lit, its view is of the world (lights_view), and its specialized material lights a channel
-    // and draws no particles; 0 for none.
+    // A shadow receiver's level, once its classes are made: shadows are on, its flags have receives_shadows and lit,
+    // its view is of the world (lights_view), and its specialized material lights a channel and draws no particles; 0
+    // for none.
     uint32_t receives_shadows(const Frame& frame, uint32_t i, const MeshMirror& mesh,
                               const MaterialMirror& material) const {
         constexpr uint32_t flags = SL_DRAW_RECEIVES_SHADOWS | SL_DRAW_LIT;
@@ -1881,9 +1880,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint32_t view = frame.draws[i].view.id - 1;
         return view < frame.view_count && lights_view(frame.views[view]) ? shadow_level_ : 0;
     }
-    // Whether frame's draw i casts (step 17j), once its classes are made: shadows are on, its flags have
-    // casts_shadows, its view is of the world, and its specialized material draws no particles and neither writes
-    // its own depth nor offsets it, so its clip rows are its view's: in a stretched view, one anchored at the center.
+    // Whether frame's draw i casts, once its classes are made: shadows are on, its flags have casts_shadows, its view
+    // is of the world, and its specialized material draws no particles and neither writes its own depth nor offsets it,
+    // so its clip rows are its view's: in a stretched view, one anchored at the center.
     bool casts(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (!shadow_level_ || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.depth_offset != 0.0f ||
@@ -1895,8 +1894,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
                 anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
     }
-    // A caster's key (step 17j): its pass's general key drawn opaquely into the maps, and the draw's own pipeline
-    // unlit by pixels, as its alpha test reads the channels the vertices light.
+    // A caster's key: its pass's general key drawn opaquely into the maps, and the draw's own pipeline unlit by pixels,
+    // as its alpha test reads the channels the vertices light.
     static PipelineKey caster_key(PipelineKey key, uint32_t own) {
         key.target = shadow_target;
         key.blend = SL_BLEND_OPAQUE;
@@ -2150,9 +2149,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // each with its clear and its copies, and the first view's clear as the pass's load op where it clears the
     // whole target. False when its first pass could not begin, so nothing was recorded. Holding draw_mutex_.
     bool record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t width, uint32_t height);
-    // Whether the held pass may draw straight into image, a window's image of width x height pixels
-    // (docs/steps/m6-16f.md): the target at its ceiling, one sample a pixel, in the image's format, shown through no
-    // post effect at the image's top left, and with a larger image no motion vectors and a depth of its size made.
+    // Whether the held pass may draw straight into image, a window's image of width x height pixels: the target at its
+    // ceiling, one sample a pixel, in the image's format, shown through no post effect at the image's top left, and
+    // with a larger image no motion vectors and a depth of its size made.
     bool draws_straight(gpu::Texture* image, uint32_t width, uint32_t height);
     // Submits the held command buffer, its main pass recorded into the main target first if still to be, as the
     // present's own submit, and completes the present's bookkeeping. False when the submit failed. Holding
@@ -2325,8 +2324,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     ViewArea view_area(const sl_view_desc& view, const Mapping& map) const;
     // The key light of the current frame and its marks, once a frame (choose_key); then for each present, the first
-    // view of the world's fit and its receivers' block, and the casters drawn into the maps, counted where presented
-    // (rendering.md, Shadows). Main thread, in draw_main().
+    // view of the world's fit and its receivers' block, and the casters drawn into the maps, counted where presented.
+    // Main thread, in draw_main().
     void choose_key(const Frame& current, uint32_t views);
     void draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                       const PreparedDraws& prepared, const Mapping& map, bool recorded, bool presented);
@@ -2409,8 +2408,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     CombinerUniforms combiner_block(const PreparedDraws& prepared, uint32_t uniforms, const sl_draw_desc* blended,
                                     bool constant, bool ranged, uint32_t dither, const ViewArea& area,
                                     const Mapping& map) const;
-    // The GPU's blend (time-and-interpolation.md, The blend on the GPU). What a template of the frame's records for a
-    // target of `format` depends on, but the window's size and the skinned draws, which the caller sets.
+    // The GPU's blend. What a template of the frame's records for a target of `format` depends on, but the window's
+    // size and the skinned draws, which the caller sets.
     struct PairKey;
     PairKey pair_key(const sl_resolved_frame& frame, const Mapping& map, uint8_t format) const;
     // Makes the transforms buffers hold count transforms, the shown ones moved to the new buffer by the next
@@ -2444,8 +2443,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const std::lock_guard<std::mutex> lock(layout_mutex_);
         return layout_;
     }
-    // Dynamic resolution at each present's fit (rendering.md, Dynamic resolution): takes the GPU clock's reports,
-    // runs or stops the clock, and sets the draw scale the present draws at. Main thread, holding draw_mutex_.
+    // Dynamic resolution at each present's fit: takes the GPU clock's reports, runs or stops the clock, and sets the
+    // draw scale the present draws at. Main thread, holding draw_mutex_.
     void fit_draw_scale(bool followed, const WindowSystem::Followed& window);
     // While the GPU clock runs, closes a span by an empty submit with a fence: a present's draw from `start`, its
     // first submit, or a window's present of it from its submit. A close not ok, its own submit failed, is taken
@@ -2541,9 +2540,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
     uint32_t failed_display_ = 0;
-    // Dynamic resolution (rendering.md, Dynamic resolution). The ceiling, the draw scale at which the whole target
-    // is drawn (draw_scale_ceiling): draw_scale_floor * scale_ at a whole scale, and less at a followed window's box.
-    // Set where the target is.
+    // Dynamic resolution. The ceiling, the draw scale at which the whole target is drawn (draw_scale_ceiling):
+    // draw_scale_floor * scale_ at a whole scale, and less at a followed window's box. Set where the target is.
     uint32_t ceiling_ = draw_scale_floor;
     // The draw scale in sixteenths of a logical pixel, from draw_scale_floor to ceiling_: what the present's views
     // are drawn at (main_mapping), set at each fit_target. Holding draw_mutex_.
@@ -2556,10 +2554,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::Format color_format_ = copy_format;
     gpu::Format failed_format_ = gpu::Format::invalid;  // asked for with the followed target the GPU could not make
     gpu::Format refused_format_ = gpu::Format::invalid; // a bound window's the GPU cannot draw the target in
-    // A present while a bound window presents is drawn by that window's present, into the command buffer it submits
-    // (docs/steps/m6-16f.md): kept here until then as what draw_main draws, or drawn into the main target by
-    // whatever takes draw_mutex_ first (flush_pending), and before the renderer lets the frame go (release_shown).
-    // Null current: none. Holding draw_mutex_.
+    // A present while a bound window presents is drawn by that window's present, into the command buffer it submits:
+    // kept here until then as what draw_main draws, or drawn into the main target by whatever takes draw_mutex_ first
+    // (flush_pending), and before the renderer lets the frame go (release_shown). Null current: none. Holding
+    // draw_mutex_.
     struct Pending {
         sl_resolved_frame frame{};
         const Frame* current = nullptr;
@@ -2758,7 +2756,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint64_t blended_serial_ = 0, blended_previous_serial_ = 0;
     float blended_alpha_ = 1.0f;
     // The present is drawn on the CPU's path though the GPU blends: its pair's first, at alpha 1, without motion
-    // vectors, where the blend gives the current frame as recorded (M6 step 16j). Main thread.
+    // vectors, where the blend gives the current frame as recorded. Main thread.
     bool present_on_cpu_ = false;
     PreparedDraws prepared_[frame_slots]; // by the frame's slot: the preparation worker's, then the presenter's
     PreparedDraws view_draws_;            // main thread: a view's batches prepared at present
@@ -2773,7 +2771,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Vector<MeshMirror> meshes_;          // by handle index
     Vector<SharedPool> pools_;           // game thread: the retained meshes' shared buffers
     // The sink's presents submitted, and the number of the last the GPU finished, which frees the ranges of meshes
-    // destroyed before it (rendering.md, Meshes). Written on the main thread, read on the game thread.
+    // destroyed before it. Written on the main thread, read on the game thread.
     std::atomic<uint64_t> presents_{0};
     std::atomic<uint64_t> completed_{0};
     // Main thread: the fences of the last presents, each in the place of its number, the GPU not yet found to have
@@ -2895,10 +2893,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Records records_;
     Records layer_records_; // the 2D layer's, in each window: main thread
     PreparedDraws layer_draws_;
-    // The GPU's blend's own (time-and-interpolation.md, The blend on the GPU). The pair's blend inputs, packed at its
-    // first present, input_rows a transform; two transforms buffers, the present drawn last's in transforms[current],
-    // shown when it holds them all; with motion vectors the present's previous transforms; and a buffer each for the
-    // write slots a dispatch leaves unused. Main thread.
+    // The GPU's blend's own. The pair's blend inputs, packed at its first present, input_rows a transform; two
+    // transforms buffers, the present drawn last's in transforms[current], shown when it holds them all; with motion
+    // vectors the present's previous transforms; and a buffer each for the write slots a dispatch leaves unused. Main
+    // thread.
     struct Blending {
         // blend.comp, or blend_motion.comp with motion vectors: the present's rows as uniforms
         gpu::ComputePipeline* pipeline = nullptr;
@@ -2943,20 +2941,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     ChangeLock change_lock_;
     Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
     JobSystem jobs_;           // makes pipelines
-    // Native shaders (rendering.md, Classic materials' shaders), still named specialized until 16y. special_ready_:
-    // the device takes SPIR-V and the tables were allocated, at init. Without it no material has a specialization,
-    // and nothing below is used.
+    // Native shaders, named specialized here. special_ready_: the device takes SPIR-V and the tables were allocated, at
+    // init. Without it no material has a specialization, and nothing below is used.
     bool special_ready_ = false;
     NativeHook native_hook_; // the tests' hook, as set when the sink was made
     BlendHook blend_hook_;   // the same
-    // The GPU's blend between ticks (time-and-interpolation.md): a device that takes SPIR-V and runs compute, with
-    // its pipeline made at init. Without it the presenter blends on the CPU.
+    // The GPU's blend between ticks: a device that takes SPIR-V and runs compute, with its pipeline made at init.
+    // Without it the presenter blends on the CPU.
     bool gpu_blend_ = false;
-    // The native tables (rendering.md, Pipelines), the workers' under native_lock_, a change's under change_lock_
-    // held alone. A module: a lowered module's words and their 64-bit hash, an id for equal modules of any record;
-    // free with no words. A native pipeline: one made from a key without its record's index and two modules,
-    // which each slot of that state and those modules borrows; free with no modules. Their capacities are
-    // reserved at init, so neither moves.
+    // The native tables, the workers' under native_lock_, a change's under change_lock_ held alone. A module: a lowered
+    // module's words and their 64-bit hash, an id for equal modules of any record; free with no words. A native
+    // pipeline: one made from a key without its record's index and two modules, which each slot of that state and those
+    // modules borrows; free with no modules. Their capacities are reserved at init, so neither moves.
     struct NativeModule {
         uint64_t hash = 0;
         Vector<uint32_t> words;
@@ -2994,17 +2990,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool floats_ = false;
     bool exact_asked_ = true;
     bool exact_held_ = false;
-    // The lighting draws take, sl_render_set_lighting's flags, kept the same way, from sl_render_set_lighting and
-    // the goldens library's hold of lighting off (m6-17i.md). Whether a mesh made now is given normals, which the
-    // game thread reads at its make: lighting_'s SL_LIGHTING_MADE_NORMALS where specialized shaders can draw them.
+    // The lighting draws take, sl_render_set_lighting's flags, kept the same way, from sl_render_set_lighting and the
+    // goldens library's hold of lighting off. Whether a mesh made now is given normals, which the game thread reads at
+    // its make: lighting_'s SL_LIGHTING_MADE_NORMALS where specialized shaders can draw them.
     uint32_t lighting_ = 0;
     uint32_t lighting_asked_ = 0;
     bool lighting_held_off_ = false;
     std::atomic<bool> make_normals_{false};
-    // The added lights (m6-17i.md): those the last present placed, or the frame last drawn unpresented, and the
-    // buffer their bins go to, which the receivers' fragment programs read at storage slot 1. Main thread. The
-    // buffer is made as the lights turn on and kept while they are: a present whose lights cannot be written gives
-    // each view the empty header.
+    // The added lights: those the last present placed, or the frame last drawn unpresented, and the buffer their bins
+    // go to, which the receivers' fragment programs read at storage slot 1. Main thread. The buffer is made as the
+    // lights turn on and kept while they are: a present whose lights cannot be written gives each view the empty
+    // header.
     struct AddedLights {
         Vector<PlacedLight> placed;
         LightsWriter writer;
@@ -3013,10 +3009,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
         bool logged = false;
     } added_;
-    // Shadows (m6-17j.md), their level kept as lighting_ is, from sl_render_set_shadows and the window, and held off
-    // with lighting by the goldens library. Main thread but for the level, which the submit and the preparation read
-    // under change_lock_. The maps and their comparison sampler are made as shadows turn on, the maps again at a
-    // change of level, and released as they turn off.
+    // Shadows, their level kept as lighting_ is, from sl_render_set_shadows and the window, and held off with lighting
+    // by the goldens library. Main thread but for the level, which the submit and the preparation read under
+    // change_lock_. The maps and their comparison sampler are made as shadows turn on, the maps again at a change of
+    // level, and released as they turn off.
     uint32_t shadow_level_ = 0;
     uint32_t shadows_asked_ = 0;
     struct Shadows {
@@ -4160,8 +4156,8 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
     }
     replaced_any_.store(true, std::memory_order_relaxed);
     {
-        // It takes the place of the texture's made levels, from its present on, and of those not made yet; and of
-        // a replacement handed over before it and not yet in place, its first level's when its levels follow (17c).
+        // It takes the place of the texture's made levels, from its present on, and of those not made yet; and of a
+        // replacement handed over before it and not yet in place, its first level's when its levels follow.
         const std::lock_guard<std::mutex> lock(staged_.mutex);
         for (Replacement& r : staged_.replacements)
             r.cancelled = r.cancelled || r.id == id;
@@ -4994,9 +4990,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
     const bool skinned = key.joints_offset != no_joints; // never points nor a frame mesh's
-    // The 2D layer has no depth and no motion, and a shadow caster has depth alone, its own shaders' (step 17j). On
-    // the main target every draw takes the motion shaders where it has motion, its write masked where the draw writes
-    // none, so a depth color is always the next target.
+    // The 2D layer has no depth and no motion, and a shadow caster has depth alone, its own shaders'. On the main
+    // target every draw takes the motion shaders where it has motion, its write masked where the draw writes none, so a
+    // depth color is always the next target.
     const bool caster = key.target == shadow_target;
     if (caster && !native)
         return nullptr;
@@ -5107,7 +5103,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.color_target_count = 1;
     } else {
         // Into the maps, less-or-equal (its key's depth 0), clamped rather than clipped toward the light, its bias
-        // scaled by the slope (rendering.md, Shadows).
+        // scaled by the slope.
         d.rasterizer.depth_bias = true;
         d.rasterizer.depth_bias_constant = caster_bias_constant;
         d.rasterizer.depth_bias_slope = caster_bias_slope;
@@ -5502,8 +5498,8 @@ void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
     if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_) || !specialized_ || frame.classes.size() < frame.draw_count)
         return;
-    // The specialized pipelines of the draws that receive the added lights or shadows, and the casters' (step 17j),
-    // as submitted claims the others'.
+    // The specialized pipelines of the draws that receive the added lights or shadows, and the casters', as submitted
+    // claims the others'.
     PipelineKey last;
     uint32_t last_own = 0;
     bool have_last = false;
@@ -6853,7 +6849,7 @@ void GpuSink::fit_target() {
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
-    // The cover is drawn while the occlusion is on (rendering.md, Main target).
+    // The cover is drawn while the occlusion is on.
     const bool next_covers = effects_.occlusion && effects_chain_ != nullptr;
     // A scale or display set makes the whole scale's target; with neither the target keeps its size, a box a window
     // followed last included.
@@ -6869,8 +6865,8 @@ void GpuSink::fit_target() {
         follow(window, &next_scale, &next_display, &next_target);
         next_samples = window.samples;
     }
-    // And the format of its images, so the present's main pass can draw straight into them (docs/steps/m6-16f.md):
-    // the 8-bit formats a swapchain takes, where the GPU can draw the target in them and sample it.
+    // And the format of its images, so the present's main pass can draw straight into them: the 8-bit formats a
+    // swapchain takes, where the GPU can draw the target in them and sample it.
     gpu::Format next_format = color_format_;
     if (followed && window.format != color_format_ && window.format != refused_format_ &&
         (window.format == gpu::Format::rgba8_unorm || window.format == gpu::Format::bgra8_unorm)) {
@@ -7141,8 +7137,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
                         bool presented, bool hold) {
     skin_transforms_.ready = false; // until this draw copies the frame's
     bool began = false, held = false;
-    // A present's effects, drawn when it has a scene view before their point (rendering.md, The effects); the main
-    // pass then keeps its attachments across the split, as it does at a copy.
+    // A present's effects, drawn when it has a scene view before their point; the main pass then keeps its attachments
+    // across the split, as it does at a copy.
     const Effects effects = presented && effects_chain_ ? effects_ : Effects{};
     EffectPoint effects_at{views, EffectPoint::no_scene};
     if (effects.on())
@@ -7602,7 +7598,7 @@ bool GpuSink::begin_records(Records& r, uint32_t view_count) {
     static_assert(sizeof blend_ == sizeof(Row));
     std::memcpy(r.mapped, &blend_, sizeof blend_);
     r.rows = 1;
-    // Each present's blend row (time-and-interpolation.md).
+    // Each present's blend row.
     if (r.gpu && !r.ops.push_back(BlendOp{{op_copy, 0, 0, 1}, {}, {}}))
         return false;
     return true;

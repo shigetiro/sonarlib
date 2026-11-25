@@ -1,6 +1,6 @@
 # Runs every registered test, then fails unless each test in the manifest ran and passed.
 # A test that exists but did not run (filtered out, missing executable, disabled) counts as a failure, so
-# "test exists" is never mistaken for "test passes" (validation.md).
+# "test exists" is never mistaken for "test passes".
 #
 # Inputs: CTEST, BUILD_DIR, CONFIG, MANIFEST.
 

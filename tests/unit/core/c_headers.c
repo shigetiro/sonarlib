@@ -1,4 +1,4 @@
-/* Compiled as C11: every public header must be valid C, because C game code calls the API directly (D8). */
+/* Compiled as C11: every public header must be valid C, because C game code calls the API directly. */
 #include <sonar/base/endian.h>
 #include <sonar/dump.h>
 #include <sonar/goldens.h>

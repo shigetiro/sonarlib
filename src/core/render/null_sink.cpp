@@ -315,20 +315,21 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u64(f.snaps[i]);
     for (uint32_t i = 0; i < f.forget_count; ++i)
         w.u64(f.forgets[i]);
-    // Only a frame with instance draws has this, so frames without them hash as before.
+    // Only a frame with instance draws has this, so the hash of a frame without them does not depend on instancing.
     for (uint32_t d = 0; f.instance_draws && d < f.draw_count; ++d) {
         const DrawInstance& from = f.draw_instances[d];
         w.u64(from.id);
         w.u32(from.model);
         w.u32(from.section);
     }
-    // Only a frame that sets a normal matrix has this, so frames without them hash as before.
+    // Only a frame that sets a normal matrix has this, so the hash of a frame without one does not depend on them.
     for (uint32_t i = 0; f.normal_count && i < f.xform_count; ++i) {
         w.u32(f.has_normal[i]);
         if (f.has_normal[i])
             w.floats(&f.normals[i].m[0][0], 12);
     }
-    // Only a frame with owner snaps has this, sorted at submit, so frames without them hash as before.
+    // Only a frame with owner snaps has this, sorted at submit, so the hash of a frame without them does not depend on
+    // them.
     if (f.owner_snap_count) {
         w.u32(f.owner_snap_count);
         for (uint32_t i = 0; i < f.owner_snap_count; ++i)
@@ -452,7 +453,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         const bool half = (c.flags & SL_COPY_HALF) != 0;
         const char* problem = nullptr;
         // The rows inside the main target; the columns may lie past the frame's sides while one is inside, for a
-        // copy of a wider display's (rendering.md, Copies).
+        // copy of a wider display's.
         if (y < 0 || y + h > height_ || x >= int64_t{width_} || x + w <= 0)
             problem = "outside the main target";
         else if (h == 0 || (half && (w < 2 || h < 2)))

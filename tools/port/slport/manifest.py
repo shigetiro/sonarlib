@@ -40,7 +40,7 @@ class Manifest:
     leave_out: list = field(default_factory=list)
     gate: list = field(default_factory=list)
     sdk_units: list = field(default_factory=list)  # the SDK's units, by pattern, for sl_port.py sdk
-    sdk_later: list = field(default_factory=list)  # the SDK's units whose functions a later step defines
+    sdk_later: list = field(default_factory=list)  # the SDK's units whose functions the port defines later
 
     @property
     def decomp(self):

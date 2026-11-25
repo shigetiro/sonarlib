@@ -1,10 +1,10 @@
-// emu64's compiler (step 4a): each command of emu64's dispatch table and the operation it becomes, the commands each
-// handler advances over, loads and vertex holes, captures, compiled draws and CPU draws, models with their meshes,
-// joints and sections, calls, owner and part markers and step 5's model ends, a list's end past its range or past 1<<20
-// commands, and the program cache. Each expected value is worked by hand from emu64.c in the Animal Crossing
-// decompilation (dl_func_tbl, dl_G_VTX, set_position, setup_1tri_2tri_1quad and each command's handler) and the port's
-// command views (gbi_views.h, gbi_extensions_views.h), never taken from a run. The cache drops what a write drops in
-// compile order, so their handles go to later compiles in that order whatever the lists' addresses.
+// emu64's compiler: each command of emu64's dispatch table and the operation it becomes, the commands each handler
+// advances over, loads and vertex holes, captures, compiled draws and CPU draws, models with their meshes, joints and
+// sections, calls, owner and part markers and model ends, a list's end past its range or past 1<<20 commands, and the
+// program cache. Each expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_func_tbl,
+// dl_G_VTX, set_position, setup_1tri_2tri_1quad and each command's handler) and the port's command views (gbi_views.h,
+// gbi_extensions_views.h), never taken from a run. The cache drops what a write drops in compile order, so their
+// handles go to later compiles in that order whatever the lists' addresses.
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/hash_map.hpp>
 #include <sonar/emu64/gfx.h>

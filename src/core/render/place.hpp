@@ -1,6 +1,5 @@
 // Where a display puts a view: its anchor's columns and rows and the UI scale, and the render scale and target a
-// window asks for, as functions of numbers alone (docs/rendering.md, Logical coordinates, resolution
-// and widescreen). The GPU sink draws by them.
+// window asks for, as functions of numbers alone. The GPU sink draws by them.
 #pragma once
 
 #include "runtime/letterbox.hpp"

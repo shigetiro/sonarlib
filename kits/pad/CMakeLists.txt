@@ -1,4 +1,4 @@
-# The Dolphin SDK's pad library on input (decisions.md D44). Depends on core only (architecture.md rule 4).
+# The Dolphin SDK's pad library on input. Depends on core only.
 add_library(sonar_kit_pad STATIC src/pad.cpp)
 add_library(sonar::kit_pad ALIAS sonar_kit_pad)
 target_include_directories(sonar_kit_pad PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

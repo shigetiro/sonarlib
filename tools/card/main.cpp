@@ -1,6 +1,5 @@
 // sl-card: the memory cards in a port's save store (kits/card, sonar/card/store.h), listed, made from Dolphin's card
-// images and GCI folders, given GCI, GCS and SAV files, and exported and extracted for Dolphin (platform.md, Moving
-// saves).
+// images and GCI folders, given GCI, GCS and SAV files, and exported and extracted for Dolphin.
 #include "fs/host_io.hpp"
 
 #include <sonar/card/store.h>

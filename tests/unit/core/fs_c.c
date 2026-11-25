@@ -1,4 +1,4 @@
-/* Compiled as C11: fs.h must be valid C, because C game code calls the API directly (D8). Drives the global file
+/* Compiled as C11: fs.h must be valid C, because C game code calls the API directly. Drives the global file
    system and a memory save store through the C API. */
 #include <sonar/fs.h>
 

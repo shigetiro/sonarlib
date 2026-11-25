@@ -69,7 +69,7 @@ struct TexturePacks::Index {
         uint32_t name_size;
         uint32_t folder;
         uint8_t gx_format;
-        bool arb; // its name held _arb: arbitrary levels, which 17b's LOD bias reads
+        bool arb; // its name held _arb: arbitrary levels, which the texture detail's LOD bias reads
     };
     uint32_t generation = 0;
     Vector<char> chars;
@@ -480,7 +480,7 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
     }
     // Levels made for a replacement of one level (texture_levels.hpp): BC1, BC2 and BC3 become BC7, so they are made
     // only where the device samples BC7. Where it samples the file's format, the replacement is handed over at that
-    // level first and its levels are made by a job after it (17c); where it does not, they are made now.
+    // level first and its levels are made by a job after it; where it does not, they are made now.
     bool made = false, follows = false;
     if (make && kept == 1 && (levels.width > 1 || levels.height > 1) &&
         (levels.format == SL_TEXTURE_RGBA8 || levels.format == SL_TEXTURE_BC7 || sink_->can_sample(SL_TEXTURE_BC7))) {

@@ -1,6 +1,6 @@
 """Checks a schema's `same` structures against the C types a binary's DWARF describes, in gdb's Python.
 
-A `same` structure's C type has the console's layout (porting-model.md, Data), so each of its members is converted
+A `same` structure's C type has the console's layout, so each of its members is converted
 by a line of the schema. This reads the schema as `sl-schema --describe` wrote it and fails, naming the schema's line
 and the C member, when:
 

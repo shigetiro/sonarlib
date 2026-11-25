@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# gpu_timestamps: a program's use of the GPU, timed by the GPU's own clock (docs/validation.md, Measured runs).
+# gpu_timestamps: a program's use of the GPU, timed by the GPU's own clock.
 #
 # The program runs under VK_LAYER_SONAR_gpu_timestamps (layer.c beside this file), which writes a row for each primary
 # command buffer: seq cpu_begin gpu_start gpu_end cpu_record_ns thread. This script runs the program, reads the rows
@@ -17,7 +17,7 @@
 # the frames it measured, "frames" a word of its own. SDL_VIDEO_DRIVER=offscreen and SDL_AUDIO_DRIVER=dummy are
 # always set, so nothing opens on the desktop.
 #
-# The analysis (16c's spec, The measurement):
+# The analysis:
 #   - rows of six fields from the counted threads (every thread, or those whose names begin with a --threads prefix),
 #     with a start above zero, an end at or after it and a duration under 10^8 ns;
 #   - the window: the rows starting from 2/5 to 19/20 of the span from their first start to their last end;

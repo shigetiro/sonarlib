@@ -1,4 +1,4 @@
-// The audio module's CPU budget (validation.md, Performance budgets): an audio frame, all that runs in the audio
+// The audio module's CPU budget: an audio frame, all that runs in the audio
 // callback, within a quarter of its period. Each frame runs both aux effects, a frame callback that gives every voice
 // new parameters as middleware did each frame, and the mix of a full pool of looping DSP-ADPCM voices, each at its
 // own pitch, filtered and sent to every bus, then resampled to the output rate. Measured in the Exact tier in

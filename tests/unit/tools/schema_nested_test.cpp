@@ -1,5 +1,5 @@
-// sonar_add_schema's LANGUAGE CXX (roadmap.md, M6 step 6c): converters into a class's nested structure, compiled as
-// C++, convert field by field and back.
+// sonar_add_schema's LANGUAGE CXX: converters into a class's nested structure, compiled as C++, convert field by field
+// and back.
 #include "schema_nested.schema.h"
 
 #include "sl_test.hpp"

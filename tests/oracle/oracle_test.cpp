@@ -1,4 +1,4 @@
-// The FIFO-log oracle (validation.md): each log of the developer's corpus plays through the GX front end into the
+// The FIFO-log oracle: each log of a corpus of FIFO logs plays through the GX front end into the
 // GPU sink, and each frame Dolphin's software renderer has a reference for is compared with it. The corpus is never
 // committed; SONAR_CORPUS_DIR names it. Its logs are <corpus>/fifo/<name>.dff, and a log's references are
 // <corpus>/fifo/<name>/<frame>.png, each named by its frame's index from 0.
@@ -193,7 +193,7 @@ void check_log(const fs::path& path) {
 
 TEST_CASE("oracle: FIFO logs render as Dolphin's software renderer renders them") {
     const char* corpus = std::getenv("SONAR_CORPUS_DIR");
-    REQUIRE(corpus && *corpus); // the corpus tier needs the developer's corpus
+    REQUIRE(corpus && *corpus); // the corpus tier needs a corpus
     std::vector<fs::path> logs;
     std::error_code error;
     for (const fs::directory_entry& entry : fs::directory_iterator(fs::path(corpus) / "fifo", error))

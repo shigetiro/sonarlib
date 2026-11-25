@@ -119,9 +119,9 @@ struct Buffer {
     uint64_t held; // the last frame a tile held it
 };
 
-// A copy target (rendering.md, Copies): the texture the copies into memory write, kept by the memory's host address
-// and the width, height and format a texture map reads it at, so that a tile of exactly those binds it in place of
-// the memory. Its texture is columns wide: the width, or a frame copy's display columns.
+// A copy target: the texture the copies into memory write, kept by the memory's host address and the width, height and
+// format a texture map reads it at, so that a tile of exactly those binds it in place of the memory. Its texture is
+// columns wide: the width, or a frame copy's display columns.
 struct CopyTarget {
     const void* texels;
     uint32_t width, height, format;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A port built from a decompilation it never edits (docs/steps/m7-1a.md; decisions.md D15, D48, D49).
+"""A port built from a decompilation it never edits.
 
   configure --out <dir>      the decompilation's configure where needed, check, then the overlays and sl_port.cmake
   check                      the pin, the decompilation untouched, and each edit against the lock

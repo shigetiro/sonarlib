@@ -1,4 +1,4 @@
-// The blend between ticks on the GPU (M6 step 16e) against the CPU's, byte for byte: the same frames presented at the
+// The blend between ticks on the GPU against the CPU's, byte for byte: the same frames presented at the
 // same alphas by a GPU sink that blends on the CPU (render::BlendHook::cpu) and by one that blends on the GPU, each
 // present's records, transforms and previous transforms read back through the hook and compared. The frames hold every
 // kind of transform (unblended, element by element, decomposed, a joint of a joint, a turn small enough for nlerp, a
@@ -9,7 +9,7 @@
 // constants that the present's rows go to storage, not uniforms; with motion vectors and without, each pair presented
 // at alpha 0, 1 and 64 alphas between, and some presents asked for their result. Then pairs presented at alpha 1 as
 // with interpolation off or while the game stalls, once, three times, and with presents below 1 after and before:
-// without motion vectors a pair's first present at 1 takes the CPU's path, with no dispatch (M6 step 16j), and is still
+// without motion vectors a pair's first present at 1 takes the CPU's path, with no dispatch, and is still
 // the CPU's blend byte for byte. Needs a GPU that runs SPIR-V and compute, where the sink blends on the GPU; elsewhere
 // there is nothing to compare, which the test says, and on Linux, Vulkan alone, it fails.
 //
@@ -263,7 +263,7 @@ Mat34 trs(Vec3 at, Vec3 axis, float radians, Vec3 scale) {
 // opposite sides, so their pair's blend flips one's sign.
 Mat34 flipping(float t) { return trs({0.6f, -0.2f, 0.1f}, Vec3{0, -1, 0}, 0.9f * t, {1, 1, 1}); }
 // Scaled to nothing in frame 1, which has no orientation, and turned past 90 degrees from the identity, its
-// decomposition there, in the others: it shrinks to nothing and grows again, and turns with its pair (M6 step 17g).
+// decomposition there, in the others: it shrinks to nothing and grows again, and turns with its pair.
 Mat34 growing(uint32_t k) {
     const float s = k == 1 ? 0.0f : 1.0f;
     return trs({-0.2f, 0.6f, 0.1f}, Vec3{0, 0, 1}, 2.1f + 0.4f * static_cast<float>(k), {s, s, s});
@@ -327,7 +327,7 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     REQUIRE_EQ(sl_xform_set_normal(f, x_decomposed, &normal), SL_OK);
     if (k >= 1)
         REQUIRE_EQ(sl_xform_set_normal(f, x_limb, &normal), SL_OK);
-    // Generator 0's scroll wraps from frame 1 to 2, 0.85 to 0.2 in s, and blends the short way (M6 step 17g).
+    // Generator 0's scroll wraps from frame 1 to 2, 0.85 to 0.2 in s, and blends the short way.
     Mat34 texture_matrix = Mat34::from_scale(Vec3{0.5f, -0.5f, 1.0f});
     texture_matrix.m[0][3] = std::fmod(0.5f + 0.35f * t, 1.0f);
     texture_matrix.m[1][3] = 0.5f;

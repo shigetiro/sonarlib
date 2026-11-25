@@ -1,4 +1,4 @@
-// The frame-rate sweep (validation.md) on an animated scene with the events that break interpolation: spawns, marked
+// The frame-rate sweep on an animated scene with the events that break interpolation: spawns, marked
 // and unmarked teleports, a turn past 90 degrees, an owner forgotten and reused, a marked camera cut and one nobody
 // marked, a scene load, a load that submits no frames, and tick-rate changes. At every presentation rate it checks
 // the four requirements:

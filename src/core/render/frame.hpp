@@ -54,8 +54,8 @@ static_assert(sizeof(sl_particle) == 48 && offsetof(sl_particle, position) == 8 
               offsetof(sl_particle, rotation) == 20 && offsetof(sl_particle, size) == 24 &&
               offsetof(sl_particle, color) == 32);
 
-// The presenter's blends of a transform between ticks (resolve.cpp; time-and-interpolation.md, Model): element by
-// element; and translation and scale lerped, rotation slerped, each side's its blend_rotation.
+// The presenter's blends of a transform between ticks (resolve.cpp): element by element; and translation and scale
+// lerped, rotation slerped, each side's its blend_rotation.
 sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t);
 Mat34 blend_trs(const Trs& a, const Trs& b, float t);
 
@@ -202,11 +202,11 @@ struct sl_frame {
     sonar::Vector<uint32_t> next_draw;
     sonar::Vector<sonar::render::InstanceKey> instance_sorted;
     uint32_t instance_sorted_count = 0;
-    // The order sinks draw in (rendering.md, Ordering): draw indices, each view's in turn. view_first[v] is view v's
-    // first, and view_first[view_count] one past the last. Each run of order-independent draws is grouped by material
-    // and textures, and within a group draws that differ only in their transforms and anchor are next to each other,
-    // as a batch; batch[k] is the length of the batch at position k, 1 for any other draw, and is set only at a
-    // batch's first position.
+    // The order sinks draw in: draw indices, each view's in turn. view_first[v] is view v's first, and
+    // view_first[view_count] one past the last. Each run of order-independent draws is grouped by material and
+    // textures, and within a group draws that differ only in their transforms and anchor are next to each other, as a
+    // batch; batch[k] is the length of the batch at position k, 1 for any other draw, and is set only at a batch's
+    // first position.
     sonar::Vector<uint32_t> order;
     sonar::Vector<uint32_t> batch;
     sonar::Vector<uint32_t> view_first;

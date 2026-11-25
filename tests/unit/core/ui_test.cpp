@@ -121,9 +121,9 @@ class Library {
             REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
         }
     }
-    // Three frames of a second each, so the sheet's motion (ui-4) is over: a change the overlay makes in the first,
-    // its transitions started in the second and ended in the third. An element is then where its box is, in its
-    // rules' colors.
+    // Three frames of a second each, so the sheet's motion is over: a change the overlay makes in the first, its
+    // transitions started in the second and ended in the third. An element is then where its box is, in its rules'
+    // colors.
     void settle() { frame(3, nullptr, 1.0f); }
 
     // An element of the sheet as of the last frame, or a zero view when there is none.
@@ -1857,7 +1857,7 @@ TEST_CASE("a hidden frame does nothing") {
     CHECK_EQ(renderer.last_commands, 0u);
 }
 
-// ---- A port's overlay (docs/steps/ui-3.md) ----
+// ---- A port's overlay ----
 
 // An element's computed property as RmlUi writes it; "" when there is none.
 std::string property(const char* id, const char* name) {
@@ -2638,7 +2638,7 @@ TEST_CASE("a hidden frame does nothing with the port's rules, theme, sheet and m
     CHECK_EQ(port.writes, writes);
 }
 
-// ---- Effects (docs/steps/ui-4.md) ----
+// ---- Effects ----
 
 namespace {
 
@@ -2675,7 +2675,7 @@ Ops ops_of(const sonar::ui::UiStream& stream, const std::set<uint64_t>& baked = 
     return o;
 }
 
-// A stream of draws alone, as the overlay's with its effects off, and as ui-3's.
+// A stream of draws alone, as the overlay's with its effects off.
 bool draws_alone(const sonar::ui::UiDrawData& data) {
     const Ops o = ops_of(data);
     return o.draws == data.command_count && o.transformed == 0 && o.gradients == 0 && o.masked == 0 &&
@@ -3029,7 +3029,7 @@ TEST_CASE("the render interface records RmlUi's transforms, clip masks, layers, 
     render.set_renderer(nullptr);
 }
 
-// ---- The HUD, toasts and the pad's glyphs (docs/steps/ui-5.md) ----
+// ---- The HUD, toasts and the pad's glyphs ----
 
 namespace {
 

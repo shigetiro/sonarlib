@@ -1,6 +1,6 @@
 // The effect scene: one frame of what bloom and ambient occlusion change (render.h, sl_render_set_bloom and
-// sl_render_set_ambient_occlusion; rendering.md, The effects), shown in a window with each effect, both, and both at
-// 4 samples a pixel, and with neither (validation.md, Synthetic scenes). Its goldens are of the Liberty tier and were
+// sl_render_set_ambient_occlusion), shown in a window with each effect, both, and both at 4 samples a pixel, and with
+// neither. Its goldens are of the Liberty tier and were
 // checked by eye once: the white quad glows and the grey one, the box and the 2D quad do not; the creases along the
 // box's and the quads' feet are darkened and the open floor is not.
 #include "scene.hpp"

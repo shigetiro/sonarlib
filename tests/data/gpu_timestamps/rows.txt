@@ -1,4 +1,4 @@
-# gpu_timestamps_analyze's rows: seq cpu_begin gpu_start gpu_end cpu_record_ns thread (docs/validation.md)
+# gpu_timestamps_analyze's rows: seq cpu_begin gpu_start gpu_end cpu_record_ns thread
 1 5001 1794000000000000077 1794000000000110077 1000 ac_port
 2 5002 1794000000000000077 1794000000000004077 1000 sonar-job-0
 3 5003 1794000000001000077 1794000000001110077 1000 ac_port

@@ -1,5 +1,5 @@
-// sonar::import (roadmap.md, M6 step 6b): packages from a synthetic disc, as an image (disc_image.hpp) and as
-// sl-disc's extracted directory; reuse, determinism, refusals and provenance.
+// sonar::import: packages from a synthetic disc, as an image (disc_image.hpp) and as sl-disc's extracted directory;
+// reuse, determinism, refusals and provenance.
 #include <sonar/import.h>
 
 #include "fs/host_io.hpp"

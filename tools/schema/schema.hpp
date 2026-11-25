@@ -1,5 +1,5 @@
 // sl-schema's parser and generator: a schema (the console layout of a game's structures) into C converters to and
-// from the port's own structures (roadmap.md, M6 step 6b; porting-model.md, Data).
+// from the port's own structures.
 #pragma once
 
 #include <cstdint>

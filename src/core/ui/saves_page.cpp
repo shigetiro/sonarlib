@@ -1,10 +1,10 @@
 // The Saves page: the save manager.
 //
-// The list is read when the page opens, after each action and on Refresh, never per frame: loading a save to read
-// its metadata allocates. Each save is a card with its picture (docs/steps/ui-5.md), copied from the save's metadata
-// when the list is read and made into a texture as the card first draws; the textures go when the page closes. Exports
-// and imports move a save's container bytes (sl_save_export, sl_save_import) to and from a virtual path the player
-// types, through the file system, so they work wherever the port mounted a writable directory ("user:" by default).
+// The list is read when the page opens, after each action and on Refresh, never per frame: loading a save to read its
+// metadata allocates. Each save is a card with its picture, copied from the save's metadata when the list is read and
+// made into a texture as the card first draws; the textures go when the page closes. Exports and imports move a save's
+// container bytes (sl_save_export, sl_save_import) to and from a virtual path the player types, through the file
+// system, so they work wherever the port mounted a writable directory ("user:" by default).
 #include "ui/pages.hpp"
 
 #include <sonar/base/alloc.h>

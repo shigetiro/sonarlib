@@ -1,5 +1,5 @@
-// The SPIR-V writer (material_ir/spirv.hpp; docs/steps/m6-16b.md, The writer). The opcodes and enumerants are
-// SPIRV-Headers' (MIT), used in this file alone.
+// The SPIR-V writer (material_ir/spirv.hpp). The opcodes and enumerants are SPIRV-Headers' (MIT), used in this file
+// alone.
 #include <material_ir/spirv.hpp>
 
 #include <sonar/base/hash_map.hpp>
@@ -210,7 +210,7 @@ void Writer::resources() {
     const bool vertex = program_.stage() == Stage::vertex;
     const uint32_t resource_set = vertex ? 0 : 2, uniform_set = vertex ? 1 : 3;
     if (program_.textures() > 0) {
-        // A program without a shadow texture writes the words it wrote before 17j.
+        // A program without a shadow texture declares no depth image type: shadow textures add no words to it.
         const uint32_t shadows = program_.shadow_textures();
         const uint32_t sampled = scalar_type(Scalar::f32);
         uint32_t ptr = 0, shadow_ptr = 0;
@@ -577,8 +577,8 @@ uint32_t Writer::instruction(uint32_t index) {
     return 0;
 }
 
-// A loop (docs/steps/m6-17i.md, The loop): the header's phis for the index and each carry, whose values from the
-// continue block loop_next and loop_end fill in, then the test, the merge and the body. Its index's result id.
+// A loop: the header's phis for the index and each carry, whose values from the continue block loop_next and loop_end
+// fill in, then the test, the merge and the body. Its index's result id.
 uint32_t Writer::loop_begin(uint32_t index) {
     loop_.header = new_id();
     loop_.body = new_id();

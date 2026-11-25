@@ -1,6 +1,6 @@
-// The GPU sink's ambient occlusion's estimator (rendering.md, The effects), drawn with fullscreen.vert into the
-// top-left of a half-size texture. Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0
-// is the half-size w (effects_occlusion_w.frag), read by its texels.
+// The GPU sink's ambient occlusion's estimator, drawn with fullscreen.vert into the top-left of a half-size texture.
+// Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the half-size w
+// (effects_occlusion_w.frag), read by its texels.
 //
 // Ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) as XeGTAO computes it at its medium quality:
 // 2 slices of the view's hemisphere, turned by an R2 sequence over a 4 x 4 ordered pattern that does not change from

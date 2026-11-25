@@ -1,5 +1,5 @@
-// A port's markup page (sl_ui_add_markup_page, docs/steps/ui-3.md): the writer its write callback is given, over the
-// page's Markup (ui/pages.hpp), so a page the port writes keeps its elements from frame to frame as sonarlib's do.
+// A port's markup page (sl_ui_add_markup_page): the writer its write callback is given, over the page's Markup
+// (ui/pages.hpp), so a page the port writes keeps its elements from frame to frame as sonarlib's do.
 //
 // The port's ids are written as "port-<id>"; the field of a port's field row is "pf-<id>", out of the port's reach.
 // A button's or toggle's stop acts "port" on the port's id, and the frame's table of the page's controls gives its

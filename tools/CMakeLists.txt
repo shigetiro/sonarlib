@@ -1,4 +1,4 @@
-# Host tools (architecture.md, Layers): command lines over library code, built for the machine running the build.
+# Host tools: command lines over library code, built for the machine running the build.
 # They may use base and core's internals.
 add_executable(sl-symbols symbols/main.cpp)
 add_executable(sl-dump-compare dump_compare/main.cpp)
@@ -13,17 +13,16 @@ sl_target_defaults(sl-disc)
 # sl-schema: a schema into C converters (cmake/SonarTools.cmake, sonar_add_schema).
 add_executable(sl-schema schema/main.cpp schema/schema.cpp)
 sl_target_defaults(sl-schema)
-# sl-seam-audit: a port's translation units against its policy of seam files (porting-model.md, Seam audit).
+# sl-seam-audit: a port's translation units against its policy of seam files.
 add_executable(sl-seam-audit seam-audit/main.cpp seam-audit/audit.cpp)
 target_link_libraries(sl-seam-audit PRIVATE sonar_core_internal)
 sl_target_defaults(sl-seam-audit)
-# sl-replay: an input recording built from a script of a controller's connections, presses and moves (platform.md,
-# Replay scripts).
+# sl-replay: an input recording built from a script of a controller's connections, presses and moves.
 add_executable(sl-replay replay/main.cpp replay/script.cpp)
 target_link_libraries(sl-replay PRIVATE sonar_core_internal)
 sl_target_defaults(sl-replay)
 # sl-capture: a game's frames from Dolphin, picked by the game's own variables, and a port's frames compared with
-# them (roadmap.md, M6 step 6n). POSIX only, for MemoryWatcher's Unix socket; SDL3 reads and writes the PNGs.
+# them. POSIX only, for MemoryWatcher's Unix socket; SDL3 reads and writes the PNGs.
 if(SONAR_WITH_SDL3 AND UNIX)
     add_executable(sl-capture capture/main.cpp capture/capture.cpp)
     target_link_libraries(sl-capture PRIVATE sonar::base ${SONAR_SDL3_TARGET})
@@ -43,8 +42,7 @@ add_library(sonar::import ALIAS sonar_import)
 target_include_directories(sonar_import PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/import/include")
 target_link_libraries(sonar_import PUBLIC sonar::base PRIVATE sonar::fmt_disc sonar_core_internal)
 sl_target_defaults(sonar_import)
-# gpu_timestamps: a program's GPU time by the GPU's own clock, a Vulkan layer and its analysis (validation.md,
-# Measured runs). Linux only.
+# gpu_timestamps: a program's GPU time by the GPU's own clock, a Vulkan layer and its analysis. Linux only.
 add_subdirectory(gpu_timestamps)
 # sl-shader-cross (shader_cross/) is not built here. cmake/SonarShaders.cmake builds it as a separate project, so it
 # gets the pinned SPIRV-Cross and none of this build's flags.

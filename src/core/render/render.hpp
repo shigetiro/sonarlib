@@ -222,19 +222,19 @@ class Renderer {
     void settle_texture_packs(); // render_settle_texture_packs
     uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
     void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
-    // sl_texture_set_names (rendering.md, Scene understanding): ignored while the scene's classes are not wanted.
+    // sl_texture_set_names: ignored while the scene's classes are not wanted.
     void texture_set_names(sl_texture texture, const char* const* names, uint32_t count);
-    // sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias (rendering.md, Texture detail); a
-    // present takes them, or the followed window's sonar.video.mipmaps, anisotropy and lod_bias, all three off while
-    // goldens hold them off (hold_texture_detail_off, any thread). Main thread.
+    // sl_render_set_mipmaps, sl_render_set_anisotropy and sl_render_set_lod_bias; a present takes them, or the followed
+    // window's sonar.video.mipmaps, anisotropy and lod_bias, all three off while goldens hold them off
+    // (hold_texture_detail_off, any thread). Main thread.
     sl_result set_mipmaps(bool on);
     sl_result set_anisotropy(uint32_t samples);
     sl_result set_lod_bias(float levels);
     void hold_texture_detail_off(bool hold) { detail_held_off_.store(hold, std::memory_order_relaxed); }
     void take_display_texture_detail(); // render_take_display_texture_detail
-    // sl_render_set_bloom, sl_render_set_ambient_occlusion and sl_render_set_effects_tuning (rendering.md, The
-    // effects); a present takes them, or the followed window's sonar.video.bloom and ambient_occlusion with the
-    // tuning asked, both off while goldens hold them off (hold_effects_off, any thread). Main thread.
+    // sl_render_set_bloom, sl_render_set_ambient_occlusion and sl_render_set_effects_tuning; a present takes them, or
+    // the followed window's sonar.video.bloom and ambient_occlusion with the tuning asked, both off while goldens hold
+    // them off (hold_effects_off, any thread). Main thread.
     sl_result set_bloom(sl_bloom bloom);
     sl_result set_ambient_occlusion(bool on);
     sl_result set_effects_tuning(const sl_effects_tuning* tuning);
@@ -323,8 +323,8 @@ class Renderer {
     bool track_motion(const Frame& cur, bool cpu);
     // The frame holds a copy the sink took, and no present or unpresented draw has run its copies yet.
     bool copies_pending(const Frame& frame) const;
-    // Draws the slot's frame unpresented, at alpha 1 from its own record, so its copies run (rendering.md,
-    // Copies). Waits for its preparation, counted with the presents'. Holding present_mutex_.
+    // Draws the slot's frame unpresented, at alpha 1 from its own record, so its copies run before a later frame binds
+    // their targets. Waits for its preparation, counted with the presents'. Holding present_mutex_.
     void draw_unpresented(uint32_t slot);
 
     bool initialized_ = false;
@@ -498,9 +498,9 @@ void render_shutdown();
 // window's target at the whole scale, not at the window's box, and the draw scale at its ceiling, whatever dynamic
 // resolution or a fixed draw scale asks. Nothing while stopped. Any thread.
 void render_hold_whole_scale(bool hold);
-// The overlay's HUD (docs/steps/ui-5.md): while wanted, the GPU sink times its presents with its GPU clock, as it does
-// while dynamic resolution has a target, and render_gpu_frame_ns gives the latest timed present's GPU time. Kept
-// across the renderer's restarts. Any thread.
+// The overlay's HUD: while wanted, the GPU sink times its presents with its GPU clock, as it does while dynamic
+// resolution has a target, and render_gpu_frame_ns gives the latest timed present's GPU time. Kept across the
+// renderer's restarts. Any thread.
 void render_want_gpu_time(bool want);
 bool render_gpu_time_wanted();
 // The latest timed present's GPU time while the sink's GPU clock runs, for whatever reason; 0 while it does not. The

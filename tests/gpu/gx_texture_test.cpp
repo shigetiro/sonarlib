@@ -2,7 +2,7 @@
 // point sampled over a 64 x 64 main target and read back texel by texel. Each format's native texture samples as
 // formats/gx's decoder decodes the texture to RGBA8 (its own tests check that against values worked out by hand),
 // CMPR's endpoints included; each level of a mipmapped texture samples as that level decodes; and the kit's tiles
-// read their palettes as GX does, loaded in the host's byte order (decisions.md D16); and a texture pack's BC1, BC7
+// read their palettes as GX does, loaded in the host's byte order; and a texture pack's BC1, BC7
 // and PNG replacements, written by the test, sample in place of the textures they replace, an I8 texture's with the
 // replacement's own channels, until packs go off. The textures' detail on a plane leaning away: a texture's levels
 // made by the GPU, and a pack's BC7 replacement's on its load, draw as the levels the test makes by the mean, nearest
@@ -274,7 +274,7 @@ std::string pack_name(const sl_gx_texture& t) {
     return name;
 }
 
-// The textures' detail (rendering.md, Texture detail; Samplers) on a plane leaning away from the camera, its far part
+// The textures' detail on a plane leaning away from the camera, its far part
 // minified to the last levels, with each texel coordinate repeating, a 64 x 64 texture 16 times its size across.
 class Plane {
   public:
@@ -585,7 +585,7 @@ TEST_CASE("gpu gx textures: a pack's BC1, BC7 and PNG replacements sample in pla
         sonar::test::write_host_file(dir / file.c_str(), replacements[i].file);
     }
 
-    // Packs off: each samples as it decodes, as before the packs.
+    // Packs off: each samples as it decodes.
     sl_texture handles[count] = {};
     for (int i = 0; i < count; ++i) {
         handles[i] = sl_gx_texture_cache_get(cache, &t[i], 1);
@@ -829,7 +829,7 @@ TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with 
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     REQUIRE(sl_texture_pack_generation() != 0);
     // Draws the texture as the cache finds it again until its replacement is handed over `replaced` times, `made`
-    // of them given levels and handed those after (17c); with present false, submits its frames without a present.
+    // of them given levels and handed those after; with present false, submits its frames without a present.
     const auto loaded = [&](uint64_t replaced, uint64_t made, bool present = true) {
         sl_render_stats s{};
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);

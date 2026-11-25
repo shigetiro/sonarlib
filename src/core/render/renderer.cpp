@@ -1367,7 +1367,7 @@ void Renderer::prepare(Frame& f) {
     }
 
     // Causes from this frame alone, the stronger overwriting the weaker: duplicate, cut, forget, explicit, all. Each
-    // id set more than once is also one of the frame's problems (rendering.md, Null render sink).
+    // id set more than once is also one of the frame's problems.
     const auto mark_repeats = [](const IdIndex* ids, uint32_t count, uint8_t* causes) {
         uint32_t repeated = 0;
         for (uint32_t k = 1; k < count; ++k)

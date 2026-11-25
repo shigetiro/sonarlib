@@ -1,14 +1,12 @@
-// gpu_material_lowering (docs/steps/m6-16c.md, Proof): each classic material's native shaders (rendering.md, Classic
-// materials' shaders) against the general shader, a feature at a time. A case is a list of cells, each a combiner
-// material of its own drawn in a 16-pixel square, 128 squares a page. Each page is drawn as two frames, the second
-// moved and presented halfway between them, in a library whose materials draw natively, each shader made before its
-// frame is drawn, and again in one whose materials keep the general shader (the sink's test hook,
-// render/gpu_sink.hpp). Every frame's pixels, and its motion vectors when the case draws them, must be the same byte
-// for byte. In floats (docs/steps/m6-16p.md, Proof), cells that fit are drawn natively in floats against GX's steps:
-// each channel within a bound each case states, and the alpha test's pixels the same where the alpha is a step or
-// more from its reference. With shadows (docs/steps/m6-17j.md, Proof), a floor under a caster: its shadowed pixels
-// lit by the ambient alone, the rest as drawn without shadows. Registered again on Linux as
-// gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
+// gpu_material_lowering: each classic material's native shaders against the general shader, a feature at a time. A case
+// is a list of cells, each a combiner material of its own drawn in a 16-pixel square, 128 squares a page. Each page is
+// drawn as two frames, the second moved and presented halfway between them, in a library whose materials draw natively,
+// each shader made before its frame is drawn, and again in one whose materials keep the general shader (the sink's test
+// hook, render/gpu_sink.hpp). Every frame's pixels, and its motion vectors when the case draws them, must be the same
+// byte for byte. In floats, cells that fit are drawn natively in floats against GX's steps: each channel within a bound
+// each case states, and the alpha test's pixels the same where the alpha is a step or more from its reference. With
+// shadows, a floor under a caster: its shadowed pixels lit by the ambient alone, the rest as drawn without shadows.
+// Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include "render/classes.hpp"
 #include "render/gpu_sink.hpp"
@@ -1233,7 +1231,7 @@ void compare_lighting(const char* name, const std::vector<Cell>& list, bool floa
 
 TEST_CASE("material lowering: lighting, with lights present and absent") { compare("lighting", lighting_cells(false)); }
 
-// docs/steps/m6-17i.md, Proof: per pixel equals per vertex at the vertices.
+// Per pixel equals per vertex at the vertices.
 TEST_CASE("material lowering: lit at each pixel, as at each vertex where they meet") {
     const std::vector<Cell> list = lighting_cells(true);
     compare_lighting("lit at each pixel, GX's steps", list, false, 0);
@@ -1283,9 +1281,8 @@ uint64_t channels_differ(const Drawn& a, const Drawn& b) {
     return differ;
 }
 
-// docs/steps/m6-17i.md, Normals made: a draw lit at each pixel whose mesh has no normal stream reads its made normals
-// as it would the same normals in a stream, and a mesh made while the setting was off has none: its draws light as
-// without them, and are counted.
+// A draw lit at each pixel whose mesh has no normal stream reads its made normals as it would the same normals in a
+// stream, and a mesh made while the setting was off has none: its draws light as without them, and are counted.
 TEST_CASE("material lowering: made normals light as the same normals in a stream") {
     const std::vector<Cell> with = made_normal_cells();
     std::vector<Cell> without = with;
@@ -1327,7 +1324,7 @@ TEST_CASE("material lowering: made normals light as the same normals in a stream
 
 // ---- Added lights --------------------------------------------------------------------------------------------------
 
-// Lamps over a lit quad, drawn natively in a library of its own (docs/steps/m6-17i.md, Proof). The quad is lit in
+// Lamps over a lit quad, drawn natively in a library of its own. The quad is lit in
 // channel 0 by an ambient of 20 and a material of 255 from the registers, by none of GX's lights; each lamp is an
 // unseen cube of side 0.5 that gives light by the kit's flag, so its reach is 2, its color its texture's mean. The
 // camera stands at the origin, looking down -z, its near plane 0.5 and its far 100, a quarter turn across.
@@ -1570,9 +1567,8 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
 }
 
 TEST_CASE("material lowering: an added light by numbers") {
-    // docs/steps/m6-17i.md, Proof: the facing quad with one lamp over its center, over its edge and past its reach,
-    // in GX's steps; each pixel within 1 of the numbers worked by hand, the last frame the same as with no lights
-    // added.
+    // The facing quad with one lamp over its center, over its edge and past its reach, in GX's steps; each pixel
+    // within 1 of the numbers worked by hand, the last frame the same as with no lights added.
     const std::vector<std::vector<Lamp>> frames = {
         {{{0.0f, 0.0f, -3.0f}, 0}}, {{{3.0f, 0.0f, -3.0f}, 0}}, {{{0.0f, 0.0f, -1.5f}, 0}}};
     const LampFrames added = draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, false, false, frames);
@@ -1614,8 +1610,8 @@ TEST_CASE("material lowering: an added light by numbers") {
 }
 
 TEST_CASE("material lowering: clustering the added lights changes no pixel") {
-    // docs/steps/m6-17i.md, Proof: lamps over the floor at every depth, in GX's steps and in floats, the sink's grid
-    // of cells against one cell, the same pixel for pixel; with no lamps, the same as lit at each pixel alone.
+    // Lamps over the floor at every depth, in GX's steps and in floats, the sink's grid of cells against one cell, the
+    // same pixel for pixel; with no lamps, the same as lit at each pixel alone.
     Rng rng{0x17E1u};
     std::vector<Lamp> lamps;
     for (uint32_t n = 0; n < 48; ++n)
@@ -1642,8 +1638,8 @@ TEST_CASE("material lowering: clustering the added lights changes no pixel") {
 
 // ---- A shadow by numbers --------------------------------------------------------------------------------------------
 
-// docs/steps/m6-17j.md, Proof: a camera at the origin tipped 45° down, its near plane 0.5 and its far 100, a quarter
-// turn across, over a floor lit at each pixel by an ambient of 20 and the key light from far away. The floor lies at
+// A camera at the origin tipped 45° down, its near plane 0.5 and its far 100, a quarter turn across, over a floor lit
+// at each pixel by an ambient of 20 and the key light from far away. The floor lies at
 // eye depth w under the camera's forward, h = w / √2 below it, and the caster floats over the floor where the forward
 // meets it, its size and height a share of w: each picture is the last one larger, its shadow in the cascade w is in.
 constexpr uint32_t shadow_target = 128;
@@ -2070,8 +2066,8 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
 }
 
 TEST_CASE("material lowering: a shadow by numbers") {
-    // docs/steps/m6-17j.md, Proof: the box over the floor in each cascade at each level, the key light overhead and
-    // slanted 45°; the cut-out quad; and the box with a second light. Each scene drawn with shadows, without, and
+    // The box over the floor in each cascade at each level, the key light overhead and slanted 45°; the cut-out quad;
+    // and the box with a second light. Each scene drawn with shadows, without, and
     // without with the key light black.
     struct Case {
         ShadowScene scene;
@@ -2220,7 +2216,7 @@ TEST_CASE("material lowering: every variant") {
 }
 
 // The largest record a combiner makes, through the sink: the writer's time beside the sink's wait for its pipeline,
-// which is the lowering and the driver's compile (docs/steps/m6-16c.md, Its cost; gap 24).
+// which is the lowering and the driver's compile.
 TEST_CASE("material lowering: the largest record's lowering and compile") {
     std::vector<Cell> list = cells(1, 0x16C0B, [](Cell& c, uint32_t, Rng& rng) {
         sl_combiner_desc& k = c.combiner;

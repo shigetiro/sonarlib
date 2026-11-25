@@ -1,4 +1,4 @@
-// material_lowering_budget (docs/steps/m6-16c.md, Its cost): lowering and writing both modules of the largest record
+// material_lowering_budget: lowering and writing both modules of the largest record
 // in the lowering tests' corpus (material_records.hpp), the record whose programs have the most instructions, takes
 // at most 1 ms on the reference host. Every build prints the median and the instruction counts; only a build
 // configured with SONAR_PERF_BUDGETS fails when the median is over.

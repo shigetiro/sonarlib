@@ -1,5 +1,5 @@
-// Host threads with a stack size of sonarlib's choosing, for game threads (decisions.md D33) and os's service
-// thread. std::thread cannot size its stack, and game threads need it sized (platform.md, Game thread backends).
+// Host threads with a stack size of sonarlib's choosing, for game threads and os's service thread. std::thread cannot
+// size its stack, and game threads need it sized.
 #pragma once
 
 #include <sonar/base/config.h>

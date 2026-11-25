@@ -1,6 +1,5 @@
-// The GPU layer's types (rendering.md, GPU layer): formats, usages, descriptors and capabilities, shaped like
-// SDL_GPU so that the gl backend can emulate them. Private to core: nothing here names a backend's types, and
-// nothing above core includes it (architecture.md, rule 7).
+// The GPU layer's types: formats, usages, descriptors and capabilities, shaped like SDL_GPU so that the gl backend can
+// emulate them. Private to core: nothing here names a backend's types, and nothing above core includes it.
 //
 // Objects. Every GPU object is an opaque pointer to a type no header defines: each backend casts it to its own.
 // Objects are immutable once created, so any thread may use them; the render module's generational handles above
@@ -45,7 +44,7 @@ inline constexpr uint32_t max_compute_write_buffers = 8;
 enum class Backend : uint8_t {
     any,    // sdlgpu where it is built, else gl
     sdlgpu, // SDL_GPU: Vulkan, D3D12, Metal
-    gl      // OpenGL 3.3 and GLES 3.0: not built yet
+    gl      // OpenGL 3.3 and GLES 3.0: not built, so creating a device on it fails
 };
 
 // Shader bytecode formats, as bits.
@@ -65,7 +64,7 @@ struct DeviceDesc {
 };
 
 // What a device can do. A feature the backend lacks is reported here and never emulated silently, so callers
-// choose the workaround (rendering.md, SDL_GPU gaps).
+// choose the workaround.
 struct Caps {
     Backend backend;
     char driver[16];         // "vulkan", "direct3d12", "metal"

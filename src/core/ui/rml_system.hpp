@@ -1,5 +1,5 @@
-// RmlUi's system and file interfaces for the overlay (decisions.md D52). RmlUi's state is global: the overlay
-// installs these at sl_ui_init and RmlUi keeps them until sl_ui_shutdown.
+// RmlUi's system and file interfaces for the overlay. RmlUi's state is global: the overlay installs these at sl_ui_init
+// and RmlUi keeps them until sl_ui_shutdown.
 //
 // Time is the overlay's own clock, the sum of its frames' deltas, so what RmlUi times follows the frames it is given
 // and nothing else. Its log goes to sonarlib's, module "ui". The clipboard is the system's where there is one, and

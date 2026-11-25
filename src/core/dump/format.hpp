@@ -1,5 +1,5 @@
-// The state-dump and symbol-manifest file layouts (decisions.md D31). Both are little-endian, as every supported
-// host is (D35), with 8-byte-aligned fields; readers reject other versions and skip chunk types they do not know.
+// The state-dump and symbol-manifest file layouts. Both are little-endian, as every supported host is, with
+// 8-byte-aligned fields; readers reject other versions and skip chunk types they do not know.
 //
 // Dump (.sldump):
 //   header       dump_header_size bytes, offsets below

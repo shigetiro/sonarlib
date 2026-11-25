@@ -260,8 +260,8 @@ void run(const char* name, Tolerance tolerance, void (*draw)(), uint32_t scale) 
 
     const uint32_t w = width * scale, h = height * scale;
 #if SONAR_SCENES_NATIVE
-    // The golden is compared with what each material's native shaders draw (rendering.md, Classic materials'
-    // shaders), each made before the frame that needs it is drawn.
+    // The golden is compared with what each material's native shaders draw, each made before the frame that needs it
+    // is drawn.
     NativeRecords records;
     bool native = false;
     const Image actual = draw_native(backend, scale, draw, records, &native);

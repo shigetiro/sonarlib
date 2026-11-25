@@ -3,7 +3,7 @@
 
 Reads objdiff.json, which decomp-toolkit's project template (dtk-template) writes at configure time. Each unit there
 has its source path and the original compiler's flags (CodeWarrior's mwcc). A port build keeps only the flags that
-change the meaning of the code (porting-model.md, Types and compiler rules):
+change the meaning of the code:
 
   -char signed|unsigned   plain char's signedness; the last one given wins
   -fp_contract on|off     whether the original fused multiply-adds, for the contraction audit; the host never does

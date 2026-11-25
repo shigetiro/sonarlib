@@ -1,5 +1,5 @@
-// Reading state dumps and comparing two of them variable by variable (decisions.md D31). sl-dump-compare is a
-// thin command line over this; the tests call it directly.
+// Reading state dumps and comparing two of them variable by variable. sl-dump-compare is a thin command line over this;
+// the tests call it directly.
 #pragma once
 
 #include "dump/symbols.hpp"

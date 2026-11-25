@@ -1,11 +1,10 @@
-// The sharpen stage of the GPU sink's post chain (rendering.md, Post-processing and upscaling): AMD FidelityFX Super
-// Resolution 1's RCAS, robust contrast-adaptive sharpening, drawn with fullscreen.vert over a window's letterbox from
-// the upscale's result at the letterbox's size. It is FsrRcasF, the non-packed 32-bit version, with alpha passed
-// through (FSR_RCAS_PASSTHROUGH_ALPHA) and without the optional denoise. Two changes: the limiters' divisors are kept
-// a tiny distance from 0, far below one 8-bit step, where the original divides 0 by 0 on black or white and leaves
-// the result to the GPU; and the resolve divides exactly, where the original's approximate reciprocal scales even
-// unsharpened pixels by 0.997, white to 254. Fragment uniform buffer 0 holds its constants (post_chain.cpp,
-// RcasUniforms); fragment texture 0 is the source.
+// The sharpen stage of the GPU sink's post chain: AMD FidelityFX Super Resolution 1's RCAS, robust contrast-adaptive
+// sharpening, drawn with fullscreen.vert over a window's letterbox from the upscale's result at the letterbox's size.
+// It is FsrRcasF, the non-packed 32-bit version, with alpha passed through (FSR_RCAS_PASSTHROUGH_ALPHA) and without the
+// optional denoise. Two changes: the limiters' divisors are kept a tiny distance from 0, far below one 8-bit step,
+// where the original divides 0 by 0 on black or white and leaves the result to the GPU; and the resolve divides
+// exactly, where the original's approximate reciprocal scales even unsharpened pixels by 0.997, white to 254. Fragment
+// uniform buffer 0 holds its constants (post_chain.cpp, RcasUniforms); fragment texture 0 is the source.
 //
 // Adapted from AMD's FidelityFX SDK v2.4.0 (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK): FSR 1,
 // Kits/FidelityFX/upscalers/fsr3/include/gpu/fsr1/ffx_fsr1.h, which the SDK's license lists under MIT:

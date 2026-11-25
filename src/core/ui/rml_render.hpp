@@ -15,13 +15,13 @@
 // then, as its font engine does each time a face's glyphs grow: that texture keeps the id, its generation one more.
 // None are loaded from files. Colors and pixels are premultiplied by alpha, as RmlUi makes them.
 //
-// Effects (docs/steps/ui-4.md). The advanced calls append operations to the stream in RmlUi's order, each with the
-// state they are drawn with: the clip, the transform and the clip mask's test. A layer's handle is its depth in the
-// stack, 0 the base. SaveLayerAsTexture, which RmlUi calls to make a box's shadow, ends a span its own PushLayer
-// began: the span's operations, geometry and tables are moved out of the frame into the texture's bake, which the
-// renderer draws once, and the PopLayer that follows is not recorded. A bake is kept while its texture lives, and
-// handed over again when the renderer changes. RmlUi may make one while it lays out, outside a frame: operations
-// recorded outside a frame are dropped at the next.
+// Effects. The advanced calls append operations to the stream in RmlUi's order, each with the state they are drawn
+// with: the clip, the transform and the clip mask's test. A layer's handle is its depth in the stack, 0 the base.
+// SaveLayerAsTexture, which RmlUi calls to make a box's shadow, ends a span its own PushLayer began: the span's
+// operations, geometry and tables are moved out of the frame into the texture's bake, which the renderer draws once,
+// and the PopLayer that follows is not recorded. A bake is kept while its texture lives, and handed over again when the
+// renderer changes. RmlUi may make one while it lays out, outside a frame: operations recorded outside a frame are
+// dropped at the next.
 //
 // Main thread, like the overlay.
 #pragma once
@@ -60,8 +60,8 @@ class RmlRender final : public Rml::RenderInterface {
     void set_renderer(Renderer* renderer);
     Renderer* renderer() const { return renderer_; }
 
-    // The pictures the overlay makes itself (a save's, docs/steps/ui-5.md): an <img> whose source starts "sl-" gets
-    // its RGBA8 pixels from here, or no texture when it returns false. Others are refused, as before.
+    // The pictures the overlay makes itself (a save's): an <img> whose source starts "sl-" gets its RGBA8 pixels from
+    // here, or no texture when it returns false. Others are refused: no texture is loaded from a file.
     using ImageSource = bool (*)(void* user, const char* source, const uint8_t*& rgba, uint32_t& width,
                                  uint32_t& height);
     void set_image_source(ImageSource source, void* user) {

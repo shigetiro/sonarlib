@@ -1,6 +1,6 @@
-// The overlay's blur (docs/steps/ui-4.md), as RmlUi's GL3 renderer has it: one direction of a 7-tap separable
-// Gaussian, with fullscreen.vert, reading nothing outside the region. Fragment uniform buffer 0 holds the pass
-// (ui_renderer.cpp, BlurUniforms); fragment texture 0 is what is blurred.
+// The overlay's blur, as RmlUi's GL3 renderer has it: one direction of a 7-tap separable Gaussian, with
+// fullscreen.vert, reading nothing outside the region. Fragment uniform buffer 0 holds the pass (ui_renderer.cpp,
+// BlurUniforms); fragment texture 0 is what is blurred.
 #include "fullscreen.hlsli"
 
 cbuffer Blur : register(b0, space3) {

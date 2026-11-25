@@ -1,6 +1,6 @@
-// The overlay's drop shadow (docs/steps/ui-4.md), as RmlUi's GL3 renderer has it: the layer's alpha, moved by the
-// shadow's offset, times its color, with fullscreen.vert, reading nothing outside the region. Fragment uniform buffer
-// 0 holds the pass (ui_renderer.cpp, ShadowUniforms); fragment texture 0 is the layer.
+// The overlay's drop shadow, as RmlUi's GL3 renderer has it: the layer's alpha, moved by the shadow's offset, times its
+// color, with fullscreen.vert, reading nothing outside the region. Fragment uniform buffer 0 holds the pass
+// (ui_renderer.cpp, ShadowUniforms); fragment texture 0 is the layer.
 #include "fullscreen.hlsli"
 
 cbuffer Shadow : register(b0, space3) {

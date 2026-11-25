@@ -1,5 +1,5 @@
-# A port's build reduced to its use of sonarlib: the installed package, found with find_package (architecture.md,
-# Dependencies). The package test (tests/CMakeLists.txt) installs sonarlib, then configures, builds and runs this.
+# A port's build reduced to its use of sonarlib: the installed package, found with find_package. The package test
+# (tests/CMakeLists.txt) installs sonarlib, then configures, builds and runs this.
 cmake_minimum_required(VERSION 3.25)
 project(sonarlib_package_test LANGUAGES C CXX)
 

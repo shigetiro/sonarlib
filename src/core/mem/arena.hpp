@@ -1,5 +1,5 @@
-// What a state dump (decisions.md D31) reads from the arenas: each live arena and the heaps registered in it, read
-// under the arenas' lock so none is destroyed or moved meanwhile.
+// What a state dump reads from the arenas: each live arena and the heaps registered in it, read under the arenas' lock
+// so none is destroyed or moved meanwhile.
 #pragma once
 
 #include <sonar/mem.h>

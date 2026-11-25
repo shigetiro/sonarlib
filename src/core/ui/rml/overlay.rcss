@@ -1,12 +1,12 @@
-/* The overlay's look (docs/steps/ui-1.md, The design): one sheet over the game, the rail | the page | the details,
+/* The overlay's look: one sheet over the game, the rail | the page | the details,
    and the footer under the page and the details. Built into the library (src/core/ui/embedded.hpp).
 
-   The theme is the variables on body, RCSS's root: a port's theme (ui-3) sets them. RmlUi has no default
+   The theme is the variables on body, RCSS's root: a port's theme sets them. RmlUi has no default
    stylesheet, so every element's display is given here.
 
-   The effects (docs/steps/ui-4.md): the sheet's glass, shadow and opening, the scrim, rounded clipping, gradients and
-   motion. With sonar.ui.effects off, body has the class plain, whose rules at the end draw the sheet flat, as ui-3
-   did: its stream then holds draws alone. */
+   The effects: the sheet's glass, shadow and opening, the scrim, rounded clipping, gradients and motion. With
+   sonar.ui.effects off, body has the class plain, whose rules at the end draw the sheet flat: its stream then holds
+   draws alone. */
 
 body {
     --accent: #9d8cff;
@@ -339,7 +339,7 @@ sl-graph { display: block; height: 150dp; color: var(--accent); }
 .box {
     background-color: var(--raise); border: 1dp var(--line); border-radius: var(--radius-box); overflow: hidden;
 }
-/* The Saves page's cards (docs/steps/ui-5.md). */
+/* The Saves page's cards. */
 .cards { display: flex; flex-direction: row; flex-wrap: wrap; gap: 12dp; }
 .card {
     display: block; width: 190dp; padding: 8dp 8dp 10dp; cursor: pointer;
@@ -383,7 +383,7 @@ table.t tr.focus td { background-color: var(--raise-2); }
 .field-row { display: flex; flex-direction: row; align-items: center; gap: 12dp; padding: 8dp 16dp; }
 .field-row .k { width: 90dp; flex: 0 0 90dp; color: var(--fg-2); }
 
-/* ---- The HUD and the toast (docs/steps/ui-5.md) ----
+/* ---- The HUD and the toast ----
    Over the game, with the sheet open or closed: closed, body has the class closed, which hides the sheet and the
    scrim. The HUD shows only while the sheet is closed. */
 
@@ -444,7 +444,7 @@ body.closed { decorator: none; }
 }
 
 /* ---- Effects off (sonar.ui.effects) ----
-   The sheet as ui-3 drew it: no backdrop, shadow, scrim, gradient, rounded clipping or motion. A port's --sheet,
+   The flat sheet: no backdrop, shadow, scrim, gradient, rounded clipping or motion. A port's --sheet,
    set on body itself, stays. */
 
 body.plain { --sheet: #11101cdb; decorator: none; }

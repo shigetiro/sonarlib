@@ -1,6 +1,6 @@
-// The lights core adds where draws give light (rendering.md, Classic materials: Added lights; step 17i): the
-// textures' mean colors, the lights' places at a present, and their bins in each view of the world, which the GPU
-// sink uploads for the fragment programs (material_lowering.cpp, ChannelLighting::add_lights).
+// The lights core adds where draws give light: the textures' mean colors, the lights' places at a present, and their
+// bins in each view of the world, which the GPU sink uploads for the fragment programs (material_lowering.cpp,
+// ChannelLighting::add_lights).
 #pragma once
 
 #include "render/frame.hpp"
@@ -31,17 +31,16 @@ struct TextureMean {
     bool known = true;
 };
 
-// The light a draw gives that no rule colors (rendering.md, Classic materials: Added lights): the color it shows, as
-// light_color_set | 0xRRGGBB, or 0 when that is black or a texture it reads has no mean. A combiner material's stages
-// run once in floats, as the Presentation tier runs them, each texture input reading its texture's means (means, one
-// for each of the count textures the draw binds), one it does not bind 255, each rasterized color 255 and each
-// register and konst color the draw's. Without a combiner, the draw's color times texture 0's means. The color is then
-// scaled as the blend scales the source: by its alpha for ALPHA and ADD, by a custom equation's source factor where
-// that reads the source alone, and 0 for one that subtracts.
+// The light a draw gives that no rule colors: the color it shows, as light_color_set | 0xRRGGBB, or 0 when that is
+// black or a texture it reads has no mean. A combiner material's stages run once in floats, as the Presentation tier
+// runs them, each texture input reading its texture's means (means, one for each of the count textures the draw binds),
+// one it does not bind 255, each rasterized color 255 and each register and konst color the draw's. Without a combiner,
+// the draw's color times texture 0's means. The color is then scaled as the blend scales the source: by its alpha for
+// ALPHA and ADD, by a custom equation's source factor where that reads the source alone, and 0 for one that subtracts.
 uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count);
 
 // The luminance of a color as shown_light gives it, by 0.2126, 0.7152 and 0.0722, from 0 to 1: 0 for none. A blob
-// shadow above one half stays while shadows are drawn, a glow the classes took for a shadow (classes.cpp, step 17j).
+// shadow above one half stays while shadows are drawn, a glow the classes took for a shadow (classes.cpp).
 float shown_luminance(uint32_t color);
 
 // A light at a present: its place in the world, its reach in the world's units, and its color from 0 to 255.

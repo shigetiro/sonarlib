@@ -1,6 +1,6 @@
-// The byte ranges of one device buffer the GPU sink shares between retained meshes (rendering.md, Meshes): those in
-// use, those free, and those given back that the GPU may still read, each with the present after which it is free.
-// It only does the bookkeeping; the buffer is the sink's. Game thread.
+// The byte ranges of one device buffer the GPU sink shares between retained meshes: those in use, those free, and those
+// given back that the GPU may still read, each with the present after which it is free. It only does the bookkeeping;
+// the buffer is the sink's. Game thread.
 #pragma once
 
 #include <sonar/base/vector.hpp>

@@ -1,7 +1,7 @@
-// The overlay's vertex shader for a draw under a transform (src/core/render/ui_renderer.hpp, docs/steps/ui-4.md):
-// as ui.vert, with positions in the overlay's viewport units mapped to clip space by a matrix in vertex uniform
-// buffer 0, the transform and the viewport's mapping in one. Attribute 0 is the position, 1 the texture coordinates
-// and 2 the color. Depth is not used: z is 0.
+// The overlay's vertex shader for a draw under a transform (src/core/render/ui_renderer.hpp): as ui.vert, with
+// positions in the overlay's viewport units mapped to clip space by a matrix in vertex uniform buffer 0, the transform
+// and the viewport's mapping in one. Attribute 0 is the position, 1 the texture coordinates and 2 the color. Depth is
+// not used: z is 0.
 cbuffer UiTransform : register(b0, space1) {
     // Clip space from viewport units, stored column by column: element (row r, column c) is float c * 4 + r.
     float4x4 clip_from_viewport;

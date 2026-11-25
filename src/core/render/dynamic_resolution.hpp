@@ -1,6 +1,6 @@
-// Dynamic resolution as functions of numbers alone (docs/rendering.md, Dynamic resolution): the drawn size at a draw
-// scale, the GPU clock's polls, spans and reports, and the controller that takes the reports and the target and gives
-// the next draw scale. The GPU sink draws by them, and its clock reports by them.
+// Dynamic resolution as functions of numbers alone: the drawn size at a draw scale, the GPU clock's polls, spans and
+// reports, and the controller that takes the reports and the target and gives the next draw scale. The GPU sink draws
+// by them, and its clock reports by them.
 //
 // A draw scale is n sixteenths of a logical pixel, from 16, 1x, the floor, to the ceiling, 16 times the render scale
 // or less at a followed window's box (draw_scale_ceiling). Times are nanoseconds.

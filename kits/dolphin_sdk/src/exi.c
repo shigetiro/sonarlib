@@ -1,8 +1,8 @@
-/* The SDK library EXI, the expansion interface, under its own names (decisions.md D53). No device is on any channel:
-   EXILock and EXISelect fail, so a driver never begins a transfer, and the transfers fail if it tries; EXIGetType
-   finds no device and leaves its type as it was. A game reads that as a console without a modem or a broadband
-   adapter. The memory card slots' EXI traffic is kits/card's, behind the CARD library. EXISetExiCallback keeps each
-   channel's callback, which no device ever raises. */
+/* The SDK library EXI, the expansion interface, under its own names. No device is on any channel: EXILock and EXISelect
+   fail, so a driver never begins a transfer, and the transfers fail if it tries; EXIGetType finds no device and leaves
+   its type as it was. A game reads that as a console without a modem or a broadband adapter. The memory card slots' EXI
+   traffic is kits/card's, behind the CARD library. EXISetExiCallback keeps each channel's callback, which no device
+   ever raises. */
 #include "internal.h"
 
 #include <stddef.h>

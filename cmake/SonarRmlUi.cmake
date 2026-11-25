@@ -1,8 +1,7 @@
-# RmlUi for the overlay (the ui module, decisions.md D52): a pinned release built from source as the private static
-# library sonar_rmlui, from its core, its elements, its layout engine and its FreeType font engine only. RmlUi's own
-# CMake project is not used: its samples, backends, plugins, debugger and Lua are left out. No public header of
-# sonarlib names RmlUi. FETCHCONTENT_SOURCE_DIR_RMLUI may name a local copy of the same release for builds without
-# network access.
+# RmlUi for the overlay (the ui module): a pinned release built from source as the private static library sonar_rmlui,
+# from its core, its elements, its layout engine and its FreeType font engine only. RmlUi's own CMake project is not
+# used: its samples, backends, plugins, debugger and Lua are left out. No public header of sonarlib names RmlUi.
+# FETCHCONTENT_SOURCE_DIR_RMLUI may name a local copy of the same release for builds without network access.
 #
 # FreeType, which RmlUi renders glyphs with: the system's when CMake finds it, else a pinned release built from source
 # as a static library without its optional zlib, PNG, HarfBuzz, Brotli and bzip2. Sets SONAR_FREETYPE_TARGET to the

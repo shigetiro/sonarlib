@@ -1,8 +1,7 @@
-// A material's alpha cutoff (rendering.md, Antialiasing). On a target of one sample a fragment is kept at or above
-// the cutoff and discarded below it. On a multisampled one its samples are covered in proportion to how far its
-// alpha is past the cutoff, over the alpha's change across one pixel, so a cut edge is smoothed like a triangle's
-// while the alpha written stays the fragment's. The covered samples turn with the pixel, so layers cut alike do not
-// cover the same ones.
+// A material's alpha cutoff. On a target of one sample a fragment is kept at or above the cutoff and discarded below
+// it. On a multisampled one its samples are covered in proportion to how far its alpha is past the cutoff, over the
+// alpha's change across one pixel, so a cut edge is smoothed like a triangle's while the alpha written stays the
+// fragment's. The covered samples turn with the pixel, so layers cut alike do not cover the same ones.
 #ifndef SONAR_SHADERS_CUTOFF_HLSLI
 #define SONAR_SHADERS_CUTOFF_HLSLI
 

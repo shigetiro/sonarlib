@@ -1,5 +1,5 @@
-// The presenter's pacing (time-and-interpolation.md, Presentation and pacing): which swap mode a window presents
-// with, the frame limiter, and the records of presented frames.
+// The presenter's pacing: which swap mode a window presents with, the frame limiter, and the records of presented
+// frames.
 //
 // A pacing mode becomes a plan: the swap mode to present with, chosen from those the present target supports,
 // and the limiter's rate when the plan needs one. The limiter waits for event times on its own schedule,
@@ -25,8 +25,7 @@
 
 namespace sonar {
 
-// Where frames are presented: the window's surface until the render module (M2), whose swapchains implement this
-// interface instead.
+// Where frames are presented: the window's software surface or a GPU swapchain, each implementing this interface.
 class PresentTarget {
   public:
     virtual ~PresentTarget() = default;

@@ -1,5 +1,5 @@
-// The GPU layer's device (rendering.md, GPU layer): resources, command buffers, render, copy and compute passes, fences
-// and window swapchains, over one backend.
+// The GPU layer's device: resources, command buffers, render, copy and compute passes, fences and window swapchains,
+// over one backend.
 //
 // Shape. The calls follow SDL_GPU one for one, so the sdlgpu backend is thin and the gl backend has one model to
 // emulate. Work is recorded into a command buffer as passes: a render pass draws into up to four color targets
@@ -251,15 +251,15 @@ class Device {
 // is present; SL_ERROR_INVALID_ARGUMENT for a bad descriptor. Main thread.
 sl_result create_device(const DeviceDesc& desc, Device** out);
 
-// A shader from a compiled shader's set (<sonar/base/shader_blob.h>, rendering.md, Shaders): the set's stage, its
-// resource counts and its blob in the first format the device takes, named after the set. Null, logged, when the
-// set has no blob the device takes. Release it like any shader.
+// A shader from a compiled shader's set (<sonar/base/shader_blob.h>): the set's stage, its resource counts and its blob
+// in the first format the device takes, named after the set. Null, logged, when the set has no blob the device takes.
+// Release it like any shader.
 Shader* create_shader(Device& device, const sl_shader_blob_set& set);
 // A compute pipeline from a compiled compute shader's set, the same way.
 ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_set& set);
 
 // Reads a texture region back to CPU memory, row by row at out_row_bytes apart (0: tightly packed), waiting for
-// the GPU with a fence. Stalls: for tests and Exact-tier synchronous reads (rendering.md, Readbacks).
+// the GPU with a fence. Stalls: for tests and Exact-tier synchronous reads.
 sl_result read_texture(Device& device, const TextureRegion& region, void* out, uint32_t out_row_bytes);
 // Reads a buffer region back to CPU memory the same way.
 sl_result read_buffer(Device& device, const BufferRegion& region, void* out);

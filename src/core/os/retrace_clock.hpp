@@ -1,5 +1,5 @@
-// The virtual retrace clock (time-and-interpolation.md, The retrace clock): the console's vertical retraces at
-// its video rate, for game code that waits for retraces outside its frame loop and for retrace callbacks.
+// The virtual retrace clock: the console's vertical retraces at its video rate, for game code that waits for retraces
+// outside its frame loop and for retrace callbacks.
 //
 // Retraces are scheduled per tick. When the tick clock begins a tick, the runtime hands its TickSpan to
 // begin_tick(), which schedules exactly the retraces whose simulation time falls inside the tick: those at or
@@ -12,13 +12,13 @@
 // Firing a scheduled retrace advances the retrace counter and runs the callbacks. The modes differ only in when a
 // scheduled retrace fires:
 //   real time    at its wall deadline: poll(now) with host time;
-//   virtual      at its simulation time: poll(now) with virtual time (deterministic mode, decisions.md D29).
+//   virtual      at its simulation time: poll(now) with virtual time (deterministic mode).
 // Either way, begin_tick() first fires whatever the previous tick left pending, so the count per tick never
 // depends on when anyone polled. Retraces never run ahead of the tick clock: while the game thread is late, no
 // retrace beyond its current tick is scheduled.
 //
-// Not thread-safe. One owner drives it: the runtime, on the thread holding the CPU token (platform.md); a game
-// thread blocked in sl_retrace_wait waits on the runtime, not on this object. Never allocates.
+// Not thread-safe. One owner drives it: the runtime, on the thread holding the CPU token; a game thread blocked in
+// sl_retrace_wait waits on the runtime, not on this object. Never allocates.
 #pragma once
 
 #include <sonar/base/rate.h>

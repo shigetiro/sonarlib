@@ -1,7 +1,7 @@
-// Classic materials' records for the lowering's tests (docs/steps/m6-16c.md, Proof; material_lowering and
-// material_lowering_budget): hand-made records at each edge of what a record holds, drawn with every variant where
-// the record's own edge is the variant, and seeded records of random words (gap 24). The words are packed as
-// gpu_sink.cpp's pack_combiner packs them, and a variant's inputs are worked out as its combiner_inputs does.
+// Classic materials' records for the lowering's tests (material_lowering and material_lowering_budget): hand-made
+// records at each edge of what a record holds, drawn with every variant where the record's own edge is the variant, and
+// seeded records of random words. The words are packed as gpu_sink.cpp's pack_combiner packs them, and a variant's
+// inputs are worked out as its combiner_inputs does.
 #pragma once
 
 #include "render/material_lowering.hpp"

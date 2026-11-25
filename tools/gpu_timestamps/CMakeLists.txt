@@ -1,4 +1,4 @@
-# gpu_timestamps (validation.md, Measured runs): a Vulkan layer that stamps each primary command buffer with the
+# gpu_timestamps: a Vulkan layer that stamps each primary command buffer with the
 # GPU's clock, and gpu_timestamps.py, which runs a program under it and reads its rows. Linux and Vulkan only, built
 # when the Vulkan headers are found, and never installed. The layer, its manifest and the script are written to one
 # directory, the layer's: VK_ADD_LAYER_PATH names it, and the script finds the manifest beside itself.

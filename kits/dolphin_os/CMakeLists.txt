@@ -1,4 +1,4 @@
-# The Dolphin SDK's OS objects on core os (decisions.md D41). Depends on core only (architecture.md rule 4).
+# The Dolphin SDK's OS objects on core os. Depends on core only.
 add_library(sonar_kit_dolphin_os STATIC src/os.cpp)
 add_library(sonar::kit_dolphin_os ALIAS sonar_kit_dolphin_os)
 target_include_directories(sonar_kit_dolphin_os PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

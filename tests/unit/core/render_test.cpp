@@ -1551,7 +1551,7 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
     CHECK_NEAR(b.matrix.m[1][3], 0.0, 1e-6);
     CHECK_EQ(b.matrix.m[2][3], 0.0f);
     CHECK_EQ(b.matrix.m[0][0], 1.0f);
-    // Clamped, or one of each, or a projected generator: 0.5, as before.
+    // Clamped, or one of each, or a projected generator: 0.5, blended linearly.
     for (const Blended& c : {blend(one, {clamp}, false, 0.9f, 0.1f), blend(two, {repeat, clamp}, false, 0.9f, 0.1f),
                              blend(projected, {repeat}, false, 0.9f, 0.1f)}) {
         CHECK_NEAR(c.matrix.m[0][3], 0.5, 1e-6);
@@ -1568,19 +1568,19 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
     CHECK_NEAR(b.matrix.m[1][3], 0.0, 1e-6);
     b = blend(one, {mirror}, false, 0.9f, 0.1f);
     CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
-    // A change of 0.3 blends as before.
+    // A change of 0.3 blends linearly.
     b = blend(one, {repeat}, false, 0.2f, 0.5f);
     CHECK_NEAR(b.matrix.m[0][3], 0.35, 1e-6);
     // Each axis by its own wraps.
     b = blend(one, {bound(SL_WRAP_REPEAT, SL_WRAP_CLAMP)}, false, 0.9f, 0.1f);
     CHECK_NEAR(b.matrix.m[0][3], 0.0, 1e-6);
     CHECK_NEAR(b.matrix.m[1][3], 0.5, 1e-6);
-    // With a post matrix, the post matrix gives the last coordinates, and the texture matrix blends as before.
+    // With a post matrix, the post matrix gives the last coordinates, and the texture matrix blends linearly.
     b = blend(one, {repeat}, true, 0.9f, 0.1f);
     CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
     CHECK_NEAR(b.post.m[0][3], 0.0, 1e-6);
     CHECK_NEAR(b.post.m[1][3], 0.0, 1e-6);
-    // A material without a combiner has no generators: as before.
+    // A material without a combiner has no generators: blended linearly.
     b = blend(make_material(), {repeat}, false, 0.9f, 0.1f);
     CHECK_NEAR(b.matrix.m[0][3], 0.5, 1e-6);
 
@@ -2531,7 +2531,7 @@ TEST_CASE("normal matrices are set once per transform, resolve as their transfor
     CHECK_EQ(sl_xform_set_normal(nullptr, sl_xform{1}, &turned), SL_ERROR_NOT_INITIALIZED);
 
     // In a fresh library, so the handles come out the same: one draw of one transform, with or without a normal
-    // matrix. Without, the pinned hashes of the cases above and below hold, so frames without hash as before.
+    // matrix. Without, the pinned hashes of the cases above and below hold.
     const auto hashed = [&](const sl_mat34* normal) {
         Library lib;
         REQUIRE_EQ(lib.started(), SL_OK);
@@ -3097,8 +3097,8 @@ TEST_CASE("views with no id pair by place only when alike") {
     CHECK(same(r.views[2].camera, view(true, 80).camera));
 }
 
-// The camera between two as the resolve blended it before step 16j: the eyes by interpolate(), which decomposes both
-// at each call, the projection element by element.
+// The reference blend of two cameras, decomposing both at each call: the eyes by interpolate(), the projection
+// element by element.
 sl_camera camera_between(const sl_camera& a, const sl_camera& b, float t) {
     sl_camera r = b;
     Mat34 eye_a, eye_b, view;
@@ -5596,16 +5596,16 @@ TEST_CASE("the target a followed window asks for") {
         uint32_t scale, target_width, target_height, ceiling;
     };
     constexpr Row rows[] = {
-        {640, 480, 854, 1920, 1080, 1, 3, 1920, 1079, 35}, // today 2562 x 1440
-        {640, 480, 640, 1280, 959, 1, 2, 1279, 959, 31},   // today 1280 x 960
-        {640, 480, 640, 1282, 961, 1, 3, 1281, 961, 32},   // today 1920 x 1440
-        {640, 480, 640, 1280, 961, 1, 2, 1280, 960, 32},   // a whole multiple, as today
+        {640, 480, 854, 1920, 1080, 1, 3, 1920, 1079, 35},
+        {640, 480, 640, 1280, 959, 1, 2, 1279, 959, 31},
+        {640, 480, 640, 1282, 961, 1, 3, 1281, 961, 32},
+        {640, 480, 640, 1280, 961, 1, 2, 1280, 960, 32}, // a whole multiple
         {640, 480, 854, 1708, 960, 1, 2, 1708, 960, 32},
-        {640, 480, 854, 3840, 2160, 1, 5, 3840, 2158, 71}, // today 4270 x 2400
-        {640, 480, 854, 1920, 1080, 2, 5, 3840, 2158, 71}, // twice the box, today 4270 x 2400
-        {640, 480, 640, 1282, 961, 2, 5, 2562, 1922, 64},  // today 3200 x 2400
+        {640, 480, 854, 3840, 2160, 1, 5, 3840, 2158, 71},
+        {640, 480, 854, 1920, 1080, 2, 5, 3840, 2158, 71}, // twice the box
+        {640, 480, 640, 1282, 961, 2, 5, 2562, 1922, 64},
         {160, 120, 160, 320, 240, 2, 4, 640, 480, 64},
-        {640, 480, 854, 640, 360, 1, 1, 854, 480, 16}, // under 1x: the whole scale's, as today
+        {640, 480, 854, 640, 360, 1, 1, 854, 480, 16}, // under 1x: the whole scale's
     };
     for (const Row& row : rows) {
         const Followed got =

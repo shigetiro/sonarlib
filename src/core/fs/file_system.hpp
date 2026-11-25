@@ -71,8 +71,8 @@ class FileSystem {
     void stop();
     bool running() const { return running_.load(std::memory_order_acquire); }
 
-    // The time source completion times come from, and deterministic mode (decisions.md D29). The runtime switches
-    // them at a tick boundary. Any thread.
+    // The time source completion times come from, and deterministic mode. The runtime switches them at a tick boundary.
+    // Any thread.
     void set_time(TimeSource time, bool deterministic);
     // Installs (or, with a null post, removes) the interrupt runner. Any thread, while no interrupt read is
     // pending.

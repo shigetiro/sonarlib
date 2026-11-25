@@ -1,7 +1,7 @@
-// The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion; rendering.md, The
-// effects): bloom and ambient occlusion, drawn into the main target once a present at its effect point, between the
-// game's scene and its 2D. The GPU sink makes one on its device; record_main_pass ends the main pass at the point,
-// calls draw(), begins the pass again and calls composite().
+// The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion): bloom and ambient
+// occlusion, drawn into the main target once a present at its effect point, between the game's scene and its 2D. The
+// GPU sink makes one on its device; record_main_pass ends the main pass at the point, calls draw(), begins the pass
+// again and calls composite().
 //
 // Bloom. The bright pass (effects_bright.frag) draws the scene's pixels into the first of 6 levels, half their size
 // and at most 1280 pixels on the longer side, each level half the one before; each level is the one above it
@@ -57,7 +57,7 @@ class EffectChain {
     struct Target {
         gpu::Texture* color;    // resolved
         gpu::Texture* depth;    // sampled, or its resolved color; null: no occlusion, logged once
-        gpu::Texture* cover;    // the see-through layers' marks (rendering.md, Main target); null: none
+        gpu::Texture* cover;    // the see-through layers' marks, which keep the occlusion off them; null: none
         uint32_t width, height; // its size at its ceiling, which the textures are made for
     };
     // The scene view, as the sink drew it.

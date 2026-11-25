@@ -1,5 +1,5 @@
-# A port built from a decompilation it never edits (docs/steps/m7-1a.md; decisions.md D15, D48, D49): its units,
-# the overlays that carry its overrides, and its include directories, from tools/port/sl_port.py.
+# A port built from a decompilation it never edits: its units, the overlays that carry its overrides, and its include
+# directories, from tools/port/sl_port.py.
 
 include("${CMAKE_CURRENT_LIST_DIR}/SonarDecomp.cmake")
 

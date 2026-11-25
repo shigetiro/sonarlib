@@ -1,7 +1,6 @@
-// The material IR (rendering.md, Classic materials' shaders; docs/steps/m6-16b.md): a typed program in SSA form, of
-// 66 operations, without branches but for a counted loop (step 17i), with its resources declared by kind and slot. Core
-// lowers classic materials into it (D47), and the SPIR-V writer (material_ir/spirv.hpp) writes it. Nothing of GX, the
-// GPU layer or SDL is named here.
+// The material IR: a typed program in SSA form, of 66 operations, without branches but for a counted loop, with its
+// resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V writer
+// (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
 //
 // A finished program is made only by Builder::finish, which validates it: every error is reported with its code,
 // its instruction and its operand, and a finished Program is valid. Each instruction's result is named by its index.
@@ -41,7 +40,7 @@ struct Value {
     uint32_t id;
 };
 
-// The operations, in the order of the table in docs/steps/m6-16b.md. "Same" means the operands' type is the result's.
+// The operations. "Same" means the operands' type is the result's.
 enum class Op : uint8_t {
     // Inputs and constants.
     attribute,    // → F, I or U ×n; vertex. Literals: location 0-15.
@@ -116,17 +115,16 @@ enum class Op : uint8_t {
     position_out,   // F×4 → none; vertex, required
     point_size_out, // F → none; vertex
     varying_out,    // F, I or U ×n → none; vertex. Literals: location 0-15, Interpolation.
-    // The loop (docs/steps/m6-17i.md, The loop). Its body is the instructions after loop_begin up to its loop_end;
-    // loops do not nest, and what the body makes is read in it alone, but for its carries.
+    // The loop. Its body is the instructions after loop_begin up to its loop_end; loops do not nest, and what the body
+    // makes is read in it alone, but for its carries.
     loop_begin, // U count → U: the iteration's index, from 0 while it is below count
     loop_carry, // S×n → same: the initial value, then each iteration's loop_next; after the loop, its last. Only
                 // directly after loop_begin or another loop_carry, its operand made before the loop
     loop_next,  // carry, its type → none: the carry's value in the next iteration; once for each carry
     loop_end,   // → none
-    // Math, appended with the loop: the depth slices of 17i's light cells are spaced by ratio.
+    // Math: the depth slices of the added lights' grid are spaced by ratio.
     log2, // F×n
-    // A shadow texture's comparison, appended with 17j's shadows: level 0, so it may stand in a loop or after a
-    // discard_if.
+    // A shadow texture's comparison: level 0, so it may stand in a loop or after a discard_if.
     sample_compare, // F×3 (u, v, layer), reference F → F: the share of the bilinear footprint whose depth passes the
                     // sampler's comparison with the reference. Literals: the shadow texture's slot.
 };
@@ -152,7 +150,7 @@ inline constexpr uint32_t max_location = 15;
 inline constexpr uint32_t max_target = 3;
 inline constexpr uint32_t max_loops = 16; // a program's loops, one after another
 
-// The validation errors, in the order of the table in docs/steps/m6-16b.md.
+// The validation errors.
 enum class Code : uint8_t {
     out_of_memory,            // an emit could not store its instruction
     too_many_instructions,    // more than 65,536

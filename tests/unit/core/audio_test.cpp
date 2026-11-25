@@ -825,7 +825,7 @@ TEST_CASE("the resampler sums one and two channels in vector lanes as the plain 
     std::vector<float> three(length * 3);
     for (float& sample : three)
         sample = noise();
-    // The plain loop's output is the resampler's before step 16s, bit for bit: these are its frames and hashes.
+    // The plain loop's output is pinned bit for bit: these are its frames and hashes.
     const struct {
         uint32_t rate;
         size_t frames;
@@ -863,7 +863,7 @@ TEST_CASE("the resampler sums one and two channels in vector lanes as the plain 
 
 namespace {
 
-// The delay line as it was before step 16q, one sample at a time: the reference for the line by blocks.
+// The delay line one sample at a time: the reference for the line by blocks.
 class OneByOne {
   public:
     OneByOne(uint32_t lag, uint32_t most) : lag_(lag), room_(size_t{lag} + most) { reset(); }
@@ -900,12 +900,12 @@ TEST_CASE("the delay line by blocks gives what the line of one sample at a time 
     float next = 1.0f;
     for (int round = 0; round < 4; ++round) {
         if (round == 2) {
-            // A reset after a reset, nothing put or taken between (step 16s).
+            // A reset after a reset, nothing put or taken between.
             line.reset();
             reference.reset();
         }
         if (round == 3) {
-            // Takes of the silence a reset left, then a reset with nothing put since (step 16s).
+            // Takes of the silence a reset left, then a reset with nothing put since.
             std::vector<float> got(3, 0.5f), want(3, 0.5f);
             line.take_add(got.data(), 3, 0.25f);
             reference.take_add(want.data(), 3, 0.25f);

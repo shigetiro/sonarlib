@@ -1,5 +1,4 @@
-// The sampler key the GPU sink makes samplers from, and the texture detail's rules for it (rendering.md,
-// Samplers; Texture detail). Any thread.
+// The sampler key the GPU sink makes samplers from, and the texture detail's rules for it. Any thread.
 #pragma once
 
 #include <sonar/render.h>
@@ -59,10 +58,10 @@ inline SamplerKey sampler_key(const sl_sampler_desc& desc) {
 enum StandIn : uint32_t { stand_in_none, stand_in_pack, stand_in_pack_levels, stand_in_levels };
 
 // The sampler a draw takes for a texture, from the game's (sampler_key), what stands in for it, and the anisotropy
-// asked, 0 or 1 for off (rendering.md, Samplers). Made levels are sampled by a linear level filter over every level
-// where the game minifies by a linear filter; by nearest, a game's own texture's first level alone (the draw binds
-// the texture) and a pack's by its level filter nearest and its LOD 0 to 0.25. Anisotropy makes both filters linear
-// unless both are nearest, and the level filter linear unless a first level is sampled alone, as Dolphin does.
+// asked, 0 or 1 for off. Made levels are sampled by a linear level filter over every level where the game minifies by a
+// linear filter; by nearest, a game's own texture's first level alone (the draw binds the texture) and a pack's by its
+// level filter nearest and its LOD 0 to 0.25. Anisotropy makes both filters linear unless both are nearest, and the
+// level filter linear unless a first level is sampled alone, as Dolphin does.
 inline SamplerKey detail_key(SamplerKey key, uint32_t stand_in, uint32_t anisotropy) {
     if (stand_in == stand_in_levels || stand_in == stand_in_pack_levels) {
         if (key.min_filter == SL_FILTER_LINEAR) {

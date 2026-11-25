@@ -1,5 +1,4 @@
-# The transitional GX front end: GX command streams into native frames. Only ports and sonarlib's tests link it
-# (architecture.md rule 5).
+# The GX front end: GX command streams into native frames. Only ports and sonarlib's tests link it.
 add_library(sonar_gx_frontend STATIC src/gx_frontend.cpp)
 add_library(sonar::gx_frontend ALIAS sonar_gx_frontend)
 target_include_directories(sonar_gx_frontend PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

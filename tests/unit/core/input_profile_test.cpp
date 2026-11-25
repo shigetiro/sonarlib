@@ -132,7 +132,7 @@ TEST_CASE("C-stick quantization at key angles") {
 }
 
 TEST_CASE("the octagonal gate pulls a round stick back between its corners") {
-    // Corners (0, 45, 90... degrees) reach full deflection as before.
+    // Corners (0, 45, 90... degrees) reach full deflection.
     for (double degrees : {0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0}) {
         const Counts round = full(SL_GC_STICK_MAIN, degrees);
         const Counts gated = full(SL_GC_STICK_MAIN, degrees, true);

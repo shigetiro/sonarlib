@@ -1,8 +1,8 @@
-// The lowering of classic materials (render/material_lowering.hpp; docs/steps/m6-16c.md, The lowering). Each program
-// is built as a graph in which an operation on the same operands is made once, integer and boolean operations on
-// constants are folded, and float operations are kept as the general shaders write them, each exact; then the
-// operations no output needs are dropped and the rest emitted in order. The fragment program is lowered first: the
-// vertex program writes only the varyings and components it reads.
+// The lowering of classic materials (render/material_lowering.hpp). Each program is built as a graph in which an
+// operation on the same operands is made once, integer and boolean operations on constants are folded, and float
+// operations are kept as the general shaders write them, each exact; then the operations no output needs are dropped
+// and the rest emitted in order. The fragment program is lowered first: the vertex program writes only the varyings and
+// components it reads.
 #include "render/material_lowering.hpp"
 
 #include "render/shadows.hpp"
@@ -236,7 +236,7 @@ class Graph {
     Value sample_grad(uint32_t slot, Value at, Value dx, Value dy) {
         return make(Op::sample_grad, of(f32, 4), {at, dx, dy}, std::span<const uint32_t>(&slot, 1));
     }
-    // The shadow texture at slot, which finish declares after the textures below it (m6-17j.md).
+    // The shadow texture at slot, which finish declares after the textures below it.
     Value sample_compare(uint32_t slot, Value at, Value reference) {
         return make(Op::sample_compare, of(f32), {at, reference}, std::span<const uint32_t>(&slot, 1));
     }
@@ -272,9 +272,9 @@ class Graph {
     }
     void discard_if(Value c) { make(Op::discard_if, ir::no_type, {c}); }
 
-    // A counted loop (docs/steps/m6-17i.md, The loop): its index, from 0 while below count; a carry for each value
-    // the body changes, made directly after; the body; each carry's next; the end. What a loop makes is not shared
-    // with what comes after it, but for its carries.
+    // A counted loop: its index, from 0 while below count; a carry for each value the body changes, made directly
+    // after; the body; each carry's next; the end. What a loop makes is not shared with what comes after it, but for
+    // its carries.
     Value loop_begin(Value count) { return make(Op::loop_begin, of(u32), {count}); }
     Value loop_carry(Value initial) { return make(Op::loop_carry, type(initial), {initial}); }
     void loop_next(Value carry, Value next) { make(Op::loop_next, ir::no_type, {carry, next}); }
@@ -909,8 +909,8 @@ bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) 
 }
 
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
-// pixel, the fragment's at each pixel (docs/steps/m6-17i.md): the same lights from the same rows of the records, the
-// same operations in the same order, so that at a vertex both give the same bits.
+// pixel, the fragment's at each pixel: the same lights from the same rows of the records, the same operations in the
+// same order, so that at a vertex both give the same bits.
 class ChannelLighting {
   public:
     ChannelLighting(Graph& g, const Specialization& special) : g_(g), special_(special) {}
@@ -938,14 +938,14 @@ class ChannelLighting {
     // Lighting channel j's color and alpha, 0 to 255, for a vertex color vtx, 0 to 255: GX's steps.
     F4 channel_color(uint32_t j, const F4& vtx);
     // The same in floats from 0 to 1, for a vertex color vtx from 0 to 1: the sum of lights over 255, clamped, times
-    // the material (docs/steps/m6-17i.md; m6-16p.md).
+    // the material.
     F4 channel_color_floats(uint32_t j, const F4& vtx);
     // The added lights at eye_position by eye_normal, from the header of view in the lights buffer at storage slot 1
     // (lights.hpp): the lights of the point's cell, each added to the lit channels' sums of lights in their color
-    // parts, and where scale_unlit, scaling the color of a channel that lights nothing (m6-17i.md, Lights added).
+    // parts, and where scale_unlit, scaling the color of a channel that lights nothing.
     void add_lights(Value view, bool scale_unlit);
-    // The key light's visibility at the point, 0 to 1 (docs/steps/m6-17j.md): a light whose distance row has 1 in its
-    // fourth component is the key, and its share of the color parts is scaled by it.
+    // The key light's visibility at the point, 0 to 1: a light whose distance row has 1 in its fourth component is the
+    // key, and its share of the color parts is scaled by it.
     void shadow(Value visibility) {
         visibility_ = visibility;
         shadowed_ = true;
@@ -1190,12 +1190,11 @@ static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_di
 // The maps' slot: after the material's 8 textures.
 constexpr uint32_t shadow_texture_slot = 8;
 
-// A receiver's visibility of the key light at a pixel, 0 to 1 (docs/steps/m6-17j.md, Its visibility), at level 1 to
-// 3: its cascade by its eye depth w, its eye position moved along its unit normal by a texel of that cascade, and the
-// cascade's map read by taps of the Poisson disc turned by an angle made from the pixel's position. 4 taps at low; at
-// medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
-// last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
-// out. 1 where the block has no cascades.
+// A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
+// position moved along its unit normal by a texel of that cascade, and the cascade's map read by taps of the Poisson
+// disc turned by an angle made from the pixel's position. 4 taps at low; at medium and high, 12 more in a loop whose
+// count is 0 where the 4 agree. Over the last tenth of each cascade but the last, the next is read by 4 taps, in a loop
+// of count 1 there, and the two blended; over the last's, the shadow fades out. 1 where the block has no cascades.
 Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level) {
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), quarter = g.cf(0.25f);
     const auto row = [&g](Value r) { return g.cast(g.uniform_load(0, r), f32); };
@@ -1295,7 +1294,7 @@ class FragmentLowering {
 
     // GX's 8-bit steps, computed exactly: the Exact tier.
     void run();
-    // The material in floats from 0 to 1, as a GPU's own math does: no 8-bit steps (docs/steps/m6-16p.md).
+    // The material in floats from 0 to 1, as a GPU's own math does: no 8-bit steps.
     void run_floats();
 
   private:
@@ -1355,7 +1354,7 @@ class FragmentLowering {
     Value float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
     Value float_compares(uint32_t comp, Value alpha255, Value ref);
     Value float_fog(Value color);
-    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row (m6-17i.md).
+    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row.
     void read_row();
     // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats.
     Value pixel_channel(uint32_t j, uint32_t location);
@@ -1872,7 +1871,7 @@ void FragmentLowering::run() {
 }
 
 void FragmentLowering::finish(Value color, Value z) {
-    // A caster writes the maps' depth alone: its discards stay, and what they read (m6-17j.md).
+    // A caster writes the maps' depth alone: its discards stay, and what they read.
     if (variant_.caster) {
         if (variant_.combiner == combiner_early_depth) {
             g_.set_early_fragment_tests();
@@ -1895,7 +1894,7 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.depth_color) {
         g_.color_out(z, variant_.motion ? 2 : 1);
     }
-    // The cover's mark (rendering.md, Main target): 1 - z, then the share of what is behind that the blend hides.
+    // The cover's mark: 1 - z, then the share of what is behind that the blend hides.
     if (variant_.cover != cover_none) {
         const Value one = g_.cf(1.0f);
         Value hidden = one;
@@ -2279,7 +2278,7 @@ void MeshVertex::run() {
     }
     const F4 clip = times4(rec4, 1, point(position_));
     if (variant_.caster) {
-        // The light's clip in a cascade: its four rows in vertex uniform slot 0 times the draw's clip (m6-17j.md).
+        // The light's clip in a cascade: its four rows in vertex uniform slot 0 times the draw's clip.
         F4 light{};
         for (uint32_t k = 0; k < 4; ++k) {
             light[k] = dot4(components(g_.cast(g_.uniform_load(0, g_.cu(k)), f32), 4), clip);
@@ -2560,7 +2559,7 @@ void ParticleVertex::run() {
 }
 
 // The fragment's values that are the same over a draw, which the vertex program computes once a vertex and passes
-// flat (docs/steps/m6-16o.md): each value's node in the fragment's graph and the varying component that carries it.
+// flat: each value's node in the fragment's graph and the varying component that carries it.
 struct Hoisted {
     struct Slot {
         uint32_t node;
@@ -2886,7 +2885,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp).
     const bool per_pixel = lit_per_pixel(special, variant);
     const uint32_t fragment_buffers = variant.lighting == lighting_added && per_pixel ? 2 : 1;
-    // A receiver's cascades (m6-17j.md).
+    // A receiver's cascades.
     const uint32_t fragment_rows = variant.shadows != 0 && !variant.caster && per_pixel ? shadow_uniform_rows : 0;
     const uint32_t shadow_texture = fragment_rows != 0 ? shadow_texture_slot : UINT32_MAX;
     sl_result result =

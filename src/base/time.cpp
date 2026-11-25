@@ -94,10 +94,10 @@ constexpr uint64_t spin_ns_posix = 200'000;
 #if defined(__linux__)
 
 // A wait sleeps to its deadline itself, on CLOCK_MONOTONIC, the clock sl_time_now_ns reads, with its thread's timer
-// slack at 1 ns, set at the thread's first wait (M6 step 16d). The kernel holds a sleeper's wake back by the slack,
-// 50 us by default, to batch wake-ups; at 1 ns the wake is late by the scheduler's latency alone, a few
-// microseconds, so the wait does not spin. A thread whose slack cannot be set keeps the spin. The slack is the
-// thread's from then on, for every timed wait it makes.
+// slack at 1 ns, set at the thread's first wait. The kernel holds a sleeper's wake back by the slack, 50 us by default,
+// to batch wake-ups; at 1 ns the wake is late by the scheduler's latency alone, a few microseconds, so the wait does
+// not spin. A thread whose slack cannot be set keeps the spin. The slack is the thread's from then on, for every timed
+// wait it makes.
 enum class Slack : uint8_t { untried, set, refused };
 thread_local Slack slack = Slack::untried;
 

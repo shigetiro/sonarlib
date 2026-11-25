@@ -4,7 +4,7 @@
 //
 //   RingBuffer<T>  one thread at a time.
 //   SpscRing<T>    lock-free, one producer thread and one consumer thread: input from the main thread to the game
-//                  thread, audio between the game, audio-frame and device threads (architecture.md, Threads).
+//                  thread, audio between the game, audio-frame and device threads.
 #pragma once
 
 #include <sonar/base/config.h>

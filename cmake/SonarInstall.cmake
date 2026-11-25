@@ -1,4 +1,4 @@
-# Installs sonarlib as the CMake package sonarlib (architecture.md, Dependencies): find_package(sonarlib) provides
+# Installs sonarlib as the CMake package sonarlib: find_package(sonarlib) provides
 # sonar::base, sonar::legacy, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx, sonar::kit_card,
 # sonar::kit_dolphin_os, sonar::kit_dolphin_sdk, sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_pad, sonar::kit_vi,
 # sonar::gx_frontend.
@@ -59,7 +59,7 @@ foreach(dir include src/base/include formats/card/include formats/disc/include f
         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 endforeach()
 if(TARGET sonar_rmlui)
-    # The overlay's fonts' licenses, which their OFL and ISC terms ask to go with them (architecture.md, Licenses).
+    # The overlay's fonts' licenses, which their OFL and ISC terms ask to go with them.
     install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/OFL.txt"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/sonarlib/fonts/figtree")
     install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/jetbrains-mono/OFL.txt"
@@ -68,7 +68,7 @@ if(TARGET sonar_rmlui)
         DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/sonarlib/fonts/lucide")
 endif()
 
-# basis_universal's license and notice, which Apache 2.0 asks to go with its object code (architecture.md, Licenses).
+# basis_universal's license and notice, which Apache 2.0 asks to go with its object code.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/basisu/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/basisu/NOTICE"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/sonarlib/basisu")
 

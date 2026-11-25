@@ -677,7 +677,7 @@ struct FakeRoute {
     uint32_t count = 0;
     bool take = false;
     uint32_t wants = 0;
-    // The pad family the window told it of with each gamepad event (ui-5's glyphs), and how often.
+    // The pad family the window told it of with each gamepad event, and how often.
     uint32_t pads = 0;
     uint8_t pad_family = 0xff;
     char pad_face[4] = {};
@@ -2064,8 +2064,8 @@ TEST_CASE("window: the resolution settings") {
 
 TEST_CASE("window: the 2D settings") {
     start();
-    // A settings file from before step 17f may hold the safe area, which nothing registers now: it is kept as it
-    // is, read by nothing, and written back.
+    // A settings file may hold a setting that nothing registers, such as the safe area: it is kept as it is, read by
+    // nothing, and written back.
     const char text[] = "sonar.video.safe_area = \"21x9\"\n";
     REQUIRE_EQ(sl_settings_load_text(text, sizeof text - 1, nullptr), SL_OK);
     sl_window_desc desc{};
@@ -2205,7 +2205,8 @@ TEST_CASE("window: the picture settings") {
         "sonar.video.supersampling", "Supersampling",
         "Draws the game at this many times the window's resolution a side and averages it down; 1 is off", 1, 4, 1);
 
-    // What the bound window's frames record of them for the GPU sink: by default today's picture.
+    // What the bound window's frames record of them for the GPU sink: by default no anti-aliasing, a bilinear
+    // upscale, no sharpening and no supersampling.
     sonar::WindowSystem* windows = sonar::window_system();
     REQUIRE(windows != nullptr);
     sonar::WindowSystem::Followed followed{};
@@ -2758,8 +2759,8 @@ TEST_CASE("window: the lighting settings") {
 }
 
 TEST_CASE("window: the shadows setting") {
-    // docs/steps/m6-17j.md: sonar.video.shadows, a choice of off, low, medium and high, off by default, read by its
-    // chosen name, applied at a frame, which the preset never sets.
+    // sonar.video.shadows, a choice of off, low, medium and high, off by default, read by its chosen name, applied at
+    // a frame, which the preset never sets.
     start();
     sl_window_desc desc{};
     desc.flags = SL_WINDOW_VIRTUAL;

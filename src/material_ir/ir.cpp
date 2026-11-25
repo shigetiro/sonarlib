@@ -1,4 +1,4 @@
-// The material IR's builder, validation and describe (material_ir/ir.hpp; docs/steps/m6-16b.md, Validation).
+// The material IR's builder, validation and describe (material_ir/ir.hpp).
 #include <material_ir/ir.hpp>
 
 #include <algorithm>

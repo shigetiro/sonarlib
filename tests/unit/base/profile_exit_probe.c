@@ -1,5 +1,5 @@
 /* Runs a function, then ends by _Exit, or by _exit when its argument says so: a profile-generating build's run that
- * leaves by either must still write its counts (profile_exit_check.cmake, M6 step 16r). */
+ * leaves by either must still write its counts (profile_exit_check.cmake). */
 #define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
 #include <string.h>

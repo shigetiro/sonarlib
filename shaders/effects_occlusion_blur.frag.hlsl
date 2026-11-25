@@ -1,8 +1,7 @@
-// The GPU sink's ambient occlusion's blur (rendering.md, The effects), drawn with fullscreen.vert into the top-left
-// of a half-size texture, once across and once down: 7 Gaussian taps (sigma 2) along blur_step, each weighted down as
-// its w strays from the plane through the texel along the axis, so edges stay sharp. Fragment uniform buffer 0 holds
-// the occlusion (effects.hlsli); fragment texture 0 is the estimator's or the first blur's, read by its texels. A
-// texel at the far plane is kept.
+// The GPU sink's ambient occlusion's blur, drawn with fullscreen.vert into the top-left of a half-size texture, once
+// across and once down: 7 Gaussian taps (sigma 2) along blur_step, each weighted down as its w strays from the plane
+// through the texel along the axis, so edges stay sharp. Fragment uniform buffer 0 holds the occlusion (effects.hlsli);
+// fragment texture 0 is the estimator's or the first blur's, read by its texels. A texel at the far plane is kept.
 #include "effects.hlsli"
 
 Texture2D<float4> source_texture : register(t0, space2);

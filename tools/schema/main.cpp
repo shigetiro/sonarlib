@@ -1,5 +1,5 @@
 // sl-schema: a schema, the console layout of a game's structures, into C converters to and from the port's own
-// structures (porting-model.md, Data). cmake/SonarTools.cmake's sonar_add_schema runs it in a port's build.
+// structures. cmake/SonarTools.cmake's sonar_add_schema runs it in a port's build.
 #include "schema.hpp"
 
 #include <cstdio>

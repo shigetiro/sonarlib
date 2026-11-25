@@ -1,9 +1,9 @@
-// The time module's budget (validation.md, Performance budgets): a wait's CPU. A thousand waits through
+// The time module's budget: a wait's CPU. A thousand waits through
 // sl_time_sleep_until_ns on a schedule of 1 ms, as the frame limiter waits at 1000 fps, each deadline a period after
 // the last: the thread's CPU time over them, a wait's mean, and how late they woke, at the median and the 99th
 // percentile. Every build measures and prints them; only a build configured with SONAR_PERF_BUDGETS, the reference
-// machine profile, fails when a wait's CPU is over its budget, and only on Linux, where M6 step 16d took the spin
-// out (docs/steps/m6-16d.md). Other systems still spin the last stretch of every wait.
+// machine profile, fails when a wait's CPU is over its budget, and only on Linux, where a wait does not spin. Other
+// systems spin the last stretch of every wait.
 #include <sonar/base/time.h>
 
 #include "sl_test.hpp"

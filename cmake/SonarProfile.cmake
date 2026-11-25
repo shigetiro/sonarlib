@@ -1,5 +1,5 @@
-# A profile-guided build (M6 step 16r): every target that links sonar::base, the library's and a port's alike,
-# built from counts of the build's own runs.
+# A profile-guided build: every target that links sonar::base, the library's and a port's alike, built from counts of
+# the build's own runs.
 #
 #   SONAR_PROFILE=GENERATE   builds them to count their branches and calls into SONAR_PROFILE_DIR as they run;
 #                            ctest -L profile_training runs the training: the preparations a port adds, then a

@@ -1,6 +1,6 @@
-// The time every core module reads as "now": the console time base, alarms, read completions and the clocks.
-// Host time by default. Deterministic mode (decisions.md D29) installs virtual time derived from the tick
-// counter, so nothing the game can observe depends on wall time.
+// The time every core module reads as "now": the console time base, alarms, read completions and the clocks. Host time
+// by default. Deterministic mode installs virtual time derived from the tick counter, so nothing the game can observe
+// depends on wall time.
 #pragma once
 
 #include <sonar/base/time.h>

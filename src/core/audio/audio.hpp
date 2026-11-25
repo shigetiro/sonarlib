@@ -12,12 +12,12 @@
 // frame n ends at floor((n + 1) * frame_samples * output_rate / console_rate).
 // Neither callback runs with the lock held, so both may call the voice functions.
 //
-// Buses (audio.md, Buses). Frame k's aux step, just before its frame callback and in the same context, runs each
-// aux bus's effect on what mix k - 2 sent the bus, and queues the result; mix k adds the queue's next samples to the
-// main bus. Each bus keeps two frames' sends, by frame parity, and a return Delay primed with two frames of silence:
-// exactly two frames in Exact, and in Liberty the most two frames hold, ceil(2 * frame_samples * output_rate /
-// console_rate), so the queue never runs dry and the lag is fixed. A mix with no effect on a bus, or with a mode it
-// did not have, starts the bus over. The surround fold and the rear channels are a frame's Delay in the same way.
+// Buses. Frame k's aux step, just before its frame callback and in the same context, runs each aux bus's effect on what
+// mix k - 2 sent the bus, and queues the result; mix k adds the queue's next samples to the main bus. Each bus keeps
+// two frames' sends, by frame parity, and a return Delay primed with two frames of silence: exactly two frames in
+// Exact, and in Liberty the most two frames hold, ceil(2 * frame_samples * output_rate / console_rate), so the queue
+// never runs dry and the lag is fixed. A mix with no effect on a bus, or with a mode it did not have, starts the bus
+// over. The surround fold and the rear channels are a frame's Delay in the same way.
 //
 // Pacing. sl_audio_step runs frames on its caller. With SL_AUDIO_PACE_DEVICE, the audio thread runs one whenever
 // the sink has less than latency_frames' worth queued, or than the device takes at a time, and otherwise sleeps half

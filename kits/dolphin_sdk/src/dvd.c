@@ -1,4 +1,4 @@
-/* The SDK library dvd, under its own names (decisions.md D53), on the disc's files as sl_fs mounts them.
+/* The SDK library dvd, under its own names, on the disc's files as sl_fs mounts them.
 
    DVDInit lists the disc's mount (the desc's disc, "game:" by default) into a table of every file and directory
    sorted by path in byte order; an entry number is an index in it, the root's 0. A mount that holds an extracted

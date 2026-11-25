@@ -1,15 +1,15 @@
-// The blend between ticks (M6 step 16e): a present's records and transforms at its alpha, from its pair's records,
-// operations and blend inputs (gpu_sink.cpp, the GPU blend). The records hold the pair's template from its first
-// present; each thread runs one operation, which writes rows of the records no other writes, or after the operations
-// blends one transform into this present's transforms and previous ones. No thread reads what another writes. The
-// values are the CPU path's to the bit: blend.hlsli writes math.hpp's operations in their order. Each thread loads
-// what it blends from before any of its math, so its loads wait on each other as little as they can: an operation's
-// transform rows after the operation, then its root's and its history's.
+// The blend between ticks: a present's records and transforms at its alpha, from its pair's records, operations and
+// blend inputs (gpu_sink.cpp, the GPU blend). The records hold the pair's template from its first present; each thread
+// runs one operation, which writes rows of the records no other writes, or after the operations blends one transform
+// into this present's transforms and previous ones. No thread reads what another writes. The values are the CPU path's
+// to the bit: blend.hlsli writes math.hpp's operations in their order. Each thread loads what it blends from before any
+// of its math, so its loads wait on each other as little as they can: an operation's transform rows after the
+// operation, then its root's and its history's.
 //
 // blend.comp takes the present's rows as uniforms, where they fit; blend_rows.comp, with BLEND_STORAGE_ROWS, from
 // storage. With motion vectors, blend_motion.comp and blend_motion_rows.comp, with BLEND_MOTION, also read the last
 // present's transforms and write the previous ones; without them no operation is marked for motion and no dispatch
-// writes previous transforms, so nothing reads the last present's, and the other two bind neither (M6 step 16j).
+// writes previous transforms, so nothing reads the last present's, and the other two bind neither.
 #include "blend.hlsli"
 
 // The pair's operations, 48 bytes each: kind | flags << 8, the first row written, a transform index or none (a copy's

@@ -34,12 +34,12 @@ endfunction()
 
 # sonar_add_schema(<target> <schema> PREFIX <prefix> [LANGUAGE C|CXX] [INCLUDES <headers...>])
 #
-# Runs sl-schema on <schema> whenever it changes and adds the converters it writes to <target>, compiled as LANGUAGE,
-# C by default: "<prefix>_<Name>_from_console" and "<prefix>_<Name>_to_console" for each structure (porting-model.md,
-# Data). CXX is for structure types only a C++ compiler reads, such as a class's nested structure. The header is named
-# after the schema's file ("anim.schema.h" for "anim.schema"), so it never shadows a port header of the schema's own
-# name; it includes each of INCLUDES for the port's structures, and the target finds it on its include path. Needs the
-# tools in this build (SONAR_BUILD_TOOLS).
+# Runs sl-schema on <schema> whenever it changes and adds the converters it writes to <target>, compiled as LANGUAGE, C
+# by default: "<prefix>_<Name>_from_console" and "<prefix>_<Name>_to_console" for each structure. CXX is for structure
+# types only a C++ compiler reads, such as a class's nested structure. The header is named after the schema's file
+# ("anim.schema.h" for "anim.schema"), so it never shadows a port header of the schema's own name; it includes each of
+# INCLUDES for the port's structures, and the target finds it on its include path. Needs the tools in this build
+# (SONAR_BUILD_TOOLS).
 function(sonar_add_schema target schema)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "PREFIX;LANGUAGE" "INCLUDES")
     if(NOT TARGET sl-schema)
@@ -104,13 +104,13 @@ endfunction()
 # sonar_add_schema_check(<test> <schema> TARGET <target> [PORT_CONVERTS <ctype>.<path>...])
 #
 # Adds the test <test>, which checks each `same` structure of <schema> against the C type it names in <target>'s DWARF
-# (porting-model.md, Data): tools/schema/dwarf_check.py, run in gdb's Python on the target's file and the schema as
-# `sl-schema --describe` writes it. It fails on a member no line names, a field's element size or counts, a structure
-# field's type, a bits line that is not the C bit-fields' run, two lines naming one member, and a schema with no
-# `same` structure. PORT_CONVERTS lists the members the port converts in its own code, each as its C type, as the
-# schema names it, and its member path; the check skips them, and fails on one the type does not have. The target
-# needs debug information (Debug or RelWithDebInfo). Without gdb or gdb's Python, no test is added and a configure
-# message names what is missing. Needs the tools in this build (SONAR_BUILD_TOOLS).
+# with tools/schema/dwarf_check.py, run in gdb's Python on the target's file and the schema as `sl-schema --describe`
+# writes it. It fails on a member no line names, a field's element size or counts, a structure field's type, a bits line
+# that is not the C bit-fields' run, two lines naming one member, and a schema with no `same` structure. PORT_CONVERTS
+# lists the members the port converts in its own code, each as its C type, as the schema names it, and its member path;
+# the check skips them, and fails on one the type does not have. The target needs debug information (Debug or
+# RelWithDebInfo). Without gdb or gdb's Python, no test is added and a configure message names what is missing. Needs
+# the tools in this build (SONAR_BUILD_TOOLS).
 function(sonar_add_schema_check test schema)
     cmake_parse_arguments(PARSE_ARGV 2 arg "" "TARGET" "PORT_CONVERTS")
     if(NOT TARGET sl-schema)

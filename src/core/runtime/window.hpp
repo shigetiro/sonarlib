@@ -54,7 +54,7 @@ struct EventRoute {
     uint32_t (*wants)();                     // SL_UI_WANTS_* bits: the devices whose input the overlay takes
     int (*visible)();                        // nonzero while the overlay is shown
     // Before a gamepad's event: that pad's family (platform::PadFamily's value) and the letters on its south, east
-    // and north buttons, for the hints (docs/steps/ui-5.md). May be null.
+    // and north buttons, for the hints. May be null.
     void (*gamepad)(uint8_t family, const char* face);
 };
 
@@ -64,13 +64,13 @@ void set_event_route(const EventRoute* route);
 // The route installed, or null: what tests call as the window would.
 const EventRoute* installed_event_route();
 
-// When a pump drains the platform's events (M6 step 16j). A game-thread port pumps at each present, many times a
-// tick at a high frame rate, and a drain costs system calls; an event drained any time before the next partition
-// begins reaches that partition all the same. So a pump drains when it is asked to, when no partition is due, when
-// it is its clock's first or the clock went back (a runtime started), or when the next partition's deadline is
-// within two of its intervals of now. The interval is the time since the last pump: it takes a longer one at once
-// and falls by an eighth a pump toward a shorter one, so the last pump before a deadline drains unless the next is
-// more than twice as late as the pumps were apart.
+// When a pump drains the platform's events. A game-thread port pumps at each present, many times a tick at a high frame
+// rate, and a drain costs system calls; an event drained any time before the next partition begins reaches that
+// partition all the same. So a pump drains when it is asked to, when no partition is due, when it is its clock's first
+// or the clock went back (a runtime started), or when the next partition's deadline is within two of its intervals of
+// now. The interval is the time since the last pump: it takes a longer one at once and falls by an eighth a pump toward
+// a shorter one, so the last pump before a deadline drains unless the next is more than twice as late as the pumps were
+// apart.
 class PumpRule {
   public:
     // A pump at now, on the runtime's clock, with the next partition's deadline, UINT64_MAX when none is due, and

@@ -1,6 +1,6 @@
-// The overlay's color matrix filters (docs/steps/ui-4.md: brightness, contrast, invert, grayscale, sepia,
-// hue-rotate, saturate), as RmlUi's GL3 renderer has them: the matrix times the layer's premultiplied color, its
-// alpha kept, with fullscreen.vert. Fragment uniform buffer 0 holds the matrix; fragment texture 0 is the layer.
+// The overlay's color matrix filters (brightness, contrast, invert, grayscale, sepia, hue-rotate, saturate), as RmlUi's
+// GL3 renderer has them: the matrix times the layer's premultiplied color, its alpha kept, with fullscreen.vert.
+// Fragment uniform buffer 0 holds the matrix; fragment texture 0 is the layer.
 #include "fullscreen.hlsli"
 
 cbuffer ColorMatrix : register(b0, space3) {

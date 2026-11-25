@@ -1,7 +1,7 @@
 # cmake -DPROBE=<probe> -DDIR=<the profile's directory> -DCOMPILER=<GNU or Clang> -P profile_exit_check.cmake
 #
-# A profile-generating build's run that ends by _Exit, then one that ends by _exit, each writes its counts (M6 step
-# 16r): without the wrappers neither would, since both skip the exit handlers that write them.
+# A profile-generating build's run that ends by _Exit, then one that ends by _exit, each writes its counts: without
+# the wrappers neither would, since both skip the exit handlers that write them.
 foreach(mode _Exit _exit)
     if(COMPILER STREQUAL "GNU")
         file(GLOB_RECURSE old "${DIR}/*profile_exit_probe.c.gcda")

@@ -1,6 +1,6 @@
-// The overlay's gradients (docs/steps/ui-4.md), as RmlUi's GL3 renderer draws them: linear, radial and conic,
-// repeating or not, at the geometry's texture coordinates, which RmlUi gives in its pixels, times the vertex color.
-// Fragment uniform buffer 0 holds the gradient (ui_renderer.cpp, GradientUniforms). Colors are premultiplied.
+// The overlay's gradients, as RmlUi's GL3 renderer draws them: linear, radial and conic, repeating or not, at the
+// geometry's texture coordinates, which RmlUi gives in its pixels, times the vertex color. Fragment uniform buffer 0
+// holds the gradient (ui_renderer.cpp, GradientUniforms). Colors are premultiplied.
 cbuffer Gradient : register(b0, space3) {
     float4 colors[16];
     float4 positions[4]; // stop i is component i % 4 of positions[i / 4], normalized

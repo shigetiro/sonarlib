@@ -1,5 +1,5 @@
-// Converts the mix from the console's rate to the output's once, after mixing (audio.md, Voice engine): a windowed
-// sinc, linear in phase, so a tone well inside the band comes out at the same time and level it went in.
+// Converts the mix from the console's rate to the output's once, after mixing: a windowed sinc, linear in phase, so a
+// tone well inside the band comes out at the same time and level it went in.
 //
 // Output sample k lies at k * in_rate / out_rate input samples, tracked as an exact fraction so the rate never
 // drifts. Each is the sum of the 2 * taps_per_side input samples around it, weighted by a Kaiser-windowed sinc cut
@@ -63,9 +63,8 @@ class Resampler {
     bool avx_ = false; // the host runs AVX
 };
 
-// The tests' hook into the vector lanes (docs/steps/m6-16s.md, Proof), which no build of a port sets: on, a resampler
-// initialized after it sums one or two channels in SSE2's four lanes though the host runs AVX's eight, so a host with
-// AVX checks both. Off clears it.
+// The tests' hook into the vector lanes, which no build of a port sets: on, a resampler initialized after it sums one
+// or two channels in SSE2's four lanes though the host runs AVX's eight, so a host with AVX checks both. Off clears it.
 void set_lanes_hook(bool four);
 
 } // namespace sonar::audio

@@ -1,4 +1,4 @@
-/* What the glue's libraries share (decisions.md D53). Private to the kit. */
+/* What the glue's libraries share. Private to the kit. */
 #ifndef SONAR_DOLPHIN_SDK_INTERNAL_H
 #define SONAR_DOLPHIN_SDK_INTERNAL_H
 

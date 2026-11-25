@@ -1,11 +1,10 @@
-// emu64's entry points on the kit (step 6a) on the null sink, each frame begun and submitted by the test: compiles
-// kept over tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the
-// counted cases and NULL arguments. Each expected value is worked by hand from emu64.c in the Animal Crossing
-// decompilation (dl_G_VTX, set_position, emu64_init and emu64_taskstart) and the step's rules, never taken from a
-// run. Step 9b adds the marks queued for the next task, texture matrices among what they cover, and strays. Step 12b
-// adds the anchor marker and the copy clear as a view of the whole display. Step 14b adds the port's memory for the
-// GX lists' copies. Step 16k adds static texels' hashes, kept until a write over them or a refresh. Step 17g adds
-// the views' ids, by kind and order, and the lights' snap.
+// emu64's entry points on the kit on the null sink, each frame begun and submitted by the test: compiles kept over
+// tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the counted cases and
+// NULL arguments; the marks queued for the next task, texture matrices among what they cover, and strays; the anchor
+// marker and the copy clear as a view of the whole display; the port's memory for the GX lists' copies; static texels'
+// hashes, kept until a write over them or a refresh; and the views' ids, by kind and order, and the lights' snap. Each
+// expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_VTX, set_position,
+// emu64_init and emu64_taskstart) and the kit's rules (emu64/emu64.h), never taken from a run.
 #include <sonar/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -382,7 +381,7 @@ TEST_CASE("kit emu64: a list outside every range compiles transiently, and with 
     sl_resolved_frame r;
 
     // Transient at each task: its G_VTX a vertex hole and its triangle a CPU draw, a frame mesh, and no program kept
-    // but the transient one, compiled once and found again by its commands (16h).
+    // but the transient one, compiled once and found again by its commands.
     task(e.emu, list.data(), r);
     task(e.emu, list.data(), r);
     sl_emu64_stats s = stats(e.emu);

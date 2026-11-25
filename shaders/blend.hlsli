@@ -1,7 +1,7 @@
-// The blend between ticks on the GPU (M6 step 16e): math.hpp's matrix products, compose, lerp and the rotation's
-// blend at t (slerp_at), and the GPU sink's draw_columns and offset_depth, written as the C++ writes them, each
-// operation in the same order, so they give the CPU's bits. Every float local is precise and no dot or mad is
-// written (exact.hlsli): a driver would fuse them. A matrix is its rows, element (r, c) in row r's component c.
+// The blend between ticks on the GPU: math.hpp's matrix products, compose, lerp and the rotation's blend at t
+// (slerp_at), and the GPU sink's draw_columns and offset_depth, written as the C++ writes them, each operation in the
+// same order, so they give the CPU's bits. Every float local is precise and no dot or mad is written (exact.hlsli): a
+// driver would fuse them. A matrix is its rows, element (r, c) in row r's component c.
 #ifndef SONAR_SHADERS_BLEND_HLSLI
 #define SONAR_SHADERS_BLEND_HLSLI
 

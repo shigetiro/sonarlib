@@ -1,4 +1,4 @@
-// sl-disc: the bring-your-own build's first steps (porting-model.md): show what a disc image is, verify it against
+// sl-disc: the bring-your-own build's first steps: show what a disc image is, verify it against
 // the IDs, revisions and hashes a port declares, and extract it in the layout decompilation builds read.
 #include <sonar/base/sha1.h>
 #include <sonar/disc/disc.h>

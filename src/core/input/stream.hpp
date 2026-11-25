@@ -1,5 +1,4 @@
-// The profile event stream and the views built from it (platform.md, Input; time-and-interpolation.md, Input
-// timing).
+// The profile event stream and the views built from it.
 //
 // The main side turns raw device events into profile events: a port's button went down or up, an axis took a
 // value, the port connected or disconnected (in a profile). These are what crosses to the game side, in time

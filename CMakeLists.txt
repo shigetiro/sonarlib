@@ -41,8 +41,7 @@ option(SONAR_WITH_UI "Build the overlay (the ui module) on RmlUi (OFF: no overla
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)
 
-# Shaders (rendering.md, Shaders). The GPU sink draws with them, as do the tests and examples, so any of these turns
-# the shader build on.
+# Shaders. The GPU sink draws with them, as do the tests and examples, so any of these turns the shader build on.
 if(SONAR_WITH_SDL3 OR SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
     set(_sl_shaders_default ON)
 else()

@@ -1,8 +1,7 @@
-// emu64's replay (rendering.md, Retained models): a task's display list runs through the programs step 4a compiles,
-// keeping the state emu64's handlers keep beside the materials and textures objects, and gives a visitor each
-// model's instance with its joints' matrices and its sections' materials, each draw worked out on the CPU, each
-// rectangle, each GX list, each view change and each owner marker, which step 5's recorder (record.hpp) records
-// into a frame. Game thread.
+// emu64's replay: a task's display list runs through the programs the compiler (compile.hpp) makes, keeping the state
+// emu64's handlers keep beside the materials and textures objects, and gives a visitor each model's instance with its
+// joints' matrices and its sections' materials, each draw worked out on the CPU, each rectangle, each GX list, each
+// view change and each owner marker, which the recorder (record.hpp) records into a frame. Game thread.
 #pragma once
 
 #include "compile.hpp"

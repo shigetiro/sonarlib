@@ -1,9 +1,9 @@
-/* The SDK library AI, the audio interface, under its own names (decisions.md D53), on core audio's frames. The
-   console's interface played a block of interleaved 16-bit samples from main memory, right then left, and as it
-   took each block it raised its DMA interrupt, whose callback gave it the next with AIInitDMA. Here each block is
-   one audio frame: at each frame, in interrupt context, the glue takes the block AIInitDMA gave last and runs the
-   callback, and two fill voices play the block's right and left samples to the main bus, the block over again if
-   no other comes. The interface's 32 kHz is 32028.5 Hz, which audio takes as 32029.
+/* The SDK library AI, the audio interface, under its own names, on core audio's frames. The console's interface played
+   a block of interleaved 16-bit samples from main memory, right then left, and as it took each block it raised its DMA
+   interrupt, whose callback gave it the next with AIInitDMA. Here each block is one audio frame: at each frame, in
+   interrupt context, the glue takes the block AIInitDMA gave last and runs the callback, and two fill voices play the
+   block's right and left samples to the main bus, the block over again if no other comes. The interface's 32 kHz is
+   32028.5 Hz, which audio takes as 32029.
 
    AIStartDMA starts core audio when the port has not: frames the size of the first block, paced by an os alarm,
    to the host's audio device, or with none, or in deterministic mode, to no device. Audio the port started has

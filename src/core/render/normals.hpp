@@ -1,4 +1,4 @@
-// Normals made for a mesh the game draws without them (rendering.md, Classic materials, Made normals; step 17i).
+// Normals made for a mesh the game draws without them.
 //
 // A vertex's own normal is the sum of its triangles' normals, each weighted by its angle at the vertex. It then adds
 // the own normals of the other vertices at its exact position that lie within 60 degrees of its own, and is

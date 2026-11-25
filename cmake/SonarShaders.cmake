@@ -1,6 +1,6 @@
-# The shader build (rendering.md, Shaders): HLSL to SPIR-V with glslang, SPIR-V to MSL, GLSL and ESSL with
-# sl-shader-cross (SPIRV-Cross), and HLSL to DXIL with an installed DXC. The tools are built for the host as
-# separate projects at build time, so sonarlib's warning and sanitizer flags never reach them.
+# The shader build: HLSL to SPIR-V with glslang, SPIR-V to MSL, GLSL and ESSL with sl-shader-cross (SPIRV-Cross), and
+# HLSL to DXIL with an installed DXC. The tools are built for the host as separate projects at build time, so sonarlib's
+# warning and sanitizer flags never reach them.
 #
 # glslang: an installed glslang 14 or later, else the pinned release built from source with the SPIRV-Tools and
 # SPIRV-Headers releases it names (SONAR_FETCH_SHADER_TOOLS). Building them needs Python 3.
@@ -8,7 +8,7 @@
 # SPIR-V writer (src/material_ir) and by the SPIRV-Tools built here. FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS may name
 # a copy of the same release for builds without network access.
 # spirv-val, when the tests build: an installed one, else built from the pinned SPIRV-Tools, in the same build as
-# glslang's when both are built. The tests run it; the library links no part of SPIRV-Tools (D11).
+# glslang's when both are built. The tests run it; the library links no part of SPIRV-Tools.
 # SPIRV-Cross: always the pinned release, built into sl-shader-cross, so the generated sources are the same on
 # every host. DXC: only an installed one; the build never downloads it.
 

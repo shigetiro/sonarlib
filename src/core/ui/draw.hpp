@@ -2,18 +2,17 @@
 // render module's sink. A renderer implements ui::Renderer and is attached with ui_set_renderer (ui/ui.hpp).
 //
 // Geometry. Each frame the overlay hands over one vertex array, one 16-bit index array and a stream of commands, in
-// RmlUi's order (docs/steps/ui-4.md). A draw command draws index_count indices from first_index, each added to
-// vertex_offset, as triangles with the texture `texture`, or the gradient `gradient`, scissored to `clip` (x0, y0, x1,
-// y1 in viewport units, relative to display_pos; multiply by framebuffer_scale for pixels). Vertex positions are
-// viewport units, y down, with display_pos at the top left corner; uv is normalized, or a gradient's position in
-// RmlUi's pixels; color is RGBA8 (red in the low byte) premultiplied by alpha, as the textures are: blend with one
-// and one minus source alpha.
+// RmlUi's order. A draw command draws index_count indices from first_index, each added to vertex_offset, as triangles
+// with the texture `texture`, or the gradient `gradient`, scissored to `clip` (x0, y0, x1, y1 in viewport units,
+// relative to display_pos; multiply by framebuffer_scale for pixels). Vertex positions are viewport units, y down, with
+// display_pos at the top left corner; uv is normalized, or a gradient's position in RmlUi's pixels; color is RGBA8 (red
+// in the low byte) premultiplied by alpha, as the textures are: blend with one and one minus source alpha.
 //
-// Effects (ui-4). A command may also write the clip mask, push, composite or pop a layer, or save the top layer as
-// the mask image; a draw may be moved by a transform and tested against the clip mask. Layers are numbered by the
-// stack's depth, 0 the base: what the overlay is drawn over. A stream with draws alone, as the overlay's with its
-// effects off, is drawn straight over the base, as before ui-4. A box's shadow is a span of its own, baked once into
-// a texture (UiBake) and then drawn as any texture is.
+// Effects. A command may also write the clip mask, push, composite or pop a layer, or save the top layer as the mask
+// image; a draw may be moved by a transform and tested against the clip mask. Layers are numbered by the stack's depth,
+// 0 the base: what the overlay is drawn over. A stream with draws alone, as the overlay's with its effects off, is
+// drawn straight over the base. A box's shadow is a span of its own, baked once into a texture (UiBake) and then drawn
+// as any texture is.
 //
 // Textures. The overlay owns its textures' pixels; the renderer keeps GPU copies, by id. texture_update creates a
 // texture the first time it sees an id and otherwise rewrites the rectangle given; texture_destroy forgets one.

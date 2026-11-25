@@ -1,12 +1,11 @@
-/* The SDK library DSP, the mailboxes and the task list, under its own names (decisions.md D53). What answers the
-   mailboxes is the microcode a kit registered with sl_dolphin_sdk_set_dsp. It takes each mail as it is sent, so the
-   mailbox to the DSP is never full, and its mails come back through its poll. A task mail, the DSP's 0xDCD1000x,
-   goes to the SDK's task handler in interrupt context, as the DSP's interrupt delivered it: the handler runs the
-   task's callbacks and answers as the SDK's does, and where the SDK sends the DSP another task's code, the
-   microcode's add_task gets that task. Every other mail waits in the mailbox from the DSP for
-   DSPCheckMailFromDSP and DSPReadMailFromDSP. The first task added is the microcode's add_task, as the SDK booted
-   it. With no microcode the DSP takes no task and sends no mail: a task stays in its init state and its callbacks
-   never run. */
+/* The SDK library DSP, the mailboxes and the task list, under its own names. What answers the mailboxes is the
+   microcode a kit registered with sl_dolphin_sdk_set_dsp. It takes each mail as it is sent, so the mailbox to the DSP
+   is never full, and its mails come back through its poll. A task mail, the DSP's 0xDCD1000x, goes to the SDK's task
+   handler in interrupt context, as the DSP's interrupt delivered it: the handler runs the task's callbacks and answers
+   as the SDK's does, and where the SDK sends the DSP another task's code, the microcode's add_task gets that task.
+   Every other mail waits in the mailbox from the DSP for DSPCheckMailFromDSP and DSPReadMailFromDSP. The first task
+   added is the microcode's add_task, as the SDK booted it. With no microcode the DSP takes no task and sends no mail: a
+   task stays in its init state and its callbacks never run. */
 #include "internal.h"
 
 #include <sonar/os.h>

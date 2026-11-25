@@ -3,7 +3,7 @@
 // Failure policy. Containers never throw, never abort and never call new or malloc. Every operation that may
 // allocate, or that can fail because a fixed capacity is full, is [[nodiscard]] and reports failure as false, a
 // null pointer or a zero id, leaving the container exactly as it was. Library code sizes its containers when
-// objects are created (reserve, init), so growth during a frame is never needed (architecture.md, Memory).
+// objects are created (reserve, init), so growth during a frame is never needed.
 #pragma once
 
 #include <sonar/base/alloc.h>

@@ -1,8 +1,8 @@
-// The material IR's programs drawn on the device (step 16b): every operation at each scalar kind through the harness,
-// frag_coord, NaN compares, the exact flag, the fusing probe (step 16c), derivatives, sampling, discard, loops (step
-// 17i), the vertex stage, bindings, depth and early tests, and shadow textures (step 17j). SPIR-V on Vulkan; registered
-// again on Linux as gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend
-// can use; without one every case fails rather than skips.
+// The material IR's programs drawn on the device: every operation at each scalar kind through the harness,
+// frag_coord, NaN compares, the exact flag, the fusing probe, derivatives, sampling, discard, loops, the vertex stage,
+// bindings, depth and early tests, and shadow textures. SPIR-V on Vulkan; registered again on Linux as
+// gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without
+// one every case fails rather than skips.
 #include <gpu/device.hpp>
 #include <material_ir/spirv.hpp>
 
@@ -562,7 +562,7 @@ TEST_CASE("nan_compares") {
     close(device);
 }
 
-// a · a + c: 0 when both are marked exact; unmarked, printed for 16c's probe and not checked.
+// a · a + c: 0 when both are marked exact; unmarked, printed for the fusing probe and not checked.
 TEST_CASE("exact_flag") {
     gpu::Device* device = open();
     gpu::Buffer* values = storage_repeated(*device, exact_operands, 2);
@@ -589,7 +589,7 @@ TEST_CASE("exact_flag") {
     close(device);
 }
 
-// The fusing probe (step 16c): each kind marked and unmarked, in the fragment stage and in the vertex stage. A marked
+// The fusing probe: each kind marked and unmarked, in the fragment stage and in the vertex stage. A marked
 // a · a + c must be 0, as unfused arithmetic gives; the dot, which NVIDIA fuses marked, the matrix products, which
 // lavapipe fuses marked, and the unmarked are printed.
 TEST_CASE("fusing") {
@@ -708,7 +708,7 @@ TEST_CASE("discard") {
     close(device);
 }
 
-// Loops (step 17i): x times, then y times. Column x's sum and 3p + 1, worked by hand; the count adds the row.
+// Loops: x times, then y times. Column x's sum and 3p + 1, worked by hand; the count adds the row.
 TEST_CASE("loops") {
     constexpr uint32_t sums[side] = {0, 0, 1, 3, 6, 10, 15, 21};
     constexpr uint32_t powers[side] = {0, 1, 4, 13, 40, 121, 364, 1093};
@@ -894,7 +894,7 @@ TEST_CASE("early_tests") {
 
 // ---- Shadow textures ------------------------------------------------------------------------------------------------
 
-// Shadow textures (step 17j): a D16 2D array of two layers, each cleared to 0 and drawn in its own pass without a
+// Shadow textures: a D16 2D array of two layers, each cleared to 0 and drawn in its own pass without a
 // color target, layer 0 by shadow_cast and layer 1 at z 0.28125; then shadow_compare reads both through a comparison
 // sampler, in a loop and after a discard.
 TEST_CASE("shadow_compare") {

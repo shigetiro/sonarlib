@@ -149,7 +149,7 @@ Run run_tool(const TempDir& tmp, const std::string& args) {
 } // namespace
 
 TEST_CASE("a script's recording has the documented bytes") {
-    { // the example in roadmap.md, step 11b
+    {
         const replay_script::Recording r = build_ok("ticks 2\n"
                                                     "retraces-per-tick 2\n"
                                                     "ports 1\n"

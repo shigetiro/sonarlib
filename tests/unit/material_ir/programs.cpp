@@ -159,7 +159,7 @@ constexpr Case make_case(const char* name, Op op, Type result, std::initializer_
     return c;
 }
 
-// Vulkan's bounds (docs/steps/m6-16b.md, Proof): div 3, sqrt 5, inverse_sqrt 2, exp2 3 + 2|x| at 0, 1, -1 and 2.5.
+// Vulkan's bounds: div 3, sqrt 5, inverse_sqrt 2, exp2 3 + 2|x| at 0, 1, -1 and 2.5.
 const Case case_table[] = {
     make_case("add_u", Op::add, U1, {U1, U1}, add_u),
     make_case("add_u4", Op::add, U4, {U4, U4}, add_u4),

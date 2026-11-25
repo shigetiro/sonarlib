@@ -1,4 +1,4 @@
-# The first run of a profile-guided build's training (cmake/SonarProfile.cmake, M6 step 16r):
+# The first run of a profile-guided build's training (cmake/SonarProfile.cmake):
 #   cmake -DDIR=<SONAR_PROFILE_DIR> -P profile_reset.cmake
 # Removes every count file under DIR, GCC's .gcda and Clang's .profraw, which the runs before the training wrote: the
 # build's own tools as it builds, other tests, an earlier training. A GENERATE build adds each run's counts to those

@@ -1,7 +1,7 @@
-"""The SDK functions a port's game calls that its glue does not define (docs/steps/pso-6.md; decisions.md D53).
+"""The SDK functions a port's game calls that its glue does not define.
 
 The SDK's functions are the global functions of symbols.txt in the units the manifest's [sdk] units take; those in
-the units [sdk] later takes are left for a later step. The game is the units the port compiles that are not the SDK's,
+the units [sdk] later takes are left out. The game is the units the port compiles that are not the SDK's,
 and a call is a use of the function's name in their sources, outside comments and literals, or of a macro that a
 header in the decompilation's include roots defines on it (OSAlloc for OSAllocFromHeap). The glue's functions are the
 global symbols its libraries or objects define, by nm."""

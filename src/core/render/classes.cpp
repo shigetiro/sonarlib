@@ -41,7 +41,7 @@ constexpr FlagName flag_names[] = {{"static", SL_DRAW_STATIC},
 constexpr uint32_t rule_flags = SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS |
                                 SL_DRAW_REFLECTIVE | SL_DRAW_GIVES_LIGHT;
 
-// Thresholds (rendering.md, Scene understanding).
+// Thresholds.
 constexpr float flat_ratio = 0.1f;       // smallest side under a tenth of the largest
 constexpr float level_cosine = 0.9063f;  // the flat side's normal within 25 degrees of +Y
 constexpr float moved_distance = 1e-3f;  // a translation that changed by more moved
@@ -1142,7 +1142,7 @@ void Classes::classify(Frame& f, Resources& r) {
         };
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
-        // the model takes for a shadow (step 17j).
+        // the model takes for a shadow.
         if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW && !(shown_luminance(shown()) > 0.5f)) {
             f.draw_ok[i] = 0;
             ++blobs_hidden;

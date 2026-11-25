@@ -1,9 +1,9 @@
 // The overlay's GPU renderer drawing into an offscreen target, as it draws over a swapchain image: the viewport
 // scaled to the target, vertex colors, premultiplied alpha blending as RmlUi's colors are, clip rectangles, whole and
 // partial texture updates, textures resized under their id, unknown and destroyed textures, and every object released;
-// and ui-4's effects, streams made by hand: clip masks, transforms, layers composited with filters, gradients, the
+// and RmlUi's effects, streams made by hand: clip masks, transforms, layers composited with filters, gradients, the
 // canvas a stream reading the base gets, baked spans, and the effects' textures made only when used.
-// Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips (validation.md, gpu tier).
+// Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include <gpu/device.hpp>
 
 #include "render/ui_renderer.hpp"
@@ -275,7 +275,7 @@ TEST_CASE("gpu: the overlay's renderer grows its buffers for larger frames") {
     device->destroy();
 }
 
-// ---- Effects (ui-4) ------------------------------------------------------------------------------------------------
+// ---- Effects -------------------------------------------------------------------------------------------------------
 
 namespace {
 
@@ -856,7 +856,7 @@ TEST_CASE("gpu: the overlay's renderer holds the effects' textures only while fr
 }
 
 TEST_CASE("gpu: the overlay's renderer draws a kept stream again to the same pixels") {
-    // ui-5's HUD between its changes: the overlay hands the renderer the stream it drew last, its bakes done, and the
+    // The HUD between its changes: the overlay hands the renderer the stream it drew last, its bakes done, and the
     // window's image under it changes or not. The HUD's shape: the base blurred within its box, a panel over it, and a
     // baked span's texture drawn in it.
     Fixture f;

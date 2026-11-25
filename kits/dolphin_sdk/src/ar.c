@@ -1,10 +1,10 @@
-/* The SDK libraries AR and ARQ, the auxiliary memory and its DMA queue, under their own names (decisions.md D53).
-   ARAM is host memory of the desc's aram_size, allocated at the first ARInit, and ARAlloc hands it out from the
-   bottom of the user area up, as the SDK's stack allocator did; addresses in it stay the console's offsets, and main
-   memory's are the host's. An ARQ request copies at once, inside ARQPostRequest, and its callback runs in interrupt
-   context after ARQPostRequest returns, the high-priority requests' before the low ones', as the console's DMA
-   interrupt delivered them. Without core os there is no interrupt context, and the callback runs before
-   ARQPostRequest returns. ARQRemoveRequest takes back a request whose callback has not run. */
+/* The SDK libraries AR and ARQ, the auxiliary memory and its DMA queue, under their own names. ARAM is host memory of
+   the desc's aram_size, allocated at the first ARInit, and ARAlloc hands it out from the bottom of the user area up, as
+   the SDK's stack allocator did; addresses in it stay the console's offsets, and main memory's are the host's. An ARQ
+   request copies at once, inside ARQPostRequest, and its callback runs in interrupt context after ARQPostRequest
+   returns, the high-priority requests' before the low ones', as the console's DMA interrupt delivered them. Without
+   core os there is no interrupt context, and the callback runs before ARQPostRequest returns. ARQRemoveRequest takes
+   back a request whose callback has not run. */
 #include "internal.h"
 
 #include <sonar/os.h>

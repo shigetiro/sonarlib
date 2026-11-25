@@ -1,7 +1,7 @@
-// The built-in shaders' exact float paths (M6 step 16c): in the SPIR-V of every mesh and particle vertex shader, every
-// combiner fragment shader and the blend's four compute shaders (steps 16e and 16j), each float add, subtract,
-// multiply, divide and vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is
-// left, as drivers fuse those even when they are marked; the combiner fragments and the blend write no FMix.
+// The built-in shaders' exact float paths: in the SPIR-V of every mesh and particle vertex shader, every combiner
+// fragment shader and the blend's four compute shaders, each float add, subtract, multiply, divide and
+// vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is left, as drivers fuse
+// those even when they are marked; the combiner fragments and the blend write no FMix.
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"

@@ -1,4 +1,4 @@
-// The basic synthetic scenes (roadmap.md, M2): fixed-function draws through the native API. Each covers one part of
+// The basic synthetic scenes: fixed-function draws through the native API. Each covers one part of
 // the GPU sink that must look the same on every backend.
 #include "scene.hpp"
 

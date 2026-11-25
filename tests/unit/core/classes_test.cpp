@@ -1,6 +1,6 @@
-// The scene's classes (render/classes.hpp; rendering.md, Scene understanding; step 17h): each source of a draw's
-// class in order, the analysis across ticks, rule files, the cost while not wanted and hidden classes, through the
-// null sink, from a user directory each case makes below the build directory.
+// The scene's classes (render/classes.hpp): each source of a draw's class in order, the analysis across ticks, rule
+// files, the cost while not wanted and hidden classes, through the null sink, from a user directory each case makes
+// below the build directory.
 #include "render/classes.hpp"
 #include "render/frame.hpp"
 #include "render/lights.hpp"
@@ -1340,10 +1340,10 @@ void check_lights(const sl_frame* f, const WantLight* want, size_t count, const 
 #define CHECK_LIGHTS(f, want) check_lights((f), (want), sizeof(want) / sizeof((want)[0]), __FILE__, __LINE__)
 
 TEST_CASE("what gives light") {
-    // docs/steps/m6-17i.md, Lights added: the model's additive effects, the kit's flag and the rules' +gives_light,
-    // each light at its box's center by its draw's first transform, its color the rule's or the one its draw shows
-    // (the next case), its reach the rule's or four times its box's largest side by its transform's scale; the
-    // nearest max_given_lights to the camera of the first view of the world kept.
+    // The model's additive effects, the kit's flag and the rules' +gives_light, each light at its box's center by its
+    // draw's first transform, its color the rule's or the one its draw shows (the next case), its reach the rule's or
+    // four times its box's largest side by its transform's scale; the nearest max_given_lights to the camera of the
+    // first view of the world kept.
     Scene scene("classes_lights");
     scene.rules("GAFE01/lights.txt", "tex_lamp world +gives_light\n"
                                      "tex_red world +gives_light light=FF0000 reach=3\n"
@@ -1490,9 +1490,9 @@ TEST_CASE("what gives light") {
 }
 
 TEST_CASE("the color a draw shows") {
-    // docs/steps/m6-17i.md, Lights added: a light no rule colors takes the color its draw shows, its combiner run once
-    // at its textures' means, scaled as its blend scales the source. A house's window in Animal Crossing glows while
-    // the house's light is on: its color REG1's, its alpha its texture's times REG0's, which is 0 while it is off.
+    // A light no rule colors takes the color its draw shows, its combiner run once at its textures' means, scaled as
+    // its blend scales the source. A house's window in Animal Crossing glows while the house's light is on: its color
+    // REG1's, its alpha its texture's times REG0's, which is 0 while it is off.
     using sonar::render::light_color_set;
     using sonar::render::Material;
     using sonar::render::shown_light;
@@ -1550,8 +1550,8 @@ TEST_CASE("the color a draw shows") {
     CHECK_EQ(shown_light(plain, d, &lamp, 1), light_color_set | 0x646400u);
 }
 TEST_CASE("nothing is done while lighting is off") {
-    // docs/steps/m6-17i.md, Off costs nothing: while the sink adds no lights, no texture's mean is taken and no
-    // frame keeps lights; while it does, the frame's hash is as it was.
+    // While the sink adds no lights, no texture's mean is taken and no frame keeps lights; while it does, the frame's
+    // hash is as it was.
     Scene scene("classes_lights_off");
     const sl_mesh unshaped_cube = make_mesh(cube_desc());
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
@@ -1616,10 +1616,10 @@ TEST_CASE("nothing is done while lighting is off") {
 }
 
 TEST_CASE("the blob shadows hidden") {
-    // docs/steps/m6-17j.md, The blob shadows: while the GPU sink draws shadows, the classes are wanted and a blob
-    // shadow's draw is hidden, but for one whose shown color is bright, a luminance above one half: a glow the model
-    // takes for a shadow. One whose texture has no means, made before, is hidden. The user's mask is not changed, and
-    // the frame's hash is the same; with shadows off, nothing is hidden.
+    // While the GPU sink draws shadows, the classes are wanted and a blob shadow's draw is hidden, but for one whose
+    // shown color is bright, a luminance above one half: a glow the model takes for a shadow. One whose texture has no
+    // means, made before, is hidden. The user's mask is not changed, and the frame's hash is the same; with shadows
+    // off, nothing is hidden.
     using sonar::render::shown_luminance;
     CHECK_EQ(shown_luminance(0), 0.0f);
     CHECK_EQ(shown_luminance(sonar::render::light_color_set | 0xFFFFFFu), 1.0f);

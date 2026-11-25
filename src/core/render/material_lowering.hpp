@@ -1,8 +1,8 @@
-// The lowering of classic materials (rendering.md, Classic materials' shaders; docs/steps/m6-16c.md): a material's
-// record and a pipeline's variant become a vertex and a fragment program of the material IR, written to SPIR-V. The
-// programs do what the general shaders do for that record (mesh_combiner.frag.hlsl, mesh.hlsli, particles.hlsli),
-// operation for operation, with what the record fixes made code and what a draw gives read from the same records
-// rows. Float operations are never folded or reordered, so a native draw's pixels are the general shader's.
+// The lowering of classic materials: a material's record and a pipeline's variant become a vertex and a fragment
+// program of the material IR, written to SPIR-V. The programs do what the general shaders do for that record
+// (mesh_combiner.frag.hlsl, mesh.hlsli, particles.hlsli), operation for operation, with what the record fixes made code
+// and what a draw gives read from the same records rows. Float operations are never folded or reordered, so a native
+// draw's pixels are the general shader's.
 //
 // Threads. lower_material is a pure function, safe on any thread for its own objects.
 #pragma once
@@ -74,24 +74,24 @@ struct ShaderVariant {
     bool points;    // a point list's, whose vertex writes its point size
     bool gradients; // every read by its gradients: a draw whose textures' biases pass ±2 (gpu_sink.cpp)
     // The combiner, fog and alpha test in floats from 0 to 1 where floats_fit() takes the record; GX's 8-bit steps
-    // otherwise, and where this is false (docs/steps/m6-16p.md).
+    // otherwise, and where this is false.
     bool floats;
-    // With a cover on the main target, what the draw marks in it (rendering.md, Main target): a fragment output
-    // after the color, motion and depth color of (1 - z, the share), which a cover_none variant does not have.
+    // With a cover on the main target, what the draw marks in it: a fragment output after the color, motion and depth
+    // color of (1 - z, the share), which a cover_none variant does not have.
     uint8_t cover;
-    // Where a material's channels are lit (docs/steps/m6-17i.md): 0 at its vertices; lighting_pixels at each pixel,
-    // by the game's lights; lighting_added at each pixel, by the game's lights and the lights core adds. A mesh's,
-    // whose material lights a channel or, with made normals and added lights, has one; a particle's stays 0.
+    // Where a material's channels are lit: 0 at its vertices; lighting_pixels at each pixel, by the game's lights;
+    // lighting_added at each pixel, by the game's lights and the lights core adds. A mesh's, whose material lights a
+    // channel or, with made normals and added lights, has one; a particle's stays 0.
     uint8_t lighting;
-    // Location 12 read from the mesh's made normals rather than its own (m6-17i.md, Normals made).
+    // Location 12 read from the mesh's made normals rather than its own.
     bool made_normals;
-    // A shadow caster's programs (docs/steps/m6-17j.md): its position the light's clip in a cascade, the four rows
-    // of vertex uniform slot 0 times the draw's own clip; and no fragment output, the alpha test's discards alone. A
-    // mesh's whose material does not write its depth.
+    // A shadow caster's programs: its position the light's clip in a cascade, the four rows of vertex uniform slot 0
+    // times the draw's own clip; and no fragment output, the alpha test's discards alone. A mesh's whose material does
+    // not write its depth.
     bool caster;
-    // A receiver's level of shadows, 1 to 3 (m6-17j.md), where its channels are lit per pixel: the key light's share
-    // darkened where the maps at texture slot 8, after the material's 8, shadow it, its cascades in fragment uniform
-    // slot 0 (shadows.hpp, ShadowUniforms). 0: none.
+    // A receiver's level of shadows, 1 to 3, where its channels are lit per pixel: the key light's share darkened where
+    // the maps at texture slot 8, after the material's 8, shadow it, its cascades in fragment uniform slot 0
+    // (shadows.hpp, ShadowUniforms). 0: none.
     uint8_t shadows;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };

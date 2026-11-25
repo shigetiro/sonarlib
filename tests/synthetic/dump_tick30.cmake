@@ -1,5 +1,5 @@
-# State dumps on the tick30 example (validation.md, Determinism): two runs dump the same tick and compare equal, and
-# a run with a planted divergence is reported by the name of the variable it changed.
+# State dumps on the tick30 example: two runs dump the same tick and compare equal, and a run with a planted
+# divergence is reported by the name of the variable it changed.
 #
 # cmake -DTICK30=<exe> -DCOMPARE=<sl-dump-compare> -DWORK_DIR=<dir> -P dump_tick30.cmake
 

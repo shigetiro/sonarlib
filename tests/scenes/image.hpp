@@ -1,5 +1,5 @@
-// Images for the scene tests (validation.md, Synthetic scenes): RGBA, 8 bits per channel, rows from the top, read
-// and written as PNG through SDL. Goldens are PNGs so a person can review them.
+// Images for the scene tests: RGBA, 8 bits per channel, rows from the top, read and written as PNG through SDL.
+// Goldens are PNGs so a person can review them.
 #pragma once
 
 #include <cstdint>

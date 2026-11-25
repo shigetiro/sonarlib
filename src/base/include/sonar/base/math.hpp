@@ -1,7 +1,7 @@
 // C++ math over the layouts in math.h: vectors, quaternions, affine and 4x4 matrices, and the decomposed transform
-// blend that presentation uses between ticks (time-and-interpolation.md, Interpolation). Each type derives from its
-// C struct and adds no members, so it has the C layout, and a Mat34 passes to a C function taking `const sl_mat34*`
-// as it is. Conventions are the GameCube's: column vectors, p' = M * p, matrices row-major, angles in radians.
+// blend that presentation uses between ticks. Each type derives from its C struct and adds no members, so it has the C
+// layout, and a Mat34 passes to a C function taking `const sl_mat34*` as it is. Conventions are the GameCube's: column
+// vectors, p' = M * p, matrices row-major, angles in radians.
 // Quaternion products compose like matrices: rotate(a * b, v) == rotate(a, rotate(b, v)).
 // Every function here is pure and may be called from any thread.
 #ifndef SONAR_BASE_MATH_HPP
@@ -189,12 +189,12 @@ inline Quat Quat::from_axis_angle(const Vec3& axis, float radians) {
 
 // ---- The rotation blend ---------------------------------------------------------------------------------------
 //
-// slerp and nlerp are built from adds, multiplies, and correctly rounded square roots and divisions, with no libm
-// call, so every host gives the same bits (decisions.md D27). They come in two parts:
+// slerp and nlerp are built from adds, multiplies, and correctly rounded square roots and divisions, with no libm call,
+// so every host gives the same bits. They come in two parts:
 // - slerp_pair: what depends on the two rotations alone, once a pair of frames;
 // - slerp_at: what depends on t, adds and multiplies only, so the GPU's blend between ticks (shaders/blend.hlsli)
 //   gives the same bits from the same pair, written in the same order.
-// The result is within 2 ulps of 1 of a double-precision slerp, as libm's was (tests/unit/base/math_test.cpp).
+// The result is within 2 ulps of 1 of a double-precision slerp (tests/unit/base/math_test.cpp).
 
 // sin(x) for x in [0, pi/2], by its Taylor polynomial to x^13: within 1 ulp of 1.
 constexpr float blend_sin(float x) {

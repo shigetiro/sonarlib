@@ -1,5 +1,5 @@
-// Dynamic shadows on the CPU (render/shadows.hpp; rendering.md, Shadows; step 17j): the key light's choice, and the
-// cascades' splits, sizes and snapping, with the matrices the GPU sink pushes from them.
+// Dynamic shadows on the CPU (render/shadows.hpp): the key light's choice, and the cascades' splits, sizes and
+// snapping, with the matrices the GPU sink pushes from them.
 #include "render/shadows.hpp"
 
 #include <sonar/render.h>

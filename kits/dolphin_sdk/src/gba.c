@@ -1,6 +1,6 @@
-/* The SDK library GBA, the Game Boy Advance link, under its own names (decisions.md D53). No Game Boy Advance is on
-   any channel, as SI's probes say: GBAGetProcessStatus finds nothing in progress, and GBAJoyBootAsync checks its
-   arguments as the SDK's does, then finds no GBA to boot and never calls its callback. */
+/* The SDK library GBA, the Game Boy Advance link, under its own names. No Game Boy Advance is on any channel, as SI's
+   probes say: GBAGetProcessStatus finds nothing in progress, and GBAJoyBootAsync checks its arguments as the SDK's
+   does, then finds no GBA to boot and never calls its callback. */
 #include "internal.h"
 
 #include <stddef.h>

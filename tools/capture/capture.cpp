@@ -59,8 +59,7 @@ constexpr std::string_view usage =
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
-// The settings every run gives Dolphin, so a run is the console's as Dolphin plays it, at 1x with enhancements off
-// (roadmap.md, M6 step 6n, Dolphin's settings).
+// The settings every run gives Dolphin, so a run is the console's as Dolphin plays it, at 1x with enhancements off.
 constexpr const char* dolphin_settings[] = {
     "Dolphin.DSP.Backend=No Audio Output",
     "Dolphin.Core.EnableCustomRTC=True",

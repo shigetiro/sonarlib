@@ -1,5 +1,4 @@
-# The Dolphin SDK's video library on the runtime's retrace clock (decisions.md D44). Depends on core only
-# (architecture.md rule 4).
+# The Dolphin SDK's video library on the runtime's retrace clock. Depends on core only.
 add_library(sonar_kit_vi STATIC src/vi.cpp)
 add_library(sonar::kit_vi ALIAS sonar_kit_vi)
 target_include_directories(sonar_kit_vi PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

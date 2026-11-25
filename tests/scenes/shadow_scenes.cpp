@@ -198,7 +198,10 @@ static void sl_scene_shadows() {
             Mat34::from_translation(Vec3{toward.x / length * 1e5f, toward.y / length * 1e5f, toward.z / length * 1e5f});
         const sl_xform key_xf = sl_xform_set(f, 0xB00u, &key_at, 0);
         REQUIRE(key_xf.id != 0);
-        const sl_light_desc key_desc = {key_xf, {255, 242, 214, 255}, {1, 0, 0}, {1, 0, 0}};
+        const sl_light_desc key_desc = {.xform = key_xf,
+                                        .color = {255, 242, 214, 255},
+                                        .angle_attenuation = {1, 0, 0},
+                                        .distance_attenuation = {1, 0, 0}};
         const sl_light key = sl_frame_light(f, &key_desc);
         REQUIRE(key.id != 0);
 

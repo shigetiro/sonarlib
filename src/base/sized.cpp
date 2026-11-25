@@ -34,6 +34,8 @@ const void* sl_sized_read(const void* in, void* scratch, size_t first, size_t fu
     }
     std::memcpy(scratch, in, size);
     std::memset(static_cast<unsigned char*>(scratch) + size, 0, full - size);
+    const auto whole = static_cast<uint32_t>(full);
+    std::memcpy(scratch, &whole, sizeof whole);
     return scratch;
 }
 

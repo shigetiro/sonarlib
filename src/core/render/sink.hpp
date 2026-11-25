@@ -159,7 +159,14 @@ struct TextureDetail {
 };
 
 // sl_effects_tuning's defaults (render.h).
-inline constexpr sl_effects_tuning default_effects_tuning = {0.6f, 0.2f, 0.6f, 1.5f, 0.04f, 1.0f, 0.5f, 0.3f};
+inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 0.6f,
+                                                             .bloom_knee = 0.2f,
+                                                             .bloom_subtle = 0.6f,
+                                                             .bloom_strong = 1.5f,
+                                                             .occlusion_radius = 0.04f,
+                                                             .occlusion_strength = 1.0f,
+                                                             .occlusion_fade = 0.5f,
+                                                             .bloom_faint = 0.3f};
 
 // The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0
 // replaced by its default.

@@ -90,6 +90,7 @@ typedef enum sl_primitive {
    of the four, its position, normal, binormal and tangent taken to world space by it. Joints in another format, or on
    lines or points, make the desc invalid. Weights are ignored. */
 typedef struct sl_mesh_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_mesh_desc); /* in C: SL_SIZE(sl_mesh_desc) */
     uint32_t vertex_count;
     uint32_t vertex_stride; /* bytes; at least the end of every attribute */
     const sl_vertex_attribute* attributes;
@@ -166,6 +167,7 @@ typedef enum sl_depth_compare {
 /* A material: blend, cull and depth state, and where the fragment's color comes from: the fixed function described at
    sl_draw_desc or, when combiner is not NULL, a classic material's combiner. */
 typedef struct sl_material_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_material_desc); /* in C: SL_SIZE(sl_material_desc) */
     sl_blend blend;
     sl_cull cull;
     uint32_t flags; /* SL_MATERIAL_* */
@@ -203,6 +205,7 @@ typedef enum sl_texture_format {
    each side, rounded down to at least 1, and a BC level is whole blocks, so its rows and columns round up to a
    multiple of 4. */
 typedef struct sl_texture_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_texture_desc); /* in C: SL_SIZE(sl_texture_desc) */
     uint32_t width, height; /* in texels, 1 to 16384 */
     sl_texture_format format;
     uint32_t mip_count; /* levels, at most down to 1 x 1; 0 or 1: one level */

@@ -29,6 +29,7 @@ SL_API sl_result sl_render_present(float alpha);
 SL_API uint64_t sl_render_frame_hash(void);
 
 typedef struct sl_render_stats {
+    uint32_t struct_size SL_SIZE_INIT(sl_render_stats); /* in C: SL_SIZE(sl_render_stats) */
     uint64_t frames_submitted;
     uint64_t frames_presented;
     uint64_t frames_invalid; /* submitted frames with at least one problem */
@@ -150,8 +151,9 @@ typedef struct sl_render_stats {
     uint64_t blob_shadows_hidden;
 } sl_render_stats;
 
-/* Counters since sl_render_init. Zeroed while stopped. Any thread. */
-SL_API void sl_render_get_stats(sl_render_stats* out);
+/* The counters since sl_render_init. While stopped, zeros and SL_ERROR_NOT_INITIALIZED; SL_ERROR_INVALID_ARGUMENT for
+   a NULL out. Any thread. */
+SL_API sl_result sl_render_get_stats(sl_render_stats* out);
 
 /* The GPU sink's main target in pixels, sl_target_layout's target_width and target_height: its logical size, widened
    to the display's aspect ratio (sonar.video.widescreen, window.h), times the render scale, or a followed window's box
@@ -171,6 +173,7 @@ SL_API sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height);
      ceiling, at drawn_width / (width + added_columns) pixels a logical column and drawn_height / height a row. It
      begins added_columns / 2 * drawn_width / (width + added_columns) pixels from the left edge. */
 typedef struct sl_target_layout {
+    uint32_t struct_size SL_SIZE_INIT(sl_target_layout); /* in C: SL_SIZE(sl_target_layout) */
     uint32_t width, height; /* the logical size */
     /* The logical columns the display adds (sl_render_desc's aspect, or the bound window followed), half on each side:
        an even number, 0 at the logical ratio. */

@@ -154,8 +154,7 @@ static const float quad_vertices[4][3] = {
 static const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
 
 static sl_result start_render(sl_mesh* quad, sl_material* flat) {
-    sl_render_desc desc;
-    memset(&desc, 0, sizeof desc);
+    sl_render_desc desc = {SL_SIZE(sl_render_desc)};
     desc.max_views = 1;
     desc.max_draws = TICK30_BALLS + 1;
     desc.max_xforms = TICK30_BALLS + 1;
@@ -164,8 +163,7 @@ static sl_result start_render(sl_mesh* quad, sl_material* flat) {
     if (result != SL_OK)
         return result;
     const sl_vertex_attribute position = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
-    sl_mesh_desc mesh;
-    memset(&mesh, 0, sizeof mesh);
+    sl_mesh_desc mesh = {SL_SIZE(sl_mesh_desc)};
     mesh.vertex_count = 4;
     mesh.vertex_stride = sizeof quad_vertices[0];
     mesh.attributes = &position;
@@ -175,8 +173,7 @@ static sl_result start_render(sl_mesh* quad, sl_material* flat) {
     mesh.vertices = quad_vertices;
     mesh.indices = quad_indices;
     mesh.debug_name = "quad";
-    sl_material_desc material;
-    memset(&material, 0, sizeof material);
+    sl_material_desc material = {SL_SIZE(sl_material_desc)};
     material.cull = SL_CULL_NONE;
     material.flags = SL_MATERIAL_UNLIT;
     material.debug_name = "flat";
@@ -189,8 +186,7 @@ static void draw_body(sl_frame* frame, sl_view view, sl_mesh quad, sl_material f
                       sl_vec4 color) {
     const sl_mat34 world = {{{1.0f, 0.0f, 0.0f, b->x}, {0.0f, 1.0f, 0.0f, b->y}, {0.0f, 0.0f, 1.0f, 0.0f}}};
     const sl_xform xform = sl_xform_set(frame, id, &world, 0);
-    sl_draw_desc draw;
-    memset(&draw, 0, sizeof draw);
+    sl_draw_desc draw = {SL_SIZE(sl_draw_desc)};
     draw.mesh = quad;
     draw.material = flat;
     draw.xforms = &xform;
@@ -206,8 +202,7 @@ static uint64_t record_frame(sl_mesh quad, sl_material flat) {
     if (!frame)
         return 0;
     /* The arena from above, x -22 to 22 and y -2 to 22, in an orthographic camera. */
-    sl_view_desc desc;
-    memset(&desc, 0, sizeof desc);
+    sl_view_desc desc = {SL_SIZE(sl_view_desc)};
     desc.camera.view = (sl_mat34){{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}};
     desc.camera.projection = (sl_mat44){{{1.0f / 22.0f, 0.0f, 0.0f, 0.0f},
                                          {0.0f, 1.0f / 12.0f, 0.0f, -10.0f / 12.0f},
@@ -404,7 +399,7 @@ sl_result tick30_run(const tick30_options* options, tick30_result* result) {
     }
     if (status == SL_OK && options->record)
         status = sl_input_record_stop();
-    sl_render_stats stats;
+    sl_render_stats stats = {SL_SIZE(sl_render_stats)};
     sl_render_get_stats(&stats);
     result->render_problems = (uint32_t)(stats.problems + stats.overflows);
     sl_mesh_release(c->quad);

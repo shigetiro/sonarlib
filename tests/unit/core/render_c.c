@@ -19,16 +19,16 @@ int sl_test_render_c(void) {
     if (sl_init(&init) != SL_OK)
         return 1;
     /* A sink C can store in the enum, but C++ cannot. */
-    sl_render_desc unknown = {.sink = (sl_render_sink)77};
-    sl_render_desc desc = {.max_draws = 8, .flags = SL_RENDER_HASH_FRAMES};
+    sl_render_desc unknown = {SL_SIZE(sl_render_desc), .sink = (sl_render_sink)77};
+    sl_render_desc desc = {SL_SIZE(sl_render_desc), .max_draws = 8, .flags = SL_RENDER_HASH_FRAMES};
     if (sl_render_init(&unknown) != SL_ERROR_INVALID_ARGUMENT || sl_render_init(&desc) != SL_OK) {
         sl_shutdown();
         return 3;
     }
 
     const sl_vertex_attribute position = {.semantic = SL_VERTEX_POSITION, .format = SL_VERTEX_FLOAT3, .offset = 0};
-    sl_mesh_desc mesh_desc = {
-        .vertex_count = 3, .vertex_stride = 12, .attributes = &position, .attribute_count = 1, .debug_name = "tri"};
+    sl_mesh_desc mesh_desc = {SL_SIZE(sl_mesh_desc),   .vertex_count = 3,    .vertex_stride = 12,
+                              .attributes = &position, .attribute_count = 1, .debug_name = "tri"};
     /* One stage that passes the konst color through: d = KONST, with a, b and c zero. */
     sl_combiner_desc combiner = {
         .stage_count = 1,
@@ -40,7 +40,8 @@ int sl_test_render_c(void) {
                     .konst_alpha = SL_KCSEL_K0_A}},
         .swap = {{0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}}};
     sl_combiner_params params = {.konst = {{300, -2, 0, 255}}};
-    sl_material_desc material_desc = {.blend = SL_BLEND_OPAQUE, .debug_name = "flat", .combiner = &combiner};
+    sl_material_desc material_desc = {SL_SIZE(sl_material_desc), .blend = SL_BLEND_OPAQUE, .debug_name = "flat",
+                                      .combiner = &combiner};
     /* The resources made in a hold, nested, as outside one. */
     sl_render_hold_begin();
     sl_render_hold_begin();
@@ -49,10 +50,11 @@ int sl_test_render_c(void) {
     sl_material material = sl_material_create(&material_desc);
     sl_render_hold_end();
     const unsigned char texels[4] = {255, 128, 0, 255};
-    sl_texture_desc texture_desc = {.width = 1, .height = 1, .format = SL_TEXTURE_RGBA8, .data = texels};
+    sl_texture_desc texture_desc = {SL_SIZE(sl_texture_desc), .width = 1, .height = 1, .format = SL_TEXTURE_RGBA8,
+                                    .data = texels};
     sl_texture texture = sl_texture_create(&texture_desc);
-    sl_texture_desc target_desc = {
-        .width = 32, .height = 32, .format = SL_TEXTURE_RGBA8, .flags = SL_TEXTURE_COPY_TARGET};
+    sl_texture_desc target_desc = {SL_SIZE(sl_texture_desc), .width = 32, .height = 32, .format = SL_TEXTURE_RGBA8,
+                                   .flags = SL_TEXTURE_COPY_TARGET};
     sl_texture target = sl_texture_create(&target_desc);
     sl_texture_binding binding = {
         .texture = texture,
@@ -63,7 +65,8 @@ int sl_test_render_c(void) {
              SL_ID(1, 0) != SL_ID(1, 1) && SL_ID(1, 0) != SL_ID(2, 0);
     for (int n = 1; n <= 2; ++n) {
         sl_frame* frame = sl_frame_begin();
-        sl_view_desc view_desc = {.camera = {.view = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
+        sl_view_desc view_desc = {SL_SIZE(sl_view_desc),
+                                  .camera = {.view = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}},
                                              .projection = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}}},
                                   .viewport = {0, 0, 320, 240, 0, 1}};
         sl_view view = sl_frame_view(frame, &view_desc);
@@ -74,28 +77,23 @@ int sl_test_render_c(void) {
         sl_mat34 normal = {{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}};
         ok = ok && sl_xform_set_normal(frame, joint, &normal) == SL_OK;
         sl_owner_end(frame);
-        sl_draw_desc draw = {.mesh = mesh,
-                             .material = material,
-                             .xforms = &xform,
-                             .xform_count = 1,
-                             .color = {1, 1, 1, 1},
-                             .textures = &binding,
-                             .texture_count = 1,
-                             .combiner_params = &params};
-        sl_copy_desc copy = {.view = view,
-                             .source = {0, 0, 64, 64},
-                             .texture = target,
-                             .format = SL_COPY_RA8,
-                             .flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_FILTER,
-                             .filter = {16, 32, 16}};
+        sl_draw_desc draw = {SL_SIZE(sl_draw_desc), .mesh = mesh,       .material = material,
+                             .xforms = &xform,      .xform_count = 1,   .color = {1, 1, 1, 1},
+                             .textures = &binding,  .texture_count = 1, .combiner_params = &params};
+        sl_copy_desc copy = {
+            SL_SIZE(sl_copy_desc),    .view = view,
+            .source = {0, 0, 64, 64}, .texture = target,
+            .format = SL_COPY_RA8,    .flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_FILTER,
+            .filter = {16, 32, 16}};
         ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 &&
              sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_OK &&
              sl_frame_submit(frame) == SL_OK;
     }
     sl_resolved_frame resolved;
     memset(&resolved, 0, sizeof resolved);
-    sl_render_stats stats;
-    sl_render_get_stats(&stats);
+    sl_render_stats stats = {SL_SIZE(sl_render_stats)};
+    sl_render_stats unsized = {0};
+    ok = ok && sl_render_get_stats(&unsized) == SL_ERROR_INVALID_ARGUMENT && sl_render_get_stats(&stats) == SL_OK;
     ok = ok && sl_render_present_resolved(0.5f, &resolved) == SL_OK && resolved.serial == 2 &&
          resolved.previous_serial == 1 && resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
          fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
@@ -111,15 +109,15 @@ int sl_test_render_c(void) {
 
     /* A wrap mode and anchors C can store in the enums, but C++ cannot: the sink reports them at submit. */
     sl_frame* frame = sl_frame_begin();
-    sl_view_desc view_desc = {.viewport = {0, 0, 320, 240, 0, 1}};
+    sl_view_desc view_desc = {SL_SIZE(sl_view_desc), .viewport = {0, 0, 320, 240, 0, 1}};
     sl_view view = sl_frame_view(frame, &view_desc);
     view_desc.anchor = (sl_anchor)4;
     sl_frame_view(frame, &view_desc);
     binding.sampler.wrap_u = (sl_wrap)9;
-    sl_draw_desc draw = {
-        .mesh = mesh, .material = material, .textures = &binding, .texture_count = 1, .anchor = (sl_anchor)4};
+    sl_draw_desc draw = {SL_SIZE(sl_draw_desc), .mesh = mesh,       .material = material,
+                         .textures = &binding,  .texture_count = 1, .anchor = (sl_anchor)4};
     /* And a copy format no GX has, refused as it is recorded. */
-    sl_copy_desc copy = {.view = view, .texture = target, .format = (sl_copy_format)99};
+    sl_copy_desc copy = {SL_SIZE(sl_copy_desc), .view = view, .texture = target, .format = (sl_copy_format)99};
     ok = ok && sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_ERROR_INVALID_ARGUMENT &&
          sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
@@ -136,17 +134,19 @@ int sl_test_render_c(void) {
 
     /* A model of the triangle, and two instances of it by one joint: the second skips its only section. */
     sl_model_section section = {.mesh = 0, .material = material, .color = {1, 1, 1, 1}, .cls = SL_DRAW_CLASS_WORLD};
-    sl_model_desc model_desc = {
-        .meshes = &mesh, .mesh_count = 1, .sections = &section, .section_count = 1, .joint_count = 1};
+    sl_model_desc model_desc = {SL_SIZE(sl_model_desc), .meshes = &mesh,    .mesh_count = 1,
+                                .sections = &section,   .section_count = 1, .joint_count = 1};
     sl_model model = sl_model_create(&model_desc);
     frame = sl_frame_begin();
-    sl_view_desc model_view = {.viewport = {0, 0, 320, 240, 0, 1}};
+    sl_view_desc model_view = {SL_SIZE(sl_view_desc), .viewport = {0, 0, 320, 240, 0, 1}};
     view = sl_frame_view(frame, &model_view);
     sl_mat34 world = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
     sl_xform joint = sl_xform_set(frame, 7, &world, 0);
     sl_instance_section skip = {.flags = SL_INSTANCE_SECTION_SKIP};
-    sl_instance_desc instance = {.model = model, .joints = &joint, .joint_count = 1, .id = SL_ID(3, 0)};
-    sl_instance_desc skipped = {.model = model, .joints = &joint, .joint_count = 1, .sections = &skip};
+    sl_instance_desc instance = {SL_SIZE(sl_instance_desc), .model = model, .joints = &joint, .joint_count = 1,
+                                 .id = SL_ID(3, 0)};
+    sl_instance_desc skipped = {SL_SIZE(sl_instance_desc), .model = model, .joints = &joint, .joint_count = 1,
+                                .sections = &skip};
     ok = ok && model.id != 0 && frame && sl_frame_instance(frame, view, &instance) == SL_OK &&
          sl_frame_instance(frame, view, &skipped) == SL_OK && sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
@@ -155,7 +155,7 @@ int sl_test_render_c(void) {
          resolved.draws[0].desc.xforms[0].id == joint.id;
     sl_model_release(model);
     /* The effects: the null sink draws none, and a tuning is refused out of range first. */
-    sl_effects_tuning tuning = {.bloom_threshold = 0.7f, .occlusion_radius = 0.5f};
+    sl_effects_tuning tuning = {SL_SIZE(sl_effects_tuning), .bloom_threshold = 0.7f, .occlusion_radius = 0.5f};
     ok = ok && sl_render_set_bloom((sl_bloom)77) == SL_ERROR_INVALID_ARGUMENT &&
          sl_render_set_bloom(SL_BLOOM_SUBTLE) == SL_ERROR_UNSUPPORTED &&
          sl_render_set_ambient_occlusion(1) == SL_ERROR_UNSUPPORTED &&

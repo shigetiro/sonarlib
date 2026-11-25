@@ -5,6 +5,7 @@
 
 #include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/base/vector.hpp>
 
 #include <cstddef>
@@ -89,7 +90,8 @@ void sl_material_cache_destroy(sl_material_cache* cache) {
 }
 
 sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_desc* desc) {
-    if (!cache || !desc)
+    sl_material_desc scratch;
+    if (!cache || !desc || !(desc = SL_SIZED_READ(sl_material_desc, desc, &scratch)))
         return {};
     CachedMaterial entry;
     make_key(*desc, entry.key);

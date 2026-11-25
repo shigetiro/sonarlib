@@ -59,6 +59,7 @@ typedef enum sl_sharpen {
    sharpen and sharpness, window.h). Zeroed: no antialiasing, bilinear,
    no sharpening. */
 typedef struct sl_post_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_post_desc); /* in C: SL_SIZE(sl_post_desc) */
     sl_antialias antialias;
     sl_upscale upscale;
     sl_sharpen sharpen;
@@ -70,9 +71,11 @@ typedef struct sl_post_desc {
 /* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
    allocated then. */
 typedef struct sl_render_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /* in C: SL_SIZE(sl_render_desc) */
     uint32_t max_meshes;       /* live and pending release at once; 0: 4096 */
     uint32_t max_materials;    /* 0: 4096 */
     uint32_t max_textures;     /* 0: 4096 */
+    uint32_t max_models;       /* live and pending release at once; 0: 4096 */
     uint32_t max_views;        /* per frame; 0: 16 */
     uint32_t max_draws;        /* per frame; 0: 4096 */
     uint32_t max_xforms;       /* per frame; 0: 4096 */
@@ -98,20 +101,21 @@ typedef struct sl_render_desc {
        post chain hold until a window bound to the video settings has its first frame: the target and the chain
        then follow that window (sl_window_settings_bind, window.h). */
     uint32_t aspect_width, aspect_height;
-    sl_post_desc post; /* the GPU sink's post chain, until a bound window's first frame */
     /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
-       most below it that it can. It too holds until
-       a bound window's first frame: the count then follows that window's sonar.video.msaa. */
+       most below it that it can. It holds as the scale does, until a bound window's first frame: the count then
+       follows that window's sonar.video.msaa. */
     uint32_t samples;
     uint32_t flags; /* SL_RENDER_* */
     /* a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
        and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
        by turn, marks and identity; 0: never by distance */
     float snap_distance;
+    /* the GPU sink's post chain, until a bound window's first frame; read during the call; NULL: the defaults, as a
+       zeroed one */
+    const sl_post_desc* post;
     const char* pipeline_cache; /* the GPU sink's pipeline list, a host path, of the general and specialized pipelines
                                    made; NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "":
                                    none */
-    uint32_t max_models;        /* live and pending release at once; 0: 4096 */
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
@@ -143,6 +147,7 @@ SL_API void sl_render_hold_end(void);
 
 /* A port's tuning of the effects for its game: each field 0 for its default. */
 typedef struct sl_effects_tuning {
+    uint32_t struct_size SL_SIZE_INIT(sl_effects_tuning); /* in C: SL_SIZE(sl_effects_tuning) */
     float bloom_threshold;    /* the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
     float bloom_knee;         /* half the ramp's width; 0.2; 0 to 1 */
     float bloom_subtle;       /* sonar.video.bloom subtle's strength; 0.6; 0 to 8 */

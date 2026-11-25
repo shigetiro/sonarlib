@@ -14,8 +14,8 @@
 SL_EXTERN_C_BEGIN
 
 /* The caller's struct `in`, never NULL, as `full` bytes: `in` itself when its struct_size is `full`; when it is from
-   `first` to `full`, its bytes copied into `scratch` (`full` bytes, need not be initialized) with zeros after them,
-   and `scratch`; otherwise NULL, with an error naming `type`. Any thread. */
+   `first` to `full`, its bytes copied into `scratch` (`full` bytes, need not be initialized) with zeros after them and
+   its struct_size made `full`, and `scratch`; otherwise NULL, with an error naming `type`. Any thread. */
 SL_API const void* sl_sized_read(const void* in, void* scratch, size_t first, size_t full, const char* type);
 /* Fills the caller's struct `out`, never NULL, from `value` (`full` bytes): the bytes its struct_size covers, which
    must be from `first` to `full`, keeping its struct_size. 0, with an error naming `type` and `out` untouched, for

@@ -2434,9 +2434,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Publishes the layout and the target's size for sl_render_get_target_layout and sl_render_get_target_size.
     // Main thread.
     void store_layout() {
-        const sl_target_layout layout{width_,        height_,       display_width_ - width_,  scale_,
-                                      ui_scale_,     draw_scale_,   drawn_width(draw_scale_), drawn_height(draw_scale_),
-                                      target_width_, target_height_};
+        const sl_target_layout layout{.width = width_,
+                                      .height = height_,
+                                      .added_columns = display_width_ - width_,
+                                      .scale = scale_,
+                                      .ui_scale = ui_scale_,
+                                      .draw_scale = draw_scale_,
+                                      .drawn_width = drawn_width(draw_scale_),
+                                      .drawn_height = drawn_height(draw_scale_),
+                                      .target_width = target_width_,
+                                      .target_height = target_height_};
         const std::lock_guard<std::mutex> lock(layout_mutex_);
         layout_ = layout;
     }
@@ -3368,7 +3375,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     post_ = mem_new<PostChain>(*device_);
     if (post_) {
         (void)post_->init();
-        post_->set(desc.post, false);
+        post_->set(*desc.post, false);
     } else {
         SL_WARN("render", "the GPU sink has no post chain: windows show the target bilinear");
     }

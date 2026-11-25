@@ -2202,7 +2202,14 @@ TEST_CASE("the effect calls") {
     for (const int on : {0, 1})
         CHECK_EQ(sl_render_set_ambient_occlusion(on), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_ERROR_UNSUPPORTED);
-    sl_effects_tuning most{1.0f, 1.0f, 8.0f, 8.0f, 0.25f, 4.0f, 1.0f, 8.0f};
+    sl_effects_tuning most{.bloom_threshold = 1.0f,
+                           .bloom_knee = 1.0f,
+                           .bloom_subtle = 8.0f,
+                           .bloom_strong = 8.0f,
+                           .occlusion_radius = 0.25f,
+                           .occlusion_strength = 4.0f,
+                           .occlusion_fade = 1.0f,
+                           .bloom_faint = 8.0f};
     CHECK_EQ(sl_render_set_effects_tuning(&most), SL_ERROR_UNSUPPORTED);
     const sl_render_stats s = stats();
     CHECK_EQ(s.bloom_presents, 0u);

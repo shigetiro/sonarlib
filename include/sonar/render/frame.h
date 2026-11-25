@@ -111,6 +111,7 @@ typedef enum sl_anchor {
 #define SL_VIEW_2D 0x4u
 
 typedef struct sl_view_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_view_desc); /* in C: SL_SIZE(sl_view_desc) */
     uint32_t target; /* SL_TARGET_* */
     sl_camera camera;
     sl_viewport viewport;
@@ -202,6 +203,7 @@ typedef struct sl_texture_binding {
    coordinates. A combiner material's draws ignore color: their stages read the textures they name and the
    combiner's parameters. The material's alpha cutoff then applies to the fragment's alpha. */
 typedef struct sl_draw_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_draw_desc); /* in C: SL_SIZE(sl_draw_desc) */
     sl_mesh mesh;
     sl_range range;
     sl_material material;
@@ -280,6 +282,7 @@ SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_m
    cuts as that transform does; draws in a cut view snap their lights' transforms. Its color and coefficients are
    the current frame's. */
 typedef struct sl_light_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_light_desc); /* in C: SL_SIZE(sl_light_desc) */
     sl_xform xform;                /* a transform of this frame */
     uint8_t color[4];              /* RGBA8 */
     float angle_attenuation[3];    /* a0, a1 and a2 */
@@ -322,6 +325,7 @@ typedef struct sl_model_section {
 } sl_model_section;
 
 typedef struct sl_model_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_model_desc); /* in C: SL_SIZE(sl_model_desc) */
     const sl_mesh* meshes; /* copied */
     uint32_t mesh_count;
     const sl_model_section* sections; /* copied */
@@ -362,6 +366,7 @@ typedef struct sl_instance_section {
 } sl_instance_section;
 
 typedef struct sl_instance_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_instance_desc); /* in C: SL_SIZE(sl_instance_desc) */
     sl_model model;
     const sl_xform* joints;              /* transforms of this frame */
     uint32_t joint_count;                /* the model's */
@@ -465,6 +470,7 @@ typedef enum sl_copy_format {
    least one is inside: there they read the columns of a wider display beside the frame, where the copy's view places
    the frame, and past the display's edge its edge column. */
 typedef struct sl_copy_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_copy_desc); /* in C: SL_SIZE(sl_copy_desc) */
     sl_view view;       /* runs after this view's draws, before the next view's */
     sl_rect source;     /* in logical pixels of the view's target, as above; zero width: the frame */
     sl_texture texture; /* an SL_TEXTURE_COPY_TARGET texture at least the copy's size, written from its top left:

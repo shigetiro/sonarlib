@@ -1901,10 +1901,15 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
             const sl_xform second_xf = sl_xform_set(frame, 0xA03u, &second_at, 0);
             REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id));
             const uint8_t k = s.key ? key_color : 0;
-            const sl_light_desc key_desc = {key_xf, {k, k, k, 255}, {1, 0, 0}, {1, 0, 0}};
+            const sl_light_desc key_desc = {.xform = key_xf,
+                                            .color = {k, k, k, 255},
+                                            .angle_attenuation = {1, 0, 0},
+                                            .distance_attenuation = {1, 0, 0}};
             const float reach = static_cast<float>(0.15 * s.w);
-            const sl_light_desc second_desc = {
-                second_xf, {40, 90, 160, 255}, {1, 0, 0}, {1, 0, 1.0f / (reach * reach)}};
+            const sl_light_desc second_desc = {.xform = second_xf,
+                                               .color = {40, 90, 160, 255},
+                                               .angle_attenuation = {1, 0, 0},
+                                               .distance_attenuation = {1, 0, 1.0f / (reach * reach)}};
             const sl_light lights[2] = {sl_frame_light(frame, &key_desc), sl_frame_light(frame, &second_desc)};
             REQUIRE((lights[0].id && lights[1].id));
 

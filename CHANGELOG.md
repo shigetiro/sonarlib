@@ -37,7 +37,10 @@ The first release, 0.2.0. Earlier development was not released.
   - memory: `sl_mem_arena_desc`, `sl_mem_arena_info`, `sl_mem_heap_desc` and `sl_mem_heap_stats`;
   - files and saves: `sl_fs_desc`, `sl_mount_desc`, `sl_read_desc`, `sl_file_info`, `sl_read_result`,
     `sl_save_store_desc`, `sl_save_write_desc`, `sl_save_metadata` and `sl_save_info`;
-  - audio: `sl_audio_desc`, `sl_voice_source`, `sl_voice_params`, `sl_voice_state` and `sl_audio_effect_desc`.
+  - audio: `sl_audio_desc`, `sl_voice_source`, `sl_voice_params`, `sl_voice_state` and `sl_audio_effect_desc`;
+  - render: `sl_render_desc`, `sl_post_desc`, `sl_effects_tuning`, `sl_mesh_desc`, `sl_material_desc`,
+    `sl_texture_desc`, `sl_view_desc`, `sl_draw_desc`, `sl_light_desc`, `sl_model_desc`, `sl_instance_desc`,
+    `sl_copy_desc`, `sl_render_stats` and `sl_target_layout`.
 
 ### Changed
 
@@ -74,6 +77,11 @@ The first release, 0.2.0. Earlier development was not released.
   `desc.metadata = &metadata`.
 - `sl_os_settings_get` returns `sl_result`: `SL_ERROR_INVALID_ARGUMENT` for a NULL output or one without its
   `struct_size`.
+- `sl_render_desc.post` is a pointer, `const sl_post_desc*`, read during `sl_render_init`; NULL is the default chain,
+  as a zeroed one was. `desc.post.upscale = u` becomes a `sl_post_desc` of the caller's with `desc.post = &post`.
+  `max_models` moved up beside the other resource limits.
+- `sl_render_get_stats` returns `sl_result`: `SL_ERROR_NOT_INITIALIZED` while the render module is stopped, with the
+  counters zeroed as before, and `SL_ERROR_INVALID_ARGUMENT` for a NULL output or one without its `struct_size`.
 - `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
   blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
 - `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.

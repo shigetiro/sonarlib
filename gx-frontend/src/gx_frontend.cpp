@@ -11,6 +11,7 @@
 #include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/base/vector.hpp>
 
 #include <algorithm>
@@ -1468,6 +1469,8 @@ sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame) {
 
 int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
                     sl_combiner_desc* combiner) {
+    if (out && !SL_SIZED_CHECK(sl_material_desc, out))
+        return 0;
     sl_material_desc d{};
     const bool draws = material && native_state(*material, mesh_kind(primitive) == SL_PRIMITIVE_TRIANGLES, d);
     if (combiner) {
@@ -1478,8 +1481,10 @@ int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, s
             d.alpha_cutoff = 0.0f; // the combiner's alpha test decides
         }
     }
+    if (!draws)
+        d = sl_material_desc{};
     if (out)
-        *out = draws ? d : sl_material_desc{};
+        SL_SIZED_WRITE(sl_material_desc, out, d);
     return draws ? 1 : 0;
 }
 

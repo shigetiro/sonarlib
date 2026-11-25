@@ -3555,16 +3555,18 @@ TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_post_desc chain{};
+    chain.sharpness = 2.0f;
     sl_render_desc desc{};
     desc.width = desc.height = size;
-    desc.post.sharpness = 2.0f;
+    desc.post = &chain;
     CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT); // for any sink
     desc.sink = SL_RENDER_SINK_GPU;
     CHECK_EQ(sl_render_init(&desc), SL_ERROR_INVALID_ARGUMENT);
-    desc.post.sharpness = 0.5f;
-    desc.post.upscale = SL_UPSCALE_BICUBIC;
-    desc.post.sharpen = SL_SHARPEN_RCAS;
-    desc.post.antialias = SL_ANTIALIAS_SMAA;
+    chain.sharpness = 0.5f;
+    chain.upscale = SL_UPSCALE_BICUBIC;
+    chain.sharpen = SL_SHARPEN_RCAS;
+    chain.antialias = SL_ANTIALIAS_SMAA;
     CHECK_EQ(sl_render_init(&desc), SL_OK);
     sl_shutdown();
 }

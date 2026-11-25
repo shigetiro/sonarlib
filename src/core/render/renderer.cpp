@@ -481,12 +481,18 @@ bool PrepareMemo::allocate(const Capacities& caps) {
            new_places.resize(caps.draws) && states.resize(caps.draws);
 }
 
-sl_result Renderer::init(const sl_render_desc& desc) {
+sl_result Renderer::init(const sl_render_desc& asked) {
     if (initialized_)
         return SL_ERROR_ALREADY_INITIALIZED;
+    // The sinks read the post chain during init, never NULL.
+    sl_render_desc desc = asked;
+    const sl_post_desc post_defaults{};
+    if (!desc.post)
+        desc.post = &post_defaults;
     if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL || !(desc.snap_distance >= 0.0f) ||
         !std::isfinite(desc.snap_distance) || desc.render_scale > 16 ||
-        (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(desc.post) || !valid_samples(desc.samples))
+        (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(*desc.post) ||
+        !valid_samples(desc.samples))
         return SL_ERROR_INVALID_ARGUMENT;
     caps_.views = or_default(desc.max_views, 16);
     caps_.draws = or_default(desc.max_draws, 4096);
@@ -1685,7 +1691,7 @@ constexpr TuningField tuning_fields[] = {
     {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
     {&sl_effects_tuning::occlusion_fade, 1.0f},    {&sl_effects_tuning::bloom_faint, 8.0f},
 };
-static_assert(std::size(tuning_fields) * sizeof(float) == sizeof(sl_effects_tuning));
+static_assert(sizeof(uint32_t) + std::size(tuning_fields) * sizeof(float) == sizeof(sl_effects_tuning));
 
 } // namespace
 

@@ -33,7 +33,7 @@ TEST_CASE("a struct from before the struct grew reads its missing fields as zero
     std::memset(&scratch, 0xab, sizeof scratch);
     const auto* read = static_cast<const Grown*>(sl_sized_read(&in, &scratch, sizeof(Old), sizeof(Grown), "Grown"));
     REQUIRE(read == &scratch);
-    CHECK_EQ(read->struct_size, uint32_t{sizeof(Old)});
+    CHECK_EQ(read->struct_size, uint32_t{sizeof(Grown)});
     CHECK_EQ(read->a, 7);
     CHECK_EQ(read->b, 0);
 }

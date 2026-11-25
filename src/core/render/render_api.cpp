@@ -13,6 +13,7 @@
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/dev/render_capture.h>
 #include <sonar/settings.h>
 
@@ -220,7 +221,14 @@ extern "C" {
 sl_result sl_render_init(const sl_render_desc* desc) {
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
-    const sl_render_desc defaults{};
+    // The desc whole, its post chain too, which the renderer reads during init alone.
+    sl_render_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_render_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_render_desc resolved = desc ? *desc : sl_render_desc{};
+    sl_post_desc post_scratch;
+    if (resolved.post && !(resolved.post = SL_SIZED_READ(sl_post_desc, resolved.post, &post_scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     const HostScope scope;
     State& s = state();
     std::lock_guard lock(s.lifetime);
@@ -229,7 +237,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
     Renderer* renderer = mem_new<Renderer>();
     if (!renderer)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = renderer->init(desc ? *desc : defaults);
+    const sl_result result = renderer->init(resolved);
     if (result != SL_OK) {
         mem_delete(renderer);
         return result;
@@ -265,7 +273,8 @@ void sl_render_hold_end(void) {
 
 sl_mesh sl_mesh_create(const sl_mesh_desc* desc) {
     Use r;
-    return r && desc ? r->mesh_create(*desc) : sl_mesh{0};
+    sl_mesh_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_mesh_desc, desc, &scratch)) ? r->mesh_create(*desc) : sl_mesh{0};
 }
 
 void sl_mesh_release(sl_mesh mesh) {
@@ -275,7 +284,9 @@ void sl_mesh_release(sl_mesh mesh) {
 
 sl_material sl_material_create(const sl_material_desc* desc) {
     Use r;
-    return r && desc ? r->material_create(*desc) : sl_material{0};
+    sl_material_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_material_desc, desc, &scratch)) ? r->material_create(*desc)
+                                                                                 : sl_material{0};
 }
 
 void sl_material_release(sl_material material) {
@@ -285,7 +296,9 @@ void sl_material_release(sl_material material) {
 
 sl_texture sl_texture_create(const sl_texture_desc* desc) {
     Use r;
-    return r && desc ? r->texture_create(*desc) : sl_texture{0};
+    sl_texture_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_texture_desc, desc, &scratch)) ? r->texture_create(*desc)
+                                                                                : sl_texture{0};
 }
 
 void sl_texture_release(sl_texture texture) {
@@ -295,7 +308,8 @@ void sl_texture_release(sl_texture texture) {
 
 sl_model sl_model_create(const sl_model_desc* desc) {
     Use r;
-    return r && desc ? r->model_create(*desc) : sl_model{0};
+    sl_model_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_model_desc, desc, &scratch)) ? r->model_create(*desc) : sl_model{0};
 }
 
 void sl_model_release(sl_model model) {
@@ -310,7 +324,8 @@ sl_frame* sl_frame_begin(void) {
 
 sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc) {
     Use r;
-    return r && desc ? r->frame_view(frame, *desc) : sl_view{0};
+    sl_view_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_view_desc, desc, &scratch)) ? r->frame_view(frame, *desc) : sl_view{0};
 }
 
 sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags) {
@@ -334,19 +349,25 @@ sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc)
     Use r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
-    return desc ? r->draw(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
+    sl_draw_desc scratch;
+    return desc && (desc = SL_SIZED_READ(sl_draw_desc, desc, &scratch)) ? r->draw(frame, view, *desc)
+                                                                        : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc) {
     Use r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
-    return desc ? r->instance(frame, view, *desc) : SL_ERROR_INVALID_ARGUMENT;
+    sl_instance_desc scratch;
+    return desc && (desc = SL_SIZED_READ(sl_instance_desc, desc, &scratch)) ? r->instance(frame, view, *desc)
+                                                                            : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
     Use r;
-    return r && desc ? r->frame_mesh(frame, id, *desc) : sl_mesh{0};
+    sl_mesh_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_mesh_desc, desc, &scratch)) ? r->frame_mesh(frame, id, *desc)
+                                                                             : sl_mesh{0};
 }
 
 sl_mesh sl_frame_particles(sl_frame* frame, uint64_t id, const sl_particle* particles, uint32_t count) {
@@ -358,12 +379,16 @@ sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
     Use r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
-    return desc ? r->copy(frame, *desc) : SL_ERROR_INVALID_ARGUMENT;
+    sl_copy_desc scratch;
+    return desc && (desc = SL_SIZED_READ(sl_copy_desc, desc, &scratch)) ? r->copy(frame, *desc)
+                                                                        : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc) {
     Use r;
-    return r && desc ? r->frame_light(frame, *desc) : sl_light{0};
+    sl_light_desc scratch;
+    return r && desc && (desc = SL_SIZED_READ(sl_light_desc, desc, &scratch)) ? r->frame_light(frame, *desc)
+                                                                              : sl_light{0};
 }
 
 void sl_owner_begin(sl_frame* frame, uint64_t owner) {
@@ -470,7 +495,12 @@ sl_result sl_render_set_ui_scale(uint32_t percent) {
 
 sl_result sl_render_set_post(const sl_post_desc* post) {
     Use r;
-    return r ? r->set_post(post) : SL_ERROR_NOT_INITIALIZED;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_post_desc scratch;
+    if (post && !(post = SL_SIZED_READ(sl_post_desc, post, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return r->set_post(post);
 }
 
 sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
@@ -480,7 +510,15 @@ sl_result sl_render_get_target_size(uint32_t* width, uint32_t* height) {
 
 sl_result sl_render_get_target_layout(sl_target_layout* out) {
     Use r;
-    return r ? r->target_layout(out) : SL_ERROR_NOT_INITIALIZED;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!out || !SL_SIZED_CHECK(sl_target_layout, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_target_layout layout{};
+    const sl_result result = r->target_layout(&layout);
+    if (result == SL_OK)
+        SL_SIZED_WRITE(sl_target_layout, out, layout);
+    return result;
 }
 
 float sl_render_get_widening(void) {
@@ -489,7 +527,8 @@ float sl_render_get_widening(void) {
 }
 
 int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
-    if (!view || !width)
+    sl_view_desc scratch;
+    if (!view || !width || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))
         return 0;
     // The view's columns, as the sinks read them: a viewport of no width or no height is the whole target, and a
     // scissor of no width is none.
@@ -504,7 +543,8 @@ int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
 }
 
 sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width) {
-    if (!view || !width)
+    sl_view_desc scratch;
+    if (!view || !width || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))
         return SL_ANCHOR_CENTER;
     // An orthographic projection's clip w is the same everywhere.
     const sl_mat44& p = view->camera.projection;
@@ -575,7 +615,12 @@ sl_result sl_render_set_ambient_occlusion(int on) {
 
 sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning) {
     Use r;
-    return r ? r->set_effects_tuning(tuning) : SL_ERROR_NOT_INITIALIZED;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_effects_tuning scratch;
+    if (tuning && !(tuning = SL_SIZED_READ(sl_effects_tuning, tuning, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return r->set_effects_tuning(tuning);
 }
 
 uint64_t sl_texture_pack_find(const char* const* names, uint32_t count) {
@@ -606,14 +651,15 @@ sl_result sl_render_set_shader_wait(int on) {
     return r ? r->set_shader_wait(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
-void sl_render_get_stats(sl_render_stats* out) {
-    if (!out)
-        return;
+sl_result sl_render_get_stats(sl_render_stats* out) {
+    if (!out || !SL_SIZED_CHECK(sl_render_stats, out))
+        return SL_ERROR_INVALID_ARGUMENT;
     Use r;
+    sl_render_stats stats{};
     if (r)
-        r->stats(*out);
-    else
-        *out = {};
+        r->stats(stats);
+    SL_SIZED_WRITE(sl_render_stats, out, stats);
+    return r ? SL_OK : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_capture* sl_capture_take(void) {

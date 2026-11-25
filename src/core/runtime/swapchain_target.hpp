@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A window's GPU swapchain as a present target (runtime/pacer.hpp): what a window presents through once a GPU
 // device takes it (WindowSystem::set_gpu_device). Each present shows an image, the GPU sink's main target, scaled
 // to fit the window with black bars, or black while it has none; then an overlay, the in-game UI, drawn over the

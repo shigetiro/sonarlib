@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Locating a function of the original by its module and address: its symbol, split and unit from the
 decompilation's tables, and its definition in the unit's source or a header it includes, through clang."""
 

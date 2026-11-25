@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RmlUi's system and file interfaces for the overlay. RmlUi's state is global: the overlay installs these at sl_ui_init
 // and RmlUi keeps them until sl_ui_shutdown.
 //

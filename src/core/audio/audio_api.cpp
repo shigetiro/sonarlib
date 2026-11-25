@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of audio.h over the library's one Engine.
 //
 // Every call holds the instance for its length, as render_api.cpp's do: it counts itself in `users` before it loads

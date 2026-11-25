@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Levels made for a texture of one level: a pack's replacement's, on the load's worker, by the rounded mean of the
 // texels under each one, and BC7's decode and encode through basis_universal (third_party/basisu). Any thread.
 #pragma once

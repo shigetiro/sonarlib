@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console's integer and float typedefs at fixed width, for game code built as a port.
 
    The decompilations define s32 and u32 as long, which is 64 bits on Linux and macOS, and Animal Crossing defines

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SMAA's last pass in the GPU sink's post chain (smaa.hlsli): the image blended with its neighbors by the weights,
 // in gamma space, as the image is stored. Fragment textures 0 and 1 are the image and the weights.
 Texture2D colorTex : register(t0, space2);

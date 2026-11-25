@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A port's manifest, port.toml, written by hand; its lock, port.lock, written by sl_port.py; and the tags that open
 each override and shadowed header."""
 

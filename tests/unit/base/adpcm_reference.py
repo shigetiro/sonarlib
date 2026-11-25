@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Prints the expected values adpcm_test.cpp checks, from decoders other than sonarlib's.
 
 The disc-stream vector is decoded by FFmpeg's adpcm_dtk decoder (through its adp demuxer), an implementation

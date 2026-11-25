@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Writes a state dump (format.hpp). The image's writable data and the game threads' stack ranges are copied into
 // buffers first, so the dump holds one moment even while the file is written; arenas are copied in pieces with
 // their lock held.

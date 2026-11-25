@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A frame's storage (render.h, Recording): what the game recorded, and what submission derives from it for the
 // presenter.
 //

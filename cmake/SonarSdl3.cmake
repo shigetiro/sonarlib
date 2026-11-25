@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SDL3 for the platform and GPU backends: an installed SDL 3.4 or later, else a pinned release built from source as
 # a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link.
 

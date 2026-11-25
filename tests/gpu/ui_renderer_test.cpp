@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's GPU renderer drawing into an offscreen target, as it draws over a swapchain image: the viewport
 // scaled to the target, vertex colors, premultiplied alpha blending as RmlUi's colors are, clip rectangles, whole and
 // partial texture updates, textures resized under their id, unknown and destroyed textures, and every object released;

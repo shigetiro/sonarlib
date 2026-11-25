@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Dolphin checker: Dolphin's own card code, linked from a build of its tag 2609
 // (tests/dolphin/CMakeLists.txt), run on the card images and save files sonarlib writes. It links nothing of
 // sonarlib, and builds in C++23 as Dolphin does, without sonarlib's warnings.

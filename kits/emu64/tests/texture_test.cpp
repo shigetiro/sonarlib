@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's textures: the black texture emu64_init leaves in every tile, tiles bound by content without mipmaps,
 // linear or point sampled with emu64's wrap modes, palettes copied when they load, texels read again after a change
 // and at each frame, textures released after 30 frames unbound, and what the kit refuses. Native textures are made

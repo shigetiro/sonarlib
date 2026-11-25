@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The save store code the kit and the store API share (card_store.hpp).
 #include "card_store.hpp"
 

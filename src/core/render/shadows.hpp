@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dynamic shadows from the key light, on the CPU: the key light's choice, the cascades' fit to the first view of the
 // world, and the matrices and block the GPU sink pushes for its casters and receivers. Apart from the sink so unit
 // tests reach them.

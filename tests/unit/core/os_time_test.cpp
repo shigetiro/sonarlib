@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The time base's conversions, the calendar, system settings and reset state.
 #include "os/cpu.hpp"
 #include "os/time_source.hpp"

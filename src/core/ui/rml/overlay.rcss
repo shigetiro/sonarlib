@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The overlay's look: one sheet over the game, the rail | the page | the details,
    and the footer under the page and the details. Built into the library (src/core/ui/embedded.hpp).
 

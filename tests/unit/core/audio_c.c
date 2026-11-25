@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the audio header is valid C, and a C caller can play a voice, capture the mix and
  * give an aux effect. */
 #include <sonar/audio.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion): bloom and ambient
 // occlusion, drawn into the main target once a present at its effect point, between the game's scene and its 2D. The
 // GPU sink makes one on its device; record_main_pass ends the main pass at the point, calls draw(), begins the pass

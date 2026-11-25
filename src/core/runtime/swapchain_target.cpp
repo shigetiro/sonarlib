@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/swapchain_target.hpp"
 
 #include <gpu/device.hpp>

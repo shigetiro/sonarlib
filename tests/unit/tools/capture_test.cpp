@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-capture: `dolphin` on a stand-in Dolphin (capture_standin.cpp) that plays a script of MemoryWatcher fields and
 // frame dumps — the frames' keys and lag, differences of locations, scenes on each side, --check-counter, the SIGINT
 // and the timeout, each failure and the cache — and `compare` on images the test writes. Every case runs in its own

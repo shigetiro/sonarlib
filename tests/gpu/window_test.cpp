@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Virtual windows (window.h, SL_WINDOW_VIRTUAL) presenting the GPU sink's main target, headless: no platform window
 // opens. A 16 x 16 target letterboxed into windows of other shapes, windows made before and after the sink, the 2D
 // layer (SL_TARGET_LAYER) drawn over it at the window's resolution and placed by its anchors, the post chain's upscales

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console's floating-point operations that host instructions do not reproduce, for game code built as a port.
    A port's intrinsics header maps the original compiler's intrinsics to these, so the matching build keeps the
    intrinsics and the port gets the console's bits, and a port's C fallbacks of assembly call them. Valid C11 and

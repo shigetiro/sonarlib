@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A port's markup page and its writer (ui/markup_page.hpp).
 #include "ui/markup_page.hpp"
 

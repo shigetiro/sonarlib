@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "dump/compare.hpp"
 
 #include <sonar/base/endian.h>

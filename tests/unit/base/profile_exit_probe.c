@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Runs a function, then ends by _Exit, or by _exit when its argument says so: a profile-generating build's run that
  * leaves by either must still write its counts (profile_exit_check.cmake). */
 #define _POSIX_C_SOURCE 200809L

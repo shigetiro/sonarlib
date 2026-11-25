@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The save store code the kit (memcard.cpp) and the store API (store.cpp) share: a card's saves, named as memcard.h
 // gives them, read with the checks an insert makes. It holds no slots and no views, and takes no lock: each caller
 // holds its own.

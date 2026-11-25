@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The vertex shader of a particle set's draw: each instance is a particle, an sl_particle record from vertex buffer 0
 // at attributes 0 to 3, and the same particle's previous record from vertex buffer 1 at attributes 4 to 7. Its six
 // vertices are a quad facing the view, from SV_VertexID. Vertex uniform buffer 0 holds the rows of the draw's record

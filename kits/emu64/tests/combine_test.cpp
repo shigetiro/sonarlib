@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's combiner: the TEV state emu64_init leaves, the G_SETCOMBINE_TEV form in one and two cycles, a hand-mapped
 // mode, the general mapping's one-stage cycles and split subtractions, the stages a later mode leaves alone, modes
 // that read TEXEL1, G_SETCOMBINE_NOTEV, a null description and replace_combine_to_tev's rewrite. Every expected value

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Motion vectors, in the variants that define MESH_MOTION. A mesh draw's vertex shader passes where the vertex is now
 // and where it was at the last present, as clip positions whose x and y are scaled to the viewport's pixels; the
 // fragment shader writes to color target 1 how far the surface moved back, from where it is to where it was, in pixels.

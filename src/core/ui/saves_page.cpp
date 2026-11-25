@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Saves page: the save manager.
 //
 // The list is read when the page opens, after each action and on Refresh, never per frame: loading a save to read its

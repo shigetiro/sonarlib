@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX textures: decoding the GameCube's and Wii's texture encodings into the formats the render module takes. The
    importer converts textures with these once; textures the game writes at runtime go through them too, cached by
    content hash.

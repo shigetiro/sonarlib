@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Dolphin SDK's glue: the GameCube SDK's functions under their own names, with C linkage, for any GameCube port. OS
    stands on kits/dolphin_os, VI and PAD on their kits, CARD on kits/card, DVD on the disc's package, AR and AI on
    core's memory and audio, and the matrices are C.

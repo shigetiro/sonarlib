@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Dolphin SDK's pad library on input. Depends on core only.
 add_library(sonar_kit_pad STATIC src/pad.cpp)
 add_library(sonar::kit_pad ALIAS sonar_kit_pad)

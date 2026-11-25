@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # basis_universal's transcoder (third_party/basisu) as the static library sonar_basisu, for the BC7 levels of a texture
 # pack's replacements: its BC7 decoder and its encoder, bc7f. Built without sonarlib's warning set, as RmlUi is, its
 # headers system headers to sonarlib. Every transcoder format sonarlib does not use is left out; XUASTC, which holds

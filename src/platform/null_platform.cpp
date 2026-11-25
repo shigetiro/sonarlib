@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The platform backend of a build without SDL3 (SONAR_WITH_SDL3=OFF): no windows, displays or devices. init and
 // audio_open fail, so the window system and the device sink never start and nothing else here is reached. It
 // decodes no images.

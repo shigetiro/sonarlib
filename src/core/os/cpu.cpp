@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The CPU token, the scheduler, interrupt delivery, the alarm list and os's lifetime.
 #include "os/cpu.hpp"
 

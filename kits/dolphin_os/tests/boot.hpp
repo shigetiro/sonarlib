@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Core os started and the test's thread a game thread, as a port's boot thread is, for one case. A deterministic
 // boot runs on a clock the test moves, from time base 0.
 #pragma once

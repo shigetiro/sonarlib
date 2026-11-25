@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-replay's script reader and recording builder (script.hpp).
 #include "script.hpp"
 

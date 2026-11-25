@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "fs/package_format.hpp"
 
 #include <sonar/base/endian.h>

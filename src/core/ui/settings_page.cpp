@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Settings' rows, their controls, details and the snapshot Undo goes back to (ui/pages.hpp).
 #include "runtime/settings.hpp"
 #include "ui/layout.hpp"

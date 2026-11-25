@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Where a display puts a view: its anchor's columns and rows and the UI scale, and the render scale and target a
 // window asks for, as functions of numbers alone. The GPU sink draws by them.
 #pragma once

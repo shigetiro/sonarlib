@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // material_lowering: spirv-val vulkan1.0 accepts every module of the corpus (the hand-made edges with their variants
 // and seeded records of random words, material_records.hpp, and every record and variant the synthetic scenes lower,
 // tests/data/material_lowering/scenes.txt); one record and variant always give the same bytes; the alpha test folds by

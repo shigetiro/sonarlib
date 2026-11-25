@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // JUTResFont's glyphs as runs of core's views, frame meshes and draws (jsys/font.h), on J2D's object (j2d.hpp).
 #include "j2d.hpp"
 

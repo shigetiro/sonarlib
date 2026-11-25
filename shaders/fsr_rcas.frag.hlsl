@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 // The sharpen stage of the GPU sink's post chain: AMD FidelityFX Super Resolution 1's RCAS, robust contrast-adaptive
 // sharpening, drawn with fullscreen.vert over a window's letterbox from the upscale's result at the letterbox's size.
 // It is FsrRcasF, the non-packed 32-bit version, with alpha passed through (FSR_RCAS_PASSTHROUGH_ALPHA) and without the

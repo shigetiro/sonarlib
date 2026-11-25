@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The first run of a profile-guided build's training (cmake/SonarProfile.cmake):
 #   cmake -DDIR=<SONAR_PROFILE_DIR> -P profile_reset.cmake
 # Removes every count file under DIR, GCC's .gcda and Clang's .profraw, which the runs before the training wrote: the

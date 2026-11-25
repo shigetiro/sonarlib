@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // JUTResFont's glyphs on J2D's kit on the null sink: a glyph's view, mesh and draw, the font's material at each output,
 // the position matrix, runs and what closes one, the colors, the page's native texture, ports that draw nothing, core's
 // refusals, the arguments and the stats. Each expected value is worked by hand from JUTResFont.cpp in the Animal

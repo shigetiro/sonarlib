@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Game threads: creation, the host thread each one runs on, exit, join, cancel, suspend, priorities, sleep and the
 // token's release for blocking host calls.
 #include "os/cpu.hpp"

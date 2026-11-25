@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: gx_frontend.h must be valid C, because C ports record GX streams through it. Creates a front
    end, gives and sets its state, records nothing into no frame, and reads the native registers of an empty state, a
    texture coordinate of nothing and the sampler of no texture map. */

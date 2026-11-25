@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The built-in shaders' exact float paths: in the SPIR-V of every mesh and particle vertex shader, every combiner
 // fragment shader and the blend's four compute shaders, each float add, subtract, multiply, divide and
 // vector-times-scalar is decorated NoContraction, and no dot product, matrix product or fma is left, as drivers fuse

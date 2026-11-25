@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GX front end (gx_frontend.h): GX state from the stream, draws gathered into meshes per kind of primitive, native
 // materials with GX's combiners and native textures for the texture maps their stages read, recorded into native
 // frames.

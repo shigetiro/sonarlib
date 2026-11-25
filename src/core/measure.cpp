@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Measured runs (measure.h): the hand-over of each measured frame to the main thread, which presents and times it.
 // One mutex guards the hand-over, as goldens.cpp's does: the game thread posts its frame with the runtime's time and
 // the next tick's deadline, and waits; the main thread takes it, presents it at each of its display times, each

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR's test programs (programs.hpp). Float values are written as their bits; each name says its value.
 #include "programs.hpp"
 

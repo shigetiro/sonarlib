@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The files the overlay carries in the library instead of reading them: its fonts, markup and stylesheet. The table
 // is generated at build time by cmake/scripts/embed.cmake, each file by its name, its bytes followed by a NUL its
 // size does not count, so text reads as a C string.

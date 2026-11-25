@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR's programs drawn on the device: every operation at each scalar kind through the harness,
 // frag_coord, NaN compares, the exact flag, the fusing probe, derivatives, sampling, discard, loops, the vertex stage,
 // bindings, depth and early tests, and shadow textures. SPIR-V on Vulkan; registered again on Linux as

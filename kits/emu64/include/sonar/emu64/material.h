@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* emu64's materials. emu64, Animal Crossing's F3DEX2 interpreter, keeps the N64's combine mode, othermode, geometry
    mode, colors, fog, lights, G_TEXTURE and look-at, marks what each command changes dirty, and before each draw turns
    what is dirty into GX's tiles, TEV stages, blending, depth, alpha test, culling, fog, lighting channels and texture

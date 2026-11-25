@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The time module's budget: a wait's CPU. A thousand waits through
 // sl_time_sleep_until_ns on a schedule of 1 ms, as the frame limiter waits at 1000 fps, each deadline a period after
 // the last: the thread's CPU time over them, a wait's mean, and how late they woke, at the median and the 99th

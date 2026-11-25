@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the render headers, render.h and render_capture.h, are valid C, and a C caller can record,
    submit and present a frame and cache materials. */
 #include <sonar/render.h>

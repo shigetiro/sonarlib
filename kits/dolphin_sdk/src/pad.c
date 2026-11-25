@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library PAD, under its own names, on kits/pad, whose sl_pad_status is PADStatus. PADInit enables the kit's
    four channels the first time it is called, reading the view the sdk desc names (pad_tick_view); PADRead reads them as
    the kit does, at its partition's deadline. Reset and recalibration have nothing to do on a host's controllers and

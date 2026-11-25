@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* JAudio1's bank (IBNK) and wave set (WSYS) laid out for the host. JAudio1, the DSP-channel engine of Animal Crossing's
    jaudio_NES and of other GameCube games, reads both files in place as structures of 32-bit offsets, which it turns
    into pointers (Bank_Test, Wave_Test), and console-order integers and floats. This lays a file out again, from its

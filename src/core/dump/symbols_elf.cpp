@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The symbol table of an ELF executable or shared library, 32- or 64-bit, little-endian. Read from the file's
 // bytes, never from the host's own headers, so the reader works on any host.
 #include "dump/symbols.hpp"

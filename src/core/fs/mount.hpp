@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What a mount is made of. A backend answers paths inside one mount: a host directory or a package; disc images
 // (formats/disc) are a further backend behind the same interface. The file system calls a backend from any
 // thread, so backends are thread-safe. Paths reaching a backend are normalized (parse_virtual_path): no leading

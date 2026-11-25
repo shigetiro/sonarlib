@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX textures made native on the GPU sink, headless: formats/gx's texture cache and the emu64 kit's tiles, drawn
 // point sampled over a 64 x 64 main target and read back texel by texel. Each format's native texture samples as
 // formats/gx's decoder decodes the texture to RGBA8 (its own tests check that against values worked out by hand),

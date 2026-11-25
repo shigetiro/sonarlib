@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, the preparation's memo, and the
 // two threads meeting only at submission. Also the GPU sink's texture conversions, which need no GPU.

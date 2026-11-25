@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of state.h: the entries ports register, and their hash at each tick boundary.
 #include "dump/dump.hpp"
 

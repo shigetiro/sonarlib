@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The runtime loop: the tick clock that paces the game's frames and the retrace clock beside it, in game-thread
    mode or callback mode.
 

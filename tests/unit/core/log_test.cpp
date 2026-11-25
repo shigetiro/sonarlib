@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Log files, the log tail and crash reports (include/sonar/log.h).
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """CodeWarrior's mangled names, read into what a definition in the source can be matched by.
 
 A mangled name is a base name, '__', then optionally the qualifiers and a 'C' for a const method, then 'F' and the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The lowering of classic materials (render/material_lowering.hpp). Each program is built as a graph in which an
 // operation on the same operands is made once, integer and boolean operations on constants are folded, and float
 // operations are kept as the general shaders write them, each exact; then the operations no output needs are dropped

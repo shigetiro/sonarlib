@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The frame-rate sweep on the tick30 example: the same input sequence at every presentation rate
 // gives the same simulation state and the same recorded frame per tick (requirement 1), live and replayed, and
 // presented images never step back in simulation time. Deterministic mode runs the rates in virtual time; one uncapped

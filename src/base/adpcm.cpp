@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The ADPCM decoders. Adapted from Dolphin (https://github.com/dolphin-emu/dolphin, commit 613db73a,
 // GPL-2.0-or-later, copyright 2008 Dolphin Emulator Project): the accelerator's ADPCM step from
 // Source/Core/Core/DSP/DSPAccelerator.cpp, and the disc-stream decoder from Source/Core/Core/HW/StreamADPCM.cpp,

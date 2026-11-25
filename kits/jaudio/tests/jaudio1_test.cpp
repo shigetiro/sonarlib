@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // JAudio1's bank and wave set laid out for the host: a synthetic bank with every kind of structure, structures
 // named twice, empty slots and a looping vector, and a synthetic wave set with every kind of structure, a shared wave
 // id and the -1 the engine never relocates; then each failure. The host image is read back by following its

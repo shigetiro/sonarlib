@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/legacy_fp.h>
 #include <sonar/legacy_math.h>
 

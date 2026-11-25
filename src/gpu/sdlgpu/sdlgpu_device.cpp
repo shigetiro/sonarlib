@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU backend on SDL_GPU (SDL 3.4): Vulkan, Direct3D 12 or Metal, as SDL chooses.
 //
 // Objects. Samplers, pipelines, command buffers, passes and fences are SDL's own pointers, cast. Buffers, transfer

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RmlUi's system and file interfaces (ui/rml_system.hpp).
 #include "ui/rml_system.hpp"
 

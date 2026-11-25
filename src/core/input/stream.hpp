@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The profile event stream and the views built from it.
 //
 // The main side turns raw device events into profile events: a port's button went down or up, an axis took a

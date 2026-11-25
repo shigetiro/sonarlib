@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Small programs that exercise the public API. Each example's game code is a library, so the tests can run it too,
 # and the tests run the programs themselves.
 

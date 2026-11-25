@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The audio ROM of jaudio_NES's sequenced engine (its N64-style Nas_* functions), laid out for the host. The engine
    reads one ROM (Animal Crossing's audiorom.img) through tables compiled into the game: a data table of the ROM's
    regions (sequences, banks, waves), and a table of the entries in each. Sequences and sample data are read as the

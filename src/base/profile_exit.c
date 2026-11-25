@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The exits a profile-generating build wraps (cmake/SonarProfile.cmake). _Exit and _exit skip the exit
  * handlers that write a run's counts, so each wrapper writes them first, then exits as asked. Built into sonar_base in
  * those builds alone; every link that takes their flags names the wrappers undefined, so the linker takes them. */

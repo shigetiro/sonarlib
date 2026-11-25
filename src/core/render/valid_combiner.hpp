@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The check sl_material_create makes of a combiner (render.h, sl_combiner_desc), which the GPU sink makes too of a
 // specialization its pipeline list names.
 #pragma once

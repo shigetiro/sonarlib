@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's replay (replay.hpp): each operation as its handler in the Animal Crossing decompilation's emu64.c runs it,
 // with seg2k0 and the matrix helpers from emu64_utility.c.
 #include "replay.hpp"

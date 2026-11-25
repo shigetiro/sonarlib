@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/null_sink.hpp"
 
 #include "render/place.hpp"

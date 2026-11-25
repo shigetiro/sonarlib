@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 add_library(sonar_test_harness STATIC harness/main.cpp)
 target_include_directories(sonar_test_harness PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/harness")
 sl_target_defaults(sonar_test_harness)

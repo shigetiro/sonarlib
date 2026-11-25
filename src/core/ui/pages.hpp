@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's pages as markup: what each page writes into the sheet's page each frame it shows, and what its controls
 // do.
 //

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Writes a C++ source holding files as byte arrays, for files the library carries instead of reading (the overlay's
 # fonts, markup and stylesheet, src/core/ui/embedded.hpp). Run at build time:
 #

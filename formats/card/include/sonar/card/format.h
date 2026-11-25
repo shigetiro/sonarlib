@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GameCube memory card formats: the card's directory entries, the GCI files that carry one card file, and whole card
    images, so saves move between sonarlib's save store, Dolphin and the save tools that reach a console.
 

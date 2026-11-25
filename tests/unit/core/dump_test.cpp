@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // State dumps (dump.h): this executable dumps its own globals, an arena and a game thread's stack, reads them back
 // with its own symbol table, and compares them; synthetic dumps check pointer translation across load addresses
 // and builds, and a synthetic table the patterns that name a file.

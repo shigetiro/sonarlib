@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Plain vector, quaternion and matrix layouts used by the public API. Operations live in the C++ header
    (math.hpp); C callers fill these structs and pass them in. Every function here is pure: any thread. */
 #ifndef SONAR_BASE_MATH_H

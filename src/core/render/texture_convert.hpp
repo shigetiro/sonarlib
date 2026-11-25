@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Texture conversions for GPUs that lack a format: the GPU sink turns RGB565 and BC1 textures into RGBA8 at creation
 // when the device cannot sample them as they are. A pack's BC1, BC2 and BC3 replacements are decoded to make their
 // levels (texture_levels.hpp).

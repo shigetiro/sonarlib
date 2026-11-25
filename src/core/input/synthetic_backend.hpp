@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The synthetic input backend: a script of device arrivals, removals and raw events, delivered through the backend
 // calls (an Input's or the C API's) as time passes, as a real backend delivers what the OS queued. Tests drive the
 // module with it, and a scripted run can feed a recording. It also captures what the module asks of the backend

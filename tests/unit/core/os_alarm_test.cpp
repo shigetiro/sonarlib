@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Alarms and sleeps under virtual time: order by due time then creation, periodic alarms without drift, catch-up,
 // alarms that re-arm or cancel themselves, the clock offset, and one alarm on the host clock.
 #include "os/time_source.hpp"

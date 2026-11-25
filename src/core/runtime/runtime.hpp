@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The game-thread loop: sl_tick_wait and sl_retrace_wait over the tick clock and the retrace clock, on one clock that
 // is either the host's or virtual time.
 //

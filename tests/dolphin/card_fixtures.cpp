@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // card_dolphin's inputs (card_dolphin.cmake), written through formats/card and kits/card:
 //
 //   card_fixtures gci <folder>   three GCIs of 1, 3 and 9 blocks: one.gci, three.gci and nine.gci

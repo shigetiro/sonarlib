@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonar::import (sonar/import.h): reads the player's disc, runs a port's conversions, keeps their outputs in a cache
 // keyed by what made them, and writes the package fs mounts (src/core/fs/package_format.hpp).
 #include <sonar/import.h>

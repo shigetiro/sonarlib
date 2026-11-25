@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* JSystem's JFWDisplay on the kit: the clear of the EFB that the frame draws into, recorded as core's view, for any
    JSystem game. JFWDisplay clears the whole EFB in two ways: its copy to the XFB clears it for the next frame, to the
    copy's clear color and z, and clearEfb clears it when there is no copy. A port's seam file, which substitutes

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonar/legacy_libm.h, forced into this file and legacy_libm_c.c by sonar::legacy, as into a port's game units: the C
 // library's math functions take MSL's names. legacy_libm_msl_a.c and legacy_libm_msl_b.c stand in for a port's MSL,
 // compiled as its units are, with SONAR_LEGACY_LIBM_UNIT.

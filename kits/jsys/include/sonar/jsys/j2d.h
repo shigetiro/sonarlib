@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* JSystem's J2D on the kit: the port, orthographic projection, quads and lines of J2DGrafContext and J2DOrthoGraph,
    recorded as core's views and frame meshes with two materials of the kit's own, for any JSystem game. A port's seam
    file, which substitutes J2DGrafContext.cpp and J2DOrthoGraph.cpp, keeps J2D's arithmetic and members and hands the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The light JAudio DSP microcode's renderer (dsp.h). Adapted from Dolphin (https://github.com/dolphin-emu/dolphin,
 // commit 833d8c05, GPL-2.0-or-later, copyright 2008 Dolphin Emulator Project): the Zelda microcode's audio renderer
 // in Source/Core/Core/HW/DSPHLE/UCodes/Zelda.cpp, for the flags Dolphin gives CRC 0x4BE6A5CB. The arithmetic is

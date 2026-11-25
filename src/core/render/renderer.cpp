@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/capture.hpp"
 #include "render/gpu_sink.hpp"
 #include "render/lights.hpp"

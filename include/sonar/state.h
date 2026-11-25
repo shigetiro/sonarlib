@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* State hashes: one 64-bit hash of the game's state at each tick boundary, of the structures a port registers, so
    two runs that diverge are found at the first tick that differs. A state dump of that tick (dump.h) then names the
    variable.

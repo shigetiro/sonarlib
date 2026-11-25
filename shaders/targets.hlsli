@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The main target's color targets past the color: motion vectors at target 1 in the variants that define MESH_MOTION
 // (motion.hlsli), then the fragment's depth as a color in those that define MESH_DEPTH_COLOR, for a multisampled
 // target, whose depth copies read it resolved since its depth cannot be, then the cover, where see-through layers mark

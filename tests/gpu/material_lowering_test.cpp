@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // gpu_material_lowering: each classic material's native shaders against the general shader, a feature at a time. A case
 // is a list of cells, each a combiner material of its own drawn in a 16-pixel square, 128 squares a page. Each page is
 // drawn as two frames, the second moved and presented halfway between them, in a library whose materials draw natively,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonarlib's save container: the bytes of one save file ("<name>.slsave", fs.h Save store). Every integer is
 // little-endian. All offsets are from the start of the file.
 //

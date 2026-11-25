@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The file system behind fs.h: mounts and their layers, open files, asynchronous reads and their delivery, and
 // the user directories. The C API drives one instance (global_file_system); tests may make their own.
 //

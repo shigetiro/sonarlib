@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's effects drawn into the main target, with fullscreen.vert over the scene's pixels in the main pass: the
 // bloom's first level times its strength as the color, and the occlusion as the alpha, which the blend multiplies the
 // target by (dst * occlusion + bloom; the target's alpha kept). Fragment uniform buffer 0 holds the composite

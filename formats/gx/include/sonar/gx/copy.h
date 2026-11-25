@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX copies of the EFB: turning the copy registers a display list or a FIFO stream writes into the render module's
    copy.
 

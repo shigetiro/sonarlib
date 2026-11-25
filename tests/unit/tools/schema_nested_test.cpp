@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonar_add_schema's LANGUAGE CXX: converters into a class's nested structure, compiled as C++, convert field by field
 // and back.
 #include "schema_nested.schema.h"

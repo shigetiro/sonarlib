@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK libraries AR and ARQ, the auxiliary memory and its DMA queue, under their own names. ARAM is host memory of
    the desc's aram_size, allocated at the first ARInit, and ARAlloc hands it out from the bottom of the user area up, as
    the SDK's stack allocator did; addresses in it stay the console's offsets, and main memory's are the host's. An ARQ

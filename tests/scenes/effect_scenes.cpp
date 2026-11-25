@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The effect scene: one frame of what bloom and ambient occlusion change (render.h, sl_render_set_bloom and
 // sl_render_set_ambient_occlusion), shown in a window with each effect, both, and both at 4 samples a pixel, and with
 // neither. Its goldens are of the Liberty tier and were

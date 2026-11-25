@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The fragment shader of a combiner draw: it runs the material's stages one after another with the GameCube's integer
 // arithmetic, as Dolphin's pixel shader generator writes it out (Source/Core/VideoCommon/PixelShaderGen.cpp), discards
 // the fragment its alpha test fails, applies its fog, and discards the fragment below the material's alpha cutoff. Its

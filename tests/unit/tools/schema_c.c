@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the converters sl-schema writes build as C, and a C port calls them through the generated header.
    Converts a structure of arrays and structures from its console bytes and back, pointers in, C bit-fields and an
    enum both ways, and a union. */

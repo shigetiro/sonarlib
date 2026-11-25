@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The audio module through its C API (audio.h): its lifetime, voice handles, the accelerator's reads and loops for
 // each sample format, resampling timing, the envelope, filter and sends, frame ordering and read-back, and a render
 // that is the same every time. Also the output resampler and its channels in vector lanes, the polyphase

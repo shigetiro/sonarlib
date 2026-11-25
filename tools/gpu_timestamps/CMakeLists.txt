@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # gpu_timestamps: a Vulkan layer that stamps each primary command buffer with the
 # GPU's clock, and gpu_timestamps.py, which runs a program under it and reads its rows. Linux and Vulkan only, built
 # when the Vulkan headers are found, and never installed. The layer, its manifest and the script are written to one

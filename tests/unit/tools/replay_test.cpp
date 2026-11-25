@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-replay (tools/replay/script.hpp): a script's recording byte for byte, its replay through an input module of the
 // test's own at each partition, the order of events at one retrace, every refusal with its line, a recording shown,
 // and the binary's exit statuses. Files are written below the build directory.

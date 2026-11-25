@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 # gpu_timestamps: a program's use of the GPU, timed by the GPU's own clock.
 #
 # The program runs under VK_LAYER_SONAR_gpu_timestamps (layer.c beside this file), which writes a row for each primary

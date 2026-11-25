@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Structured logging with per-module levels. */
 #ifndef SONAR_BASE_LOG_H
 #define SONAR_BASE_LOG_H

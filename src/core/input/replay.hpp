@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Input recordings: the partitioned profile event stream, written as the game side begins partitions and read
 // back to reproduce the same snapshots.
 //

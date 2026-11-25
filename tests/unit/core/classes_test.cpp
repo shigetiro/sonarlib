@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The scene's classes (render/classes.hpp): each source of a draw's class in order, the analysis across ticks, rule
 // files, the cost while not wanted and hidden classes, through the null sink, from a user directory each case makes
 // below the build directory.

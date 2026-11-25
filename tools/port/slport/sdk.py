@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The SDK functions a port's game calls that its glue does not define.
 
 The SDK's functions are the global functions of symbols.txt in the units the manifest's [sdk] units take; those in

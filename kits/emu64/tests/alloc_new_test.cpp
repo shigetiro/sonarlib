@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The kit's entry points make no call to the global operator new outside a host scope: a port sends what a game thread
 // asks for there to its game's heap, so such a call changes the game's memory. This program replaces every form,
 // counting the calls the test's thread makes while it is in the kit and outside a host scope, and runs tasks over each

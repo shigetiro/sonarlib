@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Windows and displays and presentation pacing. Part of the runtime module; the header is its own because it is the
    platform-facing half: windows, displays and the platform's event queue, and the presenter each window has.
 

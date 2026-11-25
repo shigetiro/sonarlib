@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Settings: typed values under dotted keys, kept in a TOML file under user:.
 
    Namespaces. A key is two or more bare-key segments ([A-Za-z0-9_-]+) joined by '.', at most

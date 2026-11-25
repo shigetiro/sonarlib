@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The timestamp tool's analysis (tools/gpu_timestamps/gpu_timestamps.py): analyze on the fixed rows and fps lines in
 // tests/data/gpu_timestamps/ gives the figures worked out by hand below.
 //

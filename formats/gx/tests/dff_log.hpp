@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // FIFO logs built in memory for tests, laid out as Dolphin's FifoDataFile writes them (dff.h).
 #pragma once
 

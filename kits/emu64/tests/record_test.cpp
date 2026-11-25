@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's recorder on the null sink: ids kept over two ticks, lighting, joints reused by their key, ids outside owners,
 // the counted cases, views, rectangles, an instance's textures section by section and the draws' labels, parts and
 // texture matrices' ids, and an instance after a bigger one in the same task. Each expected value is worked by hand

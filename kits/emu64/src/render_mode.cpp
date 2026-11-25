@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's render state (render_mode.hpp): emu64::zmode, blend_mode, alpha_compare and cullmode, dirty_check's fog, and
 // the render state of emu64_init2 and emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing
 // decompilation (ac-decomp), with guMtxXFM1F_dol3 from emu64_utility.c and GXSetFog from dolphin/gx/GXPixel.c. Each

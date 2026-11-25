@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay (include/sonar/ui.h): one RmlUi context holding the sheet, its pages, input and output.
 //
 // The sheet. One document, built into the library (ui/rml), holds the rail, the page, the details and the footer.

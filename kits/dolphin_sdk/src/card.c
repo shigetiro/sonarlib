@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library card, under its own names, on kits/card's virtual memory card: two slots whose cards keep each file
    in the save store, with the SDK's results, values included.
 

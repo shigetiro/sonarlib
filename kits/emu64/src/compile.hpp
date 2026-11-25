@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's compiler: a display list becomes a program, the operations emu64's handlers run for its commands, in order,
 // with its static geometry compiled into core models whose vertices keep their model-space values and name the capture
 // each is drawn under. The replay (replay.hpp) runs programs; the cache keeps them by (list, G_TEXTURE_GEN at entry).

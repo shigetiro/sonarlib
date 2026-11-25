@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A port's markup page (sl_ui_add_markup_page): the writer its write callback is given, over the page's Markup
 // (ui/pages.hpp), so a page the port writes keeps its elements from frame to frame as sonarlib's do.
 //

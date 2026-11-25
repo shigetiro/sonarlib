@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Starts sonarlib headless from its installed package, plays one GX draw through the front end, asks the disc
    reader about an empty image and the card reader about a short one, asks the Dolphin OS kit for the bus clock and
    the memory card kit, not started, for a slot's result, asks the emu64 kit for a culled draw's material and a

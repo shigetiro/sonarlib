@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's textures (texture.h): its tiles and palettes as emu64_init, setup_texture_tile, dirty_check and
 // dl_G_LOADTLUT in src/static/libforest/emu64/emu64.c of the Animal Crossing decompilation (ac-decomp) leave them,
 // made native textures through formats/gx's texture cache.

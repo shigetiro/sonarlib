@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Allocators. Every library allocation goes through the allocator installed at sl_init, and is counted, so the
    performance budgets can check "zero heap allocations per presented frame". */
 #ifndef SONAR_BASE_ALLOC_H

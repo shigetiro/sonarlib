@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Normals made for a mesh the game draws without them.
 //
 // A vertex's own normal is the sum of its triangles' normals, each weighted by its angle at the vertex. It then adds

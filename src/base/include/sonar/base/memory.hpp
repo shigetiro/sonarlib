@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Typed allocation through sl_mem, shared by the containers, and the containers' failure policy.
 //
 // Failure policy. Containers never throw, never abort and never call new or malloc. Every operation that may

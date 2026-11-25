@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, and scale
 // factors.
 #include <sonar/mem.h>

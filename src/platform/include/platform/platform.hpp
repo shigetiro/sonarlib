@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The platform backend: windows, displays, the platform's event queue, gamepads and the audio device, behind neutral
 // types so that nothing above it names SDL. The runtime's window system (src/core/runtime/window.cpp) turns its events
 // into window state and input.h calls, and the audio module (src/core/audio) plays through its audio device, so the

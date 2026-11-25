@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The blend between ticks: a present's records and transforms at its alpha, from its pair's records, operations and
 // blend inputs (gpu_sink.cpp, the GPU blend). The records hold the pair's template from its first present; each thread
 // runs one operation, which writes rows of the records no other writes, or after the operations blends one transform

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The device libraries through their SDK names: VI's retraces and callbacks on the video kit, PAD's reads and SI's
 // probes on the pad kit's channels, EXI and GBA finding no device, ARAM's allocator and ARQ's copies with their
 // callbacks in interrupt context, AI's blocks on audio's frames in deterministic mode, and the DSP's task mails with a

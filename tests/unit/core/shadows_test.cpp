@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dynamic shadows on the CPU (render/shadows.hpp): the key light's choice, and the cascades' splits, sizes and
 // snapping, with the matrices the GPU sink pushes from them.
 #include "render/shadows.hpp"

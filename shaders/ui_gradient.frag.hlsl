@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's gradients, as RmlUi's GL3 renderer draws them: linear, radial and conic, repeating or not, at the
 // geometry's texture coordinates, which RmlUi gives in its pixels, times the vertex color. Fragment uniform buffer 0
 // holds the gradient (ui_renderer.cpp, GradientUniforms). Colors are premultiplied.

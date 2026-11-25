@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Reset: the code and region a hot reset carries to the next boot, serialized as
 //   u32 magic "SLRS", u32 version 1, u32 code, u32 region size, region bytes
 // in host byte order, since the same build reads it back.

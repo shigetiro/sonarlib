@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's output (include/sonar/ui.h): what a GPU renderer draws, independent of RmlUi's headers and of the
 // render module's sink. A renderer implements ui::Renderer and is attached with ui_set_renderer (ui/ui.hpp).
 //

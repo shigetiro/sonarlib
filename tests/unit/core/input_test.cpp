@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The input module, driven by the synthetic backend (input/synthetic_backend.hpp): partitioning against tick and
 // retrace deadlines, display-rate independence, bindings, ports, rumble, recording and replay, the main-to-game
 // handoff across threads, and steady-state allocation, on Input directly; and the C API over the library's instance:

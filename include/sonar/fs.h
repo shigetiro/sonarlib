@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The file system: virtual mounts, synchronous and asynchronous reads, the player's user directories, and the save
    store.
 

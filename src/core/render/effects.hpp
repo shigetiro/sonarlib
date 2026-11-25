@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion): where a present's are
 // drawn among its views, and how the scene view's depth turns into its w. The GPU sink's EffectChain (effect_chain.hpp)
 // draws them.

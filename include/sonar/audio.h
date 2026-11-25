@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Audio: the voice engine that stands in for the console's DSP, its mixer, the sink the mix goes to, and the
    console's audio frame.
 

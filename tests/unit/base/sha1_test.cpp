@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/base/sha1.h>
 
 #include "sl_test.hpp"

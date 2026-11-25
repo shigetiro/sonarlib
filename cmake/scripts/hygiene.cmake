@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Checks the files git tracks: no game data, no oversized files, no local absolute paths, no agent or session
 # notes. Run as a unit test: cmake -DGIT=<git> -DSOURCE_DIR=<repo> -P hygiene.cmake
 

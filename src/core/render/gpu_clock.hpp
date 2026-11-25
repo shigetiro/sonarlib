@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU clock: a present's GPU time, measured by fences on a thread of the clock's own, since SDL_GPU has no
 // timestamp queries. The GPU sink runs one while dynamic resolution is on, on a device whose fence queries take no lock
 // a submit takes (gpu::Caps::query_beside_submit).

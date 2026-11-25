@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The sampler key the GPU sink makes samplers from, and the texture detail's rules for it. Any thread.
 #pragma once
 

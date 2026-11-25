@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A voice's frame, after the console's DSP as Dolphin models it (https://github.com/dolphin-emu/dolphin, commit
 // 613db73a, GPL-2.0-or-later, copyright 2008 Dolphin Emulator Project): the accelerator's reads and loop from
 // Source/Core/Core/DSP/DSPAccelerator.cpp and Source/Core/Core/HW/DSPHLE/UCodes/AXVoice.h, and the resampling,

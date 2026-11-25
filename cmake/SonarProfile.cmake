@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A profile-guided build: every target that links sonar::base, the library's and a port's alike, built from counts of
 # the build's own runs.
 #

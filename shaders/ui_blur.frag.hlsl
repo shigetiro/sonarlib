@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's blur, as RmlUi's GL3 renderer has it: one direction of a 7-tap separable Gaussian, with
 // fullscreen.vert, reading nothing outside the region. Fragment uniform buffer 0 holds the pass (ui_renderer.cpp,
 // BlurUniforms); fragment texture 0 is what is blurred.

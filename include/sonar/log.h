@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Log files and crash reports. Records, levels and sinks are base's (sonar/base/log.h); this adds where they are
    kept.
 

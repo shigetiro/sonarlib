@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The window system (include/sonar/window.h): windows, displays, the platform's events and each window's
 // presenter, over the platform backend (src/platform).
 //

@@ -12,6 +12,7 @@ The first release, 0.2.0. Earlier development was not released.
 ### Added
 
 - `CONTRIBUTING.md`, this changelog and `.editorconfig`.
+- An SPDX license identifier at the top of every source file.
 
 ### Changed
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The blend between ticks on the GPU against the CPU's, byte for byte: the same frames presented at the
 // same alphas by a GPU sink that blends on the CPU (render::BlendHook::cpu) and by one that blends on the GPU, each
 // present's records, transforms and previous transforms read back through the hook and compared. The frames hold every

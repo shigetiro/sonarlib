@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library GBA, the Game Boy Advance link, under its own names. No Game Boy Advance is on any channel, as SI's
    probes say: GBAGetProcessStatus finds nothing in progress, and GBAJoyBootAsync checks its arguments as the SDK's
    does, then finds no GBA to boot and never calls its callback. */

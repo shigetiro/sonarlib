@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Shared pieces of the os tests. Game threads record what they do in a Log, which only the token holder (or
 // interrupt context) writes; the test reads it on its own thread once it holds the token again or has joined, so
 // the token's handoff orders every access. Game threads never use REQUIRE, which unwinds.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The second math library unit defining fabs inline: see legacy_libm_msl_a.c. */
 #include <math.h>
 

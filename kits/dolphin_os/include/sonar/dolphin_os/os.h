@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Dolphin SDK's OS objects on core os: the message queues, threads, mutexes, conditions, alarms, interrupt state,
    time base, settings, reset and main memory of the GameCube SDK's OS library, which a port's glue defines
    OSInitMessageQueue, OSSendMessage and the rest on. Game code and the middleware built on the SDK, such as Animal

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Message queues, mutexes and conditions. Waking wakes every waiter in priority order, and each retries when it
 // runs, so a waiter that was cancelled or outrun never strands the others.
 #include "os/cpu.hpp"

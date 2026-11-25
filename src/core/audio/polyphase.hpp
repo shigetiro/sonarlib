@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The AX microcode's four-tap polyphase resampler reads its weights from the DSP's coefficient ROM: four banks of
 // 128 phases, four taps each, in 1.15 fixed point. sonarlib carries no ROM. Its default table is computed by the
 // formula of Dolphin's free replacement ROM (https://github.com/dolphin-emu/dolphin, commit 86d55480,

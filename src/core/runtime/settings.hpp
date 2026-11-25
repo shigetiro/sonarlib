@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The settings store behind include/sonar/settings.h, which documents the model: namespaced dotted keys, default,
 // stored and override values, apply modes, and keys the file holds before anything registers them.
 //

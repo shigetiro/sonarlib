@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tools: command lines over library code, built for the machine running the build.
 # They may use base and core's internals.
 add_executable(sl-symbols symbols/main.cpp)

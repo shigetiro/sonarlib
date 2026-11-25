@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's GPU renderer (ui/draw.hpp): keeps the overlay's textures and geometry on a device and draws them
 // over each window's swapchain image, after the letterboxed main target, at the window's own resolution. The GPU
 // sink makes one on its device and attaches it to the overlay and to the window system.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX textures as native textures: for a kit whose middleware hands the GPU textures in GX's encodings at runtime. A
    cache makes a native texture from a texture's levels, decoded to their format's native target (a CI format's to RGBA8
    through its palette), once per content hash of their texels and palette, and releases one that nothing has found for

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What the overlay's sheet holds beyond markup: sonarlib's settings pages with their sections and keys, each page's
 // icon and line of what it holds, and the scale the sheet is laid out at.
 //

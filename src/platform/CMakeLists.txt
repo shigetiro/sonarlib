@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # platform: the SDL3 backend for windows, displays, events and gamepads. Private to core: its header names no SDL type,
 # and only core links it, and tests that read the platform back or act behind core's back (core_audio_device,
 # core_window). Without SDL3 it builds as the null platform, and core runs headless.

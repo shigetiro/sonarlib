@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The dolphin tier: sonarlib's card images and save files checked by Dolphin's own card code, linked
 # from the build tree of Dolphin's tag 2609 that SONAR_DOLPHIN_BUILD names. Like every tier it never skips: with the
 # tier on and no such build, configure fails.

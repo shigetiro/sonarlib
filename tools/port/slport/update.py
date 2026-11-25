@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Moving a port's pin to a new commit of its decompilation: each edit located again and, where its original
 changed, merged three ways; the units reported; then the pin moved and the gate run, everything restored when it
 fails."""

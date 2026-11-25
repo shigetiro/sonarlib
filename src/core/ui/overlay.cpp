@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay: RmlUi's context and sheet, its pages, input, Undo and frames (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 

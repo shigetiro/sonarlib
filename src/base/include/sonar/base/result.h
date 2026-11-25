@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Results of every fallible call, in base so that the layers below core return them too (sonar.h has
    sl_result_string). */
 #ifndef SONAR_BASE_RESULT_H

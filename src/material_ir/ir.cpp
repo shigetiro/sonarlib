@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR's builder, validation and describe (material_ir/ir.hpp).
 #include <material_ir/ir.hpp>
 

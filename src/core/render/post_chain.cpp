@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/post_chain.hpp"
 
 #include "runtime/swapchain_target.hpp"

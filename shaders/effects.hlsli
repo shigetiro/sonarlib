@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What the ambient occlusion's shaders share: fragment uniform buffer 0 holds the occlusion (effect_chain.cpp,
 // OcclusionUniforms), and how the scene view's depth turns into its w and a position in view space.
 #ifndef SONAR_SHADERS_EFFECTS_HLSLI

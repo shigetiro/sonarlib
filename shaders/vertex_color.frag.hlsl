@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Outputs the color transform.vert passes on.
 struct Input {
     float4 position : SV_Position;

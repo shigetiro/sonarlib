@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's compiler and program cache (compile.hpp): each command read as emu64_taskstart_r dispatches it and as its
 // handler moves gfx_p, in the Animal Crossing decompilation's emu64.c.
 #include "compile.hpp"

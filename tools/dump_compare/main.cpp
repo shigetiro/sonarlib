@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-dump-compare: compares two state dumps variable by variable (dump.h). Exits 0 when they are equal, 1 when
 // they differ, 2 on an error.
 #include "dump/compare.hpp"

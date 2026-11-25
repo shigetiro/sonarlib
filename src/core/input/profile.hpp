@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Virtual controller profiles: what a profile's controls are, and how a device-space value becomes the value the
 // console reported. A profile is data: its buttons, its sticks and triggers and the axes they fill, how each is
 // quantized, and its default bindings. Wii and Switch profiles add a table each; a new kind of control (the Wii

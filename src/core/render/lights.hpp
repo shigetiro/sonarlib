@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The lights core adds where draws give light: the textures' mean colors, the lights' places at a present, and their
 // bins in each view of the world, which the GPU sink uploads for the fragment programs (material_lowering.cpp,
 // ChannelLighting::add_lights).

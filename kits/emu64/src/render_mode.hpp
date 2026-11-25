@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's render state (material.h): the GX state emu64 sets outside the combiner, from the render mode in othermode
 // low and the geometry mode, in its zmode, blend_mode, alpha_compare and cullmode, and with its fog factors and
 // projection, GX's fog, in dirty_check. It is kept in a material description, in the combiner description

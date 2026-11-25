@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Measured runs (measure.h) on the GPU sink, headless: a game thread submits frames and hands each over while the main
 // thread presents and times it, then waits for the GPU to finish it. With no present rate each frame is presented once
 // and its GPU work timed, none waiting in the present, render counts every present's draws, and the medians cover the

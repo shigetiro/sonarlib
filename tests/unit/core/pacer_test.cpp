@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The presenter's pacing on manual time: plans and their fallbacks, the limiter's schedule, and frame records.
 #include "runtime/pacer.hpp"
 

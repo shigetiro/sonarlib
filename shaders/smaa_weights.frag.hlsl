@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SMAA's second pass in the GPU sink's post chain (smaa.hlsli): blending weights from the edges, into a target
 // cleared to 0. Fragment textures 0 to 2 are the edges and SMAA's area and search textures.
 Texture2D edgesTex : register(t0, space2);

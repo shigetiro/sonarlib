@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes a decompilation's units, with the flags that change what their code means, as a CMake file.
 
 Reads objdiff.json, which decomp-toolkit's project template (dtk-template) writes at configure time. Each unit there

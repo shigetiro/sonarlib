@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Input: devices, bindings, virtual controller profiles, per-tick and per-retrace partitioning, rumble, recording
    and replay.
 

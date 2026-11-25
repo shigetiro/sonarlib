@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's internal hooks: shutdown for sl_shutdown, the renderer and statistics source attachments, and
 // what tests inspect. Main thread, like the C API.
 #pragma once

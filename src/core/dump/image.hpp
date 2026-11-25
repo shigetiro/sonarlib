@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Where the executable image sonarlib is linked into keeps its writable data, for state dumps, and its read-only and
 // initialized data, for a kit's static lists (mem.h, sl_mem_image_data), and its zero-initialized data
 // (sl_mem_image_zero_data).

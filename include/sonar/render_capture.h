@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Frame captures: a submitted frame flattened into its draws' triangles in clip space, with the colors and texture
    coordinates each draw's combiner reads, after lighting and the coordinate generators, and each draw's material,
    values and textures by description and content. A capture depends only on what was recorded, not on the sink, so

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-symbols: writes a build's symbol manifest, which sl-dump-compare reads state dumps with (dump.h).
 #include "dump/symbols.hpp"
 #include "tool_io.hpp"

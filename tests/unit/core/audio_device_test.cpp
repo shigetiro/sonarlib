@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The device sink (audio.h, Sinks) on SDL's dummy audio driver, which plays nothing but takes audio in real time
 // like a device: no sound card or sound server needed, and nothing is heard. The output gain is read back from the
 // device's stream through the platform layer.

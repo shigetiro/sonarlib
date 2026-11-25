@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the overlay header is valid C, and a C caller can start the overlay, add a page, route an event
    and build a frame, and make the overlay its own: rules, tokens, a stylesheet, a markup page and the compact sheet. */
 #include <sonar/ui.h>

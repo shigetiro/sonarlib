@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # State dumps on the tick30 example: two runs dump the same tick and compare equal, and a run with a planted
 # divergence is reported by the name of the variable it changed.
 #

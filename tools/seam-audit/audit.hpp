@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-seam-audit: which of a port's translation
 // units use a platform category such as GX, against the port's policy of seam files. Scans each unit's own text,
 // with comments and literals blanked and nothing preprocessed, for the category's names and includes, and each

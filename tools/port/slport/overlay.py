@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The overlays a port's build compiles in place of the decompilation's files, and the CMake file that names them.
 
 An overlay is the original's text with each overridden definition replaced by an #include of its override and a

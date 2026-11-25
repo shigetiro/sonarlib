@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The timestamp tool's layer (tools/gpu_timestamps/layer.c) under a real device. The
 // test runs with VK_INSTANCE_LAYERS naming the layer and GPU_TIMESTAMPS_OUT naming its rows' file: it names its
 // thread, clears a target in each of several command buffers it submits and waits for, destroys the device, and reads

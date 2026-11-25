@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-schema's coverage check: tools/schema/dwarf_check.py on schema_check.schema and its faults (schema_faults/)
 // against schema_check.h's structures in this test's own DWARF, and sl-schema --describe of schema_test.schema against
 // the description worked out by hand.

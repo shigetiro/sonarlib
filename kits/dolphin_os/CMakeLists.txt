@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Dolphin SDK's OS objects on core os. Depends on core only.
 add_library(sonar_kit_dolphin_os STATIC src/os.cpp)
 add_library(sonar::kit_dolphin_os ALIAS sonar_kit_dolphin_os)

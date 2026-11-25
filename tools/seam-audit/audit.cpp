@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-seam-audit's reader, scanner and report (audit.hpp).
 #include "audit.hpp"
 

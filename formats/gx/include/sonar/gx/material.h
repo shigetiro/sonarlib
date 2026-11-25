@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX materials from register state: tracking the BP and XF registers a display list or a FIFO log writes, and decoding
    the material they describe.
 

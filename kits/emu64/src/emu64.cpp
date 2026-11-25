@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's entry points (emu64.h): the kit's parts for one emu64, and each task as emu64_init and emu64_taskstart run
 // it, through the replay (replay.hpp) into the recorder (record.hpp).
 #include <sonar/emu64/emu64.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The input module (include/sonar/input.h). Two halves share an Input:
 //
 //   main side   devices, their raw state and toggles, port assignment and settings. Every change recomputes the

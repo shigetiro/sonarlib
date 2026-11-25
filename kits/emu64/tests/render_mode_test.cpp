@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's render state: the state emu64_init leaves, zmode's depth tests and decal writes, blend_mode's blends,
 // alpha_compare's two comparisons, cullmode's swapped faces, dirty_check's fog, what each call leaves alone and null
 // descriptions. Every expected value is worked out here from emu64's GX calls (emu64.c in the Animal Crossing

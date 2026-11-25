@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A port built from a decompilation it never edits.
 
   configure --out <dir>      the decompilation's configure where needed, check, then the overlays and sl_port.cmake

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX mesh building (mesh.h): each draw is triangulated against its own vertices, and each vertex an index uses is
 // welded in through a map from the vertex's hash to its index.
 #include <sonar/gx/mesh.h>

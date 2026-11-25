@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // J2D's kit on the null sink: a quad's view, mesh and draw, the position matrix, lines, ports that draw nothing, the
 // last port drawn under, the fill rule with the fader's own port and five that keep the 2D's marks, the blends'
 // materials, core's refusals, the arguments and the stats. Each expected value is worked by hand from

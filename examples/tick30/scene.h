@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* tick30: a small game that simulates at 30 Hz, half the NTSC video rate, through the public C API alone.
 
    It runs in callback mode (runtime.h): the loop pumps a scripted gamepad into input, ticks the simulation and

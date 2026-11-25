@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library EXI, the expansion interface, under its own names. No device is on any channel: EXILock and EXISelect
    fail, so a driver never begins a transfer, and the transfers fail if it tries; EXIGetType finds no device and leaves
    its type as it was. A game reads that as a console without a modem or a broadband adapter. The memory card slots' EXI

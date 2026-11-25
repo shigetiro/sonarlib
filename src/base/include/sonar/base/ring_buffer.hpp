@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // First-in first-out queues of fixed capacity. Storage is allocated once, by init, and never grows, so pushing and
 // popping never allocate. Fallible operations follow the failure policy in memory.hpp: a push to a full queue
 // returns false and changes nothing.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU layer without a device: format sizes and the descriptors create_device refuses before it looks for a
 // GPU. The gpu tier (tests/gpu) covers devices.
 #include <gpu/device.hpp>

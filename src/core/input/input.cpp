@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The input module's state and logic (input.hpp). The C API over the library's instance is input_api.cpp.
 #include "input/input.hpp"
 

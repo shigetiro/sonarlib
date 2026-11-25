@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The virtual retrace clock: the console's vertical retraces at its video rate, for game code that waits for retraces
 // outside its frame loop and for retrace callbacks.
 //

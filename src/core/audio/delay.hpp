@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One channel delayed by a fixed number of samples: what goes in comes out `lag` samples later, after silence. The
 // engine delays the aux buses' returns and the surround fold with it. A ring of samples, put to, taken from and reset
 // by blocks: at most two copies or loops a call. Allocates only in init.

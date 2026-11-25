@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The state-dump and symbol-manifest file layouts. Both are little-endian, as every supported host is, with
 // 8-byte-aligned fields; readers reject other versions and skip chunk types they do not know.
 //

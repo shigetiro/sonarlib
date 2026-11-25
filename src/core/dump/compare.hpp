@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Reading state dumps and comparing two of them variable by variable. sl-dump-compare is a thin command line over this;
 // the tests call it directly.
 #pragma once

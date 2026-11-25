@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A virtual GameCube memory card with the console card library's semantics, for ports that keep the game's card code.
    The port's glue maps the game's card calls to it.
 

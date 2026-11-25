@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A port's census: its game library built from a build directory, going on past failures;
 the units that compile and fail, with each failing unit's error count, from the build's log; and each name the
 objects use that nothing defines, by nm. A name is defined by the game's objects, the other objects and archives in

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The overlay: sonarlib's in-game UI for settings, statistics and saves, a sheet laid out by RmlUi, which no header
    names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_* symbols.
 

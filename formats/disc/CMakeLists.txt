@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Disc images: GameCube disc headers, system areas and file systems, read through a callback. Depends on base only.
 add_library(sonar_fmt_disc STATIC src/disc.cpp)
 add_library(sonar::fmt_disc ALIAS sonar_fmt_disc)

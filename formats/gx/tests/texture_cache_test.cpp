@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX textures as native textures: the samplers GX's sampling maps to, one native texture per content of a texture's
 // levels and palette, the levels a texture takes, the hashed call's texture the plain call's, and textures released
 // after 30 frames unfound, found again by either call after others are released; and Dolphin's texture pack names, and

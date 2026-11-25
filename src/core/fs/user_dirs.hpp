@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The player's per-app directories (fs.h, User directories). Computing them creates nothing.
 #pragma once
 

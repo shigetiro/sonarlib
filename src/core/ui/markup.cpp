@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A page's tree of elements, replaced in RmlUi only where it changed (ui/pages.hpp).
 #include "ui/pages.hpp"
 

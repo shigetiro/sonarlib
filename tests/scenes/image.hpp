@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Images for the scene tests: RGBA, 8 bits per channel, rows from the top, read and written as PNG through SDL.
 // Goldens are PNGs so a person can review them.
 #pragma once

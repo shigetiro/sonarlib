@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The CPU token: handoff order, preemption at handoff points, yield, suspend, exit, join, cancel, priority
 // inheritance, blocking host calls, and debug builds' report of a thread that never reaches a handoff point.
 #include "os/cpu.hpp"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The timestamp layer test's child (gpu_timestamps_test.cpp): a program that ends as the port's runs do. It names
 // its thread, clears a target in each of several command buffers it submits and waits for, and ends with _Exit,
 // its device never destroyed, so the layer's rows are those it read and flushed after each wait. Exits 0 when

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The vertex shader of a mesh draw, one variant per vertex input set: the file that includes this defines MESH_COLOR
 // when the mesh has colors, MESH_UV when a textured draw reads its texture coordinates, MESH_COMBINER for a combiner
 // draw, which reads every set, and MESH_POINTS for point lists, which must write a point size. Vertex storage buffer 0

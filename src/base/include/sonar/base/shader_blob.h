@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled shaders embedded in a program. sonar_add_shaders (cmake/SonarShaders.cmake) compiles each HLSL shader
    to every enabled format at build time and generates a library of these sets, which the RHI creates GPU shaders
    from. Plain data: every pointer refers to static storage and nothing is freed. */

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's matrix and vector functions (mtx.c) on fixed inputs: exact where the result is exact, otherwise against
 // the same arithmetic in double precision to a few units in the last place, the fused multiply-adds exactly.
 #include "sl_test.hpp"

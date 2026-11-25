@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX textures as native textures (texture_cache.h), as the GX front end's find_texture makes and keeps them: the
 // levels hashed with their palette, decoded once per hash, and released once unfound for 30 frames; while a texture
 // pack is in use, each made with the pack's entry for its Dolphin names, or given it when found again after the packs

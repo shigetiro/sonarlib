@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // J2D's port, quads and lines as core's views and frame meshes (jsys/j2d.h). The object (j2d.hpp) keeps the current
 // port and the two materials; every draw is a view, a frame mesh and a draw of its own, after the font's open run.
 #include "j2d.hpp"

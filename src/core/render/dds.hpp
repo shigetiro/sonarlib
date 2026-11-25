@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // DDS files as Dolphin's texture packs hold them, read from their bytes by Dolphin's rules (its CustomTextureData.cpp,
 // ParseDDSHeader and LoadDDSTexture): a 2D texture in BC1 (DXT1 or DXGI 71), BC2 (DXT3 or 74), BC3 (DXT5 or 77) or BC7
 // (DXGI 98), or in A8R8G8B8, X8R8G8B8, X8B8G8R8, R8G8B8 or A8B8G8R8, which become RGBA8. A header with both its pitch

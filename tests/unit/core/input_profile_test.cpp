@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GameCube profile's quantization (input/profile.hpp): stick tables, the octagonal gate, deadzones in device
 // space before quantization, the calibrated origin, and triggers.
 #include "input/profile.hpp"

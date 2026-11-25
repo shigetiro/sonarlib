@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's DVD library on a fixture disc in a host directory: files opened by path and by entry number, the
 // current directory changed, reads synchronous and queued in interrupt context, a read canceled, a missing file
 // refused, and the disk ID read from sys/boot.bin.

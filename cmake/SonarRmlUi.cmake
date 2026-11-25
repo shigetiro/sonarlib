@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # RmlUi for the overlay (the ui module): a pinned release built from source as the private static library sonar_rmlui,
 # from its core, its elements, its layout engine and its FreeType font engine only. RmlUi's own CMake project is not
 # used: its samples, backends, plugins, debugger and Lua are left out. No public header of sonarlib names RmlUi.

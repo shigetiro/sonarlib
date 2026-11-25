@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GX front end (gx_frontend.h): GX streams recorded as native frames on the null sink, the views each change of
 // projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and those dropped, the
 // materials, combiners and textures, and the projection, viewport, scissor and texture coordinates as Dolphin computes

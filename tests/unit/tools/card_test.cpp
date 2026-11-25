@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-card run on a card made through sonar/card/store.h: each command's output, the three ways to name a store, the
 // refusals that leave the card as it was, and the usage errors. Everything is written below the build directory.
 #include <sonar/card/store.h>

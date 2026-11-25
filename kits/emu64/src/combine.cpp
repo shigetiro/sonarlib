@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's combiner (combine.hpp): emu64::combine and the combine_tev, combine_manual and combine_auto it calls, and the
 // TEV state of emu64_init, from src/static/libforest/emu64/emu64.c in the Animal Crossing decompilation (ac-decomp).
 // Each GX call becomes the stage fields it sets; a null texture, coordinates or color in GXSetTevOrder become what

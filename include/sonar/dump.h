@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* State dumps: the game's global data and its arenas written to a file at a chosen tick, for finding the first
    variable where two runs diverge. Dumps are read-only: nothing restores
    them, and they place no rules on ports.

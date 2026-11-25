@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink: checks and hashes frames as the null sink does, mirrors meshes into device buffers, and draws each
 // presented frame into the main target, a texture of a fixed size. Windows show that texture: the sink hands it to the
 // window system, whose swapchains letterbox it.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The store API (store.h): a store's cards read and changed outside a running game, with the checks an insert makes
 // (card_store.hpp). Reading calls take no lock but the store's. A changing call checks its arguments, then holds the
 // kit's lock from its check of the slots through its last write.

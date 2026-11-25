@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR: a typed program in SSA form, of 66 operations, without branches but for a counted loop, with its
 // resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V writer
 // (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.

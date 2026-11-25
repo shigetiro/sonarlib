@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: import.h must be valid C, because a port's importer may be a C program. Imports one entry, a copy
    of the disc's last.bin, into a package. */
 #include <sonar/import.h>

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # emu64's materials and textures on cached native materials and native textures (emu64/material.h,
 # emu64/texture.h), and its entry points, which record its tasks into frames (emu64/emu64.h). Depends on core and
 # formats/gx.

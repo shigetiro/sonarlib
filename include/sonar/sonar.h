@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* sonarlib: the native runtime for source ports of decompiled console games. Library lifetime, versions and
    results; each core module has its own header beside this one. */
 #ifndef SONAR_SONAR_H

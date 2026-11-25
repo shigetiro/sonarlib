@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's tile commands and tile setup: the state each command keeps, block and tile loads of each N64 size
 // converted as texconv_tile does, palettes loaded and converted as dl_G_LOADTLUT loads them, the wrap modes and
 // sampling setup_texture_tile picks, Dolphin tiles, the setups that leave a tile as it was, converted texels kept by

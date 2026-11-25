@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Device scripts (input.h, sl_input_script_load): the devices a test plugs in and works, and the settings it
 // changes, at given retraces. A line a step:
 //

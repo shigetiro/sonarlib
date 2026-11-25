@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SPIR-V writer: a validated Program as SPIR-V 1.0 for Vulkan 1.0, its resources where SDL_GPU binds them
 // (textures, then storage buffers, in set 0 or 2; uniform buffers in set 1 or 3). The same program always gives the
 // same words. The writer adds no float arithmetic of its own.

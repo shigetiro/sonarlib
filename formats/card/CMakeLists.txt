@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Memory card formats: GameCube card images, their directory entries and GCI files, in the caller's memory. Depends
 # on base only.
 add_library(sonar_fmt_card STATIC src/format.cpp)

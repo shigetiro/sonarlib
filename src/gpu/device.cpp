@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The device's checks, shared by every backend, and the synchronous readbacks.
 #include "backend.hpp"
 

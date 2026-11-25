@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // C++ math over the layouts in math.h: vectors, quaternions, affine and 4x4 matrices, and the decomposed transform
 // blend that presentation uses between ticks. Each type derives from its C struct and adds no members, so it has the C
 // layout, and a Mat34 passes to a C function taking `const sl_mat34*` as it is. Conventions are the GameCube's: column

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's recorder (record.hpp): the views, rectangles and lights as emu64.c's dl_G_MTX, GXSetViewport and
 // GXSetScissor calls, fill_rectangle, draw_rectangle and dirty_check give them to GX.
 #include "record.hpp"

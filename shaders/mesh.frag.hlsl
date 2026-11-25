@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The fragment shader of a mesh draw: the vertex color times the draw's color, discarded below the material's alpha
 // cutoff. The draw's fragment block in fragment storage buffer 0, the present's records (mesh.hlsli), at the row
 // location 12 names, holds both, and the target's samples. MESH_MOTION, MESH_DEPTH_COLOR and MESH_COVERAGE also write

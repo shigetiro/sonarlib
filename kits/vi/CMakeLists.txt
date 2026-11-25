@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Dolphin SDK's video library on the runtime's retrace clock. Depends on core only.
 add_library(sonar_kit_vi STATIC src/vi.cpp)
 add_library(sonar::kit_vi ALIAS sonar_kit_vi)

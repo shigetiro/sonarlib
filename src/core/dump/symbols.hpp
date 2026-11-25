@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A build's symbols, as state dumps are read with: every named object and function of the image at its link address,
 // and which of them a comparison checks. Read from the executable's symbol table (ELF only; readers for PE with PDB and
 // Mach-O would fill the same table) or from a manifest sl-symbols wrote.

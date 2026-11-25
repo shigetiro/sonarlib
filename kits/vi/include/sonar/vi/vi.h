@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Dolphin SDK's video library on the runtime's retrace clock: the retrace waits, the retrace count, and the pre-
    and post-retrace callbacks of the GameCube SDK's VI library, which a port's glue defines VIWaitForRetrace,
    VIGetRetraceCount and the rest on.

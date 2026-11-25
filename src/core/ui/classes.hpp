@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Where the Classes page reads the scene's classes (render/classes.hpp). The live source reads the renderer's
 // snapshot; tests install their own with ui_set_classes_source (ui/ui.hpp).
 #pragma once

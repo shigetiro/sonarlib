@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The job system: worker threads for asset loading, texture transcoding, pipeline compilation and frame
 // preparation. C++ only.
 //

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's mask image, as RmlUi's GL3 renderer has it: the layer times the mask's alpha, with fullscreen.vert.
 // Fragment texture 0 is the layer and 1 the mask, the layer saved by SaveLayerAsMaskImage.
 #include "fullscreen.hlsli"

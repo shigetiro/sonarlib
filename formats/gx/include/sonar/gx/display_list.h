@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX display lists: decoding GX command bytes into vertices and the register writes they carry. The importer decodes
    the lists in the game's models with it; kits decode the lists the game builds at runtime, cached by content hash.
 

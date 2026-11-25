@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GX front end against a native recording through frame captures (render_capture.h): a lit, textured GX scene,
 // lit and generated on the CPU by the front end, captures the same as the scene recorded natively with a lighting
 // channel and a coordinate generator for core to evaluate.

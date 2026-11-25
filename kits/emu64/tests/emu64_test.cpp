@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's entry points on the kit on the null sink, each frame begun and submitted by the test: compiles kept over
 // tasks and again after a write, a refresh or under validation, static ranges, forgotten owners, the counted cases and
 // NULL arguments; the marks queued for the next task, texture matrices among what they cover, and strays; the anchor

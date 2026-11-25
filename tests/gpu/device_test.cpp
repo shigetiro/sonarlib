@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU device, headless on the host's GPU: clears, uploads, copies and readbacks checked to the byte, a triangle
 // drawn with the built-in shaders, indirect draws, fences, and the descriptors the device refuses. Needs a GPU the
 // sdlgpu backend can use; without one every case fails rather than skips.

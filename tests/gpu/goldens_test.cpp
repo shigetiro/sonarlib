@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Port goldens (goldens.h) on the GPU sink, headless: a game thread submits frames and hands their keys over while
 // the main thread serves the captures. Each scene is its first matching frame, read back before any later frame,
 // cropped to the shown rectangle and written as PPM; frames.tsv and scenes.tsv list the frames and the scenes. A

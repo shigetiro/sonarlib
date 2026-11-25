@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A GX texture's names in Dolphin's texture packs, as Dolphin's TextureInfo::CalculateTextureName computes them and its
 // HiresTextures.cpp looks them up. The texture cache's, kept apart for their tests. Any thread.
 #pragma once

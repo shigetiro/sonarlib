@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-package: lists, verifies and extracts a package, the native data a port's importer writes (sonar/import.h)
 // and fs mounts (src/core/fs/package_format.hpp).
 #include "fs/host_io.hpp"

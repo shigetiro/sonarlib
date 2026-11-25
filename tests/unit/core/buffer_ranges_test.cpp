@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/buffer_ranges.hpp"
 
 #include "sl_test.hpp"

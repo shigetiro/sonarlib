@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # core: the native API games and kits call. Never includes formats/ or kits/.
 # Public headers live in include/sonar/; each module's internal headers live beside its sources in
 # src/core/<module>/ and are included as "<module>/<name>.hpp".

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "fs/file_system.hpp"
 #include "fs/mount.hpp"
 #include "fs/path.hpp"

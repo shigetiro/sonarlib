@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The package backend: a mount that shows the files of one package (package_format.hpp), read in place.
 #include "fs/mount.hpp"
 #include "fs/package_format.hpp"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-shader-cross: turns one shader's SPIR-V into the other formats sonarlib embeds, checks its resources against
 // SDL_GPU's binding rules, and writes a C++ source holding every format as an sl_shader_blob_set
 // (sonar/base/shader_blob.h). sonar_add_shaders (cmake/SonarShaders.cmake) runs it once per shader.

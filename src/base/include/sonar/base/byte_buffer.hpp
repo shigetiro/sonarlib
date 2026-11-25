@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A growable run of bytes with 16-byte alignment: file contents, save containers, migrated sections, anything a
 // later reader may view as aligned structures.
 #pragma once

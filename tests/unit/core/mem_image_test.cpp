@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The image's read-only and initialized data (mem.h, sl_mem_image_data): this test's own initialized and const
 // arrays lie in a range, and its zero-initialized array, a function and a heap block in none; the ranges are in
 // address order and do not overlap; a max below the count writes max. Its zero-initialized data

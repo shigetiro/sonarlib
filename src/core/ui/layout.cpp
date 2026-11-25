@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonarlib's settings pages and the pages' looks (ui/layout.hpp). The icons are Lucide's, by their code points in its
 // icon font (tools/fonts/lucide_subset.py lists the ones kept).
 #include "ui/layout.hpp"

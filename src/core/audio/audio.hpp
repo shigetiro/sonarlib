@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The audio module (include/sonar/audio.h): the voice engine's slots, the mixer and the frame loop.
 //
 // Voices. A fixed array of max_voices slots, addressed by generational ids (handle_pool.hpp's packing). One mutex

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // An open-addressing hash map: linear probing, and backward-shift deletion, so erasing leaves no tombstones and
 // lookups never slow down with churn. Capacity is a power of two; the table doubles when an insert would take it
 // above 3/4 full. Each slot keeps its key's 32-bit hash beside the entry, so probing compares hashes before keys

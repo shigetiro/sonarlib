@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // One voice's work for a frame: read the source as the DSP's accelerator did, step through it at the voice's pitch,
 // apply the envelope and filter, and add it to the buses. Pure: the engine owns the voices and the buses and calls this
 // with its lock held.

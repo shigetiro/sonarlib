@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-capture: a game's frames from Dolphin, each picked by the game's own variables, which
 // Dolphin's MemoryWatcher reads, and a port's frames compared with them. A scenes file names the frames on both
 // sides. POSIX only, as MemoryWatcher sends to a Unix datagram socket; PNG through SDL3.

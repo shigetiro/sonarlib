@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: emu64/gfx.h must be valid C, because emu64's C glue hands the kit its commands. Lays out a
    G_ENDDL and a G_DL as the port's widened Gfx holds them. */
 #include <sonar/emu64/gfx.h>

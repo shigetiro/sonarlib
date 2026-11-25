@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink in a build without shaders (SONAR_BUILD_SHADERS=OFF): it cannot draw, so it cannot start.
 #include "render/gpu_sink.hpp"
 

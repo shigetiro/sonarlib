@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of fs.h over the global file system and the save registries.
 #include "fs/file_system.hpp"
 #include "fs/save_store.hpp"

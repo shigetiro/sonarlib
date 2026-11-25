@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU layer's types: formats, usages, descriptors and capabilities, shaped like SDL_GPU so that the gl backend can
 // emulate them. Private to core: nothing here names a backend's types, and nothing above core includes it.
 //

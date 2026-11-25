@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A decompilation's own tables, in decomp-toolkit's project template's forms (dtk-template).
 
   config.yml              the DOL's name and files, and each REL's ('modules'); read in the subset those use

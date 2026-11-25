@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # GX formats: display lists, textures, meshes, materials, copies and FIFO logs, and the texture cache. Depends on
 # base, and on core for the texture cache's native textures and the copies' descriptions.
 add_library(sonar_fmt_gx STATIC src/copy.cpp src/dff.cpp src/display_list.cpp src/material.cpp src/mesh.cpp

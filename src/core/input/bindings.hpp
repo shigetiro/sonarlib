@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Bindings: from one device's raw state to what that device contributes to its port's profile controls, and from the
 // contributions of every device on a port to the port's profile values.
 //

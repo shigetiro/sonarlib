@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A linear (bump) arena: allocation advances an offset through one block, and memory comes back only all at once
 // (reset) or back to a mark (reset_to). For scratch memory with a clear lifetime, such as one tick's or one load's
 // temporaries; allocating from it never touches the heap. Not related to the game arenas of os.

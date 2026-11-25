@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: copy.h must be valid C, because C tools decode register state. Decodes a copy through the C API. */
 #include <sonar/gx/copy.h>
 

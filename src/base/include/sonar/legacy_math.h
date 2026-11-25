@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console's paired-single registers and instructions in C, for a port's C fallbacks of paired-single assembly.
    Each function is one instruction with its operands in the assembly's order (frD = op(frA, frC, frB)), so a
    fallback reads line for line against the assembly it replaces; the arithmetic is legacy_fp.h's. A port writes its

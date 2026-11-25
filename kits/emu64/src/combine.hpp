@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's combiner (material.h): the TEV stages emu64's combine sets GX's to for each N64 combine mode, kept in a
 // combiner description that stands for GX's TEV state. As with GX's state, a call sets only the stages emu64 sets,
 // and the others keep what earlier calls left.

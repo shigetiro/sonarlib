@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK library os under its own names: OSInit's arena and default thread, the time base and calendar, threads,
 // message queues, mutexes and alarms on the kit, contexts, reset functions in priority order, interrupt nesting
 // and OSLink.

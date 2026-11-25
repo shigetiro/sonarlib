@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Non-cryptographic hashing: XXH3, 64-bit, and XXH64 for names other tools compute. Results are the same on every
    host and build, so they can key caches on disk, content-hash textures and display lists, and feed the state
    hashes that replays compare across hosts and builds. */

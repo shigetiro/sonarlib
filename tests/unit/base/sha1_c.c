@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: sha1.h must be valid C. */
 #include <sonar/base/sha1.h>
 

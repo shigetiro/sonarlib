@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console CPU model: game threads under one CPU token, interrupt context, message queues, alarms, the console
    time base, the calendar and system settings, and reset. The arenas that hold the game's heaps are in mem.h.
 

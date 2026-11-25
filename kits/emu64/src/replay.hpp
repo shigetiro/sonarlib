@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's replay: a task's display list runs through the programs the compiler (compile.hpp) makes, keeping the state
 // emu64's handlers keep beside the materials and textures objects, and gives a visitor each model's instance with its
 // joints' matrices and its sections' materials, each draw worked out on the CPU, each rectangle, each GX list, each

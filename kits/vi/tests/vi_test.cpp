@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The video kit on the runtime's retrace clock in deterministic mode: the kit's lifetime, the retrace count, the
 // pre- and post-retrace callbacks around the flush, the latched frame buffer and black, the pan, and with os the
 // callbacks in interrupt context and the threads waiting on them.

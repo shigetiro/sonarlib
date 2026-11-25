@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The HUD: a corner of the frame's statistics while the overlay is closed, with sonar.ui.hud on. Its text is averages
 // over the last half second of the window's presented frames, the GPU's time among them too, and the main target's
 // size, draw scale and antialiasing, read from the statistics page's source (ui/stats.hpp).

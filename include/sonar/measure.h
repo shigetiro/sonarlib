@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Measured runs: a run timed frame by frame on the GPU sink, its presents the same run after run, so that what the
    render module counts at them (sl_render_stats) is too.
 

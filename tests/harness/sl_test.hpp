@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonarlib's test harness: a test executable is a set of TEST_CASEs run by the harness main. An executable that
 // runs no case fails, so a test that exists but checks nothing is never reported as passing.
 #pragma once

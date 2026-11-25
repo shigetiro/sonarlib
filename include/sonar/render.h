@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Rendering: resources, frame recording, and the presenter's interpolation between the two latest frames.
 
    Threads. Two roles share this header. The game thread creates and releases resources and records frames: every

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of render.h over the library's one Renderer.
 //
 // Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs every registered test, then fails unless each test in the manifest ran and passed.
 # A test that exists but did not run (filtered out, missing executable, disabled) counts as a failure, so
 # "test exists" is never mistaken for "test passes".

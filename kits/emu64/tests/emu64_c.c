@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: emu64/emu64.h must be valid C, because emu64's C glue calls it. With the render module running,
    makes an emu64 that validates, records a task of one static G_ENDDL into a frame after a forget, marks and no
    memory, marks the list written, which drops its program, and reads the stats. */

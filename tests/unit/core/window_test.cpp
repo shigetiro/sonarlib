@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
 // with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
 // gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the

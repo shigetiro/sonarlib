@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SMAA's configuration for the GPU sink's post chain: the high preset, or the ultra one where a pass defines SMAA_ULTRA
 // first, luma edges, and SMAA's sampling functions in HLSL 5 terms. SMAA itself is third_party/smaa/SMAA.hlsl,
 // unmodified: Jorge Jimenez et al.'s Enhanced Subpixel Morphological Antialiasing, commit 71c806a of

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's post chain (render.h, sl_render_set_post): draws the main target into each window's letterbox through
 // an optional antialias, an upscale and an optional sharpen, in place of the swapchain's linear blit. The GPU sink
 // makes one on its device and calls it from its overlay's draw_image.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of dump.h, and the queue of requests the tick boundary writes.
 #include "dump/dump.hpp"
 #include "dump/format.hpp"

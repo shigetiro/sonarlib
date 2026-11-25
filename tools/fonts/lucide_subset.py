@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Makes third_party/fonts/lucide/lucide-sonar.ttf: the icons the overlay draws, from Lucide's official release.
 
 The overlay (src/core/ui) draws a few of Lucide's icons by their code points in Lucide's icon font. The whole font is

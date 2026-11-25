@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Hooks for the runtime and the file system, implemented by log_api.cpp, which owns the library's one log tail,
 // log file and crash handler (include/sonar/log.h).
 #pragma once

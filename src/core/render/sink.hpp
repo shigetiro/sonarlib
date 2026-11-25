@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Resources as the render module keeps them, and the sink interface frames go to (render.h, Sinks).
 //
 // A sink is where frames end: the null sink checks and hashes them; the GPU sink also mirrors resources into device

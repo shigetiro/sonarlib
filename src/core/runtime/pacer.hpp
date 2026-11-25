@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The presenter's pacing: which swap mode a window presents with, the frame limiter, and the records of presented
 // frames.
 //

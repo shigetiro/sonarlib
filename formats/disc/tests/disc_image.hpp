@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A synthetic GameCube image for the tests that read discs: formats/disc's own, and the importer's
 // (tests/unit/tools/import_test.cpp).
 #pragma once

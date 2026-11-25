@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of window.h over the library's one WindowSystem. Every function is for the main thread, so a plain
 // pointer holds the instance.
 #include "runtime/window.hpp"

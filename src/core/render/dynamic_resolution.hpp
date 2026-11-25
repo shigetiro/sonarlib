@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dynamic resolution as functions of numbers alone: the drawn size at a draw scale, the GPU clock's polls, spans and
 // reports, and the controller that takes the reports and the target and gives the next draw scale. The GPU sink draws
 // by them, and its clock reports by them.

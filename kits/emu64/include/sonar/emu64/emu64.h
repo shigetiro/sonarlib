@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* emu64's entry points on the kit. One object holds the kit's materials, textures, static ranges, program cache and
    replay, and records each of emu64's tasks into a frame, for the port's emu64 glue to call from emu64's entry points.
    It is made and destroyed while the render module runs, whose materials, textures and models it makes. A NULL emu is

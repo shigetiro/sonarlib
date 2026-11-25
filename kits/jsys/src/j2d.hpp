@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The kit's object (jsys/j2d.h, jsys/font.h), shared by J2D's draws (j2d.cpp) and the font's glyphs (font.cpp): the
 // current port, J2D's two materials, and the font's material, page cache, colors and open run.
 #ifndef SONAR_KITS_JSYS_J2D_HPP

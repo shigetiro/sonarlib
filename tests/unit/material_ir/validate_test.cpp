@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // material_ir_validate: every validation error from a program that breaks only its rule, with its instruction and
 // operand; the first of two errors in the order; the edges accepted; every test program finishing; describe; and out of
 // memory at every allocation, leaking nothing.

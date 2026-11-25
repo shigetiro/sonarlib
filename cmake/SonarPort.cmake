@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A port built from a decompilation it never edits: its units, the overlays that carry its overrides, and its include
 # directories, from tools/port/sl_port.py.
 

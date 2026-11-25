@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A port's state, its manifest, decompilation and lock, and what more than one command does with it: running the
 decompilation's configure, checking the port, and locating its edits for the lock."""
 

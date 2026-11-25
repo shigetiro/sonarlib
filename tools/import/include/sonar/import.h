@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Importing: the generic half of a port's importer. An importer is a host program of the port's, built with sonarlib's
    tools (SONAR_BUILD_TOOLS), that names the entries of its package and the conversions that make them; this library
    reads the player's disc, runs the conversions, reuses what an earlier run made, and writes one package with its

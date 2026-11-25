@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks a schema's `same` structures against the C types a binary's DWARF describes, in gdb's Python.
 
 A `same` structure's C type has the console's layout, so each of its members is converted

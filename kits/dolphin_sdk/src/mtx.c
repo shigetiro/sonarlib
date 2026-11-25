@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library mtx, under its own names: the matrix and vector functions in C, each computing in the order the
    console's code does. Where its paired-single code multiplies and adds in one instruction, the glue calls fmaf, so the
    sum is rounded once as there; every other product and sum is rounded on its own, and the build contracts nothing else

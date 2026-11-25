@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library os_alloc, under its own names: the SDK's heaps on the arena range a game gives OSInitAlloc, as the
    retail SDK keeps them. OSInitAlloc puts the heap descriptors at the start of that range, 12 bytes each as on the
    console, and returns the first 32-byte boundary after them. A heap is one address range in it; its memory is cells,

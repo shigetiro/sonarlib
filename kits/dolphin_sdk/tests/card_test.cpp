@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's card library on the virtual memory card, its cards in memory: mounting, files created, written, read
 // back, renamed and deleted, status and attributes, free blocks, probing, the disk ID, the serial and unique code, and
 // the SDK's results for a bad channel, no card, a busy slot and the kit started by the port.

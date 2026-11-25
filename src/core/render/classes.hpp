@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The scene's classes: each draw's class, scene flags and the reason for its class, found from what the frame already
 // states, and only while something wants them.
 //

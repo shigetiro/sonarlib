@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/gpu_sink.hpp"
 
 #include "fs/path.hpp"

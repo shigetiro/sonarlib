@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RmlUi's render interface for the overlay: what RmlUi draws, flattened into the overlay's draw data (ui/draw.hpp)
 // for its renderer.
 //

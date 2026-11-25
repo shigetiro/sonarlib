@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's conversion of N64 texels (texture.hpp): texconv_tile, tmem_swap and rgba5551_to_rgb5a3 in
 // src/static/libforest/emu64/emu64.c and include/libforest/emu64/emu64.hpp of the Animal Crossing decompilation
 // (ac-decomp), into buffers kept by their content rather than by the address emu64's texture caches key them by.

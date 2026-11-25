@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library VI, under its own names, on kits/vi. VIInit starts the kit with the desc's TV format when the port
    has not started it, and the rest forward to it: the retrace count and callbacks are the runtime's retrace, and a
    frame buffer or black set takes effect at the retrace after the next VIFlush. VIConfigure gives the kit the render

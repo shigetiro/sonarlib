@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's color matrix filters (brightness, contrast, invert, grayscale, sepia, hue-rotate, saturate), as RmlUi's
 // GL3 renderer has them: the matrix times the layer's premultiplied color, its alpha kept, with fullscreen.vert.
 // Fragment uniform buffer 0 holds the matrix; fragment texture 0 is the layer.

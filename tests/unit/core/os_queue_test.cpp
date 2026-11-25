@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Message queues: wake order, jam, blocking on full and empty queues, destruction, and no allocation in steady
 // state.
 #include "os_test_util.hpp"

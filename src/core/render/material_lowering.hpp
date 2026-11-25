@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The lowering of classic materials: a material's record and a pipeline's variant become a vertex and a fragment
 // program of the material IR, written to SPIR-V. The programs do what the general shaders do for that record
 // (mesh_combiner.frag.hlsl, mesh.hlsli, particles.hlsli), operation for operation, with what the record fixes made code

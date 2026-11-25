@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's vertex shader (src/core/render/ui_renderer.hpp): positions in the overlay's viewport units, mapped
 // to clip space by a scale and an offset in vertex uniform buffer 0. Attribute 0 is the position, 1 the texture
 // coordinates and 2 the color.

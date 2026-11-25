@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dynamic resolution's numbers: the drawn size, the clock's polls, spans and reports, and the controller against
 // reports of the tests' own, with its two cases worked by hand.
 #include "render/dynamic_resolution.hpp"

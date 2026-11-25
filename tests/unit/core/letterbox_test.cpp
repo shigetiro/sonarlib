@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Where the main target lands in a window: scaled to fit, aspect kept, centered, rounded to whole pixels.
 #include "runtime/swapchain_target.hpp"
 

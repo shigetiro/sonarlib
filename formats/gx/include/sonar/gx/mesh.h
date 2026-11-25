@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX meshes: welding the vertices of decoded draws into indexed meshes.
 
    A builder takes the draws sl_gx_dl_decode() hands its draw callback and keeps one vertex array, shared by every

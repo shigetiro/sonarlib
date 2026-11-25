@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The host-directory backend: a mount that shows a directory of the host.
 #include "fs/host_io.hpp"
 #include "fs/mount.hpp"

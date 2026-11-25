@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The letterbox: where an image lands in a window, as a function of sizes alone. It is defined with the swapchain
 // that draws it (runtime/swapchain_target.cpp).
 #pragma once

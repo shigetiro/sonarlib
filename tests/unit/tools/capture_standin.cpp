@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A stand-in for Dolphin in sl-capture's test (capture_test.cpp). It takes Dolphin's command line, prints a version
 // for --version, and plays the file -e names as a script of MemoryWatcher fields and frame dumps, one command a line:
 //     send [<location>=<hex>;...]  one field's datagram, as MemoryWatcher sends it (an empty one when bare)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* JSystem's JUTResFont on the kit: glyphs on a page of the font's texture, in its GX encoding, drawn under J2D's
    current port (jsys/j2d.h) in the font's two colors, for any JSystem game. A port's seam file, which substitutes
    JUTResFont.cpp, keeps the font's members and arithmetic and hands the kit each glyph's corners, its page and the

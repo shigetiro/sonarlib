@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The picture scene: one frame of what a window's picture settings change, shown in a window once in each mode. Its
 // goldens are what the window showed, the main target through the post chain
 // the settings choose (window.h, sl_window_settings_bind), so the scene has none of the main target alone.

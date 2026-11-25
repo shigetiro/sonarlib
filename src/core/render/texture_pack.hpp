@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dolphin's texture packs: the index of the packs of the game's ID in user:textures, the loads of their files off the
 // game's thread, the cache of loaded replacements, and their delivery to the sink at each frame submit.
 //

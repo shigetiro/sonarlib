@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's ambient occlusion at the target's size, drawn with fullscreen.vert over the scene's pixels: the four
 // nearest half-size texels, each weighted bilinearly and by how near its w is to the pixel's. A pixel at the far plane,
 // or with no texel near, is not darkened. Fragment uniform buffer 0 holds the occlusion (effects.hlsli; origin the

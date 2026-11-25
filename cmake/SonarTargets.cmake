@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Target defaults and test registration shared by every sonarlib module.
 
 set(SONAR_KNOWN_TIERS unit synthetic gpu corpus port dolphin)

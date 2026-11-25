@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's materials (material.h): the state emu64_init leaves, the setters' dirty flags as emu64's dl_ handlers set
 // them, dirty_check's texture block, colors, fog, combine mode, render state and lighting channels, texture_matrix
 // and texture_gen, set_position's decal offset, and what fill_rectangle and draw_rectangle set before they draw, from

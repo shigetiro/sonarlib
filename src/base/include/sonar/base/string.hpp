@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // An owned, NUL-terminated byte string that allocates through sl_mem. Bytes are opaque (UTF-8 by convention) and
 // may include NUL; c_str() is only meaningful for text without one. Move-only; copies are explicit (assign)
 // because they allocate. Fallible operations follow the failure policy in memory.hpp. Not thread-safe.

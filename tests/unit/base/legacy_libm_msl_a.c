@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A math library unit, compiled with SONAR_LEGACY_LIBM_UNIT as a port's MSL units are: it defines the stand-in for
    MSL's sin, and fabs inline as MSL's fdlibm.h does. legacy_libm_msl_b.c defines fabs too; the link keeps one. */
 #include <math.h>

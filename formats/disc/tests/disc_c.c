@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: disc.h must be valid C. */
 #include <sonar/disc/disc.h>
 

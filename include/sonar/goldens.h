@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Port goldens: a port's capture of the frames its scenes name, on the GPU sink, for sl-capture to compare with the
    reference's. A run opens no window on the desktop: it has no display, and the main target keeps the logical size,
    or it has a display of a size it gives (sl_goldens_display), which the main target follows as it follows a

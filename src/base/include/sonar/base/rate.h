@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Exact rational rates for the tick and retrace clocks. A tick's time is computed from its index, never
    accumulated, so no error builds up however long a session runs. Times are in nanoseconds. */
 #ifndef SONAR_BASE_RATE_H

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Packages mounted by fs (SL_MOUNT_PACKAGE), written by sonar::import: reads, directories, case folding, layering,
 // every damage and mismatch, refused writes, and sl-package verify on each.
 #include "fs/file_system.hpp"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: texture_cache.h must be valid C, because C game code and kits make native textures through it.
    Maps GX's sampling and asks for a texture with the render module stopped, by both calls. */
 #include <sonar/gx/texture_cache.h>

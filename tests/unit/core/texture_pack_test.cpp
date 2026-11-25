@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Dolphin's texture packs in the render module: the DDS reader, the folders a game's ID picks, the files indexed, the
 // loads and their checks, and the replacements' delivery at each submit, through the null sink, from a user directory
 // each case makes below the build directory.

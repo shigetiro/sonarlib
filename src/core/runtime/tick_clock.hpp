@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The tick clock: when each simulation tick is due, and where a presented frame sits between the two latest ticks.
 //
 // A pure state machine. It never sleeps and never reads a clock: every call that depends on time takes `now` from

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-card: the memory cards in a port's save store (kits/card, sonar/card/store.h), listed, made from Dolphin's card
 // images and GCI folders, given GCI, GCS and SAV files, and exported and extracted for Dolphin.
 #include "fs/host_io.hpp"

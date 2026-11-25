@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/lights.hpp"
 
 #include "render/texture_convert.hpp"

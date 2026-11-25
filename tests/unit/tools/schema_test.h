@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The port's structures for tools_schema (schema_test.schema): laid out by the host's compiler, with members the
    schema does not name, which the converters leave 0. C, because the converters build as C and as C++. */
 #ifndef SONAR_TEST_SCHEMA_TEST_H

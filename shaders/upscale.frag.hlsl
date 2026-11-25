@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The upscale stage of the GPU sink's post chain: the main target scaled into a window's letterbox, drawn with
 // fullscreen.vert over it, by point, bilinear, sharp bilinear, area or bicubic filtering. Fragment uniform buffer 0
 // holds the filter (post_chain.cpp, UpscaleUniforms); fragment texture 0 is the source, with a sampler that filters

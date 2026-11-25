@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The texture scenes: draws that sample texture 0 on the fixed-function path, where a fragment is the vertex color
 // times the draw color times the texel. They cover each format, wrap mode, filter and level choice, and the alpha
 // cutoff after the multiply. Placed in pixels, so texel edges fall between pixel centers and nearest sampling

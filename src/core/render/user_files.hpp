@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The user's files a render feature reads from its folder of user:, by the game's ID: texture packs in user:textures
 // and the scene's rule files in user:classes. The game's ID, a folder's walk and a file's read, shared by both.
 //

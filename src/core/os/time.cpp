@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The time base's public face, the calendar and the system settings.
 #include "os/cpu.hpp"
 #include "runtime/settings.hpp"

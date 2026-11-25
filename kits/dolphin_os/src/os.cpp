@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Dolphin SDK's OS objects on core os. Each bound object's address maps to its core handle in a table under its
 // own lock, which is never held across a core call: a call that blocks gives up the token, an interrupt delivered
 // in one may call back into the kit, and another thread's call on the table must still go through.

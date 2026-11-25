@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The DSP microcode of Animal Crossing's JAudio (jaudio_NES), rendered on the host. The game keeps its DSP channel
    interface: it writes a parameter block per channel and sends the microcode a frame at a time, and the port's DSP glue
    calls this kit where the microcode rendered. Each call renders one 80-sample frame of the channels into a left and a

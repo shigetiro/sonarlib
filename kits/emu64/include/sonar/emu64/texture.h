@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* emu64's textures. emu64 keeps eight tiles and sixteen palettes. Its tile commands (dl_G_SETTIMG, dl_G_SETTILE,
    dl_G_SETTILE_DOLPHIN, dl_G_SETTILESIZE, dl_G_LOADBLOCK, dl_G_LOADTILE and dl_G_LOADTLUT) keep each tile's state and
    the TMEM map, and load palettes; dirty_check and setup_texture_tile then point a dirty tile at texels in one of GX's

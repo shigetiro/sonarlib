@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's materials (material.h), as the kit's tests and its draw path read them.
 #pragma once
 

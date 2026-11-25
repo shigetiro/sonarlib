@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # cmake -DPROBE=<probe> -DDIR=<the profile's directory> -DCOMPILER=<GNU or Clang> -P profile_exit_check.cmake
 #
 # A profile-generating build's run that ends by _Exit, then one that ends by _exit, each writes its counts: without

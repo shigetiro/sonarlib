@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* GX FIFO logs: reading the .dff files Dolphin's FIFO recorder writes.
 
    A log holds the GPU state a recording started from (the BP, CP and XF registers, XF memory and texture memory)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API over the library's one runtime: host or virtual time, the tick boundary's work, the game's retrace
 // callbacks, and the CPU token for game threads (os.h). With os started, retraces raise an interrupt that runs the
 // callbacks and wakes game threads waiting for a retrace, as the console's video interrupt did; in deterministic

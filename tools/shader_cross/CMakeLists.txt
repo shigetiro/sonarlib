@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # sl-shader-cross, a host tool of the shader build (cmake/SonarShaders.cmake). It is its own project, built for the
 # machine running the build with that build's compiler but none of its flags, so a sanitizer or cross build never
 # reaches it. SPIRV-Cross comes from SONAR_SPIRV_CROSS_URL, checked against SONAR_SPIRV_CROSS_SHA256.

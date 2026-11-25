@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library SI, the serial interface, under its own names. A channel where kits/pad reads a connected controller
    probes as the SDK's standard controller, and every other channel as no device, which is the SDK's no-response error.
    No device answers a transfer or a command: a transfer completes at once with the no-response error, its callback in

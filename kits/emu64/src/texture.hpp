@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's textures (texture.h) as the kit's files share them: the tiles and palettes, the tile commands' state
 // (tiles.cpp), the converted texels (texconv.cpp), and what the materials' draw path reads: dirty_check's texture
 // block and each tile's state as texture_matrix, texture_gen and draw_rectangle read it.

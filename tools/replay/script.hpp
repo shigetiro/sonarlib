@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-replay: an input recording built from a
 // script, a text file of a controller's connections, presses and moves, each at a retrace, and a recording shown
 // as text. The recording is SLIR version 2 with an empty start block (src/core/input/replay.hpp), written by the

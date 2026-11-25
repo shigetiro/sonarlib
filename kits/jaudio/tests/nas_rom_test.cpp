@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A Nas_* audio ROM laid out for the host: two synthetic banks with every kind of structure, structures named
 // twice, loops with and without their state, empty slots, a bank named twice and an entry of size 0; then each
 // failure. The host bank is read back by following its pointers, so the case holds for any pointer width.

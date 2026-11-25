@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The console CPU model's internals: one lock over every scheduler object, the token, the ready list, interrupt sources
 // and the alarm list. The public API is include/sonar/os.h.
 //

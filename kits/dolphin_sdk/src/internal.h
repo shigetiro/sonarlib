@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* What the glue's libraries share. Private to the kit. */
 #ifndef SONAR_DOLPHIN_SDK_INTERNAL_H
 #define SONAR_DOLPHIN_SDK_INTERNAL_H

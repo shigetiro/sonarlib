@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A copy of the main target into a texture, drawn with fullscreen.vert over the copy's size: GX's copy pipeline as
 // Dolphin writes it (Source/Core/VideoCommon/TextureConverterShaderGen.cpp), in integers. It reads each pixel's color,
 // or its 24-bit depth as three bytes, averaged over 2 x 2 blocks for a half copy; filters red, green and blue across

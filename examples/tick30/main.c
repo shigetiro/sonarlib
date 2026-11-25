@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* tick30 [--rate HZ] [--uncapped] [--ticks N] [--deterministic] [--dump DIR --dump-tick N] [--plant N]
 
    Runs the scene (scene.h) and prints each tick's state hash and the hash of the frame it recorded. Both are the same

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library DSP, the mailboxes and the task list, under its own names. What answers the mailboxes is the
    microcode a kit registered with sl_dolphin_sdk_set_dsp. It takes each mail as it is sent, so the mailbox to the DSP
    is never full, and its mails come back through its poll. A task mail, the DSP's 0xDCD1000x, goes to the SDK's task

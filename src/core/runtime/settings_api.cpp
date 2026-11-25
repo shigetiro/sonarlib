@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API over the library's one settings store: a lock around Settings, and the watches, which run after the
 // lock is released.
 #include "runtime/settings.hpp"

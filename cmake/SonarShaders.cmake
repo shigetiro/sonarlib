@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The shader build: HLSL to SPIR-V with glslang, SPIR-V to MSL, GLSL and ESSL with sl-shader-cross (SPIRV-Cross), and
 # HLSL to DXIL with an installed DXC. The tools are built for the host as separate projects at build time, so sonarlib's
 # warning and sanitizer flags never reach them.

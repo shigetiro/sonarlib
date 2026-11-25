@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* A display-list command as emu64 reads it. The port widens the N64's 64-bit Gfx so that its second word holds a host
    pointer: a command is its first word, with the command byte in its top 8 bits, and its second, address-sized. The kit
    compiles lists of these commands into programs, as emu64's dispatch loop reads them. */

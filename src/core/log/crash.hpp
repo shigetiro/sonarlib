@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The crash handler (include/sonar/log.h, Crash reports): POSIX signal handlers on an alternate stack, or on
 // Windows an unhandled-exception filter that writes a minidump. log_api.cpp installs it and owns what it reads.
 #pragma once

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: card/store.h must be valid C. Calls every function of it on the file store store_test.cpp opens
    below the build directory. */
 #include <sonar/card/store.h>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Port goldens (goldens.h): the scenes file, frames.tsv on the game thread, and the hand-off of each capture to the
 // main thread. One mutex guards the hand-off: the game thread posts a request and waits, the main thread takes it,
 // presents, reads back and writes, then marks it done. A request taken is always finished, so the game thread never

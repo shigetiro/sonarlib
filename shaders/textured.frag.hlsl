@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Samples fragment texture 0 at fullscreen.vert's texture coordinates.
 #include "fullscreen.hlsli"
 

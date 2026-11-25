@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Made normals (render/normals.hpp): a cube of split faces keeps its faces' normals, a sphere of shared vertices gets
 // smooth ones, a seam of texture coordinates at one position is smoothed, and a crease past 60 degrees is kept; and
 // what a mesh without one is given.

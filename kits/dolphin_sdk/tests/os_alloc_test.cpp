@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's heaps (os_alloc.c): OSInitAlloc's layout, first fit, 32-byte alignment, coalescing, running out,
 // several heaps, the current heap, bad handles and pointers, and the reset on sl_dolphin_sdk_shutdown.
 #include "sl_test.hpp"

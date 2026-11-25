@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonarlib's package: the native data a port's importer writes (sonar/import.h) and fs mounts (SL_MOUNT_PACKAGE).
 // Every integer is little-endian. All offsets are from the start of the file.
 //

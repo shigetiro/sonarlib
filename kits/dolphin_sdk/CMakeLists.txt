@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Dolphin SDK's functions under their own names, for any GameCube port. The one kit that rests on other kits: the
 # SDK's own, dolphin_os, vi, pad and card.
 add_library(sonar_kit_dolphin_sdk STATIC

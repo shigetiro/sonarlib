@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The runtime with os started: retraces as an interrupt, game threads waiting on it, and deterministic mode's
 // fixed points, where virtual time moves with the CPU held, also while every game thread waits.
 #include "os/time_source.hpp"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A growable array that allocates through sl_mem. Move-only; copies are explicit (assign) because they allocate.
 // Fallible operations follow the failure policy in memory.hpp. Not thread-safe: one thread at a time per vector.
 #pragma once

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Files of Dolphin's texture packs, made by the texture pack tests: DDS files of any header, and PNG files of RGBA8
 // texels, stored without compression.
 #pragma once

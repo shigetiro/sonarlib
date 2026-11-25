@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Classic materials' records for the lowering's tests (material_lowering and material_lowering_budget): hand-made
 // records at each edge of what a record holds, drawn with every variant where the record's own edge is the variant, and
 // seeded records of random words. The words are packed as gpu_sink.cpp's pack_combiner packs them, and a variant's

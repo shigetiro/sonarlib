@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The JAudio DSP renderer: each source's samples, resampled with and without the coefficient table, looped and
 // ended; the filters; the volume ramps to the microcode's buffers and the end ramp; and the output volume. Every
 // expected value is worked out here from the microcode's arithmetic.

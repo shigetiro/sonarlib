@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The host's file operations, with POSIX and Windows implementations. Paths are UTF-8 and may use '/'. Every
 // function is safe on any thread; a HostFile is used by one thread at a time except for read_at, which is
 // positional and may run on several threads at once.

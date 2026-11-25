@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiler and platform detection, and the macros every sonarlib header uses. Valid C11 and C++20. */
 #ifndef SONAR_BASE_CONFIG_H
 #define SONAR_BASE_CONFIG_H

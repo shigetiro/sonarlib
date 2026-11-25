@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: vi/vi.h must be valid C. Runs with the runtime stopped and the kit not started. */
 #include <sonar/vi/vi.h>
 

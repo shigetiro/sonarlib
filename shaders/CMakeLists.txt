@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # sonarlib's own shaders, written once in HLSL, as the library sonar::builtin_shaders in
 # <sonar/shaders/builtin_shaders.hpp>.
 add_library(sonar_shaders STATIC)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // JAudio1's bank and wave set laid out for the host (jaudio1.h). The console's file is read as the engine reads
 // it, big-endian with 32-bit offsets, by Bank_Test's and Wave_Test's walk; the host's is written field by field.
 #include <sonar/base/endian.h>

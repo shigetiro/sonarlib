@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Statistics page and its live source.
 #include "mem/arena.hpp"
 #include "render/dynamic_resolution.hpp"

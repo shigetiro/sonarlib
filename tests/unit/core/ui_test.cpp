@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay through its C API (ui.h) and its internal hooks (ui/ui.hpp), headless: RmlUi with no GPU, its draw
 // data taken by a recording renderer, driven by synthetic input events. Elements are found by their ids through
 // ui_find_element, which gives their boxes in viewport units and their text, and clicked at their boxes.

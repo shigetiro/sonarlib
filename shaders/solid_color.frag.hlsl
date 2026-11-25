@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Fills every fragment with one color from fragment uniform buffer 0. MESH_MOTION also writes no motion,
 // MESH_DEPTH_COLOR the clear's depth and MESH_COVER no see-through layer (targets.hlsli), for clears of a target that
 // has them.

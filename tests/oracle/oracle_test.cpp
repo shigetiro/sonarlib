@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The FIFO-log oracle: each log of a corpus of FIFO logs plays through the GX front end into the
 // GPU sink, and each frame Dolphin's software renderer has a reference for is compared with it. The corpus is never
 // committed; SONAR_CORPUS_DIR names it. Its logs are <corpus>/fifo/<name>.dff, and a log's references are

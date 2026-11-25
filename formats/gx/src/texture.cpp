@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX texture decoding (texture.h): walks a level tile by tile, converting each texel inside the image and skipping
 // the tiles' padding.
 #include <sonar/gx/texture.h>

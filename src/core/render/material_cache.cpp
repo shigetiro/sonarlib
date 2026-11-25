@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Materials made at runtime (render.h, sl_material_cache): one material per description, found again by its bytes
 // with what it ignores zeroed, and released once unfound for 30 frames, as formats/gx's texture cache keeps textures.
 #include <sonar/render.h>

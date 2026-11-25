@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-capture: drives Dolphin to dump a game's frames, and compares a port's frames with them (capture.hpp).
 #include "capture.hpp"
 

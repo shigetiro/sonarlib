@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console's ADPCM decoders, shared by voices, the importer and format modules. */
 #ifndef SONAR_BASE_ADPCM_H
 #define SONAR_BASE_ADPCM_H

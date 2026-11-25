@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What sonarlib's command-line tools share: whole host files in and out, and the C++ runtime's demangler.
 #pragma once
 

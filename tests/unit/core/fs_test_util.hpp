@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Helpers for the file system and save tests: a scratch directory per test case, under the build directory
 // (SONAR_TEST_TMP_DIR, set by tests/CMakeLists.txt), and small host file operations.
 #pragma once

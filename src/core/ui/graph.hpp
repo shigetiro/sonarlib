@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's line graph, the element <sl-graph>: its points as a line in its `color` over a faint fill, from 0 at
 // its bottom to a top the page gives, in RmlUi's geometry.
 #pragma once

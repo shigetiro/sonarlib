@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-seam-audit: a port's translation units against its policy of seam files (audit.hpp).
 #include "audit.hpp"
 

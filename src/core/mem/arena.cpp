@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Arenas and the heaps games carve from them: one block per arena from the allocator, guard bytes around the arena and
 // after each registered heap, heap high-water marks, and the directory state dumps read.
 #include "mem/arena.hpp"

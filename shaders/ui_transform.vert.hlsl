@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's vertex shader for a draw under a transform (src/core/render/ui_renderer.hpp): as ui.vert, with
 // positions in the overlay's viewport units mapped to clip space by a matrix in vertex uniform buffer 0, the transform
 // and the viewport's mapping in one. Attribute 0 is the position, 1 the texture coordinates and 2 the color. Depth is

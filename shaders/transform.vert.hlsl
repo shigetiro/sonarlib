@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Transforms a position and passes a color through: the vertex shader of a basic mesh draw. Vertex uniform
 // buffer 0 holds the transform; vertex attribute 0 is the position and attribute 1 the color.
 cbuffer Transform : register(b0, space1) {

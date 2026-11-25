@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Objects addressed by generational ids, the storage behind the public C handles.
 //
 // An id packs a 20-bit slot index (bits 0-19) and a 12-bit generation (bits 20-31). Generations run 1 to 4095 and

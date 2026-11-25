@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's tile commands and tile setup (texture.h, texture.hpp): dl_G_SETTIMG, dl_G_SETTILE, dl_G_SETTILE_DOLPHIN,
 // dl_G_SETTILESIZE, dl_G_LOADBLOCK, dl_G_LOADTILE and dl_G_LOADTLUT, setup_texture_tile, and the texture block of
 // dirty_check, in src/static/libforest/emu64/emu64.c of the Animal Crossing decompilation (ac-decomp), with emu64's

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The null render sink: no GPU device. It checks each submitted frame, logs the first problems it finds and counts all
 // of them, and can hash the frame.
 //

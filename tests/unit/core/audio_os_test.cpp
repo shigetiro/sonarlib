@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Audio with os started (audio.h, Interrupt context): the frame callback and the aux effects in interrupt context
 // behind the audio thread, alarm pacing on host time, and alarm pacing on virtual time in deterministic mode, where a
 // game's clock change never moves the frames.

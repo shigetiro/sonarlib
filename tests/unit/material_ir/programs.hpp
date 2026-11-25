@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR's test programs, shared by material_ir_validate, material_ir_spirv and gpu_material_ir: the smallest
 // module, one program per row of the operations table and scalar kind, the GPU test's cases and scenes, and programs at
 // each resource limit. Every expected value here is a literal worked by hand; none is computed on the CPU.

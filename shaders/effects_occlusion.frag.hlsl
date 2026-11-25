@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 // The GPU sink's ambient occlusion's estimator, drawn with fullscreen.vert into the top-left of a half-size texture.
 // Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the half-size w
 // (effects_occlusion_w.frag), read by its texels.

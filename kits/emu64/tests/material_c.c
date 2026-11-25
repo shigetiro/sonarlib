@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: emu64/material.h must be valid C, because emu64's C glue calls it. Sets a combine mode, colors,
    G_TEXTURE, the adjust mode and a look-at, and asks for a fill rectangle's material with the render module
    stopped. */

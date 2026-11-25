@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: mesh.h must be valid C, because C kits build meshes from the display lists games build. Welds
    two triangles sharing an edge through the C API. */
 #include <sonar/gx/mesh.h>

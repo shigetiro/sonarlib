@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's replay: compiled vertices through their joints, NONSHARED and model_view_mtx after G_POPMTX, section
 // materials, CPU draws, calls, returns, jumps and segments, G_CULLDL, the counted cases, transient lists, GX lists and
 // view changes, owner markers and joints' G_MTX addresses, G_SETCOMBINE as emu64's rewrite of it, part markers, an

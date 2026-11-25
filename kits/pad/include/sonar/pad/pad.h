@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Dolphin SDK's pad library on input: the reads and the motor of the GameCube SDK's PAD library, which a port's
    glue defines PADInit, PADRead, PADControlMotor and the rest on.
 

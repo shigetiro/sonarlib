@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/base/shader_blob.h>
 
 #include <cstring>

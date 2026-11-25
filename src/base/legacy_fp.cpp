@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The console's reciprocal estimates and its single-precision and fused arithmetic. Adapted from Dolphin
 // (https://github.com/dolphin-emu/dolphin, commit 833d8c05, GPL-2.0-or-later): the hardware's estimate tables and
 // ApproximateReciprocalSquareRoot and ApproximateReciprocal from Source/Core/Common/FloatUtils.cpp (copyright 2018

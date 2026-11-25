@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The blend scenes: SL_BLEND_CUSTOM's factors and ops and the write masks. Each case is a 16-pixel square in a grid
 // of 20-pixel cells, eight to a row from the top left: the target's 100, 150, 200, 128, drawn opaque, then the
 // fragment's 200, 100, 50, 64 over it. The comment on each gives the red, green, blue and alpha it must come to,

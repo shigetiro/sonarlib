@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: jsys/j2d.h, jsys/font.h and jsys/display.h must be valid C. Runs with the render module stopped. */
 #include <sonar/jsys/display.h>
 #include <sonar/jsys/font.h>

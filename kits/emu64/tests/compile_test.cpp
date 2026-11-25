@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's compiler: each command of emu64's dispatch table and the operation it becomes, the commands each handler
 // advances over, loads and vertex holes, captures, compiled draws and CPU draws, models with their meshes, joints and
 // sections, calls, owner and part markers and model ends, a list's end past its range or past 1<<20 commands, and the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The host's monotonic clock. Core code reads time through its time source (core os), which deterministic mode
    replaces with virtual time; only that source, the presenter and performance counters read the host clock. */
 #ifndef SONAR_BASE_TIME_H

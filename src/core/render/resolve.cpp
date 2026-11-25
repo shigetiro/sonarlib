@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The presenter's half of the renderer (render.hpp): matching a pair of frames and blending it at alpha.
 #include "render/render.hpp"
 #include "runtime/window.hpp"

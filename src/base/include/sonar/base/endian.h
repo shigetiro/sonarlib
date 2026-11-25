@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Byte order. Hosts are little-endian; console data is big-endian. These helpers are for converters and format
    decoders at the edges, not for swap-on-read in game code. */
 #ifndef SONAR_BASE_ENDIAN_H

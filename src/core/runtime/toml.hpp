@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The TOML subset that settings files use: comments, [table] headers, and key = value lines whose values are booleans,
 // integers (decimal, 0x, 0o, 0b), floats (with inf and nan) and single-line strings, basic or literal. Every other TOML
 // feature (arrays, inline tables, arrays of tables, multi-line strings, dates) is reported as unsupported with its

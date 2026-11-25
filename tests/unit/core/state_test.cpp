@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // State hashes (state.h), in deterministic mode: entries of bytes and of a function hash as XXH3 does over what
 // they add, in the order added; the listener gets each boundary's tick and hash, and a change it makes shows from
 // the next tick's hash; with nothing added nothing is hashed; shutdown forgets the entries and the listener. Where

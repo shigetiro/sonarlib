@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The shadow scene: one frame of what dynamic shadows change (render.h, sl_render_set_shadows), shown in a window at
 // each level of sonar.video.shadows. Its goldens are of the Liberty tier and were checked by eye once: with shadows
 // off, the floor and the boxes are lit by the key light and the ambient alone; at each level the boxes and the quad

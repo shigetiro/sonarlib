@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The virtual memory card (memcard.h): each slot's card in memory, every file as its GCI bytes, written through to
 // the save store, and a file a view covers in the host's layout too, once read or written. One lock guards the
 // slots; it is never held across a core os call or a callback, since raising the completion interrupt may deliver

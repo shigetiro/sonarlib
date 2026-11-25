@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Callback mode (sl_runtime_run) in virtual time: the order of pumps, ticks and images, image times and alpha, and
 // how the loop ends.
 #include <sonar/runtime.h>

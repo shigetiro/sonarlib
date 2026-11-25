@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The copy scenes: rectangles of the main target copied into textures, as GX copies its framebuffer, then drawn in
 // a later view. Each copy is shown as a 16-pixel square in a grid of 20-pixel cells, eight to a row from the top left,
 // magnified with nearest filtering; the comment on each gives the red, green, blue and alpha it must come to, worked

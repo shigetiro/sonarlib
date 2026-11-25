@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # JSystem's J2D, JUTResFont and JFWDisplay's clear on the kit (jsys/j2d.h, jsys/font.h, jsys/display.h): J2D's port,
 # orthographic projection, quads and lines, the font's glyphs and the frame's clear, as core's views and frame
 # meshes, for any JSystem game. Depends on core and on formats/gx, for the font's pages and the clear's precision.

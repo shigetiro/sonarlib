@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Frame captures (include/sonar/render_capture.h): a submitted frame's draws flattened into triangles, evaluated per
 // vertex as the GPU sink's vertex shader evaluates them (shaders/mesh.hlsli), and compared.
 #pragma once

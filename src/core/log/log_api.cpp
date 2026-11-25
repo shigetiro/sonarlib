@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of log.h and the hooks in log.hpp, over one tail, one log file and the crash handler. One lock guards
 // them; the log sink takes it under base's log lock, so nothing here logs while holding it.
 #include "fs/host_io.hpp"

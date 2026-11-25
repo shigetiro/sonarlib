@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The port's structures for tools_schema_check (schema_check.schema), each laid out as the console does, which the
    schema's `same` asserts and tools/schema/dwarf_check.py checks member by member in the test's own DWARF. */
 #ifndef SONAR_TEST_SCHEMA_CHECK_H

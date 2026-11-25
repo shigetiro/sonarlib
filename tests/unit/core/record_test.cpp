@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Recording live input with the runtime, input, settings and os (input.h): a device script recorded and replayed
 // to the same partitions and settings, when a set step is seen, a stop at a boundary or at the runtime's stop, the
 // runtime's check of a script, the record status, the replay's settings layer and a replayed game's system settings,

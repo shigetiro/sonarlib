@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library dvd, under its own names, on the disc's files as sl_fs mounts them.
 
    DVDInit lists the disc's mount (the desc's disc, "game:" by default) into a table of every file and directory

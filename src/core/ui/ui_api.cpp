@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The C API of ui.h over the library's one Overlay.
 //
 // Every call holds the instance for its length: it counts itself in `users` before it loads the pointer, and a

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX mesh building (mesh.h): welding identical vertices across draws, the index list each primitive goes to,
 // dropping triangles that welding makes degenerate, bit-exact welding, invalid draws, and failed adds leaving the
 // builder as it was.

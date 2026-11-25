@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: legacy_fp.h and legacy_math.h must be valid C. */
 #include <sonar/legacy_fp.h>
 #include <sonar/legacy_math.h>

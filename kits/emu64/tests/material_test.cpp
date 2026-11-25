@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // emu64's materials: the state emu64_init leaves, the setters' dirty flags, dirty_check's colors, fill color,
 // combine mode, render state, fog and lighting channels, what rectangles set and later draws keep, the generators
 // and lighting channel a draw's description has, the tiles each draw sets up, texture_matrix's and texture_gen's

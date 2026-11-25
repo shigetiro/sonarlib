@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // JUTResFont's glyphs through the jsys kit (jsys/font.h) on the GPU sink, headless: a 32 x 32 I4 page of
 // sixteen 8 x 8 cells, cell k holding level k, its glyphs drawn at 1:1 on a 64 x 64 frame under J2D's port, so each
 // pixel center falls on a texel's center, and read back. Each expected pixel is worked by hand from setGX's two

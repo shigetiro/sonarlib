@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Checks the outputs of sonar_add_shaders: every shader exists in every enabled format, and each output passes the
 # validator for its format where one is available. SPIR-V is always validated, so spirv-val is required; a missing
 # Metal compiler is reported, not failed, and DXC validates its own output.

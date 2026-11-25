@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // VK_LAYER_SONAR_gpu_timestamps: a Vulkan layer that stamps the GPU's clock at the begin and the end of every primary
 // command buffer a program records, for gpu_timestamps.py. With GPU_TIMESTAMPS_OUT
 // naming a file, it writes one row a command buffer there:

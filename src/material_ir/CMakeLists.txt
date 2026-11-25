@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # material_ir: the material IR, its validation and its SPIR-V writer. Links only base; SPIRV-Headers is private to
 # its sources. Only core, sonarlib's tests and an offline shader translator may link it, and its headers name no
 # GPU, device, SDL or GX type. No C API and no installed headers: its library is installed only because the static

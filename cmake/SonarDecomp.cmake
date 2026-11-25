@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A port's build from a decompilation's units: which sources it compiles, and the flags of the original build that
 # change what the code means.
 

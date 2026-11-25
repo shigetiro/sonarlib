@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 // The FSR 1 upscale of the GPU sink's post chain: AMD FidelityFX Super Resolution 1's EASU, edge-adaptive spatial
 // upsampling, drawn with fullscreen.vert over a window's letterbox. It is ffxFsrEasuFloat, the non-packed 32-bit
 // version, with its approximations kept, reading the 12 texels by Load where the original gathers them. Fragment

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Portable 64x64->128 multiply and 128/64 divide, for compilers without a 128-bit integer or the MSVC x64
 // intrinsics (MSVC on arm64, 32-bit hosts). Private to base; the rate test includes it to check this path on every
 // host, since the build normally takes a faster one.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The overlay's line graph (ui/graph.hpp).
 #include "ui/graph.hpp"
 

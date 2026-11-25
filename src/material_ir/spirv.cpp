@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The SPIR-V writer (material_ir/spirv.hpp). The opcodes and enumerants are SPIRV-Headers' (MIT), used in this file
 // alone.
 #include <material_ir/spirv.hpp>

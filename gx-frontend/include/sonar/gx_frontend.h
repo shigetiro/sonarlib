@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The GX front end: GX command streams in, native frames out.
 
    A front end keeps the GX state a stream builds up: the BP and XF registers, XF memory's matrices and the vertex

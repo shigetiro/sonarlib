@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The bright pass of the GPU sink's bloom, drawn with fullscreen.vert into the top-left of the first level: each texel
 // averages 4 bilinear taps of the scene's pixels in the main target, each tap's color kept times smoothstep(threshold -
 // knee, threshold + knee, peak), its peak the largest of its red, green and blue, as pso-rewritten's

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonar::import: packages from a synthetic disc, as an image (disc_image.hpp) and as sl-disc's extracted directory;
 // reuse, determinism, refusals and provenance.
 #include <sonar/import.h>

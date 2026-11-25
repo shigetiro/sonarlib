@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The combiner scenes: classic materials whose fragment color comes from their combiner's stages, which the GPU
 // sink runs with the GameCube's integer arithmetic. Each case is a flat 16-pixel square in a grid of 20-pixel cells,
 // eight to a row from the top left, so every pixel of a square is the same integer result; the comment on each cell

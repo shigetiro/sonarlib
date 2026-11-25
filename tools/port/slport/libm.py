@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """No game object calls the host's math library: a port computes the game's math with the decompilation's own MSL,
 under sonar/legacy_libm.h's names."""
 

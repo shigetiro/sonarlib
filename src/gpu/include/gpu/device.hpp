@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU layer's device: resources, command buffers, render, copy and compute passes, fences and window swapchains,
 // over one backend.
 //

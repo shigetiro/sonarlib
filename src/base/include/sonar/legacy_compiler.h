@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* CodeWarrior's extensions and intrinsics on GCC and Clang, for game code built as a port. sonar::legacy includes
    this header before each of a port's game units, so the game's code keeps the console compiler's spellings and the
    matching build keeps its own meaning for them.

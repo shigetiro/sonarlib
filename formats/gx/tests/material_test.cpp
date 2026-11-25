@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX materials from register state (material.h): BP writes and their mask, the combiner registers and konst colors
 // sharing their addresses, XF register writes, and decoding the combiner, indirect, fog, pixel-engine,
 // texture-coordinate and lighting-channel state GX's own register-writing functions set. The BP writes are encoded as

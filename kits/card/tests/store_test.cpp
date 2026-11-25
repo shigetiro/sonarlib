@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The store API: a store's cards read and changed outside a running game, as an insert shows them, with every check
 // before the first write, and refused while a slot of the kit holds the card. Each case runs on a file store below
 // the build directory.

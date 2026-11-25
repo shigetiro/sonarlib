@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Converts the mix from the console's rate to the output's once, after mixing: a windowed sinc, linear in phase, so a
 // tone well inside the band comes out at the same time and level it went in.
 //

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The built-in shader library that sonar_add_shaders generates: every shader in every format this build enables,
 // valid headers for each format, and the resource counts SDL_GPU needs.
 #include <sonar/shaders/builtin_shaders.hpp>

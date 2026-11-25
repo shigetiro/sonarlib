@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library AI, the audio interface, under its own names, on core audio's frames. The console's interface played
    a block of interleaved 16-bit samples from main memory, right then left, and as it took each block it raised its DMA
    interrupt, whose callback gave it the next with AIInitDMA. Here each block is one audio frame: at each frame, in

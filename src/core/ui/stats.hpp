@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Where the statistics page reads its numbers. The live source reads the public APIs (window.h, render.h) and the
 // arenas' registry; tests install their own with ui_set_stats_source (ui/ui.hpp).
 #pragma once

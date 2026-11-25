@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // C++ hashing for container keys: sonar::Hash<K>, the default hasher of sonar::HashMap, and hash_combine for
 // composite keys. Results are 64-bit and the same on every host and build, except for pointer keys.
 #pragma once

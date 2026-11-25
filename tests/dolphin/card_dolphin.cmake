@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # sl-card's cards against Dolphin's own card code: Dolphin's image and GCI folder imported and their files extracted
 # byte for byte, sl-card's exports valid in Dolphin with the same files, an export of an export the same bytes, GCS
 # and SAV files added, and the game's own writes through kits/card exported.

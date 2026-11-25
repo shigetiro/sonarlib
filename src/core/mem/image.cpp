@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The image's read-only and initialized data (mem.h, sl_mem_image_data) and its zero-initialized data
 // (sl_mem_image_zero_data), from dump's image search, which reads the loaded image's segments where the host gives a
 // way to (only ELF hosts so far).

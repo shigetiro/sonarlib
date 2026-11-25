@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build steps a port adds to its own targets with sonarlib's host tools.
 
 # sonar_add_symbol_manifest(<target> [INCLUDE <patterns...>] [EXCLUDE <patterns...>])

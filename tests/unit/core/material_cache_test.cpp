@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Materials made at runtime (render.h, sl_material_cache): one material per description as it draws, the parts a
 // description's draws ignore left out, the depth offset kept, release after 30 frames unfound, and descriptions the
 // render module refuses. Materials are made through the null sink's render module.

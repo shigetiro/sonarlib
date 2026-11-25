@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The render module (include/sonar/render.h): resources with deferred release, frame slots, recording,
 // submission, and the presenter's interpolation.
 //

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Synthetic scenes: each scene draws one targeted case through the C API into the GPU sink's main target, which is
 // read back and compared with the scene's golden, tests/scenes/goldens/<name>.png.
 //

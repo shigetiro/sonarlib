@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX materials from register state (material.h). The BP registers' bit layouts, and the mask's behavior, are those
 // of Dolphin's Source/Core/VideoCommon/BPMemory.h and BPStructs.cpp (GPL-2.0-or-later).
 #include <sonar/gx/material.h>

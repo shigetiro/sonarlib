@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sl-capture's scenes, its run of Dolphin and its comparison (capture.hpp).
 #include "capture.hpp"
 

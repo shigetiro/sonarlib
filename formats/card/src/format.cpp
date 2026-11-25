@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GameCube memory card formats (format.h), written from the card's documented layout and checked against card
 // images and GCI files Dolphin wrote. sl_card_savefile_read is adapted from Dolphin
 // (https://github.com/dolphin-emu/dolphin, tag 2609, commit f84df020, GPL-2.0-or-later, copyright 2020 Dolphin

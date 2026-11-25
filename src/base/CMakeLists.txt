@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # base: allocators, containers, hashing, math, endian, logging, jobs, embedded shader blobs. Depends on the C and C++
 # standard libraries and the OS's threads, time and intrinsics, which its headers do not expose; xxHash is vendored and
 # private.

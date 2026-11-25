@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the input header is valid C, and a C caller can drive the module. */
 #include <sonar/input.h>
 

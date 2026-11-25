@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Arenas: the large blocks the game's own heap code runs inside, standing in for the console's main memory, ARAM and
    the Wii's MEM1 and MEM2, with the heaps carved from them, their guards and use, and a directory a state dump reads
    to find them. Independent of sl_init; any thread. */

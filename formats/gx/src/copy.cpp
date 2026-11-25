@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX copies of the EFB (copy.h): BP 0x52's copy to a texture, as Dolphin's BPStructs reads its registers.
 #include <sonar/gx/copy.h>
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The virtual memory card: the card library's results and their order, callbacks in interrupt context at the next
 // dispatch, files reached by owner and permission, and every change in the save store, where a card read back is the
 // card written.

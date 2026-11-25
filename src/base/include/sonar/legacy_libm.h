@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The console's math library on GCC and Clang, for a port's game units. sonar::legacy includes this header after
    legacy_compiler.h before each of a port's game units.
 

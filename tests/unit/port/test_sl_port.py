@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tools_port: tools/port/sl_port.py and cmake/SonarPort.cmake on a fixture decompilation and its port.
 
 fixture/decomp is a decompilation in dtk-template's form, a DOL and two RELs with C and C++ units, and a configure.py

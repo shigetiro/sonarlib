@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // sonar_decomp_read_units and sonar_decomp_add_units (cmake/SonarDecomp.cmake) on fixture/objdiff.json: the units
 // in this test were added with their own char signedness and macros, and what was read is passed in as macros.
 #include "decomp_read.h"

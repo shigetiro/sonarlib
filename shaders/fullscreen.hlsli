@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What fullscreen.vert passes to the fragment shaders drawn with it.
 #ifndef SONAR_SHADERS_FULLSCREEN_HLSLI
 #define SONAR_SHADERS_FULLSCREEN_HLSLI

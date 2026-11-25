@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Windows presenting through a GPU swapchain: the swapchain target's swap modes, presents and failing presents on a
 // bare SDL window, then window system windows created on a device, moved back to their software surface and to a
 // device again, and the GPU sink's main target following a window bound to the settings through a resize and into

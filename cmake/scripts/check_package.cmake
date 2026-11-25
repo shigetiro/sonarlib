@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The package test: installs this build of sonarlib into the build tree, then configures, builds and runs
 # tests/package against it with find_package, as a port's build would.
 #

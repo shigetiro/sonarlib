@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Included by one C unit of a port's tests after its decompilation's SDK headers: asserts at compile time that the
    game's declarations of the SDK structures the glue reads have the glue's sizes and field offsets
    (sonar/dolphin_sdk/layouts.h), named by the SDK's field names. A port whose SDK lays out a structure otherwise

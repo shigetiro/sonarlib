@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The byte ranges of one device buffer the GPU sink shares between retained meshes: those in use, those free, and those
 // given back that the GPU may still read, each with the present after which it is free. It only does the bookkeeping;
 // the buffer is the sink's. Game thread.

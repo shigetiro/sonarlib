@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // State dumps (dump.h) and hashes (state.h): the writer, and the runtime's hooks into the request queue and the
 // hashes.
 #pragma once

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK library os, under its own names, on kits/dolphin_os. OSInit creates main memory through the kit at the desc's
    size, which sets the arena past low memory, and binds the calling game thread as the SDK's default thread at the main
    priority. Message queues, mutexes, alarms, thread queues and interrupts are the kit's, on the game's own structures,

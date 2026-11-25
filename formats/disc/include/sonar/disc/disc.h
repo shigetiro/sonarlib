@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Disc images: reading a GameCube disc's header, system files and file system from the player's image, so a port's
    build can verify the image and extract what it needs, and its importer can read files without extracting the disc
    first.

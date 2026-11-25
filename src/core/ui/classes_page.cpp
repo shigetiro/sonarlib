@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Classes page and its live source.
 #include "ui/pages.hpp"
 

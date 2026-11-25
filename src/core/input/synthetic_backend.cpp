@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "input/synthetic_backend.hpp"
 
 namespace sonar::input {

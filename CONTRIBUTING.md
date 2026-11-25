@@ -62,6 +62,14 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   either, since that kit is a static library in every build. [`abi/libsonar.exports`](abi/libsonar.exports) records
   the exported names, and the `abi_exports` test (`shared` preset) fails when `libsonar`, the headers and the list
   disagree: a new function goes on the list in the same change, and taking a name off it breaks the ABI.
+- **Binary interface.** [`abi/`](abi/) records `libsonar`'s binary interface on each platform that has a record, now
+  only Linux on x86-64 (`libsonar-linux-x86_64.abi`): its functions and the types they reach, as far as the public
+  headers define them. The `abi_check` test (`shared` preset) compares each build with debug information against it,
+  using libabigail's `abidw` and `abidiff`, with GCC or Clang. While the library keeps the record's `SONAME`, only
+  additions pass: new functions, new values at the end of an enum, and fields appended to a struct that may grow. Any
+  other change fails until it is undone or the version is raised, before 1.0 the minor and from 1.0 the major, with
+  the changelog saying so; the test then lists the changes and passes. Each release records its interface with
+  `cmake --build build/shared --target abi_baseline`.
 - **Handles.** An object that frames can refer to is a handle, `typedef struct { uint32_t id; } sl_mesh;`. A zero handle
   is invalid, and a stale one is detected in debug builds. A working object the caller owns, which no frame refers to,
   is a pointer to an opaque struct.
@@ -84,7 +92,8 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
 - **Frozen structs.** A struct without `struct_size` keeps its layout until the next major version: handles, vectors,
   array elements, mirrors of the console's registers and file formats, and small results. One exception: a struct the
   library owns and gives out by const pointer, such as `sl_log_record` and `sl_disc_info`, may gain fields at its end,
-  so a caller reads it where it is and does not copy it by value.
+  so a caller reads it where it is and does not copy it by value. The comment just before it says that it "may gain
+  fields at its end", in those words, which the ABI check reads.
 - **Enums** are int-sized: `sonar/result.h` stops a build that packs them smaller, as `-fshort-enums` does. An enum
   that may gain values has no count or maximum value, and a caller that walks its values asks the library where they
   end, as with `sl_disc_get_system`. A count stays only where the console fixes it, such as the DSP's nine buses

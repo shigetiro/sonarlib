@@ -105,3 +105,36 @@ target_link_libraries(sonar_shared_kit_dolphin_sdk PUBLIC sonar_shared)
 set_target_properties(sonar_shared_kit_dolphin_sdk PROPERTIES OUTPUT_NAME sonar_kit_dolphin_sdk
     EXPORT_NAME kit_dolphin_sdk)
 sl_target_defaults(sonar_shared_kit_dolphin_sdk)
+
+# libsonar's interface baseline for this platform, in abi/, which the abi_check test compares each build against
+# (cmake/scripts/check_abi.py). Recording one, with the abi_baseline target, needs libabigail's abidw, Python 3 and an
+# ELF host; the release records it.
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _sl_cpu)
+if(_sl_cpu MATCHES "^(x86_64|amd64|x64|i[3-6]86|x86)$")
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(_sl_cpu x86_64)
+    else()
+        set(_sl_cpu x86)
+    endif()
+elseif(_sl_cpu MATCHES "^(aarch64|arm64)$")
+    set(_sl_cpu aarch64)
+endif()
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" _sl_system)
+set(SONAR_ABI_BASELINE "${PROJECT_SOURCE_DIR}/abi/libsonar-${_sl_system}-${_sl_cpu}.abi")
+find_program(SONAR_ABIDW abidw DOC "libabigail's abidw, which records libsonar's interface")
+find_program(SONAR_ABIDIFF abidiff DOC "libabigail's abidiff, which compares libsonar's interface to its baseline")
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(UNIX AND NOT APPLE AND SONAR_ABIDW AND Python3_Interpreter_FOUND)
+    # The script's arguments other than --abidiff, --work-dir and --record.
+    set(SONAR_ABI_CHECK_COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/cmake/scripts/check_abi.py"
+        --abidw "${SONAR_ABIDW}" --library "$<TARGET_FILE:sonar_shared>" --baseline "${SONAR_ABI_BASELINE}"
+        --source-dir "${PROJECT_SOURCE_DIR}" --headers-dir "${SONAR_GENERATED_INCLUDE_DIR}")
+    foreach(dir IN LISTS SONAR_PUBLIC_HEADER_DIRS)
+        list(APPEND SONAR_ABI_CHECK_COMMAND --headers-dir "${PROJECT_SOURCE_DIR}/${dir}")
+    endforeach()
+    add_custom_target(abi_baseline
+        COMMAND ${SONAR_ABI_CHECK_COMMAND} --work-dir "${PROJECT_BINARY_DIR}/abi_baseline" --record
+        DEPENDS sonar_shared
+        COMMENT "Recording libsonar's interface in ${SONAR_ABI_BASELINE}"
+        VERBATIM)
+endif()

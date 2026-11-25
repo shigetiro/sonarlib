@@ -143,7 +143,7 @@
       "name": "shared",
       "configurePreset": "shared",
       "output": {"outputOnFailure": true},
-      "filter": {"include": {"name": "^(package|abi_exports)$"}}
+      "filter": {"include": {"name": "^(package|abi_exports|abi_check)$"}}
     }
   ]
 }

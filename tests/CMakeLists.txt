@@ -518,6 +518,23 @@ if(TARGET sonar_shared AND UNIX AND NOT APPLE AND CMAKE_NM)
                 -DLIST=${PROJECT_SOURCE_DIR}/abi/libsonar.exports -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                 "-DHEADER_DIRS=${header_dirs}" -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_exports.cmake")
 endif()
+# libsonar's interface against its baseline in abi/ (cmake/scripts/check_abi.py). It reads the types from the debug
+# information, so a build without -g has no test.
+if(TARGET sonar_shared)
+    get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type)
+    if(NOT SONAR_ABI_CHECK_COMMAND OR NOT SONAR_ABIDIFF)
+        message(STATUS "abi_check: no test, since libabigail's abidw and abidiff, Python 3 or an ELF host are missing")
+    elseif(NOT EXISTS "${SONAR_ABI_BASELINE}")
+        message(STATUS "abi_check: no test, since abi/ has no baseline for this platform: ${SONAR_ABI_BASELINE}")
+    elseif(NOT multi_config AND NOT " ${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${build_type}} " MATCHES " -g")
+        message(STATUS "abi_check: no test, since this build has no debug information")
+    else()
+        sl_add_test(abi_check TIER unit COMMAND ${SONAR_ABI_CHECK_COMMAND} --abidiff "${SONAR_ABIDIFF}"
+                    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/abi_check")
+        set_tests_properties(abi_check PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+endif()
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")

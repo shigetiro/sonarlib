@@ -68,7 +68,8 @@ You need:
 
 - CMake 3.25 or newer;
 - a C11 and C++20 compiler: GCC, Clang or MSVC;
-- Python 3 for the shader tools and the tests, and Python 3.11 with clang's Python bindings for a port's layout tools.
+- Python 3 for the shader tools and the tests, and Python 3.11 with clang's Python bindings for a port's layout tools;
+- optionally libabigail, whose `abidw` and `abidiff` check the shared library's binary interface.
 
 SDL 3.4, RmlUi, FreeType and the shader tools are used from the system when CMake finds them. Otherwise the build
 downloads pinned releases, checked by SHA-256, and builds them.
@@ -111,10 +112,12 @@ sonarlib builds as static libraries. With `SONAR_BUILD_SHARED`, it builds one sh
 install has that in place of the static libraries, under the same target names, so a port's build does not change.
 `libsonar` exports only the names the installed headers declare `SL_API`, which
 [`abi/libsonar.exports`](abi/libsonar.exports) lists. Its file is versioned `0.<minor>` before 1.0, when each minor
-release may change the ABI, and by the major version from 1.0. The Dolphin SDK kit stays a static library on top of
-it, and the `sonar/dev/` functions are only in the static libraries. A shared install also has a pkg-config file for
-builds without CMake: `pkg-config --cflags --libs sonarlib`. Shared builds are tested on Linux only; Windows and macOS
-shared builds are not tested.
+release may change the ABI, and by the major version from 1.0. Where libabigail is installed, the `abi_check` test
+compares `libsonar`'s binary interface with the record in [`abi/`](abi/), and fails on anything but additions while
+the version stays. The Dolphin SDK kit stays a static library on top of it, and the `sonar/dev/` functions are only in
+the static libraries. A shared install also has a pkg-config file for builds without CMake:
+`pkg-config --cflags --libs sonarlib`. Shared builds are tested on Linux only; Windows and macOS shared builds are not
+tested.
 
 Every header is included as `<sonar/...>`:
 

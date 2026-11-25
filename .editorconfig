@@ -27,6 +27,11 @@ trim_trailing_whitespace = unset
 indent_style = unset
 trim_trailing_whitespace = unset
 
+# The records of libsonar's binary interface, which libabigail's abidw writes.
+[abi/*.abi]
+indent_size = unset
+max_line_length = off
+
 [third_party/**]
 charset = unset
 end_of_line = unset

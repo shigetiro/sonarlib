@@ -91,6 +91,9 @@ The first release, 0.2.0. Earlier development was not released.
 - `sonar::sonar`, the whole library as one target, static or shared.
 - `abi/libsonar.exports`, the list of `libsonar`'s exported names, and the `abi_exports` test, which checks it against
   the library and the headers.
+- `abi/libsonar-linux-x86_64.abi`, a record of `libsonar`'s binary interface, and the `abi_check` test, which compares
+  each shared build against it with libabigail. While the version stays, it fails on anything but new functions, new
+  enum values and fields appended to structs that may grow. The `abi_baseline` target records a new one.
 - `SL_DEV_API`, which marks the functions of the `sonar/dev/` headers. `libsonar` does not export them.
 
 ### Changed

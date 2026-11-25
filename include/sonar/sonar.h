@@ -21,7 +21,8 @@ typedef struct sl_init_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_init_desc); /* in C: SL_SIZE(sl_init_desc) */
     /* The allocator for every library allocation; NULL uses the system allocator. */
     const sl_allocator* allocator;
-    /* Shown in logs and used for the user directory; NULL means "sonarlib". */
+    /* Shown in logs, used for the user directory and given to the platform as the program's name, which the
+       desktop may show, as for its audio streams; NULL means "sonarlib". */
     const char* app_name;
     /* Level for every log module without one of its own; SL_LOG_DEFAULT means SL_LOG_INFO. */
     sl_log_level log_level;
@@ -35,11 +36,19 @@ typedef struct sl_init_desc {
        it (sonar.video.texture_packs, window.h). Copied; NULL means none, and no pack is used, as for an ID that is
        not 1 to 15 ASCII letters and digits, which sl_init logs. */
     const char* game_id;
+    /* The program's desktop ID, a reverse-domain name such as "org.example.Game": the Wayland app ID and the X11
+       window class, by which the desktop matches its windows to a desktop entry, its icon and its settings. It is
+       also the name a desktop entry for the program should have. Given to the platform with port_version; NULL means
+       none, as for a name that is not two or more dot-separated parts of ASCII letters, digits, '_' and '-', none
+       empty or starting with a digit, 255 bytes at most, which sl_init logs. */
+    const char* app_id;
 } sl_init_desc;
 
 /* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log
    file (log.h). NULL means every default. SL_ERROR_VERSION_MISMATCH when the caller's headers are not compatible
-   with the library: another major version, another minor before 1.0, or a newer minor from 1.0. Main thread. */
+   with the library: another major version, another minor before 1.0, or a newer minor from 1.0;
+   SL_ERROR_INVALID_ARGUMENT for an unknown flag or a struct_size it cannot read; SL_ERROR_ALREADY_INITIALIZED while
+   it is running. Main thread. */
 #define sl_init(desc) sl_init_versioned((desc), SL_VERSION)
 /* sl_init with the version of the caller's headers given explicitly, SL_VERSION, for callers that cannot use the
    macro, such as another language's bindings. Main thread. */

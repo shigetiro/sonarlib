@@ -3463,6 +3463,77 @@ TEST_CASE("window: the dynamic resolution setting") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the program's desktop name, a window's place and its icon") {
+    CHECK_EQ(sl_window_set_position(sl_window{1}, 0, 0), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_window_set_icon(sl_window{1}, 1, 1, "", 0), SL_ERROR_NOT_INITIALIZED);
+    // sl_init names the program to SDL: its name, its version and its desktop ID, or none for an invalid ID.
+    sl_init_desc init{};
+    init.log_level = SL_LOG_OFF;
+    init.app_name = "place-test";
+    init.port_version = "1.2.3";
+    init.app_id = "org.example.PlaceTest";
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(std::string{SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING)}, "place-test");
+    CHECK_EQ(std::string{SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING)}, "1.2.3");
+    CHECK_EQ(std::string{SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING)}, "org.example.PlaceTest");
+    sl_shutdown();
+    init.app_id = "PlaceTest";
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    const char* id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
+    CHECK((!id || !*id));
+    sl_window_init_desc window_init{};
+    window_init.video_driver = "dummy";
+    REQUIRE_EQ(sl_window_init(&window_init), SL_OK);
+
+    // Placed at its desc's corner, and moved; a corner too far out is refused, at create and after.
+    sl_window_desc desc{};
+    desc.width = 320;
+    desc.flags = SL_WINDOW_AT_POSITION;
+    desc.x = 16777217;
+    CHECK_EQ(sl_window_create(&desc).id, 0u);
+    desc.x = 40;
+    desc.y = -30;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    sl_window_info info = window_info(window);
+    CHECK_EQ(info.x, 40);
+    CHECK_EQ(info.y, -30);
+    REQUIRE_EQ(sl_window_set_position(window, -16777216, 16777216), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(window);
+    CHECK_EQ(info.x, -16777216);
+    CHECK_EQ(info.y, 16777216);
+    CHECK_EQ(sl_window_set_position(window, 0, -16777217), SL_ERROR_INVALID_ARGUMENT);
+
+    // An icon: the dummy driver has no icons to show, so the platform refuses it after the checks.
+    uint8_t pixels[2][3 * 4 + 4] = {};
+    CHECK_EQ(sl_window_set_icon(window, 3, 2, pixels, 0), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_window_set_icon(window, 3, 2, pixels, sizeof pixels[0]), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_window_set_icon(window, 3, 2, pixels, 3 * 4 - 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_icon(window, 0, 2, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_icon(window, 3, 0, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_icon(window, 16385, 2, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_icon(window, 3, 2, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+
+    // A virtual window is at 0, 0 and has no place or icon to change; a stale window is refused.
+    sl_window_desc virtual_desc{};
+    virtual_desc.flags = SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION;
+    virtual_desc.width = 16;
+    virtual_desc.x = 5;
+    const sl_window shown = sl_window_create(&virtual_desc);
+    REQUIRE(shown.id != 0);
+    info = window_info(shown);
+    CHECK_EQ(info.x, 0);
+    CHECK_EQ(info.y, 0);
+    CHECK_EQ(sl_window_set_position(shown, 1, 1), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(sl_window_set_icon(shown, 3, 2, pixels, 0), SL_ERROR_UNSUPPORTED);
+    sl_window_destroy(window);
+    CHECK_EQ(sl_window_set_position(window, 1, 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_icon(window, 3, 2, pixels, 0), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
+}
+
 TEST_CASE("window: a window's size") {
     CHECK_EQ(sl_window_set_size(sl_window{1}, 16, 9), SL_ERROR_NOT_INITIALIZED);
     start();

@@ -289,6 +289,11 @@ void renew_rumble() {
 
 // ---- Lifetime -------------------------------------------------------------------------------------------------------
 
+void set_app_metadata(const char* name, const char* version, const char* id) {
+    if (!SDL_SetAppMetadata(name, version, id))
+        SL_WARN(log_module, "cannot name the program to the platform: %s", SDL_GetError());
+}
+
 sl_result init(const char* video_driver) {
     if (video_driver && *video_driver)
         SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, video_driver, SDL_HINT_OVERRIDE);
@@ -384,8 +389,8 @@ uint32_t create_window(const WindowDesc& desc) {
         return 0;
     const int64_t centered = static_cast<int64_t>(SDL_WINDOWPOS_CENTERED_DISPLAY(desc.display));
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, centered);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, centered);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, desc.positioned ? desc.x : centered);
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, desc.positioned ? desc.y : centered);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, desc.width);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, desc.height);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, desc.high_dpi);
@@ -402,8 +407,10 @@ uint32_t create_window(const WindowDesc& desc) {
         !SDL_SetWindowMinimumSize(window, static_cast<int>(desc.min_width), static_cast<int>(desc.min_height)))
         SL_WARN(log_module, "cannot set a window's minimum size: %s", SDL_GetError());
     const uint32_t id = SDL_GetWindowID(window);
+    // A placed window goes fullscreen on the display its corner is on. A refusal is logged there, and the window
+    // stays windowed.
     if (desc.mode != WindowMode::windowed)
-        (void)set_window_mode(id, desc.mode, desc.display); // a refusal is logged there, and the window stays windowed
+        (void)set_window_mode(id, desc.mode, desc.positioned ? 0 : desc.display);
     SDL_ShowWindow(window);
     return id;
 }
@@ -468,6 +475,36 @@ sl_result set_window_size(uint32_t window, uint32_t width, uint32_t height) {
     return SL_OK;
 }
 
+sl_result set_window_position(uint32_t window, int32_t x, int32_t y) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!SDL_SetWindowPosition(w, x, y)) {
+        SL_WARN(log_module, "window %u: cannot move to %d, %d: %s", window, x, y, SDL_GetError());
+        return SL_ERROR_UNSUPPORTED;
+    }
+    return SL_OK;
+}
+
+sl_result set_window_icon(uint32_t window, uint32_t width, uint32_t height, const void* pixels, size_t stride) {
+    SDL_Window* w = window_of(window);
+    if (!w)
+        return SL_ERROR_INVALID_ARGUMENT;
+    constexpr uint32_t most = 0x7fffffff; // SDL's sizes and pitches are ints
+    if (width > most || height > most || stride > most) {
+        SL_WARN(log_module, "window %u: an icon of %u x %u is too large", window, width, height);
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // SDL reads the pixels through the surface and copies them for the window: they stay the caller's.
+    SDL_Surface* icon = SDL_CreateSurfaceFrom(static_cast<int>(width), static_cast<int>(height), SDL_PIXELFORMAT_RGBA32,
+                                              const_cast<void*>(pixels), static_cast<int>(stride));
+    const bool ok = icon && SDL_SetWindowIcon(w, icon);
+    if (!ok)
+        SL_WARN(log_module, "window %u: cannot take an icon: %s", window, SDL_GetError());
+    SDL_DestroySurface(icon);
+    return ok ? SL_OK : SL_ERROR_UNSUPPORTED;
+}
+
 bool window_state(uint32_t window, WindowState* out) {
     SDL_Window* w = window_of(window);
     if (!w)
@@ -487,6 +524,11 @@ bool window_state(uint32_t window, WindowState* out) {
     out->display = SDL_GetDisplayForWindow(w);
     out->focused = (flags & SDL_WINDOW_INPUT_FOCUS) != 0;
     out->minimized = (flags & SDL_WINDOW_MINIMIZED) != 0;
+    int x = 0, y = 0;
+    if (SDL_GetWindowPosition(w, &x, &y)) {
+        out->x = x;
+        out->y = y;
+    }
     return true;
 }
 

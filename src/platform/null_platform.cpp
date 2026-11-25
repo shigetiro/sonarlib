@@ -8,6 +8,7 @@ namespace sonar::platform {
 
 sl_result init(const char*) { return SL_ERROR_UNSUPPORTED; }
 void shutdown() {}
+void set_app_metadata(const char*, const char*, const char*) {}
 
 uint32_t displays(uint32_t*, uint32_t) { return 0; }
 uint32_t primary_display() { return 0; }
@@ -17,6 +18,8 @@ uint32_t create_window(const WindowDesc&) { return 0; }
 void destroy_window(uint32_t) {}
 sl_result set_window_mode(uint32_t, WindowMode, uint32_t) { return SL_ERROR_UNSUPPORTED; }
 sl_result set_window_size(uint32_t, uint32_t, uint32_t) { return SL_ERROR_UNSUPPORTED; }
+sl_result set_window_position(uint32_t, int32_t, int32_t) { return SL_ERROR_UNSUPPORTED; }
+sl_result set_window_icon(uint32_t, uint32_t, uint32_t, const void*, size_t) { return SL_ERROR_UNSUPPORTED; }
 bool window_state(uint32_t, WindowState*) { return false; }
 void* native_window(uint32_t) { return nullptr; }
 

@@ -45,6 +45,13 @@ constexpr uint32_t max_virtual_size = 16384;
 // The smallest a platform window is resized to, in screen coordinates (sl_window_create): drivers and compositors
 // misbehave around swapchains rebuilt at a few pixels, and the game cannot be seen there anyway.
 constexpr uint32_t min_width = 320, min_height = 240;
+// A window icon's largest side (sl_window_set_icon).
+constexpr uint32_t max_icon_size = 16384;
+// A window's farthest coordinate from 0 either way (SL_WINDOW_AT_POSITION, sl_window_set_position): well clear of
+// the values the platform reserves for "centered" and "undefined".
+constexpr int32_t max_coordinate = 16777216;
+
+bool valid_coordinate(int32_t value) { return value >= -max_coordinate && value <= max_coordinate; }
 
 platform::WindowMode to_platform(sl_window_mode mode) {
     switch (mode) {
@@ -893,7 +900,9 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     const bool is_virtual = (desc.flags & SL_WINDOW_VIRTUAL) != 0;
     if (!valid_mode(desc.mode) || !valid_pacing(desc.pacing) || !valid_limit(desc.frame_limit) ||
         !valid_limit(desc.refresh_rate) ||
-        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL)) != 0) {
+        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION)) !=
+            0 ||
+        ((desc.flags & SL_WINDOW_AT_POSITION) && (!valid_coordinate(desc.x) || !valid_coordinate(desc.y)))) {
         SL_ERROR(log_module, "invalid window descriptor");
         return {0};
     }
@@ -925,6 +934,9 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         pd.display = display_id;
         pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
         pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
+        pd.positioned = (desc.flags & SL_WINDOW_AT_POSITION) != 0;
+        pd.x = desc.x;
+        pd.y = desc.y;
         platform_id = platform::create_window(pd);
         if (!platform_id)
             return {0};
@@ -1011,6 +1023,27 @@ sl_result WindowSystem::set_size(sl_window window, uint32_t width, uint32_t heig
     return SL_OK;
 }
 
+sl_result WindowSystem::set_position(sl_window window, int32_t x, int32_t y) {
+    Window* w = windows_.get(window);
+    if (!w || !valid_coordinate(x) || !valid_coordinate(y))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (w->is_virtual)
+        return SL_ERROR_UNSUPPORTED;
+    return platform::set_window_position(w->id, x, y); // a request: info shows where the window went
+}
+
+sl_result WindowSystem::set_icon(sl_window window, uint32_t width, uint32_t height, const void* pixels, size_t stride) {
+    Window* w = windows_.get(window);
+    if (!stride)
+        stride = size_t{width} * 4;
+    if (!w || !pixels || !width || !height || width > max_icon_size || height > max_icon_size ||
+        stride < size_t{width} * 4)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (w->is_virtual)
+        return SL_ERROR_UNSUPPORTED;
+    return platform::set_window_icon(w->id, width, height, pixels, stride);
+}
+
 void WindowSystem::fullscreen_taken(sl_window_mode mode) {
     if (mode == SL_WINDOW_BORDERLESS || mode == SL_WINDOW_EXCLUSIVE)
         last_fullscreen_ = mode;
@@ -1046,6 +1079,8 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     value.minimized = state.minimized ? 1 : 0;
     value.close_requested = w->close_requested ? 1 : 0;
     value.present_wait = w->swap == Pacer::swap_fifo ? 1 : 0;
+    value.x = state.x;
+    value.y = state.y;
     SL_SIZED_WRITE(sl_window_info, out, value);
     return SL_OK;
 }

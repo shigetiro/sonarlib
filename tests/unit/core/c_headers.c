@@ -41,8 +41,13 @@ int sl_test_c_headers(void) {
     sl_log_flush();
     size_t length = 0;
     const int no_file = sl_log_file_path(NULL, 0, &length) == SL_ERROR_NOT_FOUND;
-    sl_window_desc window = {SL_SIZE(sl_window_desc), .title = "c-test", .pacing = SL_WINDOW_PACING_LIMITER,
-                             .frame_limit = {60, 1}};
+    sl_window_desc window = {SL_SIZE(sl_window_desc),
+                             .title = "c-test",
+                             .pacing = SL_WINDOW_PACING_LIMITER,
+                             .frame_limit = {60, 1},
+                             .flags = SL_WINDOW_AT_POSITION,
+                             .x = -8,
+                             .y = 8};
     sl_window_init_desc window_init = {SL_SIZE(sl_window_init_desc), .flags = SL_WINDOW_INIT_NO_FULLSCREEN_KEYS};
     sl_goldens_key key = {.name = "frame", .value = 1};
     sl_goldens_rect shown = {.x = 0, .y = 0, .width = 640, .height = 480};
@@ -53,6 +58,8 @@ int sl_test_c_headers(void) {
              window_init.flags == SL_WINDOW_INIT_NO_FULLSCREEN_KEYS &&
              sl_window_set_input_hook(c_hook, NULL) == SL_ERROR_NOT_INITIALIZED &&
              sl_window_toggle_fullscreen() == SL_ERROR_NOT_INITIALIZED && sl_dump_get_pending() == 0 &&
+             sl_window_set_position(sl_window_create(&window), 10, 20) == SL_ERROR_NOT_INITIALIZED &&
+             sl_window_set_icon(sl_window_create(&window), 1, 1, bytes, 0) == SL_ERROR_NOT_INITIALIZED &&
              sl_state_get_hash() == 0 && !sl_render_is_initialized() && SL_ID(1, 0) != 0 &&
              sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED &&
              sl_measure_frame() == SL_ERROR_NOT_INITIALIZED && sl_get_version() == SL_VERSION &&

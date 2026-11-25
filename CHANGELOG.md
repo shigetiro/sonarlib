@@ -73,6 +73,11 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
   samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
   with larger tables still reads; the sink keeps what fits.
+- `sl_init_desc.app_id` names the program to the desktop by a reverse-domain ID, the Wayland app ID and X11 window
+  class that match its windows to its desktop entry and icon; `app_name` and `port_version` now go to the platform
+  too. `sl_window_set_icon` gives a window an icon from RGBA pixels. `SL_WINDOW_AT_POSITION` with
+  `sl_window_desc.x` and `y` opens a window at a place on the desktop, `sl_window_set_position` moves it, and
+  `sl_window_info.x` and `y` say where it is.
 
 ### Changed
 

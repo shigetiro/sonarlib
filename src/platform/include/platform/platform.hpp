@@ -31,6 +31,10 @@ namespace sonar::platform {
 sl_result init(const char* video_driver);
 // Closes every gamepad and window still open and stops the platform.
 void shutdown();
+// Names the program to the desktop and its services, best before init: name for audio streams and the like,
+// version, and id, the desktop's reverse-domain ID (Wayland's app ID, the X11 window class); null leaves one unset.
+// A refusal is logged.
+void set_app_metadata(const char* name, const char* version, const char* id);
 
 // ---- Displays -----------------------------------------------------------------------------------------------------
 
@@ -62,6 +66,8 @@ struct WindowDesc {
     uint32_t display; // nonzero
     bool high_dpi;
     bool resizable;
+    bool positioned; // the top-left corner at x, y in desktop coordinates, not centered on display
+    int32_t x, y;
 };
 
 struct WindowState {
@@ -72,6 +78,7 @@ struct WindowState {
     uint32_t display; // 0 when the platform cannot tell
     bool focused;
     bool minimized;
+    int32_t x, y; // the top-left corner in desktop coordinates; 0, 0 where the platform does not tell
 };
 
 // Opens and shows a window; 0 on failure, logged.
@@ -84,6 +91,12 @@ sl_result set_window_mode(uint32_t window, WindowMode mode, uint32_t display);
 // or maximized window, ignore it, and window_state shows what the window has. SL_ERROR_UNSUPPORTED when the
 // platform refuses, logged here with its reason.
 sl_result set_window_size(uint32_t window, uint32_t width, uint32_t height);
+// Asks for the top-left corner at x, y in desktop coordinates. A request, as set_window_size is. SL_ERROR_UNSUPPORTED
+// when the platform refuses, logged here with its reason.
+sl_result set_window_position(uint32_t window, int32_t x, int32_t y);
+// Gives the window an icon of width x height RGBA8 pixels, rows stride bytes apart, top row first, straight alpha;
+// the platform copies them. SL_ERROR_UNSUPPORTED when the platform refuses, logged here with its reason.
+sl_result set_window_icon(uint32_t window, uint32_t width, uint32_t height, const void* pixels, size_t stride);
 bool window_state(uint32_t window, WindowState* out);
 // The window's native handle for the GPU layer (src/gpu), opaque above the platform; null for no such window.
 void* native_window(uint32_t window);

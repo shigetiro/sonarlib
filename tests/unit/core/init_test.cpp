@@ -7,6 +7,7 @@
 #include "sl_test.hpp"
 
 #include <cstdio>
+#include <string>
 #include <string_view>
 
 extern "C" int sl_test_c_headers(void);
@@ -21,6 +22,40 @@ TEST_CASE("init with defaults, once, then shutdown") {
     sl_shutdown();
     CHECK(!sl_is_initialized());
     sl_shutdown();
+}
+
+TEST_CASE("init refuses an unknown flag and takes an app ID, or logs and drops an invalid one") {
+    sl_init_desc desc{};
+    desc.log_level = SL_LOG_OFF;
+    desc.flags = SL_INIT_NO_LOG_FILE | 0x80u;
+    CHECK_EQ(sl_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(!sl_is_initialized());
+    desc.flags = SL_INIT_NO_LOG_FILE;
+    desc.app_id = "org.example.Test";
+    REQUIRE_EQ(sl_init(&desc), SL_OK);
+    sl_shutdown();
+    desc.app_id = "not an id";
+    REQUIRE_EQ(sl_init(&desc), SL_OK);
+    sl_shutdown();
+}
+
+TEST_CASE("the app ID rule: dot-separated parts of letters, digits, '_' and '-', none empty or led by a digit") {
+    using sonar::app_id_valid;
+    CHECK(app_id_valid("org.example.Game"));
+    CHECK(app_id_valid("io.github.some_one.Game-2"));
+    CHECK(app_id_valid("a.b"));
+    CHECK(!app_id_valid(""));
+    CHECK(!app_id_valid("Game"));
+    CHECK(!app_id_valid(".org.example"));
+    CHECK(!app_id_valid("org.example."));
+    CHECK(!app_id_valid("org..example"));
+    CHECK(!app_id_valid("org.2example"));
+    CHECK(!app_id_valid("org.exa mple"));
+    CHECK(!app_id_valid("org.ex\xc3\xa4mple"));
+    std::string longest = "a." + std::string(253, 'b');
+    CHECK(app_id_valid(longest.c_str()));
+    longest += 'b';
+    CHECK(!app_id_valid(longest.c_str()));
 }
 
 TEST_CASE("shutdown stops the CPU model and the file system") {

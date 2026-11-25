@@ -119,6 +119,8 @@ class WindowSystem {
     void destroy(sl_window window);
     sl_result set_mode(sl_window window, sl_window_mode mode, sl_display display);
     sl_result set_size(sl_window window, uint32_t width, uint32_t height);
+    sl_result set_position(sl_window window, int32_t x, int32_t y);
+    sl_result set_icon(sl_window window, uint32_t width, uint32_t height, const void* pixels, size_t stride);
     sl_result info(sl_window window, sl_window_info* out);
     bool quit_requested() const { return quit_; }
 

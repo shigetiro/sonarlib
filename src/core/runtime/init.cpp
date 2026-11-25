@@ -20,8 +20,11 @@
 #include <sonar/os.h>
 #include <sonar/sonar.h>
 
+#include <platform/platform.hpp>
+
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 
 namespace sonar {
 namespace {
@@ -32,6 +35,34 @@ char app_name[64] = {}; // sl_init_desc.app_name, for the overlay's rail
 } // namespace
 
 const char* runtime_app_name() { return app_name; }
+
+bool app_id_valid(const char* id) {
+    const size_t length = std::strlen(id);
+    if (length == 0 || length > 255)
+        return false;
+    uint32_t parts = 0;
+    bool part_start = true;
+    for (size_t i = 0; i < length; ++i) {
+        const char c = id[i];
+        if (c == '.') {
+            if (part_start)
+                return false;
+            part_start = true;
+            continue;
+        }
+        const bool digit = c >= '0' && c <= '9';
+        const bool other = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '-';
+        if (!digit && !other)
+            return false;
+        if (part_start) {
+            if (digit)
+                return false;
+            ++parts;
+            part_start = false;
+        }
+    }
+    return !part_start && parts >= 2;
+}
 
 bool version_compatible(uint32_t header, uint32_t library) {
     const uint32_t major = SL_VERSION_GET_MAJOR(library);
@@ -60,6 +91,10 @@ sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version) {
     desc = desc ? SL_SIZED_READ(sl_init_desc, desc, &scratch) : &defaults;
     if (!desc)
         return SL_ERROR_INVALID_ARGUMENT;
+    if ((desc->flags & ~(SL_INIT_NO_LOG_FILE | SL_INIT_NO_CRASH_HANDLER)) != 0) {
+        SL_ERROR("sonar", "unknown init flags 0x%x", static_cast<unsigned>(desc->flags));
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     bool expected = false;
     if (!initialized.compare_exchange_strong(expected, true))
         return SL_ERROR_ALREADY_INITIALIZED;
@@ -76,6 +111,12 @@ sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version) {
                 "the game ID is not 1 to 15 letters and digits, so no texture pack or class rule file is used");
     else if (desc->game_id)
         SL_INFO("sonar", "game ID %s", desc->game_id);
+    const char* app_id = desc->app_id;
+    if (app_id && !app_id_valid(app_id)) {
+        SL_WARN("sonar", "the app ID is not a reverse-domain name such as org.example.Game, so none is given");
+        app_id = nullptr;
+    }
+    platform::set_app_metadata(app_name, desc->port_version, app_id);
     return SL_OK;
 }
 

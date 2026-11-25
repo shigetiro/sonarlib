@@ -280,5 +280,8 @@ const char* runtime_app_name();
 // SL_MAKE_VERSION numbers: the same major; before 1.0 the same minor, from 1.0 a minor no newer than the library's.
 // The patch is ignored.
 bool version_compatible(uint32_t header, uint32_t library);
+// Whether id may be sl_init_desc.app_id, by the D-Bus and freedesktop rule: two or more dot-separated parts of ASCII
+// letters, digits, '_' and '-', none empty or starting with a digit, 255 bytes at most.
+bool app_id_valid(const char* id);
 
 } // namespace sonar

@@ -132,6 +132,10 @@ typedef enum sl_window_mode {
    display's refresh rate is refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at that
    rate. */
 #define SL_WINDOW_VIRTUAL 0x4u
+/* Opens the window with its top-left corner at x, y in desktop coordinates, the space sl_display_info's x and y are
+   in, instead of centered on display; a fullscreen mode fills the display that corner is on. A request, as
+   sl_window_set_position is: a Wayland desktop places windows itself. */
+#define SL_WINDOW_AT_POSITION 0x8u
 
 /* How each presented frame is paced. */
 typedef enum sl_window_pacing {
@@ -155,6 +159,8 @@ typedef struct sl_window_desc {
     sl_window_pacing pacing; /* default VSync */
     sl_rate frame_limit;     /* the limiter's target rate; {0, 0}: the display's refresh rate */
     sl_rate refresh_rate;    /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
+    int32_t x, y; /* SL_WINDOW_AT_POSITION: the top-left corner, each at most 16777216 from 0 either way. Else
+                     ignored */
 } sl_window_desc;
 
 /* Opens a window and shows it. No resize, the player's or sl_window_set_size's, makes a platform window smaller than
@@ -178,8 +184,23 @@ SL_API sl_result sl_window_set_mode(sl_window window, sl_window_mode mode, sl_di
    window keeping its size and image, when its GPU device cannot make the image. Main thread. */
 SL_API sl_result sl_window_set_size(sl_window window, uint32_t width, uint32_t height);
 
+/* Moves the window's top-left corner to x, y in desktop coordinates, the space sl_display_info's x and y are in. It
+   is a request, as sl_window_set_size is: the window gets there, or where the platform allows, when the platform
+   applies it, and sl_window_get_info shows it from then; a fullscreen or maximized window ignores it.
+   SL_ERROR_INVALID_ARGUMENT for a stale window or a coordinate more than 16777216 from 0; SL_ERROR_UNSUPPORTED for a
+   virtual window and when the platform refuses: a Wayland desktop places windows itself. Main thread. */
+SL_API sl_result sl_window_set_position(sl_window window, int32_t x, int32_t y);
+
+/* Gives the window an icon: width x height pixels of RGBA8, R first in memory, straight alpha, top row first, rows
+   stride bytes apart (0: width * 4). The pixels are copied. Whether and where the desktop shows it is the desktop's:
+   a Wayland desktop may take the icon from the desktop entry that sl_init_desc.app_id names instead.
+   SL_ERROR_INVALID_ARGUMENT for a stale window, NULL pixels, a side of 0 or above 16384, or a stride below
+   width * 4; SL_ERROR_UNSUPPORTED for a virtual window and when the platform refuses. Main thread. */
+SL_API sl_result sl_window_set_icon(sl_window window, uint32_t width, uint32_t height, const void* pixels,
+                                    size_t stride);
+
 /* A virtual window's info is its desc's: its size in pixels at a pixel density of 1, windowed, display 0, its
-   refresh rate, VRR off, focused, never minimized. */
+   refresh rate, VRR off, focused, never minimized, at 0, 0. */
 typedef struct sl_window_info {
     uint32_t struct_size SL_SIZE_INIT(sl_window_info); /* in C: SL_SIZE(sl_window_info) */
     uint32_t width, height;             /* the window's size in screen coordinates */
@@ -196,6 +217,8 @@ typedef struct sl_window_info {
     int32_t minimized;
     int32_t close_requested; /* the player asked to close it; the port decides what that means */
     int32_t present_wait;    /* nonzero when presents wait for the display: FIFO */
+    int32_t x, y; /* the top-left corner in desktop coordinates, as the platform reports it: 0, 0 where it does not,
+                     as on Wayland */
 } sl_window_info;
 
 /* SL_ERROR_INVALID_ARGUMENT for a stale window. Main thread. */

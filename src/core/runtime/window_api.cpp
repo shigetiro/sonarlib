@@ -104,6 +104,14 @@ sl_result sl_window_set_size(sl_window window, uint32_t width, uint32_t height) 
     return g_windows ? g_windows->set_size(window, width, height) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_window_set_position(sl_window window, int32_t x, int32_t y) {
+    return g_windows ? g_windows->set_position(window, x, y) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_window_set_icon(sl_window window, uint32_t width, uint32_t height, const void* pixels, size_t stride) {
+    return g_windows ? g_windows->set_icon(window, width, height, pixels, stride) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_window_get_info(sl_window window, sl_window_info* out) {
     return g_windows ? g_windows->info(window, out) : SL_ERROR_NOT_INITIALIZED;
 }

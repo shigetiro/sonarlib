@@ -7,10 +7,10 @@
 // alpha_compare's and fog's, which their own tests check; here they are expected where emu64's dirty_check and
 // rectangles call them. Materials are made through the null sink's render module. Expected values come from emu64.c in
 // the Animal Crossing decompilation.
-#include <sonar/kit/emu64/material.h>
 #include <sonar/sonar.h>
 
 #include "combine.hpp"
+#include "material.h"
 #include "material.hpp"
 #include "render_mode.hpp"
 #include "texture.hpp"

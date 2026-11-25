@@ -6,12 +6,12 @@
 #pragma once
 
 #include "compile.hpp"
+#include "material.h"
+#include "texture.h"
 
 #include <sonar/math.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/kit/emu64/gfx.h>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
 
 #include <cstdint>
 

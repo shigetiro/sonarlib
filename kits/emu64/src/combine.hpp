@@ -14,7 +14,7 @@
 // texture and coordinates are emu64's tile 0 or 1, as textures and coordinates 0 and 1.
 #pragma once
 
-#include <sonar/kit/emu64/material.h>
+#include "material.h"
 
 #include <cstdint>
 

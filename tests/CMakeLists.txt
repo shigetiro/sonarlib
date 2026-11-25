@@ -282,9 +282,10 @@ if(SONAR_WITH_SDL3)
         endif()
     endif()
     sl_add_test(gpu_gx_textures TIER gpu SOURCES gpu/gx_texture_test.cpp LIBRARIES sonar::fmt_gx sonar::kit_emu64)
-    # Its texture pack case writes a pack in a user directory below the build directory, with the core tests' files.
+    # Its texture pack case writes a pack in a user directory below the build directory, with the core tests' files;
+    # its emu64 case reaches the kit's own texture.h.
     if(TARGET gpu_gx_textures)
-        target_include_directories(gpu_gx_textures PRIVATE unit/core)
+        target_include_directories(gpu_gx_textures PRIVATE unit/core "${PROJECT_SOURCE_DIR}/kits/emu64/src")
         target_compile_definitions(gpu_gx_textures PRIVATE
             SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_gx_textures")
     endif()

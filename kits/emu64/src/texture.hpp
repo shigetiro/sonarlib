@@ -4,7 +4,7 @@
 // block and each tile's state as texture_matrix, texture_gen and draw_rectangle read it.
 #pragma once
 
-#include <sonar/kit/emu64/texture.h>
+#include "texture.h"
 
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/vector.hpp>

@@ -96,8 +96,6 @@ SL_API int32_t sl_memcard_store_get_gci(sl_save_store store, const char* card, u
 SL_API int32_t sl_memcard_store_remove_file(sl_save_store store, const char* card, uint32_t file_no);
 /* Removes the card: every file save of it, shown or not, then its header save. */
 SL_API int32_t sl_memcard_store_remove(sl_save_store store, const char* card);
-/* A short English description of a card library result. */
-SL_API const char* sl_memcard_result_string(int32_t result);
 
 SL_EXTERN_C_END
 

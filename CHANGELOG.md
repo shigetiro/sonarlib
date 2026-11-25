@@ -55,6 +55,9 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_render_get_widening`, `sl_texture_pack_generation` to `sl_texture_get_pack_generation`,
   `sl_texture_names_generation` to `sl_texture_get_names_generation`, `sl_material_cache_frame` to
   `sl_material_cache_advance` and `sl_view_wide_anchor` to `sl_view_default_anchor`.
+- `sl_emu64_part` is an exported function rather than an inline one.
+- `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/memcard.h`, beside the results it
+  describes. `store.h` includes `memcard.h`, so its callers change nothing.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 
@@ -87,6 +90,8 @@ The first release, 0.2.0. Earlier development was not released.
 - Made internal, since only the library and its tests call them: `sl_os_hold_begin` and `sl_os_hold_end`,
   `sl_fs_dispatch`, `sl_mem_set_allocator` (a program installs its allocator through `sl_init_desc.allocator`),
   `sl_muldiv_u64`, `SL_UI_MAX_SAVES` and `SL_UI_MAX_HEAPS`.
+- The emu64 kit's `sonar/kit/emu64/material.h` and `sonar/kit/emu64/texture.h`, with their functions, types and
+  `SL_EMU64_*` macros, are internal to the kit. A port drives emu64 through `sonar/kit/emu64/emu64.h` alone.
 - `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.
 - Seven input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile`,
   `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and

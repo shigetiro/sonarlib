@@ -5,13 +5,13 @@
 // the owner and part markers the frame's own lists hold. Game thread.
 #pragma once
 
+#include "material.h"
 #include "replay.hpp"
+#include "texture.h"
 
 #include <sonar/base/hash_map.hpp>
 #include <sonar/math.h>
 #include <sonar/base/vector.hpp>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/fmt/gx/copy.h>
 #include <sonar/render.h>
 

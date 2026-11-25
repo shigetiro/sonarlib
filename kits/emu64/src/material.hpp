@@ -2,8 +2,8 @@
 // emu64's materials (material.h), as the kit's tests and its draw path read them.
 #pragma once
 
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
+#include "material.h"
+#include "texture.h"
 
 #include <cstdint>
 

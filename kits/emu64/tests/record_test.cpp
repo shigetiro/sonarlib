@@ -8,14 +8,14 @@
 #include <sonar/dev/render.h>
 #include <sonar/kit/emu64/emu64.h>
 #include <sonar/kit/emu64/gfx.h>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/dev/render_capture.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"
+#include "material.h"
 #include "record.hpp"
 #include "replay.hpp"
+#include "texture.h"
 
 #include "sl_test.hpp"
 

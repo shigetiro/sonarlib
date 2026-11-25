@@ -5,8 +5,7 @@
    texture formats, an N64 tile's after converting them and a Dolphin tile's as they are, with the wrap modes it works
    out for the tile and the point sampling othermode high asks for. The kit keeps the same state, tiles and palettes,
    sets the tiles up when the materials' draw path runs (material.h), and makes a tile a native texture and sampler when
-   a draw binds it, through formats/gx's texture cache. The port's emu64 glue hands it the tile commands, or sets tiles
-   and loads palettes itself.
+   a draw binds it, through formats/gx's texture cache. The replay hands it the tile commands. Internal to the kit.
 
    N64 texels are converted as texconv_tile does, read in the console's byte order, into buffers kept by their content:
    setups that convert to the same texels share one, and one no tile has held for 30 frames is released. A Dolphin
@@ -22,8 +21,7 @@
    30 frames with no copy into it and no tile binding it. A frame copy on a wider display keeps the display's columns,
    so its target is wider than the tile, and a draw other than the whole frame's rectangle reads its columns squeezed
    into the tile's. Game thread, as the render module's textures are. */
-#ifndef SONAR_KIT_EMU64_TEXTURE_H
-#define SONAR_KIT_EMU64_TEXTURE_H
+#pragma once
 
 #include <sonar/config.h>
 #include <sonar/fmt/gx/texture.h>
@@ -98,5 +96,3 @@ SL_API int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_tex
 SL_API void sl_emu64_textures_frame(sl_emu64_textures* textures);
 
 SL_EXTERN_C_END
-
-#endif

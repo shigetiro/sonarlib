@@ -768,6 +768,29 @@ int32_t sl_memcard_get_result(uint32_t slot) {
     return s.inserted ? s.result : SL_MEMCARD_NO_CARD;
 }
 
+const char* sl_memcard_result_string(int32_t result) {
+    switch (result) {
+    case SL_MEMCARD_READY: return "ready";
+    case SL_MEMCARD_BUSY: return "busy";
+    case SL_MEMCARD_WRONG_DEVICE: return "not a memory card";
+    case SL_MEMCARD_NO_CARD: return "no such card";
+    case SL_MEMCARD_NO_FILE: return "no such file";
+    case SL_MEMCARD_IO_ERROR: return "the save store failed";
+    case SL_MEMCARD_BROKEN: return "damaged";
+    case SL_MEMCARD_EXIST: return "it already exists";
+    case SL_MEMCARD_NO_ENTRY: return "the card has no free directory entry";
+    case SL_MEMCARD_INSUFFICIENT_SPACE: return "the card has too few free blocks";
+    case SL_MEMCARD_NO_PERMISSION: return "no permission";
+    case SL_MEMCARD_LIMIT: return "past the file's end";
+    case SL_MEMCARD_NAME_TOO_LONG: return "the name is too long";
+    case SL_MEMCARD_ENCODING: return "the card's encoding is not the console's";
+    case SL_MEMCARD_CANCELED: return "canceled";
+    case SL_MEMCARD_FATAL_ERROR: return "bad argument";
+    default: break;
+    }
+    return "unknown result";
+}
+
 int32_t sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_size) {
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);

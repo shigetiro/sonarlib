@@ -7,8 +7,9 @@
 // the Animal Crossing decompilation.
 #include <sonar/dev/alloc.h>
 #include <sonar/base/alloc.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
+
+#include "texture.h"
 
 #include "sl_test.hpp"
 

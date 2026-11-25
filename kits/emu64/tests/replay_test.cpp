@@ -9,12 +9,12 @@
 // a run.
 // The matrices hold small integers, so each product is exact.
 #include <sonar/kit/emu64/gfx.h>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"
+#include "material.h"
 #include "replay.hpp"
+#include "texture.h"
 
 #include "sl_test.hpp"
 

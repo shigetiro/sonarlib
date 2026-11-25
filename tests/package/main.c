@@ -2,17 +2,16 @@
 /* Starts sonarlib headless from its installed package, checks that its headers, the package and the library agree on
    the version, asks the disc reader about an empty image and the card reader about a short one, asks the Dolphin OS
    kit for the bus clock and the memory card kit, not started, for a slot's result, stops the Dolphin SDK kit, not
-   started, asks the emu64 kit for a culled draw's material and a tile's native texture, renders a frame of the
-   JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the
-   video kit for the retrace count and the pad kit for a read of nothing, neither started, and shuts down. */
+   started, makes an emu64 kit object that has compiled nothing, renders a frame of the JAudio DSP kit, not started,
+   asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the video kit for the retrace
+   count and the pad kit for a read of nothing, neither started, and shuts down. */
 #include <sonar/fmt/card/card.h>
 #include <sonar/kit/card/memcard.h>
 #include <sonar/fmt/disc/disc.h>
 #include <sonar/kit/dolphin_os/os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/sdk.h>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
+#include <sonar/kit/emu64/emu64.h>
 #include <sonar/kit/jaudio/dsp.h>
 #include <sonar/kit/jsys/display.h>
 #include <sonar/kit/jsys/font.h>
@@ -55,18 +54,14 @@ int main(void) {
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
-    sl_emu64_textures* textures = sl_emu64_textures_create();
-    sl_emu64_materials* materials = sl_emu64_materials_create(textures);
-    sl_emu64_draw_material draw;
-    failed = failed || textures == NULL || materials == NULL;
-    sl_emu64_set_combine(materials, 0xD0F2FE17u, 0xF8AFF04Fu);
-    sl_emu64_set_geometry_mode(materials, 0x400u); /* G_CULL_BACK */
-    failed = failed || sl_emu64_material(materials, SL_EMU64_DRAW_TRIANGLES, 0, &draw) != 1 || draw.material.id == 0 ||
-             draw.combine_path != SL_EMU64_COMBINE_TEV;
-    sl_emu64_materials_destroy(materials);
-    sl_texture_binding binding;
-    failed = failed || textures == NULL || sl_emu64_bind_tile(textures, 0, &binding) != 1 || binding.texture.id == 0;
-    sl_emu64_textures_destroy(textures);
+    sl_emu64* emu = sl_emu64_create(0);
+    sl_emu64_stats emu_stats;
+    failed = failed || emu == NULL;
+    if (emu != NULL) {
+        sl_emu64_get_stats(emu, &emu_stats);
+        failed = failed || emu_stats.compiles != 0 || emu_stats.programs != 0;
+        sl_emu64_destroy(emu);
+    }
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;

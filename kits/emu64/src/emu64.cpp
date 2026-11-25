@@ -4,13 +4,13 @@
 #include <sonar/kit/emu64/emu64.h>
 
 #include "compile.hpp"
+#include "material.h"
 #include "record.hpp"
 #include "replay.hpp"
+#include "texture.h"
 
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/kit/emu64/material.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/render.h>
 
 #include "texture.hpp"
@@ -51,6 +51,8 @@ struct Materials {
 };
 
 } // namespace
+
+uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
 
 // The parts in the order create makes them, which their destructors release in reverse.
 struct sl_emu64 {

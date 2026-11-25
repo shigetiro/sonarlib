@@ -12,7 +12,6 @@
 #include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/base/math.hpp>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/fs.h>
 #include <sonar/fmt/gx/texture_cache.h>
 #include <sonar/render.h>
@@ -20,6 +19,7 @@
 
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
+#include "texture.h"
 #include "texture_pack_files.hpp"
 
 #include <algorithm>

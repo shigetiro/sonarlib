@@ -7,13 +7,13 @@
 // offset it is read from.
 #include <sonar/dev/alloc.h>
 #include <sonar/base/alloc.h>
-#include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
 
 #include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/fmt/gx/texture_cache.h>
 
+#include "texture.h"
 #include "texture.hpp"
 
 #include "sl_test.hpp"

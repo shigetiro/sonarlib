@@ -58,6 +58,9 @@ typedef enum sl_memcard_result {
     SL_MEMCARD_FATAL_ERROR = -128 /* a bad argument: a size or offset off its unit, a slot out of range */
 } sl_memcard_result;
 
+/* A short English description of a card library result. */
+SL_API const char* sl_memcard_result_string(int32_t result);
+
 /* An operation's completion, in interrupt context. */
 typedef void (*sl_memcard_callback)(void* user, uint32_t slot, int32_t result);
 

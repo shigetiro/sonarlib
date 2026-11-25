@@ -5,8 +5,8 @@
    matrices (dirty_check, texture_matrix, texture_gen), which a rectangle then partly overrides (fill_rectangle,
    draw_rectangle). The kit keeps the same state, takes the same commands and makes the same choices, sets up the tiles
    of the textures it is made with (texture.h), and gives each draw a cached native material, the combiner values it
-   draws with and its texture matrices. The port's emu64 glue calls it where emu64 handles those commands and draws; it
-   never sees GX's state.
+   draws with and its texture matrices. The kit's replay calls it where emu64 handles those commands and draws; a port
+   never sees GX's state. Internal to the kit.
 
    GX's state is kept as emu64 leaves it, history included: a combine mode sets only the stages emu64 sets, and the
    others keep what earlier modes and rectangles left, a new blend color reaches the alpha test only when othermode
@@ -42,12 +42,11 @@
      rectangle's white.
 
    Game thread, as the render module's materials are. */
-#ifndef SONAR_KIT_EMU64_MATERIAL_H
-#define SONAR_KIT_EMU64_MATERIAL_H
+#pragma once
 
 #include <sonar/config.h>
 #include <sonar/math.h>
-#include <sonar/kit/emu64/texture.h>
+#include "texture.h"
 #include <sonar/render.h>
 
 #include <stdint.h>
@@ -164,5 +163,3 @@ SL_API int sl_emu64_material(sl_emu64_materials* materials, uint32_t draw, uint3
 SL_API void sl_emu64_materials_frame(sl_emu64_materials* materials);
 
 SL_EXTERN_C_END
-
-#endif

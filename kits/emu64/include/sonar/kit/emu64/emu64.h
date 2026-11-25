@@ -20,7 +20,7 @@
    column is the center, and as emu64 tests it everywhere else.
    A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx: its
    EFB copies to textures become core's copies, each in a view of its own after the frame's draws so far, into a copy
-   target kept for the copy's memory (texture.h), and the draws after it start a new view. A list that does anything
+   target kept for the copy's memory, and the draws after it start a new view. A list that does anything
    else, draws, sets other registers, copies to the XFB or clears, is refused whole. On a display wider than the frame,
    a frame copy, a copy of the whole frame that is not halved, copies the display's columns, and a texture rectangle of
    the whole frame whose tile binds it is stretched, so the copy drawn back fills the display one for one. */
@@ -39,7 +39,7 @@ SL_EXTERN_C_BEGIN
 typedef struct sl_emu64 sl_emu64;
 
 /* The owner of part `part` of an owner (gfx.h, SL_EMU64_TAG_PART), by which a port forgets or snaps the part. */
-static inline uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
+SL_API uint64_t sl_emu64_part(uint64_t owner, uint32_t part);
 
 /* SL_EMU64_VALIDATE: every use of a program hashes its ranges again, and every frame's first bind of static texels
    hashes them again. */
@@ -72,7 +72,7 @@ SL_API void sl_emu64_static_range(sl_emu64* emu, const void* begin, const void* 
 SL_API void sl_emu64_written(sl_emu64* emu, const void* begin, const void* end);
 /* emu64_init then emu64_taskstart: records the lists from gfx on into frame. It holds the renderer for its length
    (render.h, sl_render_hold_begin), so its one callback, the memory map, must wait for no other thread. Texels must
-   not change while it runs: a tile's texels a draw of the task bound are not read again (texture.h). */
+   not change while it runs: a tile's texels a draw of the task bound are not read again. */
 SL_API void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx);
 /* The owner is gone: sl_owner_forget(owner) before the next task. */
 SL_API void sl_emu64_forget(sl_emu64* emu, uint64_t owner);

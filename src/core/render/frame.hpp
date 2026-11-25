@@ -129,7 +129,10 @@ struct sl_frame {
     uint32_t slot = 0; // its index among the renderer's frame_slots, from init
 
     // ---- Recorded ----
-    uint64_t serial = 0;          // from 1, in begin order
+    uint64_t serial = 0; // from 1, in begin order
+    // The generation bits of the frame's view, transform and light handles, 1 to 4095 from its serial, so a handle
+    // of one of the 4094 frames before is refused (frame_number).
+    uint32_t tag = 0;
     uint64_t sim_ns = UINT64_MAX; // the latest tick's simulation time at submit; UINT64_MAX: no runtime ticked
     uint32_t view_count = 0;
     uint32_t xform_count = 0;

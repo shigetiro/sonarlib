@@ -75,7 +75,7 @@ typedef struct sl_post_desc {
 
 /** How the render module starts: its sink, its capacities, the main target and the GPU sink's settings. A zeroed
     field means its documented default. Per-frame capacities are fixed at init: every frame slot is
-    allocated then. */
+    allocated then. max_views, max_xforms and max_lights are at most 1048575: more is taken as that. */
 typedef struct sl_render_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /**< in C: SL_SIZE(sl_render_desc) */
     uint32_t max_meshes;       /**< live and pending release at once; 0: 4096 */

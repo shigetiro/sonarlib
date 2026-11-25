@@ -274,6 +274,11 @@ The first release, 0.2.0. Earlier development was not released.
 - The general shader, which runs any material's stages at every pixel, is documented as what it is: an interpreter
   against the library's design, a temporary fallback planned for removal with `sonar.video.specialized_shaders`,
   `sl_render_set_specialized_shaders` and its counts. The setting's help in the overlay says so.
+- An `sl_view`, `sl_xform` or `sl_light` names its frame as well as its place in it. A frame refuses one from an
+  earlier frame as a problem, where it took whatever of its own had that number. Their ids no longer count from 1:
+  callers treat them as opaque. `sl_resolved_frame` still holds the numbers in the frame, and `sl_frame_number` in
+  `sonar/dev/render.h` reads one from a handle. `max_views`, `max_xforms` and `max_lights` above 1048575 are taken
+  as 1048575.
 
 ### Removed
 

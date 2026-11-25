@@ -85,9 +85,9 @@ int sl_test_render_c(void) {
             .source = {0, 0, 64, 64}, .texture = target,
             .format = SL_COPY_RA8,    .flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_FILTER,
             .filter = {16, 32, 16}};
-        ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 &&
-             sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_OK &&
-             sl_frame_submit(frame) == SL_OK;
+        ok = ok && frame && sl_frame_number(view.id) == 1 && sl_frame_number(xform.id) == 1 &&
+             sl_frame_number(joint.id) == 2 && sl_frame_draw(frame, view, &draw) == SL_OK &&
+             sl_frame_copy(frame, &copy) == SL_OK && sl_frame_submit(frame) == SL_OK;
     }
     sl_resolved_frame resolved;
     memset(&resolved, 0, sizeof resolved);
@@ -152,7 +152,7 @@ int sl_test_render_c(void) {
     sl_render_get_stats(&stats);
     ok = ok && stats.models == 1 && stats.problems == 4 && sl_render_present_resolved(1.0f, &resolved) == SL_OK &&
          resolved.draw_count == 1 && resolved.draws[0].desc.xform_count == 1 &&
-         resolved.draws[0].desc.xforms[0].id == joint.id;
+         resolved.draws[0].desc.xforms[0].id == sl_frame_number(joint.id);
     sl_model_release(model);
     /* The effects: the null sink draws none, and a tuning is refused out of range first. */
     sl_effects_tuning tuning = {SL_SIZE(sl_effects_tuning), .bloom_threshold = 0.7f, .occlusion_radius = 0.5f};

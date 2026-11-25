@@ -153,7 +153,7 @@ sl_camera camera_at(float eye) {
 
 struct Item {
     uint64_t id;
-    uint32_t index; // sl_xform.id - 1
+    uint32_t index; // sl_frame_number(sl_xform.id) - 1
     uint32_t slot;  // the body, or body_count + the marker
     sl_mat34 world;
     sl_vec4 color; // its draw's, which changes every tick
@@ -310,7 +310,7 @@ void record(Run& run, const sl_tick_info& info) {
         item.slot = slot;
         item.world = world_of(b);
         const sl_xform x = sl_xform_set(frame, id, &item.world, flags);
-        item.index = x.id - 1;
+        item.index = sl_frame_number(x.id) - 1;
         sl_draw_desc desc{};
         desc.mesh = run.mesh;
         desc.material = run.material;

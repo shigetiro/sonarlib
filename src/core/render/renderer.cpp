@@ -44,6 +44,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
 
 void sl_frame::begin(uint64_t frame_serial) {
     serial = frame_serial;
+    tag = static_cast<uint32_t>(frame_serial % sonar::handle_max_generation) + 1;
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
     owner_snap_count = 0;
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
@@ -202,6 +203,22 @@ bool valid_texture(const sl_texture_desc& desc) {
            (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1));
 }
 
+// A view, transform or light handle of frame f: its number in the frame, from 1, in a handle's index bits, and the
+// frame's tag in its generation bits.
+uint32_t frame_handle(const Frame& f, uint32_t number) { return handle_make_id(number, f.tag); }
+
+// The number a handle of frame f names among the frame's first count, or 0 when it is zero, of another frame or past
+// count. The frame records numbers, so what reads a recorded frame never sees a tag.
+uint32_t frame_number(const Frame& f, uint32_t id, uint32_t count) {
+    const uint32_t number = handle_index(id);
+    return handle_generation(id) == f.tag && number != 0 && number <= count ? number : 0;
+}
+
+// Whether a handle that may be zero is zero or names one of frame f's first count.
+bool zero_or_of_frame(const Frame& f, uint32_t id, uint32_t count) {
+    return id == 0 || frame_number(f, id, count) != 0;
+}
+
 // Whether sl_frame_draw takes a draw's texture bindings, texture matrices and lights in frame f. Its view and
 // transforms are checked apart.
 bool valid_references(const Frame& f, const sl_draw_desc& desc) {
@@ -211,10 +228,10 @@ bool valid_references(const Frame& f, const sl_draw_desc& desc) {
                  desc.light_count <= SL_COMBINER_MAX_LIGHTS;
     // A texture matrix's zero handle is the identity.
     for (uint32_t i = 0; valid && i < desc.texture_xform_count; ++i)
-        valid = desc.texture_xforms[i].id <= f.xform_count;
+        valid = zero_or_of_frame(f, desc.texture_xforms[i].id, f.xform_count);
     // As is a light's: it adds nothing.
     for (uint32_t i = 0; valid && i < desc.light_count; ++i)
-        valid = desc.lights[i].id <= f.light_count;
+        valid = zero_or_of_frame(f, desc.lights[i].id, f.light_count);
     return valid;
 }
 
@@ -496,9 +513,10 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         desc.max_samplers > gpu_max_samplers || desc.max_specializations > gpu_max_specializations ||
         desc.frames_in_flight > 3)
         return SL_ERROR_INVALID_ARGUMENT;
-    caps_.views = or_default(desc.max_views, 16);
+    // A view's, transform's or light's number in its frame must fit a handle's index bits.
+    caps_.views = std::min(or_default(desc.max_views, 16), handle_index_mask);
     caps_.draws = or_default(desc.max_draws, 4096);
-    caps_.xforms = or_default(desc.max_xforms, 4096);
+    caps_.xforms = std::min(or_default(desc.max_xforms, 4096), handle_index_mask);
     caps_.xform_refs = or_default(desc.max_xform_refs,
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
     caps_.texture_refs = or_default(desc.max_texture_refs, caps_.draws);
@@ -508,7 +526,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     // A frame mesh's handle is its index + 1, which must fit a handle's index bits.
     caps_.frame_meshes = std::min(or_default(desc.max_frame_meshes, 256), handle_max_slots - 1);
     caps_.frame_mesh_bytes = std::min(or_default(desc.max_frame_mesh_bytes, 1u << 20), 1u << 30);
-    caps_.lights = or_default(desc.max_lights, 256);
+    caps_.lights = std::min(or_default(desc.max_lights, 256), handle_index_mask);
     caps_.light_refs = or_default(desc.max_light_refs,
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
     snap_distance_ = desc.snap_distance;
@@ -970,13 +988,14 @@ sl_view Renderer::frame_view(Frame* frame, const sl_view_desc& desc) {
     }
     frame->views[frame->view_count] = desc;
     frame->cut[frame->view_count] = 0;
-    return {++frame->view_count};
+    return {frame_handle(*frame, ++frame->view_count)};
 }
 
 sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root) {
     if (!recording(frame))
         return {0};
-    if (root.id > frame->xform_count) {
+    uint32_t root_number = frame_number(*frame, root.id, frame->xform_count);
+    if (root.id != 0 && root_number == 0) {
         count_problem();
         return {0};
     }
@@ -990,11 +1009,11 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
         id = sl_id_make(owner.owner, owner.next++);
     }
     // Joints of joints blend relative to the topmost root, which is always earlier.
-    if (root.id && frame->xforms[root.id - 1].root)
-        root.id = frame->xforms[root.id - 1].root;
-    frame->xforms[frame->xform_count] = {world, id, flags, root.id};
+    if (root_number && frame->xforms[root_number - 1].root)
+        root_number = frame->xforms[root_number - 1].root;
+    frame->xforms[frame->xform_count] = {world, id, flags, root_number};
     frame->has_normal[frame->xform_count] = 0;
-    return {++frame->xform_count};
+    return {frame_handle(*frame, ++frame->xform_count)};
 }
 
 sl_result Renderer::xform_set_normal(Frame* frame, sl_xform xform, const sl_mat34& normal) {
@@ -1004,12 +1023,13 @@ sl_result Renderer::xform_set_normal(Frame* frame, sl_xform xform, const sl_mat3
     for (const auto& row : normal.m)
         for (float v : row)
             finite = finite && std::isfinite(v);
-    if (xform.id == 0 || xform.id > frame->xform_count || !finite || frame->has_normal[xform.id - 1]) {
+    const uint32_t number = frame_number(*frame, xform.id, frame->xform_count);
+    if (number == 0 || !finite || frame->has_normal[number - 1]) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    frame->normals[xform.id - 1] = normal;
-    frame->has_normal[xform.id - 1] = 1;
+    frame->normals[number - 1] = normal;
+    frame->has_normal[number - 1] = 1;
     ++frame->normal_count;
     return SL_OK;
 }
@@ -1017,10 +1037,10 @@ sl_result Renderer::xform_set_normal(Frame* frame, sl_xform xform, const sl_mat3
 sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    bool valid = view.id != 0 && view.id <= frame->view_count && (desc.xform_count == 0 || desc.xforms) &&
+    bool valid = frame_number(*frame, view.id, frame->view_count) != 0 && (desc.xform_count == 0 || desc.xforms) &&
                  valid_references(*frame, desc);
     for (uint32_t i = 0; valid && i < desc.xform_count; ++i)
-        valid = desc.xforms[i].id != 0 && desc.xforms[i].id <= frame->xform_count;
+        valid = frame_number(*frame, desc.xforms[i].id, frame->xform_count) != 0;
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
@@ -1040,10 +1060,10 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     const Model* model = models_.get(desc.model.id);
-    bool valid = view.id != 0 && view.id <= frame->view_count && model && !model->released &&
+    bool valid = frame_number(*frame, view.id, frame->view_count) != 0 && model && !model->released &&
                  desc.joint_count == model->joint_count && desc.joints;
     for (uint32_t i = 0; valid && i < desc.joint_count; ++i)
-        valid = desc.joints[i].id != 0 && desc.joints[i].id <= frame->xform_count;
+        valid = frame_number(*frame, desc.joints[i].id, frame->xform_count) != 0;
     // Each section's draw is checked as sl_frame_draw checks one, and what they take of the frame is added up, so
     // the instance is recorded whole or not at all.
     const uint32_t section_count = valid ? static_cast<uint32_t>(model->sections.size()) : 0;
@@ -1096,14 +1116,17 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     sl_xform* texture_refs = refs + desc.xform_count;
     if (desc.texture_xform_count)
         std::memcpy(texture_refs, desc.texture_xforms, sizeof(sl_xform) * desc.texture_xform_count);
+    // The frame records numbers, the handles checked already.
+    for (uint32_t n = 0; n < desc.xform_count + desc.texture_xform_count; ++n)
+        refs[n].id = handle_index(refs[n].id);
     frame->ref_count += desc.xform_count + desc.texture_xform_count;
     sl_texture_binding* textures = frame->texture_refs.data() + frame->texture_ref_count;
     if (desc.texture_count)
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
     frame->texture_ref_count += desc.texture_count;
     sl_light* lights = frame->light_refs.data() + frame->light_ref_count;
-    if (desc.light_count)
-        std::memcpy(lights, desc.lights, sizeof(sl_light) * desc.light_count);
+    for (uint32_t n = 0; n < desc.light_count; ++n)
+        lights[n].id = handle_index(desc.lights[n].id);
     frame->light_ref_count += desc.light_count;
     sl_combiner_params* params = nullptr;
     if (desc.combiner_params) {
@@ -1113,7 +1136,7 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     frame->draw_instances[frame->draw_count] = from;
     frame->labels[frame->draw_count] = frame->label;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
-    d.view = view;
+    d.view.id = handle_index(view.id);
     d.desc = desc;
     d.desc.xforms = desc.xform_count ? refs : nullptr;
     d.desc.textures = desc.texture_count ? textures : nullptr;
@@ -1125,7 +1148,8 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
 sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
     if (!recording(frame))
         return {0};
-    bool valid = desc.xform.id != 0 && desc.xform.id <= frame->xform_count;
+    const uint32_t xform = frame_number(*frame, desc.xform.id, frame->xform_count);
+    bool valid = xform != 0;
     for (int i = 0; valid && i < 3; ++i)
         valid = std::isfinite(desc.angle_attenuation[i]) && std::isfinite(desc.distance_attenuation[i]);
     if (!valid) {
@@ -1137,7 +1161,8 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
         return {0};
     }
     frame->lights[frame->light_count] = desc;
-    return {++frame->light_count};
+    frame->lights[frame->light_count].xform.id = xform;
+    return {frame_handle(*frame, ++frame->light_count)};
 }
 
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
@@ -1214,8 +1239,8 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
 sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    if (desc.view.id == 0 || desc.view.id > frame->view_count ||
-        frame->views[desc.view.id - 1].target == SL_TARGET_LAYER || !valid_copy(desc)) {
+    const uint32_t view = frame_number(*frame, desc.view.id, frame->view_count);
+    if (view == 0 || frame->views[view - 1].target == SL_TARGET_LAYER || !valid_copy(desc)) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
@@ -1223,7 +1248,8 @@ sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
-    frame->copies[frame->copy_count++] = desc;
+    frame->copies[frame->copy_count] = desc;
+    frame->copies[frame->copy_count++].view.id = view;
     return SL_OK;
 }
 
@@ -1275,11 +1301,12 @@ sl_result Renderer::owner_snap(Frame* frame, uint64_t owner) {
 sl_result Renderer::camera_cut(Frame* frame, sl_view view) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    if (view.id == 0 || view.id > frame->view_count) {
+    const uint32_t number = frame_number(*frame, view.id, frame->view_count);
+    if (number == 0) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    frame->cut[view.id - 1] = 1;
+    frame->cut[number - 1] = 1;
     return SL_OK;
 }
 

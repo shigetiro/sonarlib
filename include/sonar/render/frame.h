@@ -15,22 +15,23 @@
 
 SL_EXTERN_C_BEGIN
 
-/** A view of the frame being recorded (sl_frame_view): valid in that frame only, and nothing frees it. A zero id is
-    no view. */
+/** A view of the frame being recorded (sl_frame_view): valid in that frame only, and nothing frees it. A later frame
+    refuses it as not of that frame, but for the frame 4095 frames later, which cannot tell it apart. A zero id is no
+    view. */
 typedef struct sl_view {
-    uint32_t id; /**< its number in the frame; 0: none */
+    uint32_t id; /**< opaque; 0: none */
 } sl_view;
 
-/** A transform of the frame being recorded (sl_xform_set, sl_xform_set_joint): valid in that frame only, and nothing
-    frees it. A zero id is no transform. */
+/** A transform of the frame being recorded (sl_xform_set, sl_xform_set_joint): valid in that frame only, as a view
+    is, and nothing frees it. A zero id is no transform. */
 typedef struct sl_xform {
-    uint32_t id; /**< its number in the frame; 0: none */
+    uint32_t id; /**< opaque; 0: none */
 } sl_xform;
 
-/** A light of the frame being recorded (sl_frame_light): valid in that frame only, and nothing frees it. A zero id is
-    no light. */
+/** A light of the frame being recorded (sl_frame_light): valid in that frame only, as a view is, and nothing frees
+    it. A zero id is no light. */
 typedef struct sl_light {
-    uint32_t id; /**< its number in the frame; 0: none */
+    uint32_t id; /**< opaque; 0: none */
 } sl_light;
 
 /** The frame being recorded. */

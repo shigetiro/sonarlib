@@ -42,7 +42,14 @@ typedef enum sl_snap_cause {
     SL_SNAP_CAUSE_COUNT = 11
 } sl_snap_cause;
 
-/* A draw of the current frame. desc.xforms and desc.textures point into the frame. */
+/* The number in its frame, from 1, of a view's, transform's or light's handle (sl_view, sl_xform, sl_light): its index
+   among the frame's views, transforms or lights plus 1, as sl_resolved_frame holds them; 0 for the zero handle. The
+   rest of the handle tells its frame apart. */
+static inline uint32_t sl_frame_number(uint32_t id) { return id & 0xFFFFFu; }
+
+/* A draw of the current frame. desc.xforms and desc.textures point into the frame. Its view and the transforms and
+   lights it names, there and in desc, hold their numbers in the frame (sl_frame_number), not the handles the game was
+   given. */
 typedef struct sl_resolved_draw {
     sl_view view;
     sl_draw_desc desc;
@@ -62,7 +69,7 @@ typedef struct sl_resolved_frame {
        no draw's are, as at alpha 1. */
     const uint8_t* draw_blends;
     uint32_t copy_count;
-    const sl_copy_desc* copies; /* as the current frame has them */
+    const sl_copy_desc* copies; /* as the current frame has them, views by number as a draw's */
     uint32_t frame_mesh_count;
     /* The current frame's meshes (sl_frame_mesh), indexed by sl_mesh.id - 1, their data in the frame. */
     const sl_mesh_desc* frame_meshes;
@@ -72,7 +79,7 @@ typedef struct sl_resolved_frame {
     const sl_mesh_desc* previous_frame_meshes;
     const uint8_t* frame_mesh_snaps; /* sl_snap_cause per frame mesh */
     uint32_t xform_count;
-    const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
+    const sl_mat34* xforms; /* blended, indexed by a draw's transform number - 1 */
     const uint8_t* snaps;   /* sl_snap_cause per transform */
     uint32_t snap_counts[SL_SNAP_CAUSE_COUNT];
     /* For motion vectors: what the previous present showed, per transform and per view (by id, or by place when
@@ -84,7 +91,8 @@ typedef struct sl_resolved_frame {
     const sl_camera* previous_cameras; /* indexed as views */
     const uint8_t* view_history;
     uint32_t light_count;
-    const sl_light_desc* lights;   /* as the current frame has them, indexed by sl_light.id - 1; xforms places them */
+    /* As the current frame has them, indexed by a draw's light number - 1; xforms places them, by transform number. */
+    const sl_light_desc* lights;
     const sl_mat34* normal_xforms; /* indexed as xforms: the normal matrix set, or the transform's own matrix; NULL
                                       when the frame sets none */
 } sl_resolved_frame;

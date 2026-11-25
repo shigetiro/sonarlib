@@ -713,8 +713,8 @@ TEST_CASE("classes come from each source in order") {
         r.draw_at(d_centered_left, w, d);
         r.submit();
         last = r.f;
-        main_view = w.id;
-        view_2d = flat2d.id;
+        main_view = sl_frame_number(w.id);
+        view_2d = sl_frame_number(flat2d.id);
     }
 
     for (uint32_t i = 0; i < d_count; ++i)

@@ -409,15 +409,16 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     const sl_view_desc vd = view_desc();
     const sl_view v1 = sl_frame_view(f, &vd);
     const sl_view v2 = sl_frame_view(f, &vd);
-    CHECK_EQ(v1.id, 1u);
-    CHECK_EQ(v2.id, 2u);
+    CHECK(v1.id != 0);
+    CHECK(v2.id != 0);
+    CHECK(v2.id != v1.id);
     CHECK_EQ(sl_frame_view(f, &vd).id, 0u); // overflow 1
 
     sl_xform x[4];
     for (uint32_t i = 0; i < 4; ++i) {
         const Mat34 m = place(static_cast<float>(i), 0.0f, 0.0f);
         x[i] = sl_xform_set(f, 0, &m, 0);
-        CHECK_EQ(x[i].id, i + 1);
+        CHECK(x[i].id != 0);
     }
     const Mat34 extra;
     CHECK_EQ(sl_xform_set(f, 0, &extra, 0).id, 0u); // overflow 2
@@ -587,8 +588,8 @@ TEST_CASE("textures are checked when they are created and released as meshes are
     // A later frame that binds it is wrong, and once no frame can use it, it is gone.
     f = sl_frame_begin();
     REQUIRE(f);
-    (void)sl_frame_view(f, &vd);
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    const sl_view later = sl_frame_view(f, &vd);
+    CHECK_EQ(sl_frame_draw(f, later, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 1u);
     REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
@@ -657,16 +658,16 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     // handle leaves its slot empty, and its sampler is not checked.
     f = sl_frame_begin();
     REQUIRE(f);
-    (void)sl_frame_view(f, &vd);
+    const sl_view later = sl_frame_view(f, &vd);
     d.texture_count = 1;
     bindings[0] = binding(sl_texture{0});
     bindings[0].sampler.lod_bias = NAN;
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, later, &d), SL_OK);
     bindings[0] = binding(released);
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 1
+    CHECK_EQ(sl_frame_draw(f, later, &d), SL_OK); // problem 1
     bindings[0] = binding(texture);
     bindings[0].sampler.lod_bias = NAN;
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 2
+    CHECK_EQ(sl_frame_draw(f, later, &d), SL_OK); // problem 2
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     s = stats();
     CHECK_EQ(s.problems, 5u);
@@ -862,7 +863,8 @@ TEST_CASE("the null sink checks each copy's texture and source against the main 
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         return stats().problems - before;
     };
-    sl_copy_desc c = copy_desc(sl_view{1}, whole);
+    // problems() gives it the frame's view.
+    sl_copy_desc c = copy_desc(sl_view{0}, whole);
     CHECK_EQ(problems(c), 0u); // all of the target
     c.source = {300, 200, 20, 40};
     CHECK_EQ(problems(c), 0u);
@@ -914,17 +916,21 @@ TEST_CASE("a frame's hash covers its copies") {
     REQUIRE_EQ(lib.started(), SL_OK);
     const sl_texture a = make_copy_target(640, 480);
     const sl_texture b = make_copy_target(640, 480);
+    // The copy is of the frame's view.
     auto record = [](const sl_copy_desc* copy) {
         sl_frame* f = sl_frame_begin();
         REQUIRE(f);
         const sl_view_desc vd = view_desc();
-        (void)sl_frame_view(f, &vd);
-        if (copy)
-            CHECK_EQ(sl_frame_copy(f, copy), SL_OK);
+        const sl_view view = sl_frame_view(f, &vd);
+        if (copy) {
+            sl_copy_desc c = *copy;
+            c.view = view;
+            CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+        }
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         return sl_render_frame_hash();
     };
-    sl_copy_desc c = copy_desc(sl_view{1}, a);
+    sl_copy_desc c = copy_desc(sl_view{0}, a);
     c.source = {8, 16, 32, 64};
     const uint64_t first = record(&c);
     CHECK_EQ(record(&c), first);
@@ -945,6 +951,85 @@ TEST_CASE("a frame's hash covers its copies") {
     CHECK(differs([](sl_copy_desc& d) { d.clear_depth = std::nextafter(0.0f, 1.0f); }));
     CHECK_EQ(record(&c), first);
     CHECK_EQ(stats().problems, 0u);
+}
+
+TEST_CASE("a frame refuses the views, transforms and lights of an earlier frame") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const sl_texture target = make_copy_target(640, 480);
+    const sl_view_desc vd = view_desc();
+    const Mat34 m;
+    sl_light_desc ld{};
+    ld.color[0] = 255;
+
+    // The earlier frame's handles, each the first of its kind, as the next frame's will be.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view old_view = sl_frame_view(f, &vd);
+    const sl_xform old_xform = sl_xform_set(f, 0, &m, 0);
+    ld.xform = old_xform;
+    const sl_light old_light = sl_frame_light(f, &ld);
+    REQUIRE(old_view.id != 0);
+    REQUIRE(old_xform.id != 0);
+    REQUIRE(old_light.id != 0);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+
+    f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view view = sl_frame_view(f, &vd);
+    const sl_xform xform = sl_xform_set(f, 0, &m, 0);
+    ld.xform = xform;
+    const sl_light light = sl_frame_light(f, &ld);
+    REQUIRE(light.id != 0);
+    CHECK(view.id != old_view.id);
+    CHECK(xform.id != old_xform.id);
+    CHECK(light.id != old_light.id);
+    const uint64_t problems = stats().problems;
+
+    auto draw = [&](sl_view v, sl_xform x, sl_xform texture, sl_light l) {
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.texture_xforms = &texture;
+        d.texture_xform_count = 1;
+        d.lights = &l;
+        d.light_count = 1;
+        return sl_frame_draw(f, v, &d);
+    };
+    CHECK_EQ(draw(old_view, xform, xform, light), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(draw(view, old_xform, xform, light), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(draw(view, xform, old_xform, light), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(draw(view, xform, xform, old_light), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_joint(f, 0, &m, old_xform, 0).id, 0u);
+    CHECK_EQ(sl_xform_set_normal(f, old_xform, &m), SL_ERROR_INVALID_ARGUMENT);
+    ld.xform = old_xform;
+    CHECK_EQ(sl_frame_light(f, &ld).id, 0u);
+    sl_copy_desc c = copy_desc(old_view, target);
+    CHECK_EQ(sl_frame_copy(f, &c), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_view_snap(f, old_view), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, problems + 9);
+
+    // This frame's own are taken, and recorded by their numbers in the frame.
+    CHECK_EQ(draw(view, xform, xform, light), SL_OK);
+    CHECK(sl_xform_set_joint(f, 0, &m, xform, 0).id != 0);
+    CHECK_EQ(sl_xform_set_normal(f, xform, &m), SL_OK);
+    c.view = view;
+    CHECK_EQ(sl_frame_copy(f, &c), SL_OK);
+    CHECK_EQ(sl_view_snap(f, view), SL_OK);
+    CHECK_EQ(stats().problems, problems + 9);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().frames_invalid, 0u);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].view.id, 1u);
+    CHECK_EQ(r.draws[0].desc.xforms[0].id, 1u);
+    CHECK_EQ(r.draws[0].desc.texture_xforms[0].id, 1u);
+    CHECK_EQ(r.draws[0].desc.lights[0].id, 1u);
+    REQUIRE_EQ(r.copy_count, 1u);
+    CHECK_EQ(r.copies[0].view.id, 1u);
+    REQUIRE_EQ(r.light_count, 1u);
+    CHECK_EQ(r.lights[0].xform.id, 1u);
 }
 
 // A frame of one view, with a copy of the view into `into` unless that is the zero handle.
@@ -1389,9 +1474,11 @@ TEST_CASE("draws reference texture matrices among the frame's transforms, and a 
         const Mat34 place_it = place(1, 2, 3), scroll = place(0.5f, 0, 0);
         const sl_xform x = sl_xform_set(f, 0, &place_it, 0);
         sl_xform_set(f, 0, &scroll, SL_XFORM_LERP);
+        // ids[i] is a transform's number in the frame, 0 the identity: the frame's transforms count up from the
+        // first's handle, so 3 is one the frame has not set.
         sl_xform texture[2 * SL_COMBINER_MAX_TEXGENS + 1];
         for (uint32_t i = 0; i < count; ++i)
-            texture[i] = {ids[i]};
+            texture[i] = {ids[i] ? x.id + ids[i] - 1 : 0};
         sl_draw_desc d = draw_desc(mesh, material, &x, 1);
         d.texture_xforms = count ? texture : nullptr;
         d.texture_xform_count = count;
@@ -1556,8 +1643,10 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
         }
         sl_resolved_frame r;
         REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
-        CHECK_EQ(r.snaps[tx[0].id - 1], SL_SNAP_NONE);
-        return Blended{r.xforms[tx[0].id - 1], post ? r.xforms[tx[SL_COMBINER_MAX_TEXGENS].id - 1] : sl_mat34{}};
+        const uint32_t scrolled = sl_frame_number(tx[0].id) - 1;
+        CHECK_EQ(r.snaps[scrolled], SL_SNAP_NONE);
+        return Blended{r.xforms[scrolled],
+                       post ? r.xforms[sl_frame_number(tx[SL_COMBINER_MAX_TEXGENS].id) - 1] : sl_mat34{}};
     };
     const sl_texture_binding repeat = bound(SL_WRAP_REPEAT, SL_WRAP_REPEAT);
     const sl_texture_binding clamp = bound(SL_WRAP_CLAMP, SL_WRAP_CLAMP);
@@ -1739,11 +1828,13 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         sl_light_desc l = desc;
         l.xform = sl_xform_set(f, 0, &lamp, SL_XFORM_LERP);
         const sl_light made = sl_frame_light(f, &l);
-        CHECK_EQ(made.id, 1u);
+        CHECK(made.id != 0);
         l.color[0] = 7; // the caller's may change since
+        // ids[i] is a light's number in the frame, 0 none: the frame's lights count up from the first's handle, so
+        // 2 is a light the frame has not added.
         sl_light refs[SL_COMBINER_MAX_LIGHTS + 1];
         for (uint32_t i = 0; i < count; ++i)
-            refs[i] = {ids[i]};
+            refs[i] = {ids[i] ? made.id + ids[i] - 1 : 0};
         sl_draw_desc d = draw_desc(mesh, material, &x, 1);
         d.lights = count ? refs : nullptr;
         d.light_count = count;
@@ -1810,10 +1901,10 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         const Mat34 m;
         sl_light_desc l = ld;
         CHECK_EQ(sl_frame_light(f, &l).id, 0u);
-        l.xform = sl_xform_set(f, 0, &m, 0);
-        l.xform.id = 2;
+        const sl_xform x = sl_xform_set(f, 0, &m, 0);
+        l.xform = sl_xform{x.id + 1}; // the frame's second transform, which it has not set
         CHECK_EQ(sl_frame_light(f, &l).id, 0u);
-        l.xform.id = 1;
+        l.xform = x;
         l.angle_attenuation[2] = std::numeric_limits<float>::infinity();
         CHECK_EQ(sl_frame_light(f, &l).id, 0u);
         l.angle_attenuation[2] = 0.0f;
@@ -1823,8 +1914,11 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         CHECK_EQ(stats().problems, 8u);
         // Past max_lights, an overflow.
         l.distance_attenuation[1] = 0.0f;
-        CHECK_EQ(sl_frame_light(f, &l).id, 1u);
-        CHECK_EQ(sl_frame_light(f, &l).id, 2u);
+        const sl_light one = sl_frame_light(f, &l);
+        CHECK(one.id != 0);
+        const sl_light two = sl_frame_light(f, &l);
+        CHECK(two.id != 0);
+        CHECK(two.id != one.id);
         CHECK_EQ(stats().overflows, 0u);
         CHECK_EQ(sl_frame_light(f, &l).id, 0u);
         CHECK_EQ(stats().overflows, 1u);
@@ -3001,10 +3095,12 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     CHECK_EQ(sl_xform_set_joint(f, 0, &m, sl_xform{1}, 0).id, 0u);
     CHECK_EQ(stats().problems, problems + 1);
     const sl_xform root = sl_xform_set_joint(f, 0, &m, sl_xform{0}, 0);
-    CHECK_EQ(root.id, 1u);
-    CHECK_EQ(sl_xform_set_joint(f, 0, &m, sl_xform{2}, 0).id, 0u);
+    CHECK(root.id != 0);
+    CHECK_EQ(sl_xform_set_joint(f, 0, &m, sl_xform{root.id + 1}, 0).id, 0u); // the frame's second, not set yet
     CHECK_EQ(sl_xform_set_joint(f, 0, nullptr, root, 0).id, 0u);
-    CHECK_EQ(sl_xform_set_joint(f, 0, &m, root, 0).id, 2u);
+    const sl_xform joint = sl_xform_set_joint(f, 0, &m, root, 0);
+    CHECK(joint.id != 0);
+    CHECK(joint.id != root.id);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 }
 
@@ -4022,10 +4118,10 @@ TEST_CASE("an instance records the draws its sections give, as sl_frame_draw rec
         CHECK(same_draw(r.draws[i], r.draws[i + 3]));
     // By hand: the joint maps pick joints 2 and 0, then 1.
     CHECK_EQ(r.draws[1].desc.xform_count, 2u);
-    CHECK_EQ(r.draws[1].desc.xforms[0].id, j[2].id);
-    CHECK_EQ(r.draws[1].desc.xforms[1].id, j[0].id);
+    CHECK_EQ(r.draws[1].desc.xforms[0].id, sl_frame_number(j[2].id));
+    CHECK_EQ(r.draws[1].desc.xforms[1].id, sl_frame_number(j[0].id));
     CHECK_EQ(r.draws[2].desc.xform_count, 1u);
-    CHECK_EQ(r.draws[2].desc.xforms[0].id, j[1].id);
+    CHECK_EQ(r.draws[2].desc.xforms[0].id, sl_frame_number(j[1].id));
     CHECK_EQ(r.draws[0].desc.combiner_params->konst[0][0], 7);
 }
 

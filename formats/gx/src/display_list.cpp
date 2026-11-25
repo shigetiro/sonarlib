@@ -446,3 +446,17 @@ uint32_t sl_gx_triangulate(sl_gx_primitive primitive, uint32_t vertex_count, uin
     }
     return count;
 }
+
+const char* sl_gx_dl_result_string(sl_gx_dl_result result) {
+    switch (result) {
+    case SL_GX_DL_OK: return "ok";
+    case SL_GX_DL_STOPPED: return "a callback stopped the decode";
+    case SL_GX_DL_TRUNCATED: return "a command runs past the list's end";
+    case SL_GX_DL_BAD_OPCODE: return "an opcode GX does not define";
+    case SL_GX_DL_BAD_FORMAT: return "an attribute format GX does not define";
+    case SL_GX_DL_BAD_ADDRESS: return "the memory callback refused an array element";
+    case SL_GX_DL_TOO_MANY_VERTICES: return "a draw has more vertices than the scratch holds";
+    case SL_GX_DL_INVALID_ARGUMENT: return "invalid argument";
+    }
+    return "unknown result";
+}

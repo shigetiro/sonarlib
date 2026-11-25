@@ -76,8 +76,11 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   that may gain values has no count or maximum value, and a caller that walks its values asks the library where they
   end, as with `sl_disc_get_system`. A count stays only where the console fixes it, such as the DSP's nine buses
   (`SL_VOICE_SEND_COUNT`) or GX's vertex attributes, and then it may size arrays in the API.
-- **Errors.** A function returns `sl_result` or a handle. Nothing throws across the API. A programming error asserts in
-  debug builds and logs in release builds.
+- **Errors.** A function that can fail returns `sl_result`, or its module's own result enum where callers act on finer
+  causes (`sl_disc_result`, `sl_card_result`, `sl_memcard_result`, `sl_gx_dl_result`): 0 is success, and the module has
+  a `_result_string` for it. A function that makes an object returns it, a zero handle or NULL on failure, or returns a
+  result and passes the object out. A new function's comment names the errors it returns, besides the sized-struct
+  refusal. Nothing throws across the API. A programming error asserts in debug builds and logs in release builds.
 - **Threads.** Each function's comment says which threads may call it: any thread, the game thread or the main thread.
 - **Memory.** The library allocates through the allocator given to `sl_init`, and never once per presented frame. The
   overlay is the one exception while it is shown, because RmlUi allocates as it lays out text.

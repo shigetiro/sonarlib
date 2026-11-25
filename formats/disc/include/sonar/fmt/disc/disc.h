@@ -126,6 +126,8 @@ SL_API sl_disc_result sl_disc_get_system(const sl_disc* disc, sl_disc_system are
    area the reader does not know. */
 SL_API const char* sl_disc_system_name(sl_disc_system area);
 
+/* The entry at an index of the file system table, below sl_disc_info's entry_count. SL_DISC_INVALID_ARGUMENT for an
+   index past it, or a NULL disc or entry. */
 SL_API sl_disc_result sl_disc_entry_get(const sl_disc* disc, uint32_t index, sl_disc_entry* entry);
 
 /* The entry at a path in the disc's file system: names separated by '/', compared without regard to ASCII case as

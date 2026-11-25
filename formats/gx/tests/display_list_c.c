@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: display_list.h must be valid C, because C kits decode the display lists games build. Decodes
-   one direct triangle through the C API. */
+   one direct triangle through the C API, and describes a result. */
 #include <sonar/fmt/gx/display_list.h>
+
+#include <string.h>
 
 int sl_test_gx_display_list_c(void);
 
@@ -26,5 +28,8 @@ int sl_test_gx_display_list_c(void) {
     uint32_t indices[6];
     if (sl_gx_triangulate(SL_GX_QUADS, 4, 0, indices, 6) != 6 || indices[4] != 2)
         return 3;
+    /* A value past the enum's, which C++ cannot form: the enum is an int here. */
+    if (strcmp(sl_gx_dl_result_string((sl_gx_dl_result)(SL_GX_DL_INVALID_ARGUMENT + 1)), "unknown result") != 0)
+        return 4;
     return 0;
 }

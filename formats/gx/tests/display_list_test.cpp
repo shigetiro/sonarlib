@@ -484,4 +484,9 @@ TEST_CASE("gx display list: primitives triangulate keeping GX's winding") {
     CHECK_EQ(sl_gx_triangulate(SL_GX_TRIANGLE_FAN, 5, 0, nullptr, 9), 0u);
 }
 
+TEST_CASE("gx display list: results have descriptions") {
+    for (int r = SL_GX_DL_OK; r <= SL_GX_DL_INVALID_ARGUMENT; ++r)
+        CHECK(std::strcmp(sl_gx_dl_result_string(static_cast<sl_gx_dl_result>(r)), "unknown result") != 0);
+}
+
 TEST_CASE("gx display list: the header is valid C") { CHECK_EQ(sl_test_gx_display_list_c(), 0); }

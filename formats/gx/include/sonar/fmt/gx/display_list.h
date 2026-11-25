@@ -134,6 +134,9 @@ SL_API uint32_t sl_gx_triangulate_count(sl_gx_primitive primitive, uint32_t vert
 SL_API uint32_t sl_gx_triangulate(sl_gx_primitive primitive, uint32_t vertex_count, uint32_t first, uint32_t* out,
                                   uint32_t out_count);
 
+/* A short English description of a result. */
+SL_API const char* sl_gx_dl_result_string(sl_gx_dl_result result);
+
 SL_EXTERN_C_END
 
 #endif

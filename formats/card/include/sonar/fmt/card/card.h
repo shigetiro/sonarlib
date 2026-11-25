@@ -18,7 +18,9 @@
    folder of them, named "<maker>-<game>-<file name>.gci". GCS and SAV files, which older save tools and Dolphin's
    card manager write, carry the same entry and blocks after a header of their own.
 
-   Nothing here allocates. Card images are worked on in the caller's memory; the largest card is 16 MB. */
+   sl_card_image_open() allocates the opened image through sl_mem; nothing else allocates. Card images are worked
+   on in the caller's memory; the largest card is 16 MB. No function keeps state of its own: calls on different
+   images may run on any threads at once, as may calls that only read the same one. */
 #ifndef SONAR_FMT_CARD_CARD_H
 #define SONAR_FMT_CARD_CARD_H
 

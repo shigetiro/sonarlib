@@ -115,7 +115,8 @@ typedef struct sl_jaudio_dsp_desc {
     uint32_t aram_size;
 } sl_jaudio_dsp_desc;
 
-/* Starts the renderer, with no channels and silent buffers. Fails with SL_ERROR_INVALID_ARGUMENT for no ARAM. */
+/* Starts the renderer, with no channels and silent buffers. SL_ERROR_INVALID_ARGUMENT for a NULL desc or no ARAM,
+   SL_ERROR_ALREADY_INITIALIZED while started. */
 SL_API sl_result sl_jaudio_dsp_init(const sl_jaudio_dsp_desc* desc);
 /* Stops it. */
 SL_API void sl_jaudio_dsp_shutdown(void);

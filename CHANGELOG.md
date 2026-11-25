@@ -56,6 +56,7 @@ The first release, 0.2.0. Earlier development was not released.
   video settings that need a missing feature are marked unavailable while the renderer runs.
 - `sl_ui_add_font` and `sl_ui_font_desc`: a port adds font faces to the overlay, for its stylesheet and markup pages to
   name, or as fallbacks for characters the overlay's own text font lacks (it has Latin script alone).
+- `sl_gx_dl_result_string`: a display list decode's result described, as the disc and card formats' are.
 
 ### Changed
 
@@ -255,6 +256,8 @@ The first release, 0.2.0. Earlier development was not released.
 
 ### Fixed
 
+- `sl_memcard_init` and `sl_jaudio_dsp_init` document every error they return, and `sonar/fmt/card/card.h` no longer
+  says that nothing in it allocates: `sl_card_image_open` does.
 - With specialized shaders off, `sonar.video.shadows` no longer hides blob shadows, and added lights no longer collect
   the lights draws give: the general shader draws neither shadows nor added lights, so both wait for specialized
   shaders. A renderer started after the GPU sink stops no longer finds blob shadows hidden.

@@ -8,7 +8,8 @@ int sl_test_emu64_c(void);
 
 int sl_test_emu64_c(void) {
     static const sl_emu64_gfx list[1] = {{0xDF000000u, 0}};
-    sl_emu64* emu = sl_emu64_create(SL_EMU64_VALIDATE);
+    const sl_emu64_desc desc = {SL_EMU64_VALIDATE};
+    sl_emu64* emu = sl_emu64_create(&desc);
     if (!emu)
         return 1;
     sl_emu64_static_range(emu, list, list + 1);

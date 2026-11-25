@@ -36,7 +36,6 @@
 
 #include <sonar/fs.h>
 #include <sonar/input.h>
-#include <sonar/render.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
 
@@ -84,15 +83,20 @@ SL_API int sl_ui_is_visible(void);
 /* A zeroed field means its documented default. */
 typedef struct sl_ui_frame_desc {
     float delta_seconds; /* since the last sl_ui_frame; 0 or less means 1/60 */
-    uint32_t width;      /* required: the viewport, in the units mouse positions use */
+    /* The viewport, in the units mouse positions use: the window's screen coordinates. 0 means the window's size
+       (sl_window_info.width and height), and is an error without a window. */
+    uint32_t width;
     uint32_t height;
-    float framebuffer_scale; /* pixels per viewport unit; 0 means 1 */
-    /* The window whose presented frames the statistics page shows; the zero handle shows none. */
+    /* Pixels per viewport unit; 0 or less means the window's pixel density, or 1 without a window. */
+    float framebuffer_scale;
+    /* The window the overlay is drawn over, whose presented frames the statistics page shows; the zero handle
+       names none. */
     sl_window window;
 } sl_ui_frame_desc;
 
 /* Builds this presented frame's overlay from the events handled since the last frame and hands it to the
-   overlay's renderer. SL_ERROR_INVALID_ARGUMENT for a NULL desc or a zero size, SL_ERROR_NOT_INITIALIZED while
+   overlay's renderer. SL_ERROR_INVALID_ARGUMENT for a NULL desc or a zero size with no window that exists to take
+   it from, SL_ERROR_NOT_INITIALIZED while
    stopped. Allocates nothing while the overlay is hidden; shown, RmlUi allocates as the page's elements change.
    Main thread. */
 SL_API sl_result sl_ui_frame(const sl_ui_frame_desc* desc);

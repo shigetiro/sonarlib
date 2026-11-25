@@ -172,7 +172,7 @@ constexpr const char* bad_name =
     "not a card name: 1 to 59 characters of a-z, 0-9, '_' and '-', not ending in \"-f\" and three digits";
 
 // A store result's reason. The tool's own arguments are good, so a bad argument is the card's name.
-const char* reason(int32_t result) {
+const char* reason(sl_memcard_result result) {
     return result == SL_MEMCARD_FATAL_ERROR ? bad_name : sl_memcard_result_string(result);
 }
 
@@ -317,7 +317,7 @@ struct CardFile {
     std::vector<uint8_t> gci;
 };
 
-int32_t read_card_files(sl_save_store store, const char* card, std::vector<CardFile>& out) {
+sl_memcard_result read_card_files(sl_save_store store, const char* card, std::vector<CardFile>& out) {
     const auto collect = [](void* user, uint32_t file_no, const sl_card_dir_entry* entry, const void* gci,
                             size_t size) {
         const auto* bytes = static_cast<const uint8_t*>(gci);
@@ -470,14 +470,14 @@ int cards(Store& s) {
         static_cast<std::vector<std::string>*>(user)->push_back(card);
         return 0;
     };
-    const int32_t r = sl_memcard_store_cards(s.get(), collect, &names);
+    const sl_memcard_result r = sl_memcard_store_cards(s.get(), collect, &names);
     if (r != SL_MEMCARD_READY) {
         std::fprintf(stderr, "sl-card: cannot list the cards: %s\n", reason(r));
         return 1;
     }
     for (const std::string& name : names) {
         sl_card_image_info info;
-        const int32_t got = sl_memcard_store_info(s.get(), name.c_str(), &info);
+        const sl_memcard_result got = sl_memcard_store_info(s.get(), name.c_str(), &info);
         if (got == SL_MEMCARD_READY)
             print_card(name.c_str(), info);
         else
@@ -488,7 +488,7 @@ int cards(Store& s) {
 
 int files(Store& s, const char* card) {
     std::vector<CardFile> list;
-    const int32_t r = read_card_files(s.get(), card, list);
+    const sl_memcard_result r = read_card_files(s.get(), card, list);
     if (r != SL_MEMCARD_READY)
         return refuse(card, nullptr, reason(r));
     for (const CardFile& f : list) {
@@ -511,7 +511,7 @@ int files(Store& s, const char* card) {
 
 int make_new(Store& s, const char* card, const Args& a) {
     const sl_card_format_desc format = new_format(card, a.mbits ? a.mbits : 16, a.encoding);
-    int32_t r = sl_memcard_store_create(s.get(), card, &format, 0);
+    sl_memcard_result r = sl_memcard_store_create(s.get(), card, &format, 0);
     if (r != SL_MEMCARD_READY)
         return refuse(card, nullptr, reason(r));
     sl_card_image_info info;
@@ -570,7 +570,7 @@ int read_import(const char* card, const char* path, const Args& a, ImportInput& 
 // import of the input read_import read: the folder's files at slots 0 up, or the image.
 int import(Store& s, const char* card, const char* path, const ImportInput& in, const Args& a) {
     const uint32_t flags = a.replace ? SL_MEMCARD_STORE_REPLACE : 0;
-    int32_t r;
+    sl_memcard_result r;
     if (in.folder) {
         std::vector<const void*> gcis;
         std::vector<size_t> sizes;
@@ -596,7 +596,7 @@ int import(Store& s, const char* card, const char* path, const ImportInput& in, 
 
 int add(Store& s, const char* card, const Args& a) {
     sl_card_image_info info;
-    int32_t r = sl_memcard_store_info(s.get(), card, &info);
+    sl_memcard_result r = sl_memcard_store_info(s.get(), card, &info);
     if (r != SL_MEMCARD_READY)
         return refuse(card, nullptr, reason(r));
     quiet_card_log();
@@ -665,7 +665,7 @@ int export_card(Store& s, const char* card, const char* path, const Args& a) {
     // The largest card's size, so the card is read once.
     std::vector<uint8_t> image(size_t{SL_CARD_MAX_MBITS} * SL_CARD_MBIT_BYTES);
     size_t size = 0;
-    const int32_t r = sl_memcard_store_export_image(s.get(), card, image.data(), image.size(), &size);
+    const sl_memcard_result r = sl_memcard_store_export_image(s.get(), card, image.data(), image.size(), &size);
     if (r != SL_MEMCARD_READY)
         return refuse(card, nullptr, reason(r));
     if (!a.replace && fs::host_stat(path).kind != fs::HostKind::missing)
@@ -679,7 +679,7 @@ int export_card(Store& s, const char* card, const char* path, const Args& a) {
 
 int extract(Store& s, const char* card, const std::string& folder, const Args& a) {
     sl_card_image_info info;
-    int32_t r = sl_memcard_store_info(s.get(), card, &info);
+    sl_memcard_result r = sl_memcard_store_info(s.get(), card, &info);
     if (r != SL_MEMCARD_READY)
         return refuse(card, nullptr, reason(r));
     quiet_card_log();
@@ -771,7 +771,7 @@ int extract(Store& s, const char* card, const std::string& folder, const Args& a
 }
 
 int remove_files(Store& s, const char* card, const Args& a) {
-    int32_t r;
+    sl_memcard_result r;
     if (a.slots.empty()) {
         if ((r = sl_memcard_store_remove(s.get(), card)) != SL_MEMCARD_READY)
             return refuse(card, nullptr, reason(r));

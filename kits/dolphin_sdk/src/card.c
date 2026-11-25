@@ -127,13 +127,13 @@ static int bad(int32_t chan) { return !initialized || chan < 0 || chan >= CHANNE
 
 static void* as_user(card_callback callback) { return (void*)(uintptr_t)callback; }
 
-static void forward(void* user, uint32_t slot, int32_t result) {
+static void forward(void* user, uint32_t slot, sl_memcard_result result) {
     const card_callback callback = (card_callback)(uintptr_t)user;
     if (callback != NULL)
         callback((int32_t)slot, result);
 }
 
-static void mounted(void* user, uint32_t slot, int32_t result) {
+static void mounted(void* user, uint32_t slot, sl_memcard_result result) {
     channel* const c = &channels[slot];
     (void)user;
     c->mounted = result == RESULT_READY || result == RESULT_BROKEN || result == RESULT_ENCODING;
@@ -141,7 +141,7 @@ static void mounted(void* user, uint32_t slot, int32_t result) {
         c->attach((int32_t)slot, result);
 }
 
-static void detached(void* user, uint32_t slot, int32_t result) {
+static void detached(void* user, uint32_t slot, sl_memcard_result result) {
     channel* const c = &channels[slot];
     (void)user;
     c->mounted = 0;
@@ -261,7 +261,7 @@ int32_t CARDMountAsync(int32_t chan, void* work_area, card_callback detach_callb
         return RESULT_BUSY;
     c->attach = attach_callback;
     c->detach = detach_callback;
-    if (sl_memcard_get_card((uint32_t)chan, c->name) != RESULT_READY)
+    if (sl_memcard_get_card((uint32_t)chan, c->name, sizeof c->name) != RESULT_READY)
         c->name[0] = '\0';
     return sl_memcard_mount((uint32_t)chan, detached, NULL, mounted, NULL);
 }

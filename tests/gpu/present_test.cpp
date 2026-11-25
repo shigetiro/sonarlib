@@ -47,7 +47,10 @@ gpu::Device* open() {
 // Counts the window module's reports of presents failing and working again, with the console quiet meanwhile.
 class PresentReports {
   public:
-    PresentReports() : sink_(sl_log_add_sink(on_record, &counts_)) { sl_log_set_console(0); }
+    PresentReports() {
+        REQUIRE_EQ(sl_log_add_sink(on_record, &counts_, &sink_), SL_OK);
+        sl_log_set_console(0);
+    }
     ~PresentReports() {
         sl_log_set_console(1);
         sl_log_remove_sink(sink_);
@@ -71,7 +74,7 @@ class PresentReports {
             ++counts.working;
     }
     Counts counts_;
-    int sink_;
+    sl_log_sink sink_{};
 };
 
 } // namespace

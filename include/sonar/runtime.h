@@ -149,7 +149,7 @@ SL_API int sl_clock_is_paused(void);
 /* Where an image presented at present_ns sits between the previous tick and the current one, from 0 (the previous
    tick's state) to 1 (the current tick's, reached at the next tick's deadline). It never extrapolates, and holds
    still while paused. 1 when stopped and before the first tick. Any thread. */
-SL_API double sl_clock_alpha(uint64_t present_ns);
+SL_API float sl_clock_alpha(uint64_t present_ns);
 /* When the next tick is due on the runtime's clock; UINT64_MAX while paused or stopped. Any thread. */
 SL_API uint64_t sl_tick_next_deadline_ns(void);
 
@@ -159,7 +159,7 @@ typedef struct sl_loop_desc {
     /* One tick of simulation; info is the tick just begun, its boundary's work done. Required. */
     void (*tick)(void* user, const sl_tick_info* info);
     /* One image at present_ns, between the previous and current tick at alpha. NULL: nothing is presented. */
-    void (*present)(void* user, double alpha, uint64_t present_ns);
+    void (*present)(void* user, float alpha, uint64_t present_ns);
     /* Reports the platform's events up to now_ns to input and the rest of the main side. Called before any retrace
        or tick due by now_ns fires or begins, and at least once per pass of the loop. sl_window_pump as this pump
        drains at such a call, now being at or past the deadline (window.h). NULL: nothing to pump. */

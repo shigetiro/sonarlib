@@ -272,7 +272,7 @@ void Engine::on_interrupt(void* user) {
     engine->wake_.notify_all();
 }
 
-void Engine::on_alarm(sl_os_alarm, void* user) {
+void Engine::on_alarm(void* user, sl_os_alarm) {
     auto* engine = static_cast<Engine*>(user);
     {
         std::lock_guard step_lock(engine->stepping_);

@@ -133,7 +133,7 @@ TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate
     CHECK_EQ(pacer.wait_for_present(), begin + 12 * ms);
     CHECK_EQ(fake.sleeps, 1u);
     sl_window_frame_record r[1];
-    REQUIRE_EQ(pacer.records(r, 1), 1u);
+    REQUIRE_EQ(pacer.records(r, 1), 3u); // three held, the latest written
     CHECK_EQ(r[0].wait_ns, 9 * ms); // the frame that waited
     // Shown again: no wait.
     fake.time.advance(1 * ms);
@@ -243,8 +243,8 @@ TEST_CASE("pacer: records hold each frame's times and alpha") {
     CHECK_EQ(r[1].interval_ns, 10 * ms);
     CHECK_EQ(r[2].interval_ns, 10 * ms);
 
-    // A smaller buffer gets the newest.
-    REQUIRE_EQ(pacer.records(r, 2), 2u);
+    // A smaller buffer gets the newest; the count is still every one held.
+    REQUIRE_EQ(pacer.records(r, 2), 3u);
     CHECK_EQ(r[0].index, 1u);
     CHECK_EQ(r[1].index, 2u);
 }
@@ -286,5 +286,5 @@ TEST_CASE("pacer: the records ring keeps the latest frames") {
         CHECK_EQ(r[i].index, uint64_t{frames - SL_WINDOW_FRAME_RECORDS + i});
         CHECK_EQ(r[i].interval_ns, 1 * ms);
     }
-    CHECK_EQ(pacer.records(nullptr, 4), 0u);
+    CHECK_EQ(pacer.records(nullptr, 4), uint32_t{SL_WINDOW_FRAME_RECORDS}); // the count alone
 }

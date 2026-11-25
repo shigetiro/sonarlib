@@ -330,7 +330,7 @@ SL_API void sl_os_cond_broadcast(sl_os_cond cond);
 /* ---- Alarms ---------------------------------------------------------------------------------------------- */
 
 /* Runs in interrupt context. The alarm may be set again or cancelled from its own callback. */
-typedef void (*sl_os_alarm_fn)(sl_os_alarm alarm, void* user);
+typedef void (*sl_os_alarm_fn)(void* user, sl_os_alarm alarm);
 
 typedef struct sl_os_alarm_desc {
     sl_os_alarm_fn fn; /* required */

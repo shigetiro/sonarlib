@@ -252,6 +252,11 @@ TEST_CASE("window: limited frames leave records") {
         CHECK_EQ(sl_window_present(window, 0.5f), SL_OK);
     }
     sl_window_frame_record records[8];
+    // The count held comes back whatever fits, so a caller can size its array.
+    CHECK_EQ(sl_window_frame_records(window, nullptr, 0), 6u);
+    REQUIRE_EQ(sl_window_frame_records(window, records, 2), 6u);
+    CHECK_EQ(records[0].index, uint64_t{4}); // the latest two
+    CHECK_EQ(records[1].index, uint64_t{5});
     REQUIRE_EQ(sl_window_frame_records(window, records, 8), 6u);
     for (uint32_t i = 1; i < 6; ++i) {
         CHECK_EQ(records[i].index, uint64_t{i});
@@ -276,7 +281,7 @@ struct LoopTrace {
     uint32_t pumps = 0;
     uint32_t ticks = 0;
     uint32_t images = 0;
-    double alpha[64] = {};
+    float alpha[64] = {};
     uint64_t time[64] = {};
     uint32_t pumps_before[64] = {};
 };
@@ -289,7 +294,7 @@ void loop_tick(void* user, const sl_tick_info* info) {
         sl_runtime_quit();
 }
 
-void loop_present(void* user, double alpha, uint64_t present_ns) {
+void loop_present(void* user, float alpha, uint64_t present_ns) {
     auto* t = static_cast<LoopTrace*>(user);
     if (t->images < 64) {
         t->alpha[t->images] = alpha;
@@ -338,9 +343,9 @@ TEST_CASE("window: a window's pacing paces callback mode") {
     for (uint32_t i = 0; i < count && i < 64; ++i) {
         // Each image is drawn for the time the window begins it, after a pump, and presented with its alpha.
         CHECK_EQ(t.time[i], records[i].start_ns);
-        CHECK_EQ(records[i].alpha, static_cast<float>(t.alpha[i]));
-        CHECK(t.alpha[i] >= 0.0);
-        CHECK(t.alpha[i] <= 1.0);
+        CHECK_EQ(records[i].alpha, t.alpha[i]);
+        CHECK(t.alpha[i] >= 0.0f);
+        CHECK(t.alpha[i] <= 1.0f);
         CHECK(t.pumps_before[i] > (i == 0 ? 0u : t.pumps_before[i - 1]));
         if (i > 0)
             CHECK(records[i].start_ns >= records[0].start_ns + i * 2'500'000ull);
@@ -396,10 +401,10 @@ TEST_CASE("window: a frame's time is on the runtime's clock") {
         const uint64_t waited = sl_time_now_ns() - before;
         CHECK(frame >= now);
         CHECK(frame - now <= tick_ns + waited);
-        const double alpha = sl_clock_alpha(frame);
-        CHECK(alpha >= 0.0);
-        CHECK(alpha <= 1.0);
-        CHECK_EQ(sl_window_present(window, static_cast<float>(alpha)), SL_OK);
+        const float alpha = sl_clock_alpha(frame);
+        CHECK(alpha >= 0.0f);
+        CHECK(alpha <= 1.0f);
+        CHECK_EQ(sl_window_present(window, alpha), SL_OK);
     }
     sl_runtime_stop();
     sl_window_destroy(window);
@@ -1167,7 +1172,8 @@ void present_frame(sl_window window) {
 class Refusals {
   public:
     explicit Refusals(const char* module = "platform", const char* text = "cannot go fullscreen")
-        : filter_{module, text, 0, 0}, sink_(sl_log_add_sink(on_record, &filter_)) {
+        : filter_{module, text, 0, 0} {
+        REQUIRE_EQ(sl_log_add_sink(on_record, &filter_, &sink_), SL_OK);
         sl_log_set_console(0);
     }
     ~Refusals() {
@@ -1195,7 +1201,7 @@ class Refusals {
             ++filter.count;
     }
     Filter filter_;
-    int sink_;
+    sl_log_sink sink_{};
 };
 
 // A watch that does nothing, to take a watch slot.
@@ -1762,7 +1768,7 @@ TEST_CASE("window: the interpolation setting") {
     REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
     REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
     const uint64_t at = sl_runtime_time_ns() + sl_rate_period_ns(sl_clock_get_rate()) / 4;
-    const float clock = static_cast<float>(sl_clock_alpha(at));
+    const float clock = sl_clock_alpha(at);
     REQUIRE(clock > 0.0f);
     REQUIRE(clock < 1.0f);
     CHECK_EQ(sl_window_alpha(window, at), clock);
@@ -1878,7 +1884,7 @@ namespace {
 struct OffLoop {
     uint32_t ticks = 0;
     uint32_t images = 0;
-    double alpha[128] = {};
+    float alpha[128] = {};
     uint32_t ticks_before[128] = {};
 };
 
@@ -1891,7 +1897,7 @@ void off_loop_tick(void* user, const sl_tick_info*) {
         sl_runtime_quit();
 }
 
-void off_loop_present(void* user, double alpha, uint64_t) {
+void off_loop_present(void* user, float alpha, uint64_t) {
     auto& t = *static_cast<OffLoop*>(user);
     if (t.images < 128) {
         t.alpha[t.images] = alpha;
@@ -1923,7 +1929,7 @@ TEST_CASE("window: a window's loop with interpolation off") {
     REQUIRE(t.images > 6u);
     for (uint32_t i = 0; i < 6; ++i) {
         CHECK_EQ(t.ticks_before[i], i + 1);
-        CHECK_EQ(t.alpha[i], 1.0);
+        CHECK_EQ(t.alpha[i], 1.0f);
     }
     // Then at the limiter's 240 Hz again, more than one image a tick.
     CHECK(t.images - 6 > t.ticks - 6);
@@ -1932,7 +1938,7 @@ TEST_CASE("window: a window's loop with interpolation off") {
     // The records after the one that applied the setting off, one an image.
     REQUIRE_EQ(count, t.images + 1);
     for (uint32_t i = 0; i < t.images; ++i)
-        CHECK_EQ(records[i + 1].alpha, static_cast<float>(t.alpha[i]));
+        CHECK_EQ(records[i + 1].alpha, t.alpha[i]);
     for (uint32_t i = 0; i < 6; ++i)
         CHECK_EQ(records[i + 1].alpha, 1.0f);
     sl_runtime_stop();

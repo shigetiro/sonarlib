@@ -120,7 +120,7 @@ void capture_card(void* user, const sl_log_record* record) {
 // start().
 struct Game {
     explicit Game(const char* name, const char* slot_a = nullptr) {
-        sink = sl_log_add_sink(capture_card, &warnings);
+        REQUIRE_EQ(sl_log_add_sink(capture_card, &warnings, &sink), SL_OK);
         sl_log_set_console(0);
         sl_init_desc init{};
         init.log_level = SL_LOG_OFF;
@@ -166,7 +166,7 @@ struct Game {
     }
 
     std::vector<std::string> warnings;
-    int sink = 0;
+    sl_log_sink sink{};
     sl_os_thread self{};
     Store* files = nullptr;
 };
@@ -681,7 +681,7 @@ TEST_CASE("a card a slot holds is busy for every change through its store") {
     Store& s = *g.files;
     REQUIRE_EQ(g.start(), SL_OK);
     char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
-    REQUIRE_EQ(sl_memcard_get_card(0, name), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_get_card(0, name, sizeof name), SL_MEMCARD_READY);
     const sl_save_store other = open_store("other");
     const Image image;
     const std::vector<uint8_t> gci = make_gci("one", 1, 1);
@@ -712,7 +712,7 @@ TEST_CASE("a card a slot holds is busy for every change through its store") {
     CHECK(changes(other) == done);
     REQUIRE_EQ(sl_settings_set_string(sl_settings_find("kit.card.slot_a"), ""), SL_OK);
     g.tick();
-    REQUIRE_EQ(sl_memcard_get_card(0, name), SL_MEMCARD_NO_CARD);
+    REQUIRE_EQ(sl_memcard_get_card(0, name, sizeof name), SL_MEMCARD_NO_CARD);
     CHECK(changes(s.store) == done);
 
     // Put in by sl_memcard_insert, which writes the card the store lacks.

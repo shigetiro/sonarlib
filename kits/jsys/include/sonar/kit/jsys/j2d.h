@@ -57,11 +57,17 @@ typedef struct sl_jsys_j2d_stats {
     uint64_t runs;   /* runs recorded */
 } sl_jsys_j2d_stats;
 
-/* Makes the kit's object for a logical frame of frame_width x frame_height pixels, the main target's, its two
-   materials and the font's at output, and the font's page cache. No port is set: draws record nothing until a
-   projection is. NULL when the render module is not running, for an unknown output, when core refuses a material,
-   or out of memory. */
-SL_API sl_jsys_j2d* sl_jsys_j2d_create(uint32_t frame_width, uint32_t frame_height, sl_combiner_output output);
+typedef struct sl_jsys_j2d_desc {
+    /* The logical frame, in pixels: the main target's. */
+    uint32_t frame_width;
+    uint32_t frame_height;
+    sl_combiner_output output; /* the two materials' and the font's */
+} sl_jsys_j2d_desc;
+
+/* Makes the kit's object for desc's frame, its two materials and the font's at desc's output, and the font's page
+   cache. No port is set: draws record nothing until a projection is. NULL for a NULL desc, when the render module is
+   not running, for an unknown output, when core refuses a material, or out of memory. */
+SL_API sl_jsys_j2d* sl_jsys_j2d_create(const sl_jsys_j2d_desc* desc);
 /* Releases the materials and the font's pages, and frees the object, before the render module stops. An open run is
    dropped. */
 SL_API void sl_jsys_j2d_destroy(sl_jsys_j2d* j2d);

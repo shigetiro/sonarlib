@@ -143,7 +143,7 @@ typedef struct sl_jaudio_nas_rom_desc {
    reached as two kinds; a sample, envelope, loop or book at offset 0, where the engine would read the bank's start;
    a wave table already marked relocated; an envelope with no end; a bank past relocated_base or its cache's room;
    and banks that grow by more than max_growth. */
-SL_API sl_result sl_jaudio_nas_rom_layout(sl_jaudio_nas_rom_desc* desc, size_t* image_size);
+SL_API sl_result sl_jaudio_nas_rom_layout(const sl_jaudio_nas_rom_desc* desc, size_t* image_size);
 
 SL_EXTERN_C_END
 

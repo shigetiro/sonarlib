@@ -128,7 +128,7 @@ class Engine {
     // Raises the frame callback's interrupt and waits for it to run.
     bool interrupt_frame();
     static void on_interrupt(void* user);
-    static void on_alarm(sl_os_alarm alarm, void* user);
+    static void on_alarm(void* user, sl_os_alarm alarm);
     // Arms the alarm for the end of the next frame.
     void arm_alarm();
     void thread_main();

@@ -103,6 +103,40 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_emu64_part` is an exported function rather than an inline one.
 - `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/memcard.h`, beside the results it
   describes. `store.h` includes `memcard.h`, so its callers change nothing.
+- Callbacks take their `user` pointer first: `sl_os_alarm_fn` is `(void* user, sl_os_alarm alarm)`, and in
+  `sonar/dev/state.h` `sl_state_hash_fn` is `(void* user, sl_state_hasher* hasher)` and `sl_state_listen_fn` is
+  `(void* user, uint64_t tick, uint64_t hash)`. Callers swap their callbacks' parameters.
+- `sl_read_request_fn` is `(void* user, const sl_read_result* result)`, and `sl_read_result` no longer has a `user`
+  field: callers take the request's `user` from the new first parameter.
+- `sl_save_list`, `sl_memcard_store_cards` and `sl_memcard_store_files` take named callback types,
+  `sl_save_list_fn`, `sl_memcard_store_cards_fn` and `sl_memcard_store_files_fn`, of the same signatures as before.
+- `sl_clock_alpha` returns a `float`, and `sl_loop_desc.present` takes its alpha as a `float`, the type
+  `sl_render_present` takes. Callers change their present callback's `double alpha` to `float alpha`.
+- `sl_window_frame_records` returns how many records the window holds, which may be more than `capacity`, and a
+  NULL `out` asks for that count alone. Callers that took the return as the count written take the smaller of it
+  and `capacity`.
+- `sl_ui_frame` takes the size of `sl_ui_frame_desc.window` when `width` and `height` are 0, and its pixel density
+  when `framebuffer_scale` is 0 or less. A port that copied them from `sl_window_get_info` may leave them 0.
+  `sonar/ui.h` no longer includes `sonar/render.h`.
+- `sl_input_record_status` is `sl_input_record_get_state`, which returns an `sl_input_record_state`:
+  `SL_INPUT_RECORD_NONE`, `RECORDING`, `ENDING`, `DONE` or `FAILED`, where it returned `SL_ERROR_NOT_FOUND` (and
+  `SL_ERROR_NOT_INITIALIZED`), `SL_ERROR_BUSY`, `SL_OK` and `SL_ERROR_IO`.
+- `sl_log_add_sink(fn, user, &sink)` returns an `sl_result` and writes an `sl_log_sink` handle, which
+  `sl_log_remove_sink` takes, where it returned a table index: `SL_ERROR_BUSY` when the table is full,
+  `SL_ERROR_INVALID_ARGUMENT` for a NULL `fn` or `out`. Removing a handle twice, or after the slot was reused, does
+  nothing.
+- Flags in structs are `int32_t`, nonzero for yes: `sl_window_info.focused`, `minimized`, `close_requested` and
+  `present_wait` (were `uint8_t`), `sl_file_info.is_directory` (was `uint32_t`), and `sl_setting_info.pending` and
+  `overridden` and `sl_input_replay_info.has_program`, `has_calendar` and `has_saves` (were `int`).
+- The memory card kit's calls return an `sl_memcard_result`, `sl_memcard_callback` takes its result as one, and
+  `sl_memcard_result_string` takes one; the values are unchanged, so C callers change nothing and C++ callers that
+  kept results in an `int32_t` may keep them there.
+- `sl_memcard_get_card(slot, name, capacity)` takes its buffer's size and refuses one smaller than
+  `SL_MEMCARD_CARD_NAME_MAX_LEN + 1` with `SL_MEMCARD_FATAL_ERROR`: callers add `sizeof name`.
+- `sl_emu64_create` and `sl_jsys_j2d_create` take a desc: `sl_emu64_create(flags)` becomes `sl_emu64_create(&desc)`
+  with `sl_emu64_desc.flags`, and a NULL desc takes the defaults; `sl_jsys_j2d_create(width, height, output)` becomes
+  `sl_jsys_j2d_create(&desc)` with an `sl_jsys_j2d_desc` of `frame_width`, `frame_height` and `output`.
+- `sl_jaudio_ibnk_layout`, `sl_jaudio_wsys_layout` and `sl_jaudio_nas_rom_layout` take their desc as `const`.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 

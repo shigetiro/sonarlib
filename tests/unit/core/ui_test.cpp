@@ -1252,6 +1252,41 @@ TEST_CASE("the Saves page shows its saves as cards with their pictures, released
     sl_save_store_close(store);
 }
 
+TEST_CASE("a frame's zero size and scale are its window's") {
+    Library library;
+    sl_window_init_desc windows{};
+    windows.video_driver = "dummy";
+    REQUIRE_EQ(sl_window_init(&windows), SL_OK);
+    sl_window_desc wd{};
+    wd.width = 320;
+    const sl_window window = sl_window_create(&wd);
+    REQUIRE(window.id != 0);
+    sl_window_info info{};
+    REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+
+    sl_ui_frame_desc desc{};
+    desc.window = window;
+    REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
+    sonar::ui::UiDrawData data = sonar::ui_draw_data();
+    CHECK_EQ(data.display_size[0], static_cast<float>(info.width));
+    CHECK_EQ(data.display_size[1], static_cast<float>(info.height));
+    CHECK_EQ(data.framebuffer_scale[0], info.pixel_density > 0 ? info.pixel_density : 1.0f);
+
+    // A size given stays; without a window a zero size is an error and the scale is 1.
+    desc.width = 200;
+    REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
+    data = sonar::ui_draw_data();
+    CHECK_EQ(data.display_size[0], 200.0f);
+    CHECK_EQ(data.display_size[1], static_cast<float>(info.height));
+    desc.window = sl_window{0};
+    CHECK_EQ(sl_ui_frame(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.height = 100;
+    REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
+    CHECK_EQ(sonar::ui_draw_data().framebuffer_scale[0], 1.0f);
+    sl_window_destroy(window);
+}
+
 TEST_CASE("the overlay hands its renderer draw data while shown and nothing while hidden") {
     RecordingRenderer renderer, second; // outlive the overlay, which destroys its textures in them
     Library library;
@@ -1892,13 +1927,13 @@ struct Warnings {
 
 class Sink {
   public:
-    explicit Sink(Warnings& warnings) : id_(sl_log_add_sink(&Warnings::sink, &warnings)) {}
+    explicit Sink(Warnings& warnings) { REQUIRE_EQ(sl_log_add_sink(&Warnings::sink, &warnings, &id_), SL_OK); }
     ~Sink() { sl_log_remove_sink(id_); }
     Sink(const Sink&) = delete;
     Sink& operator=(const Sink&) = delete;
 
   private:
-    int id_;
+    sl_log_sink id_{};
 };
 
 // A markup page of the port's: what it writes, and what its callbacks were given.

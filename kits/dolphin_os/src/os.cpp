@@ -278,7 +278,7 @@ sl_os_cond make_cond() {
 
 // Runs in interrupt context, as the SDK's alarm handler did: a one-shot alarm is disarmed and a periodic one's
 // fire moves to its next occurrence before the game's handler runs, so the handler may set or cancel it again.
-void on_alarm(sl_os_alarm, void* user) {
+void on_alarm(void* user, sl_os_alarm) {
     auto* alarm = static_cast<sl_dolphin_os_alarm*>(user);
     const sl_dolphin_os_alarm_handler handler = alarm->handler;
     if (alarm->period > 0)

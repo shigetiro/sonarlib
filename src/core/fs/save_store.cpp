@@ -431,7 +431,7 @@ sl_result SaveStore::remove(const char* name) {
     return storage_->sync();
 }
 
-sl_result SaveStore::list(int (*fn)(void* user, const char* name), void* user) {
+sl_result SaveStore::list(sl_save_list_fn fn, void* user) {
     if (!fn)
         return SL_ERROR_INVALID_ARGUMENT;
     struct Names {

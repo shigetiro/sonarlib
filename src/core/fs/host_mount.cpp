@@ -92,7 +92,7 @@ class HostBackend final : public MountBackend {
         if (entry.kind == HostKind::missing)
             return SL_ERROR_NOT_FOUND;
         info->size = entry.size;
-        info->is_directory = entry.kind == HostKind::directory ? 1u : 0u;
+        info->is_directory = entry.kind == HostKind::directory ? 1 : 0;
         return SL_OK;
     }
 

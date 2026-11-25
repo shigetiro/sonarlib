@@ -396,7 +396,7 @@ void dispatch(Lock& lock, Cpu& c) {
             const sl_os_alarm_fn fn = alarm->fn;
             void* const user = alarm->user;
             lock.unlock();
-            fn(sl_os_alarm{id}, user);
+            fn(user, sl_os_alarm{id});
             lock.lock();
             continue;
         }

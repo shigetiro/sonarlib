@@ -263,11 +263,11 @@ TEST_CASE("a package's directories list and stat as its entries imply") {
     sl_file_info info{};
     REQUIRE_EQ(fs.stat("game:dir/x.bin", &info), SL_OK);
     CHECK_EQ(info.size, uint64_t{big_size});
-    CHECK_EQ(info.is_directory, 0u);
+    CHECK_EQ(info.is_directory, 0);
     REQUIRE_EQ(fs.stat("game:dir/sub", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
     REQUIRE_EQ(fs.stat("game:", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
     CHECK_EQ(fs.stat("game:dir/x", &info), SL_ERROR_NOT_FOUND);
     CHECK_EQ(fs.stat("game:a.bin/inner", &info), SL_ERROR_NOT_FOUND);
 
@@ -290,7 +290,7 @@ TEST_CASE("a case-insensitive package mount finds an entry under folding") {
     CHECK(read_all(fs, "game:Dir/Sub/Z.bin") == pattern(64, 6));
     sl_file_info info{};
     REQUIRE_EQ(fs.stat("game:DiR/sUb", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
     CHECK(list(fs, "game:DIR") == std::vector<std::string>({"sub", "x.bin", "y.bin"}));
     CHECK_EQ(read_all(fs, "game:dir/missing.bin"), "<missing>");
     fs.stop();

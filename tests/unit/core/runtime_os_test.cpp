@@ -34,7 +34,7 @@ void on_retrace(void* user, uint64_t retrace) {
     s->log.add(1000 + static_cast<int>(retrace));
 }
 
-void on_alarm(sl_os_alarm, void* user) { static_cast<Scene*>(user)->log.add(500); }
+void on_alarm(void* user, sl_os_alarm) { static_cast<Scene*>(user)->log.add(500); }
 
 void* pad_loop(void* arg) {
     auto* s = static_cast<Scene*>(arg);
@@ -311,7 +311,7 @@ namespace {
 
 int sent_message = 0;
 
-void send_from_alarm(sl_os_alarm, void* user) {
+void send_from_alarm(void* user, sl_os_alarm) {
     (void)sl_os_queue_send(*static_cast<sl_os_queue*>(user), &sent_message, SL_OS_NOBLOCK);
 }
 

@@ -26,6 +26,7 @@ struct ModuleLevel {
 struct Sink {
     sl_log_sink_fn fn;
     void* user;
+    uint32_t id; // 0 while the slot is free
 };
 
 // Module levels are a small table behind one lock. Until some module gets a level of its own, "is this enabled"
@@ -37,6 +38,7 @@ struct LogState {
     std::atomic<int> default_level{SL_LOG_INFO};
     std::atomic<bool> has_module_levels{false};
     std::array<Sink, SL_LOG_MAX_SINKS> sinks{};
+    uint32_t next_sink_id = 0;
     bool console = true;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 };
@@ -127,24 +129,32 @@ int sl_log_is_enabled(const char* module, sl_log_level level) {
     return level >= level_locked(s, module);
 }
 
-int sl_log_add_sink(sl_log_sink_fn sink, void* user) {
+sl_result sl_log_add_sink(sl_log_sink_fn fn, void* user, sl_log_sink* out) {
+    if (!fn || !out)
+        return SL_ERROR_INVALID_ARGUMENT;
     LogState& s = state();
     std::lock_guard lock(s.mutex);
-    for (int i = 0; i < SL_LOG_MAX_SINKS; ++i) {
-        if (!s.sinks[static_cast<size_t>(i)].fn) {
-            s.sinks[static_cast<size_t>(i)] = {sink, user};
-            return i;
+    for (Sink& sink : s.sinks) {
+        if (!sink.fn) {
+            // Ids are never reused while one could still be held, so a removed handle names nothing.
+            if (++s.next_sink_id == 0)
+                s.next_sink_id = 1;
+            sink = {fn, user, s.next_sink_id};
+            out->id = sink.id;
+            return SL_OK;
         }
     }
-    return SL_LOG_MAX_SINKS;
+    return SL_ERROR_BUSY;
 }
 
-void sl_log_remove_sink(int index) {
-    if (index < 0 || index >= SL_LOG_MAX_SINKS)
+void sl_log_remove_sink(sl_log_sink sink) {
+    if (sink.id == 0)
         return;
     LogState& s = state();
     std::lock_guard lock(s.mutex);
-    s.sinks[static_cast<size_t>(index)] = {};
+    for (Sink& slot : s.sinks)
+        if (slot.id == sink.id)
+            slot = {};
 }
 
 void sl_log_set_console(int enabled) {

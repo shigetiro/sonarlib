@@ -614,7 +614,8 @@ void count_holds(void* user, const sl_log_record* record) {
 // The two retraces' checks around a hold, from the thread that drives retraces.
 int holds_reported(bool handoffs) {
     int reports = 0;
-    const int sink = sl_log_add_sink(count_holds, &reports);
+    sl_log_sink sink{};
+    REQUIRE_EQ(sl_log_add_sink(count_holds, &reports, &sink), SL_OK);
     sl_log_set_console(0);
     Spin s;
     s.handoffs = handoffs;

@@ -176,14 +176,16 @@ sl_result sl_jsys_j2d::record(sl_frame* frame, const sl_view_desc& d, const Vert
     return SL_OK;
 }
 
-sl_jsys_j2d* sl_jsys_j2d_create(uint32_t frame_width, uint32_t frame_height, sl_combiner_output output) {
-    if (!sl_render_is_initialized() || output < SL_COMBINER_OUTPUT_RGBA8 || output > SL_COMBINER_OUTPUT_RGBA6_DITHER)
+sl_jsys_j2d* sl_jsys_j2d_create(const sl_jsys_j2d_desc* desc) {
+    if (!desc || !sl_render_is_initialized() || desc->output < SL_COMBINER_OUTPUT_RGBA8 ||
+        desc->output > SL_COMBINER_OUTPUT_RGBA6_DITHER)
         return nullptr;
+    const sl_combiner_output output = desc->output;
     sl_jsys_j2d* j2d = sonar::mem_new<sl_jsys_j2d>();
     if (!j2d)
         return nullptr;
-    j2d->frame_width = frame_width;
-    j2d->frame_height = frame_height;
+    j2d->frame_width = desc->frame_width;
+    j2d->frame_height = desc->frame_height;
     j2d->opaque = make_material(SL_BLEND_OPAQUE, output, "j2d opaque");
     j2d->blend = make_material(SL_BLEND_CUSTOM, output, "j2d blend");
     j2d->font = sonar::jsys::make_font_material(output);

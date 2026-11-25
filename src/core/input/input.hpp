@@ -109,8 +109,8 @@ class Input {
                            uint32_t settings_since = 0);
     // Ends the recording now, or with `at_boundary` at the next record_boundary.
     sl_result record_stop(bool at_boundary = false);
-    // sl_input_record_status. Any thread.
-    sl_result record_status() const;
+    // sl_input_record_get_state. Any thread.
+    sl_input_record_state record_state() const;
     // At a tick boundary, after settings_apply(TICK): while recording, writes the SETTINGS record `collect` fills,
     // then END when a stop waits. `collect` appends key and value strings to `out` and counts the pairs, from the
     // settings index it is given, which it moves on; false when out of memory, which fails the recording. It runs

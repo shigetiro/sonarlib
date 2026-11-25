@@ -9,6 +9,7 @@
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -59,7 +60,7 @@ class HeapCollector final : public mem::ArenaVisitor {
 class LiveStats final : public StatsSource {
   public:
     uint32_t frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity) override {
-        return window.id ? sl_window_frame_records(window, out, capacity) : 0;
+        return window.id ? std::min(sl_window_frame_records(window, out, capacity), capacity) : 0;
     }
     void render_stats(sl_render_stats& out) override { sl_render_get_stats(&out); }
     bool target_layout(sl_target_layout& out) override { return sl_render_get_target_layout(&out) == SL_OK; }

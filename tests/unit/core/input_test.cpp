@@ -1198,10 +1198,10 @@ TEST_CASE("version 2's bytes") {
     rig.in.record_boundary(&Collect::fill, &collect); // nothing changed: no record
     rig.in.begin_tick(300);
     REQUIRE_EQ(rig.in.record_stop(true), SL_OK);
-    CHECK_EQ(rig.in.record_status(), SL_ERROR_BUSY);
+    CHECK_EQ(rig.in.record_state(), SL_INPUT_RECORD_ENDING);
     collect.value = "3";
     rig.in.record_boundary(&Collect::fill, &collect); // the waiting stop's boundary: its settings, then END
-    CHECK_EQ(rig.in.record_status(), SL_OK);
+    CHECK_EQ(rig.in.record_state(), SL_INPUT_RECORD_DONE);
 
     const uint8_t expected[] = {
         'S',  'L', 'I', 'R', 2,   0,   1, 0,            // magic, version 2, one port, reserved

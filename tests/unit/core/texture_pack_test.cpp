@@ -288,7 +288,7 @@ class Packs {
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
         sl_log_set_console(0);
         sl_log_set_level("render", SL_LOG_INFO);
-        sink_ = sl_log_add_sink(&Lines::sink, &lines);
+        REQUIRE_EQ(sl_log_add_sink(&Lines::sink, &lines, &sink_), SL_OK);
         REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
     }
     ~Packs() {
@@ -324,7 +324,7 @@ class Packs {
 
   private:
     sonar::test::TempDir dir_;
-    int sink_ = SL_LOG_MAX_SINKS;
+    sl_log_sink sink_{};
 };
 
 uint64_t find(const char* name) {

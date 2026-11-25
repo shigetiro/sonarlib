@@ -180,10 +180,10 @@ typedef struct sl_window_info {
     sl_display_vrr vrr;
     sl_window_pacing pacing; /* the mode asked for */
     sl_rate frame_limit;     /* the limiter's rate in effect, after fallbacks; {0, 0}: none */
-    uint8_t focused;         /* nonzero while it has keyboard focus */
-    uint8_t minimized;
-    uint8_t close_requested; /* the player asked to close it; the port decides what that means */
-    uint8_t present_wait;    /* nonzero when presents wait for the display: FIFO */
+    int32_t focused;         /* nonzero while it has keyboard focus */
+    int32_t minimized;
+    int32_t close_requested; /* the player asked to close it; the port decides what that means */
+    int32_t present_wait;    /* nonzero when presents wait for the display: FIFO */
 } sl_window_info;
 
 /* SL_ERROR_INVALID_ARGUMENT for a stale window. Main thread. */
@@ -266,8 +266,8 @@ typedef struct sl_window_frame_record {
     uint32_t reserved;
 } sl_window_frame_record;
 
-/* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
-   returns how many it wrote. Main thread. */
+/* Returns how many records the window holds, at most SL_WINDOW_FRAME_RECORDS, and writes the latest of them, up to
+   `capacity`, oldest first; with a NULL `out` it writes none. 0 for a window that does not exist. Main thread. */
 SL_API uint32_t sl_window_frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity);
 
 /* ---- Video settings ---------------------------------------------------------------------------------------- */

@@ -12,7 +12,8 @@ void sl_test_jsys_j2d_unknown_blend(sl_jsys_j2d* j2d, sl_frame* frame, const sl_
 sl_result sl_test_jsys_display_clear_unknown_format(sl_frame* frame, const uint8_t color[4]);
 
 int sl_test_jsys_j2d_c(void) {
-    if (sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER) != NULL)
+    const sl_jsys_j2d_desc desc = {640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER};
+    if (sl_jsys_j2d_create(&desc) != NULL)
         return 1;
     sl_jsys_j2d_vertex corners[4] = {{0.0f, 0.0f, 0.0f, {0, 0, 0, 255}}};
     sl_mat34 position = {{{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}}};

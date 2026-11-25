@@ -126,10 +126,10 @@ TEST_CASE("mounts resolve virtual paths and reject escapes") {
 
     sl_file_info info{};
     REQUIRE_EQ(fs.stat("game:stage", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
     REQUIRE_EQ(fs.stat("game:stage/forest.pak", &info), SL_OK);
     CHECK_EQ(info.size, uint64_t{6});
-    CHECK_EQ(info.is_directory, 0u);
+    CHECK_EQ(info.is_directory, 0);
 
     // Bad mounts.
     sl_mount m{};
@@ -250,7 +250,7 @@ TEST_CASE("case-insensitive mounts find names in any ASCII case") {
     CHECK_EQ(read_all(fs, "exact:Stage/Forest.PAK"), "forest");
     sl_file_info info{};
     CHECK_EQ(fs.stat("disc:STAGE", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
 
     // A cached match that the host renamed is found again under its new name.
     CHECK_EQ(read_all(fs, "disc:stage/forest.pak"), "forest");
@@ -307,8 +307,8 @@ struct Delivery {
     std::vector<uint32_t> order;
     std::vector<sl_read_result> results;
 
-    static void record(const sl_read_result* result) {
-        auto* self = static_cast<Delivery*>(result->user);
+    static void record(void* user, const sl_read_result* result) {
+        auto* self = static_cast<Delivery*>(user);
         std::lock_guard lock(self->mutex);
         self->results.push_back(*result);
     }
@@ -508,9 +508,9 @@ namespace {
 
 struct Order {
     std::vector<uintptr_t> seen;
-    static void record(const sl_read_result* result) {
-        auto* self = *static_cast<Order**>(result->user);
-        self->seen.push_back(reinterpret_cast<uintptr_t>(result->user));
+    static void record(void* user, const sl_read_result*) {
+        auto* self = *static_cast<Order**>(user);
+        self->seen.push_back(reinterpret_cast<uintptr_t>(user));
     }
 };
 
@@ -787,7 +787,7 @@ TEST_CASE("start creates the user directories and mounts user:") {
     CHECK_EQ(read_host_file(root + "/settings.toml"), "x");
     sl_file_info info{};
     CHECK_EQ(fs.stat("user:saves", &info), SL_OK);
-    CHECK_EQ(info.is_directory, 1u);
+    CHECK_EQ(info.is_directory, 1);
     fs.stop();
 }
 

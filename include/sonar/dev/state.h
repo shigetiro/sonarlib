@@ -25,7 +25,7 @@ SL_EXTERN_C_BEGIN
 typedef struct sl_state_hasher sl_state_hasher;
 
 /* Adds what it chooses of an entry's state with sl_state_hash_bytes. Called at each boundary. */
-typedef void (*sl_state_hash_fn)(sl_state_hasher* hasher, void* user);
+typedef void (*sl_state_hash_fn)(void* user, sl_state_hasher* hasher);
 
 typedef struct sl_state_desc {
     /* required: names the entry, such as "common_data". Unique; copied. */
@@ -51,7 +51,7 @@ SL_API void sl_state_hash_bytes(sl_state_hasher* hasher, const void* data, size_
 /* Called at each boundary, once anything has been added, with the tick that begins and its hash, on the thread
    running the boundary. No game thread runs meanwhile, so it must not wait for one. It may change the game's
    state, which the tick then sees, and may call sl_state_add and sl_state_listen. */
-typedef void (*sl_state_listen_fn)(uint64_t tick, uint64_t hash, void* user);
+typedef void (*sl_state_listen_fn)(void* user, uint64_t tick, uint64_t hash);
 
 /* Sets the listener; NULL clears it. Boundaries that begin after the call returns call the new one; a boundary
    under way meanwhile may still call the one before. sl_shutdown clears it. SL_ERROR_NOT_INITIALIZED before

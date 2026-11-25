@@ -44,7 +44,8 @@ struct Fixture {
     explicit Fixture(uint32_t max_views = 0, uint32_t max_frame_meshes = 0,
                      sl_combiner_output output = SL_COMBINER_OUTPUT_RGBA8)
         : library(max_views, max_frame_meshes) {
-        j2d = sl_jsys_j2d_create(640, 480, output);
+        const sl_jsys_j2d_desc desc{640, 480, output};
+        j2d = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d != nullptr);
         frame = sl_frame_begin();
         REQUIRE(frame != nullptr);
@@ -498,7 +499,9 @@ TEST_CASE("kit jsys j2d: an unknown output is refused") {
     const int three = 3;
     sl_combiner_output unknown;
     std::memcpy(&unknown, &three, sizeof three);
-    CHECK(sl_jsys_j2d_create(640, 480, unknown) == nullptr);
+    const sl_jsys_j2d_desc desc{640, 480, unknown};
+    CHECK(sl_jsys_j2d_create(&desc) == nullptr);
+    CHECK(sl_jsys_j2d_create(nullptr) == nullptr);
     CHECK_EQ(problems(), 0u);
 }
 
@@ -587,7 +590,8 @@ TEST_CASE("kit jsys j2d: the object needs the render module") {
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
-    CHECK(sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA8) == nullptr);
+    const sl_jsys_j2d_desc desc{640, 480, SL_COMBINER_OUTPUT_RGBA8};
+    CHECK(sl_jsys_j2d_create(&desc) == nullptr);
     sl_jsys_j2d_destroy(nullptr);
     sl_shutdown();
 }

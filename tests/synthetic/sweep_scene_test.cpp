@@ -508,12 +508,12 @@ void on_tick(void* user, const sl_tick_info* info) {
         sl_runtime_quit();
 }
 
-void on_present(void* user, double alpha, uint64_t) {
+void on_present(void* user, float alpha, uint64_t) {
     Run& run = *static_cast<Run*>(user);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present_resolved(static_cast<float>(alpha), &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(alpha, &r), SL_OK);
     ++run.result->presents;
-    if (r.alpha >= 1.0f && alpha < 1.0)
+    if (r.alpha >= 1.0f && alpha < 1.0f)
         ++run.result->holds;
     if (r.alpha > 0.0f && r.alpha < 1.0f)
         ++run.result->blended;

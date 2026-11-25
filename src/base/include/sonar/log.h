@@ -73,9 +73,16 @@ SL_API void sl_log_set_level(const char* module, sl_log_level level);
 SL_API sl_log_level sl_log_get_level(const char* module);
 SL_API int sl_log_is_enabled(const char* module, sl_log_level level);
 
-/* Any thread. Returns SL_LOG_MAX_SINKS when full. */
-SL_API int sl_log_add_sink(sl_log_sink_fn sink, void* user);
-SL_API void sl_log_remove_sink(int index);
+/* A sink sl_log_add_sink added; id 0 names none. */
+typedef struct sl_log_sink {
+    uint32_t id;
+} sl_log_sink;
+
+/* Adds a sink, called from the next record on. SL_ERROR_INVALID_ARGUMENT for a NULL fn or out, SL_ERROR_BUSY when
+   SL_LOG_MAX_SINKS are added. Any thread. */
+SL_API sl_result sl_log_add_sink(sl_log_sink_fn fn, void* user, sl_log_sink* out);
+/* Removes a sink; once this returns it is not called again. A removed or zero handle does nothing. Any thread. */
+SL_API void sl_log_remove_sink(sl_log_sink sink);
 /* Turns the default stderr sink on or off. */
 SL_API void sl_log_set_console(int enabled);
 

@@ -59,10 +59,10 @@ typedef enum sl_memcard_result {
 } sl_memcard_result;
 
 /* A short English description of a card library result. */
-SL_API const char* sl_memcard_result_string(int32_t result);
+SL_API const char* sl_memcard_result_string(sl_memcard_result result);
 
 /* An operation's completion, in interrupt context. */
-typedef void (*sl_memcard_callback)(void* user, uint32_t slot, int32_t result);
+typedef void (*sl_memcard_callback)(void* user, uint32_t slot, sl_memcard_result result);
 
 #define SL_MEMCARD_MAX_VIEWS 16u
 /* A view's host copy starts on a multiple of this, as the card library's buffers did. */
@@ -147,9 +147,11 @@ SL_API sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* de
    context; a callback of an operation not yet delivered still runs, with the operation's result. Game thread. */
 SL_API void sl_memcard_eject(uint32_t slot);
 
-/* The name of the card in the slot, mounted or not, copied to `name`: SL_MEMCARD_READY. With no card, for a slot past
-   the last and before init, it writes "" and returns SL_MEMCARD_NO_CARD. Any thread. */
-SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1]);
+/* The name of the card in the slot, mounted or not, copied to `name` with its NUL: SL_MEMCARD_READY. With no card, for
+   a slot past the last and before init, it writes "" and returns SL_MEMCARD_NO_CARD. SL_MEMCARD_FATAL_ERROR for a
+   NULL `name` or a `capacity` under SL_MEMCARD_CARD_NAME_MAX_LEN + 1, which every name fits; it writes "" when
+   `capacity` is not 0. Any thread. */
+SL_API sl_memcard_result sl_memcard_get_card(uint32_t slot, char* name, size_t capacity);
 
 /* Registers the card in each slot as a library setting (settings.h), on the first call, so a player picks it, keeps
    it across runs and changes it in the overlay:
@@ -181,32 +183,32 @@ SL_API sl_result sl_memcard_settings_bind(const char* default_a, const char* def
 
 /* The slot's last result: SL_MEMCARD_BUSY while an operation's callback is pending, SL_MEMCARD_NO_CARD with no
    card. */
-SL_API int32_t sl_memcard_get_result(uint32_t slot);
+SL_API sl_memcard_result sl_memcard_get_result(uint32_t slot);
 
 /* Whether the slot holds a card, mounted or not, and its size and sector size. SL_MEMCARD_NO_CARD without one.
    size_mbits and sector_size may be NULL. */
-SL_API int32_t sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_size);
+SL_API sl_memcard_result sl_memcard_probe(uint32_t slot, uint32_t* size_mbits, uint32_t* sector_size);
 
 /* Mounts the slot's card. detach runs, with detach_user, when the card is ejected while mounted. */
-SL_API int32_t sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach_user,
-                                sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, void* detach_user,
+                                          sl_memcard_callback callback, void* user);
 /* Unmounts it, at once. */
-SL_API int32_t sl_memcard_unmount(uint32_t slot);
+SL_API sl_memcard_result sl_memcard_unmount(uint32_t slot);
 /* Checks the mounted card: SL_MEMCARD_BROKEN when its header save is damaged. */
-SL_API int32_t sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user);
 /* Formats the mounted card with the console's encoding and a new serial, removing every file. */
-SL_API int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user);
 /* The game and maker codes whose files the slot's calls find by name, create, change and delete, as the card
    library's CARDSetDiskID set them: the init desc's, until this call, through ejects and mounts. NULL game_code or
    maker_code takes the desc's back. Views cover only the desc's game's files, and other games' public files stay
    readable by directory slot. SL_MEMCARD_BUSY while the slot's callback is pending. */
-SL_API int32_t sl_memcard_set_owner(uint32_t slot, const uint8_t game_code[4], const uint8_t maker_code[2]);
+SL_API sl_memcard_result sl_memcard_set_owner(uint32_t slot, const uint8_t game_code[4], const uint8_t maker_code[2]);
 /* The mounted card's serial, as its header keeps it (sl_memcard_store_new_serial), copied to `serial` when it is not
    NULL. SL_MEMCARD_NO_CARD without a mounted card. */
-SL_API int32_t sl_memcard_get_serial(uint32_t slot, uint8_t serial[32]);
+SL_API sl_memcard_result sl_memcard_get_serial(uint32_t slot, uint8_t serial[32]);
 
 /* Free bytes (free blocks times SL_CARD_BLOCK_SIZE) and free directory slots. Either may be NULL. */
-SL_API int32_t sl_memcard_free_space(uint32_t slot, uint32_t* bytes, uint32_t* files);
+SL_API sl_memcard_result sl_memcard_free_space(uint32_t slot, uint32_t* bytes, uint32_t* files);
 
 /* ---- Files ---- */
 
@@ -218,54 +220,55 @@ typedef struct sl_memcard_file {
 } sl_memcard_file;
 
 /* Finds the game's file of that name. SL_MEMCARD_NO_FILE when it has none. */
-SL_API int32_t sl_memcard_open(uint32_t slot, const char* name, sl_memcard_file* out);
+SL_API sl_memcard_result sl_memcard_open(uint32_t slot, const char* name, sl_memcard_file* out);
 /* Opens directory slot file_no: the game's file, or a public file of another game, for reading. */
-SL_API int32_t sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memcard_file* out);
+SL_API sl_memcard_result sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memcard_file* out);
 
 /* Creates a file of `size` bytes, a multiple of SL_CARD_BLOCK_SIZE, its blocks filled with 0xFF as a formatted
    card's are, in the first free directory slot. SL_MEMCARD_NAME_TOO_LONG for a name of more than 32 bytes,
    SL_MEMCARD_FATAL_ERROR for a size of 0 or off the block size, SL_MEMCARD_EXIST when the game has a file of that
    name, SL_MEMCARD_NO_ENTRY, SL_MEMCARD_INSUFFICIENT_SPACE. out may be NULL. */
-SL_API int32_t sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_memcard_file* out,
-                                 sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_memcard_file* out,
+                                           sl_memcard_callback callback, void* user);
 /* Deletes the game's file of that name, or the game's file in a directory slot. */
-SL_API int32_t sl_memcard_delete(uint32_t slot, const char* name, sl_memcard_callback callback, void* user);
-SL_API int32_t sl_memcard_delete_slot(uint32_t slot, uint32_t file_no, sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_delete(uint32_t slot, const char* name, sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_delete_slot(uint32_t slot, uint32_t file_no, sl_memcard_callback callback,
+                                                void* user);
 /* Renames the game's file. SL_MEMCARD_EXIST when the game has a file of the new name. */
-SL_API int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_name,
-                                 sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_name,
+                                           sl_memcard_callback callback, void* user);
 
 /* Reads `length` bytes at `offset` of an open file; both multiples of SL_MEMCARD_READ_SIZE, else
    SL_MEMCARD_FATAL_ERROR, and within the file, else SL_MEMCARD_LIMIT. The data is in `buffer` when the call
    returns. */
-SL_API int32_t sl_memcard_read(const sl_memcard_file* file, void* buffer, uint32_t length, uint32_t offset,
-                               sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uint32_t length, uint32_t offset,
+                                         sl_memcard_callback callback, void* user);
 /* Writes the game's file: offset and length are multiples of SL_CARD_BLOCK_SIZE. The file's time becomes now. */
-SL_API int32_t sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32_t length, uint32_t offset,
-                                sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buffer, uint32_t length,
+                                          uint32_t offset, sl_memcard_callback callback, void* user);
 
 /* ---- Directory entries ---- */
 
 /* A file's entry, the game's or a public one: SL_MEMCARD_NO_FILE for a free slot. The virtual card keeps no block
    table, so first_block is as the file's GCI had it when it came from another card, and 0 for a file created
    here. */
-SL_API int32_t sl_memcard_get_entry(uint32_t slot, uint32_t file_no, sl_card_dir_entry* out);
+SL_API sl_memcard_result sl_memcard_get_entry(uint32_t slot, uint32_t file_no, sl_card_dir_entry* out);
 
 /* Sets where the game's file keeps its banner, icons and comment, from those fields of `graphics`
    (banner_format, icon_address, icon_formats, icon_speeds, comment_address); the time becomes now.
    SL_MEMCARD_FATAL_ERROR when the icon address is not in the file's first SL_MEMCARD_READ_SIZE bytes or the
    comment's 64 bytes cross a block. */
-SL_API int32_t sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* graphics,
-                                       sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* graphics,
+                                                 sl_memcard_callback callback, void* user);
 /* Replaces the game's file's entry but for where its blocks are (first_block and block_count), as the card
    library's raw entry access does: it may change the name and the codes, but not to another file's. The time is
    the entry's. SL_MEMCARD_EXIST when the entry names another file on the card. */
-SL_API int32_t sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* entry,
-                                    sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* entry,
+                                              sl_memcard_callback callback, void* user);
 /* Sets the game's file's permissions: SL_CARD_PERM_PUBLIC, NO_COPY and NO_MOVE. SL_MEMCARD_NO_PERMISSION for
    other bits. */
-SL_API int32_t sl_memcard_set_permissions(uint32_t slot, uint32_t file_no, uint8_t permissions,
-                                          sl_memcard_callback callback, void* user);
+SL_API sl_memcard_result sl_memcard_set_permissions(uint32_t slot, uint32_t file_no, uint8_t permissions,
+                                                    sl_memcard_callback callback, void* user);
 
 SL_EXTERN_C_END
 

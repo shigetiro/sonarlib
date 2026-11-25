@@ -51,7 +51,7 @@ struct Fired {
     int id;
 };
 
-void log_alarm(sl_os_alarm, void* user) {
+void log_alarm(void* user, sl_os_alarm) {
     auto* f = static_cast<Fired*>(user);
     f->log->add(f->id);
 }
@@ -105,7 +105,7 @@ struct Periodic {
     int not_in_interrupt = 0;
 };
 
-void periodic_fired(sl_os_alarm alarm, void* user) {
+void periodic_fired(void* user, sl_os_alarm alarm) {
     auto* p = static_cast<Periodic*>(user);
     ++p->fires;
     // Re-armed before the callback, from the occurrence count: never from "now", so it never drifts.
@@ -164,14 +164,14 @@ struct SelfArm {
     int remaining;
 };
 
-void rearm_self(sl_os_alarm alarm, void* user) {
+void rearm_self(void* user, sl_os_alarm alarm) {
     auto* s = static_cast<SelfArm*>(user);
     s->log->add(static_cast<int>(sl_os_get_ticks()));
     if (--s->remaining > 0)
         sl_os_alarm_set_in(alarm, 5, 0);
 }
 
-void cancel_self(sl_os_alarm alarm, void* user) {
+void cancel_self(void* user, sl_os_alarm alarm) {
     static_cast<Log*>(user)->add(-1);
     sl_os_alarm_cancel(alarm);
 }
@@ -271,7 +271,7 @@ TEST_CASE("deterministic mode delivers nothing between fixed points") {
 
 namespace {
 
-void flag_alarm(sl_os_alarm, void* user) { static_cast<std::atomic<int>*>(user)->fetch_add(1); }
+void flag_alarm(void* user, sl_os_alarm) { static_cast<std::atomic<int>*>(user)->fetch_add(1); }
 
 } // namespace
 

@@ -74,7 +74,8 @@ struct Glyph {
 class Text {
   public:
     explicit Text(sl_combiner_output output) : page_(make_page()) {
-        j2d_ = sl_jsys_j2d_create(size, size, output);
+        const sl_jsys_j2d_desc desc{size, size, output};
+        j2d_ = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d_ != nullptr);
         sl_jsys_j2d_set_bounds(j2d_, 0.0f, 0.0f, float{size}, float{size}, 0, 0, size, size);
         sl_jsys_j2d_set_ortho(j2d_, 0.0f, 0.0f, float{size}, float{size}, -1.0f, 1.0f);

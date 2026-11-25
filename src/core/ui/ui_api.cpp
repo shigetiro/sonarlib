@@ -221,7 +221,21 @@ sl_result sl_ui_frame(const sl_ui_frame_desc* desc) {
     Use u;
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
-    return desc ? u->frame(*desc) : SL_ERROR_INVALID_ARGUMENT;
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_ui_frame_desc d = *desc;
+    // Zero fields take the window's size and density.
+    sl_window_info info{};
+    const bool sized = d.width != 0 && d.height != 0;
+    const bool window =
+        d.window.id != 0 && (!sized || d.framebuffer_scale <= 0) && sl_window_get_info(d.window, &info) == SL_OK;
+    if (d.width == 0 && window)
+        d.width = info.width;
+    if (d.height == 0 && window)
+        d.height = info.height;
+    if (d.framebuffer_scale <= 0)
+        d.framebuffer_scale = window && info.pixel_density > 0 ? info.pixel_density : 1.0f;
+    return u->frame(d);
 }
 
 int sl_ui_handle_event(const sl_ui_event* event) {

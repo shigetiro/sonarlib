@@ -96,13 +96,12 @@ void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool
 }
 
 uint32_t Pacer::records(sl_window_frame_record* out, uint32_t cap) const {
-    if (!out)
-        return 0;
-    const uint64_t count = std::min<uint64_t>({frames_, SL_WINDOW_FRAME_RECORDS, cap});
+    const uint64_t held = std::min<uint64_t>(frames_, SL_WINDOW_FRAME_RECORDS);
+    const uint64_t count = out ? std::min<uint64_t>(held, cap) : 0;
     const uint64_t first = frames_ - count;
     for (uint64_t i = 0; i < count; ++i)
         out[i] = records_[(first + i) % SL_WINDOW_FRAME_RECORDS];
-    return static_cast<uint32_t>(count);
+    return static_cast<uint32_t>(held);
 }
 
 } // namespace sonar

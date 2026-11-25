@@ -61,8 +61,13 @@ typedef struct sl_emu64_stats {
     uint32_t instances; /* recorded by the last task */
 } sl_emu64_stats;
 
-/* Its own materials and textures objects, as emu64_init leaves them. NULL when out of memory. */
-SL_API sl_emu64* sl_emu64_create(uint32_t flags);
+typedef struct sl_emu64_desc {
+    uint32_t flags; /* SL_EMU64_VALIDATE */
+} sl_emu64_desc;
+
+/* Its own materials and textures objects, as emu64_init leaves them. NULL desc means every default. NULL when out of
+   memory. */
+SL_API sl_emu64* sl_emu64_create(const sl_emu64_desc* desc);
 SL_API void sl_emu64_destroy(sl_emu64* emu);
 /* Lists and vertices in [begin, end) are static: the executable's read-only and initialized
    data, and each range emu64_texture_cache_data_entry_set registers. */

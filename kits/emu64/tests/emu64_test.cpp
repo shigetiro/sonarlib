@@ -47,7 +47,11 @@ class Library {
 // An emu64, destroyed before the library stops.
 class Emu {
   public:
-    explicit Emu(uint32_t flags = 0) : emu(sl_emu64_create(flags)) { REQUIRE(emu != nullptr); }
+    explicit Emu(uint32_t flags = 0) : emu(create(flags)) { REQUIRE(emu != nullptr); }
+    static sl_emu64* create(uint32_t flags) {
+        const sl_emu64_desc desc{flags};
+        return sl_emu64_create(&desc);
+    }
     ~Emu() { sl_emu64_destroy(emu); }
     Emu(const Emu&) = delete;
     Emu& operator=(const Emu&) = delete;

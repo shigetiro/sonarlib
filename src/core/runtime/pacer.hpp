@@ -90,8 +90,8 @@ class Pacer {
     // latest timed frame (render_gpu_frame_ns), 0 for none.
     void presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool shown = true, uint64_t gpu_ns = 0);
 
-    // The records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first. Returns how many it
-    // wrote.
+    // Writes the records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first, none for a
+    // null out. Returns how many it holds.
     uint32_t records(sl_window_frame_record* out, uint32_t cap) const;
     uint64_t frame_count() const { return frames_; }
     const Clock& clock() const { return clock_; }

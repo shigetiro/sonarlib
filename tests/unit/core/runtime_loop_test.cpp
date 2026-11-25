@@ -16,7 +16,7 @@ struct Trace {
     struct Entry {
         Kind kind;
         uint64_t time; // pump: now_ns; tick: the tick's deadline; present: present_ns
-        double alpha;
+        float alpha;
     };
     Entry entries[256] = {};
     uint32_t count = 0;
@@ -25,7 +25,7 @@ struct Trace {
     sl_result tick_wait = SL_OK;
     bool stop_in_tick = false;
 
-    void add(Kind kind, uint64_t time, double alpha = 0.0) {
+    void add(Kind kind, uint64_t time, float alpha = 0.0f) {
         if (count < 256)
             entries[count++] = {kind, time, alpha};
     }
@@ -48,7 +48,7 @@ void on_tick(void* user, const sl_tick_info* info) {
     }
 }
 
-void on_present(void* user, double alpha, uint64_t present_ns) {
+void on_present(void* user, float alpha, uint64_t present_ns) {
     static_cast<Trace*>(user)->add(Trace::present, present_ns, alpha);
 }
 
@@ -110,7 +110,7 @@ TEST_CASE("the loop pumps before anything due, then ticks and presents in time o
         const double expected =
             static_cast<double>(e.time - sl_rate_time_ns(tick_rate, begun)) /
             static_cast<double>(sl_rate_time_ns(tick_rate, begun + 1) - sl_rate_time_ns(tick_rate, begun));
-        CHECK_NEAR(e.alpha, expected, 1e-9);
+        CHECK_NEAR(e.alpha, expected, 1e-6); // alpha is a float
         ++presents;
     }
     CHECK_EQ(tick_index, uint64_t{4});
@@ -119,7 +119,7 @@ TEST_CASE("the loop pumps before anything due, then ticks and presents in time o
     CHECK_EQ(sl_tick_next_deadline_ns(), sl_rate_time_ns(tick_rate, 4));
     sl_runtime_stop();
     CHECK_EQ(sl_tick_next_deadline_ns(), UINT64_MAX);
-    CHECK_EQ(sl_clock_alpha(0), 1.0);
+    CHECK_EQ(sl_clock_alpha(0), 1.0f);
 }
 
 TEST_CASE("with interpolation off, each tick is followed by one image at alpha 1") {
@@ -135,7 +135,7 @@ TEST_CASE("with interpolation off, each tick is followed by one image at alpha 1
     for (uint32_t i = 0; i < t.count; i += 2) {
         CHECK_EQ(t.entries[i].kind, Trace::tick);
         CHECK_EQ(t.entries[i + 1].kind, Trace::present);
-        CHECK_EQ(t.entries[i + 1].alpha, 1.0);
+        CHECK_EQ(t.entries[i + 1].alpha, 1.0f);
     }
     sl_runtime_stop();
 }

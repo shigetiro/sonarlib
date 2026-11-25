@@ -11,7 +11,7 @@ int sl_test_os_c(void);
 
 static uint64_t fixed_time(void* user) { return *(const uint64_t*)user; }
 
-static void count_alarm(sl_os_alarm alarm, void* user) {
+static void count_alarm(void* user, sl_os_alarm alarm) {
     (void)alarm;
     ++*(int*)user;
 }

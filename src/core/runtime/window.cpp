@@ -1698,7 +1698,7 @@ void WindowSystem::wait_for_frame(bool wait) {
 float WindowSystem::alpha(sl_window window, uint64_t present_ns) const {
     if (!windows_.get(window))
         return 1.0f;
-    return interpolates(window) ? static_cast<float>(sl_clock_alpha(present_ns)) : 1.0f;
+    return interpolates(window) ? sl_clock_alpha(present_ns) : 1.0f;
 }
 
 sl_result WindowSystem::present(sl_window window, float alpha) {

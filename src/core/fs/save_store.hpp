@@ -73,7 +73,7 @@ class SaveStore {
     sl_result import(const char* name, const void* data, size_t size);
     sl_result load(const char* name, LoadedSave** out, sl_save_info* info);
     sl_result remove(const char* name);
-    sl_result list(int (*fn)(void* user, const char* name), void* user);
+    sl_result list(sl_save_list_fn fn, void* user);
     sl_result export_save(const char* name, void* buffer, size_t capacity, size_t* size);
 
     // For tests: the store's files, to damage them.

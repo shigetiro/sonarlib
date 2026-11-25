@@ -25,7 +25,7 @@ struct LogState {
     fs::PathBuf logs_dir;   // "<data>/logs" while the user directories are mounted
     char stamp[48] = {};    // made once per process, so a file reopened in the same run is the same file
     uint64_t file_from = 0; // the first tail record the file has not had
-    int sink = SL_LOG_MAX_SINKS;
+    sl_log_sink sink{};
     bool started = false;
     bool file_enabled = false;
     bool crash_installed = false;
@@ -161,10 +161,10 @@ void log_start(const sl_init_desc& desc) {
         s.tail.clear();
         s.file_from = 0;
     }
-    s.sink = sl_log_add_sink(sink, &s);
+    const sl_result added = sl_log_add_sink(sink, &s, &s.sink);
     if (!(desc.flags & SL_INIT_NO_CRASH_HANDLER))
         s.crash_installed = crash_install(&s.crash);
-    if (s.sink == SL_LOG_MAX_SINKS)
+    if (added != SL_OK)
         SL_WARN("log", "no free log sink; no log tail or log file this run");
     else
         open_file(s);
@@ -190,9 +190,8 @@ void log_user_dirs(const char* data_dir) {
 
 void log_shutdown() {
     LogState& s = state();
-    if (s.sink != SL_LOG_MAX_SINKS)
-        sl_log_remove_sink(s.sink);
-    s.sink = SL_LOG_MAX_SINKS;
+    sl_log_remove_sink(s.sink);
+    s.sink = sl_log_sink{};
     {
         std::lock_guard lock(s.mutex);
         close_file_locked(s);

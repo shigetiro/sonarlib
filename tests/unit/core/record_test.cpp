@@ -164,9 +164,9 @@ TEST_CASE("a scripted recording replays to the same partitions and settings") {
         REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
         live.run_to(last);
         REQUIRE_EQ(sl_input_record_stop(), SL_OK); // at the next boundary
-        CHECK_EQ(sl_input_record_status(), SL_ERROR_BUSY);
+        CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_ENDING);
         CHECK_EQ(wait_tick(), last + 1);
-        CHECK_EQ(sl_input_record_status(), SL_OK);
+        CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     }
     // The script did what it says, at two retraces a tick: A down in tick 2 (retrace 3) and up in tick 5 (retrace
     // 9); the speed 7 from tick 3 (retrace 5) and 9 from tick 8 (retrace 15).
@@ -246,7 +246,7 @@ TEST_CASE("a stop in a retrace callback keeps that boundary's settings") {
     // Retrace 5's callback runs in tick 5, before boundary 5: the set step, its SETTINGS record, then END.
     while (wait_tick() < 5) {}
     CHECK_EQ(stop.result, SL_OK);
-    CHECK_EQ(sl_input_record_status(), SL_OK);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     CHECK_EQ(session.get(), int64_t{7});
     const uint8_t tail[] = {0x03, 1,   15,  'p', 'o', 'r', 't', '.', 't', 'e', 's',
                             't',  '.', 's', 'p', 'e', 'e', 'd', 1,   '7', 0x00};
@@ -262,9 +262,9 @@ TEST_CASE("a stop the runtime's stop overtakes ends the recording") {
     REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
     CHECK_EQ(wait_tick(), uint64_t{1});
     REQUIRE_EQ(sl_input_record_stop(), SL_OK);
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_BUSY);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_ENDING);
     sl_runtime_stop(); // no boundary comes: the recording ends with the runtime, after tick 1's markers
-    CHECK_EQ(sl_input_record_status(), SL_OK);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     const uint8_t tail[] = {0x01, 0, 0x02, 0, 0x00};
     REQUIRE(sink.bytes.size() > sizeof tail);
     CHECK(std::memcmp(sink.bytes.data() + sink.bytes.size() - sizeof tail, tail, sizeof tail) == 0);
@@ -285,20 +285,20 @@ TEST_CASE("the runtime refuses a script") {
     CHECK_EQ(sl_runtime_start(&rd), SL_OK);
 }
 
-TEST_CASE("sl_input_record_status") {
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_NOT_INITIALIZED);
+TEST_CASE("sl_input_record_get_state") {
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_NONE); // input stopped
     Session session;
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_NONE);
     REQUIRE_EQ(start_runtime(1), SL_OK);
     Sink sink;
     const sl_input_record_desc record = sink.desc();
     REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_BUSY);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_RECORDING);
     CHECK_EQ(wait_tick(), uint64_t{1});
     REQUIRE_EQ(sl_input_record_stop(), SL_OK);
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_BUSY); // ending
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_ENDING);
     CHECK_EQ(wait_tick(), uint64_t{2});
-    CHECK_EQ(sl_input_record_status(), SL_OK);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     sl_runtime_stop();
 
     // A failed write, with the runtime stopped: the stop ends it at once and says so.
@@ -307,7 +307,7 @@ TEST_CASE("sl_input_record_status") {
     const sl_input_record_desc broken = failing.desc();
     REQUIRE_EQ(sl_input_record_start(&broken), SL_OK);
     CHECK_EQ(sl_input_record_stop(), SL_ERROR_IO);
-    CHECK_EQ(sl_input_record_status(), SL_ERROR_IO);
+    CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_FAILED);
 }
 
 TEST_CASE("a replay holds settings and lets them go") {
@@ -324,7 +324,7 @@ TEST_CASE("a replay holds settings and lets them go") {
             CHECK_EQ(wait_tick(), t);
         REQUIRE_EQ(sl_input_record_stop(), SL_OK);
         CHECK_EQ(wait_tick(), uint64_t{6});
-        REQUIRE_EQ(sl_input_record_status(), SL_OK);
+        REQUIRE_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     }
 
     Session session;
@@ -372,7 +372,7 @@ TEST_CASE("a replayed game's system settings change os and store nothing") {
         CHECK_EQ(clock_offset(), int64_t{1000});
         REQUIRE_EQ(sl_input_record_stop(), SL_OK);
         CHECK_EQ(wait_tick(), uint64_t{4});
-        REQUIRE_EQ(sl_input_record_status(), SL_OK);
+        REQUIRE_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
     }
 
     Session session;
@@ -471,9 +471,10 @@ TEST_CASE("a package mismatch is refused") {
         CHECK_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_ERROR_VERSION_MISMATCH); // none
         mount_package(0x1111);
         Warnings warnings;
-        const int index = sl_log_add_sink(&Warnings::sink, &warnings);
+        sl_log_sink logged{};
+        REQUIRE_EQ(sl_log_add_sink(&Warnings::sink, &warnings, &logged), SL_OK);
         CHECK_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
-        sl_log_remove_sink(index);
+        sl_log_remove_sink(logged);
         CHECK(!warnings.any("recorded by"));
         sl_input_replay_stop();
     }
@@ -483,9 +484,10 @@ TEST_CASE("a package mismatch is refused") {
         start_fs();
         mount_package(0x1111);
         Warnings warnings;
-        const int index = sl_log_add_sink(&Warnings::sink, &warnings);
+        sl_log_sink logged{};
+        REQUIRE_EQ(sl_log_add_sink(&Warnings::sink, &warnings, &logged), SL_OK);
         CHECK_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
-        sl_log_remove_sink(index);
+        sl_log_remove_sink(logged);
         CHECK(warnings.any("recorded by one"));
         sl_input_replay_stop();
     }
@@ -539,7 +541,7 @@ TEST_CASE("a recording carries the saves it started from") {
         CHECK_EQ(wait_tick(), uint64_t{2});
         REQUIRE_EQ(sl_input_record_stop(), SL_OK);
         CHECK_EQ(wait_tick(), uint64_t{3});
-        CHECK_EQ(sl_input_record_status(), SL_OK);
+        CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
         CHECK(exported(store, "town") != at_start);
         sl_save_store_close(store);
     }

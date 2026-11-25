@@ -571,7 +571,7 @@ TEST_CASE("the card kit started by the port") {
     // The glue's shutdown leaves the port's kit running, its card in.
     sl_dolphin_sdk_shutdown();
     char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
-    CHECK_EQ(sl_memcard_get_card(0, name), READY);
+    CHECK_EQ(sl_memcard_get_card(0, name, sizeof name), READY);
     CHECK_EQ(std::string(name), std::string("port-card"));
     CHECK_EQ(CARDGetResultCode(0), FATAL);
 }

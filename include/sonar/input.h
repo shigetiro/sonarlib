@@ -538,14 +538,20 @@ typedef struct sl_input_record_desc {
    is written then. Game side. */
 SL_API sl_result sl_input_record_start(const sl_input_record_desc* desc);
 /* Ends the recording. While the runtime runs, returns SL_OK and ends it at the next tick boundary, after that
-   boundary's settings, as a stop in a retrace callback needs (sl_input_record_status says when it has ended);
+   boundary's settings, as a stop in a retrace callback needs (sl_input_record_get_state says when it has ended);
    when the runtime stops first, it ends there, with no boundary's settings after the last. Otherwise ends it at
    once and flushes it: SL_ERROR_IO when a write failed. SL_ERROR_NOT_FOUND when not recording. Game side. */
 SL_API sl_result sl_input_record_stop(void);
-/* SL_ERROR_NOT_FOUND when nothing has been recorded since sl_input_init, SL_ERROR_BUSY while recording or ending,
-   SL_OK when the last recording ended with every write done, SL_ERROR_IO when one failed. SL_ERROR_NOT_INITIALIZED
-   while input is stopped. Any thread. */
-SL_API sl_result sl_input_record_status(void);
+typedef enum sl_input_record_state {
+    SL_INPUT_RECORD_NONE = 0, /* nothing recorded since sl_input_init, or input is stopped */
+    SL_INPUT_RECORD_RECORDING = 1,
+    SL_INPUT_RECORD_ENDING = 2, /* stopped, and ending at the next tick boundary */
+    SL_INPUT_RECORD_DONE = 3,   /* the last recording ended with every write done */
+    SL_INPUT_RECORD_FAILED = 4  /* the last recording ended and a write failed */
+} sl_input_record_state;
+
+/* Where the latest recording is. Any thread. */
+SL_API sl_input_record_state sl_input_record_get_state(void);
 
 #define SL_INPUT_REPLAY_NAME_SIZE 64
 #define SL_INPUT_REPLAY_BUILD_ID_SIZE 32
@@ -554,18 +560,18 @@ SL_API sl_result sl_input_record_status(void);
 typedef struct sl_input_replay_info {
     uint32_t version;
     uint32_t port_count;
-    int has_program;                     /* the fields to build_id_size are zero without */
+    int32_t has_program;                 /* the fields to build_id_size are zero without */
     uint32_t library_version;            /* sl_get_version of the library that recorded it */
     char app[SL_INPUT_REPLAY_NAME_SIZE]; /* NUL-terminated */
     char port_version[SL_INPUT_REPLAY_NAME_SIZE];
     char package_version[SL_INPUT_REPLAY_NAME_SIZE];
     uint8_t build_id[SL_INPUT_REPLAY_BUILD_ID_SIZE];
     uint32_t build_id_size; /* 0 when the build had none */
-    int has_calendar;
+    int32_t has_calendar;
     sl_os_calendar calendar; /* the calendar os started at */
     const void* port_data;   /* into the recording's bytes, NULL without */
     size_t port_data_size;
-    int has_saves;       /* the recording carries a save store's saves, perhaps none */
+    int32_t has_saves;   /* the recording carries a save store's saves, perhaps none */
     uint32_t save_count; /* 0 without */
 } sl_input_replay_info;
 

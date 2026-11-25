@@ -154,8 +154,8 @@ typedef struct sl_setting_info {
        when a pending change applies. */
     int64_t target_int;
     double target_float;
-    int pending;    /* nonzero while a change waits for its tick boundary or presented frame */
-    int overridden; /* nonzero while a command-line override is in effect */
+    int32_t pending;    /* nonzero while a change waits for its tick boundary or presented frame */
+    int32_t overridden; /* nonzero while a command-line override is in effect */
 } sl_setting_info;
 
 /* SL_ERROR_INVALID_ARGUMENT for an invalid handle or a NULL info. Any thread. */

@@ -218,7 +218,10 @@ TEST_CASE("kit emu64 new: tasks make no call to the global operator new outside 
         Library library;
         calls = 0;
         sl_emu64* emu = nullptr;
-        kit([&] { emu = sl_emu64_create(flags); });
+        kit([&] {
+            const sl_emu64_desc desc{flags};
+            emu = sl_emu64_create(&desc);
+        });
         REQUIRE(emu != nullptr);
 
         const N64Mtx pp = n64(pp_rows), a = n64(a_rows), b = n64(b_rows);

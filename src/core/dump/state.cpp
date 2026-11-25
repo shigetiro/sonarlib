@@ -63,7 +63,7 @@ void state_tick_boundary(uint64_t tick) {
     const Entry* entry = registry.first;
     for (uint32_t i = 0; i < count; ++i) {
         if (entry->hash)
-            entry->hash(&hasher, entry->user);
+            entry->hash(entry->user, &hasher);
         else
             sl_hash_update(&hasher.state, entry->data, entry->size);
         entry = entry->next.load(std::memory_order_relaxed);
@@ -78,7 +78,7 @@ void state_tick_boundary(uint64_t tick) {
         user = registry.listener_user;
     }
     if (listener)
-        listener(tick, hash, user);
+        listener(user, tick, hash);
 }
 
 void state_shutdown() {

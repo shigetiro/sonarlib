@@ -1607,8 +1607,8 @@ TEST_CASE("the debug log names an unexplained snap") {
         }
     } lines;
     sl_log_set_console(0);
-    const int sink = sl_log_add_sink(&Lines::sink, &lines);
-    REQUIRE(sink < SL_LOG_MAX_SINKS);
+    sl_log_sink sink{};
+    REQUIRE_EQ(sl_log_add_sink(&Lines::sink, &lines, &sink), SL_OK);
     const sl_mesh mesh = make_mesh();
     const sl_material material = make_material();
     const uint64_t id = SL_ID(5, 0);

@@ -581,9 +581,9 @@ sl_result sl_input_record_stop(void) {
     return input ? input->record_stop(sl_runtime_is_running() != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
-sl_result sl_input_record_status(void) {
+sl_input_record_state sl_input_record_get_state(void) {
     Use input;
-    return input ? input->record_status() : SL_ERROR_NOT_INITIALIZED;
+    return input ? input->record_state() : SL_INPUT_RECORD_NONE;
 }
 
 sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out) {

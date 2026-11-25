@@ -78,7 +78,8 @@ struct sl_emu64 {
     void* memory_user = nullptr;
 };
 
-sl_emu64* sl_emu64_create(uint32_t flags) {
+sl_emu64* sl_emu64_create(const sl_emu64_desc* desc) {
+    const uint32_t flags = desc ? desc->flags : 0;
     sl_emu64* emu = sonar::mem_new<sl_emu64>(flags);
     if (!emu)
         return nullptr;

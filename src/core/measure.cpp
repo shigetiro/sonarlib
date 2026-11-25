@@ -269,7 +269,7 @@ sl_result sl_measure_serve(void) {
         uint64_t present_ns = 0, gpu_ns = 0;
         sl_render_stats after{};
         for (uint64_t j = from; j < to; ++j) {
-            const float alpha = displayed ? static_cast<float>(sl_clock_alpha(display_time(m, j))) : 1.0f;
+            const float alpha = displayed ? sl_clock_alpha(display_time(m, j)) : 1.0f;
             sl_render_stats before{};
             sl_render_get_stats(&before);
             const uint64_t start = sl_time_now_ns();

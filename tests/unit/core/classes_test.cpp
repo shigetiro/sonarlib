@@ -125,7 +125,7 @@ class Scene {
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
         sl_log_set_console(0);
         sl_log_set_level("render", SL_LOG_INFO);
-        sink_ = sl_log_add_sink(&Lines::sink, &lines);
+        REQUIRE_EQ(sl_log_add_sink(&Lines::sink, &lines, &sink_), SL_OK);
         sl_render_desc desc{};
         desc.flags = SL_RENDER_HASH_FRAMES;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
@@ -149,7 +149,7 @@ class Scene {
 
   private:
     sonar::test::TempDir dir_;
-    int sink_ = SL_LOG_MAX_SINKS;
+    sl_log_sink sink_{};
 };
 
 // ---- Meshes, materials, textures and views --------------------------------------------------------------------

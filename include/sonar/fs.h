@@ -134,7 +134,7 @@ SL_API sl_result sl_fs_unmount(sl_mount mount);
 
 typedef struct sl_file_info {
     uint64_t size;
-    uint32_t is_directory;
+    int32_t is_directory; /* nonzero for a directory */
 } sl_file_info;
 
 /* Opens a file. SL_ERROR_NOT_FOUND when no layer has it, SL_ERROR_INVALID_ARGUMENT when the path names a
@@ -180,11 +180,11 @@ typedef struct sl_read_result {
     /* Time-source nanoseconds at submission and at delivery; virtual time in deterministic mode. */
     uint64_t submit_time_ns;
     uint64_t complete_time_ns;
-    void* user;
 } sl_read_result;
 
-/* Receives a completion at its delivery point. The read is released when the callback returns. */
-typedef void (*sl_read_request_fn)(const sl_read_result* result);
+/* Receives a completion at its delivery point, with the desc's `user`. The read is released when the callback
+   returns. */
+typedef void (*sl_read_request_fn)(void* user, const sl_read_result* result);
 
 typedef struct sl_read_desc {
     sl_file file;
@@ -320,9 +320,11 @@ SL_API sl_result sl_save_write(sl_save_store store, const sl_save_write_desc* de
 SL_API sl_result sl_save_load(sl_save_store store, const char* name, sl_save* out, sl_save_info* info);
 /* Removes a save with its backups. Any thread. */
 SL_API sl_result sl_save_remove(sl_save_store store, const char* name);
-/* Calls fn for each save name in byte-wise order. Return nonzero to stop. Any thread; fn must not call into the
-   same store. */
-SL_API sl_result sl_save_list(sl_save_store store, int (*fn)(void* user, const char* name), void* user);
+/* Receives one save's name; returns nonzero to stop the listing. */
+typedef int (*sl_save_list_fn)(void* user, const char* name);
+
+/* Calls fn for each save name in byte-wise order. Any thread; fn must not call into the same store. */
+SL_API sl_result sl_save_list(sl_save_store store, sl_save_list_fn fn, void* user);
 
 /* The container bytes of a save's newest good copy, for replays and copying between stores. Writes at most
    `capacity` bytes; *size receives the full size. SL_ERROR_INVALID_ARGUMENT when the buffer is too small (a NULL

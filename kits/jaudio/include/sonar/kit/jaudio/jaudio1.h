@@ -231,8 +231,8 @@ typedef struct sl_jaudio_file_desc {
    is not empty, whose contents are unknown; a pointer of 0 the engine follows; a structure past the data's end,
    overlapping another, or reached as two kinds; a vector with no end triple, or a 0xD whose triple is past its
    end; and a count below 0. */
-SL_API sl_result sl_jaudio_ibnk_layout(sl_jaudio_file_desc* desc, size_t* image_size);
-SL_API sl_result sl_jaudio_wsys_layout(sl_jaudio_file_desc* desc, size_t* image_size);
+SL_API sl_result sl_jaudio_ibnk_layout(const sl_jaudio_file_desc* desc, size_t* image_size);
+SL_API sl_result sl_jaudio_wsys_layout(const sl_jaudio_file_desc* desc, size_t* image_size);
 
 SL_EXTERN_C_END
 

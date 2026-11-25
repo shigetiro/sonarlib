@@ -187,7 +187,7 @@ sl_result sl_save_remove(sl_save_store store, const char* name) {
     return with_store(store, [&](SaveStore& s) { return s.remove(name); });
 }
 
-sl_result sl_save_list(sl_save_store store, int (*fn)(void* user, const char* name), void* user) {
+sl_result sl_save_list(sl_save_store store, sl_save_list_fn fn, void* user) {
     return with_store(store, [&](SaveStore& s) { return s.list(fn, user); });
 }
 

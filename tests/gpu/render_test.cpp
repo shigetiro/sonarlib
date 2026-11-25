@@ -5616,8 +5616,8 @@ namespace {
 // Counts the render module's warnings that hold each of two texts, with the console quiet meanwhile.
 class SpecialWarnings {
   public:
-    SpecialWarnings(const char* first, const char* second)
-        : filter_{{first, second}, {0, 0}}, sink_(sl_log_add_sink(on_record, &filter_)) {
+    SpecialWarnings(const char* first, const char* second) : filter_{{first, second}, {0, 0}} {
+        REQUIRE_EQ(sl_log_add_sink(on_record, &filter_, &sink_), SL_OK);
         sl_log_set_console(0);
     }
     ~SpecialWarnings() {
@@ -5642,7 +5642,7 @@ class SpecialWarnings {
                 ++filter.counts[t];
     }
     Filter filter_;
-    int sink_;
+    sl_log_sink sink_{};
 };
 
 } // namespace

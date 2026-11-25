@@ -50,7 +50,7 @@ bool header_from_format(const sl_card_format_desc& format, sonar::card::Header& 
 }
 
 // Reads the card from the store as an insert shows it.
-int32_t load_card(sl_save_store store, const char* name, Card& card) {
+sl_memcard_result load_card(sl_save_store store, const char* name, Card& card) {
     switch (sonar::card::read_header(store, name, &card.header)) {
     case HeaderRead::ok: break;
     case HeaderRead::missing: return SL_MEMCARD_NO_CARD;
@@ -68,7 +68,7 @@ int32_t load_card(sl_save_store store, const char* name, Card& card) {
 
 // The check before a card is written whole, under the kit's lock: whether a slot holds it, and whether it exists,
 // which only SL_MEMCARD_STORE_REPLACE allows. *exists is set when it does.
-int32_t check_whole(sl_save_store store, const char* card, uint32_t flags, bool* exists) {
+sl_memcard_result check_whole(sl_save_store store, const char* card, uint32_t flags, bool* exists) {
     if (sonar::card::memcard_holds(store, card))
         return SL_MEMCARD_BUSY;
     sonar::card::Header header;
@@ -84,7 +84,7 @@ int32_t check_whole(sl_save_store store, const char* card, uint32_t flags, bool*
 // Writes a card whole, its header and the files `with` has: for a new card, after removing the file saves a
 // cut-short remove left under its name, and over an existing card, before removing every file save of it the new
 // card does not have.
-int32_t write_whole(sl_save_store store, const char* card, const Card& with, bool exists) {
+sl_memcard_result write_whole(sl_save_store store, const char* card, const Card& with, bool exists) {
     sonar::Vector<uint32_t> old_slots;
     if (!sonar::card::list_file_saves(store, card, old_slots))
         return SL_MEMCARD_IO_ERROR;
@@ -111,7 +111,7 @@ int32_t write_whole(sl_save_store store, const char* card, const Card& with, boo
 
 // Reads every file of an opened image into `card`: SL_MEMCARD_BROKEN, logged, for a file that cannot be read or a
 // second file of one name.
-int32_t read_image_files(const char* name, const sl_card_image& image, Card& card) {
+sl_memcard_result read_image_files(const char* name, const sl_card_image& image, Card& card) {
     for (uint32_t slot = 0; slot < SL_CARD_MAX_FILES; ++slot) {
         sl_card_dir_entry entry;
         if (sl_card_image_entry(&image, slot, &entry) != SL_CARD_OK)
@@ -140,7 +140,7 @@ int32_t read_image_files(const char* name, const sl_card_image& image, Card& car
 
 // The slot a GCI's file goes to on the card, with the checks the kit makes at create: a file of its name
 // (SL_MEMCARD_EXIST unless replaced), the directory, then the space.
-int32_t place_file(const Card& card, const sl_card_dir_entry& entry, uint32_t flags, uint32_t* slot) {
+sl_memcard_result place_file(const Card& card, const sl_card_dir_entry& entry, uint32_t flags, uint32_t* slot) {
     uint32_t used = card.used_blocks;
     uint32_t at = SL_CARD_MAX_FILES;
     for (uint32_t i = 0; i < SL_CARD_MAX_FILES && at == SL_CARD_MAX_FILES; ++i)
@@ -166,7 +166,8 @@ int32_t place_file(const Card& card, const sl_card_dir_entry& entry, uint32_t fl
 // Reads `count` GCIs into `card`, whose header is set, at slots 0 up in order, with the checks an add of each makes
 // in turn: SL_MEMCARD_BROKEN, logged, for a damaged one, then a file of its name (SL_MEMCARD_EXIST), the directory,
 // and the space.
-int32_t read_gcis(const char* name, const void* const* gcis, const size_t* sizes, uint32_t count, Card& card) {
+sl_memcard_result read_gcis(const char* name, const void* const* gcis, const size_t* sizes, uint32_t count,
+                            Card& card) {
     for (uint32_t i = 0; i < count; ++i) {
         if (!gcis[i])
             return SL_MEMCARD_FATAL_ERROR;
@@ -176,7 +177,7 @@ int32_t read_gcis(const char* name, const void* const* gcis, const size_t* sizes
             return SL_MEMCARD_BROKEN;
         }
         uint32_t slot = 0;
-        if (const int32_t r = place_file(card, entry, 0, &slot); r != SL_MEMCARD_READY)
+        if (const sl_memcard_result r = place_file(card, entry, 0, &slot); r != SL_MEMCARD_READY)
             return r;
         sonar::card::StoredFile& f = card.files[slot];
         if (!f.gci.resize(sizes[i]))
@@ -200,7 +201,7 @@ void sl_memcard_store_new_serial(const char* card, uint64_t format_time, uint8_t
         sonar::card::new_serial(card, format_time, serial);
 }
 
-int32_t sl_memcard_store_cards(sl_save_store store, int (*fn)(void* user, const char* card), void* user) {
+sl_memcard_result sl_memcard_store_cards(sl_save_store store, sl_memcard_store_cards_fn fn, void* user) {
     if (store.id == 0 || !fn)
         return SL_MEMCARD_FATAL_ERROR;
     // The names first, since the listing's callback may not read the store.
@@ -240,14 +241,14 @@ int32_t sl_memcard_store_cards(sl_save_store store, int (*fn)(void* user, const 
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_info(sl_save_store store, const char* card, sl_card_image_info* out) {
+sl_memcard_result sl_memcard_store_info(sl_save_store store, const char* card, sl_card_image_info* out) {
     if (!valid_card(store, card) || !out)
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
     if (!held.card)
         return SL_MEMCARD_FATAL_ERROR;
     const Card& c = *held.card;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     sl_card_image_info info{};
     std::memcpy(info.serial, c.header.serial, sizeof info.serial);
@@ -262,16 +263,14 @@ int32_t sl_memcard_store_info(sl_save_store store, const char* card, sl_card_ima
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_files(sl_save_store store, const char* card,
-                               int (*fn)(void* user, uint32_t file_no, const sl_card_dir_entry* entry, const void* gci,
-                                         size_t size),
-                               void* user) {
+sl_memcard_result sl_memcard_store_files(sl_save_store store, const char* card, sl_memcard_store_files_fn fn,
+                                         void* user) {
     if (!valid_card(store, card) || !fn)
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
     if (!held.card)
         return SL_MEMCARD_FATAL_ERROR;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     for (uint32_t file_no = 0; file_no < SL_CARD_MAX_FILES; ++file_no) {
         const sonar::card::StoredFile& f = held.card->files[file_no];
@@ -281,8 +280,8 @@ int32_t sl_memcard_store_files(sl_save_store store, const char* card,
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_create(sl_save_store store, const char* card, const sl_card_format_desc* format,
-                                uint32_t flags) {
+sl_memcard_result sl_memcard_store_create(sl_save_store store, const char* card, const sl_card_format_desc* format,
+                                          uint32_t flags) {
     if (!valid_card(store, card) || !format || !valid_flags(flags))
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
@@ -290,13 +289,13 @@ int32_t sl_memcard_store_create(sl_save_store store, const char* card, const sl_
         return SL_MEMCARD_FATAL_ERROR;
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     bool exists = false;
-    if (const int32_t r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
         return r;
     return write_whole(store, card, *held.card, exists);
 }
 
-int32_t sl_memcard_store_import_image(sl_save_store store, const char* card, const void* image, size_t size,
-                                      uint32_t flags) {
+sl_memcard_result sl_memcard_store_import_image(sl_save_store store, const char* card, const void* image, size_t size,
+                                                uint32_t flags) {
     if (!valid_card(store, card) || !image || !valid_flags(flags))
         return SL_MEMCARD_FATAL_ERROR;
     sl_card_image opened;
@@ -312,40 +311,41 @@ int32_t sl_memcard_store_import_image(sl_save_store store, const char* card, con
     header.device_id = opened.info.device_id;
     header.size_mbits = opened.info.size_mbits;
     header.encoding = opened.info.encoding;
-    if (const int32_t r = read_image_files(card, opened, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = read_image_files(card, opened, *held.card); r != SL_MEMCARD_READY)
         return r;
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     bool exists = false;
-    if (const int32_t r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
         return r;
     return write_whole(store, card, *held.card, exists);
 }
 
-int32_t sl_memcard_store_import_gcis(sl_save_store store, const char* card, const sl_card_format_desc* format,
-                                     const void* const* gcis, const size_t* sizes, uint32_t count, uint32_t flags) {
+sl_memcard_result sl_memcard_store_import_gcis(sl_save_store store, const char* card, const sl_card_format_desc* format,
+                                               const void* const* gcis, const size_t* sizes, uint32_t count,
+                                               uint32_t flags) {
     if (!valid_card(store, card) || !format || (count != 0 && (!gcis || !sizes)) || !valid_flags(flags))
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
     if (!held.card || !header_from_format(*format, held.card->header))
         return SL_MEMCARD_FATAL_ERROR;
-    if (const int32_t r = read_gcis(card, gcis, sizes, count, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = read_gcis(card, gcis, sizes, count, *held.card); r != SL_MEMCARD_READY)
         return r;
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     bool exists = false;
-    if (const int32_t r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = check_whole(store, card, flags, &exists); r != SL_MEMCARD_READY)
         return r;
     return write_whole(store, card, *held.card, exists);
 }
 
-int32_t sl_memcard_store_export_image(sl_save_store store, const char* card, void* buffer, size_t capacity,
-                                      size_t* size) {
+sl_memcard_result sl_memcard_store_export_image(sl_save_store store, const char* card, void* buffer, size_t capacity,
+                                                size_t* size) {
     if (!valid_card(store, card) || !size)
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
     if (!held.card)
         return SL_MEMCARD_FATAL_ERROR;
     const Card& c = *held.card;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     *size = size_t{c.header.size_mbits} * SL_CARD_MBIT_BYTES;
     if (!buffer)
@@ -370,8 +370,8 @@ int32_t sl_memcard_store_export_image(sl_save_store store, const char* card, voi
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_add_gci(sl_save_store store, const char* card, const void* gci, size_t size, uint32_t flags,
-                                 uint32_t* file_no) {
+sl_memcard_result sl_memcard_store_add_gci(sl_save_store store, const char* card, const void* gci, size_t size,
+                                           uint32_t flags, uint32_t* file_no) {
     if (!valid_card(store, card) || !gci || !valid_flags(flags))
         return SL_MEMCARD_FATAL_ERROR;
     sl_card_dir_entry entry;
@@ -385,10 +385,10 @@ int32_t sl_memcard_store_add_gci(sl_save_store store, const char* card, const vo
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     if (sonar::card::memcard_holds(store, card))
         return SL_MEMCARD_BUSY;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     uint32_t slot = 0;
-    if (const int32_t r = place_file(*held.card, entry, flags, &slot); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = place_file(*held.card, entry, flags, &slot); r != SL_MEMCARD_READY)
         return r;
     if (!sonar::card::write_file(store, card, slot, entry, gci, size))
         return SL_MEMCARD_IO_ERROR;
@@ -397,14 +397,14 @@ int32_t sl_memcard_store_add_gci(sl_save_store store, const char* card, const vo
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_get_gci(sl_save_store store, const char* card, uint32_t file_no, void* buffer, size_t capacity,
-                                 size_t* size) {
+sl_memcard_result sl_memcard_store_get_gci(sl_save_store store, const char* card, uint32_t file_no, void* buffer,
+                                           size_t capacity, size_t* size) {
     if (!valid_card(store, card) || file_no >= SL_CARD_MAX_FILES || !size)
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
     if (!held.card)
         return SL_MEMCARD_FATAL_ERROR;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     const sonar::card::StoredFile& f = held.card->files[file_no];
     if (!f.used)
@@ -418,7 +418,7 @@ int32_t sl_memcard_store_get_gci(sl_save_store store, const char* card, uint32_t
     return SL_MEMCARD_READY;
 }
 
-int32_t sl_memcard_store_remove_file(sl_save_store store, const char* card, uint32_t file_no) {
+sl_memcard_result sl_memcard_store_remove_file(sl_save_store store, const char* card, uint32_t file_no) {
     if (!valid_card(store, card) || file_no >= SL_CARD_MAX_FILES)
         return SL_MEMCARD_FATAL_ERROR;
     HeldCard held;
@@ -427,14 +427,14 @@ int32_t sl_memcard_store_remove_file(sl_save_store store, const char* card, uint
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     if (sonar::card::memcard_holds(store, card))
         return SL_MEMCARD_BUSY;
-    if (const int32_t r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
+    if (const sl_memcard_result r = load_card(store, card, *held.card); r != SL_MEMCARD_READY)
         return r;
     if (!held.card->files[file_no].used)
         return SL_MEMCARD_NO_FILE;
     return sonar::card::remove_file_save(store, card, file_no) ? SL_MEMCARD_READY : SL_MEMCARD_IO_ERROR;
 }
 
-int32_t sl_memcard_store_remove(sl_save_store store, const char* card) {
+sl_memcard_result sl_memcard_store_remove(sl_save_store store, const char* card) {
     if (!valid_card(store, card))
         return SL_MEMCARD_FATAL_ERROR;
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();

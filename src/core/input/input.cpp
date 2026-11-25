@@ -586,13 +586,13 @@ sl_result Input::record_stop(bool at_boundary) {
     return ok ? SL_OK : SL_ERROR_IO;
 }
 
-sl_result Input::record_status() const {
+sl_input_record_state Input::record_state() const {
     switch (record_status_.load(std::memory_order_acquire)) {
-    case record_running:
-    case record_ending: return SL_ERROR_BUSY;
-    case record_ok: return SL_OK;
-    case record_failed: return SL_ERROR_IO;
-    default: return SL_ERROR_NOT_FOUND;
+    case record_running: return SL_INPUT_RECORD_RECORDING;
+    case record_ending: return SL_INPUT_RECORD_ENDING;
+    case record_ok: return SL_INPUT_RECORD_DONE;
+    case record_failed: return SL_INPUT_RECORD_FAILED;
+    default: return SL_INPUT_RECORD_NONE;
     }
 }
 

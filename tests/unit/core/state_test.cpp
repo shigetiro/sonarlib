@@ -43,7 +43,7 @@ void reset_state() {
     actor = {7, 1.5f, nullptr, 30};
 }
 
-void hash_actor(sl_state_hasher* hasher, void* user) {
+void hash_actor(void* user, sl_state_hasher* hasher) {
     const Actor& a = *static_cast<const Actor*>(user);
     sl_state_hash_bytes(hasher, &a.id, sizeof a.id);
     sl_state_hash_bytes(hasher, &a.x, sizeof a.x);
@@ -87,7 +87,7 @@ struct Listener {
     std::vector<Call> calls;
     uint64_t change_at = UINT64_MAX;
 
-    static void record(uint64_t tick, uint64_t hash, void* user) {
+    static void record(void* user, uint64_t tick, uint64_t hash) {
         Listener& self = *static_cast<Listener*>(user);
         self.calls.push_back({tick, hash, sl_state_get_hash()});
         if (tick == self.change_at)

@@ -34,7 +34,7 @@ struct Completion {
     bool in_interrupt;
 };
 
-void record(void* user, uint32_t slot, int32_t result) {
+void record(void* user, uint32_t slot, sl_memcard_result result) {
     static_cast<std::vector<Completion>*>(user)->push_back({slot, result, sl_os_is_irq_active() != 0});
 }
 
@@ -353,6 +353,18 @@ TEST_CASE("a new card is formatted into the store, probed, mounted and measured"
     CHECK_EQ(files, 127u);
     CHECK_EQ(sl_memcard_unmount(0), SL_MEMCARD_READY);
     CHECK_EQ(sl_memcard_free_space(0, nullptr, nullptr), SL_MEMCARD_NO_CARD);
+
+    // The card's name, into a buffer that fits every name.
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1] = "x";
+    CHECK_EQ(sl_memcard_get_card(0, name, sizeof name), SL_MEMCARD_READY);
+    CHECK_EQ(std::string(name), "card-a");
+    CHECK_EQ(sl_memcard_get_card(1, name, sizeof name), SL_MEMCARD_NO_CARD);
+    CHECK_EQ(std::string(name), "");
+    name[0] = 'x';
+    CHECK_EQ(sl_memcard_get_card(0, name, sizeof name - 1), SL_MEMCARD_FATAL_ERROR);
+    CHECK_EQ(name[0], '\0');
+    CHECK_EQ(sl_memcard_get_card(0, nullptr, sizeof name), SL_MEMCARD_FATAL_ERROR);
+    CHECK_EQ(sl_memcard_get_card(0, name, 0), SL_MEMCARD_FATAL_ERROR);
 
     sl_memcard_card_desc big{"card-b", 128};
     REQUIRE_EQ(sl_memcard_insert(1, &big), SL_OK);
@@ -1249,7 +1261,7 @@ void capture_card(void* user, const sl_log_record* record) {
 // at start().
 struct Slots {
     Slots(const char* default_a, const char* default_b, int32_t deterministic = 1) {
-        sink = sl_log_add_sink(capture_card, &warnings);
+        REQUIRE_EQ(sl_log_add_sink(capture_card, &warnings, &sink), SL_OK);
         sl_log_set_console(0);
         sl_init_desc init{};
         init.log_level = SL_LOG_OFF;
@@ -1310,7 +1322,7 @@ struct Slots {
     // The slot's card, or "" for none.
     std::string card(uint32_t slot) {
         char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
-        const int32_t result = sl_memcard_get_card(slot, name);
+        const sl_memcard_result result = sl_memcard_get_card(slot, name, sizeof name);
         CHECK_EQ(result, name[0] ? SL_MEMCARD_READY : SL_MEMCARD_NO_CARD);
         return name;
     }
@@ -1340,7 +1352,7 @@ struct Slots {
     }
 
     std::vector<std::string> warnings;
-    int sink = 0;
+    sl_log_sink sink{};
     sl_os_thread self{};
     sl_save_store store{0};
     bool initialized = false;
@@ -1463,7 +1475,7 @@ namespace {
 // Slot A's card at each settings change, from a watch added after the kit's.
 void see_slot_a(void* user, sl_setting) {
     char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
-    (void)sl_memcard_get_card(0, name);
+    (void)sl_memcard_get_card(0, name, sizeof name);
     static_cast<std::vector<std::string>*>(user)->push_back(name);
 }
 

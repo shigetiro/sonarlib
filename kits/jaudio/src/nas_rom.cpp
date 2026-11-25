@@ -351,7 +351,7 @@ class Bank {
     std::map<uint32_t, Item> items_;
 };
 
-sl_result failed(sl_jaudio_nas_rom_desc* desc, const std::string& error) {
+sl_result failed(const sl_jaudio_nas_rom_desc* desc, const std::string& error) {
     if (desc->error != nullptr && desc->error_size != 0) {
         const size_t length = std::min(error.size(), desc->error_size - 1);
         std::memcpy(desc->error, error.data(), length);
@@ -362,7 +362,7 @@ sl_result failed(sl_jaudio_nas_rom_desc* desc, const std::string& error) {
 
 } // namespace
 
-sl_result sl_jaudio_nas_rom_layout(sl_jaudio_nas_rom_desc* desc, size_t* image_size) {
+sl_result sl_jaudio_nas_rom_layout(const sl_jaudio_nas_rom_desc* desc, size_t* image_size) {
     if (desc == nullptr || image_size == nullptr || desc->rom == nullptr || desc->data == nullptr ||
         desc->bank_region >= desc->data_count || (desc->banks == nullptr && desc->bank_count != 0) ||
         desc->image == nullptr || desc->image_capacity < desc->rom_size ||

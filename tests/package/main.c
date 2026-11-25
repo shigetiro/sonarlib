@@ -54,7 +54,7 @@ int main(void) {
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
-    sl_emu64* emu = sl_emu64_create(0);
+    sl_emu64* emu = sl_emu64_create(NULL);
     sl_emu64_stats emu_stats;
     failed = failed || emu == NULL;
     if (emu != NULL) {
@@ -65,7 +65,8 @@ int main(void) {
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;
-    sl_jsys_j2d* j2d = sl_jsys_j2d_create(640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER);
+    const sl_jsys_j2d_desc j2d_desc = {640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER};
+    sl_jsys_j2d* j2d = sl_jsys_j2d_create(&j2d_desc);
     sl_frame* frame = sl_frame_begin();
     static const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
     static const sl_jsys_j2d_vertex corners[4] = {{0}};

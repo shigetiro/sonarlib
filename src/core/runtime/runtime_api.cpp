@@ -353,10 +353,10 @@ sl_result run_window_loop(State& s, const sl_loop_desc& desc) {
                 return SL_ERROR_INVALID_ARGUMENT; // the window was destroyed
             continue;
         }
-        const double alpha = window_interpolates(desc.window) ? s.runtime.alpha(frame_ns) : 1.0;
+        const float alpha = window_interpolates(desc.window) ? static_cast<float>(s.runtime.alpha(frame_ns)) : 1.0f;
         desc.present(desc.user, alpha, frame_ns);
         frame_ns = 0;
-        (void)sl_window_present(desc.window, static_cast<float>(alpha));
+        (void)sl_window_present(desc.window, alpha);
     }
     return SL_OK;
 }
@@ -384,11 +384,11 @@ sl_result run_loop(State& s, const sl_loop_desc& desc) {
             const sl_tick_info info = to_info(tick);
             desc.tick(desc.user, &info);
             if (desc.present && !paced && !desc.uncapped)
-                desc.present(desc.user, 1.0, s.runtime.now());
+                desc.present(desc.user, 1.0f, s.runtime.now());
             continue;
         }
         const uint64_t now = s.runtime.now();
-        desc.present(desc.user, s.runtime.alpha(now), now);
+        desc.present(desc.user, static_cast<float>(s.runtime.alpha(now)), now);
         if (paced)
             present_at = next_present(desc.present_rate, base, now);
     }
@@ -566,9 +566,9 @@ void sl_clock_resume(void) { state().runtime.resume(); }
 
 int sl_clock_is_paused(void) { return state().runtime.paused() ? 1 : 0; }
 
-double sl_clock_alpha(uint64_t present_ns) {
+float sl_clock_alpha(uint64_t present_ns) {
     const Runtime& runtime = state().runtime;
-    return runtime.running() ? runtime.alpha(present_ns) : 1.0;
+    return runtime.running() ? static_cast<float>(runtime.alpha(present_ns)) : 1.0f;
 }
 
 uint64_t sl_tick_next_deadline_ns(void) { return state().runtime.next_tick_deadline(); }

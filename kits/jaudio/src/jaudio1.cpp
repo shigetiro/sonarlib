@@ -694,7 +694,7 @@ class File {
     std::vector<uint32_t> relocated_; // the console offsets of the pointers the engine relocates
 };
 
-sl_result failed(sl_jaudio_file_desc* desc, const char* file, const std::string& error) {
+sl_result failed(const sl_jaudio_file_desc* desc, const char* file, const std::string& error) {
     if (desc->error != nullptr && desc->error_size != 0) {
         const std::string text = std::string(file) + " " + error;
         const size_t length = std::min(text.size(), desc->error_size - 1);
@@ -704,7 +704,7 @@ sl_result failed(sl_jaudio_file_desc* desc, const char* file, const std::string&
     return SL_ERROR_IO;
 }
 
-sl_result layout(sl_jaudio_file_desc* desc, size_t* image_size, bool bank) {
+sl_result layout(const sl_jaudio_file_desc* desc, size_t* image_size, bool bank) {
     if (desc == nullptr || image_size == nullptr || desc->data == nullptr || desc->size > UINT32_MAX)
         return SL_ERROR_INVALID_ARGUMENT;
     if (desc->error != nullptr && desc->error_size != 0)
@@ -727,10 +727,10 @@ sl_result layout(sl_jaudio_file_desc* desc, size_t* image_size, bool bank) {
 
 } // namespace
 
-sl_result sl_jaudio_ibnk_layout(sl_jaudio_file_desc* desc, size_t* image_size) {
+sl_result sl_jaudio_ibnk_layout(const sl_jaudio_file_desc* desc, size_t* image_size) {
     return layout(desc, image_size, true);
 }
 
-sl_result sl_jaudio_wsys_layout(sl_jaudio_file_desc* desc, size_t* image_size) {
+sl_result sl_jaudio_wsys_layout(const sl_jaudio_file_desc* desc, size_t* image_size) {
     return layout(desc, image_size, false);
 }

@@ -686,13 +686,13 @@ sl_read_result FileSystem::result_of(const Request& r) {
     result.bytes_read = r.bytes_read;
     result.submit_time_ns = r.submit_ns;
     result.complete_time_ns = r.complete_ns;
-    result.user = r.user;
     return result;
 }
 
 void FileSystem::deliver(uint32_t id) {
     sl_read_result result;
     sl_read_request_fn callback;
+    void* user;
     {
         std::lock_guard lock(req_mutex_);
         Request* r = requests_.get(id);
@@ -704,9 +704,10 @@ void FileSystem::deliver(uint32_t id) {
         }
         result = result_of(*r);
         callback = r->callback;
+        user = r->user;
     }
     if (callback) {
-        callback(&result);
+        callback(user, &result);
         std::lock_guard lock(req_mutex_);
         requests_.destroy(id);
     }

@@ -298,12 +298,12 @@ static void tick(void* user, const sl_tick_info* info) {
         sl_runtime_quit();
 }
 
-static void present(void* user, double alpha, uint64_t present_ns) {
+static void present(void* user, float alpha, uint64_t present_ns) {
     run_context* c = (run_context*)user;
     tick30_result* r = c->result;
     (void)present_ns;
     /* State sampling: every body drawn between the frames of its previous and current tick, matched by identity. */
-    (void)sl_render_present((float)alpha);
+    (void)sl_render_present(alpha);
     const double place = (double)c->current_tick - 1.0 + alpha;
     if (r->presents && place < c->last_presented)
         ++r->backward;

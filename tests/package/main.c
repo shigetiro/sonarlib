@@ -4,10 +4,14 @@
    kit for the bus clock and the memory card kit, not started, for a slot's result, stops the Dolphin SDK kit, not
    started, makes an emu64 kit object that has compiled nothing, renders a frame of the JAudio DSP kit, not started,
    asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the video kit for the retrace
-   count and the pad kit for a read of nothing, neither started, and shuts down. */
+   count and the pad kit for a read of nothing, neither started, and shuts down. Converts a console structure with
+   the converters the installed sl-schema wrote, and asks sonar::import to start with no desc. */
+#include "package.schema.h"
+
 #include <sonar/fmt/card/card.h>
 #include <sonar/kit/card/card.h>
 #include <sonar/fmt/disc/disc.h>
+#include <sonar/import.h>
 #include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -87,8 +91,18 @@ int main(void) {
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
+    static const unsigned char console[PKG_PAIR_CONSOLE_SIZE] = {0, 0, 0, 1, 0, 2, 0xEE, 0xEE};
+    unsigned char back[PKG_PAIR_CONSOLE_SIZE];
+    memcpy(back, console, sizeof back);
+    pkg_pair pair = {0, 0};
+    pkg_Pair_from_console(&pair, console);
+    pair.b = 3;
+    failed = failed || pair.a != 1 || !pkg_Pair_update_console(back, &pair) || back[5] != 3 || back[6] != 0xEE;
+    sl_import* import = NULL;
+    failed = failed || sl_import_begin(NULL, &import) != SL_ERROR_INVALID_ARGUMENT || import != NULL;
     sl_shutdown();
     if (failed)
-        fprintf(stderr, "package test: the version, the disc or card reader or the kits failed\n");
+        fprintf(stderr, "package test: the version, the disc or card reader, the kits, the converters or the importer"
+                        " failed\n");
     return failed;
 }

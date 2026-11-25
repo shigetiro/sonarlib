@@ -64,6 +64,16 @@ endforeach()
 
 # sonarlib's host tools (tools/): sl-schema's converters, sonar::import, and packages mounted and checked by sl-package.
 # Each writes only below the build directory.
+# Each installed tool answers --version with its name and the version, and --help with its usage.
+foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
+    if(TARGET ${tool})
+        string(REPLACE "-" "_" name "${tool}")
+        sl_add_test(tools_${name}_version TIER unit COMMAND $<TARGET_FILE:${tool}> --version)
+        sl_add_test(tools_${name}_help TIER unit COMMAND $<TARGET_FILE:${tool}> --help)
+        set_tests_properties(tools_${name}_version PROPERTIES PASS_REGULAR_EXPRESSION "^${tool} ${PROJECT_VERSION}\n$")
+        set_tests_properties(tools_${name}_help PROPERTIES PASS_REGULAR_EXPRESSION "^usage: ${tool} ")
+    endif()
+endforeach()
 if(TARGET sl-schema)
     sl_add_test(tools_schema TIER unit SOURCES unit/tools/schema_test.cpp unit/tools/schema_c.c
                 "${PROJECT_SOURCE_DIR}/tools/schema/schema.cpp")
@@ -493,6 +503,7 @@ if(SONAR_INSTALL)
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/package "-DGENERATOR=${CMAKE_GENERATOR}"
                 -DC_COMPILER=${CMAKE_C_COMPILER} -DCXX_COMPILER=${CMAKE_CXX_COMPILER} "-DC_FLAGS=${CMAKE_C_FLAGS}"
                 "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+                -DVERSION=${PROJECT_VERSION} -DBINDIR=${CMAKE_INSTALL_BINDIR}
                 -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_package.cmake")
 endif()
 

@@ -2,37 +2,39 @@
 // sl-schema: a schema, the console layout of a game's structures, into C converters to and from the port's own
 // structures. cmake/SonarTools.cmake's sonar_add_schema runs it in a port's build.
 #include "schema.hpp"
+#include "tool_options.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
 
-void usage() {
-    std::fputs("usage: sl-schema SCHEMA -o SOURCE -H HEADER --prefix PREFIX [--include HEADER]...\n"
-               "       sl-schema --describe SCHEMA [-o FILE]\n"
-               "\n"
-               "Writes C converters for each structure in SCHEMA: PREFIX_<Name>_from_console,\n"
-               "PREFIX_<Name>_to_console and PREFIX_<Name>_update_console in SOURCE, declared in HEADER, which\n"
-               "includes each --include header for the port's structures. SOURCE includes HEADER by its file name.\n"
-               "Exits 1 with the line of the first error in SCHEMA, writing nothing.\n"
-               "\n"
-               "--describe writes SCHEMA as the parser read it, to FILE or the standard output, for\n"
-               "tools/schema/dwarf_check.py. Each structure is a line, then one line for each of its lines,\n"
-               "indented four spaces, a case's lines four more than the case. Numbers are decimal, LINE is the\n"
-               "schema's line, offsets are from the structure's start, and a field's size is its element's:\n"
-               "  struct NAME line LINE size SIZE type \"CTYPE\"[ same]\n"
-               "  LINE field PATH at OFFSET size SIZE TYPE[ counts COUNT[,COUNT]...][ policy offset|null|bytes]\n"
-               "  LINE bits CONTAINER at OFFSET size SIZE MEMBER:WIDTH[s]...\n"
-               "  LINE union PATH at OFFSET size SIZE by PATH\n"
-               "  LINE case VALUE[,VALUE]...\n"
-               "  LINE else\n"
-               "TYPE is a builtin or a structure's NAME. Bits members run from the most significant bit, and s marks\n"
-               "a signed one. Case values are signed when the union's by is.\n",
-               stderr);
-}
+constexpr std::string_view usage_text =
+    "usage: sl-schema SCHEMA -o SOURCE -H HEADER --prefix PREFIX [--include HEADER]...\n"
+    "       sl-schema --describe SCHEMA [-o FILE]\n"
+    "\n"
+    "Writes C converters for each structure in SCHEMA: PREFIX_<Name>_from_console,\n"
+    "PREFIX_<Name>_to_console and PREFIX_<Name>_update_console in SOURCE, declared in HEADER, which\n"
+    "includes each --include header for the port's structures. SOURCE includes HEADER by its file name.\n"
+    "Exits 1 with the line of the first error in SCHEMA, writing nothing.\n"
+    "\n"
+    "--describe writes SCHEMA as the parser read it, to FILE or the standard output, for\n"
+    "tools/schema/dwarf_check.py. Each structure is a line, then one line for each of its lines,\n"
+    "indented four spaces, a case's lines four more than the case. Numbers are decimal, LINE is the\n"
+    "schema's line, offsets are from the structure's start, and a field's size is its element's:\n"
+    "  struct NAME line LINE size SIZE type \"CTYPE\"[ same]\n"
+    "  LINE field PATH at OFFSET size SIZE TYPE[ counts COUNT[,COUNT]...][ policy offset|null|bytes]\n"
+    "  LINE bits CONTAINER at OFFSET size SIZE MEMBER:WIDTH[s]...\n"
+    "  LINE union PATH at OFFSET size SIZE by PATH\n"
+    "  LINE case VALUE[,VALUE]...\n"
+    "  LINE else\n"
+    "TYPE is a builtin or a structure's NAME. Bits members run from the most significant bit, and s marks\n"
+    "a signed one. Case values are signed when the union's by is.\n";
+
+void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
 bool read_text(const char* path, std::string& out) {
     std::FILE* file = std::fopen(path, "rb");
@@ -87,6 +89,8 @@ int describe(const char* input, const char* output) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int status = sonar::tools::answer_standard_options(argc, argv, "sl-schema", usage_text); status >= 0)
+        return status;
     bool describing = false;
     const char* input = nullptr;
     const char* source = nullptr;

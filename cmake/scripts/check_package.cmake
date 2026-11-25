@@ -4,6 +4,7 @@
 #
 # cmake -DBUILD_DIR=<build> -DCONFIG=<config> -DSOURCE=<tests/package> -DGENERATOR=<generator>
 #       -DC_COMPILER=<cc> -DCXX_COMPILER=<c++> -DC_FLAGS=<flags> -DCXX_FLAGS=<flags> -DLINKER_FLAGS=<flags>
+#       -DVERSION=<sonarlib's version> -DBINDIR=<the install's bin directory, relative>
 #       -P check_package.cmake
 
 set(root "${BUILD_DIR}/package-test")
@@ -29,6 +30,14 @@ file(GLOB_RECURSE unstable RELATIVE "${prefix}" "${prefix}/include/sonar/base/*"
 if(unstable)
     message(FATAL_ERROR "package test: headers outside the stable set were installed: ${unstable}")
 endif()
+# The installed tools run from the prefix and name the version.
+foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
+    execute_process(COMMAND "${prefix}/${BINDIR}/${tool}" --version RESULT_VARIABLE result OUTPUT_VARIABLE output
+                    ERROR_VARIABLE output)
+    if(NOT result EQUAL 0 OR NOT output STREQUAL "${tool} ${VERSION}\n")
+        message(FATAL_ERROR "package test: the installed ${tool} --version gave ${result}:\n${output}")
+    endif()
+endforeach()
 # The port builds with the same compilers and sanitizer flags, so it links the installed static libraries.
 run("configuring the port" "${CMAKE_COMMAND}" -S "${SOURCE}" -B "${build}" -G "${GENERATOR}"
     "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${CONFIG}"

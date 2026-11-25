@@ -19,4 +19,24 @@ if(@SONAR_PACKAGE_FREETYPE@)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
+
+# The Tools component: the host tools, as sonar::sl-schema, sonar::sl-seam-audit, sonar::sl-disc, sonar::sl-card and
+# sonar::sl-package, and sonar_add_schema and sonar_add_schema_check (SonarTools.cmake). They run on the build
+# machine, so a cross build takes them from a host install of the same version: SONARLIB_HOST_TOOLS_DIR names that
+# install's directory of this file. Found when the package was built with its tools (SONAR_BUILD_TOOLS).
+set(sonarlib_Tools_FOUND FALSE)
+if("Tools" IN_LIST sonarlib_FIND_COMPONENTS)
+    if(SONARLIB_HOST_TOOLS_DIR)
+        set(_sl_tools_dir "${SONARLIB_HOST_TOOLS_DIR}")
+    else()
+        set(_sl_tools_dir "${CMAKE_CURRENT_LIST_DIR}")
+    endif()
+    if(EXISTS "${_sl_tools_dir}/sonarlibToolsTargets.cmake" AND EXISTS "${_sl_tools_dir}/SonarTools.cmake")
+        include("${_sl_tools_dir}/sonarlibToolsTargets.cmake")
+        include("${_sl_tools_dir}/SonarTools.cmake")
+        set(sonarlib_Tools_FOUND TRUE)
+    endif()
+    unset(_sl_tools_dir)
+endif()
+
 check_required_components(sonarlib)

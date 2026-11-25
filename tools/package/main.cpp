@@ -3,6 +3,7 @@
 // and fs mounts (src/core/fs/package_format.hpp).
 #include "fs/host_io.hpp"
 #include "fs/package_format.hpp"
+#include "tool_options.hpp"
 
 #include <sonar/sonar.h>
 
@@ -18,19 +19,19 @@ namespace {
 namespace fs = sonar::fs;
 namespace package = sonar::fs::package;
 
-void usage() {
-    std::fputs("usage: sl-package list PACKAGE [--provenance]\n"
-               "       sl-package verify PACKAGE\n"
-               "       sl-package extract PACKAGE DIRECTORY\n"
-               "\n"
-               "list     prints the importer, its version and the ABI the package was written for, then each\n"
-               "         entry's data hash, size and path. --provenance adds the disc it was imported from and\n"
-               "         each entry's recipe and inputs: offset, size, SHA-1 and disc path.\n"
-               "verify   checks the package as a mount does, but for the importer it has no id or version to\n"
-               "         compare with, and every entry's data hash. Exits 1 at the first failure, naming it.\n"
-               "extract  writes each entry as a file under DIRECTORY.\n",
-               stderr);
-}
+constexpr std::string_view usage_text =
+    "usage: sl-package list PACKAGE [--provenance]\n"
+    "       sl-package verify PACKAGE\n"
+    "       sl-package extract PACKAGE DIRECTORY\n"
+    "\n"
+    "list     prints the importer, its version and the ABI the package was written for, then each\n"
+    "         entry's data hash, size and path. --provenance adds the disc it was imported from and\n"
+    "         each entry's recipe and inputs: offset, size, SHA-1 and disc path.\n"
+    "verify   checks the package as a mount does, but for the importer it has no id or version to\n"
+    "         compare with, and every entry's data hash. Exits 1 at the first failure, naming it.\n"
+    "extract  writes each entry as a file under DIRECTORY.\n";
+
+void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
 // An opened and checked package.
 struct Package {
@@ -174,6 +175,8 @@ int extract(const char* path, const char* directory) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int status = sonar::tools::answer_standard_options(argc, argv, "sl-package", usage_text); status >= 0)
+        return status;
     if (argc == 3 && std::strcmp(argv[1], "list") == 0)
         return list(argv[2], false);
     if (argc == 4 && std::strcmp(argv[1], "list") == 0 && std::strcmp(argv[3], "--provenance") == 0)

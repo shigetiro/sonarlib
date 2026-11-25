@@ -2,6 +2,7 @@
 // sl-card: the memory cards in a port's save store (kits/card, sonar/kit/card/store.h), listed, made from Dolphin's
 // card images and GCI folders, given GCI, GCS and SAV files, and exported and extracted for Dolphin.
 #include "fs/host_io.hpp"
+#include "tool_options.hpp"
 
 #include <sonar/kit/card/store.h>
 #include <sonar/base/config.h>
@@ -24,22 +25,22 @@ namespace fs = sonar::fs;
 
 constexpr uint32_t blocks_per_mbit = SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE;
 
-void usage() {
-    std::fputs("usage: sl-card (--app <name> [--org <name>] | --user-dir <dir> | --saves <dir>) <command>\n"
-               "  cards                                   the store's cards\n"
-               "  files <card>                            a card's files\n"
-               "  new <card> [--mbits <n>] [--encoding ansi|sjis]\n"
-               "  import <card> <image | folder> [--replace] [--mbits <n>] [--encoding ansi|sjis]\n"
-               "  add <card> <file | folder | image>... [--game <code>] [--replace]\n"
-               "  export <card> <image> [--replace]\n"
-               "  extract <card> <folder> [<slot>...] [--game <code>] [--replace]\n"
-               "  remove <card> [<slot>...]\n"
-               "\n"
-               "The store is a port's: --app and --org as the port names them, the port's --user-dir, or with\n"
-               "--saves the store's directory. Quit the game first: a running port holds the cards its slots name.\n"
-               "Exits 0 when done, 1 when refused or failed, 2 for a usage error.\n",
-               stderr);
-}
+constexpr std::string_view usage_text =
+    "usage: sl-card (--app <name> [--org <name>] | --user-dir <dir> | --saves <dir>) <command>\n"
+    "  cards                                   the store's cards\n"
+    "  files <card>                            a card's files\n"
+    "  new <card> [--mbits <n>] [--encoding ansi|sjis]\n"
+    "  import <card> <image | folder> [--replace] [--mbits <n>] [--encoding ansi|sjis]\n"
+    "  add <card> <file | folder | image>... [--game <code>] [--replace]\n"
+    "  export <card> <image> [--replace]\n"
+    "  extract <card> <folder> [<slot>...] [--game <code>] [--replace]\n"
+    "  remove <card> [<slot>...]\n"
+    "\n"
+    "The store is a port's: --app and --org as the port names them, the port's --user-dir, or with\n"
+    "--saves the store's directory. Quit the game first: a running port holds the cards its slots name.\n"
+    "Exits 0 when done, 1 when refused or failed, 2 for a usage error.\n";
+
+void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
 // The command line: the options, then the command and its words.
 struct Args {
@@ -804,6 +805,8 @@ int remove_files(Store& s, const char* card, const Args& a) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int status = sonar::tools::answer_standard_options(argc, argv, "sl-card", usage_text); status >= 0)
+        return status;
     Args a;
     const Command* command = nullptr;
     if (!parse(argc, argv, a, command)) {

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace sonar::seam_audit {
 
@@ -14,5 +15,8 @@ namespace sonar::seam_audit {
 // The report goes to out, errors and usage to err. Returns the exit status: 0 when nothing is unlisted, called or
 // stale, 1 otherwise, 2 on wrong arguments or an input that cannot be read or parsed.
 int run(int argc, const char* const* argv, std::string& out, std::string& err);
+
+// The command line's description, which a wrong command line and --help print.
+std::string_view usage();
 
 } // namespace sonar::seam_audit

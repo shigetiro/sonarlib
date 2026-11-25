@@ -5,9 +5,12 @@
 # sonar::kit_vi, with their C headers and the generated sonar/version.h. The GX front end, which only sonarlib's tests
 # use, is not installed.
 # The libraries are static, so the private ones they link (the platform and GPU backends, the built-in shaders,
-# basis_universal's transcoder and, with the overlay, RmlUi) install too, without headers, and the package finds SDL3 the way this build did. SDL
-# built from source installs beside sonarlib (cmake/SonarSdl3.cmake). sonar_add_shaders and the host tools are not
-# part of the package.
+# basis_universal's transcoder and, with the overlay, RmlUi) install too, without headers, and the package finds SDL3
+# the way this build did. SDL built from source installs beside sonarlib (cmake/SonarSdl3.cmake).
+# With the tools built (SONAR_BUILD_TOOLS), the package's Tools component has the host tools a port's build and its
+# players run, as sonar::sl-schema, sonar::sl-seam-audit, sonar::sl-disc, sonar::sl-card and sonar::sl-package, and
+# cmake/SonarTools.cmake's functions, which run them; sonar::import, which a port's importer links, installs with them.
+# The development tools and sonar_add_shaders are not part of the package.
 
 include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
@@ -44,6 +47,26 @@ if(TARGET sonar_rmlui)
     set_target_properties(sonar_rmlui PROPERTIES EXPORT_NAME rmlui)
     list(APPEND _sl_install_targets sonar_rmlui)
     # FreeType built from source installs beside it (cmake/SonarRmlUi.cmake).
+endif()
+
+# The Tools component (sonarlibConfig.cmake.in). The programs are an export set of their own, with no link
+# dependencies, so a cross build can take them from a host install of the same version.
+if(SONAR_BUILD_TOOLS)
+    set(_sl_tools sl-schema sl-seam-audit sl-disc sl-card sl-package)
+    # The shared libraries they link, such as SDL built from source, install beside the package's.
+    if(APPLE)
+        set_target_properties(${_sl_tools} PROPERTIES INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+    elseif(UNIX)
+        set_target_properties(${_sl_tools} PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    install(TARGETS ${_sl_tools} EXPORT sonarlibToolsTargets RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(EXPORT sonarlibToolsTargets NAMESPACE sonar:: DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
+    install(FILES "${PROJECT_SOURCE_DIR}/cmake/SonarTools.cmake" "${PROJECT_SOURCE_DIR}/tools/schema/dwarf_check.py"
+        DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
+    set_target_properties(sonar_import PROPERTIES EXPORT_NAME import)
+    list(APPEND _sl_install_targets sonar_import)
+    install(FILES "${PROJECT_SOURCE_DIR}/tools/import/include/sonar/import.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/sonar")
 endif()
 
 install(TARGETS ${_sl_install_targets} EXPORT sonarlibTargets

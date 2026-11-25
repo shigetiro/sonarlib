@@ -57,6 +57,12 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_ui_add_font` and `sl_ui_font_desc`: a port adds font faces to the overlay, for its stylesheet and markup pages to
   name, or as fallbacks for characters the overlay's own text font lacks (it has Latin script alone).
 - `sl_gx_dl_result_string`: a display list decode's result described, as the disc and card formats' are.
+- The package's `Tools` component, when sonarlib is built with its tools: `find_package(sonarlib COMPONENTS Tools)`
+  adds the programs `sonar::sl-schema`, `sonar::sl-seam-audit`, `sonar::sl-disc`, `sonar::sl-card` and
+  `sonar::sl-package` and the functions `sonar_add_schema` and `sonar_add_schema_check`, and `sonar::import` with
+  `sonar/import.h` installs with them. A cross build takes the tools from a host install through
+  `SONARLIB_HOST_TOOLS_DIR`. With sonarlib as a subdirectory, the tools have the same `sonar::` names.
+- `--help` and `--version` for each of those tools.
 
 ### Changed
 
@@ -214,6 +220,8 @@ The first release, 0.2.0. Earlier development was not released.
 - `sonar/config.h` states the rule for structs without `struct_size` once: they keep their layout until the next
   major version, apart from structs the library owns and gives out by const pointer, `sl_log_record` and
   `sl_disc_info`, which may gain fields at their end.
+- `sonar_add_symbol_manifest` is in `cmake/SonarDevTools.cmake`, since its tools are development tools, which the
+  package does not install. A port that adds sonarlib as a subdirectory has it as before.
 
 ### Removed
 

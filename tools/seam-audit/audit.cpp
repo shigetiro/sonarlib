@@ -19,14 +19,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::string_view usage = "usage: sl-seam-audit --policy POLICY --commands COMPILE_COMMANDS --root DIR\n"
-                                   "\n"
-                                   "Scans each translation unit COMPILE_COMMANDS names under DIR, and each source\n"
-                                   "file a unit includes, for the names and includes of POLICY's categories, and\n"
-                                   "reports the files POLICY does not list, the calls in files it lists as types,\n"
-                                   "its entries other than sdk and glue that no file uses any more, and each\n"
-                                   "category's counts. Exits 0 when nothing is unlisted, called or stale, 1\n"
-                                   "otherwise, 2 on wrong arguments or an input it cannot read or parse.\n";
+constexpr std::string_view usage_text =
+    "usage: sl-seam-audit --policy POLICY --commands COMPILE_COMMANDS --root DIR\n"
+    "\n"
+    "Scans each translation unit COMPILE_COMMANDS names under DIR, and each source\n"
+    "file a unit includes, for the names and includes of POLICY's categories, and\n"
+    "reports the files POLICY does not list, the calls in files it lists as types,\n"
+    "its entries other than sdk and glue that no file uses any more, and each\n"
+    "category's counts. Exits 0 when nothing is unlisted, called or stale, 1\n"
+    "otherwise, 2 on wrong arguments or an input it cannot read or parse.\n";
 
 // Where an input failed: its file, its line (0 for the whole file) and why.
 struct Failure {
@@ -741,6 +742,8 @@ int fail(std::string& err, const Failure& failure) {
 
 } // namespace
 
+std::string_view usage() { return usage_text; }
+
 int run(int argc, const char* const* argv, std::string& out, std::string& err) {
     std::string policy_path, commands_path, root_arg;
     bool have_policy = false, have_commands = false, have_root = false;
@@ -759,14 +762,14 @@ int run(int argc, const char* const* argv, std::string& out, std::string& err) {
             have = &have_root;
         }
         if (!target || *have || i + 1 >= argc || !argv[i + 1]) {
-            err += usage;
+            err += usage_text;
             return 2;
         }
         *target = argv[++i];
         *have = true;
     }
     if (!have_policy || !have_commands || !have_root) {
-        err += usage;
+        err += usage_text;
         return 2;
     }
 

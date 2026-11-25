@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sl-disc: the bring-your-own build's first steps: show what a disc image is, verify it against
 // the IDs, revisions and hashes a port declares, and extract it in the layout decompilation builds read.
+#include "tool_options.hpp"
+
 #include <sonar/base/sha1.h>
 #include <sonar/fmt/disc/disc.h>
 
@@ -10,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -17,20 +20,20 @@ namespace fs = std::filesystem;
 
 namespace {
 
-void usage() {
-    std::fputs("usage: sl-disc info IMAGE\n"
-               "       sl-disc verify IMAGE --id ID [--revision N] [--sha1 PATH=DIGEST]...\n"
-               "       sl-disc extract IMAGE DIRECTORY\n"
-               "\n"
-               "info     prints the disc's ID, revision, name, system areas and files.\n"
-               "verify   checks the disc's ID (such as GAFE01) and revision, and the SHA-1 of each file named,\n"
-               "         and prints what differs. PATH is a file on the disc, or sys/main.dol, sys/boot.bin,\n"
-               "         sys/bi2.bin, sys/apploader.img or sys/fst.bin for a system area. Several --id and\n"
-               "         --revision options accept any of them. Exits 1 when the image does not match.\n"
-               "extract  writes the system areas to DIRECTORY/sys and the files to DIRECTORY/files, the layout\n"
-               "         Dolphin and decomp-toolkit read.\n",
-               stderr);
-}
+constexpr std::string_view usage_text =
+    "usage: sl-disc info IMAGE\n"
+    "       sl-disc verify IMAGE --id ID [--revision N] [--sha1 PATH=DIGEST]...\n"
+    "       sl-disc extract IMAGE DIRECTORY\n"
+    "\n"
+    "info     prints the disc's ID, revision, name, system areas and files.\n"
+    "verify   checks the disc's ID (such as GAFE01) and revision, and the SHA-1 of each file named,\n"
+    "         and prints what differs. PATH is a file on the disc, or sys/main.dol, sys/boot.bin,\n"
+    "         sys/bi2.bin, sys/apploader.img or sys/fst.bin for a system area. Several --id and\n"
+    "         --revision options accept any of them. Exits 1 when the image does not match.\n"
+    "extract  writes the system areas to DIRECTORY/sys and the files to DIRECTORY/files, the layout\n"
+    "         Dolphin and decomp-toolkit read.\n";
+
+void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
 struct HostFile {
     std::FILE* file = nullptr;
@@ -286,6 +289,8 @@ int extract(const char* path, const char* directory) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int status = sonar::tools::answer_standard_options(argc, argv, "sl-disc", usage_text); status >= 0)
+        return status;
     if (argc >= 3 && std::strcmp(argv[1], "info") == 0 && argc == 3)
         return info(argv[2]);
     if (argc >= 3 && std::strcmp(argv[1], "verify") == 0)

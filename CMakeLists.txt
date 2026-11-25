@@ -20,6 +20,7 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(SonarTargets)
 include(SonarTools)
+include(SonarDevTools)
 include(SonarDecomp)
 include(SonarPort)
 include(SonarProfile)
@@ -30,7 +31,7 @@ option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL}
 option(SONAR_INSTALL "Install sonarlib as the CMake package sonarlib, for find_package (cmake/SonarInstall.cmake)"
        ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_BUILD_TOOLS
-       "Build sonarlib's host tools: sl-symbols, sl-dump-compare, sl-disc, sl-schema, sl-package, sl-card and sonar::import"
+       "Build sonarlib's host tools: the package's Tools component and the development tools (tools/CMakeLists.txt)"
        ON)
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port, dolphin); check-tests fails if any of their tests did not run")

@@ -88,7 +88,7 @@ The main options:
 | `SONAR_WITH_SDL3` | `ON` | Windows, displays, devices and the GPU; `OFF` builds a headless library |
 | `SONAR_WITH_UI` | `ON` | The settings overlay, on RmlUi |
 | `SONAR_BUILD_SHADERS` | `ON` with SDL3, tests or examples | The shader build and `sonar_add_shaders` |
-| `SONAR_BUILD_TOOLS` | `ON` | The host tools |
+| `SONAR_BUILD_TOOLS` | `ON` | The host tools: the package's `Tools` component and the development tools |
 | `SONAR_BUILD_TESTS`, `SONAR_BUILD_EXAMPLES` | `ON` when top level | Tests and examples |
 | `SONAR_INSTALL` | `ON` when top level | Install rules for the CMake package |
 | `SONAR_FETCH_SDL3`, `SONAR_FETCH_RMLUI`, `SONAR_FETCH_FREETYPE`, `SONAR_FETCH_SHADER_TOOLS` | `ON` | Download a dependency the system lacks |
@@ -117,6 +117,25 @@ accepts only the same minor version, from 1.0 the same major version. `sl_init` 
 headers a port was built with and the library it runs on, and fails with `SL_ERROR_VERSION_MISMATCH` when they do not
 agree. `sonar/version.h` has the version macros. [`examples/tick30`](examples/tick30) is a small
 program that runs a game loop on the library: fixed ticks, input, a recorded frame, interpolation and state hashes.
+
+The package's `Tools` component has the host tools a port's build and its players run, when sonarlib was built with
+them:
+
+```cmake
+find_package(sonarlib REQUIRED COMPONENTS Tools)
+sonar_add_schema(my_port saves.schema PREFIX my_saves INCLUDES my_saves.h) # runs sonar::sl-schema
+target_link_libraries(my_importer PRIVATE sonar::import)
+```
+
+It adds the programs `sonar::sl-schema` (a schema of console structures into C converters), `sonar::sl-seam-audit`
+(a port's seam policy against its translation units), `sonar::sl-disc` (disc images shown, verified and extracted),
+`sonar::sl-card` (memory cards moved between a port's saves and Dolphin's) and `sonar::sl-package` (packages listed,
+verified and extracted), and the functions `sonar_add_schema` and `sonar_add_schema_check` in `SonarTools.cmake`.
+`sonar::import` (`sonar/import.h`), the generic half of a port's importer, installs with them. Each tool answers
+`--help` and `--version`, and the version covers the tools' command lines and the functions' arguments as it covers the
+headers. The tools run on the build machine, so a cross build takes them from a host install of the same version:
+`SONARLIB_HOST_TOOLS_DIR` names that install's `lib/cmake/sonarlib`. No cross build has used it yet. With sonarlib as
+a subdirectory, the same names and functions are there.
 
 ## Contributing
 

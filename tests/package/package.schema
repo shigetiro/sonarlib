@@ -1,0 +1,5 @@
+# A console structure the package test converts with the converters the installed sl-schema writes.
+struct Pair size 8 type "pkg_pair"
+    u32  a          0x00
+    u16  b          0x04    # 0x06 to 0x07 are padding
+end

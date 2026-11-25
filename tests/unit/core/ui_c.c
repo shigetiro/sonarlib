@@ -55,9 +55,12 @@ int sl_test_ui_c(void) {
 
     const sl_ui_setting_rule rule = {.key = "sonar.system.language", .flags = SL_UI_SETTING_LOCKED, .note = "Kept"};
     const sl_ui_markup_page_desc markup_desc = {SL_SIZE(sl_ui_markup_page_desc), .title = "Tools", .write = write_page};
+    static const unsigned char junk[16] = {0};
+    const sl_ui_font_desc font = {SL_SIZE(sl_ui_font_desc), .data = junk, .size = sizeof junk,
+                                  .flags = SL_UI_FONT_FALLBACK};
     sl_ui_page tools = {0};
-    int own = sl_ui_set_setting_rule(&rule) == SL_OK && sl_ui_set_theme_token("accent", "#ff8800") == SL_OK &&
-              sl_ui_set_theme_token("accent", NULL) == SL_OK &&
+    int own = sl_ui_add_font(&font) == SL_ERROR_INVALID_ARGUMENT && sl_ui_set_setting_rule(&rule) == SL_OK &&
+              sl_ui_set_theme_token("accent", "#ff8800") == SL_OK && sl_ui_set_theme_token("accent", NULL) == SL_OK &&
               sl_ui_set_stylesheet("#sheet.compact { width: 70%; }") == SL_OK &&
               sl_ui_add_markup_page(&markup_desc, &tools) == SL_OK &&
               sl_ui_set_page_hidden(sl_ui_find_page("Classes"), 1) == SL_OK;

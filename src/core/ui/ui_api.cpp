@@ -309,6 +309,15 @@ sl_result sl_ui_set_stylesheet(const char* rcss) {
     return u ? u->set_stylesheet(rcss) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_ui_add_font(const sl_ui_font_desc* desc) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_font_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_font_desc, desc, &scratch) : nullptr;
+    return desc ? u->add_font(*desc) : SL_ERROR_INVALID_ARGUMENT;
+}
+
 sl_result sl_ui_open(const sl_ui_open_desc* desc) {
     Use u;
     if (!u)

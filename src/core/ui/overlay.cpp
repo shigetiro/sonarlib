@@ -221,6 +221,8 @@ Overlay::~Overlay() {
         render_want_gpu_time(false);
     if (rml_)
         Rml::Shutdown(); // destroys the context and its document, releasing their textures through render_
+    for (const Font& font : fonts_)
+        mem_free_array(font.data, font.size);
     for (uint32_t i = 0; i < page_count_; ++i)
         mem_delete(pages_[i]);
 }
@@ -2044,6 +2046,30 @@ sl_result Overlay::set_stylesheet(const char* rcss) {
         return SL_ERROR_OUT_OF_MEMORY;
     document_->SetStyleSheetContainer(both);
     port_sheet_ = true;
+    return SL_OK;
+}
+
+sl_result Overlay::add_font(const sl_ui_font_desc& desc) {
+    if (!rml_)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!desc.data || desc.size == 0 || desc.weight > 1000 || (desc.flags & ~SL_UI_FONT_FALLBACK))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (building_)
+        return SL_ERROR_BUSY;
+    if (!fonts_.reserve(fonts_.size() + 1))
+        return SL_ERROR_OUT_OF_MEMORY;
+    uint8_t* data = mem_alloc_array<uint8_t>(desc.size);
+    if (!data)
+        return SL_ERROR_OUT_OF_MEMORY;
+    std::memcpy(data, desc.data, desc.size);
+    const Rml::String family(desc.family ? desc.family : "");
+    const auto weight = desc.weight ? Rml::Style::FontWeight(desc.weight) : Rml::Style::FontWeight::Auto;
+    if (!Rml::LoadFontFace(Rml::Span<const Rml::byte>(data, desc.size), family, Rml::Style::FontStyle::Normal, weight,
+                           (desc.flags & SL_UI_FONT_FALLBACK) != 0)) {
+        mem_free_array(data, desc.size);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    (void)fonts_.push_back(Font{data, desc.size}); // reserved above
     return SL_OK;
 }
 

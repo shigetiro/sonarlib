@@ -54,6 +54,8 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_render_get_features` and the `SL_RENDER_FEATURE_*` bits: what the running sink can draw. Each GPU backend
   declares the features it was written to carry, and the GPU sink keeps those whose parts it makes on the device. The
   video settings that need a missing feature are marked unavailable while the renderer runs.
+- `sl_ui_add_font` and `sl_ui_font_desc`: a port adds font faces to the overlay, for its stylesheet and markup pages to
+  name, or as fallbacks for characters the overlay's own text font lacks (it has Latin script alone).
 
 ### Changed
 

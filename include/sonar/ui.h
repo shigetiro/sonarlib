@@ -14,10 +14,11 @@
    setting, by its key's second part), "Saves" (the save store the port names), "Statistics" (presented frames,
    renderer counters, snaps, heaps) and "Classes" (the scene's draws by class). Ports add their own: a declarative
    page lists setting keys, with section headers and lines of text, and gets a control per setting by its type.
-   Settings marked SL_SETTING_HIDDEN are never shown. Settings that change the simulation (SL_SETTING_APPLY_TICK)
-   are marked, and a pending change shows its target value until it applies. Every change goes through the
-   settings API, so it applies when the setting's apply mode says, and applies as it is made: Undo sets every
-   setting changed since the overlay opened back, and Reset page sets the page's to their defaults.
+   Settings marked SL_SETTING_HIDDEN are never shown, and a setting the system cannot carry (settings.h,
+   sl_settings_set_available) shows as a locked one does, with its note. Settings that change the simulation
+   (SL_SETTING_APPLY_TICK) are marked, and a pending change shows its target value until it applies. Every change
+   goes through the settings API, so it applies when the setting's apply mode says, and applies as it is made: Undo
+   sets every setting changed since the overlay opened back, and Reset page sets the page's to their defaults.
 
    Input. While the overlay is shown it takes every keyboard and gamepad event and the mouse events over its
    sheet; hidden, it takes only its toggle key. Keys and the gamepad move between the page's rows and change them
@@ -98,9 +99,8 @@ typedef struct sl_ui_frame_desc {
 
 /* Builds this presented frame's overlay from the events handled since the last frame and hands it to the
    overlay's renderer. SL_ERROR_INVALID_ARGUMENT for a NULL desc or a zero size with no window that exists to take
-   it from, SL_ERROR_NOT_INITIALIZED while
-   stopped. Allocates nothing while the overlay is hidden; shown, RmlUi allocates as the page's elements change.
-   Main thread. */
+   it from, SL_ERROR_NOT_INITIALIZED while stopped. Allocates nothing while the overlay is hidden; shown, RmlUi
+   allocates as the page's elements change. Main thread. */
 SL_API sl_result sl_ui_frame(const sl_ui_frame_desc* desc);
 
 /* ---- Input ---- */
@@ -226,6 +226,26 @@ SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
    rows, row, focus, locked, tag, btn, toggle, seg, sel, slider, field and cost-*; and what its markup pages write.
    Anything else is sonarlib's to change. */
 SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
+
+/* sl_ui_font_desc.flags */
+#define SL_UI_FONT_FALLBACK 0x1u /* drawn for the characters the overlay's other fonts lack */
+
+/* A zeroed field means its documented default. */
+typedef struct sl_ui_font_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_font_desc); /* in C: SL_SIZE(sl_ui_font_desc) */
+    const void* data;                                   /* required: a TrueType or OpenType file's bytes, copied */
+    size_t size;                                        /* their count, nonzero */
+    const char* family;                                 /* the name a stylesheet gives it; NULL or "": the file's own */
+    uint32_t weight;                                    /* 1 to 1000; 0: the file's own (a variable font's: each) */
+    uint32_t flags;                                     /* SL_UI_FONT_* */
+} sl_ui_font_desc;
+
+/* Adds a font face, for the port's stylesheet and markup pages to name by its family, or with SL_UI_FONT_FALLBACK
+   for every character the overlay's own fonts lack. Its text font has Latin script alone, so a game whose text is
+   in another (its save names, a port's pages) adds a fallback font that has it. A face stays until sl_ui_shutdown.
+   SL_ERROR_INVALID_ARGUMENT for a NULL desc or data, a zero size, a weight above 1000, an unknown flag and bytes
+   RmlUi does not read as a font; SL_ERROR_BUSY inside a markup page's callbacks. */
+SL_API sl_result sl_ui_add_font(const sl_ui_font_desc* desc);
 
 /* sl_ui_open_desc.flags */
 #define SL_UI_OPEN_COMPACT 0x1u /* the compact sheet: the pages listed, without the rail */

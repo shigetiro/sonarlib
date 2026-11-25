@@ -80,6 +80,7 @@ class Overlay {
     sl_result set_setting_rule(const sl_ui_setting_rule& rule);
     sl_result set_theme_token(const char* name, const char* value);
     sl_result set_stylesheet(const char* rcss);
+    sl_result add_font(const sl_ui_font_desc& desc);
     sl_result open(const sl_ui_open_desc* desc);
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
@@ -289,6 +290,12 @@ class Overlay {
     RmlFiles files_;
     RmlRender render_;
     bool rml_ = false; // Rml::Initialise succeeded
+    // The port's fonts' bytes, which RmlUi reads until its shutdown.
+    struct Font {
+        uint8_t* data;
+        size_t size;
+    };
+    Vector<Font> fonts_;
     Rml::Context* context_ = nullptr;
     Rml::ElementDocument* document_ = nullptr;
     sl_setting effects_{}; // sonar.ui.effects

@@ -7,6 +7,7 @@
 #include "runtime/window.hpp"
 #include "ui/layout.hpp"
 #include "ui/rml_render.hpp"
+#include "ui/embedded.hpp"
 #include "ui/ui.hpp"
 
 #include <sonar/dev/render.h>
@@ -2413,6 +2414,100 @@ TEST_CASE("a port's stylesheet wins over sonarlib's, and one RmlUi can't read is
     CHECK_EQ(property("page-title", "font-size"), size);
     CHECK_EQ(property("page-title", "color"), color);
     REQUIRE_EQ(sl_ui_set_stylesheet(""), SL_OK);
+}
+
+// A page of three boxes as wide as their text: in the port's family, in a family never added, and Cyrillic in the
+// sheet's own font, which has Latin script alone. Its write tries to add a font too.
+struct FontProbes {
+    const sl_ui_font_desc* font = nullptr;
+    sl_result added_in_write = SL_OK;
+
+    static void write(void* user, sl_ui_writer* writer) {
+        auto& p = *static_cast<FontProbes*>(user);
+        p.added_in_write = sl_ui_add_font(p.font);
+        sl_ui_write_leaf(writer, "div", "named", "probe named");
+        sl_ui_write_text(writer, "Port");
+        sl_ui_write_leaf(writer, "div", "missing", "probe missing");
+        sl_ui_write_text(writer, "Port");
+        sl_ui_write_leaf(writer, "div", "cyrillic", "probe");
+        sl_ui_write_text(writer, "\xD0\x96\xD0\x96\xD0\x96\xD0\x96");
+    }
+
+    // The three widths, shown with the font given before the page was added, or none.
+    std::vector<float> widths(Library& library) {
+        REQUIRE_EQ(sl_ui_set_stylesheet(".probe { display: inline-block; } .named { font-family: \"Port Mono\"; } "
+                                        ".missing { font-family: \"Never Added\"; }"),
+                   SL_OK);
+        sl_ui_markup_page_desc desc{};
+        desc.title = "Fonts";
+        desc.write = &FontProbes::write;
+        desc.user = this;
+        sl_ui_open_desc open{};
+        REQUIRE_EQ(sl_ui_add_markup_page(&desc, &open.page), SL_OK);
+        REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+        library.settle();
+        return {Library::find("port-named").width, Library::find("port-missing").width,
+                Library::find("port-cyrillic").width};
+    }
+};
+
+TEST_CASE("a port's font is drawn by its family, and as a fallback for the characters the sheet's font lacks") {
+    const sonar::ui::EmbeddedFile* mono = sonar::ui::find_embedded("JetBrainsMono-Regular.ttf");
+    REQUIRE(mono != nullptr);
+    sl_ui_font_desc font{};
+    font.data = mono->data;
+    font.size = mono->size;
+    font.family = "Port Mono";
+    font.flags = SL_UI_FONT_FALLBACK;
+    CHECK_EQ(sl_ui_add_font(&font), SL_ERROR_NOT_INITIALIZED);
+
+    std::vector<float> without, with;
+    {
+        Library library;
+        Warnings warnings;
+        Sink sink(warnings);
+        FontProbes probes;
+        without = probes.widths(library);
+    }
+    {
+        Library library;
+        Warnings warnings;
+        Sink sink(warnings);
+        REQUIRE_EQ(sl_ui_add_font(&font), SL_OK);
+        FontProbes probes;
+        probes.font = &font;
+        with = probes.widths(library);
+        CHECK_EQ(probes.added_in_write, SL_ERROR_BUSY);
+
+        // Refused: no font, no bytes, too heavy, a flag it doesn't know, and bytes that are not a font.
+        CHECK_EQ(sl_ui_add_font(nullptr), SL_ERROR_INVALID_ARGUMENT);
+        sl_ui_font_desc bad = font;
+        bad.data = nullptr;
+        CHECK_EQ(sl_ui_add_font(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad = font;
+        bad.size = 0;
+        CHECK_EQ(sl_ui_add_font(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad = font;
+        bad.weight = 1001;
+        CHECK_EQ(sl_ui_add_font(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad = font;
+        bad.flags = 0x2;
+        CHECK_EQ(sl_ui_add_font(&bad), SL_ERROR_INVALID_ARGUMENT);
+        const std::vector<uint8_t> junk(256, 0x5a);
+        bad = font;
+        bad.data = junk.data();
+        bad.size = junk.size();
+        CHECK_EQ(sl_ui_add_font(&bad), SL_ERROR_INVALID_ARGUMENT);
+        // The same file under the name it gives itself, at its own weight.
+        bad = font;
+        bad.family = nullptr;
+        bad.flags = 0;
+        CHECK_EQ(sl_ui_add_font(&bad), SL_OK);
+    }
+    // Without the fallback, the sheet's font draws its box for a character it lacks.
+    CHECK(with[0] > without[0]);   // the family the port named
+    CHECK_EQ(with[1], without[1]); // a family nobody added
+    CHECK(with[2] > without[2]);   // the fallback's Cyrillic
 }
 
 TEST_CASE("the compact sheet shows the pages it lists, without the rail") {

@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: pad/pad.h must be valid C, its layout assertions included. Runs with the kit not started. */
+/* Compiled as C11: pad/pad.h must be valid C, and sl_pad_status must have PADStatus's layout. Runs with the kit not
+   started. */
 #include <sonar/kit/pad/pad.h>
+
+#include <assert.h>
+#include <stddef.h>
+
+static_assert(sizeof(sl_pad_status) == 12, "sl_pad_status is PADStatus");
+static_assert(offsetof(sl_pad_status, button) == 0x00, "PADStatus.button");
+static_assert(offsetof(sl_pad_status, stick_x) == 0x02, "PADStatus.stickX");
+static_assert(offsetof(sl_pad_status, stick_y) == 0x03, "PADStatus.stickY");
+static_assert(offsetof(sl_pad_status, substick_x) == 0x04, "PADStatus.substickX");
+static_assert(offsetof(sl_pad_status, substick_y) == 0x05, "PADStatus.substickY");
+static_assert(offsetof(sl_pad_status, trigger_l) == 0x06, "PADStatus.triggerLeft");
+static_assert(offsetof(sl_pad_status, trigger_r) == 0x07, "PADStatus.triggerRight");
+static_assert(offsetof(sl_pad_status, analog_a) == 0x08, "PADStatus.analogA");
+static_assert(offsetof(sl_pad_status, analog_b) == 0x09, "PADStatus.analogB");
+static_assert(offsetof(sl_pad_status, err) == 0x0A, "PADStatus.err");
 
 int sl_test_pad_c(void);
 

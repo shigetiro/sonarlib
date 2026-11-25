@@ -35,12 +35,6 @@
 #include <cmath>
 #endif
 
-/* fdlibm reads a double's words in the host's order when __LITTLE_ENDIAN is defined, which glibc's headers define
-   with this value and other C libraries do not. */
-#ifndef __LITTLE_ENDIAN
-#define __LITTLE_ENDIAN 1234
-#endif
-
 /* C89's functions, their float forms, and C99's that MSL defines. */
 #define acos sl_legacy_acos
 #define asin sl_legacy_asin
@@ -205,6 +199,11 @@ int sl_legacy_fpclassifyd(double x);
    inline definitions, and these are external ones (C11 6.7.4). */
 #if defined(__clang__) && !defined(__cplusplus)
 #pragma clang diagnostic ignored "-Wstatic-in-inline"
+#endif
+/* fdlibm reads a double's words in the host's order when __LITTLE_ENDIAN is defined, which glibc's headers define
+   with this value and other C libraries do not. */
+#ifndef __LITTLE_ENDIAN
+#define __LITTLE_ENDIAN 1234
 #endif
 /* MSL's own definitions take their place. */
 #undef __P

@@ -18,9 +18,6 @@
 
 #include <sonar/input.h>
 
-#include <assert.h>
-#include <stddef.h>
-
 SL_EXTERN_C_BEGIN
 
 #define SL_PAD_MAX_CHANNELS 4
@@ -46,18 +43,6 @@ typedef struct sl_pad_status {
     uint8_t analog_b;
     int8_t err; /* SL_PAD_ERR_* */
 } sl_pad_status;
-
-static_assert(sizeof(sl_pad_status) == 12, "sl_pad_status is PADStatus");
-static_assert(offsetof(sl_pad_status, button) == 0x00, "PADStatus.button");
-static_assert(offsetof(sl_pad_status, stick_x) == 0x02, "PADStatus.stickX");
-static_assert(offsetof(sl_pad_status, stick_y) == 0x03, "PADStatus.stickY");
-static_assert(offsetof(sl_pad_status, substick_x) == 0x04, "PADStatus.substickX");
-static_assert(offsetof(sl_pad_status, substick_y) == 0x05, "PADStatus.substickY");
-static_assert(offsetof(sl_pad_status, trigger_l) == 0x06, "PADStatus.triggerLeft");
-static_assert(offsetof(sl_pad_status, trigger_r) == 0x07, "PADStatus.triggerRight");
-static_assert(offsetof(sl_pad_status, analog_a) == 0x08, "PADStatus.analogA");
-static_assert(offsetof(sl_pad_status, analog_b) == 0x09, "PADStatus.analogB");
-static_assert(offsetof(sl_pad_status, err) == 0x0A, "PADStatus.err");
 
 typedef struct sl_pad_desc {
     int32_t tick_view; /* nonzero: SL_INPUT_VIEW_TICK; 0: SL_INPUT_VIEW_RETRACE */

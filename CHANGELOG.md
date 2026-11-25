@@ -137,6 +137,12 @@ The first release, 0.2.0. Earlier development was not released.
   with `sl_emu64_desc.flags`, and a NULL desc takes the defaults; `sl_jsys_j2d_create(width, height, output)` becomes
   `sl_jsys_j2d_create(&desc)` with an `sl_jsys_j2d_desc` of `frame_width`, `frame_height` and `output`.
 - `sl_jaudio_ibnk_layout`, `sl_jaudio_wsys_layout` and `sl_jaudio_nas_rom_layout` take their desc as `const`.
+- `SL_TEV_COMP_A8_GT` and `SL_TEV_COMP_A8_EQ` are `sl_combiner_op` enumerators, not macros; their values are
+  unchanged.
+- `sonar/legacy/libm.h` defines `__LITTLE_ENDIAN` only in the math library's own units (`SONAR_LEGACY_LIBM_UNIT`),
+  not in every unit that includes it.
+- `sonar/kit/pad/pad.h` no longer includes `<assert.h>` and `<stddef.h>`, and its compile-time checks of
+  `sl_pad_status`'s layout moved into the kit's tests, so it no longer needs C11's `static_assert` from includers.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 

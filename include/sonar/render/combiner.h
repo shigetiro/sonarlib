@@ -56,7 +56,7 @@ typedef enum sl_combiner_alpha_input {
    with c' = c + c / 128; or d plus c where a comparison of a and b holds, plus 0 where it does not. The comparisons
    are of red, of green and red as one 16-bit number, of blue, green and red as one 24-bit number, or of each
    channel apart. In an alpha unit the first three compare the color inputs a and b, as on the hardware, and the
-   last compares alpha (GX_TEV_COMP_A8_*). */
+   last compares alpha (SL_TEV_COMP_A8_*). */
 typedef enum sl_combiner_op {
     SL_TEV_ADD = 0,
     SL_TEV_SUB = 1,
@@ -66,12 +66,12 @@ typedef enum sl_combiner_op {
     SL_TEV_COMP_GR16_EQ = 11,
     SL_TEV_COMP_BGR24_GT = 12,
     SL_TEV_COMP_BGR24_EQ = 13,
-    SL_TEV_COMP_RGB8_GT = 14, /* SL_TEV_COMP_A8_GT in an alpha unit */
-    SL_TEV_COMP_RGB8_EQ = 15  /* SL_TEV_COMP_A8_EQ in an alpha unit */
+    SL_TEV_COMP_RGB8_GT = 14,
+    SL_TEV_COMP_RGB8_EQ = 15,
+    /* An alpha unit's names for 14 and 15: they compare the alpha channel alone. */
+    SL_TEV_COMP_A8_GT = 14,
+    SL_TEV_COMP_A8_EQ = 15
 } sl_combiner_op;
-
-#define SL_TEV_COMP_A8_GT SL_TEV_COMP_RGB8_GT
-#define SL_TEV_COMP_A8_EQ SL_TEV_COMP_RGB8_EQ
 
 /* Added to d: 0, 128 or -128. */
 typedef enum sl_combiner_bias { SL_TB_ZERO = 0, SL_TB_ADDHALF = 1, SL_TB_SUBHALF = 2 } sl_combiner_bias;

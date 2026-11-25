@@ -251,6 +251,60 @@ TEST_CASE("records reach the log file under user:logs") {
     CHECK_EQ(files(tmp / "logs", "log-", ".log").size(), size_t{1});
 }
 
+TEST_CASE("a log directory of the port's has the log from sl_init to sl_shutdown, apart from the file system") {
+    TempDir tmp("own_dir");
+    const std::string own = tmp / "own/logs"; // made, parents too
+    sl_log_set_console(0);
+    sl_init_desc desc{};
+    desc.app_name = "log-test";
+    desc.log_dir = own.c_str();
+    REQUIRE_EQ(sl_init(&desc), SL_OK);
+    SL_INFO("test", "before the file system");
+    const std::string path = log_file_path();
+    REQUIRE(!path.empty());
+    CHECK_EQ(std::filesystem::path(path).parent_path(), std::filesystem::path(own));
+    // The file system neither moves it nor closes it.
+    Library::start_fs((tmp / "user").c_str());
+    CHECK_EQ(log_file_path(), path);
+    sl_fs_shutdown();
+    CHECK_EQ(log_file_path(), path);
+    SL_INFO("test", "after the file system");
+    sl_shutdown();
+    sl_log_set_console(1);
+    const std::string text = read_host_file(path);
+    CHECK(contains(text, "info  test: before the file system\n"));
+    CHECK(contains(text, "info  test: after the file system\n"));
+    CHECK(files(tmp / "user/logs", "log-", ".log").empty());
+
+    // The next run without one logs to user:logs again.
+    Library library(tmp.str().c_str());
+    CHECK_EQ(std::filesystem::path(log_file_path()).parent_path(), std::filesystem::path(tmp / "logs"));
+}
+
+TEST_CASE("the port sets how many logs and crash reports are kept") {
+    TempDir tmp("kept");
+    const std::string logs = tmp / "logs";
+    for (int i = 1; i <= 4; ++i) {
+        const std::string stamp = "2000010" + std::to_string(i) + "-120000-" + std::to_string(100 + i);
+        write_host_file(logs + "/log-" + stamp + ".log", "old\n");
+        write_host_file(logs + "/crash-" + stamp + ".txt", "old\n");
+    }
+    sl_log_set_console(0);
+    sl_init_desc desc{};
+    desc.log_dir = logs.c_str();
+    desc.log_files_kept = 2;
+    desc.crash_reports_kept = 2;
+    REQUIRE_EQ(sl_init(&desc), SL_OK);
+    const std::vector<std::string> kept_logs = files(logs, "log-", ".log");
+    REQUIRE_EQ(kept_logs.size(), size_t{2});
+    CHECK_EQ(kept_logs[0], std::string("log-20000104-120000-104.log"));
+    const std::vector<std::string> reports = files(logs, "crash-", ".txt");
+    REQUIRE_EQ(reports.size(), size_t{1});
+    CHECK_EQ(reports[0], std::string("crash-20000104-120000-104.txt"));
+    sl_shutdown();
+    sl_log_set_console(1);
+}
+
 TEST_CASE("SL_INIT_NO_LOG_FILE writes no log file") {
     TempDir tmp("no_file");
     Library library(tmp.str().c_str(), SL_INIT_NO_LOG_FILE);
@@ -409,6 +463,46 @@ TEST_CASE("crash reports have every section") {
     // The sections come in order.
     CHECK(text.find("stack:") < text.find("log tail:"));
     CHECK(text.find("log tail:") < text.find("settings in effect:"));
+    CHECK(!contains(text, "\nport:\n"));
+}
+
+TEST_CASE("a crash hook adds the port's lines after the report's own") {
+    TempDir tmp("hook");
+    Library library;
+    static sonar::CrashInfo info;
+    std::snprintf(info.app, sizeof info.app, "hook-test");
+    int calls = 0;
+    info.hook = [](void* user, const sl_crash_info* crash) {
+        ++*static_cast<int*>(user);
+        crash->write(crash->writer, "stage: 7, ");
+        crash->write(crash->writer, crash->cause);
+        crash->write(crash->writer, crash->address == reinterpret_cast<const void*>(uintptr_t{0x1234}) ? ", at 0x1234"
+                                                                                                       : ", elsewhere");
+        crash->write(crash->writer, crash->log_path ? ", logged" : ", no log file");
+        crash->write(crash->writer, nullptr);
+    };
+    info.hook_user = &calls;
+
+    const std::string path = tmp / "report.txt";
+    const sonar::NativeFile out = sonar::native_open(path.c_str(), false);
+    REQUIRE(out != sonar::no_file);
+    sonar::CrashCause cause;
+#if defined(SL_PLATFORM_WINDOWS)
+    cause.exception_code = 0xC0000005u;
+    const std::string name = "access violation";
+#else
+    cause.signal = SIGSEGV;
+    const std::string name = "SIGSEGV (invalid memory access)";
+#endif
+    cause.address = reinterpret_cast<const void*>(uintptr_t{0x1234});
+    sonar::write_crash_report(out, cause, info);
+    sonar::native_close(out);
+    CHECK_EQ(calls, 1);
+
+    // Last, and ended with a newline where the hook left none.
+    const std::string text = read_host_file(path);
+    CHECK(text.ends_with("\nport:\nstage: 7, " + name + ", at 0x1234, no log file\n"));
+    CHECK(text.find("settings in effect:") < text.find("\nport:\n"));
 }
 
 #if !defined(SL_PLATFORM_WINDOWS)
@@ -438,7 +532,10 @@ enum class Crash { segv, abort, overflow };
 
 // Crashes a child that ran the library with the file system on `root`, and returns its wait status. The child
 // gets the default actions first, so it dies of the signal even where a sanitizer runtime handles it.
-int crash_child(const std::string& root, Crash how, volatile char* page) {
+// A crash hook's line in a child's report.
+void child_hook(void*, const sl_crash_info* info) { info->write(info->writer, "stage: the crash test\n"); }
+
+int crash_child(const std::string& root, Crash how, volatile char* page, bool own_dir = false) {
     std::fflush(nullptr);
     const pid_t pid = fork();
     if (pid != 0) {
@@ -455,12 +552,18 @@ int crash_child(const std::string& root, Crash how, volatile char* page) {
     desc.app_name = "crash-test";
     desc.port_version = "1.2.3";
     desc.package_version = "pkg-7";
+    // With a log directory of its own the child needs no file system.
+    const std::string logs = root + "/logs";
+    if (own_dir) {
+        desc.log_dir = logs.c_str();
+        desc.crash_fn = child_hook;
+    }
     if (sl_init(&desc) != SL_OK)
         _exit(10);
     sl_fs_desc fs{};
     fs.user_root = root.c_str();
     fs.io_threads = 1;
-    if (sl_fs_init(&fs) != SL_OK)
+    if (!own_dir && sl_fs_init(&fs) != SL_OK)
         _exit(11);
     sl_setting_desc setting_desc{};
     setting_desc.key = "port.crash.level";
@@ -544,6 +647,17 @@ TEST_CASE("an abort writes a report and still kills the process") {
     REQUIRE(WIFSIGNALED(status));
     CHECK_EQ(WTERMSIG(status), SIGABRT);
     check_report(tmp.str(), "SIGABRT");
+}
+
+TEST_CASE("a crash hook's lines reach a report in the port's log directory") {
+    TempDir tmp("hooked");
+    const int status = crash_child(tmp.str(), Crash::abort, nullptr, true);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGABRT);
+    check_report(tmp.str(), "SIGABRT");
+    const std::vector<std::string> reports = files(tmp / "logs", "crash-", ".txt");
+    if (!reports.empty())
+        CHECK(read_host_file(tmp / "logs" + "/" + reports[0]).ends_with("\nport:\nstage: the crash test\n"));
 }
 
 // Sanitizer runtimes give the main thread an alternate stack of their own and report the overflow themselves.

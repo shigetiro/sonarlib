@@ -22,7 +22,10 @@ struct LogState {
     LogTail tail;
     LogFile file;
     CrashInfo crash;
-    fs::PathBuf logs_dir;   // "<data>/logs" while the user directories are mounted
+    fs::PathBuf logs_dir; // sl_init_desc.log_dir, or "<data>/logs" while the user directories are mounted
+    bool own_dir = false; // logs_dir is sl_init_desc.log_dir: the file system does not move or close it
+    uint32_t files_kept = SL_LOG_FILES_KEPT;
+    uint32_t reports_kept = SL_LOG_CRASH_REPORTS_KEPT;
     char stamp[48] = {};    // made once per process, so a file reopened in the same run is the same file
     uint64_t file_from = 0; // the first tail record the file has not had
     sl_log_sink sink{};
@@ -108,9 +111,9 @@ const char* open_file_locked(LogState& s) {
     const char* log_name = std::strrchr(c.log_path, '/') + 1;
     const char* report_name = std::strrchr(c.report_path, '/') + 1;
     const char* dump_name = std::strrchr(c.dump_path, '/') + 1;
-    rotate(s.logs_dir.c_str(), "log-", ".log", log_name, SL_LOG_FILES_KEPT - 1);
-    rotate(s.logs_dir.c_str(), "crash-", ".txt", report_name, SL_LOG_CRASH_REPORTS_KEPT - 1);
-    rotate(s.logs_dir.c_str(), "crash-", ".dmp", dump_name, SL_LOG_CRASH_REPORTS_KEPT - 1);
+    rotate(s.logs_dir.c_str(), "log-", ".log", log_name, s.files_kept - 1);
+    rotate(s.logs_dir.c_str(), "crash-", ".txt", report_name, s.reports_kept - 1);
+    rotate(s.logs_dir.c_str(), "crash-", ".dmp", dump_name, s.reports_kept - 1);
     if (!s.file.open(c.log_path))
         return "cannot open the log file";
     // The records from before the file opened, as far as the tail still has them.
@@ -149,18 +152,32 @@ void open_file(LogState& s) {
 
 void log_start(const sl_init_desc& desc) {
     LogState& s = state();
+    bool dir_too_long = false;
     {
         std::lock_guard lock(s.mutex);
         s.started = true;
         s.file_enabled = !(desc.flags & SL_INIT_NO_LOG_FILE);
+        s.files_kept = desc.log_files_kept ? desc.log_files_kept : SL_LOG_FILES_KEPT;
+        s.reports_kept = desc.crash_reports_kept ? desc.crash_reports_kept : SL_LOG_CRASH_REPORTS_KEPT;
+        s.own_dir = false;
+        if (desc.log_dir && desc.log_dir[0]) {
+            s.own_dir = s.logs_dir.assign(desc.log_dir);
+            dir_too_long = !s.own_dir;
+            if (!s.own_dir)
+                s.logs_dir.truncate(0);
+        }
         copy_name(s.crash.app, desc.app_name ? desc.app_name : "sonarlib");
         copy_name(s.crash.port_version, desc.port_version);
         copy_name(s.crash.package_version, desc.package_version);
         s.crash.tail = &s.tail;
         s.crash.file = &s.file;
+        s.crash.hook = desc.crash_fn;
+        s.crash.hook_user = desc.crash_user;
         s.tail.clear();
         s.file_from = 0;
     }
+    if (dir_too_long)
+        SL_WARN("log", "the log directory's path is too long, so the log goes to user:logs");
     const sl_result added = sl_log_add_sink(sink, &s, &s.sink);
     if (!(desc.flags & SL_INIT_NO_CRASH_HANDLER))
         s.crash_installed = crash_install(&s.crash);
@@ -176,12 +193,16 @@ void log_user_dirs(const char* data_dir) {
     LogState& s = state();
     if (!data_dir) {
         std::lock_guard lock(s.mutex);
+        if (s.own_dir)
+            return;
         close_file_locked(s);
         s.logs_dir.truncate(0);
         return;
     }
     {
         std::lock_guard lock(s.mutex);
+        if (s.own_dir)
+            return;
         if (!s.logs_dir.assign(data_dir) || !s.logs_dir.join("logs"))
             s.logs_dir.truncate(0);
     }
@@ -196,6 +217,12 @@ void log_shutdown() {
         std::lock_guard lock(s.mutex);
         close_file_locked(s);
         s.started = false;
+        if (s.own_dir) {
+            s.own_dir = false;
+            s.logs_dir.truncate(0);
+        }
+        s.crash.hook = nullptr;
+        s.crash.hook_user = nullptr;
     }
     if (s.crash_installed)
         crash_uninstall();

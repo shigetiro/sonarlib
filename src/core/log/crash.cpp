@@ -59,6 +59,8 @@ class ReportWriter {
     ReportWriter& operator=(const ReportWriter&) = delete;
 
     void put(std::string_view text) {
+        if (!text.empty())
+            last_ = text.back();
         while (!text.empty()) {
             if (used_ == sizeof buffer_)
                 flush();
@@ -97,10 +99,12 @@ class ReportWriter {
         used_ = 0;
     }
     NativeFile out() const { return out_; }
+    char last() const { return last_; }
 
   private:
     NativeFile out_;
     size_t used_ = 0;
+    char last_ = '\n';
     char buffer_[512];
 };
 
@@ -241,6 +245,12 @@ void write_stack(ReportWriter& w, const CrashCause&) {
 
 } // namespace
 
+// sl_crash_info.write.
+void hook_write(void* writer, const char* text) {
+    if (writer && text)
+        static_cast<ReportWriter*>(writer)->put(text);
+}
+
 void write_crash_report(NativeFile out, const CrashCause& cause, const CrashInfo& info) {
     ReportWriter w(out);
     w.put("sonarlib crash report\n\ncause: ");
@@ -300,6 +310,27 @@ void write_crash_report(NativeFile out, const CrashCause& cause, const CrashInfo
     w.put("\nsettings in effect:\n");
     const std::string_view settings = settings_snapshot();
     w.put(settings.empty() ? std::string_view("(none registered)\n") : settings);
+
+    if (info.hook) {
+        w.put("\nport:\n");
+        // Written out first: a crash in the hook keeps the report so far.
+        w.flush();
+        sl_crash_info view{};
+        view.cause = "unknown";
+        if (cause.signal)
+            view.cause = signal_name(cause.signal);
+#if defined(SL_PLATFORM_WINDOWS)
+        if (cause.exception_code)
+            view.cause = exception_name(cause.exception_code);
+#endif
+        view.address = cause.address;
+        view.log_path = paths && info.log_path[0] ? info.log_path : nullptr;
+        view.write = hook_write;
+        view.writer = &w;
+        info.hook(info.hook_user, &view);
+        if (w.last() != '\n')
+            w.put("\n");
+    }
 }
 
 #if defined(SL_PLATFORM_WINDOWS)

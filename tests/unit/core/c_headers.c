@@ -24,12 +24,21 @@ static int c_hook(void* user, const sl_window_input_record* record) {
            (record->modifiers & SL_WINDOW_MOD_CTRL) != 0;
 }
 
+/* A port's crash hook, in C. */
+static void c_crash(void* user, const sl_crash_info* info) {
+    (void)user;
+    info->write(info->writer, info->cause);
+}
+
 /* Declared only: the attribute must parse in C. */
 SL_DEPRECATED("not for use") int sl_test_deprecated(void);
 
 int sl_test_c_headers(void) {
     sl_init_desc desc = {SL_SIZE(sl_init_desc), .app_name = "c-test", .log_level = SL_LOG_WARN, .port_version = "1.0",
                          .flags = SL_INIT_NO_LOG_FILE};
+    desc.log_files_kept = 3;
+    desc.crash_reports_kept = 3;
+    desc.crash_fn = c_crash;
     if (sl_init(&desc) != SL_OK)
         return 1;
     unsigned char bytes[4];

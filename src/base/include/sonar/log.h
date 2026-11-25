@@ -6,9 +6,11 @@
    each as the console shows it, cut at SL_LOG_TAIL_LINE - 1 bytes. Crash reports include them.
 
    Log file. While the file system has the user directories mounted (fs.h), each run writes every record to
-   "user:logs/log-<UTC date>-<time>-<process id>.log", one line per record. The file begins with the log tail, so
-   records from before the file system started are in it too. Opening a log file deletes the oldest ones beyond
-   SL_LOG_FILES_KEPT, this run's included. sl_fs_shutdown closes it; SL_INIT_NO_LOG_FILE turns it off.
+   "user:logs/log-<UTC date>-<time>-<process id>.log", one line per record; with sl_init_desc.log_dir, to that host
+   directory instead, from sl_init to sl_shutdown. The file begins with the log tail, so records from before it
+   opened are in it too. Opening a log file deletes the oldest ones beyond sl_init_desc.log_files_kept, this run's
+   included. sl_fs_shutdown closes a file in user:logs, sl_shutdown one in log_dir; SL_INIT_NO_LOG_FILE turns it
+   off.
 
    Flushing. Records collect in a fixed buffer, so logging never allocates, and are written to the file at once at
    SL_LOG_WARN and above; otherwise when the buffer fills or a record comes a second or more after the last write,
@@ -16,13 +18,14 @@
    which keeps it when the process dies; only a power loss or a host crash loses it.
 
    Crash reports. From sl_init to sl_shutdown, unless SL_INIT_NO_CRASH_HANDLER, a crash writes a report: the cause,
-   the versions from sl_init_desc, the stack, the log tail and the settings in effect. A crash is SIGSEGV, SIGBUS,
-   SIGILL, SIGFPE or SIGABRT (abort and failed assertions) on Linux and macOS, and an unhandled exception or abort
-   on Windows. The report goes to "user:logs/crash-<the log file's stamp>.txt" while a log file is open,
-   otherwise to stderr; on Windows a minidump, "crash-<stamp>.dmp", goes beside it. Opening a log file
-   also deletes the oldest reports and minidumps beyond SL_LOG_CRASH_REPORTS_KEPT - 1 of each, leaving room for this
-   run's. Then the crash goes on as it would have without the handler: the handler that was installed before
-   sl_init runs, or the host's default action, which writes a core dump where the host is set up to.
+   the versions from sl_init_desc, the stack, the log tail, the settings in effect and the port's own lines, from
+   sl_init_desc.crash_fn. A crash is SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGABRT (abort and failed assertions) on
+   Linux and macOS, and an unhandled exception or abort on Windows. The report goes beside the log file,
+   "crash-<the log file's stamp>.txt", while one is open, otherwise to stderr; on Windows a minidump,
+   "crash-<stamp>.dmp", goes beside it. Opening a log file also deletes the oldest reports and minidumps beyond
+   sl_init_desc.crash_reports_kept - 1 of each, leaving room for this run's. Then the crash goes on as it would
+   have without the handler: the handler that was installed before sl_init runs, or the host's default action,
+   which writes a core dump where the host is set up to.
 
    A stack overflow is reported on the thread that called sl_init and on game threads (os.h), which have an
    alternate signal stack on POSIX hosts; on other threads it ends the process without a report. The handler reads
@@ -97,10 +100,30 @@ SL_API void sl_log_writev(sl_log_level level, const char* module, const char* fi
 #define SL_LOG_TAIL_RECORDS 128
 /* Longest line the tail keeps per record, including the terminating NUL. */
 #define SL_LOG_TAIL_LINE 256
-/* Log files kept in user:logs, the current run's included. */
+/* Log files kept in the log directory, the current run's included, unless sl_init_desc.log_files_kept says. */
 #define SL_LOG_FILES_KEPT 5
-/* Crash reports kept in user:logs, the next one included; minidumps likewise. */
+/* Crash reports kept in the log directory, the next one included, and minidumps likewise, unless
+   sl_init_desc.crash_reports_kept says. */
 #define SL_LOG_CRASH_REPORTS_KEPT 5
+
+/* What a crash hook is told of the crash, and the report it adds to. The library's, given by const pointer: it may
+   gain fields at its end. */
+typedef struct sl_crash_info {
+    const char* cause;    /* as the report's cause line names it: "SIGSEGV (invalid memory access)" */
+    const void* address;  /* the faulting address, or NULL where there is none */
+    const char* log_path; /* this run's log file, or NULL for none */
+    /* Adds text to the report's "port" section as it is: the lines' newlines are the hook's. */
+    void (*write)(void* writer, const char* text);
+    void* writer;
+} sl_crash_info;
+
+/* Adds the port's own lines to a crash report: the stage, the build, what the game was doing. It is called once,
+   after the report's own sections are written out, and the crash goes on when it returns. It runs in the crash
+   handler: on POSIX hosts in the signal handler, on the crashed thread's small alternate signal stack, so it may
+   make only async-signal-safe calls besides info->write (no allocation, locks, stdio or logging) and should keep
+   its locals to a few KiB; on Windows on a thread of the handler's while the crashed thread waits. A crash inside it
+   ends the report, the hook's lines perhaps cut short, and on Windows leaves no minidump. */
+typedef void (*sl_crash_fn)(void* user, const sl_crash_info* info);
 
 /* Writes the records the log file's buffer holds. Any thread. */
 SL_API void sl_log_flush(void);

@@ -42,6 +42,19 @@ typedef struct sl_init_desc {
        none, as for a name that is not two or more dot-separated parts of ASCII letters, digits, '_' and '-', none
        empty or starting with a digit, 255 bytes at most, which sl_init logs. */
     const char* app_id;
+    /* The host directory, UTF-8, for the log files and crash reports (log.h), made where it is missing: the log file
+       opens there at sl_init, before the file system starts, and closes at sl_shutdown. NULL means "logs" in the user
+       data directory while the file system has it mounted, as does a path too long for the host, which sl_init
+       logs. Copied. */
+    const char* log_dir;
+    /* Log files kept there, this run's included; 0 means SL_LOG_FILES_KEPT. */
+    uint32_t log_files_kept;
+    /* Crash reports kept there, the next one included, and minidumps likewise; 0 means SL_LOG_CRASH_REPORTS_KEPT. */
+    uint32_t crash_reports_kept;
+    /* Adds the port's own lines to a crash report (log.h, sl_crash_fn), called with crash_user; NULL adds none. Never
+       called under SL_INIT_NO_CRASH_HANDLER. */
+    sl_crash_fn crash_fn;
+    void* crash_user;
 } sl_init_desc;
 
 /* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log

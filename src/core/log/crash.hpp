@@ -6,6 +6,8 @@
 #include "fs/path.hpp"
 #include "log/log_file.hpp"
 
+#include <sonar/log.h>
+
 #include <atomic>
 #include <cstdint>
 
@@ -24,6 +26,8 @@ struct CrashInfo {
     std::atomic<bool> has_paths{false};
     const LogTail* tail = nullptr;
     const LogFile* file = nullptr;
+    sl_crash_fn hook = nullptr; // sl_init_desc.crash_fn
+    void* hook_user = nullptr;
 };
 
 struct CrashCause {

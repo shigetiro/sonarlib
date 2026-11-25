@@ -25,8 +25,9 @@ struct Key {
     uint8_t bytes[header + sizeof(sl_combiner_desc)];
 };
 
-// The combiner as it draws: the stages, indirect lookups and generators past their counts, and the lighting
-// channels past the channel count, zeroed.
+// The combiner as it draws: the stages, indirect lookups and generators past their counts, the lighting channels
+// past the channel count, the alpha test's compares, references and op with the test off, the depth format without a
+// depth texture and the constant alpha's value without a constant alpha, zeroed, as sl_material_create drops them.
 void canonical(sl_combiner_desc& c) {
     for (size_t i = c.stage_count; i < SL_COMBINER_MAX_STAGES; ++i)
         c.stages[i] = sl_combiner_stage{};
@@ -38,6 +39,15 @@ void canonical(sl_combiner_desc& c) {
     for (size_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i)
         if (i % 2 >= c.channel_count)
             c.lighting[i] = sl_combiner_lighting{};
+    if (!c.alpha_test) {
+        std::memset(c.alpha_comp, 0, sizeof c.alpha_comp);
+        std::memset(c.alpha_ref, 0, sizeof c.alpha_ref);
+        c.alpha_op = 0;
+    }
+    if (c.depth_texture == SL_COMBINER_DEPTH_TEXTURE_OFF)
+        c.depth_format = 0;
+    if (!c.constant_alpha)
+        c.constant_alpha_value = 0;
 }
 
 void make_key(const sl_material_desc& d, Key& key) {
@@ -47,10 +57,13 @@ void make_key(const sl_material_desc& d, Key& key) {
     std::memcpy(&cutoff_bits, &cutoff, sizeof cutoff_bits);
     std::memcpy(&offset_bits, &offset, sizeof offset_bits);
     const bool custom = d.blend == SL_BLEND_CUSTOM;
+    // The flags a sink reads: not SL_MATERIAL_UNLIT, nor bits that name no flag.
+    const uint32_t flags = d.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE |
+                                      SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
     // The offset counts without a depth test too: the depth written moves.
     const uint32_t words[6] = {static_cast<uint32_t>(d.blend),
                                static_cast<uint32_t>(d.cull),
-                               d.flags,
+                               flags,
                                cutoff_bits,
                                d.flags & SL_MATERIAL_NO_DEPTH_TEST ? 0u : static_cast<uint32_t>(d.depth_compare),
                                offset_bits};

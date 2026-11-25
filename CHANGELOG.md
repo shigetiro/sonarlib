@@ -324,3 +324,6 @@ The first release, 0.2.0. Earlier development was not released.
 - With specialized shaders off, `sonar.video.shadows` no longer hides blob shadows, and added lights no longer collect
   the lights draws give: the general shader draws neither shadows nor added lights, so both wait for specialized
   shaders. A renderer started after the GPU sink stops no longer finds blob shadows hidden.
+- A material cache makes one material, not several, for descriptions that differ only in what their draws ignore: a
+  combiner's alpha test compares, references and op with the test off, its depth format without a depth texture, its
+  constant alpha's value without a constant alpha, `SL_MATERIAL_UNLIT` and flag bits that name no flag.

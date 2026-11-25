@@ -295,8 +295,10 @@ SL_API void sl_material_release(sl_material material);
 /** Materials made at runtime: for a kit whose middleware builds its materials while it runs, from state it meets again
     and again. A cache makes one material per distinct description and releases one that nothing has found for 30
     frames. Descriptions are the same when they draw the same as described: the debug name, the parts of the combiner
-    past its counts, a custom equation without SL_BLEND_CUSTOM and a depth compare with SL_MATERIAL_NO_DEPTH_TEST are
-    left out. Game thread, as materials are. */
+    past its counts, its alpha test's compares, references and op with the test off, its depth format without a depth
+    texture, its constant alpha's value without a constant alpha, a custom equation without SL_BLEND_CUSTOM, a depth
+    compare with SL_MATERIAL_NO_DEPTH_TEST, SL_MATERIAL_UNLIT and flag bits that name no flag are left out. Game
+    thread, as materials are. */
 typedef struct sl_material_cache sl_material_cache;
 
 /** Creates an empty material cache; NULL when out of memory. Game thread. */

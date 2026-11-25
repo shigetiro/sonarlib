@@ -118,10 +118,36 @@ TEST_CASE("material cache: the parts a description's draws ignore are left out")
     b.blend_equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD,
                         SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD};
     b.depth_compare = SL_DEPTH_GEQUAL;
+    // The alpha test's parts with the test off, a depth format without a depth texture and a constant alpha's value
+    // without a constant alpha.
+    other.alpha_comp[0] = SL_ALPHA_COMPARE_GEQUAL;
+    other.alpha_ref[0] = 8;
+    other.alpha_op = SL_AOP_OR;
+    other.depth_format = SL_COMBINER_DEPTH_Z16;
+    other.constant_alpha_value = 128;
+    // SL_MATERIAL_UNLIT, which no sink reads, and a bit that names no flag.
+    b.flags |= SL_MATERIAL_UNLIT | 0x80000000u;
     CHECK_EQ(sl_material_cache_get(cache, &b).id, first.id);
     CHECK_EQ(kept(), 1u);
 
     // The same parts count once their counts and flags reach them.
+    other.alpha_test = 1;
+    const sl_material tested = sl_material_cache_get(cache, &b);
+    CHECK(tested.id != first.id);
+    other.alpha_test = 0;
+    other.depth_texture = SL_COMBINER_DEPTH_TEXTURE_ADD;
+    const sl_material depth_texture = sl_material_cache_get(cache, &b);
+    CHECK(depth_texture.id != first.id);
+    other.depth_format = SL_COMBINER_DEPTH_Z8;
+    CHECK(sl_material_cache_get(cache, &b).id != depth_texture.id);
+    other.depth_texture = SL_COMBINER_DEPTH_TEXTURE_OFF;
+    other.constant_alpha = 1;
+    const sl_material constant = sl_material_cache_get(cache, &b);
+    CHECK(constant.id != first.id);
+    other.constant_alpha_value = 0;
+    CHECK(sl_material_cache_get(cache, &b).id != constant.id);
+    other.constant_alpha = 0;
+    CHECK_EQ(sl_material_cache_get(cache, &b).id, first.id);
     other.channel_count = 1;
     const sl_material lit = sl_material_cache_get(cache, &b);
     CHECK(lit.id != first.id);
@@ -143,7 +169,7 @@ TEST_CASE("material cache: the parts a description's draws ignore are left out")
     CHECK(custom.id != depth.id);
     b.blend_equation.color_dst = SL_BLEND_FACTOR_ZERO;
     CHECK(sl_material_cache_get(cache, &b).id != custom.id);
-    CHECK_EQ(kept(), 8u);
+    CHECK_EQ(kept(), 13u);
     sl_material_cache_destroy(cache);
 }
 

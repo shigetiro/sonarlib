@@ -288,8 +288,11 @@ class Store {
             std::fprintf(stderr, "sl-card: no save store at %s\n", host_.c_str());
             return false;
         }
-        const sl_mount_desc mount{"saves", host_.c_str(), SL_MOUNT_WRITABLE | (create ? SL_MOUNT_CREATE : 0u), nullptr,
-                                  0};
+        const sl_mount_desc mount{.name = "saves",
+                                  .host_path = host_.c_str(),
+                                  .flags = SL_MOUNT_WRITABLE | (create ? SL_MOUNT_CREATE : 0u),
+                                  .importer = nullptr,
+                                  .importer_version = 0};
         sl_mount mounted{};
         sl_save_store_desc store{};
         store.path = "saves:";

@@ -5,6 +5,7 @@
 
 #include <sonar/log.h>
 #include <sonar/base/rate.h>
+#include <sonar/base/sized.h>
 #include <sonar/base/config.h>
 #include <sonar/rate.h>
 #include <sonar/settings.h>
@@ -313,29 +314,33 @@ sl_result sl_os_calendar_to_ticks(const sl_os_calendar* calendar, uint64_t* tick
     return to_ticks(*calendar, running_hz(), ticks) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }
 
-void sl_os_settings_get(sl_os_settings* out) {
-    if (!out)
-        return;
+sl_result sl_os_settings_get(sl_os_settings* out) {
+    if (!out || !SL_SIZED_CHECK(sl_os_settings, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_os_settings value;
     {
         std::lock_guard<std::mutex> guard(settings_lock);
-        *out = settings_value;
+        value = settings_value;
     }
-    if (out->language == SL_OS_LANGUAGE_DEFAULT)
-        out->language = SL_OS_LANGUAGE_ENGLISH;
-    if (out->sound_mode == SL_OS_SOUND_DEFAULT)
-        out->sound_mode = SL_OS_SOUND_STEREO;
-    if (out->progressive_scan == SL_OS_TOGGLE_DEFAULT)
-        out->progressive_scan = SL_OS_TOGGLE_OFF;
-    if (out->component_cable == SL_OS_TOGGLE_DEFAULT)
-        out->component_cable = SL_OS_TOGGLE_ON;
-    if (out->pal60 == SL_OS_TOGGLE_DEFAULT)
-        out->pal60 = SL_OS_TOGGLE_OFF;
-    if (out->font_encoding == SL_OS_FONT_DEFAULT)
-        out->font_encoding = SL_OS_FONT_ANSI;
+    if (value.language == SL_OS_LANGUAGE_DEFAULT)
+        value.language = SL_OS_LANGUAGE_ENGLISH;
+    if (value.sound_mode == SL_OS_SOUND_DEFAULT)
+        value.sound_mode = SL_OS_SOUND_STEREO;
+    if (value.progressive_scan == SL_OS_TOGGLE_DEFAULT)
+        value.progressive_scan = SL_OS_TOGGLE_OFF;
+    if (value.component_cable == SL_OS_TOGGLE_DEFAULT)
+        value.component_cable = SL_OS_TOGGLE_ON;
+    if (value.pal60 == SL_OS_TOGGLE_DEFAULT)
+        value.pal60 = SL_OS_TOGGLE_OFF;
+    if (value.font_encoding == SL_OS_FONT_DEFAULT)
+        value.font_encoding = SL_OS_FONT_ANSI;
+    SL_SIZED_WRITE(sl_os_settings, out, value);
+    return SL_OK;
 }
 
 sl_result sl_os_settings_set(const sl_os_settings* settings) {
-    if (!settings)
+    sl_os_settings scratch;
+    if (!settings || !(settings = SL_SIZED_READ(sl_os_settings, settings, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     // C callers can store any int in an enum field, and loading an out-of-range value as the C++ enum type is
     // undefined, so each field is read as its bytes.

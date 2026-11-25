@@ -238,7 +238,7 @@ static void deliver(void) {
         return;
     }
     if (interrupt.id == 0 || sl_os_irq_raise(interrupt) != SL_OK) {
-        sl_os_irq_desc desc;
+        sl_os_irq_desc desc = {SL_SIZE(sl_os_irq_desc)};
         desc.fn = dsp_interrupt;
         desc.user = NULL;
         desc.name = "DSP";

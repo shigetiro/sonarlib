@@ -183,8 +183,7 @@ void CARDInit(void) {
     memcpy(desc.maker_code, maker_code, sizeof desc.maker_code);
     desc.encoding = sl_dolphin_os_font_encode();
     {
-        sl_save_store_desc store_desc;
-        memset(&store_desc, 0, sizeof store_desc);
+        sl_save_store_desc store_desc = {SL_SIZE(sl_save_store_desc)};
         if (sl_save_store_open(&store_desc, &store) == SL_OK) {
             SL_INFO("card", "CARDInit: cards in the save store at user:saves");
         } else {

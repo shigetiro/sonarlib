@@ -85,6 +85,7 @@ typedef void (*sl_audio_capture_fn)(void* user, const float* samples, uint32_t f
 
 /* A zeroed field means its documented default. */
 typedef struct sl_audio_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_audio_desc); /* in C: SL_SIZE(sl_audio_desc) */
     sl_audio_sink sink;
     sl_audio_tier tier;
     sl_audio_pacing pacing; /* required */
@@ -179,6 +180,7 @@ typedef uint32_t (*sl_voice_fill_fn)(void* user, float* samples, uint32_t count)
 /* What a voice plays. Addresses count from `data` in the format's units, as the accelerator's did, so a kit can pass
    the console's own: `data` is then the start of the ARAM arena (SL_MEM_ARENA_ARAM). */
 typedef struct sl_voice_source {
+    uint32_t struct_size SL_SIZE_INIT(sl_voice_source); /* in C: SL_SIZE(sl_voice_source) */
     sl_voice_format format;
     const void* data; /* the caller's, kept until the voice gets another source or is destroyed */
     size_t size;      /* bytes; no read goes past them */
@@ -233,6 +235,7 @@ typedef enum sl_voice_send {
 
 /* A zeroed block is silent: no sends, volume 0, pitch 0. */
 typedef struct sl_voice_params {
+    uint32_t struct_size SL_SIZE_INIT(sl_voice_params); /* in C: SL_SIZE(sl_voice_params) */
     /* Source samples per console sample: 1.0 plays a sample recorded at the console rate as it was. At most 64. */
     float pitch;
     sl_voice_interpolation interpolation;
@@ -267,6 +270,7 @@ typedef struct sl_voice_params {
 
 /* What the last mixed frame left. */
 typedef struct sl_voice_state {
+    uint32_t struct_size SL_SIZE_INIT(sl_voice_state); /* in C: SL_SIZE(sl_voice_state) */
     int32_t running;            /* zero once a voice without a loop has played its end, or after sl_voice_stop */
     uint32_t current;           /* the address of the next sample it reads */
     uint32_t loops;             /* times a stream voice has looped since it got its source */
@@ -369,6 +373,7 @@ typedef enum sl_audio_effect_type {
 
 /* The SDK's settings for one effect, in its units and ranges; the fields another type uses are ignored. */
 typedef struct sl_audio_effect_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_audio_effect_desc); /* in C: SL_SIZE(sl_audio_effect_desc) */
     sl_audio_effect_type type;
     /* The rate the effect runs at, which each call's must match: the console rate, or with Liberty the output
        rate. 0 means 32000. At another rate than 32000 its delays keep their length in time. */

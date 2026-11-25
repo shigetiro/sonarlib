@@ -5,6 +5,7 @@
 
 #include <sonar/alloc.h>
 #include <sonar/base/config.h>
+#include <sonar/base/sized.h>
 #include <sonar/log.h>
 
 namespace sonar::os {
@@ -129,8 +130,10 @@ sl_os_queue sl_os_queue_create(const sl_os_queue_desc* desc) {
     if (!c)
         return {};
     const sl_os_queue_desc defaults{};
+    sl_os_queue_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_os_queue_desc, desc, &scratch) : &defaults;
     if (!desc)
-        desc = &defaults;
+        return {};
     const uint32_t capacity = desc->capacity ? desc->capacity : 1;
     void** slots = desc->storage;
     if (!slots) {
@@ -230,7 +233,8 @@ uint32_t sl_os_queue_capacity(sl_os_queue handle) {
 
 sl_os_mutex sl_os_mutex_create(const sl_os_mutex_desc* desc) {
     Cpu* c = cpu();
-    if (!c)
+    sl_os_mutex_desc scratch;
+    if (!c || (desc && !(desc = SL_SIZED_READ(sl_os_mutex_desc, desc, &scratch))))
         return {};
     Lock lock(c->m);
     const uint32_t id = c->mutexes.create();
@@ -300,7 +304,8 @@ sl_result sl_os_mutex_unlock(sl_os_mutex handle) {
 
 sl_os_cond sl_os_cond_create(const sl_os_cond_desc* desc) {
     Cpu* c = cpu();
-    if (!c)
+    sl_os_cond_desc scratch;
+    if (!c || (desc && !(desc = SL_SIZED_READ(sl_os_cond_desc, desc, &scratch))))
         return {};
     Lock lock(c->m);
     const uint32_t id = c->conds.create();

@@ -5,6 +5,7 @@
 
 #include <sonar/log.h>
 #include <sonar/base/config.h>
+#include <sonar/base/sized.h>
 
 namespace sonar::os {
 namespace {
@@ -76,7 +77,8 @@ extern "C" {
 
 sl_os_thread sl_os_thread_create(const sl_os_thread_desc* desc) {
     Cpu* c = cpu();
-    if (!c || !desc || !desc->entry)
+    sl_os_thread_desc scratch;
+    if (!c || !desc || !(desc = SL_SIZED_READ(sl_os_thread_desc, desc, &scratch)) || !desc->entry)
         return {};
     Lock lock(c->m);
     const uint32_t id = c->threads.create();
@@ -123,8 +125,10 @@ sl_result sl_os_thread_attach(const sl_os_thread_desc* desc, sl_os_thread* out) 
     if (tls_thread || tls_irq)
         return SL_ERROR_BUSY;
     const sl_os_thread_desc defaults{};
+    sl_os_thread_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_os_thread_desc, desc, &scratch) : &defaults;
     if (!desc)
-        desc = &defaults;
+        return SL_ERROR_INVALID_ARGUMENT;
     const uintptr_t stack_low = host_thread_stack_low();
     Lock lock(c->m);
     const uint32_t id = c->threads.create();
@@ -358,25 +362,27 @@ sl_result sl_os_thread_get_info(sl_os_thread handle, sl_os_thread_info* info) {
     Cpu* c = cpu();
     if (!c)
         return SL_ERROR_NOT_INITIALIZED;
-    if (!info)
+    if (!info || !SL_SIZED_CHECK(sl_os_thread_info, info))
         return SL_ERROR_INVALID_ARGUMENT;
     Lock lock(c->m);
     const Thread* thread = get(*c, handle);
     if (!thread)
         return SL_ERROR_NOT_FOUND;
+    sl_os_thread_info value{};
     switch (thread->state) {
-    case ThreadState::Created: info->state = SL_OS_THREAD_CREATED; break;
-    case ThreadState::Ready: info->state = SL_OS_THREAD_READY; break;
-    case ThreadState::Running: info->state = SL_OS_THREAD_RUNNING; break;
-    case ThreadState::Waiting: info->state = SL_OS_THREAD_WAITING; break;
-    case ThreadState::Host: info->state = SL_OS_THREAD_HOST; break;
-    case ThreadState::Exited: info->state = SL_OS_THREAD_EXITED; break;
+    case ThreadState::Created: value.state = SL_OS_THREAD_CREATED; break;
+    case ThreadState::Ready: value.state = SL_OS_THREAD_READY; break;
+    case ThreadState::Running: value.state = SL_OS_THREAD_RUNNING; break;
+    case ThreadState::Waiting: value.state = SL_OS_THREAD_WAITING; break;
+    case ThreadState::Host: value.state = SL_OS_THREAD_HOST; break;
+    case ThreadState::Exited: value.state = SL_OS_THREAD_EXITED; break;
     }
-    info->priority = thread->priority;
-    info->base_priority = thread->base_priority;
-    info->suspend_count = thread->suspend_count;
-    info->interrupts_disabled = thread->irq_disabled ? 1 : 0;
-    info->name = thread->name;
+    value.priority = thread->priority;
+    value.base_priority = thread->base_priority;
+    value.suspend_count = thread->suspend_count;
+    value.interrupts_disabled = thread->irq_disabled ? 1 : 0;
+    value.name = thread->name;
+    SL_SIZED_WRITE(sl_os_thread_info, info, value);
     return SL_OK;
 }
 

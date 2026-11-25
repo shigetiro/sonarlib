@@ -54,6 +54,7 @@ typedef struct sl_read_request {
 #define SL_FS_INIT_NO_USER_MOUNT 0x1u /* do not create the user directories or mount user: and config: */
 
 typedef struct sl_fs_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_fs_desc); /* in C: SL_SIZE(sl_fs_desc) */
     /* Directory names for the user directories (sl_fs_user_dir). org_name NULL means none: the app's directory
        sits directly under the platform's root. app_name NULL means "sonarlib". Neither may contain a path
        separator, ':' or "..". */
@@ -102,6 +103,7 @@ SL_API sl_result sl_fs_user_dir(sl_user_dir_kind which, char* buffer, size_t cap
 #define SL_MOUNT_PACKAGE 0x8u          /* host_path names a package file (see sl_fs_mount) */
 
 typedef struct sl_mount_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_mount_desc); /* in C: SL_SIZE(sl_mount_desc) */
     /* The mount's name, without the colon: "game", "disc", "user", "mods". */
     const char* name;
     /* The host directory the mount shows, or with SL_MOUNT_PACKAGE the package file. */
@@ -133,6 +135,7 @@ SL_API sl_result sl_fs_unmount(sl_mount mount);
 #define SL_FS_OPEN_WRITE 0x1u /* create or truncate, in the newest writable layer; reads stay allowed */
 
 typedef struct sl_file_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_file_info); /* in C: SL_SIZE(sl_file_info) */
     uint64_t size;
     int32_t is_directory; /* nonzero for a directory */
 } sl_file_info;
@@ -174,6 +177,7 @@ typedef enum sl_read_context {
 } sl_read_context;
 
 typedef struct sl_read_result {
+    uint32_t struct_size SL_SIZE_INIT(sl_read_result); /* in C: SL_SIZE(sl_read_result) */
     sl_read_request read;
     sl_result result;
     size_t bytes_read;
@@ -187,6 +191,7 @@ typedef struct sl_read_result {
 typedef void (*sl_read_request_fn)(void* user, const sl_read_result* result);
 
 typedef struct sl_read_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_read_desc); /* in C: SL_SIZE(sl_read_desc) */
     sl_file file;
     uint64_t offset;
     /* Receives the data; must stay valid until the completion is delivered. */

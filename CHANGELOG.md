@@ -27,10 +27,17 @@ The first release, 0.2.0. Earlier development was not released.
   breaking callers built against older headers. The library refuses a struct whose `struct_size` it does not know with
   `SL_ERROR_INVALID_ARGUMENT`. C callers add `SL_SIZE(T)` first in every initializer of these structs, including
   outputs: `sl_window_info info = {SL_SIZE(sl_window_info)};`. A struct zeroed with `memset` or `{0}` is refused. In
-  C++ the field starts at the struct's size, so `T x{}` and designated initializers need no change. The sized structs so far
-  are `sl_init_desc`, `sl_runtime_desc`, `sl_tick_info`, `sl_loop_desc`, `sl_window_init_desc`, `sl_window_desc`,
-  `sl_window_info`, `sl_display_info`, `sl_setting_desc`, `sl_setting_info`, the `sl_ui_*_desc` structs,
-  `sl_input_desc`, `sl_input_backend`, `sl_input_device_desc`, `sl_input_record_desc` and `sl_input_replay_info`.
+  C++ the field starts at the struct's size, so `T x{}` and designated initializers need no change; a positional
+  initializer names its fields instead. The sized structs so far are:
+  - app: `sl_init_desc`, `sl_runtime_desc`, `sl_tick_info`, `sl_loop_desc`, `sl_window_init_desc`, `sl_window_desc`,
+    `sl_window_info`, `sl_display_info`, `sl_setting_desc`, `sl_setting_info`, the `sl_ui_*_desc` structs,
+    `sl_input_desc`, `sl_input_backend`, `sl_input_device_desc`, `sl_input_record_desc` and `sl_input_replay_info`;
+  - os: `sl_os_desc`, `sl_os_thread_desc`, `sl_os_thread_info`, `sl_os_irq_desc`, `sl_os_queue_desc`,
+    `sl_os_mutex_desc`, `sl_os_cond_desc`, `sl_os_alarm_desc`, `sl_os_reset_desc` and `sl_os_settings`;
+  - memory: `sl_mem_arena_desc`, `sl_mem_arena_info`, `sl_mem_heap_desc` and `sl_mem_heap_stats`;
+  - files and saves: `sl_fs_desc`, `sl_mount_desc`, `sl_read_desc`, `sl_file_info`, `sl_read_result`,
+    `sl_save_store_desc`, `sl_save_write_desc`, `sl_save_metadata` and `sl_save_info`;
+  - audio: `sl_audio_desc`, `sl_voice_source`, `sl_voice_params`, `sl_voice_state` and `sl_audio_effect_desc`.
 
 ### Changed
 
@@ -62,6 +69,11 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_input_desc.backend` is a pointer, `const sl_input_backend*`, copied by `sl_input_init`; NULL still means the
   window system's gamepads. `desc.backend.rumble = f` becomes a `sl_input_backend` of the caller's with
   `desc.backend = &backend`.
+- `sl_save_write_desc.metadata` is a pointer, `const sl_save_metadata*`, copied by `sl_save_write`; NULL writes no
+  metadata, as a zeroed one did. `desc.metadata.port_id = id` becomes a `sl_save_metadata` of the caller's with
+  `desc.metadata = &metadata`.
+- `sl_os_settings_get` returns `sl_result`: `SL_ERROR_INVALID_ARGUMENT` for a NULL output or one without its
+  `struct_size`.
 - `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
   blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
 - `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.

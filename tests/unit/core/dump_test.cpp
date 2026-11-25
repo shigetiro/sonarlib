@@ -74,7 +74,11 @@ class Session {
         fs.flags = SL_FS_INIT_NO_USER_MOUNT;
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
         const std::string host = tmp_.str();
-        const sl_mount_desc mount{"dumps", host.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
+        const sl_mount_desc mount{.name = "dumps",
+                                  .host_path = host.c_str(),
+                                  .flags = SL_MOUNT_WRITABLE,
+                                  .importer = nullptr,
+                                  .importer_version = 0};
         sl_mount id{};
         REQUIRE_EQ(sl_fs_mount(&mount, &id), SL_OK);
     }
@@ -530,7 +534,7 @@ void stack_dumps(const Session& session, size_t stack_size, const char* prefix, 
     REQUIRE(os.started);
     os_test::Attach main_thread(0);
     REQUIRE(main_thread.attached);
-    const sl_os_queue_desc qd{4, nullptr, "offsets"};
+    const sl_os_queue_desc qd{.capacity = 4, .storage = nullptr, .name = "offsets"};
     sl_os_queue queue = sl_os_queue_create(&qd);
     REQUIRE(queue.id != 0);
     sl_os_thread_desc td{};

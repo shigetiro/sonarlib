@@ -37,11 +37,11 @@ static int run(void) {
         return 14;
 
     char async_buffer[6] = {0};
-    sl_read_desc read = {.file = file, .offset = 0, .buffer = async_buffer, .size = 6};
+    sl_read_desc read = {SL_SIZE(sl_read_desc), .file = file, .offset = 0, .buffer = async_buffer, .size = 6};
     sl_read_request handle = {0};
     if (sl_fs_read_async(&read, &handle) != SL_OK)
         return 15;
-    sl_read_result result = {0};
+    sl_read_result result = {SL_SIZE(sl_read_result)};
     int tries = 0;
     while (sl_fs_read_poll(handle, &result) == SL_ERROR_BUSY && tries++ < 10000000)
         sl_fs_dispatch();
@@ -50,22 +50,22 @@ static int run(void) {
     if (sl_fs_read_release(handle) != SL_OK || sl_fs_close(file) != SL_OK)
         return 17;
 
-    sl_save_store_desc store_desc = {.flags = SL_SAVE_STORE_MEMORY};
+    sl_save_store_desc store_desc = {SL_SIZE(sl_save_store_desc), .flags = SL_SAVE_STORE_MEMORY};
     sl_save_store store = {0};
     if (sl_save_store_open(&store_desc, &store) != SL_OK)
         return 20;
     static const char game[] = "progress";
     sl_save_section section = {.id = "game", .version = 1, .data = game, .size = sizeof game};
-    sl_save_write_desc write = {.name = "slot0", .sections = &section, .section_count = 1};
-    write.metadata.port_id = "c-port";
-    write.metadata.play_time_ms = 1234;
+    const sl_save_metadata written = {SL_SIZE(sl_save_metadata), .port_id = "c-port", .play_time_ms = 1234};
+    sl_save_write_desc write = {SL_SIZE(sl_save_write_desc), .name = "slot0", .metadata = &written,
+                                .sections = &section, .section_count = 1};
     if (sl_save_write(store, &write) != SL_OK)
         return 21;
     sl_save save = {0};
-    sl_save_info info = {0};
+    sl_save_info info = {SL_SIZE(sl_save_info)};
     if (sl_save_load(store, "slot0", &save, &info) != SL_OK || info.sequence != 1)
         return 22;
-    sl_save_metadata metadata = {0};
+    sl_save_metadata metadata = {SL_SIZE(sl_save_metadata)};
     sl_save_section loaded = {0};
     if (sl_save_get_metadata(save, &metadata) != SL_OK || strcmp(metadata.port_id, "c-port") != 0 ||
         metadata.play_time_ms != 1234 || sl_save_section_count(save) != 1 ||
@@ -81,7 +81,7 @@ static int run(void) {
 }
 
 int sl_test_fs_c(const char* root) {
-    sl_fs_desc desc = {.app_name = "c-test", .user_root = root, .io_threads = 1};
+    sl_fs_desc desc = {SL_SIZE(sl_fs_desc), .app_name = "c-test", .user_root = root, .io_threads = 1};
     if (sl_fs_init(&desc) != SL_OK)
         return 1;
     const int result = run();

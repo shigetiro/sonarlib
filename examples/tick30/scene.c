@@ -328,13 +328,13 @@ static int write_recording(void* user, const void* data, size_t size) {
 /* ---- The run ---------------------------------------------------------------------------------------------- */
 
 static sl_result start_dump(const tick30_options* options) {
-    sl_fs_desc fs;
-    memset(&fs, 0, sizeof fs);
+    sl_fs_desc fs = {SL_SIZE(sl_fs_desc)};
     fs.flags = SL_FS_INIT_NO_USER_MOUNT;
     sl_result result = sl_fs_init(&fs);
     if (result != SL_OK)
         return result;
-    const sl_mount_desc mount = {"dumps", options->dump_dir, SL_MOUNT_WRITABLE | SL_MOUNT_CREATE, NULL, 0};
+    const sl_mount_desc mount = {SL_SIZE(sl_mount_desc), .name = "dumps", .host_path = options->dump_dir,
+                                 .flags = SL_MOUNT_WRITABLE | SL_MOUNT_CREATE};
     sl_mount id;
     if ((result = sl_fs_mount(&mount, &id)) != SL_OK)
         return result;

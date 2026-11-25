@@ -186,7 +186,7 @@ static int collect(void* user, const char* name, int is_directory) {
 }
 
 static int is_kind(const char* path, int directory) {
-    sl_file_info info;
+    sl_file_info info = {SL_SIZE(sl_file_info)};
     return sl_fs_stat(path, &info) == SL_OK && (info.is_directory != 0) == directory;
 }
 
@@ -283,7 +283,7 @@ static void build_table(void) {
             SL_ERROR("dvd", "DVDInit: cannot list %s: %s", path, sl_result_string(result));
     }
     for (i = 0; i < entry_count; i++) {
-        sl_file_info info;
+        sl_file_info info = {SL_SIZE(sl_file_info)};
         if (entries[i].is_directory)
             continue;
         if (!fs_path(path, entries[i].path) || sl_fs_stat(path, &info) != SL_OK) {
@@ -649,7 +649,7 @@ int DVDReadAsyncPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_
         return 1;
     }
     if (irq.id == 0) {
-        sl_os_irq_desc desc;
+        sl_os_irq_desc desc = {SL_SIZE(sl_os_irq_desc)};
         desc.fn = disc_interrupt;
         desc.user = NULL;
         desc.name = "dvd";

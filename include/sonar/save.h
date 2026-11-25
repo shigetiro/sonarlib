@@ -52,6 +52,7 @@ typedef struct sl_save_schema {
 #define SL_SAVE_MAX_SECTIONS 1024
 
 typedef struct sl_save_store_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_save_store_desc); /* in C: SL_SIZE(sl_save_store_desc) */
     /* A directory on a writable mount; NULL means "user:saves". Created if missing. Unused by memory stores. */
     const char* path;
     /* SL_SAVE_STORE_* */
@@ -75,6 +76,7 @@ typedef struct sl_save_section {
 } sl_save_section;
 
 typedef struct sl_save_metadata {
+    uint32_t struct_size SL_SIZE_INIT(sl_save_metadata); /* in C: SL_SIZE(sl_save_metadata) */
     const char* port_id; /* NULL means "" */
     const char* build;   /* NULL means "" */
     const char* const* mods;
@@ -89,13 +91,15 @@ typedef struct sl_save_metadata {
 } sl_save_metadata;
 
 typedef struct sl_save_write_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_save_write_desc); /* in C: SL_SIZE(sl_save_write_desc) */
     const char* name;
-    sl_save_metadata metadata;
+    const sl_save_metadata* metadata; /* copied by sl_save_write; NULL: none, as a zeroed one */
     const sl_save_section* sections;
     uint32_t section_count;
 } sl_save_write_desc;
 
 typedef struct sl_save_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_save_info); /* in C: SL_SIZE(sl_save_info) */
     /* 0 when the save itself loaded, n when its n-th backup did because newer copies were damaged. */
     uint32_t source;
     /* Damaged copies skipped. */

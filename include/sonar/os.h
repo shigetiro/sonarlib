@@ -82,6 +82,7 @@ typedef struct sl_os_calendar {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_os_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_desc); /* in C: SL_SIZE(sl_os_desc) */
     /* Time base ticks per second; 0 means SL_OS_TIME_BASE_GAMECUBE. */
     uint32_t time_base_hz;
     /* Nonzero selects deterministic mode: interrupts and alarms are delivered only by sl_os_irq_dispatch. */
@@ -119,6 +120,7 @@ SL_API int sl_os_is_deterministic(void);
 typedef void* (*sl_os_thread_fn)(void* arg);
 
 typedef struct sl_os_thread_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_thread_desc); /* in C: SL_SIZE(sl_os_thread_desc) */
     sl_os_thread_fn entry; /* required for sl_os_thread_create; ignored by sl_os_thread_attach */
     void* arg;
     int32_t priority; /* larger runs first; 0 is a valid priority and the default */
@@ -139,6 +141,7 @@ typedef enum sl_os_thread_state {
 } sl_os_thread_state;
 
 typedef struct sl_os_thread_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_thread_info); /* in C: SL_SIZE(sl_os_thread_info) */
     sl_os_thread_state state;
     int32_t priority;      /* effective, raised by priority inheritance while it owns a contended mutex */
     int32_t base_priority; /* as set */
@@ -222,6 +225,7 @@ SL_API void sl_os_token_acquire(void);
 typedef void (*sl_os_irq_fn)(void* user);
 
 typedef struct sl_os_irq_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_irq_desc); /* in C: SL_SIZE(sl_os_irq_desc) */
     sl_os_irq_fn fn; /* required */
     void* user;
     const char* name; /* copied */
@@ -268,6 +272,7 @@ typedef enum sl_os_block {
 } sl_os_block;
 
 typedef struct sl_os_queue_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_queue_desc); /* in C: SL_SIZE(sl_os_queue_desc) */
     uint32_t capacity; /* messages; 0 means 1 */
     /* Storage for `capacity` messages, owned by the caller, such as the array a game passes with its queue; NULL
        makes the queue allocate its own. The messages then sit where the game put them, for state dumps. */
@@ -299,6 +304,7 @@ SL_API uint32_t sl_os_queue_capacity(sl_os_queue queue);
 /* ---- Mutexes and conditions ------------------------------------------------------------------------------ */
 
 typedef struct sl_os_mutex_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_mutex_desc); /* in C: SL_SIZE(sl_os_mutex_desc) */
     const char* name; /* copied */
 } sl_os_mutex_desc;
 
@@ -315,6 +321,7 @@ SL_API sl_result sl_os_mutex_try_lock(sl_os_mutex mutex);
 SL_API sl_result sl_os_mutex_unlock(sl_os_mutex mutex);
 
 typedef struct sl_os_cond_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_cond_desc); /* in C: SL_SIZE(sl_os_cond_desc) */
     const char* name; /* copied */
 } sl_os_cond_desc;
 
@@ -333,6 +340,7 @@ SL_API void sl_os_cond_broadcast(sl_os_cond cond);
 typedef void (*sl_os_alarm_fn)(void* user, sl_os_alarm alarm);
 
 typedef struct sl_os_alarm_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_alarm_desc); /* in C: SL_SIZE(sl_os_alarm_desc) */
     sl_os_alarm_fn fn; /* required */
     void* user;
     const char* name; /* copied */
@@ -408,6 +416,7 @@ typedef enum sl_os_font_encoding {
 /* The console's battery-backed settings that games read at boot. A port loads them from its settings store before
    the game boots and saves them when they change. Zero fields mean their defaults. */
 typedef struct sl_os_settings {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_settings); /* in C: SL_SIZE(sl_os_settings) */
     sl_os_language language;           /* also picks the language of a PAL disc */
     sl_os_sound_mode sound_mode;       /* default stereo */
     sl_os_toggle progressive_scan;     /* default off */
@@ -418,8 +427,8 @@ typedef struct sl_os_settings {
 } sl_os_settings;
 
 /* Copies the settings with every default resolved, so no field is zero except clock_offset_ticks. Works before
-   sl_os_start. Any thread. */
-SL_API void sl_os_settings_get(sl_os_settings* out);
+   sl_os_start. SL_ERROR_INVALID_ARGUMENT for a NULL `out` or one whose struct_size is not set. Any thread. */
+SL_API sl_result sl_os_settings_get(sl_os_settings* out);
 /* Replaces the settings. Kept across sl_os_stop and sl_os_start. Any thread. */
 SL_API sl_result sl_os_settings_set(const sl_os_settings* settings);
 
@@ -450,6 +459,7 @@ SL_API sl_result sl_os_settings_bind(void);
 #define SL_OS_RESET_REGION_MAX (64u * 1024u)
 
 typedef struct sl_os_reset_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_os_reset_desc); /* in C: SL_SIZE(sl_os_reset_desc) */
     uint32_t code;      /* the game's reset code, read back at the next boot */
     const void* region; /* memory a hot reset keeps, such as Animal Crossing's reset buffer; may be NULL */
     size_t region_size; /* at most SL_OS_RESET_REGION_MAX */

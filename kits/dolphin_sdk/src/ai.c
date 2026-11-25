@@ -96,14 +96,12 @@ static void destroy_voices(void) {
 static sl_result create_voices(void) {
     int channel;
     for (channel = 0; channel < 2; ++channel) {
-        sl_voice_source source;
-        sl_voice_params params;
+        sl_voice_source source = {SL_SIZE(sl_voice_source)};
+        sl_voice_params params = {SL_SIZE(sl_voice_params)};
         sl_result result;
-        memset(&source, 0, sizeof source);
         source.format = SL_VOICE_FORMAT_FILL;
         source.fill = fill;
         source.fill_user = (void*)(uintptr_t)channel;
-        memset(&params, 0, sizeof params);
         params.pitch = 1.0f;
         params.interpolation = SL_VOICE_INTERPOLATION_NONE;
         params.volume.value = 1.0f;
@@ -123,9 +121,8 @@ static sl_result create_voices(void) {
 }
 
 static sl_result start_audio(void) {
-    sl_audio_desc desc;
+    sl_audio_desc desc = {SL_SIZE(sl_audio_desc)};
     sl_result result;
-    memset(&desc, 0, sizeof desc);
     desc.tier = SL_AUDIO_TIER_EXACT;
     desc.pacing = sl_os_is_started() ? SL_AUDIO_PACE_ALARM : SL_AUDIO_PACE_MANUAL;
     desc.console_rate = AI_RATE;

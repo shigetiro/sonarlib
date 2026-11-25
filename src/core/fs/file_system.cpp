@@ -125,14 +125,20 @@ sl_result FileSystem::start(const sl_fs_desc* desc) {
         result = host_create_directories(user_dirs_.saves.c_str());
         sl_mount user{};
         if (result == SL_OK) {
-            const sl_mount_desc mount_desc{"user", user_dirs_.data.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
-                                           nullptr, 0};
+            const sl_mount_desc mount_desc{.name = "user",
+                                           .host_path = user_dirs_.data.c_str(),
+                                           .flags = SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                                           .importer = nullptr,
+                                           .importer_version = 0};
             result = mount(&mount_desc, &user);
         }
         sl_mount config{};
         if (result == SL_OK) {
-            const sl_mount_desc mount_desc{"config", user_dirs_.config.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
-                                           nullptr, 0};
+            const sl_mount_desc mount_desc{.name = "config",
+                                           .host_path = user_dirs_.config.c_str(),
+                                           .flags = SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                                           .importer = nullptr,
+                                           .importer_version = 0};
             result = mount(&mount_desc, &config);
         }
         if (result != SL_OK) {

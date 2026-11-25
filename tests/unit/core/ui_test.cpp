@@ -1091,7 +1091,11 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     fs.flags = SL_FS_INIT_NO_USER_MOUNT;
     REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
     const std::string host = tmp.str();
-    const sl_mount_desc mount{"test", host.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
+    const sl_mount_desc mount{.name = "test",
+                              .host_path = host.c_str(),
+                              .flags = SL_MOUNT_WRITABLE,
+                              .importer = nullptr,
+                              .importer_version = 0};
     sl_mount mounted{};
     REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
     sl_save_store_desc store_desc{};
@@ -1101,11 +1105,13 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     const char game[] = "progress";
     for (const char* name : {"slot_a", "slot_b"}) {
         sl_save_section section{"game", 1, game, sizeof game};
+        sl_save_metadata metadata{};
+        metadata.port_id = "test";
+        metadata.play_time_ms = 3'723'000;
+        metadata.saved_at_unix_ms = 1'700'000'000'000;
         sl_save_write_desc write{};
         write.name = name;
-        write.metadata.port_id = "test";
-        write.metadata.play_time_ms = 3'723'000;
-        write.metadata.saved_at_unix_ms = 1'700'000'000'000;
+        write.metadata = &metadata;
         write.sections = &section;
         write.section_count = 1;
         REQUIRE_EQ(sl_save_write(store, &write), SL_OK);
@@ -1214,14 +1220,16 @@ TEST_CASE("the Saves page shows its saves as cards with their pictures, released
         picture[i] = static_cast<uint8_t>(i * 13);
     for (const char* name : {"pictured", "plain"}) {
         sl_save_section section{"game", 1, game, sizeof game};
+        sl_save_metadata metadata{};
+        metadata.port_id = "test";
+        if (std::strcmp(name, "pictured") == 0) {
+            metadata.image_rgba8 = picture;
+            metadata.image_width = 7;
+            metadata.image_height = 5;
+        }
         sl_save_write_desc write{};
         write.name = name;
-        write.metadata.port_id = "test";
-        if (std::strcmp(name, "pictured") == 0) {
-            write.metadata.image_rgba8 = picture;
-            write.metadata.image_width = 7;
-            write.metadata.image_height = 5;
-        }
+        write.metadata = &metadata;
         write.sections = &section;
         write.section_count = 1;
         REQUIRE_EQ(sl_save_write(store, &write), SL_OK);

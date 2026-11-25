@@ -110,7 +110,7 @@ static void raise_transfers_done(void) {
         return;
     }
     if (transfer_irq.id == 0 || sl_os_irq_raise(transfer_irq) != SL_OK) {
-        sl_os_irq_desc desc;
+        sl_os_irq_desc desc = {SL_SIZE(sl_os_irq_desc)};
         desc.fn = transfers_done;
         desc.user = NULL;
         desc.name = "SI";

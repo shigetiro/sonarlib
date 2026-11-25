@@ -259,7 +259,11 @@ TEST_CASE("a dump requested for a tick holds the state hashed at that tick") {
     fs.flags = SL_FS_INIT_NO_USER_MOUNT;
     REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
     const std::string host = tmp.str();
-    const sl_mount_desc mount{"dumps", host.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
+    const sl_mount_desc mount{.name = "dumps",
+                              .host_path = host.c_str(),
+                              .flags = SL_MOUNT_WRITABLE,
+                              .importer = nullptr,
+                              .importer_version = 0};
     sl_mount id{};
     REQUIRE_EQ(sl_fs_mount(&mount, &id), SL_OK);
 

@@ -109,7 +109,11 @@ bool open_store(const std::string& dir, sl_save_store& store) {
     fs.io_threads = 1;
     fs.flags = SL_FS_INIT_NO_USER_MOUNT;
     REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
-    const sl_mount_desc mount{"test", dir.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE, nullptr, 0};
+    const sl_mount_desc mount{.name = "test",
+                              .host_path = dir.c_str(),
+                              .flags = SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                              .importer = nullptr,
+                              .importer_version = 0};
     sl_mount mounted{};
     sl_save_store_desc desc{};
     desc.path = "test:saves";

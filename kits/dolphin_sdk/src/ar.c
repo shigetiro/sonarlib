@@ -135,7 +135,7 @@ static void raise_dma_done(void) {
         return;
     }
     if (dma_irq.id == 0 || sl_os_irq_raise(dma_irq) != SL_OK) {
-        sl_os_irq_desc desc;
+        sl_os_irq_desc desc = {SL_SIZE(sl_os_irq_desc)};
         desc.fn = dma_done;
         desc.user = NULL;
         desc.name = "ARAM DMA";

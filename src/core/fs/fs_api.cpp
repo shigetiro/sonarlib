@@ -6,6 +6,7 @@
 #include "log/log.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/base/sized.h>
 #include <sonar/save.h>
 
 #include <atomic>
@@ -63,6 +64,9 @@ uint64_t fs::open_count() { return opens.load(std::memory_order_relaxed); }
 extern "C" {
 
 sl_result sl_fs_init(const sl_fs_desc* desc) {
+    sl_fs_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_fs_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     FileSystem& fs = global_file_system();
     const sl_result result = fs.start(desc);
     if (result == SL_OK && !(desc && (desc->flags & SL_FS_INIT_NO_USER_MOUNT)))
@@ -90,7 +94,12 @@ sl_result sl_fs_user_dir(sl_user_dir_kind which, char* buffer, size_t capacity, 
     return SL_OK;
 }
 
-sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out) { return global_file_system().mount(desc, out); }
+sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out) {
+    sl_mount_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_mount_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return global_file_system().mount(desc, out);
+}
 sl_result sl_fs_unmount(sl_mount mount) { return global_file_system().unmount(mount); }
 
 sl_result sl_fs_open(const char* path, uint32_t flags, sl_file* out) {
@@ -105,7 +114,15 @@ sl_result sl_fs_write(sl_file file, uint64_t offset, const void* data, size_t si
     return global_file_system().write(file, offset, data, size);
 }
 sl_result sl_fs_size(sl_file file, uint64_t* size) { return global_file_system().size(file, size); }
-sl_result sl_fs_stat(const char* path, sl_file_info* info) { return global_file_system().stat(path, info); }
+sl_result sl_fs_stat(const char* path, sl_file_info* info) {
+    if (!info || !SL_SIZED_CHECK(sl_file_info, info))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_file_info value{};
+    const sl_result result = global_file_system().stat(path, &value);
+    if (result == SL_OK)
+        SL_SIZED_WRITE(sl_file_info, info, value);
+    return result;
+}
 sl_result sl_fs_remove(const char* path) { return global_file_system().remove(path); }
 sl_result sl_fs_create_directory(const char* path) { return global_file_system().create_directory(path); }
 sl_result sl_fs_write_atomic(const char* path, const void* data, size_t size) {
@@ -116,10 +133,19 @@ sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user) {
 }
 
 sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read_request* out) {
+    sl_read_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_read_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     return global_file_system().read_async(desc, out);
 }
 sl_result sl_fs_read_poll(sl_read_request read, sl_read_result* result) {
-    return global_file_system().read_poll(read, result);
+    if (!result || !SL_SIZED_CHECK(sl_read_result, result))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_read_result value{};
+    const sl_result polled = global_file_system().read_poll(read, &value);
+    if (polled == SL_OK)
+        SL_SIZED_WRITE(sl_read_result, result, value);
+    return polled;
 }
 sl_result sl_fs_read_release(sl_read_request read) { return global_file_system().read_release(read); }
 uint32_t sl_fs_dispatch(void) { return global_file_system().dispatch(); }
@@ -127,7 +153,8 @@ uint32_t sl_fs_dispatch(void) { return global_file_system().dispatch(); }
 // ---- Save store ----
 
 sl_result sl_save_store_open(const sl_save_store_desc* desc, sl_save_store* out) {
-    if (!out)
+    sl_save_store_desc scratch;
+    if (!out || (desc && !(desc = SL_SIZED_READ(sl_save_store_desc, desc, &scratch))))
         return SL_ERROR_INVALID_ARGUMENT;
     SaveStore* store = nullptr;
     const sl_result result = SaveStore::open(global_file_system(), desc, &store);
@@ -160,16 +187,27 @@ void sl_save_store_close(sl_save_store handle) {
 }
 
 sl_result sl_save_write(sl_save_store store, const sl_save_write_desc* desc) {
-    if (!desc)
+    sl_save_write_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_save_write_desc, desc, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
-    return with_store(store, [&](SaveStore& s) { return s.write(*desc); });
+    sl_save_write_desc write = *desc;
+    sl_save_metadata metadata_scratch;
+    if (write.metadata && !(write.metadata = SL_SIZED_READ(sl_save_metadata, write.metadata, &metadata_scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return with_store(store, [&](SaveStore& s) { return s.write(write); });
 }
 
 sl_result sl_save_load(sl_save_store store, const char* name, sl_save* out, sl_save_info* info) {
-    if (!out)
+    if (!out || (info && !SL_SIZED_CHECK(sl_save_info, info)))
         return SL_ERROR_INVALID_ARGUMENT;
     LoadedSave* save = nullptr;
-    const sl_result result = with_store(store, [&](SaveStore& s) { return s.load(name, &save, info); });
+    sl_save_info value{};
+    const sl_result result = with_store(store, [&](SaveStore& s) {
+        const sl_result loaded = s.load(name, &save, info ? &value : nullptr);
+        if (info)
+            SL_SIZED_WRITE(sl_save_info, info, value);
+        return loaded;
+    });
     if (result != SL_OK)
         return result;
     SaveRegistry& r = registry();
@@ -201,10 +239,10 @@ sl_result sl_save_import(sl_save_store store, const char* name, const void* data
 }
 
 sl_result sl_save_get_metadata(sl_save save, sl_save_metadata* out) {
-    if (!out)
+    if (!out || !SL_SIZED_CHECK(sl_save_metadata, out))
         return SL_ERROR_INVALID_ARGUMENT;
     return with_save(save, [&](LoadedSave& s) {
-        *out = s.decoded.metadata;
+        SL_SIZED_WRITE(sl_save_metadata, out, s.decoded.metadata);
         return SL_OK;
     });
 }

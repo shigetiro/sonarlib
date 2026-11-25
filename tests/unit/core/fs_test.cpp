@@ -39,7 +39,8 @@ sl_fs_desc local_desc(uint32_t io_threads = 2) {
 
 sl_mount mount_dir(FileSystem& fs, const char* name, const std::string& host, uint32_t flags) {
     sl_mount m{};
-    const sl_mount_desc desc{name, host.c_str(), flags, nullptr, 0};
+    const sl_mount_desc desc{
+        .name = name, .host_path = host.c_str(), .flags = flags, .importer = nullptr, .importer_version = 0};
     REQUIRE_EQ(fs.mount(&desc, &m), SL_OK);
     return m;
 }
@@ -134,13 +135,19 @@ TEST_CASE("mounts resolve virtual paths and reject escapes") {
     // Bad mounts.
     sl_mount m{};
     const std::string nope = tmp / "nope";
-    const sl_mount_desc missing{"x", nope.c_str(), 0, nullptr, 0};
+    const sl_mount_desc missing{
+        .name = "x", .host_path = nope.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
     CHECK_EQ(fs.mount(&missing, &m), SL_ERROR_NOT_FOUND);
     const std::string game_dir = tmp / "game";
-    const sl_mount_desc bad_name{"Game", game_dir.c_str(), 0, nullptr, 0};
+    const sl_mount_desc bad_name{
+        .name = "Game", .host_path = game_dir.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
     CHECK_EQ(fs.mount(&bad_name, &m), SL_ERROR_INVALID_ARGUMENT);
     const std::string created = tmp / "made/here";
-    const sl_mount_desc create{"made", created.c_str(), SL_MOUNT_CREATE, nullptr, 0};
+    const sl_mount_desc create{.name = "made",
+                               .host_path = created.c_str(),
+                               .flags = SL_MOUNT_CREATE,
+                               .importer = nullptr,
+                               .importer_version = 0};
     CHECK_EQ(fs.mount(&create, &m), SL_OK);
     CHECK(sonar::test::host_exists(created));
     fs.stop();
@@ -585,7 +592,8 @@ TEST_CASE("a deterministic runtime puts the file system in deterministic mode") 
     const sl_fs_desc fs_desc = local_desc(1);
     REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
     const std::string host = tmp / "game";
-    const sl_mount_desc mount{"game", host.c_str(), 0, nullptr, 0};
+    const sl_mount_desc mount{
+        .name = "game", .host_path = host.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
     sl_mount mounted{};
     REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
     sl_runtime_desc desc{};
@@ -702,7 +710,7 @@ TEST_CASE("reads of a bad file fail and calls before start are refused") {
     FileSystem fs;
     sl_file file{};
     sl_mount m{};
-    const sl_mount_desc mount{"game", ".", 0, nullptr, 0};
+    const sl_mount_desc mount{.name = "game", .host_path = ".", .flags = 0, .importer = nullptr, .importer_version = 0};
     CHECK_EQ(fs.open("game:x", 0, &file), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(fs.mount(&mount, &m), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(fs.dispatch(), 0u);

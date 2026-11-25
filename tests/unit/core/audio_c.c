@@ -29,9 +29,9 @@ int sl_test_audio_c(void) {
     if (sl_init(&init) != SL_OK)
         return 1;
     /* Values C can store in the enums, but C++ cannot. */
-    sl_audio_desc unknown_tier = {.pacing = SL_AUDIO_PACE_MANUAL, .tier = (sl_audio_tier)77};
-    sl_audio_desc unknown_sink = {.pacing = SL_AUDIO_PACE_MANUAL, .sink = (sl_audio_sink)9};
-    sl_audio_desc desc = {.pacing = SL_AUDIO_PACE_MANUAL, .capture_fn = capture};
+    sl_audio_desc unknown_tier = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .tier = (sl_audio_tier)77};
+    sl_audio_desc unknown_sink = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .sink = (sl_audio_sink)9};
+    sl_audio_desc desc = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .capture_fn = capture};
     if (sl_audio_init(&unknown_tier) != SL_ERROR_INVALID_ARGUMENT ||
         sl_audio_init(&unknown_sink) != SL_ERROR_INVALID_ARGUMENT || sl_audio_init(&desc) != SL_OK) {
         sl_shutdown();
@@ -39,9 +39,14 @@ int sl_test_audio_c(void) {
     }
 
     static const uint8_t bytes[4] = {0x40, 0x00, 0xc0, 0x00}; /* 0.5, then -0.5, big-endian */
-    sl_voice_source source = {
-        .format = SL_VOICE_FORMAT_PCM16_BE, .data = bytes, .size = sizeof bytes, .end = 1, .looping = 1};
-    sl_voice_params params = {.pitch = 1.0f, .interpolation = SL_VOICE_INTERPOLATION_NONE, .volume = {.value = 1.0f}};
+    sl_voice_source source = {SL_SIZE(sl_voice_source),
+                              .format = SL_VOICE_FORMAT_PCM16_BE,
+                              .data = bytes,
+                              .size = sizeof bytes,
+                              .end = 1,
+                              .looping = 1};
+    sl_voice_params params = {SL_SIZE(sl_voice_params), .pitch = 1.0f, .interpolation = SL_VOICE_INTERPOLATION_NONE,
+                              .volume = {.value = 1.0f}};
     params.sends[SL_VOICE_SEND_MAIN_R].value = 1.0f;
     const sl_voice voice = sl_voice_create();
     sl_voice_source unknown_format = source;
@@ -64,7 +69,7 @@ int sl_test_audio_c(void) {
         sl_shutdown();
         return 3;
     }
-    sl_voice_state state;
+    sl_voice_state state = {SL_SIZE(sl_voice_state)};
     const int read = sl_voice_get_state(voice, &state) == SL_OK && state.running && state.current == 0;
     const int mixed = captured[0] == 0.0f && captured[1] == 0.5f && captured[3] == -0.5f && captured[319] == -0.5f;
     /* Frame 2 runs the effect with frame 0's sends. */
@@ -72,7 +77,8 @@ int sl_test_audio_c(void) {
     sl_voice_destroy(voice);
     sl_shutdown();
     /* The SDK's delay, a frame long, runs as an aux effect: its first block is silent, and the next echoes it. */
-    sl_audio_effect_desc echo_desc = {.type = SL_AUDIO_EFFECT_DELAY, .delay = {10, 10, 10}, .output = {100, 100, 100}};
+    sl_audio_effect_desc echo_desc = {SL_SIZE(sl_audio_effect_desc), .type = SL_AUDIO_EFFECT_DELAY,
+                                      .delay = {10, 10, 10}, .output = {100, 100, 100}};
     sl_audio_effect* echo = NULL;
     static float block[3][160];
     float* const channels[3] = {block[0], block[1], block[2]};

@@ -6,6 +6,7 @@
 
 #include <sonar/alloc.h>
 #include <sonar/base/config.h>
+#include <sonar/base/sized.h>
 #include <sonar/log.h>
 
 #include <cstdio>
@@ -149,7 +150,9 @@ using namespace sonar::os;
 extern "C" {
 
 sl_result sl_os_reset(const sl_os_reset_desc* desc) {
-    if (!desc || desc->region_size > SL_OS_RESET_REGION_MAX || (desc->region_size && !desc->region))
+    sl_os_reset_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_os_reset_desc, desc, &scratch)) ||
+        desc->region_size > SL_OS_RESET_REGION_MAX || (desc->region_size && !desc->region))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_os_reset_fn fn;
     void* user;

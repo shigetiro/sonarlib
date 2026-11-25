@@ -102,7 +102,11 @@ sl_fs_desc local_desc() {
 sl_result mount_package(FileSystem& fs, const std::string& path, uint32_t flags = 0, const char* id = importer,
                         uint32_t version = importer_version, sl_mount* out = nullptr) {
     sl_mount m{};
-    const sl_mount_desc desc{"game", path.c_str(), SL_MOUNT_PACKAGE | flags, id, version};
+    const sl_mount_desc desc{.name = "game",
+                             .host_path = path.c_str(),
+                             .flags = SL_MOUNT_PACKAGE | flags,
+                             .importer = id,
+                             .importer_version = version};
     return fs.mount(&desc, out ? out : &m);
 }
 
@@ -314,7 +318,8 @@ TEST_CASE("layered with a host directory, the newer layer wins") {
     REQUIRE_EQ(over.start(&desc), SL_OK);
     sl_mount host{};
     const std::string host_dir = tmp / "host";
-    const sl_mount_desc host_desc{"game", host_dir.c_str(), 0, nullptr, 0};
+    const sl_mount_desc host_desc{
+        .name = "game", .host_path = host_dir.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
     REQUIRE_EQ(over.mount(&host_desc, &host), SL_OK);
     REQUIRE_EQ(mount_package(over, tmp / "good.slpack"), SL_OK);
     CHECK(read_all(over, "game:a.bin") == pattern(40, 2));

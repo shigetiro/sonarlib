@@ -167,7 +167,11 @@ bool run_kit(const std::string& folder) {
     fs.io_threads = 1;
     fs.flags = SL_FS_INIT_NO_USER_MOUNT;
     const bool fs_ok = attached && sl_fs_init(&fs) == SL_OK;
-    const sl_mount_desc mount{"saves", folder.c_str(), SL_MOUNT_WRITABLE | SL_MOUNT_CREATE, nullptr, 0};
+    const sl_mount_desc mount{.name = "saves",
+                              .host_path = folder.c_str(),
+                              .flags = SL_MOUNT_WRITABLE | SL_MOUNT_CREATE,
+                              .importer = nullptr,
+                              .importer_version = 0};
     sl_mount mounted{};
     sl_save_store_desc store_desc{};
     store_desc.path = "saves:";

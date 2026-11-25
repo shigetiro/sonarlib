@@ -25,6 +25,7 @@ typedef enum sl_mem_arena_kind {
 } sl_mem_arena_kind;
 
 typedef struct sl_mem_arena_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_mem_arena_desc); /* in C: SL_SIZE(sl_mem_arena_desc) */
     size_t size; /* required: the bytes the game's heaps are carved from, already scaled */
     sl_mem_arena_kind kind;
     /* Guard bytes before and after the usable range, filled with a pattern that sl_mem_arena_check verifies; 0
@@ -37,6 +38,7 @@ typedef struct sl_mem_arena_desc {
 } sl_mem_arena_desc;
 
 typedef struct sl_mem_arena_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_mem_arena_info); /* in C: SL_SIZE(sl_mem_arena_info) */
     void* base; /* first usable byte, 64-byte aligned */
     size_t size;
     sl_mem_arena_kind kind;
@@ -63,6 +65,7 @@ SL_API void sl_mem_arena_note_free(sl_mem_arena arena, void* ptr, size_t size);
 SL_API sl_result sl_mem_arena_check(sl_mem_arena arena);
 
 typedef struct sl_mem_heap_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_mem_heap_desc); /* in C: SL_SIZE(sl_mem_heap_desc) */
     void* base;           /* required: inside the arena */
     size_t size;          /* required: as scaled */
     size_t original_size; /* the size the console game asked for; 0 means size */
@@ -72,6 +75,7 @@ typedef struct sl_mem_heap_desc {
 } sl_mem_heap_desc;
 
 typedef struct sl_mem_heap_stats {
+    uint32_t struct_size SL_SIZE_INIT(sl_mem_heap_stats); /* in C: SL_SIZE(sl_mem_heap_stats) */
     void* base;
     size_t size;
     size_t original_size;

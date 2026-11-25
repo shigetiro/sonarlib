@@ -49,7 +49,11 @@ struct Store {
         fs.flags = SL_FS_INIT_NO_USER_MOUNT;
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
         const std::string root = tmp.str();
-        const sl_mount_desc mount{"test", root.c_str(), SL_MOUNT_WRITABLE, nullptr, 0};
+        const sl_mount_desc mount{.name = "test",
+                                  .host_path = root.c_str(),
+                                  .flags = SL_MOUNT_WRITABLE,
+                                  .importer = nullptr,
+                                  .importer_version = 0};
         sl_mount mounted{};
         REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
         store = open_store("saves");

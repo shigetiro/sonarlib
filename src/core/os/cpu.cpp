@@ -6,6 +6,7 @@
 #include <sonar/alloc.h>
 #include <sonar/base/rate.h>
 #include <sonar/base/config.h>
+#include <sonar/base/sized.h>
 #include <sonar/log.h>
 #include <sonar/rate.h>
 
@@ -521,8 +522,10 @@ extern "C" {
 
 sl_result sl_os_start(const sl_os_desc* desc) {
     const sl_os_desc defaults{};
+    sl_os_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_os_desc, desc, &scratch) : &defaults;
     if (!desc)
-        desc = &defaults;
+        return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> guard(lifetime);
     if (started_cpu.load(std::memory_order_acquire))
         return SL_ERROR_ALREADY_INITIALIZED;
@@ -636,7 +639,8 @@ int sl_os_is_deterministic(void) {
 
 sl_os_irq sl_os_irq_create(const sl_os_irq_desc* desc) {
     Cpu* c = cpu();
-    if (!c || !desc || !desc->fn)
+    sl_os_irq_desc scratch;
+    if (!c || !desc || !(desc = SL_SIZED_READ(sl_os_irq_desc, desc, &scratch)) || !desc->fn)
         return {};
     Lock lock(c->m);
     const uint32_t id = c->irqs.create();
@@ -818,7 +822,8 @@ void sl_os_hold_end(void) {
 
 sl_os_alarm sl_os_alarm_create(const sl_os_alarm_desc* desc) {
     Cpu* c = cpu();
-    if (!c || !desc || !desc->fn)
+    sl_os_alarm_desc scratch;
+    if (!c || !desc || !(desc = SL_SIZED_READ(sl_os_alarm_desc, desc, &scratch)) || !desc->fn)
         return {};
     Lock lock(c->m);
     const uint32_t id = c->alarm_pool.create();

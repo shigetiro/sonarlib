@@ -126,7 +126,8 @@ bool valid_section_id(const char* id) {
 bool reserved_section_id(const char* id) { return std::strncmp(id, reserved_prefix, sizeof reserved_prefix - 1) == 0; }
 
 sl_result encode(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& out) {
-    const sl_save_metadata& m = desc.metadata;
+    const sl_save_metadata none{};
+    const sl_save_metadata& m = desc.metadata ? *desc.metadata : none;
     if (desc.section_count > SL_SAVE_MAX_SECTIONS || (desc.section_count && !desc.sections) || (m.mod_count && !m.mods))
         return SL_ERROR_INVALID_ARGUMENT;
 

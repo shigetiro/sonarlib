@@ -103,7 +103,11 @@ struct Disc {
         fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
         REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
         const std::string root = dir.string();
-        const sl_mount_desc mount{"dvdtest", root.c_str(), SL_MOUNT_CASE_INSENSITIVE, nullptr, 0};
+        const sl_mount_desc mount{.name = "dvdtest",
+                                  .host_path = root.c_str(),
+                                  .flags = SL_MOUNT_CASE_INSENSITIVE,
+                                  .importer = nullptr,
+                                  .importer_version = 0};
         sl_mount mounted{};
         REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
         sl_dolphin_sdk_desc sdk{};

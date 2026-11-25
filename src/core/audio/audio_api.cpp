@@ -12,6 +12,7 @@
 
 #include <sonar/dev/audio.h>
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/base/memory.hpp>
 
 #include <sonar/log.h>
@@ -741,7 +742,8 @@ class Use {
 
 // The desc with its defaults filled in, or why it cannot start.
 sl_result resolve(const sl_audio_desc* in, sl_audio_desc& out) {
-    if (!in)
+    sl_audio_desc scratch;
+    if (!in || !(in = SL_SIZED_READ(sl_audio_desc, in, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     out = *in;
     const uint32_t pacing = audio::raw(out.pacing);
@@ -911,14 +913,20 @@ sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source) {
     Use a;
     if (!a)
         return SL_ERROR_NOT_INITIALIZED;
-    return source ? a->voice_set_source(voice, *source) : SL_ERROR_INVALID_ARGUMENT;
+    sl_voice_source scratch;
+    if (!source || !(source = SL_SIZED_READ(sl_voice_source, source, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return a->voice_set_source(voice, *source);
 }
 
 sl_result sl_voice_set_params(sl_voice voice, const sl_voice_params* params) {
     Use a;
     if (!a)
         return SL_ERROR_NOT_INITIALIZED;
-    return params ? a->voice_set_params(voice, *params) : SL_ERROR_INVALID_ARGUMENT;
+    sl_voice_params scratch;
+    if (!params || !(params = SL_SIZED_READ(sl_voice_params, params, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return a->voice_set_params(voice, *params);
 }
 
 sl_result sl_voice_start(sl_voice voice) {
@@ -935,7 +943,13 @@ sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state) {
     Use a;
     if (!a)
         return SL_ERROR_NOT_INITIALIZED;
-    return state ? a->voice_get_state(voice, *state) : SL_ERROR_INVALID_ARGUMENT;
+    if (!state || !SL_SIZED_CHECK(sl_voice_state, state))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_voice_state value{};
+    const sl_result result = a->voice_get_state(voice, value);
+    if (result == SL_OK)
+        SL_SIZED_WRITE(sl_voice_state, state, value);
+    return result;
 }
 
 sl_result sl_audio_set_mode(sl_audio_mode mode) {

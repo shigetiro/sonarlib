@@ -8,6 +8,7 @@
 #include "audio/voice.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/base/sized.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 
@@ -335,7 +336,8 @@ sl_result sl_audio_effect_create(const sl_audio_effect_desc* desc, sl_audio_effe
     if (!effect)
         return SL_ERROR_INVALID_ARGUMENT;
     *effect = nullptr;
-    if (!desc || !valid(*desc))
+    sl_audio_effect_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_audio_effect_desc, desc, &scratch)) || !valid(*desc))
         return SL_ERROR_INVALID_ARGUMENT;
     auto* made = sonar::mem_new<sl_audio_effect>();
     if (!made)

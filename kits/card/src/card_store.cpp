@@ -171,7 +171,7 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     const sl_save_section section{gci_section, section_version, gci, size};
     sl_save_write_desc desc{};
     desc.name = name;
-    desc.metadata = metadata;
+    desc.metadata = &metadata;
     desc.sections = &section;
     desc.section_count = 1;
     return sl_save_write(store, &desc) == SL_OK;

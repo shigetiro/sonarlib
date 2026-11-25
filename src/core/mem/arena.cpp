@@ -5,6 +5,7 @@
 
 #include <sonar/alloc.h>
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/log.h>
 #include <sonar/mem.h>
 #include <sonar/dev/mem.h>
@@ -138,7 +139,8 @@ using namespace sonar::mem;
 extern "C" {
 
 sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc) {
-    if (!desc || !desc->size)
+    sl_mem_arena_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_mem_arena_desc, desc, &scratch)) || !desc->size)
         return {};
     const size_t guard = desc->guard_size ? round_up(desc->guard_size, arena_align) : 0;
     const size_t size = desc->size;
@@ -207,18 +209,20 @@ void sl_mem_arena_destroy(sl_mem_arena handle) {
 }
 
 sl_result sl_mem_arena_get_info(sl_mem_arena handle, sl_mem_arena_info* info) {
-    if (!info)
+    if (!info || !SL_SIZED_CHECK(sl_mem_arena_info, info))
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(arena_lock);
     const Arena* arena = find_arena(handle);
     if (!arena)
         return SL_ERROR_NOT_FOUND;
-    info->base = arena->base;
-    info->size = arena->size;
-    info->kind = arena->kind;
-    info->guard_size = arena->guard;
-    info->heap_count = arena->heap_count;
-    info->name = arena->name;
+    sl_mem_arena_info value{};
+    value.base = arena->base;
+    value.size = arena->size;
+    value.kind = arena->kind;
+    value.guard_size = arena->guard;
+    value.heap_count = arena->heap_count;
+    value.name = arena->name;
+    SL_SIZED_WRITE(sl_mem_arena_info, info, value);
     return SL_OK;
 }
 
@@ -275,7 +279,8 @@ sl_result sl_mem_arena_check(sl_mem_arena handle) {
 }
 
 sl_mem_heap sl_mem_heap_register(sl_mem_arena arena_handle, const sl_mem_heap_desc* desc) {
-    if (!desc || !desc->base || !desc->size)
+    sl_mem_heap_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_mem_heap_desc, desc, &scratch)) || !desc->base || !desc->size)
         return {};
     std::lock_guard<std::mutex> lock(arena_lock);
     Arena* arena = find_arena(arena_handle);
@@ -324,18 +329,20 @@ void sl_mem_heap_note_used(sl_mem_heap handle, size_t used) {
 }
 
 sl_result sl_mem_heap_get_stats(sl_mem_heap handle, sl_mem_heap_stats* stats) {
-    if (!stats)
+    if (!stats || !SL_SIZED_CHECK(sl_mem_heap_stats, stats))
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(arena_lock);
     const Heap* heap = heaps().get(handle);
     if (!heap)
         return SL_ERROR_NOT_FOUND;
-    stats->base = heap->base;
-    stats->size = heap->size;
-    stats->original_size = heap->original_size;
-    stats->used = heap->used;
-    stats->high_water = heap->high_water;
-    stats->name = heap->name;
+    sl_mem_heap_stats value{};
+    value.base = heap->base;
+    value.size = heap->size;
+    value.original_size = heap->original_size;
+    value.used = heap->used;
+    value.high_water = heap->high_water;
+    value.name = heap->name;
+    SL_SIZED_WRITE(sl_mem_heap_stats, stats, value);
     return SL_OK;
 }
 

@@ -76,9 +76,11 @@ class TestStore {
 sl_result write_save(SaveStore& store, const char* name, const std::string& game, uint32_t version = 1,
                      int64_t saved_at = 0) {
     sl_save_section section{"game", version, game.data(), game.size()};
+    sl_save_metadata metadata{};
+    metadata.saved_at_unix_ms = saved_at;
     sl_save_write_desc desc{};
     desc.name = name;
-    desc.metadata.saved_at_unix_ms = saved_at;
+    desc.metadata = &metadata;
     desc.sections = &section;
     desc.section_count = 1;
     return store.write(desc);
@@ -150,17 +152,19 @@ TEST_CASE("a save round-trips its sections and metadata"){FOR_EACH_KIND({
         {"game", 3, game.data(), game.size()}, {"port", 1, port, sizeof port}, {"mod.speedrun", 7, nullptr, 0}};
     const char* mods[] = {"speedrun", "hd-textures"};
     const uint8_t image[2 * 3 * 4] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    sl_save_metadata metadata{};
+    metadata.port_id = "pso-native";
+    metadata.build = "1.2.3";
+    metadata.mods = mods;
+    metadata.mod_count = 2;
+    metadata.play_time_ms = 123456789;
+    metadata.saved_at_unix_ms = -5;
+    metadata.image_rgba8 = image;
+    metadata.image_width = 2;
+    metadata.image_height = 3;
     sl_save_write_desc desc{};
     desc.name = "slot_1";
-    desc.metadata.port_id = "pso-native";
-    desc.metadata.build = "1.2.3";
-    desc.metadata.mods = mods;
-    desc.metadata.mod_count = 2;
-    desc.metadata.play_time_ms = 123456789;
-    desc.metadata.saved_at_unix_ms = -5;
-    desc.metadata.image_rgba8 = image;
-    desc.metadata.image_width = 2;
-    desc.metadata.image_height = 3;
+    desc.metadata = &metadata;
     desc.sections = sections;
     desc.section_count = 3;
     REQUIRE_EQ(store->write(desc), SL_OK);
@@ -204,9 +208,11 @@ TEST_CASE("a save round-trips its sections and metadata"){FOR_EACH_KIND({
 TEST_CASE("the container matches its documented layout") {
     const char data[] = "abc";
     const sl_save_section section{"game", 9, data, 3};
+    sl_save_metadata metadata{};
+    metadata.port_id = "p";
     sl_save_write_desc desc{};
     desc.name = "x";
-    desc.metadata.port_id = "p";
+    desc.metadata = &metadata;
     desc.sections = &section;
     desc.section_count = 1;
     ByteBuffer bytes;

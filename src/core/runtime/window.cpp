@@ -473,8 +473,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     if (!sl_settings_find(video_key::specialized_shaders).id) {
         const sl_result result =
             register_bool(video_key::specialized_shaders, "Specialized shaders",
-                          "Draws each material with a shader made for it, compiled in the background; off draws them "
-                          "all with one general shader, which costs the GPU more",
+                          "Draws each material with a shader made for it, compiled in the background; off is a "
+                          "temporary fallback, to be removed, that draws them all with one general shader",
                           true, {.cost = cost_saves});
         if (result != SL_OK)
             return result;

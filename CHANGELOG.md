@@ -271,6 +271,9 @@ The first release, 0.2.0. Earlier development was not released.
   arguments mean, each error it returns and which threads may call it.
 - `sl_window_settings_bind`'s list of the video settings and how the picture follows them is the Video settings
   guide, `docs/video-settings.md`, and the README's build and packaging details are `docs/building.md`.
+- The general shader, which runs any material's stages at every pixel, is documented as what it is: an interpreter
+  against the library's design, a temporary fallback planned for removal with `sonar.video.specialized_shaders`,
+  `sl_render_set_specialized_shaders` and its counts. The setting's help in the overlay says so.
 
 ### Removed
 

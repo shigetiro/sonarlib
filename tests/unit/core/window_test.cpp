@@ -2710,7 +2710,8 @@ TEST_CASE("window: the specialized shaders setting") {
     CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
     CHECK_EQ(std::strcmp(info.label, "Specialized shaders"), 0);
     CHECK_EQ(std::strcmp(info.help, "Draws each material with a shader made for it, compiled in the background; off "
-                                    "draws them all with one general shader, which costs the GPU more"),
+                                    "is a temporary fallback, to be removed, that draws them all with one general "
+                                    "shader"),
              0);
     CHECK_EQ(sl_settings_get_bool(specialized), 1);
 

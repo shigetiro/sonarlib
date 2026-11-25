@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What a mount is made of. A backend answers paths inside one mount: a host directory or a package; disc images
-// (formats/disc) are a further backend behind the same interface. The file system calls a backend from any
-// thread, so backends are thread-safe. Paths reaching a backend are normalized (parse_virtual_path): no leading
-// or trailing '/', no "." or "..", "" for the root.
+// What a mount is made of. A backend answers paths inside one mount: a host directory, a package or a port's own
+// calls (sl_mount_backend). The file system calls a backend from any thread, so backends are thread-safe. Paths
+// reaching a backend are normalized (parse_virtual_path): no leading or trailing '/', no "." or "..", "" for the
+// root.
 #pragma once
 
 #include "fs/path.hpp"
@@ -56,5 +56,9 @@ sl_result create_host_backend(const char* root, bool case_insensitive, bool crea
 // importer id or version than the ones given.
 sl_result create_package_backend(const char* path, bool case_insensitive, const char* importer,
                                  uint32_t importer_version, MountBackend** out);
+// A port's own calls (sl_mount_backend), copied. SL_ERROR_INVALID_ARGUMENT when a required call is NULL. Its destroy()
+// calls the port's destroy; discard_user_backend frees one that was never mounted without calling it.
+sl_result create_user_backend(const sl_mount_backend& calls, MountBackend** out);
+void discard_user_backend(MountBackend* backend);
 
 } // namespace sonar::fs

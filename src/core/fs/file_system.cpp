@@ -244,11 +244,38 @@ sl_result FileSystem::mount(const sl_mount_desc* desc, sl_mount* out) {
 sl_result FileSystem::mount_backend(const char* name, MountBackend* backend, uint32_t flags, sl_mount* out) {
     if (!backend)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (!running() || !out || !valid_mount_name(name) ||
-        (flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE | SL_MOUNT_CREATE))) {
+    const sl_result result = add_mount(name, backend, flags, out);
+    if (result != SL_OK)
         backend->destroy();
-        return running() ? SL_ERROR_INVALID_ARGUMENT : SL_ERROR_NOT_INITIALIZED;
+    return result;
+}
+
+sl_result FileSystem::mount_user_backend(const char* name, const sl_mount_backend* calls, uint32_t flags,
+                                         sl_mount* out) {
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!calls)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE)) {
+        SL_ERROR("fs", "sl_fs_mount_backend: flags 0x%x are not SL_MOUNT_WRITABLE or SL_MOUNT_CASE_INSENSITIVE",
+                 static_cast<unsigned>(flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE)));
+        return SL_ERROR_INVALID_ARGUMENT;
     }
+    MountBackend* backend = nullptr;
+    sl_result result = create_user_backend(*calls, &backend);
+    if (result != SL_OK)
+        return result;
+    result = add_mount(name, backend, flags, out);
+    if (result != SL_OK)
+        discard_user_backend(backend);
+    return result;
+}
+
+sl_result FileSystem::add_mount(const char* name, MountBackend* backend, uint32_t flags, sl_mount* out) {
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!out || !valid_mount_name(name) || (flags & ~(SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE | SL_MOUNT_CREATE)))
+        return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(mutex_);
     Mount m{};
     std::memcpy(m.name, name, std::strlen(name) + 1);
@@ -258,7 +285,6 @@ sl_result FileSystem::mount_backend(const char* name, MountBackend* backend, uin
     if (!id || !mount_order_.push_back(id)) {
         if (id)
             mounts_.destroy(id);
-        backend->destroy();
         return SL_ERROR_OUT_OF_MEMORY;
     }
     out->id = id;

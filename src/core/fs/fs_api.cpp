@@ -100,6 +100,12 @@ sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out) {
         return SL_ERROR_INVALID_ARGUMENT;
     return global_file_system().mount(desc, out);
 }
+sl_result sl_fs_mount_backend(const char* name, const sl_mount_backend* backend, uint32_t flags, sl_mount* out) {
+    sl_mount_backend scratch;
+    if (backend && !(backend = SL_SIZED_READ(sl_mount_backend, backend, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return global_file_system().mount_user_backend(name, backend, flags, out);
+}
 sl_result sl_fs_unmount(sl_mount mount) { return global_file_system().unmount(mount); }
 
 sl_result sl_fs_open(const char* path, uint32_t flags, sl_file* out) {

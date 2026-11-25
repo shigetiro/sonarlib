@@ -67,6 +67,9 @@ The first release, 0.2.0. Earlier development was not released.
   fullscreen keys, the overlay and input, with the modifier keys held, and takes the presses it wants, for its own
   keys and gamepad chords. `sl_window_toggle_fullscreen` does what F11 does, and `SL_WINDOW_INIT_NO_FULLSCREEN_KEYS`
   in the new `sl_window_init_desc.flags` leaves F11 and Alt+Return to the overlay and input.
+- `sl_fs_mount_backend` mounts a port's own `sl_mount_backend`, the calls of a mount whose files the port serves
+  itself, such as an archive in its game's format, a disc image read through `sonar/fmt/disc/disc.h` or data in
+  memory. It layers with the other mounts of its name.
 - `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
   samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
   with larger tables still reads; the sink keeps what fits.

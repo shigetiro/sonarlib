@@ -87,6 +87,8 @@ class FileSystem {
     // Mounts a backend the caller made (archives, tests), taking ownership of it even on failure. `flags` as in
     // sl_mount_desc; SL_MOUNT_CREATE means nothing here.
     sl_result mount_backend(const char* name, MountBackend* backend, uint32_t flags, sl_mount* out);
+    // sl_fs_mount_backend: a port's own calls, copied. Nothing is called when the mount fails.
+    sl_result mount_user_backend(const char* name, const sl_mount_backend* calls, uint32_t flags, sl_mount* out);
     sl_result open(const char* path, uint32_t flags, sl_file* out);
     sl_result close(sl_file file);
     sl_result read(sl_file file, uint64_t offset, void* buffer, size_t size, size_t* bytes_read);
@@ -155,6 +157,8 @@ class FileSystem {
 
     // Under mutex_.
     Mount* newest_layer(const char* name, bool writable_only, uint32_t* id_out = nullptr);
+    // Adds a mount of `backend`; on failure the backend is the caller's still.
+    sl_result add_mount(const char* name, MountBackend* backend, uint32_t flags, sl_mount* out);
     bool has_layer(const char* name);
     // A file in use by a synchronous call; release with unuse().
     OpenFile* use(sl_file file);

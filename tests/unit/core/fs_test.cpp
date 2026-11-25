@@ -16,7 +16,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <cstdlib>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -797,6 +799,269 @@ TEST_CASE("start creates the user directories and mounts user:") {
     CHECK_EQ(fs.stat("user:saves", &info), SL_OK);
     CHECK_EQ(info.is_directory, 1);
     fs.stop();
+}
+
+namespace {
+
+// A port's own backend (sl_mount_backend) over files in memory, counting what the file system calls.
+struct MemFiles {
+    std::map<std::string, std::string> files; // directories are the prefixes of the paths
+    std::string last_path;
+    int opens = 0;
+    int closes = 0;
+    int destroys = 0;
+    size_t extra_read = 0; // a read reports this many bytes more than it read
+
+    struct Open {
+        std::string path;
+    };
+
+    static MemFiles& of(void* user) { return *static_cast<MemFiles*>(user); }
+    static std::string& data(void* user, void* file) { return of(user).files.at(static_cast<Open*>(file)->path); }
+
+    bool is_directory(const std::string& path) const {
+        if (path.empty())
+            return true;
+        const std::string prefix = path + "/";
+        for (const auto& entry : files)
+            if (entry.first.compare(0, prefix.size(), prefix) == 0)
+                return true;
+        return false;
+    }
+
+    static sl_result open_file(void* user, const char* path, uint32_t flags, void** file) {
+        MemFiles& m = of(user);
+        m.last_path = path;
+        if (m.is_directory(path))
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (flags & SL_FS_OPEN_WRITE)
+            m.files[path].clear();
+        else if (!m.files.count(path))
+            return SL_ERROR_NOT_FOUND;
+        ++m.opens;
+        *file = new Open{path};
+        return SL_OK;
+    }
+    static sl_result read_file(void* user, void* file, uint64_t offset, void* buffer, size_t size, size_t* bytes_read) {
+        const std::string& d = data(user, file);
+        const size_t from = offset < d.size() ? static_cast<size_t>(offset) : d.size();
+        const size_t count = std::min(size, d.size() - from);
+        std::memcpy(buffer, d.data() + from, count);
+        *bytes_read = count + of(user).extra_read;
+        return SL_OK;
+    }
+    static sl_result write_file(void* user, void* file, uint64_t offset, const void* bytes, size_t size) {
+        std::string& d = data(user, file);
+        if (d.size() < offset + size)
+            d.resize(static_cast<size_t>(offset + size));
+        std::memcpy(&d[static_cast<size_t>(offset)], bytes, size);
+        return SL_OK;
+    }
+    static sl_result file_size(void* user, void* file, uint64_t* size) {
+        *size = data(user, file).size();
+        return SL_OK;
+    }
+    static void close_file(void* user, void* file) {
+        ++of(user).closes;
+        delete static_cast<Open*>(file);
+    }
+    static sl_result stat_path(void* user, const char* path, sl_file_info* info) {
+        MemFiles& m = of(user);
+        m.last_path = path;
+        const auto found = m.files.find(path);
+        if (found != m.files.end()) {
+            info->size = found->second.size();
+            info->is_directory = 0;
+            return SL_OK;
+        }
+        if (!m.is_directory(path))
+            return SL_ERROR_NOT_FOUND;
+        info->size = 0;
+        info->is_directory = 1;
+        return SL_OK;
+    }
+    static sl_result list_directory(void* user, const char* path, sl_fs_list_fn fn, void* fn_user) {
+        const MemFiles& m = of(user);
+        if (!m.is_directory(path))
+            return SL_ERROR_NOT_FOUND;
+        const std::string prefix = path[0] ? std::string(path) + "/" : std::string();
+        std::set<std::pair<std::string, bool>> entries;
+        for (const auto& entry : m.files) {
+            if (entry.first.compare(0, prefix.size(), prefix) != 0)
+                continue;
+            const std::string rest = entry.first.substr(prefix.size());
+            const size_t slash = rest.find('/');
+            entries.emplace(rest.substr(0, slash), slash != std::string::npos);
+        }
+        // Backwards, so the order the caller sees is the file system's.
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+            if (fn(fn_user, it->first.c_str(), it->second ? 1 : 0))
+                break;
+        return SL_OK;
+    }
+    static sl_result replace_file(void* user, const char* path, const void* bytes, size_t size) {
+        of(user).files[path].assign(static_cast<const char*>(bytes), size);
+        return SL_OK;
+    }
+    static void destroy(void* user) { ++of(user).destroys; }
+
+    // remove and create_directory stay NULL.
+    sl_mount_backend calls(bool writes) {
+        sl_mount_backend b{};
+        b.user = this;
+        b.open = open_file;
+        b.read = read_file;
+        b.write = writes ? write_file : nullptr;
+        b.size = file_size;
+        b.close = close_file;
+        b.stat = stat_path;
+        b.list = list_directory;
+        b.write_atomic = writes ? replace_file : nullptr;
+        b.destroy = destroy;
+        return b;
+    }
+};
+
+} // namespace
+
+TEST_CASE("a port's own backend serves files and layers over a host directory") {
+    TempDir tmp("user_backend");
+    write_host_file(tmp / "game/a.txt", "host a");
+    write_host_file(tmp / "game/b.txt", "host b");
+    FileSystem fs;
+    const sl_fs_desc desc = local_desc(1);
+    REQUIRE_EQ(fs.start(&desc), SL_OK);
+    mount_dir(fs, "game", tmp / "game", 0);
+    MemFiles mem;
+    mem.files = {{"a.txt", "mem a"}, {"stage/forest.bin", "trees"}};
+    const sl_mount_backend calls = mem.calls(false);
+    sl_mount mount{};
+    REQUIRE_EQ(fs.mount_user_backend("game", &calls, 0, &mount), SL_OK);
+
+    CHECK_EQ(read_all(fs, "game:a.txt"), "mem a");  // the newest layer has it
+    CHECK_EQ(read_all(fs, "game:b.txt"), "host b"); // its SL_ERROR_NOT_FOUND hands the open down
+    CHECK_EQ(read_all(fs, "game:stage//./forest.bin"), "trees");
+    CHECK_EQ(mem.last_path, "stage/forest.bin");
+    sl_file_info info{};
+    REQUIRE_EQ(fs.stat("game:stage", &info), SL_OK);
+    CHECK_EQ(info.is_directory, 1);
+    REQUIRE_EQ(fs.stat("game:stage/forest.bin", &info), SL_OK);
+    CHECK_EQ(info.size, uint64_t{5});
+    CHECK_EQ(info.is_directory, 0);
+    REQUIRE_EQ(fs.stat("game:b.txt", &info), SL_OK);
+    CHECK_EQ(info.size, uint64_t{6});
+    Names names;
+    REQUIRE_EQ(fs.list("game:", &Names::add, &names), SL_OK);
+    REQUIRE_EQ(names.names.size(), size_t{3});
+    CHECK_EQ(names.names[0].c_str(), "a.txt");
+    CHECK_EQ(names.names[1].c_str(), "b.txt");
+    CHECK_EQ(names.names[2].c_str(), "stage");
+
+    sl_file file{};
+    CHECK_EQ(fs.open("game:stage", 0, &file), SL_ERROR_INVALID_ARGUMENT);
+    // Without SL_MOUNT_WRITABLE the backend takes no writes, and the host layer is read only too.
+    CHECK_EQ(fs.open("game:new.txt", SL_FS_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(fs.write_atomic("game:new.txt", "x", 1), SL_ERROR_UNSUPPORTED);
+
+    // An asynchronous read runs the backend's read on an I/O thread.
+    REQUIRE_EQ(fs.open("game:stage/forest.bin", 0, &file), SL_OK);
+    char buffer[5] = {};
+    sl_read_desc read{};
+    read.file = file;
+    read.buffer = buffer;
+    read.size = sizeof buffer;
+    sl_read_request handle{};
+    REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
+    sl_read_result result{};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (fs.read_poll(handle, &result) == SL_ERROR_BUSY && std::chrono::steady_clock::now() < deadline) {
+        (void)fs.dispatch();
+        std::this_thread::yield();
+    }
+    CHECK_EQ(result.result, SL_OK);
+    CHECK_EQ(result.bytes_read, sizeof buffer);
+    CHECK(std::memcmp(buffer, "trees", sizeof buffer) == 0);
+    CHECK_EQ(fs.read_release(handle), SL_OK);
+
+    CHECK_EQ(fs.unmount(mount), SL_ERROR_BUSY);
+    CHECK_EQ(fs.close(file), SL_OK);
+    CHECK_EQ(mem.closes, mem.opens);
+    CHECK_EQ(mem.destroys, 0);
+    CHECK_EQ(fs.unmount(mount), SL_OK);
+    CHECK_EQ(mem.destroys, 1);
+    CHECK_EQ(read_all(fs, "game:a.txt"), "host a");
+    fs.stop();
+    CHECK_EQ(mem.destroys, 1);
+}
+
+TEST_CASE("a writable backend takes writes, and the file system checks what a port gives it") {
+    FileSystem fs;
+    MemFiles mem;
+    mem.files = {{"save.dat", "old"}};
+    const sl_mount_backend calls = mem.calls(true);
+    sl_mount mount{};
+    CHECK_EQ(fs.mount_user_backend("mem", &calls, 0, &mount), SL_ERROR_NOT_INITIALIZED);
+    const sl_fs_desc desc = local_desc(1);
+    REQUIRE_EQ(fs.start(&desc), SL_OK);
+
+    // A refused mount calls nothing.
+    CHECK_EQ(fs.mount_user_backend("mem", nullptr, 0, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.mount_user_backend("bad name", &calls, SL_MOUNT_WRITABLE, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.mount_user_backend("mem", &calls, SL_MOUNT_CREATE, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.mount_user_backend("mem", &calls, SL_MOUNT_PACKAGE, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.mount_user_backend("mem", &calls, 0x10u, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.mount_user_backend("mem", &calls, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_mount_backend missing = calls;
+    missing.list = nullptr;
+    CHECK_EQ(fs.mount_user_backend("mem", &missing, 0, &mount), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(mem.destroys, 0);
+
+    REQUIRE_EQ(fs.mount_user_backend("mem", &calls, SL_MOUNT_WRITABLE | SL_MOUNT_CASE_INSENSITIVE, &mount), SL_OK);
+    sl_file file{};
+    REQUIRE_EQ(fs.open("mem:save.dat", SL_FS_OPEN_WRITE, &file), SL_OK);
+    CHECK_EQ(fs.write(file, 0, "new", 3), SL_OK);
+    CHECK_EQ(fs.close(file), SL_OK);
+    CHECK_EQ(mem.files["save.dat"], "new");
+    CHECK_EQ(fs.write_atomic("mem:settings.toml", "a = 1", 5), SL_OK);
+    CHECK_EQ(mem.files["settings.toml"], "a = 1");
+    // Calls left NULL are unsupported.
+    CHECK_EQ(fs.remove("mem:save.dat"), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(fs.create_directory("mem:dir"), SL_ERROR_UNSUPPORTED);
+
+    // A file opened for reading takes no writes, and a read that reports more bytes than were asked for fails.
+    REQUIRE_EQ(fs.open("mem:save.dat", 0, &file), SL_OK);
+    CHECK_EQ(fs.write(file, 0, "x", 1), SL_ERROR_UNSUPPORTED);
+    mem.extra_read = 1;
+    char bytes[3] = {};
+    size_t got = 99;
+    CHECK_EQ(fs.read(file, 0, bytes, sizeof bytes, &got), SL_ERROR_IO);
+    CHECK_EQ(got, size_t{0});
+    mem.extra_read = 0;
+    CHECK_EQ(fs.read(file, 0, bytes, sizeof bytes, &got), SL_OK);
+    CHECK_EQ(got, size_t{3});
+    CHECK_EQ(fs.close(file), SL_OK);
+
+    // A case-insensitive layer merges names that differ only in case; the newest layer's spelling shows.
+    MemFiles upper;
+    upper.files = {{"SAVE.DAT", "upper"}};
+    const sl_mount_backend upper_calls = upper.calls(false);
+    sl_mount upper_mount{};
+    REQUIRE_EQ(fs.mount_user_backend("mem", &upper_calls, 0, &upper_mount), SL_OK);
+    Names names;
+    REQUIRE_EQ(fs.list("mem:", &Names::add, &names), SL_OK);
+    REQUIRE_EQ(names.names.size(), size_t{2});
+    CHECK_EQ(names.names[0].c_str(), "SAVE.DAT");
+    CHECK_EQ(names.names[1].c_str(), "settings.toml");
+    // Writes pass the read-only layer by.
+    CHECK_EQ(fs.write_atomic("mem:other.txt", "o", 1), SL_OK);
+    CHECK_EQ(mem.files["other.txt"], "o");
+    CHECK_EQ(fs.unmount(upper_mount), SL_OK);
+    CHECK_EQ(upper.destroys, 1);
+
+    // Stopping the file system destroys the backends still mounted.
+    fs.stop();
+    CHECK_EQ(mem.destroys, 1);
+    CHECK_EQ(mem.closes, mem.opens);
 }
 
 TEST_CASE("fs.h compiles and works as C") {

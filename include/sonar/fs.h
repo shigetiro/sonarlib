@@ -124,7 +124,8 @@ typedef struct sl_mount_desc {
    damaged package is SL_ERROR_IO. One from a newer format, from another importer id or version than the desc's, or for
    another ABI than the running build's (pointer and long sizes, byte order) is SL_ERROR_VERSION_MISMATCH. Each entry's
    data is checked against its hash at its first open, and a damaged entry is SL_ERROR_IO from that open on. Writes,
-   removals, new directories and atomic writes are SL_ERROR_UNSUPPORTED. A disc image cannot be mounted. */
+   removals, new directories and atomic writes are SL_ERROR_UNSUPPORTED. A disc image is no package: a port's own
+   backend (sl_fs_mount_backend) can serve one through sonar/fmt/disc/disc.h. */
 SL_API sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out);
 /* Removes a mount. SL_ERROR_BUSY while a file opened through it is open. Any thread. */
 SL_API sl_result sl_fs_unmount(sl_mount mount);
@@ -168,6 +169,61 @@ SL_API sl_result sl_fs_write_atomic(const char* path, const void* data, size_t s
 typedef int (*sl_fs_list_fn)(void* user, const char* name, int is_directory);
 /* Lists a directory across every layer. Any thread; fn must not call back into the file system. */
 SL_API sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user);
+
+/* ---- A port's own mounts ---- */
+
+/* The calls of a mount whose files a port serves itself: an archive in its game's own format, a disc image read
+   through sonar/fmt/disc/disc.h, data in memory. The port fills one in and mounts it with sl_fs_mount_backend; an
+   optional call left NULL leaves its operation unsupported.
+
+   A path reaches the backend relative to the mount and normalized: components separated by '/', no leading or
+   trailing '/', no "." or "..", and "" for the mount's root. SL_ERROR_NOT_FOUND from open, stat or list hands the
+   call to the next older layer of the mount's name; any other result reaches the caller.
+
+   Threads. open, close, stat, list, remove, create_directory, write_atomic and destroy run one at a time, under
+   the file system's lock, so they must not call the file system. read, write and size run without it, on any
+   thread and at once with the rest: several reads of one file may run at once, asynchronous reads run on the
+   file system's I/O threads, and a file has one writer at a time (sl_fs_write). */
+typedef struct sl_mount_backend {
+    uint32_t struct_size SL_SIZE_INIT(sl_mount_backend); /* in C: SL_SIZE(sl_mount_backend) */
+    /* Passed to every call. */
+    void* user;
+    /* Required. Opens the file at `path` and stores the port's handle for it in *file, which the file calls below
+       get back. With SL_FS_OPEN_WRITE in flags it creates or truncates the file. SL_ERROR_NOT_FOUND when the
+       file does not exist and is not being created, SL_ERROR_INVALID_ARGUMENT when the path names a directory. */
+    sl_result (*open)(void* user, const char* path, uint32_t flags, void** file);
+    /* Required. Reads up to `size` bytes at `offset` into `buffer`, fewer only at the end of the file, and stores
+       the count in *bytes_read. A count above `size` is SL_ERROR_IO to the caller. */
+    sl_result (*read)(void* user, void* file, uint64_t offset, void* buffer, size_t size, size_t* bytes_read);
+    /* Writes all `size` bytes at `offset`. Called only for a file opened with SL_FS_OPEN_WRITE: a write to any
+       other file, or with this NULL, is SL_ERROR_UNSUPPORTED. */
+    sl_result (*write)(void* user, void* file, uint64_t offset, const void* data, size_t size);
+    /* Required. The file's size in bytes. */
+    sl_result (*size)(void* user, void* file, uint64_t* size);
+    /* Required. Closes the file. */
+    void (*close)(void* user, void* file);
+    /* Required. Fills `info`, this build's sl_file_info with its struct_size set, for the file or directory at
+       `path`. */
+    sl_result (*stat)(void* user, const char* path, sl_file_info* info);
+    /* Required. Calls fn(fn_user, name, is_directory) once per entry of the directory at `path`, in any order,
+       stopping when fn returns nonzero. SL_ERROR_NOT_FOUND when there is no such directory. */
+    sl_result (*list)(void* user, const char* path, sl_fs_list_fn fn, void* fn_user);
+    /* What sl_fs_remove, sl_fs_create_directory and sl_fs_write_atomic do, for `path`. Called only on a mount made
+       with SL_MOUNT_WRITABLE; NULL is SL_ERROR_UNSUPPORTED. */
+    sl_result (*remove)(void* user, const char* path);
+    sl_result (*create_directory)(void* user, const char* path);
+    sl_result (*write_atomic)(void* user, const char* path, const void* data, size_t size);
+    /* Called once the mount is gone: at sl_fs_unmount, or when the file system stops. May be NULL. */
+    void (*destroy)(void* user);
+} sl_mount_backend;
+
+/* Mounts a port's own backend over `name`, layered above earlier mounts of the same name as sl_fs_mount's are, and
+   keeps a copy of *backend. flags may hold SL_MOUNT_WRITABLE, so writes reach the backend, and
+   SL_MOUNT_CASE_INSENSITIVE when the backend itself finds names without regard to ASCII case, so listings merge
+   names that differ only in case. Other flags, a bad name or a NULL required call is SL_ERROR_INVALID_ARGUMENT.
+   When the mount fails, destroy is not called. Such a mount cannot hold a save store (sonar/save.h). Any
+   thread. */
+SL_API sl_result sl_fs_mount_backend(const char* name, const sl_mount_backend* backend, uint32_t flags, sl_mount* out);
 
 /* ---- Asynchronous reads ---- */
 

@@ -53,7 +53,9 @@ typedef struct sl_save_schema {
 
 typedef struct sl_save_store_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_save_store_desc); /* in C: SL_SIZE(sl_save_store_desc) */
-    /* A directory on a writable mount; NULL means "user:saves". Created if missing. Unused by memory stores. */
+    /* A directory on a writable mount of a host directory; NULL means "user:saves". Created if missing. One whose
+       newest writable layer is a port's own backend (sl_fs_mount_backend) is SL_ERROR_UNSUPPORTED. Unused by
+       memory stores. */
     const char* path;
     /* SL_SAVE_STORE_* */
     uint32_t flags;

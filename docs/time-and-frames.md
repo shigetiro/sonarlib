@@ -142,6 +142,10 @@ while (!sl_window_quit_requested()) {
 }
 ```
 
+`examples/game_thread` is a whole program in this mode: the game's main on a game thread of the CPU model
+([Game threads](threads-and-memory.md#game-threads)), the main thread presenting, and at the end `sl_runtime_stop`,
+which fails the game thread's wait so that its main returns.
+
 ### Callback mode
 
 Callback mode suits a program whose loop is easy to invert, such as a rewrite. `sl_runtime_run` owns the loop on the
@@ -178,8 +182,8 @@ A window and `uncapped` need real time: a deterministic run with a window uses g
 must not wait for ticks or retraces. `sl_runtime_quit` ends the loop from any thread.
 
 A program whose renderer is its own code can also build each image in `present` from its previous and current game
-state at alpha, instead of letting the library blend recorded frames. The repository's `examples/tick30` runs a
-30 Hz game in callback mode with recorded frames.
+state at alpha, instead of letting the library blend recorded frames. `examples/first`, the program of
+[Getting started](getting-started.md#a-first-program), runs in callback mode with recorded frames.
 
 ## Input timing
 

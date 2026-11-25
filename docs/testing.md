@@ -437,14 +437,14 @@ tier skips: with its needs missing, the `dolphin` tier fails at configure and th
 
 | Preset | Tiers | What they need and run |
 |---|---|---|
-| `dev` | `unit`, `synthetic` | Nothing: the modules' unit tests, the tools' tests, and headless runs of generated scenes and sounds, among them the budgets, the frame-rate sweeps and the dump comparison |
-| `gpu` | adds `gpu` | A GPU: the device, the material compiler, presents, blending, goldens, measured runs, windows, the overlay and the synthetic scenes; some also on lavapipe |
+| `dev` | `unit`, `synthetic` | Nothing: the modules' unit tests, the tools' tests, the saves example, and headless runs of generated scenes and sounds, among them the budgets, the frame-rate sweeps and the dump comparison |
+| `gpu` | adds `gpu` | A GPU: the device, the material compiler, presents, blending, goldens, measured runs, windows, the overlay, the synthetic scenes and the examples that draw; some also on lavapipe |
 | `corpus` | adds `corpus` | FIFO logs and Dolphin's pictures of them from games you own, in `SONAR_CORPUS_DIR`: the oracle |
 | `dolphin` | `unit`, `synthetic`, `dolphin` | A build tree of Dolphin's tag 2609 in `SONAR_DOLPHIN_BUILD`: memory card files checked by Dolphin's own code |
 
-The `asan`, `tsan` and `asan-gpu` presets add sanitizers, and `shared` builds `libsonar` and runs its package and
-binary interface tests. `CONTRIBUTING.md` says which presets a change must pass. Tests never open a window on the
-desktop.
+The `asan`, `tsan` and `asan-gpu` presets add sanitizers, and `shared` builds `libsonar` and the examples on it, and
+runs its package and binary interface tests and the saves example. `CONTRIBUTING.md` says which presets a change must
+pass. Tests never open a window on the desktop.
 
 The oracle plays each FIFO log of the corpus through the GX front end into the GPU sink and compares the frames with
 the pictures Dolphin's software renderer made of the same log, within 8 levels a channel on at most 1% of the pixels.

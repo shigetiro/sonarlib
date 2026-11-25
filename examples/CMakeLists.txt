@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Small programs that exercise the public API. Each example's game code is a library, so the tests can run it too,
-# and the tests run the programs themselves.
+# Whole programs on the stable API, which the guides point to and the tests run headless (tests/CMakeLists.txt). Each
+# links sonar::sonar as a port's build does, which in a shared build is libsonar, so they use only what it exports.
+#
+#   first        the getting-started guide's program: callback mode, a window, the GPU sink
+#   game_thread  game-thread mode, as a source port runs: the game's main on a game thread, the main thread presents
+#   saves        the file system and the save store, with a section migrated from an older version
 
-add_library(sonar_example_tick30 STATIC tick30/scene.c)
-target_include_directories(sonar_example_tick30 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tick30")
-target_link_libraries(sonar_example_tick30 PUBLIC sonar::core)
-sl_target_defaults(sonar_example_tick30)
-
-add_executable(tick30 tick30/main.c)
-target_link_libraries(tick30 PRIVATE sonar_example_tick30)
-sl_target_defaults(tick30)
-# The game's state is its tick30_* globals; the rest is the loop's bookkeeping, which points into main's stack.
-if(TARGET sl-symbols)
-    sonar_add_symbol_manifest(tick30 INCLUDE "tick30_*")
-endif()
+foreach(example IN ITEMS first game_thread saves)
+    add_executable(sonar_example_${example} ${example}/main.c)
+    set_target_properties(sonar_example_${example} PROPERTIES OUTPUT_NAME ${example})
+    target_link_libraries(sonar_example_${example} PRIVATE sonar::sonar)
+    sl_target_defaults(sonar_example_${example})
+endforeach()

@@ -100,6 +100,12 @@ The first release, 0.2.0. Earlier development was not released.
 - The `docs` target, where Doxygen 1.10 or newer is installed: the guides and the API reference, read from the public
   headers, as HTML. The `api_docs` test runs it and fails on any warning, such as a public name without its comment
   or a link to a page that does not exist.
+- The examples in `examples/`, whole programs on the stable API: `first`, the getting-started guide's program, in
+  callback mode; `game_thread`, the same quad in game-thread mode; and `saves`, files and the save store with a
+  section migration. Given a tick count, the two that draw run that many ticks in a virtual window and exit 1 when no
+  frame was presented or the renderer reported a problem. The `gpu` preset runs them headless, the `dev` preset runs
+  `saves`, and the `shared` preset builds all three on `libsonar`. The `guide_examples` test fails when a guide's code
+  block marked as an example's differs from that example.
 
 ### Changed
 
@@ -279,6 +285,8 @@ The first release, 0.2.0. Earlier development was not released.
   callers treat them as opaque. `sl_resolved_frame` still holds the numbers in the frame, and `sl_frame_number` in
   `sonar/dev/render.h` reads one from a handle. `max_views`, `max_xforms` and `max_lights` above 1048575 are taken
   as 1048575.
+- `tick30`, the frame-rate sweep's and the state dumps' program, is a test program in `tests/synthetic/tick30`, built
+  with the synthetic tests, where it was the only example.
 
 ### Removed
 

@@ -6,6 +6,8 @@ the game's data, port the game's file or save code, or move saves between a port
 
 The API is in `sonar/fs.h` (the file system), `sonar/save.h` (the save store), and the card kit's
 `sonar/kit/card/card.h` and `sonar/kit/card/store.h`. The headers give each function's full contract.
+`examples/saves` in the repository is a whole program that writes a file and reads it back, then writes a save and
+loads it, migrating one of its sections.
 
 ## Starting the file system
 

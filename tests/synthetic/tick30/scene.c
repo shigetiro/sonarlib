@@ -175,7 +175,6 @@ static sl_result start_render(sl_mesh* quad, sl_material* flat) {
     mesh.debug_name = "quad";
     sl_material_desc material = {SL_SIZE(sl_material_desc)};
     material.cull = SL_CULL_NONE;
-    material.flags = SL_MATERIAL_UNLIT;
     material.debug_name = "flat";
     *quad = sl_mesh_create(&mesh);
     *flat = sl_material_create(&material);

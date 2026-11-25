@@ -62,7 +62,7 @@ hashes. Ports of Phantasy Star Online and Twilight Princess are being brought up
 | `gx-frontend/` | A GX front end used by the tests and as a porting aid; a player's build does not link it |
 | `shaders/` | The library's HLSL shaders, compiled at build time to SPIR-V, to MSL, and to DXIL where DXC is installed; GLSL and ESSL are generated too, for the planned OpenGL backend |
 | `tools/` | Host tools: the asset importer, disc and card tools, state dump comparison, the seam audit, symbol and port helpers |
-| `examples/` | Small programs that use the library; the tests run them |
+| `examples/` | Whole programs on the stable API, which the tests run headless |
 | `tests/` | Unit, synthetic, GPU and package tests |
 
 The public API is C11, so C and C++ game code call it directly. Functions are named `sl_<module>_<verb>`, objects are
@@ -94,8 +94,10 @@ target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::k
 
 Every header is included as `<sonar/...>`; `sonar/sonar.h` starts and stops the library. The headers under
 `sonar/dev/` are a development API for tests and tools, are not installed, and are outside the version promise.
-[`examples/tick30`](examples/tick30) is a small program that runs a game loop on the library: fixed ticks, input, a
-recorded frame, interpolation and state hashes.
+[`examples/`](examples) holds whole programs on the stable API: [`first`](examples/first/main.c), the program of
+[Getting started](docs/getting-started.md#a-first-program), in callback mode;
+[`game_thread`](examples/game_thread/main.c), the game-thread mode a source port runs; and
+[`saves`](examples/saves/main.c), files and the save store.
 
 ## Documentation
 

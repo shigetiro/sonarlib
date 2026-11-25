@@ -63,8 +63,10 @@ pkg-config file of the shared library ([The shared library](building.md#the-shar
 ## A first program
 
 This program starts the library, opens a window on the GPU and moves a quad across it, one step a tick. Each tick
-records a frame; the library blends the two latest frames for each image the display shows.
+records a frame; the library blends the two latest frames for each image the display shows. It is the repository's
+`examples/first/main.c`, which the tests build and run:
 
+<!-- example: examples/first/main.c -->
 ```c
 #include <sonar/render.h>
 #include <sonar/runtime.h>
@@ -72,11 +74,13 @@ records a frame; the library blends the two latest frames for each image the dis
 #include <sonar/window.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef struct game {
     sl_mesh quad;
     sl_material flat;
     float x, speed;
+    uint64_t tick_limit; /* 0: until the window is closed */
 } game;
 
 static const float quad_vertices[4][3] = {
@@ -86,7 +90,10 @@ static const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
 /* Once a tick: advance the game, then record its frame. */
 static void tick(void* user, const sl_tick_info* info) {
     game* g = user;
-    (void)info;
+    if (g->tick_limit && info->index >= g->tick_limit) {
+        sl_runtime_quit();
+        return;
+    }
     g->x += g->speed;
     if (g->x > 0.9f || g->x < -0.9f)
         g->speed = -g->speed;
@@ -133,7 +140,8 @@ static void pump(void* user, uint64_t now_ns) {
         sl_runtime_quit();
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+    const uint64_t tick_limit = argc > 1 ? strtoull(argv[1], NULL, 10) : 0;
     sl_init_desc init = {SL_SIZE(sl_init_desc)};
     init.app_name = "first";
     const sl_result result = sl_init(&init);
@@ -146,6 +154,8 @@ int main(void) {
     render.sink = SL_RENDER_SINK_GPU; /* a 640 x 480 main target by default */
     sl_window_desc window_desc = {SL_SIZE(sl_window_desc)};
     window_desc.title = "First";
+    if (tick_limit)
+        window_desc.flags = SL_WINDOW_VIRTUAL;
     sl_window window = {0};
     if (sl_window_init(NULL) == SL_OK && sl_render_init(&render) == SL_OK)
         window = sl_window_create(&window_desc);
@@ -166,7 +176,7 @@ int main(void) {
     mesh_desc.indices = quad_indices;
     sl_material_desc material_desc = {SL_SIZE(sl_material_desc)};
     material_desc.cull = SL_CULL_NONE;
-    game g = {sl_mesh_create(&mesh_desc), sl_material_create(&material_desc), 0.0f, 0.02f};
+    game g = {sl_mesh_create(&mesh_desc), sl_material_create(&material_desc), 0.0f, 0.02f, tick_limit};
 
     sl_runtime_desc runtime = {SL_SIZE(sl_runtime_desc)}; /* ticks at the video rate, 60000/1001 */
     if (sl_runtime_start(&runtime) == SL_OK) {
@@ -179,10 +189,13 @@ int main(void) {
         (void)sl_runtime_run(&loop);
     }
 
+    sl_render_stats stats = {SL_SIZE(sl_render_stats)};
+    const int failed = sl_render_get_stats(&stats) != SL_OK || stats.frames_presented == 0 || stats.problems != 0 ||
+                       stats.overflows != 0;
     sl_mesh_release(g.quad);
     sl_material_release(g.flat);
     sl_shutdown(); /* stops the runtime, the renderer and the window system */
-    return 0;
+    return failed;
 }
 ```
 
@@ -211,13 +224,19 @@ match it with the previous frame's and blend between them, so the quad moves smo
 
 A port whose game runs its own main loop and threads does not use callbacks: the game's thread waits for each tick with
 `sl_tick_wait` while the main thread presents. That is [game-thread mode](time-and-frames.md#game-thread-mode); this
-program uses [callback mode](time-and-frames.md#callback-mode).
+program uses [callback mode](time-and-frames.md#callback-mode). `examples/game_thread` draws the same quad in
+game-thread mode.
 
 **Settings.** A real program binds its window to the video settings with `sl_window_settings_bind`, which gives it the
 `sonar.video.*` settings and the fullscreen keys ([Binding a window](video-settings.md#binding-a-window)).
 
 **Shutdown.** The program releases what it made, then `sl_shutdown` stops every module still running, the runtime, the
 renderer and the window system among them, and destroys the window.
+
+**Runs without a desktop.** Given a number, as in `first 60`, the program quits after that many ticks and opens its
+window virtual (`SL_WINDOW_VIRTUAL`): the window presents through the device as any other does, but nothing appears on
+the desktop. That is how the tests run it. It exits 1 when no frame reached the window or the renderer refused a call,
+which `sl_render_get_stats` counts.
 
 ## Where to go next
 
@@ -229,3 +248,5 @@ renderer and the window system among them, and destroys the window.
 - [Windows and input](windows-and-input.md) and [Files and saves](files-and-saves.md): the rest of the platform.
 - [Kits and formats](kits-and-formats.md): the kits a port's seams call.
 - [Testing a port](testing.md): headless runs, replays and golden images.
+- `examples/` in the repository: this program, `game_thread` in game-thread mode, and `saves` with files and the save
+  store, each a whole program the tests run.

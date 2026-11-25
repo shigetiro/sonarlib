@@ -354,15 +354,22 @@ if(SONAR_WITH_SDL3)
             target_link_libraries(gpu_window PRIVATE sonar_rmlui) # the overlay's hooks (ui/ui.hpp)
         endif()
     endif()
+    # The examples that draw (examples/), each running 60 ticks, a second, in a virtual window: no platform window
+    # opens. Each exits 1 when no frame reached its window or the renderer refused a call.
+    foreach(example IN ITEMS first game_thread)
+        if(TARGET sonar_example_${example})
+            sl_add_test(example_${example} TIER gpu COMMAND $<TARGET_FILE:sonar_example_${example}> 60)
+        endif()
+    endforeach()
     # The overlay's renderer, drawing into an offscreen target as it draws over a swapchain image.
     if(SONAR_WITH_UI AND SONAR_BUILD_SHADERS)
         sl_add_test(gpu_ui TIER gpu SOURCES gpu/ui_renderer_test.cpp LIBRARIES sonar_core_internal sonar_gpu)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures gpu_jsys_text gpu_material_ir
-             gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe gpu_measure gpu_present
-             gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
+    foreach(test example_first example_game_thread gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures
+             gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe
+             gpu_measure gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -422,6 +429,13 @@ if(SONAR_WITH_SDL3)
                 set_property(TEST gpu_window APPEND PROPERTY ENVIRONMENT
                     "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SONAR_GPU_TEST_VIDEO_DRIVER=offscreen")
             endif()
+            # Nor do the examples' virtual windows, which take SDL's video driver as a program does.
+            foreach(test example_first example_game_thread)
+                if(TEST ${test})
+                    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                        "VK_DRIVER_FILES=${SONAR_LAVAPIPE_ICD};SDL_VIDEO_DRIVER=offscreen")
+                endif()
+            endforeach()
         endif()
     endif()
 endif()
@@ -549,6 +563,15 @@ else()
     message(STATUS "api_docs: no test, since Doxygen 1.10 or newer is missing")
 endif()
 
+# The saves example (examples/saves), with its user directories in the build tree, never the player's.
+if(TARGET sonar_example_saves)
+    sl_add_test(example_saves TIER unit COMMAND $<TARGET_FILE:sonar_example_saves>
+                "${CMAKE_CURRENT_BINARY_DIR}/tmp/example_saves")
+endif()
+# Each code block a guide marks as an example's is that example's code (cmake/scripts/check_guide_examples.cmake).
+sl_add_test(guide_examples TIER unit COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+            -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_guide_examples.cmake")
+
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}
@@ -615,7 +638,22 @@ sl_add_test(time_budget TIER synthetic SOURCES synthetic/time_budget_test.cpp LI
 if(TARGET time_budget AND SONAR_PERF_BUDGETS)
     target_compile_definitions(time_budget PRIVATE SL_TEST_ENFORCE_BUDGETS=1)
 endif()
-sl_add_test(sweep_tick30 TIER synthetic SOURCES synthetic/sweep_tick30_test.cpp LIBRARIES sonar_example_tick30)
+# tick30, the frame-rate sweep's and the state dumps' test program: a 30 Hz game in callback mode on the null sink.
+# Its game code is a library, so the sweep runs it in-process; the dumps run the program.
+if("synthetic" IN_LIST SONAR_TEST_TIERS)
+    add_library(sonar_test_tick30 STATIC synthetic/tick30/scene.c)
+    target_include_directories(sonar_test_tick30 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/synthetic/tick30")
+    target_link_libraries(sonar_test_tick30 PUBLIC sonar::core)
+    sl_target_defaults(sonar_test_tick30)
+    add_executable(tick30 synthetic/tick30/main.c)
+    target_link_libraries(tick30 PRIVATE sonar_test_tick30)
+    sl_target_defaults(tick30)
+    # The game's state is its tick30_* globals; the rest is the loop's bookkeeping, which points into main's stack.
+    if(TARGET sl-symbols)
+        sonar_add_symbol_manifest(tick30 INCLUDE "tick30_*")
+    endif()
+endif()
+sl_add_test(sweep_tick30 TIER synthetic SOURCES synthetic/sweep_tick30_test.cpp LIBRARIES sonar_test_tick30)
 sl_add_test(sweep_scene TIER synthetic SOURCES synthetic/sweep_scene_test.cpp LIBRARIES sonar::core)
 if(TARGET sl-dump-compare AND CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
     sl_add_test(dump_tick30 TIER synthetic COMMAND "${CMAKE_COMMAND}" -DTICK30=$<TARGET_FILE:tick30>

@@ -27,7 +27,7 @@ The other directories:
 | `src/shared/` | `libsonar`'s one source file and its version script, for the shared build |
 | `tools/` | The host tools, `sonar::import`, the GPU time layer (`gpu_timestamps/`), `sl-shader-cross` and `port/sl_port.py` |
 | `tests/` | The tests outside the modules' own `tests/` folders, their harness and data |
-| `examples/` | Small programs on the API, which the tests run |
+| `examples/` | Whole programs on the stable API, which the tests run headless |
 | `cmake/` | The build's modules and scripts |
 | `third_party/` | Vendored code: basis_universal, SMAA, xxHash and the overlay's fonts |
 | `docs/` | These guides |

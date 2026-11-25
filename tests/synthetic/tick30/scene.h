@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* tick30: a small game that simulates at 30 Hz, half the NTSC video rate, through the public C API alone.
+/* tick30: a small game that simulates at 30 Hz, half the NTSC video rate, on the public C API and the dev API's state
+   dumps (sonar/dev/dump.h). A test program: the frame-rate sweep and the dump comparison run it.
 
    It runs in callback mode (runtime.h): the loop pumps a scripted gamepad into input, ticks the simulation and
    presents by state sampling at a chosen rate. A retrace callback counts A presses per retrace, as a console pad
@@ -8,8 +9,8 @@
    compares both hashes across presentation rates; the images blend the two latest frames by identity.
 
    The game's state is plain globals named tick30_*, so a state dump can find each one by name. */
-#ifndef SONAR_EXAMPLE_TICK30_SCENE_H
-#define SONAR_EXAMPLE_TICK30_SCENE_H
+#ifndef SONAR_TEST_TICK30_SCENE_H
+#define SONAR_TEST_TICK30_SCENE_H
 
 #include <sonar/runtime.h>
 

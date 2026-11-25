@@ -124,7 +124,7 @@
       "name": "shared",
       "configurePreset": "shared",
       "targets": ["sonar_shared", "sonar_shared_kit_dolphin_sdk", "sl-schema", "sl-seam-audit", "sl-disc", "sl-card",
-                  "sl-package"]
+                  "sl-package", "sonar_example_first", "sonar_example_game_thread", "sonar_example_saves"]
     },
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
@@ -143,7 +143,7 @@
       "name": "shared",
       "configurePreset": "shared",
       "output": {"outputOnFailure": true},
-      "filter": {"include": {"name": "^(package|abi_exports|abi_check)$"}}
+      "filter": {"include": {"name": "^(package|abi_exports|abi_check|example_saves)$"}}
     }
   ]
 }

@@ -31,6 +31,13 @@ also makes the port cheaper to run on weaker hosts.
 sonarlib is in early development, at version 0.x. It is developed and tested on 64-bit Linux. Windows, macOS and
 32-bit hosts are targets of the build but are not tested yet.
 
+Rendering runs on SDL_GPU, and only its Vulkan backend is tested. The material compiler writes SPIR-V only, so on
+Direct3D 12 and Metal every material would draw through the slower general shaders. An OpenGL backend, with fewer
+features, is planned.
+
+The kits cover GameCube games. The library is designed for Switch and Switch 2 games as well, but there are no Switch
+kits yet, since no Switch decompilation is far enough along to port.
+
 Until 1.0, any minor release may change the API and the ABI; the [changelog](CHANGELOG.md) lists each change. From
 1.0 on, sonarlib follows [semantic versioning](https://semver.org) for both.
 
@@ -47,7 +54,7 @@ hashes. Ports of Phantasy Star Online and Twilight Princess are being brought up
 | `formats/` | Console data formats: GX textures, display lists and materials, Dolphin's FIFO logs (`gx`); GameCube disc images (`disc`); memory card images and GCI files (`card`) |
 | `kits/` | Middleware and SDK replacements shared across games: the Dolphin SDK's OS (`dolphin_os`), video (`vi`) and pad (`pad`) libraries, the SDK's functions under their own names (`dolphin_sdk`), the memory card (`card`), Animal Crossing's emu64 (`emu64`), JSystem's J2D, fonts and display (`jsys`), JAudio (`jaudio`) |
 | `gx-frontend/` | A GX front end used by the tests and as a porting aid; a player's build does not link it |
-| `shaders/` | The library's HLSL shaders, compiled to SPIR-V, DXIL, MSL and GLSL at build time |
+| `shaders/` | The library's HLSL shaders, compiled at build time to SPIR-V, to MSL, and to DXIL where DXC is installed; GLSL and ESSL are generated too, for the planned OpenGL backend |
 | `tools/` | Host tools: the asset importer, disc and card tools, state dump comparison, the seam audit, symbol and port helpers |
 | `examples/` | Small programs that use the library; the tests run them |
 | `tests/` | Unit, synthetic, GPU and package tests |

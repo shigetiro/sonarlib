@@ -82,7 +82,7 @@ TEST_CASE("gx texture: sizes round up to whole tiles") {
     CHECK_EQ(sl_gx_texture_size(SL_GX_TF_I8, 4, 1025), size_t{0});
 }
 
-TEST_CASE("gx texture: native targets follow rendering.md") {
+TEST_CASE("gx texture: each format's native target") {
     CHECK_EQ(sl_gx_native_target(SL_GX_TF_I4), SL_GX_TARGET_R8);
     CHECK_EQ(sl_gx_native_target(SL_GX_TF_I8), SL_GX_TARGET_R8);
     CHECK_EQ(sl_gx_native_target(SL_GX_TF_IA4), SL_GX_TARGET_RG8);

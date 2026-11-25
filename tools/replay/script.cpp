@@ -21,11 +21,10 @@ constexpr std::string_view usage = "usage: sl-replay build SCRIPT RECORDING\n"
                                    "       sl-replay show RECORDING\n"
                                    "\n"
                                    "build writes an input recording, SLIR version 2, from SCRIPT: a text file of\n"
-                                   "a controller's connections, presses and moves, each at a retrace (platform.md,\n"
-                                   "Replay scripts). show prints a recording: its counts, its start block, and\n"
-                                   "its events and settings with the tick and retrace each landed in. Exits 0 on\n"
-                                   "success, 1 when the script or the recording is refused or a file cannot be\n"
-                                   "read or written, 2 on wrong arguments.\n";
+                                   "a controller's connections, presses and moves, each at a retrace. show prints\n"
+                                   "a recording: its counts, its start block, and its events and settings with the\n"
+                                   "tick and retrace each landed in. Exits 0 on success, 1 when the script or the\n"
+                                   "recording is refused or a file cannot be read or written, 2 on wrong arguments.\n";
 
 // ticks times retraces-per-tick stays below it.
 constexpr uint64_t retrace_limit = uint64_t{1} << 32;

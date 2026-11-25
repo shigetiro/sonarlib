@@ -4302,7 +4302,7 @@ TEST_CASE("gpu render: draw counts in sl_render_stats") {
     CHECK(present_adds({65, 1, 1, 1, 0, 2, 0}));
 }
 
-TEST_CASE("gpu render: a batch past the old push limits is one call, each instance by its own values") {
+TEST_CASE("gpu render: a batch past one push's instance limits is one call, each instance by its own values") {
     // Order-independent draws of one pooled mesh, each a square on a grid by its own transform, past the instances
     // one push would hold: 64, 31 with motion vectors, 32 lit, 28 by joints. Counts as the draw counts case works
     // them. Squares are whole pixels, their edges between pixel centers.

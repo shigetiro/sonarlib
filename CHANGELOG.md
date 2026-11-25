@@ -63,9 +63,6 @@ The first release, 0.2.0. Earlier development was not released.
   `sonar/import.h` installs with them. A cross build takes the tools from a host install through
   `SONARLIB_HOST_TOOLS_DIR`. With sonarlib as a subdirectory, the tools have the same `sonar::` names.
 - `--help` and `--version` for each of those tools.
-- `sl_input_port_set_stick`, `sl_input_port_get_stick`, `sl_input_port_set_trigger`, `sl_input_port_get_trigger`,
-  `sl_input_stick_settings` and `sl_input_trigger_settings`: a port's stick deadzones, saturations, gates and origins
-  and its triggers' deadzones, saturations and click points, each port's own.
 - `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
   samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
   with larger tables still reads; the sink keeps what fits.
@@ -139,6 +136,10 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_audio_get_output_gain`, `sl_os_ticks` to `sl_os_get_ticks`, `sl_os_irq_active` to `sl_os_is_irq_active`,
   `sl_log_enabled` to `sl_log_is_enabled` and `sl_mem_host_scope` to `sl_mem_is_in_host_scope`. `sl_log_console`
   is `sl_log_set_console` and `sl_ui_write_section_end` is `sl_ui_write_section_close`.
+- `sl_input_port_stick` and `sl_input_port_trigger` are `sl_input_port_get_stick` and `sl_input_port_get_trigger`,
+  beside `sl_input_port_set_stick` and `sl_input_port_set_trigger`, and `sl_input_stick_settings` and
+  `sl_input_trigger_settings` start with `struct_size`, the stick's without its `reserved` byte. A port's settings
+  last, whatever devices join or leave, until input stops.
 - In the `sonar/dev/` headers: `sl_state_hash` is `sl_state_get_hash`, `sl_state_listener` is `sl_state_listen_fn`,
   `sl_dump_pending` is `sl_dump_get_pending`, `sl_capture_free` is `sl_capture_destroy`, `SL_CAPTURE_COUNT` is
   `SL_CAPTURE_COUNTS_DIFFER`, and `sl_golden_key` and `sl_golden_rect` are `sl_goldens_key` and `sl_goldens_rect`.
@@ -261,10 +262,8 @@ The first release, 0.2.0. Earlier development was not released.
 - The emu64 kit's `sonar/kit/emu64/material.h` and `sonar/kit/emu64/texture.h`, with their functions, types and
   `SL_EMU64_*` macros, are internal to the kit. A port drives emu64 through `sonar/kit/emu64/emu64.h` alone.
 - `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.
-- Seven input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile`,
-  `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and
-  `sl_input_port_set_rumble_strength`, with `sl_input_stick_settings` and `sl_input_trigger_settings`. The rumble
-  strength is set through `sl_input_settings_bind`.
+- Three input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile` and
+  `sl_input_port_set_rumble_strength`. The rumble strength is set through `sl_input_settings_bind`.
 - `SL_CARD_RESULT_COUNT`, `SL_DISC_RESULT_COUNT` and `SL_DISC_SYSTEM_COUNT`, which a later version's values would
   have changed. A loop over the system areas calls `sl_disc_get_system` until it returns `SL_DISC_NOT_FOUND`.
 

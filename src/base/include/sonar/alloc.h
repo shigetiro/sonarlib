@@ -19,10 +19,6 @@ typedef struct sl_allocator {
 /* The host allocator (aligned malloc). Any thread. */
 SL_API const sl_allocator* sl_allocator_system(void);
 
-/* Installs the allocator every later sl_mem_alloc uses; NULL restores the system allocator. Call before any
-   library object exists (sl_init does). Main thread. */
-SL_API void sl_mem_set_allocator(const sl_allocator* allocator);
-
 /* Allocates through the installed allocator. align 0 means the platform's max_align_t. Any thread. */
 SL_API void* sl_mem_alloc(size_t size, size_t align);
 /* Frees a block from sl_mem_alloc with the same size and align. NULL is ignored. Any thread. */

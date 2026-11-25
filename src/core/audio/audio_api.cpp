@@ -6,6 +6,7 @@
 #include "audio/audio.hpp"
 #include "audio/polyphase.hpp"
 #include "os/cpu.hpp"
+#include "os/hold.h"
 #include "os/host_thread.hpp"
 #include "platform/platform.hpp"
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "os/retrace_clock.hpp"
 
+#include <sonar/base/config.h>
+
 namespace sonar {
 namespace {
 

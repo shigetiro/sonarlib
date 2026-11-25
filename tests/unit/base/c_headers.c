@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: base's public headers must be valid C, because C game code calls the API directly. */
 #include <sonar/adpcm.h>
+#include <sonar/base/rate.h>
 #include <sonar/math.h>
 #include <sonar/rate.h>
 #include <sonar/time.h>

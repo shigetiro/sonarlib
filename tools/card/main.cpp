@@ -4,6 +4,7 @@
 #include "fs/host_io.hpp"
 
 #include <sonar/kit/card/store.h>
+#include <sonar/base/config.h>
 #include <sonar/os.h>
 #include <sonar/sonar.h>
 

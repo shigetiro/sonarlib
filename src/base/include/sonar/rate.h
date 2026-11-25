@@ -16,10 +16,6 @@ typedef struct sl_rate {
 
 #define SL_NS_PER_SECOND UINT64_C(1000000000)
 
-/* floor(a * b / c), exact through a 128-bit intermediate. Returns UINT64_MAX when the quotient does not fit in 64
-   bits, and when c is zero. Any thread. */
-SL_API uint64_t sl_muldiv_u64(uint64_t a, uint64_t b, uint64_t c);
-
 /* Nonzero when num and den are both nonzero. Any thread. */
 SL_API int sl_rate_is_valid(sl_rate rate);
 

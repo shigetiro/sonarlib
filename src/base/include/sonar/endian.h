@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-#if defined(SL_COMPILER_MSVC)
+#if defined(_MSC_VER) && !defined(__clang__)
 #include <stdlib.h>
 #define SL_BSWAP16(x) _byteswap_ushort(x)
 #define SL_BSWAP32(x) _byteswap_ulong(x)

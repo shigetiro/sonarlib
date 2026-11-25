@@ -11,6 +11,8 @@
 #include <sonar/os.h>
 #include <sonar/kit/pad/pad.h>
 #include <sonar/runtime.h>
+
+#include "os/hold.h"
 #include <sonar/kit/vi/vi.h>
 
 #include "sl_test.hpp"

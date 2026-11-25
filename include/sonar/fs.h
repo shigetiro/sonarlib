@@ -20,8 +20,7 @@
    Asynchronous reads. A read runs on the file system's I/O threads, but its completion is delivered only at a
    delivery point, never before sl_fs_read_async returns:
 
-   - SL_READ_COMPLETE_TICK (the default): at the next tick boundary, when the runtime calls sl_fs_dispatch on the
-     game thread.
+   - SL_READ_COMPLETE_TICK (the default): at the next tick boundary, on the game thread.
    - SL_READ_COMPLETE_INTERRUPT: in interrupt context as soon as the data is in, when the runtime has installed
      an interrupt runner; otherwise, and always in deterministic mode, at the next tick boundary.
 
@@ -205,9 +204,6 @@ SL_API sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read* out);
 SL_API sl_result sl_fs_read_poll(sl_read read, sl_read_result* result);
 /* Releases a delivered read without a callback. SL_ERROR_BUSY before delivery. Any thread. */
 SL_API sl_result sl_fs_read_release(sl_read read);
-/* The tick boundary: delivers due completions in submission order, calling callbacks on this thread, and
-   returns how many it delivered. Called by the runtime's tick clock. Game thread. */
-SL_API uint32_t sl_fs_dispatch(void);
 
 /* ---- Save store ----
 

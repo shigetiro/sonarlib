@@ -8,6 +8,7 @@
 #include "runtime/settings.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>

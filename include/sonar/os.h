@@ -216,15 +216,6 @@ SL_API sl_result sl_os_thread_get_info(sl_os_thread thread, sl_os_thread_info* i
 SL_API void sl_os_token_release(void);
 SL_API void sl_os_token_acquire(void);
 
-/* Waits until no game thread holds the token or is ready, and keeps every game thread from taking it until
-   sl_os_hold_end. The runtime holds the CPU at a deterministic fixed point to move virtual time and dispatch
-   interrupts with nothing running. A game thread gives its token up first, and at sl_os_hold_end is ready again
-   before the token passes, then returns holding it. The other threads run until each blocks, so one that spins
-   without blocking delays the hold for good. Holds do not nest. Game thread, or any thread that is not a game
-   thread. */
-SL_API void sl_os_hold_begin(void);
-SL_API void sl_os_hold_end(void);
-
 /* ---- Interrupts ------------------------------------------------------------------------------------------ */
 
 /* Runs in interrupt context. */
@@ -263,10 +254,10 @@ SL_API int sl_os_irq_active(void);
 /* A fixed point: runs, in interrupt context on the calling thread, every alarm due at the current time in order of
    due time then alarm creation, then every pending raise. A game thread is interrupted where it calls this, and
    gives the token to a higher-priority thread the interrupts readied; it gets SL_ERROR_BUSY with interrupts
-   disabled. A thread that holds the CPU (sl_os_hold_begin) dispatches at once. Any other thread waits until no
-   game thread holds the token or is ready; a game thread that gave its token up gets SL_ERROR_UNSUPPORTED. The only way
-   interrupts are delivered in deterministic mode; optional in normal mode. Game thread, or any thread that is not a
-   game thread; no-op in interrupt context. */
+   disabled. A thread that holds the CPU, as the runtime does at a tick's boundary, dispatches at once. Any other thread
+   waits until no game thread holds the token or is ready; a game thread that gave its token up gets
+   SL_ERROR_UNSUPPORTED. The only way interrupts are delivered in deterministic mode; optional in normal mode. Game
+   thread, or any thread that is not a game thread; no-op in interrupt context. */
 SL_API sl_result sl_os_irq_dispatch(void);
 
 /* ---- Message queues -------------------------------------------------------------------------------------- */

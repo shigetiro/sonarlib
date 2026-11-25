@@ -3,6 +3,7 @@
 #include "dump/dump.hpp"
 
 #include <sonar/hash.h>
+#include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/string.hpp>
 #include <sonar/dev/state.h>

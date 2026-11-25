@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fs/user_dirs.hpp"
 
+#include <sonar/base/config.h>
+
 #include "fs/host_io.hpp"
 
 #if defined(SL_PLATFORM_WINDOWS)

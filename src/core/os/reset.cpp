@@ -5,6 +5,7 @@
 #include "os/cpu.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 
 #include <cstdio>

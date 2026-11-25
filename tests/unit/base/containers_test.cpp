@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/alloc.h>
+#include <sonar/base/alloc.h>
 #include <sonar/dev/alloc.h>
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/handle_pool.hpp>

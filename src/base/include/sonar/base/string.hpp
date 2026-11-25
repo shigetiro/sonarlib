@@ -4,7 +4,7 @@
 // because they allocate. Fallible operations follow the failure policy in memory.hpp. Not thread-safe.
 #pragma once
 
-#include <sonar/config.h>
+#include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
 
 #include <cstddef>

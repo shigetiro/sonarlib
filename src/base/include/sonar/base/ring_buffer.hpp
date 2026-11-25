@@ -8,7 +8,7 @@
 //                  thread, audio between the game, audio-frame and device threads.
 #pragma once
 
-#include <sonar/config.h>
+#include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
 
 #include <atomic>

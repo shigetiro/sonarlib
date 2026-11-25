@@ -2,9 +2,11 @@
 // The CPU token: handoff order, preemption at handoff points, yield, suspend, exit, join, cancel, priority
 // inheritance, blocking host calls, and debug builds' report of a thread that never reaches a handoff point.
 #include "os/cpu.hpp"
+#include "os/hold.h"
 #include "os_test_util.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/config.h>
 
 #include <atomic>
 #include <chrono>
@@ -585,7 +587,7 @@ TEST_CASE("stop abandons blocked threads, and the model starts again") {
     CHECK_EQ(sl_os_is_started(), 0);
 }
 
-#if SL_DEBUG
+#if SL_DEBUG_BUILD
 namespace {
 
 struct Spin {

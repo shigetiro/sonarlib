@@ -4,6 +4,7 @@
 #include "runtime/settings.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
+#include <sonar/base/config.h>
 #include <sonar/fs.h>
 
 #include <atomic>

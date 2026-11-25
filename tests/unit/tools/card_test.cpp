@@ -2,6 +2,7 @@
 // sl-card run on a card made through sonar/kit/card/store.h: each command's output, the three ways to name a store, the
 // refusals that leave the card as it was, and the usage errors. Everything is written below the build directory.
 #include <sonar/kit/card/store.h>
+#include <sonar/base/config.h>
 #include <sonar/sonar.h>
 
 #include "fs_test_util.hpp"

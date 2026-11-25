@@ -4,6 +4,7 @@
 #include "runtime/settings.hpp"
 
 #include <sonar/sonar.h>
+#include <sonar/base/config.h>
 
 #include <cstring>
 #include <string_view>

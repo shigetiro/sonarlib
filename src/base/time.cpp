@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/time.h>
+#include <sonar/base/config.h>
 
 #include <chrono>
 

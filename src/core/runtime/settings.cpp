@@ -2,6 +2,7 @@
 #include "runtime/settings.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/config.h>
 
 #include <algorithm>
 #include <charconv>

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/toml.hpp"
 
+#include <sonar/base/config.h>
+
 #include <cerrno>
 #include <cinttypes>
 #include <clocale>

@@ -6,6 +6,7 @@
 // decodes to are checked on the GPU tier (tests/gpu/emu64_texture_test.cpp). Expected values come from emu64.c in
 // the Animal Crossing decompilation.
 #include <sonar/dev/alloc.h>
+#include <sonar/base/alloc.h>
 #include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
 

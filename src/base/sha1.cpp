@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SHA-1 as FIPS 180-4 section 6.1 specifies it.
 #include <sonar/base/sha1.h>
+#include <sonar/base/config.h>
 
 #include <bit>
 #include <cstring>

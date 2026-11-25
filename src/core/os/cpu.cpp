@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The CPU token, the scheduler, interrupt delivery, the alarm list and os's lifetime.
 #include "os/cpu.hpp"
+#include "os/hold.h"
 
 #include <sonar/alloc.h>
+#include <sonar/base/rate.h>
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 #include <sonar/rate.h>
 
@@ -326,7 +329,7 @@ void handoff(Lock& lock, Cpu& c, Thread* thread, bool yield) {
 }
 
 void check_token_hold() {
-#if SL_DEBUG
+#if SL_DEBUG_BUILD
     Cpu* c = cpu();
     if (!c)
         return;

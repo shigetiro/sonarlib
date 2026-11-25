@@ -64,7 +64,7 @@ void SavesPage::set_store(sl_save_store store) {
 
 int SavesPage::list_one(void* user, const char* name) {
     SavesPage& page = *static_cast<SavesPage*>(user);
-    if (page.row_count_ == SL_UI_MAX_SAVES) {
+    if (page.row_count_ == max_saves) {
         page.truncated_ = true;
         return 1;
     }
@@ -422,7 +422,7 @@ void SavesPage::write(Markup& m, bool opened) {
     }
     if (truncated_) {
         m.leaf("div", "sv-truncated", "lines");
-        m.format("<div class=\"line\">Only the first %d saves are listed.</div>", SL_UI_MAX_SAVES);
+        m.format("<div class=\"line\">Only the first %u saves are listed.</div>", max_saves);
     }
     m.open("div", "sv-list-btns", "btns");
     m.stop("div", "sv-refresh", "btn small", action_stop(StopKind::button, "refresh", nullptr));

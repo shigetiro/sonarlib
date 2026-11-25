@@ -6,6 +6,7 @@
 // machine profile, fails when a wait's CPU is over its budget, and only on Linux, where a wait does not spin. Other
 // systems spin the last stretch of every wait.
 #include <sonar/time.h>
+#include <sonar/base/config.h>
 
 #include "sl_test.hpp"
 

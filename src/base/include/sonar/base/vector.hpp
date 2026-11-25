@@ -3,7 +3,7 @@
 // Fallible operations follow the failure policy in memory.hpp. Not thread-safe: one thread at a time per vector.
 #pragma once
 
-#include <sonar/config.h>
+#include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
 
 #include <cstddef>

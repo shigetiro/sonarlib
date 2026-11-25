@@ -3,6 +3,7 @@
 // dropping triangles that welding makes degenerate, bit-exact welding, invalid draws, and failed adds leaving the
 // builder as it was.
 #include <sonar/fmt/gx/mesh.h>
+#include <sonar/base/alloc.h>
 
 #include <sonar/alloc.h>
 

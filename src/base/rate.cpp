@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/rate.h>
+#include <sonar/base/rate.h>
+#include <sonar/base/config.h>
 
 #include "uint128.hpp"
 

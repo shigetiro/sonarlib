@@ -79,6 +79,14 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_audio_get_mix_stats` and `sl_audio_mix_stats` to `sonar/dev/audio.h`; the allocation counters, `sl_mem_stats`,
   `sl_mem_thread_allocations`, `sl_mem_thread_reset` and `sl_alloc_stats`, to `sonar/dev/alloc.h`; and the arena
   directory a state dump reads, `sl_mem_arena_directory` with its types and macros, to `sonar/dev/mem.h`.
+- `sonar/config.h` keeps only what the headers use: `SL_EXTERN_C_BEGIN` and `SL_EXTERN_C_END`, `SL_API`,
+  `SL_DEPRECATED`, `SL_PRINTF_LIKE` and `SL_ALIGNAS`. The compiler and platform macros `SL_COMPILER_*` and
+  `SL_PLATFORM_*`, `SL_DEBUG`, `SL_ASSERT`, `SL_ASSERT_FAIL` and `sl_assert_failed` are internal, and
+  `SL_FORCE_INLINE`, `SL_NOINLINE` and `SL_UNREACHABLE` are gone. Callers test the compiler's own macros, such as
+  `_WIN32` and `_MSC_VER`.
+- Made internal, since only the library and its tests call them: `sl_os_hold_begin` and `sl_os_hold_end`,
+  `sl_fs_dispatch`, `sl_mem_set_allocator` (a program installs its allocator through `sl_init_desc.allocator`),
+  `sl_muldiv_u64`, `SL_UI_MAX_SAVES` and `SL_UI_MAX_HEAPS`.
 - `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.
 - Seven input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile`,
   `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and

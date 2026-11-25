@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fs/host_io.hpp"
 
+#include <sonar/base/config.h>
+
 #include <climits>
 #include <cstdio>
 #include <cstdlib>

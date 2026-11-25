@@ -164,7 +164,7 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
     snaps_valid_ = snap_counts != nullptr;
     for (uint32_t i = 0; i < SL_SNAP_CAUSE_COUNT; ++i)
         snaps_[i] = snap_counts ? snap_counts[i] : 0;
-    heap_count_ = source.heaps(heaps_, SL_UI_MAX_HEAPS, more_heaps_);
+    heap_count_ = source.heaps(heaps_, max_heaps, more_heaps_);
 }
 
 void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const uint32_t* snap_counts, double now,
@@ -293,7 +293,7 @@ void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const ui
         }
         m.raw("</table>");
         if (more_heaps_)
-            m.format("<div class=\"line\">More heaps than the %d shown.</div>", SL_UI_MAX_HEAPS);
+            m.format("<div class=\"line\">More heaps than the %u shown.</div>", max_heaps);
     }
     m.close();
 }

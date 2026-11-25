@@ -23,7 +23,7 @@
    retrace as the tick thread's retrace wait would, beginning ticks as they fall due, until a game thread can run.
    With os in normal mode the same thread fires each retrace at its deadline while the tick thread waits in os,
    whatever the other game threads do, as the console's video interrupt came whatever its CPU did, and begins
-   ticks as they fall due. It runs the tick boundary's work holding the CPU (sl_os_hold_begin), as the tick
+   ticks as they fall due. It runs the tick boundary's work holding the CPU, as the tick
    thread runs it holding its token, so a tick waits for the running game threads to block. A tick thread outside
    os is never covered: its retraces wait for its next wait.
 

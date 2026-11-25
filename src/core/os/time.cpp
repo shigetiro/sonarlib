@@ -4,6 +4,8 @@
 #include "runtime/settings.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/rate.h>
+#include <sonar/base/config.h>
 #include <sonar/rate.h>
 #include <sonar/settings.h>
 

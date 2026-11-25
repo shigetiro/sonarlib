@@ -6,9 +6,11 @@
 // tick thread waits in os and no game thread can run, the idle driver moves time instead, one retrace at a time;
 // in normal mode, while the tick thread waits in os, it fires each retrace at its wall deadline.
 #include "dump/dump.hpp"
+#include "fs/dispatch.h"
 #include "fs/file_system.hpp"
 #include "input/input.hpp"
 #include "os/cpu.hpp"
+#include "os/hold.h"
 #include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"

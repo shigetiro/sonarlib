@@ -5,6 +5,7 @@
 #include "fs/user_dirs.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/base/config.h>
 #include <sonar/runtime.h>
 #include <sonar/sonar.h>
 

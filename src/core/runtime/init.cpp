@@ -13,6 +13,7 @@
 #endif
 
 #include <sonar/fs.h>
+#include <sonar/base/alloc.h>
 #include <sonar/dev/goldens.h>
 #include <sonar/dev/measure.h>
 #include <sonar/os.h>

@@ -123,7 +123,7 @@ typedef struct sl_audio_desc {
    no audio driver or device starts, SL_ERROR_OUT_OF_MEMORY. Main thread. */
 SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
 /* Stops audio and destroys every voice still alive. The audio thread, or the alarm, finishes the frame it is running
-   first; with os, the call holds the CPU (sl_os_hold_begin) while it removes its interrupt or alarm. sl_shutdown does
+   first; with os, the call holds the CPU while it removes its interrupt or alarm. sl_shutdown does
    this too. Main thread, while no other audio call runs. */
 SL_API void sl_audio_shutdown(void);
 /* Nonzero while started. Any thread. */

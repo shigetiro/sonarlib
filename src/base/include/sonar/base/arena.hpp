@@ -8,7 +8,7 @@
 #pragma once
 
 #include <sonar/alloc.h>
-#include <sonar/config.h>
+#include <sonar/base/config.h>
 
 #include <cstddef>
 #include <cstdint>

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: os.h is valid C, and the CPU model works when called from C, as game code calls it. */
+#include "os/hold.h"
+
 #include <sonar/mem.h>
 #include <sonar/os.h>
 

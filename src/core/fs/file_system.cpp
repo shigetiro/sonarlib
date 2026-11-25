@@ -5,6 +5,7 @@
 #include "fs/package_format.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/config.h>
 
 #include <algorithm>
 #include <cstdio>

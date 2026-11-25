@@ -47,10 +47,6 @@ SL_EXTERN_C_BEGIN
 #define SL_UI_MAX_PAGE_ITEMS 256
 /* Longest page title, including the terminating NUL. */
 #define SL_UI_MAX_TITLE 64
-/* Saves the save manager lists; more are left out, and the page says so. */
-#define SL_UI_MAX_SAVES 128
-/* Heaps the statistics page lists. */
-#define SL_UI_MAX_HEAPS 64
 /* The toggle key unless the port names another: F1, as a USB HID usage (input.h). */
 #define SL_UI_DEFAULT_TOGGLE_KEY 58u
 

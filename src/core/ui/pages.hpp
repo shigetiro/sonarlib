@@ -43,6 +43,11 @@ class Element;
 
 namespace sonar::ui {
 
+// Saves the save manager lists; more are left out, and the page says so.
+constexpr uint32_t max_saves = 128;
+// Heaps the statistics page lists.
+constexpr uint32_t max_heaps = 64;
+
 class RmlSystem;
 
 // ---- Markup ----
@@ -278,7 +283,7 @@ class StatsPage {
     uint32_t snaps_[SL_SNAP_CAUSE_COUNT] = {};
     uint32_t heap_count_ = 0;
     bool more_heaps_ = false;
-    HeapRow heaps_[SL_UI_MAX_HEAPS];
+    HeapRow heaps_[max_heaps];
     char text_[128];
 };
 
@@ -350,8 +355,8 @@ class SavesPage {
     sl_result import_save(const char* name, const char* path);
 
     sl_save_store store_{0};
-    Row rows_[SL_UI_MAX_SAVES];
-    Vector<uint8_t> pictures_[SL_UI_MAX_SAVES]; // each row's image_rgba8, copied when the list is read
+    Row rows_[max_saves];
+    Vector<uint8_t> pictures_[max_saves];       // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                         // the list's number, in its pictures' sources
     bool pictures_shown_ = false;               // a picture of this list may have a texture
     Release release_ = nullptr;

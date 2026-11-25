@@ -2,6 +2,7 @@
 #include "render/buffer_ranges.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/config.h>
 
 namespace sonar::render {
 

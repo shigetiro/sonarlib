@@ -7,6 +7,8 @@
 #include <sonar/kit/dolphin_sdk/sdk.h>
 #include <sonar/os.h>
 
+#include "os/hold.h"
+
 #include "sl_test.hpp"
 
 #include <atomic>

@@ -5,6 +5,8 @@
 
 #include <sonar/kit/dolphin_os/os.h>
 
+#include "os/hold.h"
+
 #include <atomic>
 #include <cstdint>
 

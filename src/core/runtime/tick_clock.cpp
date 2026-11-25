@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/tick_clock.hpp"
 
+#include <sonar/base/config.h>
+
 namespace sonar {
 
 TickClock::TickClock(const Desc& desc, uint64_t start_ns) noexcept

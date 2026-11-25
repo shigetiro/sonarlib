@@ -4,6 +4,7 @@
 #include "os/cpu.hpp"
 
 #include <sonar/log.h>
+#include <sonar/base/config.h>
 
 namespace sonar::os {
 namespace {

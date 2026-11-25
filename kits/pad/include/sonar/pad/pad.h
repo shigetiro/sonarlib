@@ -1,5 +1,5 @@
-/* The Dolphin SDK's pad library on input (decisions.md D44; platform.md, Input): the reads and the motor of the
-   GameCube SDK's PAD library, which a port's glue defines PADInit, PADRead, PADControlMotor and the rest on.
+/* The Dolphin SDK's pad library on input: the reads and the motor of the GameCube SDK's PAD library, which a port's
+   glue defines PADInit, PADRead, PADControlMotor and the rest on.
 
    Channel n is input's port n in the GameCube profile. A read gives what the SDK's analog mode 3 gives: 8-bit
    sticks and triggers, with analog A and B 0, since the profile has no analog A or B. It samples one of input's

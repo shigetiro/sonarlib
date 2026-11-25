@@ -1,8 +1,8 @@
-/* Frame captures (rendering.md, Captures): a submitted frame flattened into its draws' triangles in clip space, with
-   the colors and texture coordinates each draw's combiner reads, after lighting and the coordinate generators, and
-   each draw's material, values and textures by description and content. A capture depends only on what was
-   recorded, not on the sink, so two recorders that draw the same thing in different ways give equal captures, and
-   two captures compare triangle by triangle (validation.md, Differential tests).
+/* Frame captures: a submitted frame flattened into its draws' triangles in clip space, with the colors and texture
+   coordinates each draw's combiner reads, after lighting and the coordinate generators, and each draw's material,
+   values and textures by description and content. A capture depends only on what was recorded, not on the sink, so
+   two recorders that draw the same thing in different ways give equal captures, and two captures compare triangle
+   by triangle.
 
    Captures are built only with SL_RENDER_CAPTURE_FRAMES (render.h): at each sl_frame_submit, on the game thread.
    Without it, sl_capture_take gives NULL, and labels are kept but go nowhere. */
@@ -38,8 +38,7 @@ typedef struct sl_capture_texture {
    material.debug_name is NULL. What no sink reads is left out: material.flags without SL_MATERIAL_UNLIT, the
    combiner's alpha_ref[i] zeroed where alpha_comp[i] is SL_COMPARE_ALWAYS or SL_COMPARE_NEVER, and in params every
    fog_ value zeroed when the combiner's fog is SL_FOG_NONE and depth_bias zeroed without a depth texture. The
-   material's depth_offset is folded into the positions and zeroed here
-   (rendering.md, Captures). */
+   material's depth_offset is folded into the positions and zeroed here. */
 typedef struct sl_capture_draw {
     uint32_t draw;  /* the frame's draw, counted in record order with instances' draws among them */
     uint32_t view;  /* index into sl_capture.views */

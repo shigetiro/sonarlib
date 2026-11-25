@@ -1,5 +1,5 @@
-/* Byte order. Hosts are little-endian (decisions.md D35); console data is big-endian. These helpers are for
-   converters and format decoders at the edges, not for swap-on-read in game code (D16). */
+/* Byte order. Hosts are little-endian; console data is big-endian. These helpers are for converters and format
+   decoders at the edges, not for swap-on-read in game code. */
 #ifndef SONAR_BASE_ENDIAN_H
 #define SONAR_BASE_ENDIAN_H
 

@@ -1,5 +1,5 @@
-/* Input (platform.md, Input; time-and-interpolation.md, Input timing): devices, bindings, virtual controller
-   profiles, per-tick and per-retrace partitioning, rumble, recording and replay.
+/* Input: devices, bindings, virtual controller profiles, per-tick and per-retrace partitioning, rumble, recording
+   and replay.
 
    Layers, from the device up:
 
@@ -7,7 +7,7 @@
                   main thread. SDL3 is one backend; a synthetic backend drives tests. Backends see only this header.
      bindings     map device inputs, or combinations of them, onto the controls of a port's profile. A hold can
                   become a toggle. Deadzones apply here, in device space.
-     profile      the virtual controller the game sees: GameCube now, Wii and Switch later. A profile is data: its
+     profile      the virtual controller the game sees; the GameCube's is the only one. A profile is data: its
                   buttons, sticks and triggers, and how each is quantized to the console's values.
      partitions   the game side reads a port's profile state as of a deadline. Each tick has one (its scheduled
                   start, TickClock wall_ns), and so does each retrace (RetraceClock::deadline). An event belongs to
@@ -79,7 +79,6 @@ typedef struct sl_input_device {
 typedef enum sl_input_profile {
     SL_INPUT_PROFILE_NONE = 0,
     SL_INPUT_PROFILE_GAMECUBE = 1
-    /* SL_INPUT_PROFILE_WII_REMOTE, SL_INPUT_PROFILE_CLASSIC, SL_INPUT_PROFILE_SWITCH_PRO: later, as data. */
 } sl_input_profile;
 
 /* Which partition a read sees. */

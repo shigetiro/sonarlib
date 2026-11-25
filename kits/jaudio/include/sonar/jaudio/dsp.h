@@ -1,8 +1,8 @@
-/* The DSP microcode of Animal Crossing's JAudio (jaudio_NES), rendered on the host (audio.md, Kits). The game keeps
-   its DSP channel interface: it writes a parameter block per channel and sends the microcode a frame at a time,
-   and the port's DSP glue calls this kit where the microcode rendered. Each call renders one 80-sample frame of
-   the channels into a left and a right buffer, which the game mixes and plays as it did; on the port that is the
-   stream voice its audio interface plays.
+/* The DSP microcode of Animal Crossing's JAudio (jaudio_NES), rendered on the host. The game keeps its DSP channel
+   interface: it writes a parameter block per channel and sends the microcode a frame at a time, and the port's DSP glue
+   calls this kit where the microcode rendered. Each call renders one 80-sample frame of the channels into a left and a
+   right buffer, which the game mixes and plays as it did; on the port that is the stream voice its audio interface
+   plays.
 
    The microcode is the light version of the one Dolphin calls Zelda's (CRC 0x4BE6A5CB, which Dolphin also lists for
    Pikmin): no Dolby mixing, six mixing destinations, and target volumes that each frame ramps to. The kit renders

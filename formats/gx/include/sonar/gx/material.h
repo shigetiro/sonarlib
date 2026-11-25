@@ -1,5 +1,5 @@
-/* GX materials from register state (rendering.md, Classic materials): tracking the BP and XF registers a display
-   list or a FIFO log writes, and decoding the material they describe.
+/* GX materials from register state: tracking the BP and XF registers a display list or a FIFO log writes, and decoding
+   the material they describe.
 
    The register state is plain data. sl_gx_register_bp_write() and sl_gx_register_xf_write() apply writes as the
    GPU does, BP masks included, and take values as sl_gx_dl_callbacks delivers them, so a decode's callbacks can

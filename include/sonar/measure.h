@@ -1,5 +1,5 @@
-/* Measured runs (validation.md, Performance budgets, Measured runs): a run timed frame by frame on the GPU sink, its
-   presents the same run after run, so that what the render module counts at them (sl_render_stats) is too.
+/* Measured runs: a run timed frame by frame on the GPU sink, its presents the same run after run, so that what the
+   render module counts at them (sl_render_stats) is too.
 
    Frames. The game thread calls sl_measure_frame after each sl_frame_submit it measures, and waits there while the
    main thread, in sl_measure_serve, presents the frame (sl_render_present: the main target, with no window). No
@@ -68,8 +68,7 @@ typedef struct sl_measure_stats {
     /* Transforms by cause (sl_resolved_frame.snap_counts) at each pair's first present: every present of a pair
        snaps the same transforms. */
     uint64_t snaps[SL_SNAP_CAUSE_COUNT];
-    /* Snaps only the library's checks found: ROTATION, DISTANCE, DUPLICATE and AUTO_CUT (time-and-interpolation.md,
-       Snapping). */
+    /* Snaps only the library's checks found: ROTATION, DISTANCE, DUPLICATE and AUTO_CUT. */
     uint64_t unexplained;
 } sl_measure_stats;
 

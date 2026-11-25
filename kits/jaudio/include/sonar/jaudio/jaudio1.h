@@ -1,7 +1,7 @@
-/* JAudio1's bank (IBNK) and wave set (WSYS) laid out for the host (audio.md, Kits). JAudio1, the DSP-channel engine
-   of Animal Crossing's jaudio_NES and of other GameCube games, reads both files in place as structures of 32-bit
-   offsets, which it turns into pointers (Bank_Test, Wave_Test), and console-order integers and floats. This lays a
-   file out again, from its bytes, as the host's structures, for a port to put where the console's file was.
+/* JAudio1's bank (IBNK) and wave set (WSYS) laid out for the host. JAudio1, the DSP-channel engine of Animal Crossing's
+   jaudio_NES and of other GameCube games, reads both files in place as structures of 32-bit offsets, which it turns
+   into pointers (Bank_Test, Wave_Test), and console-order integers and floats. This lays a file out again, from its
+   bytes, as the host's structures, for a port to put where the console's file was.
 
    The walk is the engine's: from the head, the structures Bank_Test or Wave_Test reaches, and those each reaches,
    with a pointer of 0 empty and each count the length of the array that follows it. A bank's slots 0x00 to 0x7F

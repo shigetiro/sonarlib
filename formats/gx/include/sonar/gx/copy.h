@@ -1,5 +1,5 @@
-/* GX copies of the EFB (rendering.md, Copies): turning the copy registers a display list or a FIFO stream writes into
-   the render module's copy.
+/* GX copies of the EFB: turning the copy registers a display list or a FIFO stream writes into the render module's
+   copy.
 
    GX copies its framebuffer, the EFB, when BP 0x52 is written: to a texture in main memory, or to the XFB a frame
    presents. sl_gx_copy_decode() reads a register state that holds that write (material.h's) and gives what a texture

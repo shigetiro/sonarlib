@@ -1,5 +1,5 @@
-/* The file system (platform.md, Files and Saves): virtual mounts, synchronous and asynchronous reads, the
-   player's user directories, and the save store.
+/* The file system: virtual mounts, synchronous and asynchronous reads, the player's user directories, and the save
+   store.
 
    Virtual paths. A path is "<mount>:<path>", such as "game:stage/forest.pak" or "user:/settings.toml". Mount
    names are 1 to 31 characters of a-z, 0-9 and '_'. Both '/' and '\' separate components; empty components and
@@ -16,8 +16,8 @@
    byte-wise smallest such name when there are several), and the result is cached per mount. Other mounts match
    names exactly as the host does.
 
-   Asynchronous reads (platform.md, Reads; decisions.md D29). A read runs on the file system's I/O threads, but
-   its completion is delivered only at a delivery point, never before sl_fs_read_async returns:
+   Asynchronous reads. A read runs on the file system's I/O threads, but its completion is delivered only at a
+   delivery point, never before sl_fs_read_async returns:
 
    - SL_READ_COMPLETE_TICK (the default): at the next tick boundary, when the runtime calls sl_fs_dispatch on the
      game thread.
@@ -115,15 +115,14 @@ typedef struct sl_mount_desc {
 
 /* Mounts a host directory over `name`, layered above earlier mounts of the same name. Any thread.
 
-   With SL_MOUNT_PACKAGE it mounts a package instead: the native data a port's importer writes from the player's
-   disc (sonar/import.h; porting-model.md, Import), read in place. Its entries are files, and the prefixes of their
-   paths directories. SL_MOUNT_WRITABLE or SL_MOUNT_CREATE with it, or an importer that is NULL or not 1 to 31
-   characters of a-z, 0-9, '_', '-' and '.', is SL_ERROR_INVALID_ARGUMENT; a missing package, or a directory at
-   host_path, is SL_ERROR_NOT_FOUND. A damaged package is SL_ERROR_IO. One from a newer format, from another importer
-   id or version than the desc's, or for another ABI than the running build's (pointer and long sizes, byte order)
-   is SL_ERROR_VERSION_MISMATCH. Each entry's data is checked against its hash at its first open, and a damaged
-   entry is SL_ERROR_IO from that open on. Writes, removals, new directories and atomic writes are
-   SL_ERROR_UNSUPPORTED. Disc images are a later backend behind the same call. */
+   With SL_MOUNT_PACKAGE it mounts a package instead: the native data a port's importer writes from the player's disc
+   (sonar/import.h), read in place. Its entries are files, and the prefixes of their paths directories.
+   SL_MOUNT_WRITABLE or SL_MOUNT_CREATE with it, or an importer that is NULL or not 1 to 31 characters of a-z, 0-9, '_',
+   '-' and '.', is SL_ERROR_INVALID_ARGUMENT; a missing package, or a directory at host_path, is SL_ERROR_NOT_FOUND. A
+   damaged package is SL_ERROR_IO. One from a newer format, from another importer id or version than the desc's, or for
+   another ABI than the running build's (pointer and long sizes, byte order) is SL_ERROR_VERSION_MISMATCH. Each entry's
+   data is checked against its hash at its first open, and a damaged entry is SL_ERROR_IO from that open on. Writes,
+   removals, new directories and atomic writes are SL_ERROR_UNSUPPORTED. A disc image cannot be mounted. */
 SL_API sl_result sl_fs_mount(const sl_mount_desc* desc, sl_mount* out);
 /* Removes a mount. SL_ERROR_BUSY while a file opened through it is open. Any thread. */
 SL_API sl_result sl_fs_unmount(sl_mount mount);
@@ -206,11 +205,10 @@ SL_API sl_result sl_fs_read_poll(sl_read read, sl_read_result* result);
 /* Releases a delivered read without a callback. SL_ERROR_BUSY before delivery. Any thread. */
 SL_API sl_result sl_fs_read_release(sl_read read);
 /* The tick boundary: delivers due completions in submission order, calling callbacks on this thread, and
-   returns how many it delivered. Called by the runtime's tick clock, or by the port until that exists. Game
-   thread. */
+   returns how many it delivered. Called by the runtime's tick clock. Game thread. */
 SL_API uint32_t sl_fs_dispatch(void);
 
-/* ---- Save store (decisions.md D36) ----
+/* ---- Save store ----
 
    Each save is one file, "<name>.slsave", in the store's directory, holding the save's sections and metadata
    in sonarlib's save container (src/core/fs/save_format.hpp). A write goes to "<name>.slsave.tmp", is flushed to

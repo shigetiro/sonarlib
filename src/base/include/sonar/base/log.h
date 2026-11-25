@@ -1,4 +1,4 @@
-/* Structured logging with per-module levels (platform.md, Logging and crashes). */
+/* Structured logging with per-module levels. */
 #ifndef SONAR_BASE_LOG_H
 #define SONAR_BASE_LOG_H
 

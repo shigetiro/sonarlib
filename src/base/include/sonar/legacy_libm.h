@@ -1,5 +1,5 @@
-/* The console's math library on GCC and Clang, for a port's game units (porting-model.md, Floating-point
-   determinism). sonar::legacy includes this header after legacy_compiler.h before each of a port's game units.
+/* The console's math library on GCC and Clang, for a port's game units. sonar::legacy includes this header after
+   legacy_compiler.h before each of a port's game units.
 
    The game's calls to the C library's math functions, and the definitions in the decompilation's MSL that the port
    compiles, take names of their own: sin is sl_legacy_sin, and so on. So the game computes its math with MSL's code,

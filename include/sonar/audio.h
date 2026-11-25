@@ -1,5 +1,5 @@
-/* Audio (audio.md): the voice engine that stands in for the console's DSP, its mixer, the sink the mix goes to, and
-   the console's audio frame.
+/* Audio: the voice engine that stands in for the console's DSP, its mixer, the sink the mix goes to, and the
+   console's audio frame.
 
    Audio frames. The console mixed in frames of a few milliseconds: 160 samples at 32 kHz, 5 ms, on the GameCube.
    Each frame runs the middleware's frame callback first, which sets voice parameters, then mixes the frame from
@@ -59,7 +59,7 @@ typedef enum sl_audio_sink {
     SL_AUDIO_SINK_DEVICE = 1 /* the platform's default audio device */
 } sl_audio_sink;
 
-/* The voice engine's fidelity (audio.md, Voice engine). */
+/* The voice engine's fidelity. */
 typedef enum sl_audio_tier {
     SL_AUDIO_TIER_EXACT = 0, /* mix at the console's rate with its interpolation */
     /* Mix at the output rate, each voice resampled from its source by a windowed sinc in place of the console's
@@ -78,7 +78,7 @@ typedef void (*sl_audio_frame_fn)(void* user, uint64_t frame);
 
 /* One frame of the final mix: `frames` frames of `channels` interleaved samples at `rate` Hz, left first. Valid
    only during the call. At an output rate other than the console's, `frames` varies from frame to frame, and the
-   resampler holds back its first 32 console samples' worth (audio.md, Voice engine). */
+   resampler holds back its first 32 console samples' worth. */
 typedef void (*sl_audio_capture_fn)(void* user, const float* samples, uint32_t frames, uint32_t channels,
                                     uint32_t rate);
 
@@ -325,8 +325,8 @@ SL_API sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state);
 
 /* ---- Buses ----------------------------------------------------------------------------------------------- */
 
-/* What the output stage does with the main surround channel and the rear channels, as the console's AX modes did
-   (audio.md, Buses). The output is stereo in each. */
+/* What the output stage does with the main surround channel and the rear channels, as the console's AX modes did.
+   The output is stereo in each. */
 typedef enum sl_audio_mode {
     /* The main surround channel joins left and right, one frame late. The default. */
     SL_AUDIO_MODE_STEREO = 0,
@@ -361,10 +361,10 @@ SL_API sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* us
 
 /* ---- Effects --------------------------------------------------------------------------------------------- */
 
-/* The console SDK's aux effects (audio.md, Effects), as objects an aux bus runs: sl_audio_set_aux(bus,
-   sl_audio_effect_process, effect). Each works in the SDK's 16-bit units and rounds where the SDK did. Settings
-   are fixed at creation, as the SDK's were between its settings calls: to change them, create another effect, give
-   it to the bus, and destroy the old one once sl_audio_set_aux returns. */
+/* The console SDK's aux effects, as objects an aux bus runs: sl_audio_set_aux(bus, sl_audio_effect_process,
+   effect). Each works in the SDK's 16-bit units and rounds where the SDK did. Settings are fixed at creation, as the
+   SDK's were between its settings calls: to change them, create another effect, give it to the bus, and destroy the
+   old one once sl_audio_set_aux returns. */
 typedef enum sl_audio_effect_type {
     /* AXFXReverbStd: per channel, two combs and two allpasses with a low-pass between them. */
     SL_AUDIO_EFFECT_REVERB_STD = 0,

@@ -1,7 +1,6 @@
-/* A display-list command as emu64 reads it (rendering.md, Retained models). The port widens the N64's 64-bit Gfx so
-   that its second word holds a host pointer: a command is its first word, with the command byte in its top 8 bits,
-   and its second, address-sized. The kit compiles lists of these commands into programs, as emu64's dispatch loop
-   reads them. */
+/* A display-list command as emu64 reads it. The port widens the N64's 64-bit Gfx so that its second word holds a host
+   pointer: a command is its first word, with the command byte in its top 8 bits, and its second, address-sized. The kit
+   compiles lists of these commands into programs, as emu64's dispatch loop reads them. */
 #ifndef SONAR_EMU64_GFX_H
 #define SONAR_EMU64_GFX_H
 

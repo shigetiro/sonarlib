@@ -1,8 +1,8 @@
-/* JSystem's JFWDisplay on the kit (rendering.md, The frame's clear): the clear of the EFB that the frame draws into,
-   recorded as core's view, for any JSystem game. JFWDisplay clears the whole EFB in two ways: its copy to the XFB
-   clears it for the next frame, to the copy's clear color and z, and clearEfb clears it when there is no copy. A
-   port's seam file, which substitutes JFWDisplay.cpp, keeps JFWDisplay's frame logic and members and hands the kit
-   the values GX was handed; the game's code calls no kit (porting-model.md).
+/* JSystem's JFWDisplay on the kit: the clear of the EFB that the frame draws into, recorded as core's view, for any
+   JSystem game. JFWDisplay clears the whole EFB in two ways: its copy to the XFB clears it for the next frame, to the
+   copy's clear color and z, and clearEfb clears it when there is no copy. A port's seam file, which substitutes
+   JFWDisplay.cpp, keeps JFWDisplay's frame logic and members and hands the kit the values GX was handed; the game's
+   code calls no kit.
 
    The clear is a view of its own on the frame's main target with no draws: an identity view and projection, no
    viewport and no scissor (the whole target), id 0, anchored SL_ANCHOR_STRETCH so a wider display is cleared to its

@@ -1,5 +1,5 @@
-/* The runtime loop (time-and-interpolation.md): the tick clock that paces the game's frames and the retrace clock
-   beside it, in game-thread mode or callback mode.
+/* The runtime loop: the tick clock that paces the game's frames and the retrace clock beside it, in game-thread
+   mode or callback mode.
 
    Ticks. The game's frame loop ends each tick with sl_tick_wait, which blocks until the next tick is due, begins
    it and runs the tick boundary's work: pending settings changes that apply per tick (settings.h), then file
@@ -26,16 +26,15 @@
    thread runs it holding its token, so a tick waits for the running game threads to block. A tick thread outside
    os is never covered: its retraces wait for its next wait.
 
-   Deterministic mode (decisions.md D29). Time is virtual and starts at 0: a wait moves it to its deadline at
-   once, so ticks and retraces depend only on the waits the game makes, never on the host. With os, time also
-   keeps moving while every game thread waits, as the console's video interrupt kept coming while its CPU idled,
-   so a game whose threads all wait on each other runs on with nothing woken instead of hanging. A thread in a
-   blocking host call (sl_os_token_release) holds time until it returns, and so does a tick thread outside os.
-   A paced run (sl_runtime_desc.paced) is the same run at the game's speed, for a window: before time moves to a
-   deadline it waits for the host clock to reach that deadline's time on the run's schedule, which starts with the
-   runtime and again at each resume, and moves to a jump more than one retrace late (time-and-interpolation.md,
-   Paced runs). The game observes only virtual time, so it runs as unpaced, only slower; a window's frames are
-   timed on virtual time too (sl_window_frame_begin).
+   Deterministic mode. Time is virtual and starts at 0: a wait moves it to its deadline at once, so ticks and retraces
+   depend only on the waits the game makes, never on the host. With os, time also keeps moving while every game thread
+   waits, as the console's video interrupt kept coming while its CPU idled, so a game whose threads all wait on each
+   other runs on with nothing woken instead of hanging. A thread in a blocking host call (sl_os_token_release) holds
+   time until it returns, and so does a tick thread outside os. A paced run (sl_runtime_desc.paced) is the same run at
+   the game's speed, for a window: before time moves to a deadline it waits for the host clock to reach that deadline's
+   time on the run's schedule, which starts with the runtime and again at each resume, and moves to a jump more than one
+   retrace late. The game observes only virtual time, so it runs as unpaced, only slower; a window's frames are timed on
+   virtual time too (sl_window_frame_begin).
 
    Game threads (os.h). Start os before the runtime and stop it after. A game thread blocked in a wait gives up the
    CPU token, so the game's other threads run, and takes it back before returning. Each retrace raises an

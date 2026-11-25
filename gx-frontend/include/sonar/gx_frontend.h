@@ -1,4 +1,4 @@
-/* The transitional GX front end (porting-model.md; decisions.md D20): GX command streams in, native frames out.
+/* The GX front end: GX command streams in, native frames out.
 
    A front end keeps the GX state a stream builds up: the BP and XF registers, XF memory's matrices and the vertex
    state. It gathers a frame's draws into meshes of its own, one per kind of primitive, and records them into a
@@ -13,10 +13,10 @@
    screen are dropped: those that write no color, cull every triangle, never pass the depth test, or fall outside an
    empty viewport or scissor, and lines and points of width or size 0.
 
-   Materials are core's classic materials (rendering.md, Materials): blending, culling and the depth test come from
-   the registers, and the fragment's color, alpha test and fog from the TEV stages, the alpha compare and the fog
-   registers, copied into a combiner (sl_gxf_material), with the registers' starting values, konst colors and fog
-   values as each draw's combiner parameters.
+   Materials are core's classic materials: blending, culling and the depth test come from the registers, and the
+   fragment's color, alpha test and fog from the TEV stages, the alpha compare and the fog registers, copied into a
+   combiner (sl_gxf_material), with the registers' starting values, konst colors and fog values as each draw's combiner
+   parameters.
    The rasterized colors are the two lighting channels, lit on the CPU (sl_gxf_channel_color), or the vertex's color
    without a channel. Each texture map a stage reads is bound as a native texture in the slot of its number, sampled
    at the stage's texture coordinates, generated on the CPU (sl_gxf_texcoord); a map whose texture is not found leaves
@@ -34,9 +34,8 @@
    (sl_render_set_aspect) the clear reaches the display's edges, and the views of the gathered draws stay in the
    middle, their anchors centered.
 
-   Only ports with listed seam files and sonarlib's tests link this library (architecture.md rule 5). A front end is
-   used from one thread at a time; it calls the render module, so it takes the render module's game thread role
-   (rendering.md, Threads). */
+   Only ports with listed seam files and sonarlib's tests link this library. A front end is used from one thread at a
+   time; it calls the render module, so it takes the render module's game thread role. */
 #ifndef SONAR_GX_FRONTEND_H
 #define SONAR_GX_FRONTEND_H
 

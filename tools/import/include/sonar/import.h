@@ -1,7 +1,7 @@
-/* Importing (porting-model.md, Import; decisions.md D16): the generic half of a port's importer. An importer is a
-   host program of the port's, built with sonarlib's tools (SONAR_BUILD_TOOLS), that names the entries of its package
-   and the conversions that make them; this library reads the player's disc, runs the conversions, reuses what an
-   earlier run made, and writes one package with its provenance, which fs mounts (sl_fs_mount, SL_MOUNT_PACKAGE).
+/* Importing: the generic half of a port's importer. An importer is a host program of the port's, built with sonarlib's
+   tools (SONAR_BUILD_TOOLS), that names the entries of its package and the conversions that make them; this library
+   reads the player's disc, runs the conversions, reuses what an earlier run made, and writes one package with its
+   provenance, which fs mounts (sl_fs_mount, SL_MOUNT_PACKAGE).
 
    An import is begun, its entries added one by one, and finished, which writes the package; or aborted, which writes
    nothing. Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input

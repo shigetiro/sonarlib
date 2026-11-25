@@ -1,5 +1,5 @@
-/* Log files and crash reports (platform.md, Logging and crashes). Records, levels and sinks are base's
-   (sonar/base/log.h); this adds where they are kept.
+/* Log files and crash reports. Records, levels and sinks are base's (sonar/base/log.h); this adds where they are
+   kept.
 
    Log tail. From sl_init to sl_shutdown the library keeps its last SL_LOG_TAIL_RECORDS records in memory, one line
    each as the console shows it, cut at SL_LOG_TAIL_LINE - 1 bytes. Crash reports include them.

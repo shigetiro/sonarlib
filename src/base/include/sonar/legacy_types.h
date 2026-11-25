@@ -1,5 +1,4 @@
-/* The console's integer and float typedefs at fixed width, for game code built as a port (porting-model.md, Types and
-   compiler rules).
+/* The console's integer and float typedefs at fixed width, for game code built as a port.
 
    The decompilations define s32 and u32 as long, which is 64 bits on Linux and macOS, and Animal Crossing defines
    size_t as unsigned long, which is 32 bits on 64-bit Windows. A port build includes this header in place of the

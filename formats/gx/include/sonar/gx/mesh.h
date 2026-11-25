@@ -1,4 +1,4 @@
-/* GX meshes (rendering.md, Meshes): welding the vertices of decoded draws into indexed meshes.
+/* GX meshes: welding the vertices of decoded draws into indexed meshes.
 
    A builder takes the draws sl_gx_dl_decode() hands its draw callback and keeps one vertex array, shared by every
    draw added to it, and one index list for each kind of primitive: triangles, lines and points. Vertices that

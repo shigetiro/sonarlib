@@ -1,6 +1,6 @@
-/* The Dolphin SDK's video library on the runtime's retrace clock (decisions.md D44): the retrace waits, the
-   retrace count, and the pre- and post-retrace callbacks of the GameCube SDK's VI library, which a port's glue
-   defines VIWaitForRetrace, VIGetRetraceCount and the rest on.
+/* The Dolphin SDK's video library on the runtime's retrace clock: the retrace waits, the retrace count, and the pre-
+   and post-retrace callbacks of the GameCube SDK's VI library, which a port's glue defines VIWaitForRetrace,
+   VIGetRetraceCount and the rest on.
 
    The retrace interrupt is the SDK's (vi.c's __VIRetraceHandler), run by one runtime retrace callback
    (runtime.h): the count goes up, the pre-retrace callback runs, a pending flush takes effect, then the

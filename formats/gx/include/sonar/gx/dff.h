@@ -1,4 +1,4 @@
-/* GX FIFO logs (validation.md, the FIFO-log oracle): reading the .dff files Dolphin's FIFO recorder writes.
+/* GX FIFO logs: reading the .dff files Dolphin's FIFO recorder writes.
 
    A log holds the GPU state a recording started from (the BP, CP and XF registers, XF memory and texture memory)
    and, for each frame, the bytes the game wrote to the GPU's FIFO, with the main-memory writes the FIFO's

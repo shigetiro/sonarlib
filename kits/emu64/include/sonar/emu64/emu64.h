@@ -1,7 +1,7 @@
-/* emu64's entry points on the kit (rendering.md, Retained models). One object holds the kit's materials, textures,
-   static ranges, program cache and replay, and records each of emu64's tasks into a frame, for the port's emu64 glue
-   to call from emu64's entry points. It is made and destroyed while the render module runs, whose materials,
-   textures and models it makes. A NULL emu is ignored. Game thread, as the render module's frames are.
+/* emu64's entry points on the kit. One object holds the kit's materials, textures, static ranges, program cache and
+   replay, and records each of emu64's tasks into a frame, for the port's emu64 glue to call from emu64's entry points.
+   It is made and destroyed while the render module runs, whose materials, textures and models it makes. A NULL emu is
+   ignored. Game thread, as the render module's frames are.
    A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_wide_anchor). A perspective
    view of the whole frame's columns is the scene: stretched, so a display wider than the frame
    (sl_render_set_aspect) shows more of it. Every other is the game's 2D, an orthographic view, the rectangles' and
@@ -17,13 +17,12 @@
    G_CULLDL, which only draws, tests a list's volume against the display's sides in place of the frame's
    (sl_render_widening, taken once as a task begins) where the list draws into the scene's view while the mark's
    column is the center, and as emu64 tests it everywhere else.
-   A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx
-   (step 14b): its EFB copies to textures become core's copies, each in a view of its own after the frame's draws so
-   far, into a copy target kept for the copy's memory (texture.h), and the draws after it start a new view. A list
-   that does anything else, draws, sets other registers, copies to the XFB or clears, is refused whole. On a display
-   wider than the frame, a frame copy, a copy of the whole frame that is not halved, copies the display's columns,
-   and a texture rectangle of the whole frame whose tile binds it is stretched, so the copy drawn back fills the
-   display one for one. */
+   A G_DL list the game built for GX, which emu64 hands GXCallDisplayList, is decoded as data through formats/gx: its
+   EFB copies to textures become core's copies, each in a view of its own after the frame's draws so far, into a copy
+   target kept for the copy's memory (texture.h), and the draws after it start a new view. A list that does anything
+   else, draws, sets other registers, copies to the XFB or clears, is refused whole. On a display wider than the frame,
+   a frame copy, a copy of the whole frame that is not halved, copies the display's columns, and a texture rectangle of
+   the whole frame whose tile binds it is stretched, so the copy drawn back fills the display one for one. */
 #ifndef SONAR_EMU64_EMU64_H
 #define SONAR_EMU64_EMU64_H
 
@@ -41,17 +40,17 @@ typedef struct sl_emu64 sl_emu64;
 /* The owner of part `part` of an owner (gfx.h, SL_EMU64_TAG_PART), by which a port forgets or snaps the part. */
 static inline uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
 
-/* SL_EMU64_VALIDATE: every use of a program hashes its ranges again (step 4a), and every frame's first bind of
-   static texels hashes them again (step 16k). */
+/* SL_EMU64_VALIDATE: every use of a program hashes its ranges again, and every frame's first bind of static texels
+   hashes them again. */
 #define SL_EMU64_VALIDATE 0x1u
 
 typedef struct sl_emu64_stats {
-    uint64_t compiles;   /* lists compiled, again included; a transient list kept with the same commands is not (16h) */
+    uint64_t compiles;   /* lists compiled, again included; a transient list kept with the same commands is not */
     uint64_t recompiles; /* of those, after a write or a changed hash */
     uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and transient lists, kept or compiled */
-    uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them (step 4a) */
-    uint64_t refused;        /* step 4's other counts: aborts, bounds, stack overflows, loads past 127; and step 14b's
-                                GX lists refused, and copies core or the copy target refused */
+    uint64_t cpu_draws;                /* draws worked out on the CPU, as set_position draws them */
+    uint64_t refused;        /* the other failures: aborts, bounds, stack overflows, loads past 127, GX lists refused,
+                                and copies core or the copy target refused */
     uint64_t view_overflows; /* views past max_views, the clear's view each time it is refused */
     /* closes with nothing open, part markers outside every owner or out of range, anchor markers whose w1 is no
        anchor with or without SL_EMU64_ANCHOR_FRAME, and owners and parts left open at a task's end, which the

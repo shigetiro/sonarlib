@@ -1,5 +1,5 @@
-/* State dumps (decisions.md D31; platform.md, State dumps): the game's global data and its arenas written to a file
-   at a chosen tick, for finding the first variable where two runs diverge. Dumps are read-only: nothing restores
+/* State dumps: the game's global data and its arenas written to a file at a chosen tick, for finding the first
+   variable where two runs diverge. Dumps are read-only: nothing restores
    them, and they place no rules on ports.
 
    A dump holds the executable image's writable data as raw bytes at their link addresses (the addresses the
@@ -11,7 +11,7 @@
    addresses compare equal when their state is.
 
    Writing a dump allocates a buffer the size of the image's writable data. Requests cost one atomic load per tick
-   while none is pending. Executables on ELF hosts only for now; elsewhere writing fails with
+   while none is pending. Only executables on ELF hosts are supported; elsewhere writing fails with
    SL_ERROR_UNSUPPORTED. */
 #ifndef SONAR_DUMP_H
 #define SONAR_DUMP_H

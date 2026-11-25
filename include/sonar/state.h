@@ -1,6 +1,6 @@
-/* State hashes (platform.md, State hashes): one 64-bit hash of the game's state at each tick boundary, of the
-   structures a port registers, so two runs that diverge are found at the first tick that differs. A state dump of
-   that tick (dump.h) then names the variable.
+/* State hashes: one 64-bit hash of the game's state at each tick boundary, of the structures a port registers, so
+   two runs that diverge are found at the first tick that differs. A state dump of that tick (dump.h) then names the
+   variable.
 
    A port registers each structure once, as its bytes or through a function of its own that adds what it chooses:
    one that leaves out pointers and padding, or one that walks a list. At each tick boundary, once anything has

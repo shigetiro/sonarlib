@@ -29,7 +29,8 @@
 #define SL_EXTERN_C_END
 #endif
 
-/* Static library today; a shared build defines SONAR_SHARED and SONAR_BUILDING. */
+/* sonarlib builds as a static library; a shared build defines SONAR_SHARED, and SONAR_BUILDING when compiling the
+   library. */
 #if defined(SONAR_SHARED) && defined(SL_PLATFORM_WINDOWS)
 #ifdef SONAR_BUILDING
 #define SL_API __declspec(dllexport)
@@ -69,8 +70,8 @@
 
 SL_EXTERN_C_BEGIN
 
-/* Logs a failed assertion and aborts. SL_ASSERT checks programming errors in debug builds (architecture.md);
-   release builds log them where they are detected instead. */
+/* Logs a failed assertion and aborts. SL_ASSERT checks programming errors in debug builds; release builds log them
+   where they are detected instead. */
 SL_API void sl_assert_failed(const char* expression, const char* file, int line);
 
 SL_EXTERN_C_END

@@ -1,7 +1,7 @@
-/* Port goldens (validation.md, Port goldens): a port's capture of the frames its scenes name, on the GPU sink, for
-   sl-capture to compare with the reference's. A run opens no window on the desktop: it has no display, and the main
-   target keeps the logical size, or it has a display of a size it gives (sl_goldens_display), which the main target
-   follows as it follows a player's window.
+/* Port goldens: a port's capture of the frames its scenes name, on the GPU sink, for sl-capture to compare with the
+   reference's. A run opens no window on the desktop: it has no display, and the main target keeps the logical size,
+   or it has a display of a size it gives (sl_goldens_display), which the main target follows as it follows a
+   player's window.
 
    Scenes. A scenes file names the frames captured, one scene a line, `<name> <key>=<hex> ...`, '#' to the line's
    end a comment, as sl-capture reads it (tools/capture). A scene is the first frame whose keys hold every value its

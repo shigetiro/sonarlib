@@ -1,6 +1,6 @@
-/* The Dolphin SDK's glue (decisions.md D53): the GameCube SDK's functions under their own names, with C linkage,
-   for any GameCube port. OS stands on kits/dolphin_os, VI and PAD on their kits, CARD on kits/card, DVD on the
-   disc's package, AR and AI on core's memory and audio, and the matrices are C.
+/* The Dolphin SDK's glue: the GameCube SDK's functions under their own names, with C linkage, for any GameCube port. OS
+   stands on kits/dolphin_os, VI and PAD on their kits, CARD on kits/card, DVD on the disc's package, AR and AI on
+   core's memory and audio, and the matrices are C.
 
    The SDK's names are the SDK's interface, not sonarlib's API: no sonarlib header declares them. A port's game
    code declares them through its decompilation's SDK headers, and checks those headers' layouts against the glue's
@@ -24,9 +24,9 @@ typedef struct sl_dolphin_sdk_desc {
     int32_t pad_tick_view;     /* PADInit's pad kit: nonzero reads SL_INPUT_VIEW_TICK, 0 SL_INPUT_VIEW_RETRACE */
 } sl_dolphin_sdk_desc;
 
-/* A DSP microcode a kit runs on the host for the middleware that drove it (D42). The glue's DSP library hands it
-   the tasks the game adds and the mail the game sends, and polls it for mail back. Every callback runs on the
-   thread of the SDK call that caused it. */
+/* A DSP microcode a kit runs on the host for the middleware that drove it. The glue's DSP library hands it the tasks
+   the game adds and the mail the game sends, and polls it for mail back. Every callback runs on the thread of the SDK
+   call that caused it. */
 typedef struct sl_dolphin_sdk_dsp {
     void* user;
     /* DSPAddTask: the task's microcode, as its iram_mmem_addr and iram_length, and its DRAM init. */

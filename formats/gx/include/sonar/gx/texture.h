@@ -1,13 +1,13 @@
-/* GX textures (rendering.md, Resources): decoding the GameCube's and Wii's texture encodings into the formats the
-   render module takes. The importer converts textures with these once; textures the game writes at runtime go
-   through them too, cached by content hash.
+/* GX textures: decoding the GameCube's and Wii's texture encodings into the formats the render module takes. The
+   importer converts textures with these once; textures the game writes at runtime go through them too, cached by
+   content hash.
 
    Encodings. GX stores a texture in tiles of 32 bytes (64 for RGBA8), row by row of tiles, each tile's texels row
    by row, multi-byte values big-endian. A texture's size rounds up to whole tiles: 8 x 8 texels for I4, CI4 and
    CMPR, 8 x 4 for I8, IA4 and CI8, and 4 x 4 for the rest. Each mip level is its own tiled image, the next
    starting where the last ends.
 
-   Targets. Each format decodes to RGBA8, and to the native target rendering.md gives it:
+   Targets. Each format decodes to RGBA8, and to its native target:
      I4, I8           R8: the intensity, swizzled to every channel in the sampler
      IA4, IA8         RG8: the intensity in R, the alpha in G
      RGB565           RGB565, where the GPU has it

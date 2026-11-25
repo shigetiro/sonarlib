@@ -1,11 +1,10 @@
-/* The console CPU model (platform.md, Console CPU model): game threads under one CPU token, interrupt context,
-   message queues, alarms, the console time base, the calendar and system settings, and reset. The arenas that
-   hold the game's heaps are in mem.h.
+/* The console CPU model: game threads under one CPU token, interrupt context, message queues, alarms, the console
+   time base, the calendar and system settings, and reset. The arenas that hold the game's heaps are in mem.h.
 
-   One CPU. GameCube and Wii code was written for a single core, so game threads are host threads that run game
-   code only while they hold the CPU token (decisions.md D33). The token changes hands only at handoff points:
-   every function in this header that a game thread calls is one. A thread holding the token is never suspended
-   by sonarlib; a loop that never calls into os never gives the token up.
+   One CPU. GameCube and Wii code was written for a single core, so game threads are host threads that run game code
+   only while they hold the CPU token. The token changes hands only at handoff points: every function in this header
+   that a game thread calls is one. A thread holding the token is never suspended by sonarlib; a loop that never calls
+   into os never gives the token up.
 
    Priorities. A larger number runs first. The ready thread with the highest priority holds the token; a thread
    keeps it until it waits, yields to a thread of equal or higher priority, or a thread of strictly higher
@@ -25,13 +24,13 @@
      - "any thread": any host thread, game or not.
    Host threads outside the model reach game threads only by raising interrupts and setting alarms.
 
-   Deterministic mode (decisions.md D29). Time comes from sl_os_desc.time_fn, interrupts and alarms are delivered
-   only at the fixed points where the runtime calls sl_os_irq_dispatch, and the calendar starts at a recorded date,
-   so the same inputs give the same interleaving of game threads and interrupts. While the runtime's tick thread
-   waits here and no game thread can run, the runtime moves time on retrace by retrace, so a sleep, an alarm or a
-   retrace still comes, as the console's interrupts kept coming while its CPU idled. A thread in a blocking host
-   call holds time until it returns. A yield never moves time, so a loop that spins until another thread or
-   interrupt context sets a flag calls sl_os_thread_sleep(1) instead, which waits for the next fixed point. */
+   Deterministic mode. Time comes from sl_os_desc.time_fn, interrupts and alarms are delivered only at the fixed points
+   where the runtime calls sl_os_irq_dispatch, and the calendar starts at a recorded date, so the same inputs give the
+   same interleaving of game threads and interrupts. While the runtime's tick thread waits here and no game thread can
+   run, the runtime moves time on retrace by retrace, so a sleep, an alarm or a retrace still comes, as the console's
+   interrupts kept coming while its CPU idled. A thread in a blocking host call holds time until it returns. A yield
+   never moves time, so a loop that spins until another thread or interrupt context sets a flag calls
+   sl_os_thread_sleep(1) instead, which waits for the next fixed point. */
 #ifndef SONAR_OS_H
 #define SONAR_OS_H
 
@@ -464,9 +463,9 @@ typedef struct sl_os_reset_desc {
     size_t region_size; /* at most SL_OS_RESET_REGION_MAX */
 } sl_os_reset_desc;
 
-/* Re-launches the process with the reset code and region (platform.md, Reset). The default handler re-executes the
-   program where the platform allows; a port that cannot, or that returns to its title screen instead, installs
-   its own. Returns only on failure: SL_ERROR_UNSUPPORTED when no handler can re-launch. Game thread. */
+/* Re-launches the process with the reset code and region. The default handler re-executes the program where the
+   platform allows; a port that cannot, or that returns to its title screen instead, installs its own. Returns only on
+   failure: SL_ERROR_UNSUPPORTED when no handler can re-launch. Game thread. */
 SL_API sl_result sl_os_reset(const sl_os_reset_desc* desc);
 
 /* Performs a reset. `state` is the serialized code and region for sl_os_reset_state_parse in the new process. */

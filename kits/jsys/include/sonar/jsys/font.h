@@ -1,7 +1,7 @@
-/* JSystem's JUTResFont on the kit (rendering.md, J2D): glyphs on a page of the font's texture, in its GX encoding,
-   drawn under J2D's current port (jsys/j2d.h) in the font's two colors, for any JSystem game. A port's seam file,
-   which substitutes JUTResFont.cpp, keeps the font's members and arithmetic and hands the kit each glyph's corners,
-   its page and the position matrix GX was handed; the game's code calls no kit (porting-model.md).
+/* JSystem's JUTResFont on the kit: glyphs on a page of the font's texture, in its GX encoding, drawn under J2D's
+   current port (jsys/j2d.h) in the font's two colors, for any JSystem game. A port's seam file, which substitutes
+   JUTResFont.cpp, keeps the font's members and arithmetic and hands the kit each glyph's corners, its page and the
+   position matrix GX was handed; the game's code calls no kit.
 
    Runs. Glyphs recorded one after another into the same frame, on the same page, in the same colors and under the
    same port make a run, which the kit holds and records only when it closes: one view, as a J2D quad's (the game's

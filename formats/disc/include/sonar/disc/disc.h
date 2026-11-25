@@ -1,6 +1,6 @@
-/* Disc images (platform.md, Disc images; porting-model.md, Bring your own game): reading a GameCube disc's header,
-   system files and file system from the player's image, so a port's build can verify the image and extract what it
-   needs, and its importer can read files without extracting the disc first.
+/* Disc images: reading a GameCube disc's header, system files and file system from the player's image, so a port's
+   build can verify the image and extract what it needs, and its importer can read files without extracting the disc
+   first.
 
    A GameCube image (GCM, often named .iso) is the disc's bytes in order:
 
@@ -18,7 +18,7 @@
 
    The reader reads through a callback, so the image may be a host file, a file in the virtual file system or
    memory. Wii images, and compressed or container formats (RVZ, WIA, GCZ, CISO, WBFS, TGC), are recognized by
-   sl_disc_identify() but not read yet.
+   sl_disc_identify() but cannot be read.
 
    sl_disc_open() reads the header and the table and keeps the table, allocated through sl_mem; nothing else
    allocates. The functions that take a const sl_disc are thread-safe when the source's read is. */

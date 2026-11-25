@@ -1,6 +1,6 @@
-/* Arenas (platform.md, Memory): the large blocks the game's own heap code runs inside, standing in for the
-   console's main memory, ARAM and the Wii's MEM1 and MEM2, with the heaps carved from them, their guards and
-   use, and a directory a state dump reads to find them. Independent of sl_init; any thread. */
+/* Arenas: the large blocks the game's own heap code runs inside, standing in for the console's main memory, ARAM and
+   the Wii's MEM1 and MEM2, with the heaps carved from them, their guards and use, and a directory a state dump reads
+   to find them. Independent of sl_init; any thread. */
 #ifndef SONAR_MEM_H
 #define SONAR_MEM_H
 
@@ -44,8 +44,8 @@ typedef struct sl_mem_arena_info {
     const char* name;
 } sl_mem_arena_info;
 
-/* The one large block the game's own heap code runs inside (platform.md, Memory). Arenas are listed in
-   sl_mem_arena_directory, so a state dump finds them. Any thread. */
+/* The one large block the game's own heap code runs inside. Arenas are listed in sl_mem_arena_directory, so a
+   state dump finds them. Any thread. */
 SL_API sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc);
 /* Frees the arena; its heaps go with it. Any thread. */
 SL_API void sl_mem_arena_destroy(sl_mem_arena arena);
@@ -90,7 +90,7 @@ SL_API sl_result sl_mem_heap_get_stats(sl_mem_heap heap, sl_mem_heap_stats* stat
    manager's own error handler. Returns the length snprintf would. Any thread. */
 SL_API int sl_mem_heap_describe_failure(sl_mem_heap heap, size_t request, char* out, size_t out_size);
 
-/* A heap's size scaled by num/den, rounded up to 32 bytes: the Portability edit that grows a heap for 64-bit
+/* A heap's size scaled by num/den, rounded up to 32 bytes: the portability edit that grows a heap for 64-bit
    pointers. Saturates at SIZE_MAX. den 0 means 1. Any thread. */
 SL_API size_t sl_mem_scale_size(size_t size, uint32_t num, uint32_t den);
 
@@ -101,14 +101,14 @@ typedef struct sl_mem_range {
 /* The read-only and initialized data of the image holding sonarlib: the executable, which a statically linked
    game shares, or the shared library sonarlib is linked into. Neither its code nor its zero-initialized data.
    Writes the first max ranges, in address order, to out (out may be NULL when max is 0) and returns how many
-   the image has; 0 where the host gives no way to read them (only ELF hosts do so far). Any thread. */
+   the image has. Only ELF images are read: on other hosts it returns 0. Any thread. */
 SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
 /* The zero-initialized data of the image holding sonarlib, as sl_mem_image_data gives its initialized data:
    in address order, the first max ranges written to out and the count returned; 0 where the host gives no
    way to read them. On ELF, each non-executable loaded segment's part past its file size. Any thread. */
 SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);
 
-/* Where state dumps (decisions.md D31) find the game's arenas: a tool looks this symbol up in the build's symbol
+/* Where state dumps find the game's arenas: a tool looks this symbol up in the build's symbol
    table and reads the table it points to. Changed only under the arenas' lock. */
 #define SL_MEM_DIRECTORY_MAGIC 0x534c4152u /* "SLAR" */
 #define SL_MEM_DIRECTORY_MAX 8

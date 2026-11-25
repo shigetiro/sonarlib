@@ -1,8 +1,8 @@
-/* The Dolphin SDK's OS objects on core os (decisions.md D41): the message queues, threads, mutexes, conditions,
-   alarms, interrupt state, time base, settings, reset and main memory of the GameCube SDK's OS library, which a port's
-   glue defines OSInitMessageQueue, OSSendMessage and the rest on. Game code and the middleware built on the SDK, such
-   as Animal Crossing's libultra and JSystem's JKRThread, keep calling the SDK's names; the objects they pass are bound
-   to core os handles here.
+/* The Dolphin SDK's OS objects on core os: the message queues, threads, mutexes, conditions, alarms, interrupt state,
+   time base, settings, reset and main memory of the GameCube SDK's OS library, which a port's glue defines
+   OSInitMessageQueue, OSSendMessage and the rest on. Game code and the middleware built on the SDK, such as Animal
+   Crossing's libultra and JSystem's JKRThread, keep calling the SDK's names; the objects they pass are bound to core os
+   handles here.
 
    Each SDK object is the game's own struct, at the game's address. The kit declares its layout on the host
    (sl_dolphin_os_message_queue for OSMessageQueue), and a port checks that its SDK headers declare the same, field
@@ -239,14 +239,13 @@ SL_API uint32_t sl_dolphin_os_bus_clock(void);
 /* Where low memory held the main memory's size. */
 #define SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD 0x28u
 
-/* The console's main memory as one arena (sonar/mem.h; platform.md, Memory) whose first byte stands for physical
-   address 0, so the SDK's physical addresses are offsets into it. Low memory comes first, zeroed except for the
-   fields game code reads, which the kit writes in host byte order: the memory's size at
-   SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD. The rest is the arena the game's heaps are carved from, and the arena's
-   bounds start as the memory past low memory, as the console's boot left them. `size` is already scaled for 64-bit
-   structures, a multiple of 32 above SL_DOLPHIN_OS_LOW_MEMORY_SIZE. `options` may be NULL; its guard and fill apply,
-   and the kit sets its size, kind and name. SL_ERROR_ALREADY_INITIALIZED while one exists. Any thread, before game
-   code runs. */
+/* The console's main memory as one arena (sonar/mem.h) whose first byte stands for physical address 0, so the SDK's
+   physical addresses are offsets into it. Low memory comes first, zeroed except for the fields game code reads, which
+   the kit writes in host byte order: the memory's size at SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD. The rest is the arena
+   the game's heaps are carved from, and the arena's bounds start as the memory past low memory, as the console's boot
+   left them. `size` is already scaled for 64-bit structures, a multiple of 32 above SL_DOLPHIN_OS_LOW_MEMORY_SIZE.
+   `options` may be NULL; its guard and fill apply, and the kit sets its size, kind and name.
+   SL_ERROR_ALREADY_INITIALIZED while one exists. Any thread, before game code runs. */
 SL_API sl_result sl_dolphin_os_memory_create(uint32_t size, const sl_mem_arena_desc* options);
 /* Frees the memory, after game code is done with it. Any thread. */
 SL_API void sl_dolphin_os_memory_destroy(void);

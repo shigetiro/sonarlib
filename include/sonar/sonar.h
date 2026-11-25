@@ -44,8 +44,8 @@ typedef struct sl_init_desc {
 /* Starts the library, with the log tail, the crash handler and, once the user directories are mounted, the log
    file (log.h). NULL means every default. Main thread. */
 SL_API sl_result sl_init(const sl_init_desc* desc);
-/* Stops the library and every module still running, as each one's own shutdown does (architecture.md, Lifetime);
-   every object must have been released. Main thread, not a game thread. */
+/* Stops the library and every module still running, as each one's own shutdown does; every object must have been
+   released. Main thread, not a game thread. */
 SL_API void sl_shutdown(void);
 /* Nonzero between sl_init and sl_shutdown. Any thread. */
 SL_API int sl_is_initialized(void);

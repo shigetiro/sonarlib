@@ -1,6 +1,5 @@
-/* Windows and displays (platform.md, Windows and displays) and presentation pacing (time-and-interpolation.md,
-   Presentation and pacing). Part of the runtime module; the header is its own because it is the platform-facing
-   half: windows, displays and the platform's event queue, and the presenter each window has.
+/* Windows and displays and presentation pacing. Part of the runtime module; the header is its own because it is the
+   platform-facing half: windows, displays and the platform's event queue, and the presenter each window has.
 
    The window system runs on SDL3, which no header of the library names. sl_window_init starts it after sl_init;
    sl_window_shutdown or sl_shutdown stops it. While it is stopped, calls fail with SL_ERROR_NOT_INITIALIZED or
@@ -23,14 +22,14 @@
    them, input gets a release for each key and button it was told is held and each axis at rest, and as it stops,
    what each device holds then, without the press that made it stop. The pointer, the wheel, typed text and
    window focus go to the overlay alone, and text input is on while the overlay wants the keyboard. Without the
-   overlay, or while it is hidden, every keyboard, mouse and gamepad event reaches input as before, except the
-   presses of the fullscreen keys and of the overlay's toggle key.
+   overlay, or while it is hidden, every keyboard, mouse and gamepad event reaches input, except the presses of the
+   fullscreen keys and of the overlay's toggle key.
 
-   Presentation. Each window has a presenter: sl_window_frame_begin waits as the window's pacing requires and
-   picks the frame's presentation time, and sl_window_present presents and records the frame. Until the render
-   module exists (M2) a present shows the window's black software surface, which is enough to drive the pacing.
-   Presenter times are on the host clock (sl_time_now_ns), the runtime's clock outside deterministic mode.
-   Callback mode can drive both calls itself (sl_loop_desc.window in runtime.h).
+   Presentation. Each window has a presenter: sl_window_frame_begin waits as the window's pacing requires and picks the
+   frame's presentation time, and sl_window_present presents and records the frame. A window with no GPU swapchain
+   presents its black software surface, paced the same way. Presenter times are on the host clock (sl_time_now_ns), the
+   runtime's clock outside deterministic mode. Callback mode can drive both calls itself (sl_loop_desc.window in
+   runtime.h).
 
    Threads. Every function here is for the main thread: SDL requires windows and events there on macOS. */
 #ifndef SONAR_WINDOW_H
@@ -117,13 +116,12 @@ typedef enum sl_window_mode {
 #define SL_WINDOW_NO_HIGH_DPI 0x1u /* render at the logical size on high-DPI displays, scaled up by the platform */
 #define SL_WINDOW_FIXED_SIZE 0x2u  /* the player cannot resize the window */
 /* A virtual display: no platform window, only an image of width x height pixels that each present draws and
-   sl_window_read_pixels reads back, for tests and goldens (validation.md). It opens nothing on the desktop, whatever
-   the video driver. Its sides are at most 16384 pixels. Mode, display and the other flags are ignored; the
-   display's refresh rate is refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at
-   that rate. */
+   sl_window_read_pixels reads back, for tests and goldens. It opens nothing on the desktop, whatever the video driver.
+   Its sides are at most 16384 pixels. Mode, display and the other flags are ignored; the display's refresh rate is
+   refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at that rate. */
 #define SL_WINDOW_VIRTUAL 0x4u
 
-/* How each presented frame is paced (time-and-interpolation.md, Presentation and pacing). */
+/* How each presented frame is paced. */
 typedef enum sl_pacing {
     SL_PACING_VSYNC = 0,     /* FIFO present: one frame per refresh */
     SL_PACING_MAILBOX = 1,   /* low-latency vsync; FIFO plus the limiter at the refresh rate where it is missing */
@@ -209,9 +207,11 @@ SL_API sl_result sl_window_pump(void);
 
 /* ---- Presentation ------------------------------------------------------------------------------------------ */
 
-/* Sets the window's pacing and the limiter's rate ({0, 0}: the display's refresh rate). Where the window cannot
-   present as the mode asks, the nearest it can is used: see time-and-interpolation.md. The limiter's schedule
-   restarts. SL_ERROR_INVALID_ARGUMENT for an unknown mode, an invalid rate or a stale window. Main thread. */
+/* Sets the window's pacing and the limiter's rate ({0, 0}: the display's refresh rate). Where the window cannot present
+   as the mode asks, the nearest it can is used: VSync without FIFO, and Mailbox without mailbox, present by the other
+   of the two, or else immediately, with the limiter at the refresh rate; Immediate and the limiter present immediately
+   where they can, else by mailbox, else by FIFO. The limiter's schedule restarts. SL_ERROR_INVALID_ARGUMENT for an
+   unknown mode, an invalid rate or a stale window. Main thread. */
 SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
 
 /* Begins a presented frame: applies pending SL_SETTING_APPLY_FRAME settings, waits as the pacing's limiter

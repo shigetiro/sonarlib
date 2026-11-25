@@ -1,6 +1,6 @@
 /* Non-cryptographic hashing: XXH3, 64-bit, and XXH64 for names other tools compute. Results are the same on every
-   host and build, so they can key caches on disk, content-hash textures and display lists, and feed the replay
-   hash matrix (validation.md). */
+   host and build, so they can key caches on disk, content-hash textures and display lists, and feed the state
+   hashes that replays compare across hosts and builds. */
 #ifndef SONAR_BASE_HASH_H
 #define SONAR_BASE_HASH_H
 

@@ -1,4 +1,4 @@
-/* Settings (platform.md, Settings): typed values under dotted keys, kept in a TOML file under user:.
+/* Settings: typed values under dotted keys, kept in a TOML file under user:.
 
    Namespaces. A key is two or more bare-key segments ([A-Za-z0-9_-]+) joined by '.', at most
    SL_SETTINGS_MAX_KEY - 1 bytes, in one of four namespaces:
@@ -104,7 +104,7 @@ typedef struct sl_setting_desc {
     /* CHOICE: the names as the file spells them, bare keys, 1 to SL_SETTINGS_MAX_CHOICES of them. */
     const char* const* choices;
     uint32_t choice_count;
-    /* How the overlay presents it. Zeroed, each shows as before. */
+    /* How the overlay presents it. Zeroed, each gives the default its comment states. */
     /* CHOICE: choice_count labels as shown, any text of 1 to SL_SETTINGS_MAX_LABEL bytes; NULL shows each name
        with its first letter in capitals and '_' as a space. */
     const char* const* choice_labels;

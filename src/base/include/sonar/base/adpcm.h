@@ -1,4 +1,4 @@
-/* The console's ADPCM decoders (audio.md, Codecs), shared by voices, the importer and format modules. */
+/* The console's ADPCM decoders, shared by voices, the importer and format modules. */
 #ifndef SONAR_BASE_ADPCM_H
 #define SONAR_BASE_ADPCM_H
 

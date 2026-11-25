@@ -1,6 +1,5 @@
-/* GameCube memory card formats (platform.md, Saves, Original formats): the card's directory entries, the GCI files
-   that carry one card file, and whole card images, so saves move between sonarlib's save store, Dolphin and the
-   save tools that reach a console.
+/* GameCube memory card formats: the card's directory entries, the GCI files that carry one card file, and whole card
+   images, so saves move between sonarlib's save store, Dolphin and the save tools that reach a console.
 
    A card is a run of 8 KB blocks. The first five are the system area:
 

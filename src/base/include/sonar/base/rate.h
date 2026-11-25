@@ -1,5 +1,5 @@
-/* Exact rational rates for the tick and retrace clocks (time-and-interpolation.md). A tick's time is computed from
-   its index, never accumulated, so no error builds up however long a session runs. Times are in nanoseconds. */
+/* Exact rational rates for the tick and retrace clocks. A tick's time is computed from its index, never
+   accumulated, so no error builds up however long a session runs. Times are in nanoseconds. */
 #ifndef SONAR_BASE_RATE_H
 #define SONAR_BASE_RATE_H
 

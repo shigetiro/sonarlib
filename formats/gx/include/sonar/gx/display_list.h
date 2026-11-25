@@ -1,6 +1,5 @@
-/* GX display lists (porting-model.md, the display-list decoder): decoding GX command bytes into vertices and the
-   register writes they carry. The importer decodes the lists in the game's models with it; kits decode the lists
-   the game builds at runtime, cached by content hash.
+/* GX display lists: decoding GX command bytes into vertices and the register writes they carry. The importer decodes
+   the lists in the game's models with it; kits decode the lists the game builds at runtime, cached by content hash.
 
    The decoder keeps no state of its own. The caller passes the vertex state a list starts from (the command
    processor's registers), and the decoder updates it as the list writes them. Vertex arrays are reached through

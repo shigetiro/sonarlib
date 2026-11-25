@@ -1,6 +1,6 @@
-/* SHA-1 (FIPS 180-4), for checking a player's game data against the hashes a port declares (porting-model.md,
-   Bring your own game). Decompilations pin their executables and modules by SHA-1, and disc-image catalogs list
-   it, so ports verify with the same digests. It is not used for security. */
+/* SHA-1 (FIPS 180-4), for checking a player's game data against the hashes a port declares. Decompilations pin
+   their executables and modules by SHA-1, and disc-image catalogs list it, so ports verify with the same digests.
+   It is not used for security. */
 #ifndef SONAR_BASE_SHA1_H
 #define SONAR_BASE_SHA1_H
 

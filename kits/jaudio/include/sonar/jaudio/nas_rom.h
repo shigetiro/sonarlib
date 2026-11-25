@@ -1,10 +1,9 @@
-/* The audio ROM of jaudio_NES's sequenced engine (its N64-style Nas_* functions), laid out for the host (audio.md,
-   Kits). The engine reads one ROM (Animal Crossing's audiorom.img) through tables compiled into the game: a data
-   table of the ROM's regions (sequences, banks, waves), and a table of the entries in each. Sequences and sample
-   data are read as the console's bytes, but the engine copies a bank into its cache and turns the bank's offsets
-   into pointers in place (Nas_BankOfsToAddr_Inner, __WaveTouch), so a host build needs each
-   bank as the host's structures. This lays the ROM out again at import, and gives each table entry's new address
-   and size for the port to put in the game's tables.
+/* The audio ROM of jaudio_NES's sequenced engine (its N64-style Nas_* functions), laid out for the host. The engine
+   reads one ROM (Animal Crossing's audiorom.img) through tables compiled into the game: a data table of the ROM's
+   regions (sequences, banks, waves), and a table of the entries in each. Sequences and sample data are read as the
+   console's bytes, but the engine copies a bank into its cache and turns the bank's offsets into pointers in place
+   (Nas_BankOfsToAddr_Inner, __WaveTouch), so a host build needs each bank as the host's structures. This lays the ROM
+   out again at import, and gives each table entry's new address and size for the port to put in the game's tables.
 
    A bank is its head (the drum list's offset, the sound effects' offset and one offset per instrument), then the
    structures the engine reaches from it, by the engine's own conditions: the drums (a list of offsets) when the

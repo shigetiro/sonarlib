@@ -1,6 +1,5 @@
-/* The overlay (platform.md, Settings): sonarlib's in-game UI for settings, statistics and saves, a sheet laid out
-   by RmlUi, which no header names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_*
-   symbols.
+/* The overlay: sonarlib's in-game UI for settings, statistics and saves, a sheet laid out by RmlUi, which no header
+   names. A build without it (SONAR_WITH_UI=OFF) has no ui module and no sl_ui_* symbols.
 
    Frames. The port calls sl_ui_frame once per presented frame on the main thread, after sl_render_present and
    before sl_window_present. It builds the overlay's UI and hands the result to the overlay's renderer, a
@@ -177,7 +176,7 @@ SL_API sl_result sl_ui_select_page(sl_ui_page page);
    virtual path the player types: "user:<save>.slsave" unless changed. Main thread. */
 SL_API sl_result sl_ui_set_save_store(sl_save_store store);
 
-/* ---- A port's control of the overlay (docs/steps/ui-3.md) ----
+/* ---- A port's control of the overlay ----
 
    Each call below needs sl_ui_init (SL_ERROR_NOT_INITIALIZED otherwise), copies what it is given and is forgotten
    at sl_ui_shutdown. A call allocates when it is made; hidden, the overlay still allocates nothing. Main thread. */
@@ -202,10 +201,10 @@ typedef struct sl_ui_setting_rule {
     const char* note; /* LOCKED: why, shown in its details; NULL: "Set by this port" */
 } sl_ui_setting_rule;
 
-/* Sets the overlay's rule for one setting's key. A rule is the overlay's alone: the settings API, settings.toml,
-   the command line and replays change the setting as before, and a setting another one changes (a preset's) still
-   changes. SL_ERROR_INVALID_ARGUMENT for a NULL rule, an empty or long key or note, an unknown flag, and HIDDEN with
-   LOCKED; SL_ERROR_BUSY past SL_UI_MAX_SETTING_RULES keys. */
+/* Sets the overlay's rule for one setting's key. A rule is the overlay's alone: the settings API, settings.toml, the
+   command line and replays still change the setting, and a setting another one changes (a preset's) still changes.
+   SL_ERROR_INVALID_ARGUMENT for a NULL rule, an empty or long key or note, an unknown flag, and HIDDEN with LOCKED;
+   SL_ERROR_BUSY past SL_UI_MAX_SETTING_RULES keys. */
 SL_API sl_result sl_ui_set_setting_rule(const sl_ui_setting_rule* rule);
 
 /* Sets one of the theme's tokens, by its name without the dashes; a NULL value gives sonarlib's back. Colors, as
@@ -218,10 +217,12 @@ SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
 /* Longest port stylesheet, in bytes. */
 #define SL_UI_MAX_STYLESHEET 65536
 
-/* The port's RCSS, after sonarlib's stylesheet and the tokens, so a rule of the port's wins a tie; NULL or ""
-   clears it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT for one RmlUi reports a fault in, the sheet before kept.
-   The ids and classes a port's sheet may name are listed in platform.md (Settings); anything else is sonarlib's
-   to change. */
+/* The port's RCSS, after sonarlib's stylesheet and the tokens, so a rule of the port's wins a tie; NULL or "" clears
+   it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT for one RmlUi reports a fault in, the sheet before kept. A port's
+   sheet may name the ids sheet, rail, brand, brand-mark, brand-name, page, page-title, page-lede, page-body, details
+   and foot; the classes compact (on #sheet), plain (on body, with the effects off), nav, current, navlabel, section,
+   rows, row, focus, locked, tag, btn, toggle, seg, sel, slider, field and cost-*; and what its markup pages write.
+   Anything else is sonarlib's to change. */
 SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
 
 /* sl_ui_open_desc.flags */

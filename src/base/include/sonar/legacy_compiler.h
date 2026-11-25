@@ -1,13 +1,13 @@
-/* CodeWarrior's extensions and intrinsics on GCC and Clang, for game code built as a port (porting-model.md, Types
-   and compiler rules). sonar::legacy includes this header before each of a port's game units, so the game's code
-   keeps the console compiler's spellings and the matching build keeps its own meaning for them.
+/* CodeWarrior's extensions and intrinsics on GCC and Clang, for game code built as a port. sonar::legacy includes
+   this header before each of a port's game units, so the game's code keeps the console compiler's spellings and the
+   matching build keeps its own meaning for them.
 
    - __declspec(section "...") is dropped, since the host places the data; __declspec(weak) is the host's weak; any
      other __declspec is a compile error that names it.
    - __fabs, __frsqrte and __fres give the console's bits through sonar/legacy_fp.h.
    - The integer intrinsics give the console's results: __abs(INT_MIN) is INT_MIN and __cntlzw(0) is 32.
    - __lhbrx keeps what the code that uses it means, a swap of a value's bytes. Code that uses it to read data in the
-     console's byte order needs a Portability edit instead.
+     console's byte order needs a portability edit to the game's code instead.
    - __dcbt, a cache hint, does nothing; __sync is a full fence.
 
    __MWERKS__ is not defined, so code that tests it takes its other branch. Valid C11 and C++20. */

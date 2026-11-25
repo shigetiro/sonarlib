@@ -1,7 +1,7 @@
-/* JSystem's J2D on the kit (rendering.md, Retained models): the port, orthographic projection, quads and lines of
-   J2DGrafContext and J2DOrthoGraph, recorded as core's views and frame meshes with two materials of the kit's own,
-   for any JSystem game. A port's seam file, which substitutes J2DGrafContext.cpp and J2DOrthoGraph.cpp, keeps J2D's
-   arithmetic and members and hands the kit what GX was handed; the game's code calls no kit (porting-model.md).
+/* JSystem's J2D on the kit: the port, orthographic projection, quads and lines of J2DGrafContext and J2DOrthoGraph,
+   recorded as core's views and frame meshes with two materials of the kit's own, for any JSystem game. A port's seam
+   file, which substitutes J2DGrafContext.cpp and J2DOrthoGraph.cpp, keeps J2D's arithmetic and members and hands the
+   kit what GX was handed; the game's code calls no kit.
 
    One object holds J2D's current port, one for all of J2D's contexts: the last any context set, as GX's state is.
    Each draw appends a view of its own to the frame, after what the frame holds: the main target, an identity view
@@ -12,13 +12,12 @@
    The fill rule: a quad in a view that spans the frame's width (sl_view_spans_width), whose corners, through the
    position matrix, the projection and the viewport, make an axis-aligned rectangle that, clipped to the viewport,
    covers every pixel center of the frame, is a fade or a clear. Its view and draw are anchored SL_ANCHOR_STRETCH and
-   the view is not SL_VIEW_2D, so it covers a wider display (rendering.md, Logical coordinates, resolution and
-   widescreen).
+   the view is not SL_VIEW_2D, so it covers a wider display.
    The materials draw the vertex color with no cull, no depth test or write and no lighting; a blend applies to the
    target's alpha as to its color. They write it as the game's target keeps it, the output create takes: for
    SL_COMBINER_OUTPUT_RGBA8 they are plain materials, and for RGBA6 and RGBA6_DITHER each has a combiner of one stage
-   that passes the vertex color and alpha at that output (rendering.md, Exact tier). A port reads the output where
-   the game sets its pixel format and dither. A line is one pixel of the main target wide, as core's lines are.
+   that passes the vertex color and alpha at that output. A port reads the output where the game sets its pixel format
+   and dither. A line is one pixel of the main target wide, as core's lines are.
    The object also draws JUTResFont's glyphs (jsys/font.h) under the same port. Glyphs are held in an open run and
    recorded when it closes: a quad or lines closes it before its own view, so the frame keeps their order, and
    whoever records into the frame by other means calls sl_jsys_j2d_flush first. Every frame ends with

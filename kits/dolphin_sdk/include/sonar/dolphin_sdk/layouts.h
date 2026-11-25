@@ -1,5 +1,5 @@
-/* The host layouts of the SDK's structures the glue reads or writes (decisions.md D53), in the SDK's field order
-   with pointers and callbacks at the host's width. A port checks its decompilation's declarations against them with
+/* The host layouts of the SDK's structures the glue reads or writes, in the SDK's field order with pointers and
+   callbacks at the host's width. A port checks its decompilation's declarations against them with
    sonar/dolphin_sdk/layout_check.h. Each library's are in its own section. */
 #ifndef SONAR_DOLPHIN_SDK_LAYOUTS_H
 #define SONAR_DOLPHIN_SDK_LAYOUTS_H

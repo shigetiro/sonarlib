@@ -45,7 +45,7 @@ SL_API sl_result sl_dump_write(const sl_dump_desc* desc);
 SL_API sl_result sl_dump_request(const sl_dump_desc* desc);
 
 /* Requests still waiting. Any thread. */
-SL_API uint32_t sl_dump_pending(void);
+SL_API uint32_t sl_dump_get_pending(void);
 
 SL_EXTERN_C_END
 

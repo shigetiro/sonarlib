@@ -144,7 +144,7 @@ typedef struct sl_setting_info {
     sl_setting_type type;
     sl_setting_apply apply;
     uint32_t flags;
-    uint32_t choice_count; /* CHOICE: the number of names; see sl_settings_choice_name */
+    uint32_t choice_count; /* CHOICE: the number of names; see sl_settings_get_choice_name */
     /* INT and FLOAT: the inclusive range; an unbounded one is INT64_MIN to INT64_MAX, or -HUGE_VAL to HUGE_VAL. */
     int64_t min_int;
     int64_t max_int;
@@ -162,12 +162,12 @@ typedef struct sl_setting_info {
 SL_API sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info);
 /* A CHOICE setting's index-th name as the file spells it, valid until sl_shutdown; NULL for any other setting or
    an index out of range. Any thread. */
-SL_API const char* sl_settings_choice_name(sl_setting setting, uint32_t index);
+SL_API const char* sl_settings_get_choice_name(sl_setting setting, uint32_t index);
 
 /* How the overlay presents a setting, as its descriptor gave it. Any thread. */
 /* A CHOICE setting's index-th label, valid until sl_shutdown; NULL when its descriptor gave none, for any other
    setting or an index out of range. */
-SL_API const char* sl_settings_choice_label(sl_setting setting, uint32_t index);
+SL_API const char* sl_settings_get_choice_label(sl_setting setting, uint32_t index);
 /* What it costs the GPU: a CHOICE setting's index-th choice's when its descriptor gave choice_costs and index is
    in range, otherwise its gpu_cost. SL_SETTING_COST_UNKNOWN for an invalid handle. */
 SL_API sl_setting_cost sl_settings_get_cost(sl_setting setting, uint32_t index);

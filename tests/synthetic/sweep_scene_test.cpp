@@ -35,7 +35,7 @@ constexpr float pi = 3.14159265358979f;
 // The scene's events, by tick.
 constexpr uint32_t spawn_tick = 10;         // body 5 first appears
 constexpr uint32_t teleport_tick = 20;      // body 0 jumps back, sl_xform_snap
-constexpr uint32_t cut_tick = 30;           // the world camera jumps back, sl_camera_cut
+constexpr uint32_t cut_tick = 30;           // the world camera jumps back, sl_view_snap
 constexpr uint32_t slow_tick = 40;          // three retraces a tick from the next tick: 20 Hz
 constexpr uint32_t flag_teleport_tick = 50; // body 1 jumps back, SL_XF_SNAP
 constexpr uint32_t jump_tick = 60;          // body 2 jumps ahead past snap_distance, unmarked
@@ -301,7 +301,7 @@ void record(Run& run, const sl_tick_info& info) {
         view[v] = sl_frame_view(frame, &desc);
     }
     if (info.index == cut_tick)
-        CHECK_EQ(sl_camera_cut(frame, view[0]), SL_OK);
+        CHECK_EQ(sl_view_snap(frame, view[0]), SL_OK);
     if (info.index == load_tick)
         sl_frame_snap_all(frame);
     const auto draw = [&](uint32_t slot, uint64_t id, const Body& b, uint32_t v, uint32_t flags) {

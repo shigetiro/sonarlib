@@ -99,9 +99,9 @@ std::vector<Call> calls;
 std::vector<Call> attaches;
 std::vector<Call> detaches;
 
-void on_done(int32_t chan, int32_t result) { calls.push_back({chan, result, sl_os_irq_active() != 0}); }
-void on_attach(int32_t chan, int32_t result) { attaches.push_back({chan, result, sl_os_irq_active() != 0}); }
-void on_detach(int32_t chan, int32_t result) { detaches.push_back({chan, result, sl_os_irq_active() != 0}); }
+void on_done(int32_t chan, int32_t result) { calls.push_back({chan, result, sl_os_is_irq_active() != 0}); }
+void on_attach(int32_t chan, int32_t result) { attaches.push_back({chan, result, sl_os_is_irq_active() != 0}); }
+void on_detach(int32_t chan, int32_t result) { detaches.push_back({chan, result, sl_os_is_irq_active() != 0}); }
 
 // Core os run deterministically with the test's thread a game thread, fs without a user mount (so user:saves cannot
 // hold cards and the glue keeps them in memory), and a disc of game GCSE, maker 8P, mounted as the glue's. With
@@ -466,7 +466,7 @@ TEST_CASE("the disk ID, the serial number and the unique code") {
     CHECK_EQ(CARDGetSerialNo(0, &serial), NOCARD);
     CHECK_EQ(CARDGetUniqueCode(0, &unique), NOCARD);
     console.set_seconds(7);
-    const uint64_t formatted = sl_os_ticks();
+    const uint64_t formatted = sl_os_get_ticks();
     console.mount(0, "card-a");
     CHECK_EQ(CARDGetSerialNo(0, &serial), READY);
     CHECK_EQ(serial, serial_of("card-a", formatted));
@@ -475,7 +475,7 @@ TEST_CASE("the disk ID, the serial number and the unique code") {
 
     // A new format, a new serial; the unique code stays the card's.
     console.set_seconds(9);
-    const uint64_t reformatted = sl_os_ticks();
+    const uint64_t reformatted = sl_os_get_ticks();
     CHECK_EQ(CARDFormatAsync(0, nullptr), READY);
     sl_os_irq_dispatch();
     CHECK_EQ(CARDGetSerialNo(0, &serial), READY);
@@ -548,7 +548,7 @@ TEST_CASE("results before init, for a bad channel and with no card") {
 
 TEST_CASE("the card kit started by the port") {
     Console console("port", true);
-    const uint64_t inserted = sl_os_ticks();
+    const uint64_t inserted = sl_os_get_ticks();
     const sl_memcard_card_desc desc{"port-card", 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     CARDInit();

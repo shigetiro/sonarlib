@@ -447,7 +447,7 @@ SL_API void sl_input_update(void);
 /* ---- Main side: ports and settings ------------------------------------------------------------------------- */
 
 /* The device's port, or SL_INPUT_PORT_NONE. Main thread. */
-SL_API uint32_t sl_input_device_port(sl_input_device device);
+SL_API uint32_t sl_input_device_get_port(sl_input_device device);
 /* Devices assigned to `port`. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
 
@@ -459,11 +459,11 @@ SL_API uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_bin
 SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count,
                                             uint64_t time_ns);
 /* Writes up to `capacity` of the port's bindings and returns how many it has. Main thread. */
-SL_API uint32_t sl_input_port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
+SL_API uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
 
 /* The port's rumble strength, from 0 (off) to 1 (full, the default), which sl_input_settings_bind sets. Any
    thread. */
-SL_API float sl_input_port_rumble_strength(uint32_t port);
+SL_API float sl_input_port_get_rumble_strength(uint32_t port);
 
 /* Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
    shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
@@ -495,7 +495,7 @@ SL_API sl_result sl_input_read(uint32_t port, sl_input_view view, sl_input_state
    side. */
 SL_API sl_result sl_input_gc_read(uint32_t port, sl_input_view view, sl_input_gc_pad* out);
 /* Nonzero while the port is connected in the view. Game side. */
-SL_API int sl_input_port_connected(uint32_t port, sl_input_view view);
+SL_API int sl_input_port_is_connected(uint32_t port, sl_input_view view);
 
 /* ---- Game side: rumble ------------------------------------------------------------------------------------- */
 
@@ -604,7 +604,7 @@ SL_API sl_result sl_input_replay_start(const void* data, size_t size);
 /* Ends a replay early. Game side, or the main thread while the runtime is stopped. */
 SL_API void sl_input_replay_stop(void);
 /* Nonzero while replaying. Game side. */
-SL_API int sl_input_replay_active(void);
+SL_API int sl_input_replay_is_active(void);
 
 SL_EXTERN_C_END
 

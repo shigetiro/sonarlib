@@ -445,10 +445,10 @@ TEST_CASE("a requested dump is written at its tick's boundary") {
     REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
     const sl_dump_desc late{"dumps:tick5.sldump", 5};
     REQUIRE_EQ(sl_dump_request(&late), SL_OK);
-    CHECK_EQ(sl_dump_pending(), uint32_t{2});
+    CHECK_EQ(sl_dump_get_pending(), uint32_t{2});
     for (int i = 0; i < 3; ++i)
         REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
-    CHECK_EQ(sl_dump_pending(), uint32_t{1});
+    CHECK_EQ(sl_dump_get_pending(), uint32_t{1});
     const std::string dump = read_host(session.host("sub/tick3.sldump"));
     REQUIRE(dump.size() >= dump_header_size);
     CHECK(std::memcmp(dump.data(), dump_magic, sizeof dump_magic) == 0);
@@ -468,7 +468,7 @@ TEST_CASE("a requested dump is written at its tick's boundary") {
     }
     const sl_dump_desc full{"dumps:full.sldump", 200};
     CHECK_EQ(sl_dump_request(&full), SL_ERROR_BUSY);
-    CHECK_EQ(sl_dump_pending(), uint32_t{SL_DUMP_MAX_REQUESTS});
+    CHECK_EQ(sl_dump_get_pending(), uint32_t{SL_DUMP_MAX_REQUESTS});
 
     // A dump written between ticks records the tick in progress.
     const sl_dump_desc now{"dumps:now.sldump", 0};
@@ -480,7 +480,7 @@ TEST_CASE("a requested dump is written at its tick's boundary") {
 
     sl_runtime_stop();
     sl_shutdown();
-    CHECK_EQ(sl_dump_pending(), uint32_t{0});
+    CHECK_EQ(sl_dump_get_pending(), uint32_t{0});
     REQUIRE_EQ(sl_init(nullptr), SL_OK); // for the session's own shutdown
 }
 

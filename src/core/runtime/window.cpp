@@ -600,7 +600,8 @@ bool preset_value(uint32_t level, const char* key, sl_setting setting, const sl_
             continue;
         if (change.choice) {
             for (uint32_t i = 0; info.type == SL_SETTING_CHOICE && i < info.choice_count; ++i)
-                if (const char* name = sl_settings_choice_name(setting, i); name && !std::strcmp(name, change.choice))
+                if (const char* name = sl_settings_get_choice_name(setting, i);
+                    name && !std::strcmp(name, change.choice))
                     *out = i;
         } else if (info.type == SL_SETTING_BOOL ||
                    (info.type == SL_SETTING_INT && change.value >= info.min_int && change.value <= info.max_int)) {
@@ -627,7 +628,7 @@ bool preset_matches(uint32_t level) {
 bool override_text(char (&out)[128], const char* key, sl_setting setting, const sl_setting_info& info, int64_t value) {
     int written;
     if (info.type == SL_SETTING_CHOICE) {
-        const char* const name = sl_settings_choice_name(setting, static_cast<uint32_t>(value));
+        const char* const name = sl_settings_get_choice_name(setting, static_cast<uint32_t>(value));
         if (!name)
             return false;
         written = std::snprintf(out, sizeof out, "%s=%s", key, name);
@@ -643,7 +644,8 @@ bool override_text(char (&out)[128], const char* key, sl_setting setting, const 
 // is not in it and for a setting that is not registered. A port that registered the setting first may list fewer
 // modes, or list them in another order.
 uint32_t read_choice(sl_setting setting, const char* const* names, uint32_t count) {
-    const char* const name = setting.id ? sl_settings_choice_name(setting, sl_settings_get_choice(setting)) : nullptr;
+    const char* const name =
+        setting.id ? sl_settings_get_choice_name(setting, sl_settings_get_choice(setting)) : nullptr;
     for (uint32_t i = 0; name && i < count; ++i)
         if (!std::strcmp(name, names[i]))
             return i;
@@ -1426,7 +1428,7 @@ void WindowSystem::choose_preset() {
     sl_setting_info info{};
     if (preset_writing_ || !preset.id || sl_settings_get_info(preset, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
         return;
-    const uint32_t level = preset_level(sl_settings_choice_name(preset, static_cast<uint32_t>(info.target_int)));
+    const uint32_t level = preset_level(sl_settings_get_choice_name(preset, static_cast<uint32_t>(info.target_int)));
     if (level >= preset_custom)
         return;
     // Its settings are set together, and a setting a port registered to apply at once runs its watch meanwhile: the
@@ -1469,7 +1471,7 @@ void WindowSystem::follow_preset() {
     // By name, in the preset's own list, which a port that registered it first may shorten or reorder.
     uint32_t matched = info.choice_count, custom = info.choice_count;
     for (uint32_t i = 0; i < info.choice_count && matched == info.choice_count; ++i) {
-        const uint32_t level = preset_level(sl_settings_choice_name(preset, i));
+        const uint32_t level = preset_level(sl_settings_get_choice_name(preset, i));
         if (level == preset_custom)
             custom = i;
         else if (level < preset_custom && preset_matches(level))
@@ -1657,9 +1659,9 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =
-            dynamic_resolution_
-                ? Pacer::frame_ns(w->pacer.plan(), w->refresh, interpolates(window) ? sl_rate{0, 0} : sl_clock_rate())
-                : 0;
+            dynamic_resolution_ ? Pacer::frame_ns(w->pacer.plan(), w->refresh,
+                                                  interpolates(window) ? sl_rate{0, 0} : sl_clock_get_rate())
+                                : 0;
         followed_.format = w->swapchain.attached() ? w->swapchain.format() : gpu::Format::invalid;
         following_ = true;
         if (followed_.width && followed_.height)

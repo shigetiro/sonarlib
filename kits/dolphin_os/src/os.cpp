@@ -389,7 +389,7 @@ extern "C" sl_os_queue sl_dolphin_os_queue_handle(const sl_dolphin_os_message_qu
 
 extern "C" int sl_dolphin_os_thread_bind_current(void* thread, int32_t priority) {
     const sl_os_thread self = sl_os_thread_current();
-    if (!self.id || sl_os_irq_active() || !in_range(priority)) {
+    if (!self.id || sl_os_is_irq_active() || !in_range(priority)) {
         SL_ERROR("dolphin_os", "binding the default thread: not a game thread, or priority %d",
                  static_cast<int>(priority));
         return 0;
@@ -535,7 +535,7 @@ extern "C" void sl_dolphin_os_thread_cancel(void* thread) {
         (*found)->started = true;
         s = {(*found)->handle, true, (*found)->detached};
     }
-    const bool self = sl_os_thread_current().id == s.handle.id && !sl_os_irq_active();
+    const bool self = sl_os_thread_current().id == s.handle.id && !sl_os_is_irq_active();
     sl_os_thread_cancel(s.handle);
     if (s.detached && !self)
         end_binding(thread, s.handle);
@@ -754,8 +754,8 @@ extern "C" int sl_dolphin_os_restore_interrupts(int enabled) {
     return !was_disabled;
 }
 
-extern "C" int64_t sl_dolphin_os_get_time(void) { return static_cast<int64_t>(sl_os_ticks()); }
-extern "C" uint32_t sl_dolphin_os_get_tick(void) { return static_cast<uint32_t>(sl_os_ticks()); }
+extern "C" int64_t sl_dolphin_os_get_time(void) { return static_cast<int64_t>(sl_os_get_ticks()); }
+extern "C" uint32_t sl_dolphin_os_get_tick(void) { return static_cast<uint32_t>(sl_os_get_ticks()); }
 extern "C" uint32_t sl_dolphin_os_bus_clock(void) { return sl_os_time_base_hz() * 4u; }
 
 // ---- System settings

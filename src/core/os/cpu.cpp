@@ -743,7 +743,7 @@ int sl_os_irq_enable(void) {
     return 0;
 }
 
-int sl_os_irq_active(void) { return tls_irq ? 1 : 0; }
+int sl_os_is_irq_active(void) { return tls_irq ? 1 : 0; }
 
 sl_result sl_os_irq_dispatch(void) {
     Cpu* c = cpu();
@@ -940,7 +940,7 @@ uint64_t sl_os_alarm_due(sl_os_alarm handle) {
 
 // ---- Time base --------------------------------------------------------------------------------------------
 
-uint64_t sl_os_ticks(void) {
+uint64_t sl_os_get_ticks(void) {
     Cpu* c = cpu();
     if (!c)
         return 0;

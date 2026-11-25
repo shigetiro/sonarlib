@@ -226,7 +226,7 @@ SL_API int sl_dolphin_os_restore_interrupts(int enabled);
 
 /* ---- Time base ------------------------------------------------------------------------------------------- */
 
-/* OSGetTime: the time base (sl_os_ticks). OSGetTick: its low 32 bits. Game thread or interrupt context. */
+/* OSGetTime: the time base (sl_os_get_ticks). OSGetTick: its low 32 bits. Game thread or interrupt context. */
 SL_API int64_t sl_dolphin_os_get_time(void);
 SL_API uint32_t sl_dolphin_os_get_tick(void);
 

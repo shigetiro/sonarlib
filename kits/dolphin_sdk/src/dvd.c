@@ -579,7 +579,7 @@ static void disc_interrupt(void* user) {
 
 /* In deterministic mode, a point where the disc's interrupt runs, on a game thread that may take it. */
 static void dispatch_point(void) {
-    if (!sl_os_is_deterministic() || sl_os_irq_active() || sl_os_thread_current().id == 0)
+    if (!sl_os_is_deterministic() || sl_os_is_irq_active() || sl_os_thread_current().id == 0)
         return;
     (void)sl_os_irq_dispatch();
 }

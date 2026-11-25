@@ -244,7 +244,7 @@ void sl_ui_write_section(sl_ui_writer* writer, const char* title) {
     w->first = true;
 }
 
-void sl_ui_write_section_end(sl_ui_writer* writer) {
+void sl_ui_write_section_close(sl_ui_writer* writer) {
     sl_ui_writer* w = usable(writer);
     if (w)
         w->in_leaf = false;

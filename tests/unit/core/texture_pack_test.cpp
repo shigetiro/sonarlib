@@ -286,7 +286,7 @@ class Packs {
         fs.user_root = root.c_str();
         fs.io_threads = 1;
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
-        sl_log_console(0);
+        sl_log_set_console(0);
         sl_log_set_level("render", SL_LOG_INFO);
         sink_ = sl_log_add_sink(&Lines::sink, &lines);
         REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
@@ -295,7 +295,7 @@ class Packs {
         sl_shutdown();
         sl_log_remove_sink(sink_);
         sl_log_set_level("render", SL_LOG_DEFAULT);
-        sl_log_console(1);
+        sl_log_set_console(1);
     }
     Packs(const Packs&) = delete;
     Packs& operator=(const Packs&) = delete;

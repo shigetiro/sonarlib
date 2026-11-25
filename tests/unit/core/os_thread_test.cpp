@@ -103,7 +103,7 @@ TEST_CASE("a message readies a higher-priority receiver, which runs at the next 
         std::thread outside([&] { sl_os_queue_send(r.queue, as_message(2), SL_OS_NOBLOCK); });
         outside.join();
         log.add(102);
-        (void)sl_os_ticks(); // a handoff point
+        (void)sl_os_get_ticks(); // a handoff point
         log.add(103);
         sl_os_queue_send(r.queue, as_message(0), SL_OS_BLOCK);
         CHECK(log.equals({100, 1, 101, 102, 2, 103, 0}));
@@ -122,7 +122,7 @@ struct IrqSend {
 void irq_send(void* user) {
     auto* s = static_cast<IrqSend*>(user);
     s->log->add(50);
-    s->log->add(sl_os_irq_active());
+    s->log->add(sl_os_is_irq_active());
     s->log->add(sl_os_queue_send(s->queue, as_message(7), SL_OS_NOBLOCK) == SL_OK ? 1 : -1);
 }
 
@@ -146,11 +146,11 @@ TEST_CASE("deterministic mode: an interrupt's message preempts the interrupted t
         sl_os_thread_start(receiver);
         log.add(100);
         CHECK_EQ(sl_os_irq_raise(irq), SL_OK); // deterministic: not delivered until the fixed point
-        (void)sl_os_ticks();
+        (void)sl_os_get_ticks();
         log.add(101);
         CHECK_EQ(sl_os_irq_dispatch(), SL_OK);
         log.add(102);
-        CHECK_EQ(sl_os_irq_active(), 0);
+        CHECK_EQ(sl_os_is_irq_active(), 0);
         sl_os_queue_send(r.queue, as_message(0), SL_OS_BLOCK);
         CHECK(log.equals({100, 101, 50, 1, 1, 7, 102, 0}));
         finish(receiver);
@@ -564,7 +564,7 @@ TEST_CASE("normal mode: os delivers a raise when idle, or at the holder's next h
         Attach main_thread(0);
         std::thread outside([&] { sl_os_irq_raise(irq); });
         outside.join();
-        (void)sl_os_ticks();
+        (void)sl_os_get_ticks();
         CHECK_EQ(raised.runs.load(), 2);
         CHECK(!raised.on_service.load());
     }
@@ -601,7 +601,7 @@ void* spin(void* arg) {
     s->running.store(true);
     while (!s->stop.load()) {
         if (s->handoffs)
-            (void)sl_os_ticks();
+            (void)sl_os_get_ticks();
     }
     return nullptr;
 }
@@ -615,7 +615,7 @@ void count_holds(void* user, const sl_log_record* record) {
 int holds_reported(bool handoffs) {
     int reports = 0;
     const int sink = sl_log_add_sink(count_holds, &reports);
-    sl_log_console(0);
+    sl_log_set_console(0);
     Spin s;
     s.handoffs = handoffs;
     const sl_os_thread t = make_thread(spin, &s, 1, "spinner");
@@ -629,7 +629,7 @@ int holds_reported(bool handoffs) {
     s.stop.store(true);
     finish(t);
     sonar::os::check_token_hold(); // the token is free
-    sl_log_console(1);
+    sl_log_set_console(1);
     sl_log_remove_sink(sink);
     return reports;
 }

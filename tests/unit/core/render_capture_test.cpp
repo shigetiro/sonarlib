@@ -45,7 +45,7 @@ class Library {
 class Capture {
   public:
     explicit Capture(sl_capture* capture = nullptr) : capture_(capture) {}
-    ~Capture() { sl_capture_free(capture_); }
+    ~Capture() { sl_capture_destroy(capture_); }
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
 
@@ -525,7 +525,7 @@ TEST_CASE("captures name their first difference by field, triangle, vertex and i
         Copy b(*a.get());
         b.triangles.push_back(b.triangles.back());
         const sl_capture_difference diff = compare(a.get(), b.get(), 0);
-        CHECK_EQ(diff.field, SL_CAPTURE_COUNT);
+        CHECK_EQ(diff.field, SL_CAPTURE_COUNTS_DIFFER);
         CHECK_EQ(diff.triangle, 2u);
         CHECK_EQ(diff.vertex, 0u);
         CHECK_EQ(diff.draw[0], UINT32_MAX);
@@ -537,7 +537,7 @@ TEST_CASE("captures name their first difference by field, triangle, vertex and i
         CHECK_EQ(same.field, SL_CAPTURE_SAME);
         CHECK_EQ(same.draw[0], 0u);
         const sl_capture_difference diff = compare(a.get(), nullptr, 0);
-        CHECK_EQ(diff.field, SL_CAPTURE_COUNT);
+        CHECK_EQ(diff.field, SL_CAPTURE_COUNTS_DIFFER);
         CHECK_EQ(diff.triangle, 0u);
         CHECK_EQ(diff.draw[0], 0u);
         CHECK_EQ(diff.draw[1], UINT32_MAX);
@@ -921,5 +921,5 @@ TEST_CASE("captures are built only with the flag, taken once, and change no fram
     const Capture last(sl_capture_take());
     REQUIRE(last.get());
     CHECK_EQ(last->serial, 3u);
-    sl_capture_free(nullptr);
+    sl_capture_destroy(nullptr);
 }

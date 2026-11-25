@@ -313,7 +313,7 @@ TEST_CASE("gx front end: a lit, generated and textured GX scene captures as its 
     CHECK_EQ(sl_capture_compare(a, b, &tolerance, &diff), 1);
     CHECK_EQ(diff.field, SL_CAPTURE_SAME);
     CHECK_EQ(diff.triangle, 0u);
-    sl_capture_free(a);
-    sl_capture_free(b);
+    sl_capture_destroy(a);
+    sl_capture_destroy(b);
     sl_gxf_destroy(gxf);
 }

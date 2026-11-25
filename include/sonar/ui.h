@@ -275,7 +275,7 @@ SL_API void sl_ui_write_text(sl_ui_writer* writer, const char* text);
 SL_API void sl_ui_write_markup(sl_ui_writer* writer, const char* rml);
 /* A section in the sheet's look, its header (NULL: none) and its box of rows, until its end. */
 SL_API void sl_ui_write_section(sl_ui_writer* writer, const char* title);
-SL_API void sl_ui_write_section_end(sl_ui_writer* writer);
+SL_API void sl_ui_write_section_close(sl_ui_writer* writer);
 /* The setting's row, as on a declarative page, with its rules; nothing while it is not registered. */
 SL_API void sl_ui_write_setting(sl_ui_writer* writer, const char* key);
 /* Rows of the page's own, stops the keys and gamepad move to. act gets a button's id and value; a toggle's id and

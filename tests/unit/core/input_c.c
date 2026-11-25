@@ -27,8 +27,9 @@ int sl_test_input_c(void) {
         .time_ns = 5, .type = SL_INPUT_EVENT_GAMEPAD_BUTTON, .code = SL_INPUT_GAMEPAD_SOUTH, .value = 1};
     sl_input_event tilt = {
         .time_ns = 6, .type = SL_INPUT_EVENT_GAMEPAD_AXIS, .code = SL_INPUT_GAMEPAD_LEFT_X, .value = 32767};
-    int ok = sl_input_is_initialized() && sl_input_port_count() == 2 && pad.id != 0 && sl_input_device_port(pad) == 0 &&
-             sl_input_device_event(pad, &press) == SL_OK && sl_input_device_event(pad, &tilt) == SL_OK;
+    int ok = sl_input_is_initialized() && sl_input_port_count() == 2 && pad.id != 0 &&
+             sl_input_device_get_port(pad) == 0 && sl_input_device_event(pad, &press) == SL_OK &&
+             sl_input_device_event(pad, &tilt) == SL_OK;
     sl_input_update();
     sl_input_begin_tick(10);
     sl_input_gc_pad gc;

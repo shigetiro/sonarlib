@@ -1943,7 +1943,7 @@ struct PortPage {
         sl_ui_write_field(w, "name", "Name", p.text.c_str());
         sl_ui_write_setting(w, "port.flag");
         sl_ui_write_setting(w, "port.unknown"); // nothing while it isn't registered
-        sl_ui_write_section_end(w);
+        sl_ui_write_section_close(w);
         sl_ui_write_open(w, "div", "notes", "note");
         sl_ui_write_leaf(w, "p", "line", "lede");
         sl_ui_write_text(w, p.lede_text.c_str());

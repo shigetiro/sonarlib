@@ -35,7 +35,7 @@ struct Completion {
 };
 
 void record(void* user, uint32_t slot, int32_t result) {
-    static_cast<std::vector<Completion>*>(user)->push_back({slot, result, sl_os_irq_active() != 0});
+    static_cast<std::vector<Completion>*>(user)->push_back({slot, result, sl_os_is_irq_active() != 0});
 }
 
 // A call made on a thread that is not a game thread, where a busy slot is no dispatch point.
@@ -1250,7 +1250,7 @@ void capture_card(void* user, const sl_log_record* record) {
 struct Slots {
     Slots(const char* default_a, const char* default_b, int32_t deterministic = 1) {
         sink = sl_log_add_sink(capture_card, &warnings);
-        sl_log_console(0);
+        sl_log_set_console(0);
         sl_init_desc init{};
         init.log_level = SL_LOG_OFF;
         initialized = sl_init(&init) == SL_OK;
@@ -1282,7 +1282,7 @@ struct Slots {
         sl_shutdown();
         sl_log_set_level("card", SL_LOG_DEFAULT);
         sl_log_remove_sink(sink);
-        sl_log_console(1);
+        sl_log_set_console(1);
     }
     Slots(const Slots&) = delete;
     Slots& operator=(const Slots&) = delete;

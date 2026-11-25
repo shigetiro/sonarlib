@@ -100,6 +100,6 @@ sl_result sl_dump_request(const sl_dump_desc* desc) {
     return SL_OK;
 }
 
-uint32_t sl_dump_pending(void) { return requests.pending.load(std::memory_order_acquire); }
+uint32_t sl_dump_get_pending(void) { return requests.pending.load(std::memory_order_acquire); }
 
 } // extern "C"

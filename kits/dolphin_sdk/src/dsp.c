@@ -250,7 +250,7 @@ static void deliver(void) {
     }
     /* Deterministic mode delivers where the DSP answered, as normal mode does at that handoff, so a game spinning
        until a task's callback has run sees it run. */
-    if (sl_os_is_deterministic() && !sl_os_irq_active() && sl_os_thread_current().id != 0)
+    if (sl_os_is_deterministic() && !sl_os_is_irq_active() && sl_os_thread_current().id != 0)
         (void)sl_os_irq_dispatch();
 }
 

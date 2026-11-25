@@ -504,7 +504,7 @@ SL_API sl_result sl_xform_snap(sl_frame* frame, uint64_t id);
 SL_API sl_result sl_owner_snap(sl_frame* frame, uint64_t owner);
 /* The view's camera jumped: its camera, and every transform and frame mesh its draws use, show this frame
    unblended. Game thread. */
-SL_API sl_result sl_camera_cut(sl_frame* frame, sl_view view);
+SL_API sl_result sl_view_snap(sl_frame* frame, sl_view view);
 /* Nothing in this frame blends, cameras included: a scene load. Game thread. */
 SL_API void sl_frame_snap_all(sl_frame* frame);
 /* The owner is gone, and a new one may take its ids: in the next frame submitted, no transform, frame mesh or

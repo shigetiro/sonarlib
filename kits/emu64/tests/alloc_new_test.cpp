@@ -26,7 +26,7 @@ thread_local bool in_kit = false;
 std::atomic<int> calls{0};
 
 void count() {
-    if (in_kit && !sl_mem_host_scope())
+    if (in_kit && !sl_mem_is_in_host_scope())
         ++calls;
 }
 

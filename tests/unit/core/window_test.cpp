@@ -387,7 +387,7 @@ TEST_CASE("window: a frame's time is on the runtime's clock") {
     // waited, within one tick of it.
     rd.paced = 1;
     REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
-    const uint64_t tick_ns = sl_rate_period_ns(sl_clock_rate()) + 1;
+    const uint64_t tick_ns = sl_rate_period_ns(sl_clock_get_rate()) + 1;
     for (int i = 0; i < 5; ++i) {
         REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
         const uint64_t now = sl_runtime_time_ns();
@@ -741,7 +741,7 @@ sl_input_gc_pad gc_pad() {
 // shows whether it saw a key they leave out, and a press and release within one pump show as the tick's edges.
 void bind_button(sl_input_source_kind kind, uint32_t code, uint32_t bit) {
     sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
-    const uint32_t count = sl_input_port_bindings(0, bindings, SL_INPUT_MAX_BINDINGS);
+    const uint32_t count = sl_input_port_get_bindings(0, bindings, SL_INPUT_MAX_BINDINGS);
     REQUIRE(count < SL_INPUT_MAX_BINDINGS);
     bindings[count] = sl_input_binding{};
     bindings[count].control = SL_INPUT_CONTROL_BUTTON(bit);
@@ -1167,10 +1167,10 @@ class Refusals {
   public:
     explicit Refusals(const char* module = "platform", const char* text = "cannot go fullscreen")
         : filter_{module, text, 0, 0}, sink_(sl_log_add_sink(on_record, &filter_)) {
-        sl_log_console(0);
+        sl_log_set_console(0);
     }
     ~Refusals() {
-        sl_log_console(1);
+        sl_log_set_console(1);
         sl_log_remove_sink(sink_);
     }
     Refusals(const Refusals&) = delete;
@@ -1494,7 +1494,7 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
         return setting;
     };
     const auto label = [](sl_setting setting, uint32_t index) {
-        const char* text = sl_settings_choice_label(setting, index);
+        const char* text = sl_settings_get_choice_label(setting, index);
         return std::string(text ? text : "(null)");
     };
 
@@ -1545,7 +1545,7 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     // The system menu's settings give no cost and no presentation.
     const sl_setting mode = find("sonar.video.mode");
     CHECK_EQ(sl_settings_get_cost(mode, 0), SL_SETTING_COST_UNKNOWN);
-    CHECK(sl_settings_choice_label(mode, 0) == nullptr);
+    CHECK(sl_settings_get_choice_label(mode, 0) == nullptr);
 
     sl_window_destroy(window);
     sl_window_shutdown();
@@ -1760,7 +1760,7 @@ TEST_CASE("window: the interpolation setting") {
     rd.deterministic = 1;
     REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
     REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
-    const uint64_t at = sl_runtime_time_ns() + sl_rate_period_ns(sl_clock_rate()) / 4;
+    const uint64_t at = sl_runtime_time_ns() + sl_rate_period_ns(sl_clock_get_rate()) / 4;
     const float clock = static_cast<float>(sl_clock_alpha(at));
     REQUIRE(clock > 0.0f);
     REQUIRE(clock < 1.0f);
@@ -2174,7 +2174,7 @@ TEST_CASE("window: the picture settings") {
         CHECK_EQ(std::strcmp(info.help, help), 0);
         REQUIRE_EQ(info.choice_count, count);
         for (uint32_t i = 0; i < count; ++i)
-            CHECK_EQ(std::strcmp(sl_settings_choice_name(setting, i), names[i]), 0);
+            CHECK_EQ(std::strcmp(sl_settings_get_choice_name(setting, i), names[i]), 0);
         CHECK_EQ(sl_settings_get_choice(setting), 0u);
         return setting;
     };
@@ -2381,7 +2381,7 @@ TEST_CASE("window: the msaa setting") {
              0);
     REQUIRE_EQ(info.choice_count, 4u);
     for (uint32_t i = 0; i < 4; ++i)
-        CHECK_EQ(std::strcmp(sl_settings_choice_name(msaa, i), names[i]), 0);
+        CHECK_EQ(std::strcmp(sl_settings_get_choice_name(msaa, i), names[i]), 0);
     CHECK_EQ(sl_settings_get_choice(msaa), 0u);
 
     // What the bound window's frames record of it for the GPU sink: one sample by default, and a change by the next
@@ -2573,7 +2573,7 @@ TEST_CASE("window: the texture settings") {
     const uint32_t samples[] = {0, 2, 4, 8, 16};
     REQUIRE_EQ(anisotropy_info.choice_count, 5u);
     for (uint32_t i = 0; i < 5; ++i)
-        CHECK_EQ(std::strcmp(sl_settings_choice_name(anisotropy, i), names[i]), 0);
+        CHECK_EQ(std::strcmp(sl_settings_get_choice_name(anisotropy, i), names[i]), 0);
     CHECK_EQ(bias_info.min_int, int64_t{-200});
     CHECK_EQ(bias_info.max_int, int64_t{200});
     CHECK_EQ(sl_settings_get_bool(packs), 0);
@@ -2783,7 +2783,7 @@ TEST_CASE("window: the shadows setting") {
     const char* const names[] = {"off", "low", "medium", "high"};
     REQUIRE_EQ(info.choice_count, 4u);
     for (uint32_t i = 0; i < 4; ++i)
-        CHECK_EQ(std::strcmp(sl_settings_choice_name(shadows, i), names[i]), 0);
+        CHECK_EQ(std::strcmp(sl_settings_get_choice_name(shadows, i), names[i]), 0);
     CHECK_EQ(sl_settings_get_choice(shadows), 0u);
 
     // What the bound window's frames record: off by default, each level by the next frame's begin.
@@ -2863,7 +2863,7 @@ TEST_CASE("window: the effect settings") {
     const char* const names[] = {"off", "faint", "subtle", "strong"};
     REQUIRE_EQ(info.choice_count, 4u);
     for (uint32_t i = 0; i < 4; ++i)
-        CHECK_EQ(std::strcmp(sl_settings_choice_name(bloom, i), names[i]), 0);
+        CHECK_EQ(std::strcmp(sl_settings_get_choice_name(bloom, i), names[i]), 0);
     REQUIRE_EQ(sl_settings_get_info(occlusion, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
@@ -2968,7 +2968,7 @@ std::string target_text(const char* key) {
     if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK)
         return "?";
     if (info.type == SL_SETTING_CHOICE)
-        return sl_settings_choice_name(setting, static_cast<uint32_t>(info.target_int));
+        return sl_settings_get_choice_name(setting, static_cast<uint32_t>(info.target_int));
     return std::to_string(info.target_int);
 }
 
@@ -3024,7 +3024,7 @@ TEST_CASE("window: the preset") {
     const char* const levels[] = {"original", "performance", "enhanced", "ultra", "custom"};
     REQUIRE_EQ(info.choice_count, 5u);
     for (uint32_t i = 0; i < 5; ++i)
-        CHECK_EQ(std::strcmp(sl_settings_choice_name(preset, i), levels[i]), 0);
+        CHECK_EQ(std::strcmp(sl_settings_get_choice_name(preset, i), levels[i]), 0);
     // Every setting at its default: original.
     CHECK_EQ(sl_settings_get_choice(preset), 0u);
     check_preset_values(preset_original);
@@ -3099,7 +3099,7 @@ TEST_CASE("window: the preset") {
     check_preset_values(ultra_but_msaa);
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.supersampling")));
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.anisotropy")));
-    CHECK_EQ(std::string(sl_settings_choice_name(preset_now, sl_settings_get_choice(preset_now))), "custom");
+    CHECK_EQ(std::string(sl_settings_get_choice_name(preset_now, sl_settings_get_choice(preset_now))), "custom");
     windows = sonar::window_system();
     REQUIRE(windows != nullptr);
     present_frame(overridden);

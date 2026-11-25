@@ -51,7 +51,7 @@ int sl_test_os_c(void) {
     sl_os_alarm_destroy(alarm);
 
     sl_os_calendar today;
-    sl_os_ticks_to_calendar(sl_os_ticks(), &today);
+    sl_os_ticks_to_calendar(sl_os_get_ticks(), &today);
     failures += today.year == 2001 && today.month == 3 && today.day == 4 ? 0 : 1;
 
     failures += sl_mem_scale_size(48, 2, 1) == 96 ? 0 : 1;

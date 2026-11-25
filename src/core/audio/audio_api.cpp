@@ -859,7 +859,7 @@ sl_result sl_audio_set_output_gain(float gain) {
     return SL_OK;
 }
 
-float sl_audio_output_gain(void) { return audio::get_output_gain(); }
+float sl_audio_get_output_gain(void) { return audio::get_output_gain(); }
 
 sl_result sl_audio_settings_bind(void) {
     if (!sl_is_initialized())

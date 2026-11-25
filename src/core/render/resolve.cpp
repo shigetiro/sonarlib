@@ -323,7 +323,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
     if (prev &&
         snap_counts_[SL_SNAP_ROTATION] + snap_counts_[SL_SNAP_DISTANCE] + snap_counts_[SL_SNAP_DUPLICATE] +
             snap_counts_[SL_SNAP_AUTO_CUT] &&
-        sl_log_enabled("render", SL_LOG_DEBUG))
+        sl_log_is_enabled("render", SL_LOG_DEBUG))
         log_unexplained(cur);
 
     // Views match by id, or by their place among the frame's views when both have none and are alike. A scene load

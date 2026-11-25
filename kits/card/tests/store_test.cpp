@@ -121,7 +121,7 @@ void capture_card(void* user, const sl_log_record* record) {
 struct Game {
     explicit Game(const char* name, const char* slot_a = nullptr) {
         sink = sl_log_add_sink(capture_card, &warnings);
-        sl_log_console(0);
+        sl_log_set_console(0);
         sl_init_desc init{};
         init.log_level = SL_LOG_OFF;
         REQUIRE_EQ(sl_init(&init), SL_OK);
@@ -147,7 +147,7 @@ struct Game {
         sl_shutdown();
         sl_log_set_level("card", SL_LOG_DEFAULT);
         sl_log_remove_sink(sink);
-        sl_log_console(1);
+        sl_log_set_console(1);
     }
     Game(const Game&) = delete;
     Game& operator=(const Game&) = delete;

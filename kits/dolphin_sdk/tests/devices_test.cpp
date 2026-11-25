@@ -253,7 +253,7 @@ void on_transfer(int32_t chan, uint32_t status, void*) {
     g_si.transfer_chan = chan;
     g_si.transfer_status = status;
     g_si.transfers++;
-    g_si.transfer_in_interrupt = sl_os_irq_active() != 0;
+    g_si.transfer_in_interrupt = sl_os_is_irq_active() != 0;
 }
 void handler_a(int16_t, void*) {}
 void handler_b(int16_t, void*) {}
@@ -275,7 +275,7 @@ ArqSeen g_arq;
 
 void on_arq(uintptr_t request) {
     if (g_arq.count < 8) {
-        g_arq.in_interrupt[g_arq.count] = sl_os_irq_active() != 0;
+        g_arq.in_interrupt[g_arq.count] = sl_os_is_irq_active() != 0;
         g_arq.requests[g_arq.count++] = request;
     }
 }
@@ -291,7 +291,7 @@ struct AiSeen {
 AiSeen g_ai;
 
 void on_ai_dma() {
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         g_ai.outside_interrupt++;
     g_ai.callbacks++;
     AIInitDMA(reinterpret_cast<uintptr_t>(g_blocks[g_ai.callbacks % 2]), sizeof g_blocks[0]);
@@ -363,7 +363,7 @@ struct TaskSeen {
 TaskSeen g_tasks;
 
 void task_event(char kind) {
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         g_tasks.outside_interrupt++;
     if (g_tasks.count < 15)
         g_tasks.order[g_tasks.count++] = kind;

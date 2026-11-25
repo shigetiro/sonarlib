@@ -682,8 +682,8 @@ TEST_CASE("the C API runs the tick boundary's work") {
     CHECK_EQ(sl_runtime_start(&desc), SL_ERROR_ALREADY_INITIALIZED);
     CHECK_EQ(sl_runtime_time_ns(), uint64_t{0});
     REQUIRE_EQ(sl_clock_set_retraces_per_tick(3), SL_OK);
-    CHECK(sl_rate_equal(sl_clock_rate(), ntsc_20hz));
-    CHECK(sl_rate_equal(sl_clock_video_rate(), ntsc));
+    CHECK(sl_rate_equal(sl_clock_get_rate(), ntsc_20hz));
+    CHECK(sl_rate_equal(sl_clock_get_video_rate(), ntsc));
     CHECK_EQ(sl_clock_set_retraces_per_tick(0), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_clock_set_rate({0, 0}), SL_ERROR_INVALID_ARGUMENT);
 

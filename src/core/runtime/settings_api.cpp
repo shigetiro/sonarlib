@@ -315,14 +315,14 @@ sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info) {
     return state().settings.info(setting.id, *info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }
 
-const char* sl_settings_choice_name(sl_setting setting, uint32_t index) {
+const char* sl_settings_get_choice_name(sl_setting setting, uint32_t index) {
     if (!sl_is_initialized())
         return nullptr;
     std::lock_guard lock(state().mutex);
     return state().settings.choice_name(setting.id, index);
 }
 
-const char* sl_settings_choice_label(sl_setting setting, uint32_t index) {
+const char* sl_settings_get_choice_label(sl_setting setting, uint32_t index) {
     if (!sl_is_initialized())
         return nullptr;
     std::lock_guard lock(state().mutex);

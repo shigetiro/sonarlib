@@ -76,7 +76,7 @@ sl_log_record record(sl_log_level level, const char* message, uint64_t time_ns) 
 class Library {
   public:
     explicit Library(const char* root = nullptr, uint32_t flags = 0) {
-        sl_log_console(0);
+        sl_log_set_console(0);
         sl_init_desc desc{};
         desc.app_name = "log-test";
         desc.port_version = "1.2.3";
@@ -88,7 +88,7 @@ class Library {
     ~Library() {
         sl_fs_shutdown();
         sl_shutdown();
-        sl_log_console(1);
+        sl_log_set_console(1);
     }
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
@@ -450,7 +450,7 @@ int crash_child(const std::string& root, Crash how, volatile char* page) {
     setrlimit(RLIMIT_CORE, &no_core);
     for (int number : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
         signal(number, SIG_DFL);
-    sl_log_console(0);
+    sl_log_set_console(0);
     sl_init_desc desc{};
     desc.app_name = "crash-test";
     desc.port_version = "1.2.3";

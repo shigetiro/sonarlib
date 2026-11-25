@@ -38,7 +38,7 @@ struct Log {
                                 sl_vi_retrace_count(),
                                 sl_vi_current_frame_buffer(),
                                 sl_vi_black(),
-                                sl_os_irq_active() != 0};
+                                sl_os_is_irq_active() != 0};
     }
 };
 

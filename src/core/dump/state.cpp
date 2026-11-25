@@ -37,7 +37,7 @@ struct Registry {
     std::atomic<uint32_t> count{0};
     Entry* first = nullptr;
     Entry* last = nullptr;
-    sl_state_listener listener = nullptr;
+    sl_state_listen_fn listener = nullptr;
     void* listener_user = nullptr;
     std::atomic<uint64_t> latest{0};
 };
@@ -70,7 +70,7 @@ void state_tick_boundary(uint64_t tick) {
     }
     const uint64_t hash = sl_hash_digest(&hasher.state);
     registry.latest.store(hash, std::memory_order_release);
-    sl_state_listener listener;
+    sl_state_listen_fn listener;
     void* user;
     {
         std::lock_guard<std::mutex> lock(registry.lock);
@@ -136,7 +136,7 @@ void sl_state_hash_bytes(sl_state_hasher* hasher, const void* data, size_t size)
     sl_hash_update(&hasher->state, data, size);
 }
 
-sl_result sl_state_listen(sl_state_listener fn, void* user) {
+sl_result sl_state_listen(sl_state_listen_fn fn, void* user) {
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
     std::lock_guard<std::mutex> lock(registry.lock);
@@ -145,6 +145,6 @@ sl_result sl_state_listen(sl_state_listener fn, void* user) {
     return SL_OK;
 }
 
-uint64_t sl_state_hash(void) { return registry.latest.load(std::memory_order_acquire); }
+uint64_t sl_state_get_hash(void) { return registry.latest.load(std::memory_order_acquire); }
 
 } // extern "C"

@@ -245,11 +245,11 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     CHECK_EQ(s.connected, uint8_t{0});
     const sl_input_device_desc gamepad{SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 77, 0};
     CHECK_EQ(sl_input_device_add(&gamepad, 0).id, 0u);
-    CHECK_EQ(sl_input_device_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
+    CHECK_EQ(sl_input_device_get_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
     CHECK_EQ(sl_input_port_count(), 0u);
     CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_input_record_stop(), SL_ERROR_NOT_INITIALIZED);
-    CHECK(!sl_input_replay_active());
+    CHECK(!sl_input_replay_is_active());
     CHECK(sl_input_default_bindings(SL_INPUT_PROFILE_GAMECUBE, nullptr, 0) > 0); // data: no module needed
     sl_input_update();
     sl_input_begin_tick(1);
@@ -288,8 +288,8 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     sl_input_begin_retrace(12);
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad), SL_OK);
     CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_B});
-    CHECK(sl_input_port_connected(0, SL_INPUT_VIEW_TICK));
-    CHECK(!sl_input_port_connected(1, SL_INPUT_VIEW_TICK));
+    CHECK(sl_input_port_is_connected(0, SL_INPUT_VIEW_TICK));
+    CHECK(!sl_input_port_is_connected(1, SL_INPUT_VIEW_TICK));
 
     // Rumble runs until shutdown, which stops it.
     CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
@@ -308,7 +308,7 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     REQUIRE_EQ(sl_init(&init), SL_OK);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
     CHECK_EQ(sl_input_port_count(), 4u);
-    CHECK(!sl_input_port_connected(0, SL_INPUT_VIEW_TICK));
+    CHECK(!sl_input_port_is_connected(0, SL_INPUT_VIEW_TICK));
     sl_input_shutdown();
     sl_input_shutdown();
     CHECK(!sl_input_is_initialized());
@@ -333,10 +333,10 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     const sl_setting rumble = sl_settings_find("sonar.input.rumble");
     REQUIRE(rumble.id != 0);
     CHECK_EQ(sl_settings_get_int(rumble), int64_t{100});
-    CHECK_EQ(sl_input_port_rumble_strength(0), 1.0f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(0), 1.0f);
     REQUIRE_EQ(sl_settings_set_int(rumble, 40), SL_OK);
-    CHECK_EQ(sl_input_port_rumble_strength(0), 0.4f);
-    CHECK_EQ(sl_input_port_rumble_strength(1), 0.4f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(0), 0.4f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(1), 0.4f);
     CHECK_EQ(sl_settings_set_int(rumble, 101), SL_ERROR_INVALID_ARGUMENT);
 
     // The game's rumble runs at 40; a change to 0 stops it at the next update.
@@ -361,18 +361,18 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     other.join();
     CHECK_EQ(changed, SL_OK);
     sl_input_update();
-    CHECK_EQ(sl_input_port_rumble_strength(0), 0.7f);
-    CHECK_EQ(sl_input_port_rumble_strength(1), 0.7f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(0), 0.7f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(1), 0.7f);
     REQUIRE_EQ(backend.rumble_call_count(), 3u);
     CHECK_EQ(backend.rumble_calls()[2].intensity, 0.7f);
 
     // A restarted input starts every port at full strength; binding again sets them from the setting.
     sl_input_shutdown();
     REQUIRE_EQ(sl_input_init(&desc), SL_OK);
-    CHECK_EQ(sl_input_port_rumble_strength(0), 1.0f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(0), 1.0f);
     REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
-    CHECK_EQ(sl_input_port_rumble_strength(0), 0.7f);
-    CHECK_EQ(sl_input_port_rumble_strength(1), 0.7f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(0), 0.7f);
+    CHECK_EQ(sl_input_port_get_rumble_strength(1), 0.7f);
     sl_shutdown();
 }
 

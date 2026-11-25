@@ -18,7 +18,7 @@
    Files, under the output directory:
    - frames.tsv: one line a frame, tab-separated: its number, from 1, then each key as `<name>=<hex>`;
    - <scene>.ppm: the scene's shown rectangle as binary PPM (P6), RGB, 8 bits a channel, from the top row down, with
-     the columns a wider display adds beside it, in the main target's pixels (sl_golden_rect);
+     the columns a wider display adds beside it, in the main target's pixels (sl_goldens_rect);
    - <scene>.window.ppm, with a display only: the display's window's whole image at that frame, its pixel width by
      its pixel height, in the same format, bars and all. It is what a player's window of that size shows under the
      run's settings, the post chain's work in it (window.h, sl_window_settings_bind). It is the port's own:
@@ -35,10 +35,10 @@
 SL_EXTERN_C_BEGIN
 
 /* A key of a frame: a name and its value as the console reads it. */
-typedef struct sl_golden_key {
+typedef struct sl_goldens_key {
     const char* name;
     uint32_t value;
-} sl_golden_key;
+} sl_goldens_key;
 
 /* The part of the frame buffer the VI shows: a rectangle of the logical frame, in logical pixels from its top-left,
    inside it, at any render scale. A capture multiplies it by the render scale the main target has
@@ -52,10 +52,10 @@ typedef struct sl_golden_key {
 
    scenes.tsv keeps the rectangle as given, so above scale 1 a scene's image is larger than its line says and
    sl-capture compare refuses it: a run above scale 1 is not compared with the reference. */
-typedef struct sl_golden_rect {
+typedef struct sl_goldens_rect {
     uint32_t x, y;
     uint32_t width, height;
-} sl_golden_rect;
+} sl_goldens_rect;
 
 /* Reads the scenes file and starts the captures into out_dir, which is created when missing; frames.tsv and
    scenes.tsv are replaced. SL_ERROR_NOT_INITIALIZED while render is stopped, SL_ERROR_ALREADY_INITIALIZED while
@@ -107,7 +107,7 @@ SL_API sl_result sl_goldens_display(uint32_t width, uint32_t height);
    NULL keys with a count or a NULL name, and the capture's error: SL_ERROR_INVALID_ARGUMENT for a shown that is not
    inside the logical frame, SL_ERROR_IO for a file it cannot write. Game thread, after each sl_frame_submit and
    before the next; one thread at a time. */
-SL_API sl_result sl_goldens_frame(const sl_golden_key* keys, uint32_t count, const sl_golden_rect* shown);
+SL_API sl_result sl_goldens_frame(const sl_goldens_key* keys, uint32_t count, const sl_goldens_rect* shown);
 
 /* Does the captures sl_goldens_frame asks for until every scene is written: SL_OK then, at once when none is left.
    SL_ERROR_NOT_FOUND after sl_goldens_stop with scenes left, which it names in the log; a capture begun is finished

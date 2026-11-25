@@ -261,7 +261,7 @@ TEST_CASE("gx front end: a recorded draw's material takes its depth test's compa
     CHECK_EQ(int{capture->draws[0].material.depth_compare}, int{SL_DEPTH_LEQUAL});
     CHECK_EQ(int{capture->draws[1].material.depth_compare}, int{SL_DEPTH_LESS});
     CHECK_EQ(capture->draws[1].material.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE), 0u);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     sl_gxf_destroy(gxf);
     CHECK_EQ(stats().problems, 0u);
 }
@@ -476,8 +476,8 @@ TEST_CASE("gx front end: one front end's state, given to another, decodes the sa
     CHECK_EQ(ca->triangle_count, 2u);
     sl_capture_difference difference{};
     CHECK_EQ(sl_capture_compare(ca, cb, nullptr, &difference), 1);
-    sl_capture_free(ca);
-    sl_capture_free(cb);
+    sl_capture_destroy(ca);
+    sl_capture_destroy(cb);
     REQUIRE_EQ(sl_gxf_recorded_vertices(second, &vertices), 6u);
     REQUIRE_EQ(count, 6u);
     CHECK_EQ(std::memcmp(va.data(), vertices, sizeof(sl_gxf_vertex) * count), 0);

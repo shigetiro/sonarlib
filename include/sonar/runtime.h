@@ -139,8 +139,8 @@ SL_API sl_result sl_clock_set_rate(sl_rate rate);
 /* sl_clock_set_rate(video rate / retraces), such as 2 for a 30 Hz game. Any thread. */
 SL_API sl_result sl_clock_set_retraces_per_tick(uint32_t retraces);
 /* The rate of the next tick; zero when stopped. Any thread. */
-SL_API sl_rate sl_clock_rate(void);
-SL_API sl_rate sl_clock_video_rate(void);
+SL_API sl_rate sl_clock_get_rate(void);
+SL_API sl_rate sl_clock_get_video_rate(void);
 /* While paused nothing is due and simulation time stands still, so a wait for the next tick blocks until another
    thread calls sl_clock_resume. For focus loss: the port decides whether to pause. Any thread. */
 SL_API void sl_clock_pause(void);

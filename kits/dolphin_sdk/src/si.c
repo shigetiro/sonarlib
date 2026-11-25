@@ -121,7 +121,7 @@ static void raise_transfers_done(void) {
         }
     }
     /* Deterministic mode delivers where the transfer was asked for, as normal mode does at that handoff. */
-    if (sl_os_is_deterministic() && !sl_os_irq_active() && sl_os_thread_current().id != 0)
+    if (sl_os_is_deterministic() && !sl_os_is_irq_active() && sl_os_thread_current().id != 0)
         (void)sl_os_irq_dispatch();
 }
 

@@ -149,7 +149,7 @@ struct sl_frame {
     uint32_t normal_count = 0;    // transforms given a normal matrix (sl_xform_set_normal)
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
-    sonar::Vector<uint8_t> cut; // per view: sl_camera_cut
+    sonar::Vector<uint8_t> cut; // per view: sl_view_snap
     sonar::Vector<sonar::render::XformRecord> xforms;
     // Per transform: its normal matrix, valid where has_normal is 1, which recording it sets to 0.
     sonar::Vector<sl_mat34> normals;

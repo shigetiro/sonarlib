@@ -111,7 +111,7 @@ State& state() {
 }
 
 // A wait from interrupt context would block the thread it interrupted.
-bool in_interrupt() { return sl_os_is_started() && sl_os_irq_active(); }
+bool in_interrupt() { return sl_os_is_started() && sl_os_is_irq_active(); }
 
 bool on_game_thread() { return sl_os_is_started() && sl_os_thread_current().id != 0; }
 
@@ -326,7 +326,7 @@ sl_result run_window_loop(State& s, const sl_loop_desc& desc) {
     uint64_t frame_ns = 0; // the image waiting to be drawn; 0 while none is
     while (!s.quit.load(std::memory_order_acquire)) {
         const bool each_frame = frame_ns == 0 && !sl_clock_is_paused() && window_presents_each_frame(desc.window);
-        const uint64_t until = each_frame ? s.runtime.now() + sl_rate_period_ns(sl_clock_video_rate()) : 0;
+        const uint64_t until = each_frame ? s.runtime.now() + sl_rate_period_ns(sl_clock_get_video_rate()) : 0;
         Runtime::Tick tick;
         bool began = false;
         const sl_result result = s.runtime.wait_event(until, pump, &tick, &began);
@@ -556,9 +556,9 @@ sl_result sl_clock_set_retraces_per_tick(uint32_t retraces) {
     return sl_clock_set_rate(sl_rate_divide(video, retraces));
 }
 
-sl_rate sl_clock_rate(void) { return state().runtime.rate(); }
+sl_rate sl_clock_get_rate(void) { return state().runtime.rate(); }
 
-sl_rate sl_clock_video_rate(void) { return state().runtime.video_rate(); }
+sl_rate sl_clock_get_video_rate(void) { return state().runtime.video_rate(); }
 
 void sl_clock_pause(void) { state().runtime.pause(); }
 

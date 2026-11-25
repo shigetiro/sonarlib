@@ -943,7 +943,7 @@ int compare_captures(const sl_capture* a, const sl_capture* b, const sl_capture_
     sl_capture_field field = SL_CAPTURE_SAME;
     if (!a || !b) {
         if (a || b) {
-            field = SL_CAPTURE_COUNT;
+            field = SL_CAPTURE_COUNTS_DIFFER;
             diff.draw[0] = draw_of(a, 0);
             diff.draw[1] = draw_of(b, 0);
         }
@@ -957,7 +957,7 @@ int compare_captures(const sl_capture* a, const sl_capture* b, const sl_capture_
             field = compare_triangle(*a, *b, i, t, diff);
         }
         if (field == SL_CAPTURE_SAME && a->triangle_count != b->triangle_count) {
-            field = SL_CAPTURE_COUNT;
+            field = SL_CAPTURE_COUNTS_DIFFER;
             diff = {};
             diff.triangle = n;
             diff.draw[0] = draw_of(a, n);

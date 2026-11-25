@@ -292,7 +292,7 @@ TEST_CASE("kit jsys font: a glyph is a 2D view, a mesh of its four corners and a
     CHECK_NEAR(capture->triangles[0].v[0].clip[0], 100.0f / 320.0f - 1.0f, 1e-6f);
     CHECK_NEAR(capture->triangles[0].v[0].clip[1], 1.0f - 50.0f / 240.0f, 1e-6f);
     CHECK_NEAR(capture->triangles[0].v[0].clip[2], 0.5f, 1e-6f);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
 
     const sl_jsys_j2d_stats st = f.stats();
     CHECK_EQ(st.draws, 0u);
@@ -364,7 +364,7 @@ TEST_CASE("kit jsys font: the material is setGX's two stages at each output") {
         CHECK_EQ(c.texgen_count, 0u);
         CHECK_EQ(c.indirect_count, 0u);
         CHECK_EQ(d.texture_count, 1u);
-        sl_capture_free(capture);
+        sl_capture_destroy(capture);
         CHECK_EQ(problems(), 0u);
     }
 }

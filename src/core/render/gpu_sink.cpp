@@ -4267,7 +4267,7 @@ void GpuSink::make_specialized(uint32_t index) {
     const ShaderVariant variant = shader_variant(slot.key, special);
     if (native_hook_.lowered)
         native_hook_.lowered(native_hook_.user, special, variant);
-    if (sl_log_enabled("render", SL_LOG_DEBUG)) {
+    if (sl_log_is_enabled("render", SL_LOG_DEBUG)) {
         char text[native_text_size];
         format_native(special, variant, text);
         SL_DEBUGLOG("render", "lowering record %u: %s", unsigned{record}, text);

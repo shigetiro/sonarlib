@@ -73,9 +73,9 @@ TEST_CASE("the time base starts at the given local date and counts virtual time"
     Os os(&desc);
     uint64_t expected = 0;
     CHECK_EQ(sl_os_calendar_to_ticks(&start, &expected), SL_OK);
-    CHECK_EQ(sl_os_ticks(), expected);
+    CHECK_EQ(sl_os_get_ticks(), expected);
     sl_os_calendar now{};
-    sl_os_ticks_to_calendar(sl_os_ticks(), &now);
+    sl_os_ticks_to_calendar(sl_os_get_ticks(), &now);
     CHECK_EQ(now.year, 2004);
     CHECK_EQ(now.month, 6);
     CHECK_EQ(now.day, 15);
@@ -87,7 +87,7 @@ TEST_CASE("the time base starts at the given local date and counts virtual time"
     CHECK_EQ(now.weekday, 2); // a Tuesday
     CHECK_EQ(now.year_day, 166);
     time.advance(1'000'000'000);
-    CHECK_EQ(sl_os_ticks(), expected + SL_OS_TIME_BASE_GAMECUBE);
+    CHECK_EQ(sl_os_get_ticks(), expected + SL_OS_TIME_BASE_GAMECUBE);
 }
 
 TEST_CASE("calendar conversion round-trips and rejects dates it cannot name") {
@@ -293,24 +293,24 @@ TEST_CASE("the clock offset applies at the boundary") {
         Os os(&desc);
         REQUIRE(os.started);
         Attach attach;
-        const uint64_t at = sl_os_ticks();
+        const uint64_t at = sl_os_get_ticks();
 
         // A change from the main thread mid-tick: os's time moves at the next tick boundary, not before.
         const sl_setting offset = sl_settings_find("sonar.system.clock_offset");
         REQUIRE(offset.id != 0);
         REQUIRE_EQ(sl_settings_set_int(offset, 405000), SL_OK);
-        CHECK_EQ(sl_os_ticks(), at);
+        CHECK_EQ(sl_os_get_ticks(), at);
         sl_os_settings settings{};
         sl_os_settings_get(&settings);
         CHECK_EQ(settings.clock_offset_ticks, int64_t{0});
         sonar::settings_apply(SL_SETTING_APPLY_TICK);
-        CHECK_EQ(sl_os_ticks(), at + 405000);
+        CHECK_EQ(sl_os_get_ticks(), at + 405000);
 
         // The game's own change acts at once, and the boundary after it leaves it alone.
         REQUIRE_EQ(sl_os_set_ticks(at + 1000), SL_OK);
-        CHECK_EQ(sl_os_ticks(), at + 1000);
+        CHECK_EQ(sl_os_get_ticks(), at + 1000);
         sonar::settings_apply(SL_SETTING_APPLY_TICK);
-        CHECK_EQ(sl_os_ticks(), at + 1000);
+        CHECK_EQ(sl_os_get_ticks(), at + 1000);
         CHECK_EQ(sl_settings_get_int(offset), int64_t{1000});
     }
     sl_shutdown();

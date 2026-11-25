@@ -463,7 +463,7 @@ void sl_input_update(void) {
         input->update();
 }
 
-uint32_t sl_input_device_port(sl_input_device device) {
+uint32_t sl_input_device_get_port(sl_input_device device) {
     Use input;
     return input ? input->device_port(device) : SL_INPUT_PORT_NONE;
 }
@@ -493,12 +493,12 @@ sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bind
     return input ? input->port_set_bindings(port, bindings, count, time_ns) : SL_ERROR_NOT_INITIALIZED;
 }
 
-uint32_t sl_input_port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) {
+uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) {
     Use input;
     return input ? input->port_bindings(port, out, capacity) : 0;
 }
 
-float sl_input_port_rumble_strength(uint32_t port) {
+float sl_input_port_get_rumble_strength(uint32_t port) {
     Use input;
     return input ? input->port_rumble_strength(port) : 0.0f;
 }
@@ -553,7 +553,7 @@ sl_result sl_input_gc_read(uint32_t port, sl_input_view view, sl_input_gc_pad* o
     return SL_ERROR_NOT_INITIALIZED;
 }
 
-int sl_input_port_connected(uint32_t port, sl_input_view view) {
+int sl_input_port_is_connected(uint32_t port, sl_input_view view) {
     Use input;
     return input && input->port_connected(port, view) ? 1 : 0;
 }
@@ -669,7 +669,7 @@ void sl_input_replay_stop(void) {
         close_replay(*input);
 }
 
-int sl_input_replay_active(void) {
+int sl_input_replay_is_active(void) {
     Use input;
     return input && input->replay_active() ? 1 : 0;
 }

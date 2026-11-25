@@ -252,7 +252,7 @@ std::vector<Drawn> drawn() {
         for (uint32_t v = 0; v < tri.vertex_count; ++v)
             out[tri.draw].vertices.push_back(tri.v[v]);
     }
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     return out;
 }
 
@@ -1219,7 +1219,7 @@ TEST_CASE("kit emu64 record: each section of an instance draws with the textures
         CHECK_EQ(draw.textures[0].height, heights[d]);
     }
     CHECK(capture->draws[0].textures[0].hash != capture->draws[1].textures[0].hash);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     CHECK_EQ(problems(), 0u);
 }
 
@@ -1437,7 +1437,7 @@ TEST_CASE("kit emu64 record: each draw is labeled with its command's address, an
     REQUIRE_EQ(capture->draw_count, 4u);
     for (uint32_t d = 0; d < 4; ++d)
         CHECK_EQ(capture->draws[d].label, expected[d]);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     CHECK_EQ(problems(), 0u);
 }
 
@@ -1531,7 +1531,7 @@ std::vector<sl_capture_texture> bound_textures() {
         REQUIRE(capture->draws[d].texture_count >= 1u);
         out.push_back(capture->draws[d].textures[0]);
     }
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     return out;
 }
 

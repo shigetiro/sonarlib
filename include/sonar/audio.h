@@ -145,7 +145,7 @@ SL_API uint64_t sl_audio_frame_count(void);
    device as it opens. Any thread. */
 SL_API sl_result sl_audio_set_output_gain(float gain);
 /* The gain last set, 1 until one is. Any thread. */
-SL_API float sl_audio_output_gain(void);
+SL_API float sl_audio_get_output_gain(void);
 
 /* Registers the volume as a library setting (settings.h), so the settings file keeps it and the overlay shows it,
    on the first call, and sets the output gain from it now and at each change:

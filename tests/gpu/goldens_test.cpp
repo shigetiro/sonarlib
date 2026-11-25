@@ -150,11 +150,11 @@ struct Game {
     std::vector<sl_result> results;
     std::thread thread;
 
-    Game(const Resources& r, uint32_t count, sl_golden_rect shown, Shape shape = {}) {
+    Game(const Resources& r, uint32_t count, sl_goldens_rect shown, Shape shape = {}) {
         thread = std::thread([this, &r, count, shown, shape] {
             for (uint32_t n = 1; n <= count; ++n) {
                 submitted.push_back(submit(n, r.left, r.opaque, shape));
-                const sl_golden_key keys[] = {{"scene", n <= 4 ? 1u : 2u}, {"tick", n}};
+                const sl_goldens_key keys[] = {{"scene", n <= 4 ? 1u : 2u}, {"tick", n}};
                 results.push_back(sl_goldens_frame(keys, 2, &shown));
             }
             sl_goldens_stop();
@@ -214,7 +214,7 @@ const char* const display_scenes = "wide scene=1 tick=2\nmiddle scene=2\n";
 // "wide" is frame 2 and "middle" frame 5. With a display of width x height when width is not 0, after the overrides.
 // The scenes' PPMs are left in dir/out.
 void run(const std::filesystem::path& dir, uint32_t width, std::initializer_list<const char*> overrides,
-         sl_golden_rect shown, sl_rect cut, uint32_t height = size) {
+         sl_goldens_rect shown, sl_rect cut, uint32_t height = size) {
     const std::string scenes = write_scenes(dir, display_scenes);
     Library lib(SL_RENDER_SINK_GPU, width != 0);
     const Resources resources;
@@ -235,7 +235,7 @@ void run(const std::filesystem::path& dir, uint32_t width, std::initializer_list
 }
 
 // The scene's PPM is frame n cropped to shown: the left half's color left of x = 32, the clear's right of it.
-void check_frame(const Ppm& ppm, uint32_t n, const sl_golden_rect& shown) {
+void check_frame(const Ppm& ppm, uint32_t n, const sl_goldens_rect& shown) {
     REQUIRE_EQ(ppm.width, shown.width);
     REQUIRE_EQ(ppm.height, shown.height);
     for (uint32_t y : {0u, shown.height - 1}) {
@@ -263,7 +263,7 @@ TEST_CASE("gpu goldens: each scene is its first matching frame, read back before
     const std::string out = (dir / "out").string();
     REQUIRE_EQ(sl_goldens_open(scenes.c_str(), out.c_str()), SL_OK);
 
-    const sl_golden_rect shown = {8, 4, 48, 40};
+    const sl_goldens_rect shown = {8, 4, 48, 40};
     Game game(resources, 8, shown);
     CHECK_EQ(sl_goldens_serve(), SL_OK);
     game.join();
@@ -332,7 +332,7 @@ TEST_CASE("gpu goldens: a goldens run draws with specialized shaders") {
     // The run turns the specialized shaders on and waits for each: every frame's draw is a specialized pipeline's,
     // the first frame's too.
     REQUIRE_EQ(sl_goldens_open(scenes.c_str(), (dir / "out").string().c_str()), SL_OK);
-    const sl_golden_rect shown = {8, 4, 48, 40};
+    const sl_goldens_rect shown = {8, 4, 48, 40};
     Game game(resources, 4, shown);
     CHECK_EQ(sl_goldens_serve(), SL_OK);
     game.join();
@@ -378,7 +378,7 @@ TEST_CASE("gpu goldens: a scene never matched leaves serve at the stop with SL_E
     const Resources resources;
     const std::string out = (dir / "out").string();
     REQUIRE_EQ(sl_goldens_open(scenes.c_str(), out.c_str()), SL_OK);
-    const sl_golden_rect shown = {0, 0, size, size};
+    const sl_goldens_rect shown = {0, 0, size, size};
     Game game(resources, 4, shown);
     CHECK_EQ(sl_goldens_serve(), SL_ERROR_NOT_FOUND);
     game.join();
@@ -400,8 +400,8 @@ TEST_CASE("gpu goldens: a frame waiting for a capture not begun returns at the s
     // No serve: the frame waits for a capture that never begins until the stop, or comes after it and captures nothing.
     sl_result waited = SL_ERROR_BUSY;
     std::thread game([&] {
-        const sl_golden_key key = {"scene", 1};
-        const sl_golden_rect shown = {0, 0, size, size};
+        const sl_goldens_key key = {"scene", 1};
+        const sl_goldens_rect shown = {0, 0, size, size};
         waited = sl_goldens_frame(&key, 1, &shown);
     });
     sl_goldens_stop();
@@ -423,8 +423,8 @@ TEST_CASE("gpu goldens: open, frame and serve refuse what they cannot do") {
     const std::filesystem::path dir = case_dir("errors");
     const std::string good = write_scenes(dir, "title scene=1\n");
     const std::string out = (dir / "out").string();
-    const sl_golden_key key = {"scene", 1};
-    const sl_golden_rect shown = {0, 0, size, size};
+    const sl_goldens_key key = {"scene", 1};
+    const sl_goldens_rect shown = {0, 0, size, size};
 
     // Not open, and render stopped.
     CHECK_EQ(sl_goldens_open(good.c_str(), out.c_str()), SL_ERROR_NOT_INITIALIZED);
@@ -453,8 +453,8 @@ TEST_CASE("gpu goldens: open, frame and serve refuse what they cannot do") {
     sl_goldens_close();
 
     REQUIRE_EQ(sl_goldens_open(good.c_str(), out.c_str()), SL_OK);
-    const sl_golden_rect empty = {0, 0, 0, size};
-    const sl_golden_key unnamed = {nullptr, 1};
+    const sl_goldens_rect empty = {0, 0, 0, size};
+    const sl_goldens_key unnamed = {nullptr, 1};
     CHECK_EQ(sl_goldens_frame(&key, 1, nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_goldens_frame(&key, 1, &empty), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_goldens_frame(nullptr, 1, &shown), SL_ERROR_INVALID_ARGUMENT);
@@ -483,7 +483,7 @@ TEST_CASE("gpu goldens: open, frame and serve refuse what they cannot do") {
 TEST_CASE("gpu goldens: a display widens a capture by its added columns") {
     const std::filesystem::path plain = case_dir("display_none"), wide = case_dir("display_wide");
     // Each frame's own view is cut to the shown rectangle, so only a view of the display draws beside it.
-    const sl_golden_rect shown = {8, 4, 48, 56};
+    const sl_goldens_rect shown = {8, 4, 48, 56};
     const sl_rect cut = {8, 4, 48, 56};
     run(plain, 0, {}, shown, cut);
     run(wide, display_width, {}, shown, cut);
@@ -514,7 +514,7 @@ TEST_CASE("gpu goldens: a display widens a capture by its added columns") {
 
 TEST_CASE("gpu goldens: widescreen off in a display keeps the capture") {
     const std::filesystem::path plain = case_dir("off_none"), off = case_dir("off_display");
-    const sl_golden_rect shown = {8, 4, 48, 56};
+    const sl_goldens_rect shown = {8, 4, 48, 56};
     run(plain, 0, {}, shown, {});
     run(off, display_width, {"sonar.video.widescreen=false"}, shown, {});
     for (const char* scene : {"wide.ppm", "middle.ppm"}) {
@@ -530,7 +530,7 @@ TEST_CASE("gpu goldens: a display's render scale") {
     const std::filesystem::path dir = case_dir("display_scale");
     // At scale 2 the logical frame is 128 x 128 pixels and the display adds 64. The shown rectangle is of the logical
     // frame, as at any scale, and the capture writes twice its columns and rows.
-    const sl_golden_rect shown = {8, 4, 48, 56};
+    const sl_goldens_rect shown = {8, 4, 48, 56};
     run(dir, display_width, {"sonar.video.render_scale=2"}, shown, {8, 4, 48, 56});
     const Ppm cleared = read_ppm(dir / "out/wide.ppm");
     REQUIRE_EQ(cleared.width, 160u);
@@ -550,7 +550,7 @@ TEST_CASE("gpu goldens: a display's render scale") {
 }
 
 TEST_CASE("gpu goldens: a display's window pictures") {
-    const sl_golden_rect whole = {0, 0, size, size};
+    const sl_goldens_rect whole = {0, 0, size, size};
     struct Scene {
         const char* name;
         uint32_t frame;

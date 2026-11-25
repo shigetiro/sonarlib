@@ -57,7 +57,20 @@ The first release, 0.2.0. Earlier development was not released.
 - Renamed, with no old names kept: `sl_xform_forget` to `sl_owner_forget`, `sl_render_widening` to
   `sl_render_get_widening`, `sl_texture_pack_generation` to `sl_texture_get_pack_generation`,
   `sl_texture_names_generation` to `sl_texture_get_names_generation`, `sl_material_cache_frame` to
-  `sl_material_cache_advance` and `sl_view_wide_anchor` to `sl_view_default_anchor`.
+  `sl_material_cache_advance`, `sl_view_wide_anchor` to `sl_view_default_anchor` and `sl_camera_cut` to
+  `sl_view_snap`.
+- Getters and predicates are named `get_` and `is_`, with no old names kept: `sl_clock_rate` and
+  `sl_clock_video_rate` to `sl_clock_get_rate` and `sl_clock_get_video_rate`, `sl_settings_choice_name` and
+  `sl_settings_choice_label` to `sl_settings_get_choice_name` and `sl_settings_get_choice_label`,
+  `sl_input_device_port` to `sl_input_device_get_port`, `sl_input_port_bindings` to `sl_input_port_get_bindings`,
+  `sl_input_port_rumble_strength` to `sl_input_port_get_rumble_strength`, `sl_input_port_connected` to
+  `sl_input_port_is_connected`, `sl_input_replay_active` to `sl_input_replay_is_active`, `sl_audio_output_gain` to
+  `sl_audio_get_output_gain`, `sl_os_ticks` to `sl_os_get_ticks`, `sl_os_irq_active` to `sl_os_is_irq_active`,
+  `sl_log_enabled` to `sl_log_is_enabled` and `sl_mem_host_scope` to `sl_mem_is_in_host_scope`. `sl_log_console`
+  is `sl_log_set_console` and `sl_ui_write_section_end` is `sl_ui_write_section_close`.
+- In the `sonar/dev/` headers: `sl_state_hash` is `sl_state_get_hash`, `sl_state_listener` is `sl_state_listen_fn`,
+  `sl_dump_pending` is `sl_dump_get_pending`, `sl_capture_free` is `sl_capture_destroy`, `SL_CAPTURE_COUNT` is
+  `SL_CAPTURE_COUNTS_DIFFER`, and `sl_golden_key` and `sl_golden_rect` are `sl_goldens_key` and `sl_goldens_rect`.
 - `sl_emu64_part` is an exported function rather than an inline one.
 - `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/memcard.h`, beside the results it
   describes. `store.h` includes `memcard.h`, so its callers change nothing.

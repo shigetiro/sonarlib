@@ -625,16 +625,16 @@ TEST_CASE("settings enumerate in registration order with their descriptors") {
     REQUIRE_EQ(sl_settings_get_info(backend, &info), SL_OK);
     CHECK_EQ(info.choice_count, 4u);
     CHECK_EQ(info.target_int, int64_t{2});
-    CHECK_EQ(std::string_view(sl_settings_choice_name(backend, 3)), std::string_view("gl"));
-    CHECK(sl_settings_choice_name(backend, 4) == nullptr);
-    CHECK(sl_settings_choice_name(difficulty, 0) == nullptr);
+    CHECK_EQ(std::string_view(sl_settings_get_choice_name(backend, 3)), std::string_view("gl"));
+    CHECK(sl_settings_get_choice_name(backend, 4) == nullptr);
+    CHECK(sl_settings_get_choice_name(difficulty, 0) == nullptr);
 
     CHECK_EQ(sl_settings_get_info(sl_setting{999}, &info), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_settings_get_info(flag, nullptr), SL_ERROR_INVALID_ARGUMENT);
 }
 
 TEST_CASE("a setting's presentation registers and comes back") {
-    CHECK(sl_settings_choice_label(sl_setting{1}, 0) == nullptr);
+    CHECK(sl_settings_get_choice_label(sl_setting{1}, 0) == nullptr);
     CHECK_EQ(sl_settings_get_cost(sl_setting{1}, 0), SL_SETTING_COST_UNKNOWN);
     CHECK(sl_settings_get_unit(sl_setting{1}) == nullptr);
     CHECK(sl_settings_get_zero_label(sl_setting{1}) == nullptr);
@@ -676,8 +676,8 @@ TEST_CASE("a setting's presentation registers and comes back") {
     plain = add_choice("port.video.plain", 0);
     flag = add_bool("port.video.flag", 0);
 
-    CHECK_EQ(std::string_view(sl_settings_choice_label(choice, 2)), std::string_view("Direct3D 12"));
-    CHECK(sl_settings_choice_label(choice, 4) == nullptr);
+    CHECK_EQ(std::string_view(sl_settings_get_choice_label(choice, 2)), std::string_view("Direct3D 12"));
+    CHECK(sl_settings_get_choice_label(choice, 4) == nullptr);
     CHECK_EQ(sl_settings_get_cost(choice, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(choice, 3), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(choice, 9), SL_SETTING_COST_HEAVY); // out of range: gpu_cost
@@ -686,10 +686,10 @@ TEST_CASE("a setting's presentation registers and comes back") {
     CHECK_EQ(std::string_view(sl_settings_get_unit(number)), std::string_view(" Hz"));
     CHECK_EQ(std::string_view(sl_settings_get_zero_label(number)), std::string_view("Display"));
     CHECK_EQ(sl_settings_get_cost(number, 0), SL_SETTING_COST_LIGHT);
-    CHECK(sl_settings_choice_label(number, 0) == nullptr);
+    CHECK(sl_settings_get_choice_label(number, 0) == nullptr);
 
     // Zeroed, the presentation is none.
-    CHECK(sl_settings_choice_label(plain, 0) == nullptr);
+    CHECK(sl_settings_get_choice_label(plain, 0) == nullptr);
     CHECK_EQ(sl_settings_get_cost(plain, 0), SL_SETTING_COST_UNKNOWN);
     CHECK_EQ(std::string_view(sl_settings_get_unit(flag)), std::string_view(""));
     CHECK_EQ(std::string_view(sl_settings_get_zero_label(flag)), std::string_view(""));

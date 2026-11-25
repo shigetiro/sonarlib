@@ -224,7 +224,7 @@ TEST_CASE("kit jsys j2d: a quad is a 2D view, a frame mesh of its two triangles 
     CHECK_NEAR(capture->triangles[0].v[0].clip[1], 1.0f - 50.0f / 240.0f, 1e-6f);
     CHECK_NEAR(capture->triangles[0].v[0].clip[2], 0.5f, 1e-6f);
     CHECK_EQ(capture->triangles[0].v[0].color[0][0], 255);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
 
     const sl_jsys_j2d_stats s = f.stats();
     CHECK_EQ(s.draws, 1u);
@@ -426,7 +426,7 @@ TEST_CASE("kit jsys j2d: each blend draws in its material; an unknown one is ref
     CHECK(blend.combiner == nullptr);
     CHECK_EQ(static_cast<int>(capture->draws[1].material.blend), SL_BLEND_OPAQUE);
     CHECK_EQ(static_cast<int>(capture->draws[2].primitive), SL_PRIMITIVE_LINES);
-    sl_capture_free(capture);
+    sl_capture_destroy(capture);
     CHECK_EQ(f.stats().draws, 3u);
     CHECK_EQ(problems(), 0u);
 }
@@ -486,7 +486,7 @@ TEST_CASE("kit jsys j2d: an output that quantizes draws through one stage that p
             CHECK_EQ(c.indirect_count, 0u);
             CHECK_EQ(d.texture_count, 0u);
         }
-        sl_capture_free(capture);
+        sl_capture_destroy(capture);
         CHECK_EQ(vertices(r, 0)[0].color[3], 64);
         CHECK_EQ(problems(), 0u);
     }

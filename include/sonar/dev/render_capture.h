@@ -73,7 +73,7 @@ typedef struct sl_capture {
    next submit. Game thread. */
 SL_API sl_capture* sl_capture_take(void);
 /* Frees a capture. NULL is ignored. Any thread. */
-SL_API void sl_capture_free(sl_capture* capture);
+SL_API void sl_capture_destroy(sl_capture* capture);
 
 #define SL_CAPTURE_IGNORE_VIEWS 0x1u    /* the target, viewport and scissor of a triangle's view */
 #define SL_CAPTURE_IGNORE_MATERIAL 0x2u /* the material and combiner */
@@ -93,8 +93,8 @@ typedef struct sl_capture_tolerance {
 
 typedef enum sl_capture_field {
     SL_CAPTURE_SAME = 0,
-    SL_CAPTURE_COUNT = 1,     /* one capture ends: triangle is the shorter's count */
-    SL_CAPTURE_PRIMITIVE = 2, /* the primitive or vertex count */
+    SL_CAPTURE_COUNTS_DIFFER = 1, /* one capture ends: triangle is the shorter's count */
+    SL_CAPTURE_PRIMITIVE = 2,     /* the primitive or vertex count */
     SL_CAPTURE_VIEW = 3,
     SL_CAPTURE_MATERIAL = 4,
     SL_CAPTURE_PARAMS = 5,

@@ -162,10 +162,10 @@ TEST_CASE("a driver that does not exist fails cleanly") {
 
 TEST_CASE("the output gain reaches the device and not the mix") {
     Library library;
-    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 1.0f);
     // Set before init, it reaches the stream as the device opens; the mix is the same at any gain.
     const sl_audio_mix_stats quiet = render_square(0.25f);
-    CHECK_EQ(sl_audio_output_gain(), 0.25f); // kept across shutdown
+    CHECK_EQ(sl_audio_get_output_gain(), 0.25f); // kept across shutdown
     const sl_audio_mix_stats full = render_square(1.0f);
     CHECK(quiet.loud_frames > 0);
     CHECK_EQ(quiet.frames, full.frames);
@@ -180,11 +180,11 @@ TEST_CASE("the output gain reaches the device and not the mix") {
     CHECK_EQ(sl_audio_set_output_gain(0.5f), SL_OK);
     CHECK_EQ(sonar::platform::audio_gain(), 0.5f);
     CHECK_EQ(sl_audio_set_output_gain(std::nanf("")), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_audio_output_gain(), 0.5f);
+    CHECK_EQ(sl_audio_get_output_gain(), 0.5f);
     CHECK_EQ(sl_audio_set_output_gain(2.0f), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 1.0f);
     CHECK_EQ(sl_audio_set_output_gain(-1.0f), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 0.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 0.0f);
     CHECK_EQ(sonar::platform::audio_gain(), 0.0f);
     sl_audio_shutdown();
     REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
@@ -199,22 +199,22 @@ TEST_CASE("the volume setting's curve") {
     const sl_setting volume = sl_settings_find("sonar.audio.volume");
     REQUIRE(volume.id != 0);
     CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
-    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 1.0f);
     // The gain is the volume's square.
     REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 0.25f);
+    CHECK_EQ(sl_audio_get_output_gain(), 0.25f);
     REQUIRE_EQ(sl_settings_set_int(volume, 0), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 0.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 0.0f);
     REQUIRE_EQ(sl_settings_set_int(volume, 100), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 1.0f);
     CHECK_EQ(sl_settings_set_int(volume, 101), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_settings_set_int(volume, -1), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_audio_output_gain(), 1.0f);
+    CHECK_EQ(sl_audio_get_output_gain(), 1.0f);
 
     // Binding again sets the gain from the setting again, over one set by hand.
     REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
     REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
     REQUIRE_EQ(sl_audio_settings_bind(), SL_OK);
-    CHECK_EQ(sl_audio_output_gain(), 0.25f);
+    CHECK_EQ(sl_audio_get_output_gain(), 0.25f);
     REQUIRE_EQ(sl_audio_set_output_gain(1.0f), SL_OK);
 }

@@ -386,7 +386,7 @@ sl_result sl_owner_snap(sl_frame* frame, uint64_t owner) {
     return r ? r->owner_snap(frame, owner) : SL_ERROR_NOT_INITIALIZED;
 }
 
-sl_result sl_camera_cut(sl_frame* frame, sl_view view) {
+sl_result sl_view_snap(sl_frame* frame, sl_view view) {
     Use r;
     return r ? r->camera_cut(frame, view) : SL_ERROR_NOT_INITIALIZED;
 }
@@ -621,7 +621,7 @@ sl_capture* sl_capture_take(void) {
     return r ? r->capture_take() : nullptr;
 }
 
-void sl_capture_free(sl_capture* capture) { render::free_capture(capture); }
+void sl_capture_destroy(sl_capture* capture) { render::free_capture(capture); }
 
 int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
                        sl_capture_difference* difference) {

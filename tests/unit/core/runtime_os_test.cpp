@@ -27,9 +27,9 @@ struct Scene {
 
 void on_retrace(void* user, uint64_t retrace) {
     auto* s = static_cast<Scene*>(user);
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         ++s->wrong_context;
-    if (sl_os_ticks() - s->start_ticks != sl_os_ns_to_ticks(sl_rate_time_ns(ntsc, retrace)))
+    if (sl_os_get_ticks() - s->start_ticks != sl_os_ns_to_ticks(sl_rate_time_ns(ntsc, retrace)))
         ++s->wrong_time;
     s->log.add(1000 + static_cast<int>(retrace));
 }
@@ -67,7 +67,7 @@ void run_scene(Scene* s) {
     REQUIRE(os.started);
     {
         Attach main_thread(5);
-        s->start_ticks = sl_os_ticks();
+        s->start_ticks = sl_os_get_ticks();
         sl_runtime_desc rd{};
         rd.deterministic = 0;
         CHECK_EQ(sl_runtime_start(&rd), SL_ERROR_INVALID_ARGUMENT); // os's mode and the runtime's must match
@@ -127,7 +127,7 @@ struct Counted {
 
 void count_retrace(void* user, uint64_t retrace) {
     auto* c = static_cast<Counted*>(user);
-    if (!sl_os_irq_active() || retrace != c->runs.load())
+    if (!sl_os_is_irq_active() || retrace != c->runs.load())
         c->wrong_context.fetch_add(1);
     c->runs.fetch_add(1);
 }
@@ -235,9 +235,9 @@ struct Sleeper {
 // Logs each retrace, after the index of a tick begun since the last one.
 void sleeper_retrace(void* user, uint64_t retrace) {
     auto* s = static_cast<Sleeper*>(user);
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         ++s->wrong_context;
-    if (sl_os_ticks() - s->start_ticks != retrace_ticks(retrace))
+    if (sl_os_get_ticks() - s->start_ticks != retrace_ticks(retrace))
         ++s->wrong_time;
     const uint64_t ticks = sl_tick_count();
     if (ticks != s->ticks_seen)
@@ -264,19 +264,19 @@ void run_sleeper(Sleeper* s) {
     Os os(&od);
     REQUIRE(os.started);
     Attach main_thread(5);
-    s->start_ticks = sl_os_ticks();
+    s->start_ticks = sl_os_get_ticks();
     REQUIRE_EQ(start_runtime(), SL_OK);
     REQUIRE_EQ(sl_retrace_add_callback(sleeper_retrace, s), SL_OK);
     const sl_os_thread pad = make_thread(sleeper_pad, s, 8, "pad");
     sl_os_thread_start(pad);
     sl_os_thread_sleep(retrace_ticks(10));
     s->log.add(3000);
-    s->slept_ticks = sl_os_ticks() - s->start_ticks;
+    s->slept_ticks = sl_os_get_ticks() - s->start_ticks;
     s->slept_count = sl_retrace_count();
     sl_tick_info info{};
     CHECK_EQ(sl_tick_wait(&info), SL_OK);
     s->log.add(400 + static_cast<int>(info.index));
-    s->tick_ticks = sl_os_ticks() - s->start_ticks;
+    s->tick_ticks = sl_os_get_ticks() - s->start_ticks;
     s->tick_count = sl_retrace_count();
     sl_runtime_stop();
     finish(pad);
@@ -324,7 +324,7 @@ TEST_CASE("deterministic mode: a tick thread waiting on a queue an alarm fills w
     Os os(&od);
     REQUIRE(os.started);
     Attach main_thread(5);
-    const uint64_t start = sl_os_ticks();
+    const uint64_t start = sl_os_get_ticks();
     REQUIRE_EQ(start_runtime(), SL_OK);
     sl_os_queue queue = sl_os_queue_create(nullptr);
     sl_os_alarm_desc ad{};
@@ -336,7 +336,7 @@ TEST_CASE("deterministic mode: a tick thread waiting on a queue an alarm fills w
     CHECK_EQ(sl_os_queue_receive(queue, &message, SL_OS_BLOCK), SL_OK);
     CHECK_EQ(message, static_cast<void*>(&sent_message));
     // Retrace 4's fixed point: retraces 0 to 4 delivered, tick 1 begun at retrace 3.
-    CHECK_EQ(sl_os_ticks() - start, retrace_ticks(4));
+    CHECK_EQ(sl_os_get_ticks() - start, retrace_ticks(4));
     CHECK_EQ(sl_retrace_count(), 5u);
     CHECK_EQ(sl_tick_count(), 2u);
     sl_runtime_stop();
@@ -400,7 +400,7 @@ struct Napper {
 void* napper(void* arg) {
     auto* n = static_cast<Napper*>(arg);
     sl_os_thread_sleep(retrace_ticks(1));
-    n->woke_ticks = sl_os_ticks() - n->start_ticks;
+    n->woke_ticks = sl_os_get_ticks() - n->start_ticks;
     return nullptr;
 }
 
@@ -413,7 +413,7 @@ TEST_CASE("deterministic mode: a tick thread outside os holds time until it wait
     Os os(&od);
     REQUIRE(os.started);
     Napper n;
-    n.start_ticks = sl_os_ticks();
+    n.start_ticks = sl_os_get_ticks();
     REQUIRE_EQ(start_runtime(), SL_OK); // this host thread, not a game thread, is the tick thread
     const sl_os_thread nap = make_thread(napper, &n, 5, "napper");
     sl_os_thread_start(nap);
@@ -524,7 +524,7 @@ struct OnTime {
 
 void on_time_retrace(void* user, uint64_t retrace) {
     auto* t = static_cast<OnTime*>(user);
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         t->wrong_context.fetch_add(1);
     if (sl_runtime_time_ns() < t->start_ns + sl_rate_time_ns(ntsc, retrace))
         t->early.fetch_add(1);

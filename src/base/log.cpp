@@ -117,7 +117,7 @@ sl_log_level sl_log_get_level(const char* module) {
     return level_locked(s, module);
 }
 
-int sl_log_enabled(const char* module, sl_log_level level) {
+int sl_log_is_enabled(const char* module, sl_log_level level) {
     LogState& s = state();
     if (level >= SL_LOG_OFF)
         return 0;
@@ -147,7 +147,7 @@ void sl_log_remove_sink(int index) {
     s.sinks[static_cast<size_t>(index)] = {};
 }
 
-void sl_log_console(int enabled) {
+void sl_log_set_console(int enabled) {
     LogState& s = state();
     std::lock_guard lock(s.mutex);
     s.console = enabled != 0;

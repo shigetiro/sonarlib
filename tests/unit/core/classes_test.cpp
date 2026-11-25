@@ -123,7 +123,7 @@ class Scene {
         fs.user_root = root.c_str();
         fs.io_threads = 1;
         REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
-        sl_log_console(0);
+        sl_log_set_console(0);
         sl_log_set_level("render", SL_LOG_INFO);
         sink_ = sl_log_add_sink(&Lines::sink, &lines);
         sl_render_desc desc{};
@@ -135,7 +135,7 @@ class Scene {
         sl_shutdown();
         sl_log_remove_sink(sink_);
         sl_log_set_level("render", SL_LOG_DEFAULT);
-        sl_log_console(1);
+        sl_log_set_console(1);
     }
     Scene(const Scene&) = delete;
     Scene& operator=(const Scene&) = delete;
@@ -895,7 +895,7 @@ TEST_CASE("classes across ticks") {
         Recorder r;
         const sl_view w = r.view(world_view(camera));
         if (tick == 11)
-            REQUIRE_EQ(sl_camera_cut(r.f, w), SL_OK);
+            REQUIRE_EQ(sl_view_snap(r.f, w), SL_OK);
         const sl_xform sky[1] = {r.place(xid(30), camera, 0.0f, -10.0f)};
         const sl_xform follower[1] = {r.place(xid(31), camera, 0.0f, -10.0f)};
         const sl_xform standing[1] = {r.place(xid(32), 0.0f, 0.0f, -10.0f)};

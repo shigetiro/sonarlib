@@ -15,7 +15,7 @@ static void write_page(void* user, sl_ui_writer* writer) {
     sl_ui_write_toggle(writer, "fly", "Fly", 1);
     sl_ui_write_field(writer, "name", "Name", "Link");
     sl_ui_write_setting(writer, "sonar.system.language");
-    sl_ui_write_section_end(writer);
+    sl_ui_write_section_close(writer);
     sl_ui_write_open(writer, "div", "notes", NULL);
     sl_ui_write_leaf(writer, "p", NULL, NULL);
     sl_ui_write_text(writer, "Text");

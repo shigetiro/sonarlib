@@ -32,7 +32,7 @@ SL_API void sl_mem_free(void* ptr, size_t size, size_t align);
 SL_API void sl_mem_host_scope_begin(void);
 SL_API void sl_mem_host_scope_end(void);
 /* Nonzero while the calling thread is inside a host scope. Any thread. */
-SL_API int sl_mem_host_scope(void);
+SL_API int sl_mem_is_in_host_scope(void);
 
 SL_EXTERN_C_END
 

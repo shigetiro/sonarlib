@@ -111,7 +111,7 @@ void periodic_fired(sl_os_alarm alarm, void* user) {
     // Re-armed before the callback, from the occurrence count: never from "now", so it never drifts.
     if (sl_os_alarm_due(alarm) != p->start + p->fires * p->period)
         ++p->wrong_due;
-    if (!sl_os_irq_active())
+    if (!sl_os_is_irq_active())
         ++p->not_in_interrupt;
 }
 
@@ -166,7 +166,7 @@ struct SelfArm {
 
 void rearm_self(sl_os_alarm alarm, void* user) {
     auto* s = static_cast<SelfArm*>(user);
-    s->log->add(static_cast<int>(sl_os_ticks()));
+    s->log->add(static_cast<int>(sl_os_get_ticks()));
     if (--s->remaining > 0)
         sl_os_alarm_set_in(alarm, 5, 0);
 }
@@ -203,7 +203,7 @@ struct Sleeper {
 void* sleep_then_log(void* arg) {
     auto* s = static_cast<Sleeper*>(arg);
     sl_os_thread_sleep(s->ticks);
-    s->log->add(static_cast<int>(sl_os_ticks()));
+    s->log->add(static_cast<int>(sl_os_get_ticks()));
     return nullptr;
 }
 
@@ -235,16 +235,16 @@ TEST_CASE("setting the clock moves the time base but not pending alarms") {
     const sl_os_alarm alarm = make_alarm(log_alarm, &f);
     sl_os_alarm_set(alarm, 100, 0);
     CHECK_EQ(sl_os_set_ticks(1'000'000), SL_OK);
-    CHECK_EQ(sl_os_ticks(), uint64_t{1'000'000});
+    CHECK_EQ(sl_os_get_ticks(), uint64_t{1'000'000});
     CHECK_EQ(sl_os_alarm_due(alarm), uint64_t{1'000'100});
     sl_os_settings settings{};
     sl_os_settings_get(&settings);
     CHECK_EQ(settings.clock_offset_ticks, int64_t{1'000'000});
     os.run_to(100); // system ticks
     CHECK(log.equals({1}));
-    CHECK_EQ(sl_os_ticks(), uint64_t{1'000'100});
+    CHECK_EQ(sl_os_get_ticks(), uint64_t{1'000'100});
     sl_os_set_ticks(5); // backward
-    CHECK_EQ(sl_os_ticks(), uint64_t{5});
+    CHECK_EQ(sl_os_get_ticks(), uint64_t{5});
     sl_os_alarm_set(alarm, 10, 0); // public time: five ticks from now
     os.run_to(104);
     CHECK_EQ(log.count, 1);
@@ -279,11 +279,11 @@ TEST_CASE("normal mode: os's service thread fires alarms on the host clock") {
     Os os;
     std::atomic<int> fired{0};
     const sl_os_alarm alarm = make_alarm(flag_alarm, &fired);
-    const uint64_t start = sl_os_ticks();
+    const uint64_t start = sl_os_get_ticks();
     sl_os_alarm_set_in(alarm, sl_os_ns_to_ticks(2'000'000), 0);
     for (int i = 0; i < 5000 && fired.load() == 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     CHECK_EQ(fired.load(), 1);
-    CHECK(sl_os_ticks() - start >= sl_os_ns_to_ticks(2'000'000));
+    CHECK(sl_os_get_ticks() - start >= sl_os_ns_to_ticks(2'000'000));
     sl_os_alarm_destroy(alarm);
 }

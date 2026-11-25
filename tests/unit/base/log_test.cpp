@@ -23,10 +23,10 @@ void capture(void* user, const sl_log_record* record) {
 struct Capture {
     std::vector<Captured> records;
     int sink;
-    Capture() : sink(sl_log_add_sink(capture, &records)) { sl_log_console(0); }
+    Capture() : sink(sl_log_add_sink(capture, &records)) { sl_log_set_console(0); }
     ~Capture() {
         sl_log_remove_sink(sink);
-        sl_log_console(1);
+        sl_log_set_console(1);
         sl_log_set_level(nullptr, SL_LOG_DEFAULT);
     }
 };
@@ -68,7 +68,7 @@ TEST_CASE("module levels override the default in both directions") {
     sl_log_set_level("audio", SL_LOG_DEFAULT);
     sl_log_set_level("input", SL_LOG_DEFAULT);
     CHECK_EQ(sl_log_get_level("audio"), SL_LOG_INFO);
-    CHECK(!sl_log_enabled("input", SL_LOG_TRACE));
+    CHECK(!sl_log_is_enabled("input", SL_LOG_TRACE));
 }
 
 TEST_CASE("trailing newlines are trimmed and long messages truncate safely") {
@@ -86,5 +86,5 @@ TEST_CASE("off disables everything") {
     sl_log_set_level(nullptr, SL_LOG_OFF);
     SL_ERROR("os", "nothing");
     CHECK_EQ(c.records.size(), size_t{0});
-    CHECK(!sl_log_enabled(nullptr, SL_LOG_OFF));
+    CHECK(!sl_log_is_enabled(nullptr, SL_LOG_OFF));
 }

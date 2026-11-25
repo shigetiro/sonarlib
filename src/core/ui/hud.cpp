@@ -17,12 +17,12 @@ const char* edges(char* out, size_t size) {
     const sl_setting aa = sl_settings_find("sonar.video.antialiasing");
     if (aa.id)
         if (const uint32_t choice = sl_settings_get_choice(aa); choice != 0)
-            if (const char* label = sl_settings_choice_label(aa, choice))
+            if (const char* label = sl_settings_get_choice_label(aa, choice))
                 return label;
     const sl_setting msaa = sl_settings_find("sonar.video.msaa");
     if (msaa.id)
         if (const uint32_t choice = sl_settings_get_choice(msaa); choice != 0)
-            if (const char* label = sl_settings_choice_label(msaa, choice)) {
+            if (const char* label = sl_settings_get_choice_label(msaa, choice)) {
                 std::snprintf(out, size, "MSAA %s", label);
                 return out;
             }

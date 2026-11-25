@@ -5618,10 +5618,10 @@ class SpecialWarnings {
   public:
     SpecialWarnings(const char* first, const char* second)
         : filter_{{first, second}, {0, 0}}, sink_(sl_log_add_sink(on_record, &filter_)) {
-        sl_log_console(0);
+        sl_log_set_console(0);
     }
     ~SpecialWarnings() {
-        sl_log_console(1);
+        sl_log_set_console(1);
         sl_log_remove_sink(sink_);
     }
     SpecialWarnings(const SpecialWarnings&) = delete;

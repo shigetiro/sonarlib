@@ -186,7 +186,7 @@ TEST_CASE("a scripted recording replays to the same partitions and settings") {
         replayed.begin(session);
         REQUIRE_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
         replayed.run_to(last);
-        CHECK_EQ(sl_input_replay_active(), 1);
+        CHECK_EQ(sl_input_replay_is_active(), 1);
     }
     for (uint64_t t = 1; t <= last; ++t) {
         CHECK_AT(same(replayed.ticks[t], live.ticks[t]), "tick " + std::to_string(t));
@@ -334,7 +334,7 @@ TEST_CASE("a replay holds settings and lets them go") {
     CHECK_EQ(session.get(), int64_t{4}); // the recording's, over the default
     REQUIRE_EQ(sl_settings_set_int(session.speed, 5), SL_OK);
     uint64_t tick = 1;
-    while (sl_input_replay_active()) {
+    while (sl_input_replay_is_active()) {
         CHECK_AT(session.get() == 4, "tick " + std::to_string(tick)); // the player's 5 waits
         tick = wait_tick();
         REQUIRE(tick < 20);
@@ -388,7 +388,7 @@ TEST_CASE("a replayed game's system settings change os and store nothing") {
     CHECK(progressive_scan()); // from the recording
     CHECK_EQ(clock_offset(), int64_t{1000});
     uint64_t tick = 2;
-    while (sl_input_replay_active()) {
+    while (sl_input_replay_is_active()) {
         tick = wait_tick();
         REQUIRE(tick < 20);
     }
@@ -466,7 +466,7 @@ TEST_CASE("a package mismatch is refused") {
         start_fs();
         const sl_mount other = mount_package(0x2222);
         CHECK_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_ERROR_VERSION_MISMATCH);
-        CHECK_EQ(sl_input_replay_active(), 0);
+        CHECK_EQ(sl_input_replay_is_active(), 0);
         REQUIRE_EQ(sonar::fs::global_file_system().unmount(other), SL_OK);
         CHECK_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_ERROR_VERSION_MISMATCH); // none
         mount_package(0x1111);

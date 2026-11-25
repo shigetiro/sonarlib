@@ -79,7 +79,7 @@ uint64_t hash_of_all() {
 struct Call {
     uint64_t tick;
     uint64_t hash;
-    uint64_t latest; // sl_state_hash() inside the listener
+    uint64_t latest; // sl_state_get_hash() inside the listener
 };
 
 // Records each call; at tick `change_at` it also changes the counter, as a listener may change the game's state.
@@ -89,7 +89,7 @@ struct Listener {
 
     static void record(uint64_t tick, uint64_t hash, void* user) {
         Listener& self = *static_cast<Listener*>(user);
-        self.calls.push_back({tick, hash, sl_state_hash()});
+        self.calls.push_back({tick, hash, sl_state_get_hash()});
         if (tick == self.change_at)
             ++counter;
     }
@@ -121,7 +121,7 @@ void wait_ticks(int count) {
         REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
 }
 
-// Every call's tick follows the one before from tick 0, and sl_state_hash() inside it gave its hash.
+// Every call's tick follows the one before from tick 0, and sl_state_get_hash() inside it gave its hash.
 void check_calls(const Listener& listener) {
     for (size_t i = 0; i < listener.calls.size(); ++i) {
         CHECK_EQ(listener.calls[i].tick, uint64_t{i});
@@ -139,22 +139,22 @@ TEST_CASE("entries of bytes and of a function hash as XXH3 does over what they a
     REQUIRE_EQ(sl_state_add(&counter_entry), SL_OK);
     REQUIRE_EQ(sl_state_add(&table_entry), SL_OK);
     REQUIRE_EQ(sl_state_add(&actor_entry), SL_OK);
-    CHECK_EQ(sl_state_hash(), uint64_t{0});
+    CHECK_EQ(sl_state_get_hash(), uint64_t{0});
     start();
     const uint64_t first = hash_of_all();
-    CHECK_EQ(sl_state_hash(), first);
+    CHECK_EQ(sl_state_get_hash(), first);
 
     // The actor's link is left out, its health is not.
     actor.next = &actor;
     wait_ticks(1);
-    CHECK_EQ(sl_state_hash(), first);
+    CHECK_EQ(sl_state_get_hash(), first);
     actor.hp = 29;
     wait_ticks(1);
-    CHECK(sl_state_hash() != first);
-    CHECK_EQ(sl_state_hash(), hash_of_all());
+    CHECK(sl_state_get_hash() != first);
+    CHECK_EQ(sl_state_get_hash(), hash_of_all());
 
     // Each failure adds nothing, so the hash stays as it is.
-    const uint64_t kept = sl_state_hash();
+    const uint64_t kept = sl_state_get_hash();
     CHECK_EQ(sl_state_add(nullptr), SL_ERROR_INVALID_ARGUMENT);
     const sl_state_desc no_name{nullptr, &counter, sizeof counter, nullptr, nullptr};
     CHECK_EQ(sl_state_add(&no_name), SL_ERROR_INVALID_ARGUMENT);
@@ -166,7 +166,7 @@ TEST_CASE("entries of bytes and of a function hash as XXH3 does over what they a
     const sl_state_desc empty{"empty", &counter, 0, nullptr, nullptr};
     CHECK_EQ(sl_state_add(&empty), SL_ERROR_INVALID_ARGUMENT);
     wait_ticks(1);
-    CHECK_EQ(sl_state_hash(), kept);
+    CHECK_EQ(sl_state_get_hash(), kept);
 }
 
 TEST_CASE("the listener gets each boundary's tick and hash, and a new entry counts from the next boundary") {
@@ -191,8 +191,8 @@ TEST_CASE("the listener gets each boundary's tick and hash, and a new entry coun
     counter = 2;
     wait_ticks(2);
     CHECK_EQ(listener.calls.size(), size_t{4});
-    CHECK_EQ(sl_state_hash(), hash_of({{&counter, sizeof counter}, {table, sizeof table}}));
-    CHECK(sl_state_hash() != listener.calls[3].hash);
+    CHECK_EQ(sl_state_get_hash(), hash_of({{&counter, sizeof counter}, {table, sizeof table}}));
+    CHECK(sl_state_get_hash() != listener.calls[3].hash);
 }
 
 TEST_CASE("a change the listener makes at a tick leaves that tick's hash and changes the hash from the next") {
@@ -222,7 +222,7 @@ TEST_CASE("with nothing added the listener is never called and the hash is 0") {
     start();
     wait_ticks(3);
     CHECK(listener.calls.empty());
-    CHECK_EQ(sl_state_hash(), uint64_t{0});
+    CHECK_EQ(sl_state_get_hash(), uint64_t{0});
 }
 
 TEST_CASE("shutdown forgets the entries and the listener") {
@@ -237,15 +237,15 @@ TEST_CASE("shutdown forgets the entries and the listener") {
         wait_ticks(1);
         CHECK_EQ(listener.calls.size(), size_t{2});
     }
-    CHECK_EQ(sl_state_hash(), uint64_t{0});
+    CHECK_EQ(sl_state_get_hash(), uint64_t{0});
 
     Library library;
-    CHECK_EQ(sl_state_hash(), uint64_t{0});
+    CHECK_EQ(sl_state_get_hash(), uint64_t{0});
     REQUIRE_EQ(sl_state_add(&actor_entry), SL_OK);
     start();
     wait_ticks(1);
     CHECK_EQ(listener.calls.size(), size_t{2});
-    CHECK_EQ(sl_state_hash(),
+    CHECK_EQ(sl_state_get_hash(),
              hash_of({{&actor.id, sizeof actor.id}, {&actor.x, sizeof actor.x}, {&actor.hp, sizeof actor.hp}}));
     CHECK_EQ(sl_state_add(&counter_entry), SL_OK);
 }

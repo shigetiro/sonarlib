@@ -128,7 +128,7 @@ Kit& kit() {
 bool has_store() { return kit().desc.store.id != 0; }
 
 // The time that dates an entry, in seconds from 2000, read before the lock.
-uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_ticks() / sl_os_time_base_hz()); }
+uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_get_ticks() / sl_os_time_base_hz()); }
 
 uint32_t data_blocks(const Slot& s) { return sonar::card::data_blocks(s.header.size_mbits); }
 
@@ -396,7 +396,7 @@ void raise_completion(bool raise) {
 // call that finds the slot busy first delivers os's pending interrupts, so its completion's callback runs where
 // normal mode ran it, at the raise. With interrupts disabled the dispatch delivers nothing and the slot stays busy.
 void deliver_if_busy(uint32_t slot) {
-    if (!sl_os_is_deterministic() || sl_os_irq_active() || sl_os_thread_current().id == 0)
+    if (!sl_os_is_deterministic() || sl_os_is_irq_active() || sl_os_thread_current().id == 0)
         return;
     {
         Kit& k = kit();
@@ -566,7 +566,7 @@ void deliver(void*) {
     }
     bool marked[SL_MEMCARD_SLOTS] = {};
     Delivery detached[SL_MEMCARD_SLOTS];
-    const uint64_t now = sl_os_ticks(); // a card put in may be formatted
+    const uint64_t now = sl_os_get_ticks(); // a card put in may be formatted
     {
         std::lock_guard<std::mutex> lock(k.m);
         for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot) {
@@ -633,7 +633,7 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
     // The time and the interrupt, before the lock: a card put in may be formatted.
-    const uint64_t now = sl_os_ticks();
+    const uint64_t now = sl_os_get_ticks();
     sl_os_irq_desc irq_desc{};
     irq_desc.fn = deliver;
     irq_desc.name = "memory card";
@@ -697,7 +697,7 @@ sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
     const uint16_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
     if (!valid_mbits(mbits))
         return SL_ERROR_INVALID_ARGUMENT;
-    const uint64_t now = sl_os_ticks(); // the card may be formatted
+    const uint64_t now = sl_os_get_ticks(); // the card may be formatted
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started)
         return SL_ERROR_NOT_INITIALIZED;
@@ -856,7 +856,7 @@ int32_t sl_memcard_check(uint32_t slot, sl_memcard_callback callback, void* user
 }
 
 int32_t sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user) {
-    const uint64_t now = sl_os_ticks();
+    const uint64_t now = sl_os_get_ticks();
     return run(slot, callback, user, [now](Slot& s, bool*) -> int32_t {
         if (has_store()) {
             sonar::Vector<uint32_t> file_slots;

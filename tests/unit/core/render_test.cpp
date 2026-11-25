@@ -427,7 +427,7 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(sl_xform_snap(f, SL_ID(1, 0)), SL_OK);
     CHECK_EQ(sl_xform_snap(f, SL_ID(1, 1)), SL_ERROR_BUSY); // overflow 5
     CHECK_EQ(sl_xform_snap(f, 0), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_camera_cut(f, sl_view{5}), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_view_snap(f, sl_view{5}), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_owner_forget(3), SL_OK);
     CHECK_EQ(sl_owner_forget(4), SL_ERROR_BUSY); // overflow 6
 
@@ -1467,7 +1467,7 @@ TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's vie
         d.texture_xform_count = 1;
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         if (cut)
-            CHECK_EQ(sl_camera_cut(f, view), SL_OK);
+            CHECK_EQ(sl_view_snap(f, view), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     };
     record(0.0f, false);
@@ -1606,7 +1606,7 @@ TEST_CASE("the debug log names an unexplained snap") {
                 static_cast<Lines*>(user)->lines.emplace_back(record->message);
         }
     } lines;
-    sl_log_console(0);
+    sl_log_set_console(0);
     const int sink = sl_log_add_sink(&Lines::sink, &lines);
     REQUIRE(sink < SL_LOG_MAX_SINKS);
     const sl_mesh mesh = make_mesh();
@@ -1638,7 +1638,7 @@ TEST_CASE("the debug log names an unexplained snap") {
     CHECK_EQ(lines.lines.size(), 1u);
     sl_log_remove_sink(sink);
     sl_log_set_level("render", SL_LOG_DEFAULT);
-    sl_log_console(1);
+    sl_log_set_console(1);
 }
 
 TEST_CASE("a transform scaled to nothing turns with its pair") {
@@ -1854,7 +1854,7 @@ TEST_CASE("a light blends with its transform by id, and snaps with a cut of its 
         d.light_count = 1;
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         if (cut)
-            CHECK_EQ(sl_camera_cut(f, view), SL_OK);
+            CHECK_EQ(sl_view_snap(f, view), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     };
     record(0.0f, false);
@@ -2708,7 +2708,7 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
         CHECK_EQ(sl_frame_draw(f, main_view, &main_draw), SL_OK);
         CHECK_EQ(sl_frame_draw(f, other, &other_draw), SL_OK);
         if (cut)
-            CHECK_EQ(sl_camera_cut(f, other), SL_OK);
+            CHECK_EQ(sl_view_snap(f, other), SL_OK);
         if (snap_everything)
             sl_frame_snap_all(f);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
@@ -3364,7 +3364,7 @@ TEST_CASE("each present has every view's last shown camera, matched as views mat
         vd.id = 9;
         const sl_view nine = sl_frame_view(f, &vd);
         if (cut)
-            CHECK_EQ(sl_camera_cut(f, nine), SL_OK);
+            CHECK_EQ(sl_view_snap(f, nine), SL_OK);
         if (i != 0) {
             vd.id = 0;
             (void)sl_frame_view(f, &vd);
@@ -3532,7 +3532,7 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
         }
         if (second) {
             CHECK_EQ(sl_xform_snap(f, snapped), SL_OK);
-            CHECK_EQ(sl_camera_cut(f, other), SL_OK);
+            CHECK_EQ(sl_view_snap(f, other), SL_OK);
         }
         if (snap_everything)
             sl_frame_snap_all(f);

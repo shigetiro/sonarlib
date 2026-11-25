@@ -54,7 +54,7 @@ struct Goldens {
     uint32_t left = 0;         // scenes not written
     bool pending = false, taken = false, done = false;
     uint64_t request_frame = 0;
-    sl_golden_rect request_shown{};
+    sl_goldens_rect request_shown{};
     Vector<uint32_t> request_scenes; // indices into scenes, reserved for every scene at open
     sl_result request_result = SL_OK;
 
@@ -201,7 +201,7 @@ sl_result parse_scenes(Goldens& g, std::string_view text) {
 }
 
 // Whether the frame's keys hold every value the scene gives.
-bool matches(const Goldens& g, const Scene& scene, const sl_golden_key* keys, uint32_t count) {
+bool matches(const Goldens& g, const Scene& scene, const sl_goldens_key* keys, uint32_t count) {
     for (uint32_t k = 0; k < scene.key_count; ++k) {
         const SceneKey& want = g.keys[scene.first_key + k];
         bool found = false;
@@ -240,7 +240,7 @@ sl_result create_file(fs::HostFile& file, const Goldens& g, std::string_view nam
 }
 
 // Appends frame's line to frames.tsv. The game thread.
-sl_result write_frame_line(Goldens& g, uint64_t frame, const sl_golden_key* keys, uint32_t count) {
+sl_result write_frame_line(Goldens& g, uint64_t frame, const sl_goldens_key* keys, uint32_t count) {
     String& line = g.line;
     line.clear();
     bool ok = append_format(line, "%llu", static_cast<unsigned long long>(frame));
@@ -321,7 +321,7 @@ sl_result capture_window(Goldens& g, uint64_t frame, const uint32_t* scenes, siz
 
 // Presents the frame submitted last at alpha 1, reads it back, and writes each scene of the request, then with a
 // display each scene's window picture. The main thread, while the game thread waits.
-sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const uint32_t* scenes, size_t count) {
+sl_result capture(Goldens& g, uint64_t frame, const sl_goldens_rect& shown, const uint32_t* scenes, size_t count) {
     // The display's frame: the video settings apply, and the present makes the target the display asks for.
     if (g.display.id)
         (void)sl_window_frame_begin(g.display);
@@ -521,7 +521,7 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     // And its shadows, read by their chosen name as the window reads them: off for a name that is none of them.
     const sl_setting shadows = sl_settings_find("sonar.video.shadows");
     const char* const shadows_name =
-        shadows.id ? sl_settings_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;
+        shadows.id ? sl_settings_get_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;
     constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
     for (uint32_t i = 0; shadows_name && i < std::size(shadows_names); ++i)
         if (!std::strcmp(shadows_name, shadows_names[i]))
@@ -530,7 +530,7 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     return SL_OK;
 }
 
-sl_result sl_goldens_frame(const sl_golden_key* keys, uint32_t count, const sl_golden_rect* shown) {
+sl_result sl_goldens_frame(const sl_goldens_key* keys, uint32_t count, const sl_goldens_rect* shown) {
     Goldens& g = goldens();
     std::unique_lock lock(g.mutex);
     if (!g.open)
@@ -593,7 +593,7 @@ sl_result sl_goldens_serve(void) {
         if (g.pending && !g.taken) {
             g.taken = true;
             const uint64_t frame = g.request_frame;
-            const sl_golden_rect shown = g.request_shown;
+            const sl_goldens_rect shown = g.request_shown;
             // The game thread leaves the request alone until it is done.
             lock.unlock();
             const sl_result result = capture(g, frame, shown, g.request_scenes.data(), g.request_scenes.size());

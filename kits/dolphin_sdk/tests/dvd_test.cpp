@@ -148,7 +148,7 @@ Completion completions[4];
 void record(int32_t result, sl_dolphin_sdk_dvd_file_info* file_info, Completion& c) {
     c.calls++;
     c.result = result;
-    c.in_interrupt = sl_os_irq_active();
+    c.in_interrupt = sl_os_is_irq_active();
     c.file = file_info;
 }
 

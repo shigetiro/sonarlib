@@ -167,18 +167,18 @@ TEST_CASE("the system allocator called directly never calls operator new or dele
 }
 
 TEST_CASE("host scopes nest on the calling thread only") {
-    CHECK_EQ(sl_mem_host_scope(), 0);
+    CHECK_EQ(sl_mem_is_in_host_scope(), 0);
     sl_mem_host_scope_end(); // without a begin: nothing
-    CHECK_EQ(sl_mem_host_scope(), 0);
+    CHECK_EQ(sl_mem_is_in_host_scope(), 0);
     sl_mem_host_scope_begin();
-    CHECK(sl_mem_host_scope() != 0);
+    CHECK(sl_mem_is_in_host_scope() != 0);
     int other = -1;
-    std::thread([&other] { other = sl_mem_host_scope(); }).join();
+    std::thread([&other] { other = sl_mem_is_in_host_scope(); }).join();
     CHECK_EQ(other, 0);
     sl_mem_host_scope_begin();
-    CHECK(sl_mem_host_scope() != 0);
+    CHECK(sl_mem_is_in_host_scope() != 0);
     sl_mem_host_scope_end();
-    CHECK(sl_mem_host_scope() != 0);
+    CHECK(sl_mem_is_in_host_scope() != 0);
     sl_mem_host_scope_end();
-    CHECK_EQ(sl_mem_host_scope(), 0);
+    CHECK_EQ(sl_mem_is_in_host_scope(), 0);
 }

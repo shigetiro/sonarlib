@@ -105,6 +105,6 @@ void sl_mem_host_scope_end(void) {
         --host_scopes;
 }
 
-int sl_mem_host_scope(void) { return host_scopes != 0; }
+int sl_mem_is_in_host_scope(void) { return host_scopes != 0; }
 
 } // extern "C"

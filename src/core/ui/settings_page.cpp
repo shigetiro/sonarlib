@@ -506,11 +506,11 @@ uint32_t setting_choice_count(sl_setting setting) {
 }
 
 void choice_text(char* out, size_t capacity, sl_setting setting, uint32_t index) {
-    const char* label = sl_settings_choice_label(setting, index);
+    const char* label = sl_settings_get_choice_label(setting, index);
     if (label && capacity)
         std::snprintf(out, capacity, "%s", label);
     else
-        name_label(out, capacity, sl_settings_choice_name(setting, index));
+        name_label(out, capacity, sl_settings_get_choice_name(setting, index));
 }
 
 const char* cost_class(sl_setting_cost cost) {

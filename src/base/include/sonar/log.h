@@ -71,13 +71,13 @@ typedef void (*sl_log_sink_fn)(void* user, const sl_log_record* record);
    NULL. SL_LOG_DEFAULT removes a module's own level, or restores SL_LOG_INFO as the default. */
 SL_API void sl_log_set_level(const char* module, sl_log_level level);
 SL_API sl_log_level sl_log_get_level(const char* module);
-SL_API int sl_log_enabled(const char* module, sl_log_level level);
+SL_API int sl_log_is_enabled(const char* module, sl_log_level level);
 
 /* Any thread. Returns SL_LOG_MAX_SINKS when full. */
 SL_API int sl_log_add_sink(sl_log_sink_fn sink, void* user);
 SL_API void sl_log_remove_sink(int index);
 /* Turns the default stderr sink on or off. */
-SL_API void sl_log_console(int enabled);
+SL_API void sl_log_set_console(int enabled);
 
 /* Any thread. */
 SL_API void sl_log_write(sl_log_level level, const char* module, const char* file, int line, const char* format, ...)
@@ -106,7 +106,7 @@ SL_EXTERN_C_END
 
 #define SL_LOG(level, module, ...)                                                                                     \
     do {                                                                                                               \
-        if (sl_log_enabled((module), (level)))                                                                         \
+        if (sl_log_is_enabled((module), (level)))                                                                      \
             sl_log_write((level), (module), __FILE__, __LINE__, __VA_ARGS__);                                          \
     } while (0)
 

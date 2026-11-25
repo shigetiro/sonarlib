@@ -56,7 +56,7 @@ struct Frames {
 
     static void frame(void* user, uint64_t index) {
         auto* f = static_cast<Frames*>(user);
-        if (!sl_os_irq_active() || index != f->frames.load() || f->captures.load() != index)
+        if (!sl_os_is_irq_active() || index != f->frames.load() || f->captures.load() != index)
             f->wrong.fetch_add(1);
         if (f->sleep_ms)
             std::this_thread::sleep_for(std::chrono::milliseconds(f->sleep_ms));
@@ -64,7 +64,7 @@ struct Frames {
     }
     static void capture(void* user, const float*, uint32_t, uint32_t, uint32_t) {
         auto* f = static_cast<Frames*>(user);
-        if ((sl_os_irq_active() != 0) != f->capture_in_interrupt)
+        if ((sl_os_is_irq_active() != 0) != f->capture_in_interrupt)
             f->wrong.fetch_add(1);
         f->captures.fetch_add(1);
     }
@@ -116,7 +116,7 @@ TEST_CASE("with os and device pacing, an aux effect runs in interrupt context, w
         std::atomic<int> wrong{0};
         static void fn(void* user, float* const*, uint32_t, uint32_t, uint32_t) {
             auto* a = static_cast<Aux*>(user);
-            if (!sl_os_irq_active())
+            if (!sl_os_is_irq_active())
                 a->wrong.fetch_add(1);
             a->calls.fetch_add(1);
         }
@@ -213,7 +213,7 @@ TEST_CASE("in deterministic mode, alarm pacing runs the frames due at each fixed
         static void frame(void* user, uint64_t index) {
             Frames::frame(user, index);
             if (index == 7) // a game setting its clock a minute ahead
-                (void)sl_os_set_ticks(sl_os_ticks() + 60 * sl_os_ns_to_ticks(SL_NS_PER_SECOND));
+                (void)sl_os_set_ticks(sl_os_get_ticks() + 60 * sl_os_ns_to_ticks(SL_NS_PER_SECOND));
         }
     } f;
     f.capture_in_interrupt = true;

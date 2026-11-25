@@ -249,7 +249,7 @@ SL_API int sl_os_irq_enable(void);
 SL_API void sl_os_irq_restore(int previous);
 
 /* Nonzero while the caller is running in interrupt context. Any thread. */
-SL_API int sl_os_irq_active(void);
+SL_API int sl_os_is_irq_active(void);
 
 /* A fixed point: runs, in interrupt context on the calling thread, every alarm due at the current time in order of
    due time then alarm creation, then every pending raise. A game thread is interrupted where it calls this, and
@@ -346,7 +346,7 @@ SL_API void sl_os_alarm_destroy(sl_os_alarm alarm);
    due + n * period for every n, computed from n so it never drifts; every occurrence fires, late ones as soon as
    interrupts are delivered. An alarm already due fires at the next delivery. Any thread. */
 SL_API sl_result sl_os_alarm_set(sl_os_alarm alarm, uint64_t due, uint64_t period);
-/* sl_os_alarm_set at sl_os_ticks() + delay. Any thread. */
+/* sl_os_alarm_set at sl_os_get_ticks() + delay. Any thread. */
 SL_API sl_result sl_os_alarm_set_in(sl_os_alarm alarm, uint64_t delay, uint64_t period);
 /* Disarms the alarm. Any thread. */
 SL_API sl_result sl_os_alarm_cancel(sl_os_alarm alarm);
@@ -357,7 +357,7 @@ SL_API uint64_t sl_os_alarm_due(sl_os_alarm alarm);
 
 /* The time base: console timer ticks since 2000-01-01 00:00 local time, plus the clock offset the game set
    (sl_os_set_ticks). Game thread or interrupt context; any thread in normal mode. */
-SL_API uint64_t sl_os_ticks(void);
+SL_API uint64_t sl_os_get_ticks(void);
 /* Ticks per second of the running time base, or of the GameCube's when not started. Any thread. */
 SL_API uint32_t sl_os_time_base_hz(void);
 /* Exact conversions at the running rate: floor(ns * hz / 10^9) and ceil(ticks * 10^9 / hz), saturating at
@@ -366,7 +366,7 @@ SL_API uint32_t sl_os_time_base_hz(void);
 SL_API uint64_t sl_os_ns_to_ticks(uint64_t ns);
 SL_API uint64_t sl_os_ticks_to_ns(uint64_t ticks);
 
-/* Sets the console clock: sl_os_ticks() returns `ticks` now and counts on from there. Changes
+/* Sets the console clock: sl_os_get_ticks() returns `ticks` now and counts on from there. Changes
    sl_os_settings.clock_offset_ticks, never the host clock. Game thread or interrupt context. */
 SL_API sl_result sl_os_set_ticks(uint64_t ticks);
 

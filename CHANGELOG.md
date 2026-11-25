@@ -63,6 +63,9 @@ The first release, 0.2.0. Earlier development was not released.
   `sonar/import.h` installs with them. A cross build takes the tools from a host install through
   `SONARLIB_HOST_TOOLS_DIR`. With sonarlib as a subdirectory, the tools have the same `sonar::` names.
 - `--help` and `--version` for each of those tools.
+- `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
+  samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
+  with larger tables still reads; the sink keeps what fits.
 
 ### Changed
 

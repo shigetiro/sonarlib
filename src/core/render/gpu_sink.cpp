@@ -64,8 +64,6 @@ constexpr gpu::Format copy_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
 
-constexpr uint32_t pipeline_slots = 1024; // a power of two
-constexpr uint32_t sampler_slots = 256;   // a power of two
 constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
 constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
 constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
@@ -86,7 +84,6 @@ constexpr uint32_t list_quiet_frames = 120;
 // Texture coordinate sets past the first, which a combiner alone reads.
 constexpr uint32_t extra_uvs = 7;
 
-constexpr uint32_t specialization_slots = 1024; // a power of two
 // The specialized pipelines' workers: a quarter of the host's threads, at least one and at most these.
 constexpr unsigned max_special_workers = 4;
 
@@ -185,13 +182,14 @@ constexpr float caster_bias_constant = 1.0f, caster_bias_slope = 2.0f;
 // little-endian, the constants, the generator count, the projected bits, the channel count, the generators' words and
 // the channels'. Table 1, keys: a key's fields in order, little-endian, without its specialization, then a u16 naming
 // it: 0 for a general key, n for one specialized by table 0's n-th record. Bump the version when a field changes
-// meaning.
+// meaning. A table holds at most what the largest sink's does, so a list another run's larger tables wrote still
+// reads: the sink takes what fits its own, and rewrites the list.
 constexpr uint32_t list_specializations = 0, list_keys = 1;
 constexpr uint32_t key_record_size = 62;
 constexpr uint32_t special_counts = special_constants + 3; // where the generators' words start
 constexpr uint32_t specialization_words = special_counts + SL_COMBINER_MAX_TEXGENS + SL_COMBINER_LIGHTING_CHANNELS;
 constexpr PipelineListHeader list_header{
-    12, 2, {{4 * specialization_words, specialization_slots}, {key_record_size + 2, pipeline_slots}, {}, {}}};
+    12, 2, {{4 * specialization_words, gpu_max_specializations}, {key_record_size + 2, gpu_max_pipelines}, {}, {}}};
 static_assert(sizeof(Specialization) == 4 * specialization_words);
 
 void encode_specialization(const Specialization& special, uint8_t* out) {
@@ -431,6 +429,48 @@ struct SamplerSlot {
     gpu::Sampler* sampler = nullptr; // null when creating it failed: its draws are skipped
     bool claimed = false;
     std::atomic<bool> used{false};
+};
+
+// A table of slots, allocated once at init. Slots hold atomics, so they never move.
+template <class T>
+class SlotArray {
+  public:
+    SlotArray() = default;
+    ~SlotArray() {
+        for (uint32_t i = 0; i < count_; ++i)
+            data_[i].~T();
+        mem_free_array(data_, count_);
+    }
+    SlotArray(const SlotArray&) = delete;
+    SlotArray& operator=(const SlotArray&) = delete;
+
+    // Makes `count` slots; false when out of memory. Once.
+    [[nodiscard]] bool allocate(uint32_t count) {
+        SL_ASSERT(!data_);
+        data_ = mem_alloc_array<T>(count);
+        if (!data_)
+            return false;
+        for (uint32_t i = 0; i < count; ++i)
+            ::new (static_cast<void*>(data_ + i)) T();
+        count_ = count;
+        return true;
+    }
+    T& operator[](uint32_t i) {
+        SL_ASSERT(i < count_);
+        return data_[i];
+    }
+    const T& operator[](uint32_t i) const {
+        SL_ASSERT(i < count_);
+        return data_[i];
+    }
+    T* begin() { return data_; }
+    T* end() { return data_ + count_; }
+    const T* begin() const { return data_; }
+    const T* end() const { return data_ + count_; }
+
+  private:
+    T* data_ = nullptr;
+    uint32_t count_ = 0;
 };
 
 // A mesh as the device holds it. vertices is null when the mesh cannot be drawn.
@@ -2939,10 +2979,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool layer_unread_ = false;
     Vector<MaterialMirror> materials_; // by handle index
     Vector<TextureMirror> textures_;   // by handle index
-    PipelineSlot pipelines_[pipeline_slots];
-    SamplerSlot samplers_[sampler_slots];
+    // The tables' sizes, powers of two, from sl_render_desc at init.
+    uint32_t pipeline_slots_ = 0, sampler_slots_ = 0, specialization_slots_ = 0;
+    SlotArray<PipelineSlot> pipelines_;
+    SlotArray<SamplerSlot> samplers_;
     // A change of the main target's samples: the slots it makes again, each with the pipeline it had. Capacity
-    // pipeline_slots; main thread.
+    // pipeline_slots_; main thread.
     struct Remade {
         uint32_t slot;
         gpu::GraphicsPipeline* old;
@@ -2951,7 +2993,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Held shared by submitted(), which claims and makes pipelines, and by prepare(), whose batches keep their
     // pointers and the count; held alone by a change of the count (apply_target).
     ChangeLock change_lock_;
-    Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots
+    Vector<uint32_t> claimed_; // slots claimed and not made yet; capacity pipeline_slots_
     JobSystem jobs_;           // makes pipelines
     // Native shaders, named specialized here. special_ready_: the device takes SPIR-V and the tables were allocated, at
     // init. Without it no material has a specialization, and nothing below is used.
@@ -2984,13 +3026,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t entry; // 1 + the entry it waits on
     };
     std::mutex native_lock_;
-    Vector<NativeModule> native_modules_;     // capacity 2 * pipeline_slots
-    Vector<NativePipeline> native_pipelines_; // capacity pipeline_slots
-    Vector<NativeWait> native_waits_;         // capacity pipeline_slots
-    Vector<uint8_t> unmade_logged_;           // a record's: its failure was logged; specialization_slots of them
+    Vector<NativeModule> native_modules_;     // capacity 2 * pipeline_slots_
+    Vector<NativePipeline> native_pipelines_; // capacity pipeline_slots_
+    Vector<NativeWait> native_waits_;         // capacity pipeline_slots_
+    Vector<uint8_t> unmade_logged_;           // a record's: its failure was logged; specialization_slots_ of them
     uint32_t native_modules_made_ = 0;        // under native_lock_: modules and native pipelines added, in all
     uint32_t native_pipelines_made_ = 0;
-    // The specializations, specialization_slots of them with the first specialization_count_ in use, and their
+    // The specializations, specialization_slots_ of them with the first specialization_count_ in use, and their
     // index by hash, open addressing over twice as many entries: 1 + a specialization's index, or 0. The game
     // thread adds. One is whole before a key names it and never changes after, so the jobs read theirs.
     Vector<Specialization> specializations_;
@@ -3049,11 +3091,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // there, and may hold change_lock_, which these jobs take.
     JobSystem special_jobs_;
     JobGroup special_group_;
-    Vector<SpecialJob> special_args_;  // each slot's job, pipeline_slots of them
-    Vector<uint32_t> special_claimed_; // game thread: the specialized slots a submit claimed; capacity pipeline_slots
-    Vector<uint32_t> requeued_;        // main thread: those a change of samples released; capacity pipeline_slots
+    Vector<SpecialJob> special_args_;  // each slot's job, pipeline_slots_ of them
+    Vector<uint32_t> special_claimed_; // game thread: the specialized slots a submit claimed; capacity pipeline_slots_
+    Vector<uint32_t> requeued_;        // main thread: those a change of samples released; capacity pipeline_slots_
     // Main thread after init: the specialized slots the list named, claimed and held until specialized shaders
-    // first turn on; capacity pipeline_slots.
+    // first turn on; capacity pipeline_slots_.
     Vector<uint32_t> special_listed_;
     uint32_t slots_claimed_ = 0; // the inserting thread's: slots of the table claimed, of either kind
     std::atomic<uint32_t> specialized_made_{0};
@@ -3070,8 +3112,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // written at shutdown only.
     JobSystem list_writer_;
     JobGroup list_write_;           // the write list_writer_ runs; the inserting thread polls it, never waits
-    Vector<uint8_t> list_records_;  // pipeline_slots records, the keys a write writes; empty without a list
-    Vector<uint8_t> list_specials_; // specialization_slots records, the specializations a write writes
+    Vector<uint8_t> list_records_;  // pipeline_slots_ records, the keys a write writes; empty without a list
+    Vector<uint8_t> list_specials_; // specialization_slots_ records, the specializations a write writes
     Vector<uint16_t> list_numbers_; // copy_list's: each specialization's number in the list being copied, 0: none
     ListCounts list_count_;         // records a write running writes
     uint32_t quiet_frames_ = 0;     // the inserting thread's: frames since one claimed a pipeline, at most
@@ -3232,15 +3274,21 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
+    pipeline_slots_ = std::bit_ceil(desc.max_pipelines ? desc.max_pipelines : gpu_default_pipelines);
+    sampler_slots_ = std::bit_ceil(desc.max_samplers ? desc.max_samplers : gpu_default_samplers);
+    specialization_slots_ =
+        std::bit_ceil(desc.max_specializations ? desc.max_specializations : gpu_default_specializations);
+    if (!pipelines_.allocate(pipeline_slots_) || !samplers_.allocate(sampler_slots_))
+        return SL_ERROR_OUT_OF_MEMORY;
     if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
         !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) ||
         !retired_.reserve(2 * size_t{max_textures}) || !levels_queue_.reserve(max_textures) ||
-        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots) ||
-        !remade_.reserve(pipeline_slots) || !special_claimed_.reserve(pipeline_slots) ||
-        !requeued_.reserve(pipeline_slots) || !special_listed_.reserve(pipeline_slots) ||
-        !special_args_.resize(pipeline_slots))
+        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots_) ||
+        !remade_.reserve(pipeline_slots_) || !special_claimed_.reserve(pipeline_slots_) ||
+        !requeued_.reserve(pipeline_slots_) || !special_listed_.reserve(pipeline_slots_) ||
+        !special_args_.resize(pipeline_slots_))
         return SL_ERROR_OUT_OF_MEMORY;
-    for (uint32_t i = 0; i < pipeline_slots; ++i)
+    for (uint32_t i = 0; i < pipeline_slots_; ++i)
         special_args_[i] = {this, i};
     if (desc.pipeline_cache) {
         if (!list_path_.assign(desc.pipeline_cache))
@@ -3253,9 +3301,9 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
             (void)list_path_.assign(""); // too long: none
     }
     if (!list_path_.empty() &&
-        !(list_records_.resize(size_t{pipeline_slots} * list_header.tables[list_keys].record_size) &&
-          list_specials_.resize(size_t{specialization_slots} * list_header.tables[list_specializations].record_size) &&
-          list_numbers_.resize(specialization_slots)))
+        !(list_records_.resize(size_t{pipeline_slots_} * list_header.tables[list_keys].record_size) &&
+          list_specials_.resize(size_t{specialization_slots_} * list_header.tables[list_specializations].record_size) &&
+          list_numbers_.resize(specialization_slots_)))
         return SL_ERROR_OUT_OF_MEMORY;
 
     gpu::DeviceDesc device_desc{};
@@ -3362,15 +3410,15 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (!ready)
             SL_WARN("render", "the GPU sink cannot blend on the GPU: the presenter blends on the CPU");
     }
-    special_ready_ = (device_->caps().shader_formats & gpu::shader_spirv) != 0 &&
-                     specializations_.resize(specialization_slots) &&
-                     special_index_.resize(size_t{2} * specialization_slots) &&
-                     native_modules_.reserve(size_t{2} * pipeline_slots) && native_pipelines_.reserve(pipeline_slots) &&
-                     native_waits_.reserve(pipeline_slots) && unmade_logged_.resize(specialization_slots);
+    special_ready_ =
+        (device_->caps().shader_formats & gpu::shader_spirv) != 0 && specializations_.resize(specialization_slots_) &&
+        special_index_.resize(size_t{2} * specialization_slots_) &&
+        native_modules_.reserve(size_t{2} * pipeline_slots_) && native_pipelines_.reserve(pipeline_slots_) &&
+        native_waits_.reserve(pipeline_slots_) && unmade_logged_.resize(specialization_slots_);
     if (special_ready_) {
         // Without workers a pipeline is made by the thread that queues it.
         const unsigned threads = (JobSystem::default_worker_count() + 1) / 4;
-        (void)special_jobs_.start(std::clamp(threads, 1u, max_special_workers), pipeline_slots);
+        (void)special_jobs_.start(std::clamp(threads, 1u, max_special_workers), pipeline_slots_);
     }
     warm_pipelines();
     // Its queue holds the one write that runs at a time.
@@ -3602,13 +3650,13 @@ uint16_t GpuSink::find_specialization(const Specialization& special) {
                 return entry;
             continue; // the index is never more than half full
         }
-        if (specialization_count_ == specialization_slots) {
+        if (specialization_count_ == specialization_slots_) {
             if (!specializations_full_logged_) {
                 specializations_full_logged_ = true;
                 SL_WARN("render",
                         "the GPU sink holds %u specialized shaders: materials needing another keep the general "
-                        "shader",
-                        specialization_slots);
+                        "shader; sl_render_desc.max_specializations sets how many",
+                        specialization_slots_);
             }
             return 0;
         }
@@ -4201,8 +4249,8 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
 
 gpu::GraphicsPipeline* GpuSink::find_pipeline(const PipelineKey& key) const {
     uint32_t i = hash_key(key);
-    for (uint32_t probe = 0; probe < pipeline_slots; ++probe, ++i) {
-        const PipelineSlot& slot = pipelines_[i & (pipeline_slots - 1)];
+    for (uint32_t probe = 0; probe < pipeline_slots_; ++probe, ++i) {
+        const PipelineSlot& slot = pipelines_[i & (pipeline_slots_ - 1)];
         if (!slot.used.load(std::memory_order_acquire))
             return nullptr;
         if (slot.key == key)
@@ -4213,8 +4261,8 @@ gpu::GraphicsPipeline* GpuSink::find_pipeline(const PipelineKey& key) const {
 
 void GpuSink::claim_pipeline(const PipelineKey& key) {
     uint32_t i = hash_key(key);
-    for (uint32_t probe = 0; probe < pipeline_slots; ++probe, ++i) {
-        const uint32_t index = i & (pipeline_slots - 1);
+    for (uint32_t probe = 0; probe < pipeline_slots_; ++probe, ++i) {
+        const uint32_t index = i & (pipeline_slots_ - 1);
         PipelineSlot& slot = pipelines_[index];
         if (!slot.claimed) {
             slot.key = key;
@@ -4228,21 +4276,24 @@ void GpuSink::claim_pipeline(const PipelineKey& key) {
     }
     if (!table_full_logged_) {
         table_full_logged_ = true;
-        SL_WARN("render", "the GPU sink holds %u pipelines: draws needing another are skipped", pipeline_slots);
+        SL_WARN("render",
+                "the GPU sink holds %u pipelines: draws needing another are skipped; "
+                "sl_render_desc.max_pipelines sets how many",
+                pipeline_slots_);
     }
 }
 
 void GpuSink::claim_specialized(const PipelineKey& key) {
     uint32_t i = hash_key(key);
-    for (uint32_t probe = 0; probe < pipeline_slots; ++probe, ++i) {
-        const uint32_t index = i & (pipeline_slots - 1);
+    for (uint32_t probe = 0; probe < pipeline_slots_; ++probe, ++i) {
+        const uint32_t index = i & (pipeline_slots_ - 1);
         PipelineSlot& slot = pipelines_[index];
         if (slot.claimed) {
             if (slot.key == key)
                 return;
             continue;
         }
-        if (pipeline_slots - slots_claimed_ < pipeline_slots / 4)
+        if (pipeline_slots_ - slots_claimed_ < pipeline_slots_ / 4)
             break;
         slot.key = key;
         slot.claimed = true;
@@ -4257,8 +4308,8 @@ void GpuSink::claim_specialized(const PipelineKey& key) {
         specialized_refused_logged_ = true;
         SL_WARN("render",
                 "the GPU sink holds %u pipelines of %u: draws needing another specialized one keep the general "
-                "shader",
-                slots_claimed_, pipeline_slots);
+                "shader; sl_render_desc.max_pipelines sets how many",
+                slots_claimed_, pipeline_slots_);
     }
 }
 
@@ -5216,7 +5267,7 @@ void GpuSink::use_samples(uint32_t samples) {
 
 void GpuSink::remake_pipelines() {
     remade_.clear();
-    for (uint32_t i = 0; i < pipeline_slots; ++i) {
+    for (uint32_t i = 0; i < pipeline_slots_; ++i) {
         PipelineSlot& slot = pipelines_[i];
         // Every slot claimed is used: a submit claims and makes its pipelines in one hold of the lock.
         if (!slot.used.load(std::memory_order_acquire) || slot.key.target != 0)
@@ -5391,8 +5442,8 @@ gpu::GraphicsPipeline* GpuSink::layer_clear(gpu::Format format) {
 
 gpu::Sampler* GpuSink::find_sampler(const SamplerKey& key) const {
     uint32_t i = hash_bytes(&key, sizeof key);
-    for (uint32_t probe = 0; probe < sampler_slots; ++probe, ++i) {
-        const SamplerSlot& slot = samplers_[i & (sampler_slots - 1)];
+    for (uint32_t probe = 0; probe < sampler_slots_; ++probe, ++i) {
+        const SamplerSlot& slot = samplers_[i & (sampler_slots_ - 1)];
         if (!slot.used.load(std::memory_order_acquire))
             return nullptr;
         if (slot.key == key)
@@ -5403,8 +5454,8 @@ gpu::Sampler* GpuSink::find_sampler(const SamplerKey& key) const {
 
 void GpuSink::claim_sampler(const SamplerKey& key) {
     uint32_t i = hash_bytes(&key, sizeof key);
-    for (uint32_t probe = 0; probe < sampler_slots; ++probe, ++i) {
-        SamplerSlot& slot = samplers_[i & (sampler_slots - 1)];
+    for (uint32_t probe = 0; probe < sampler_slots_; ++probe, ++i) {
+        SamplerSlot& slot = samplers_[i & (sampler_slots_ - 1)];
         if (slot.claimed) {
             if (slot.key == key)
                 return;
@@ -5431,7 +5482,10 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
     }
     if (!samplers_full_logged_) {
         samplers_full_logged_ = true;
-        SL_WARN("render", "the GPU sink holds %u samplers: draws needing another are skipped", sampler_slots);
+        SL_WARN("render",
+                "the GPU sink holds %u samplers: draws needing another are skipped; "
+                "sl_render_desc.max_samplers sets how many",
+                sampler_slots_);
     }
 }
 

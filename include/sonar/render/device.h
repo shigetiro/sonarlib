@@ -117,13 +117,23 @@ typedef struct sl_render_desc {
     const char* pipeline_cache; /* the GPU sink's pipeline list, a host path, of the general and specialized pipelines
                                    made; NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "":
                                    none */
+    /* The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
+       finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
+       pipeline finds the pipelines three quarters full, keeps the general shader. Each is logged once. */
+    uint32_t max_pipelines; /* each mix of a mesh's layout, a material's blend, depth and shader, and a target's
+                               format the game draws with; at most 65536; 0: 1024 */
+    uint32_t max_samplers;  /* each mix of filters, wrap modes, level range and anisotropy; at most 65536; 0: 256 */
+    /* the specialized shaders (sonar.video.specialized_shaders, window.h), one for each distinct classic material;
+       at most 32768; 0: 1024 */
+    uint32_t max_specializations;
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
    negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
    chain with an unknown antialias, upscale or sharpen or a sharpness outside 0 to 1, or samples other than 0, 1, 2, 4
-   or 8, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
+   or 8, or max_pipelines or max_samplers above 65536 or max_specializations above 32768, SL_ERROR_OUT_OF_MEMORY when
+   the frame slots do not fit. Main thread.
 
    The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale or a target
    that its aspect ratio widens past 16384,

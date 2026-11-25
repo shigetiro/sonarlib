@@ -208,6 +208,16 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
         bad.samples = 16;
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.samples = 0;
+        bad.max_pipelines = 65537;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.max_pipelines = 0;
+        bad.max_samplers = 65537;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.max_samplers = 0;
+        bad.max_specializations = 32769;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.max_specializations = 0;
         uint32_t w = 0, h = 0;
         CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_NOT_INITIALIZED);
         CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_NOT_INITIALIZED);

@@ -127,11 +127,12 @@ SL_API sl_result sl_render_set_samples(uint32_t samples);
    draws_unspecialized count what this adds. The pipeline list keeps the specialized pipelines beside the general ones:
    those it names are read at sl_render_init, held while the switch is off and kept in the lists written then, and made
    in the background from the first time it is on, so a later start draws with them from its first frames; with the
-   shader wait on, that call, or the present taking a window's setting, returns once they are made. The sink holds 1024
-   specializations, a material beyond them keeping the general shader, logged once. Where the device takes no native
-   shader (any but Vulkan's SPIR-V) the call succeeds and changes nothing. SL_ERROR_BUSY while the target follows a
-   window, whose sonar.video.specialized_shaders sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on
-   the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   shader wait on, that call, or the present taking a window's setting, returns once they are made. The sink holds
+   sl_render_desc.max_specializations specializations, a material beyond them keeping the general shader, logged
+   once. Where the device takes no native shader (any but Vulkan's SPIR-V) the call succeeds and changes nothing.
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.specialized_shaders sets it
+   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped.
+   Main thread. */
 SL_API sl_result sl_render_set_specialized_shaders(int on);
 /* Whether the specialized shaders compute GX's 8-bit steps exactly, on or off; on at sl_render_init. On, a native
    shader computes each stage's 8-bit result, its wraps, the fog's 8-bit blend and the dither as GX does, and draws the

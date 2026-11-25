@@ -492,7 +492,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL || !(desc.snap_distance >= 0.0f) ||
         !std::isfinite(desc.snap_distance) || desc.render_scale > 16 ||
         (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(*desc.post) ||
-        !valid_samples(desc.samples))
+        !valid_samples(desc.samples) || desc.max_pipelines > gpu_max_pipelines ||
+        desc.max_samplers > gpu_max_samplers || desc.max_specializations > gpu_max_specializations)
         return SL_ERROR_INVALID_ARGUMENT;
     caps_.views = or_default(desc.max_views, 16);
     caps_.draws = or_default(desc.max_draws, 4096);

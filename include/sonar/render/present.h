@@ -74,8 +74,9 @@ typedef struct sl_render_stats {
     uint32_t pipelines_specialized_warmed; /* of pipelines_specialized, those the pipeline list named */
     uint64_t draws_specialized;            /* of draws, those drawn with specialized pipelines */
     /* Of draws, those of a combiner material drawn by the general shader while specialized shaders are on: its
-       specialized pipeline not made yet, failed or refused, or its material past the 1024 specializations. With the
-       draws of a run's own frames counted from its list, what remains is what its list did not name. */
+       specialized pipeline not made yet, failed or refused, or its material past the sink's specializations
+       (sl_render_desc.max_specializations). With the draws of a run's own frames counted from its list, what remains
+       is what its list did not name. */
     uint64_t draws_unspecialized;
     /* Frames drawn unpresented so their copies run: each frame with a copy the sink took, never the current frame of a
        present, is drawn once into the main target, by the present that blends from it or by the sl_frame_submit that

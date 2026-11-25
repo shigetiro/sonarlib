@@ -67,23 +67,31 @@ class Library {
   public:
     explicit Library(sl_render_sink sink = SL_RENDER_SINK_GPU, const char* pipeline_cache = "", uint32_t scale = 0,
                      uint32_t flags = 0, uint32_t samples = 0) {
+        sl_render_desc desc{};
+        desc.sink = sink;
+        desc.flags = flags;
+        desc.pipeline_cache = pipeline_cache;
+        desc.render_scale = scale;
+        desc.samples = samples;
+        start(desc);
+    }
+    // The library with a desc of the test's own, at the others' size and hashing frames as theirs do.
+    explicit Library(sl_render_desc desc) { start(desc); }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+
+  private:
+    static void start(sl_render_desc desc) {
         sl_init_desc init{};
         init.app_name = "gpu-render-test";
         init.log_level = SL_LOG_ERROR;
         init.flags = SL_INIT_NO_LOG_FILE;
         REQUIRE_EQ(sl_init(&init), SL_OK);
-        sl_render_desc desc{};
-        desc.sink = sink;
         desc.width = desc.height = size;
-        desc.flags = SL_RENDER_HASH_FRAMES | flags;
-        desc.pipeline_cache = pipeline_cache;
-        desc.render_scale = scale;
-        desc.samples = samples;
+        desc.flags |= SL_RENDER_HASH_FRAMES;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
-    ~Library() { sl_shutdown(); }
-    Library(const Library&) = delete;
-    Library& operator=(const Library&) = delete;
 };
 
 class Pixels {
@@ -5710,6 +5718,90 @@ TEST_CASE("gpu render: a full specialization table") {
     CHECK(on.stats.made + on.stats.making > 0);
     CHECK(on.stats.made + on.stats.making < 1024);
     CHECK(on.pixels == off.pixels);
+}
+
+TEST_CASE("gpu render: a port sizes the sink's pipeline and sampler tables") {
+    // Three thirds of the target, each drawn white on black by a material of another blend, so by another pipeline;
+    // then three textured frames, each sampling with another wrap mode, so by another sampler. Returns the thirds
+    // drawn, whether the last textured frame was drawn, and the warnings naming each table's field.
+    struct Shown {
+        int thirds, sampled, pipelines_full, samplers_full;
+    };
+    const auto run = [](uint32_t max_pipelines, uint32_t max_samplers) {
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.max_pipelines = max_pipelines;
+        desc.max_samplers = max_samplers;
+        Library lib(desc);
+        sl_log_set_level("render", SL_LOG_WARN);
+        const SpecialWarnings warnings("sl_render_desc.max_pipelines", "sl_render_desc.max_samplers");
+        const sl_blend blends[] = {SL_BLEND_OPAQUE, SL_BLEND_ALPHA, SL_BLEND_ADD};
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc whole = view();
+        const sl_view v = sl_frame_view(frame, &whole);
+        for (uint32_t t = 0; t < 3; ++t) {
+            const float x = -1.0f + 2.0f * static_cast<float>(t) / 3.0f;
+            draw(frame, v, {quad(x, -1.0f, x + 2.0f / 3.0f, 1.0f, 0.5f), material(blends[t])});
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        Shown shown{};
+        const Pixels drawn;
+        for (uint32_t t = 0; t < 3; ++t)
+            shown.thirds += near(drawn.at(t * size / 3 + size / 6, size / 2), {255, 255, 255, 255}) ? 1 : 0;
+
+        const sl_mesh textured = textured_mesh();
+        const sl_material opaque = material();
+        const uint8_t green[4] = {0, 255, 0, 255};
+        sl_texture_desc texture{};
+        texture.width = texture.height = 1;
+        texture.format = SL_TEXTURE_RGBA8;
+        texture.data = green;
+        const sl_texture t = sl_texture_create(&texture);
+        REQUIRE(t.id != 0);
+        const sl_wrap wraps[] = {SL_WRAP_REPEAT, SL_WRAP_CLAMP, SL_WRAP_MIRROR};
+        for (const sl_wrap wrap : wraps) {
+            frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view back = sl_frame_view(frame, &whole);
+            sl_texture_binding binding{};
+            binding.texture = t;
+            binding.sampler.wrap_u = binding.sampler.wrap_v = wrap;
+            sl_draw_desc d{};
+            d.mesh = textured;
+            d.material = opaque;
+            d.color = {1, 1, 1, 1};
+            d.textures = &binding;
+            d.texture_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, back, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        shown.sampled = near(Pixels().at(size / 2, size / 2), {0, 255, 0, 255}) ? 1 : 0;
+        sl_texture_release(t);
+        shown.pipelines_full = warnings.count(0);
+        shown.samplers_full = warnings.count(1);
+        return shown;
+    };
+
+    // The default tables hold them all.
+    const Shown roomy = run(0, 0);
+    CHECK_EQ(roomy.thirds, 3);
+    CHECK_EQ(roomy.sampled, 1);
+    CHECK_EQ(roomy.pipelines_full, 0);
+    CHECK_EQ(roomy.samplers_full, 0);
+    // A pipeline table of one: a third at most, and its being full said once.
+    const Shown pipelines = run(1, 0);
+    CHECK(pipelines.thirds <= 1);
+    CHECK_EQ(pipelines.pipelines_full, 1);
+    CHECK_EQ(pipelines.samplers_full, 0);
+    // A sampler table of one: every third, the last sampler's frame skipped, and the table's being full said once.
+    const Shown samplers = run(0, 1);
+    CHECK_EQ(samplers.thirds, 3);
+    CHECK_EQ(samplers.sampled, 0);
+    CHECK_EQ(samplers.pipelines_full, 0);
+    CHECK_EQ(samplers.samplers_full, 1);
 }
 
 namespace {

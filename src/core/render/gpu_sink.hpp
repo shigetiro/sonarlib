@@ -25,6 +25,13 @@
 
 namespace sonar::render {
 
+// The GPU sink's tables of pipelines, samplers and specializations (sl_render_desc.max_pipelines, max_samplers and
+// max_specializations): their sizes when the desc leaves them 0, and the most it may ask for. A specialization's
+// index plus one fits the u16 that keys and the sink's index hold.
+inline constexpr uint32_t gpu_default_pipelines = 1024, gpu_max_pipelines = 65536;
+inline constexpr uint32_t gpu_default_samplers = 256, gpu_max_samplers = 65536;
+inline constexpr uint32_t gpu_default_specializations = 1024, gpu_max_specializations = 32768;
+
 // Creates the GPU sink for sl_render_init, with every capacity allocated now. SL_ERROR_UNSUPPORTED when the build
 // has no GPU sink or the backend finds no GPU; SL_ERROR_OUT_OF_MEMORY. Main thread.
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,

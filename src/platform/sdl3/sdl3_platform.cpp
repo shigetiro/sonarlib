@@ -395,6 +395,7 @@ uint32_t create_window(const WindowDesc& desc) {
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, desc.height);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, desc.high_dpi);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, desc.resizable);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, desc.maximized);
     // Hidden until its mode is set, so it never flashes up windowed first.
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
     SDL_Window* window = SDL_CreateWindowWithProperties(props);
@@ -524,6 +525,7 @@ bool window_state(uint32_t window, WindowState* out) {
     out->display = SDL_GetDisplayForWindow(w);
     out->focused = (flags & SDL_WINDOW_INPUT_FOCUS) != 0;
     out->minimized = (flags & SDL_WINDOW_MINIMIZED) != 0;
+    out->maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
     int x = 0, y = 0;
     if (SDL_GetWindowPosition(w, &x, &y)) {
         out->x = x;
@@ -718,7 +720,28 @@ Audio g_audio;
 
 } // namespace
 
-sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, AudioDevice* out) {
+namespace {
+
+// The playback device of that name, else the default.
+SDL_AudioDeviceID playback_device(const char* name) {
+    if (!name || !*name)
+        return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    int count = 0;
+    SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+    SDL_AudioDeviceID found = 0;
+    for (int i = 0; ids && i < count && !found; ++i)
+        if (const char* n = SDL_GetAudioDeviceName(ids[i]); n && std::strcmp(n, name) == 0)
+            found = ids[i];
+    SDL_free(ids);
+    if (found)
+        return found;
+    SL_WARN(log_module, "no audio device is named \"%s\", so the default plays", name);
+    return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+}
+
+} // namespace
+
+sl_result audio_open(const char* driver, const char* device_name, uint32_t channels, uint32_t rate, AudioDevice* out) {
     if (g_audio.stream || !channels || !out)
         return SL_ERROR_INVALID_ARGUMENT;
     g_audio.driver_hint = driver && *driver;
@@ -732,12 +755,13 @@ sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, Audio
         return SL_ERROR_UNSUPPORTED;
     }
     g_audio.started = true;
+    const SDL_AudioDeviceID chosen = playback_device(device_name);
     SDL_AudioSpec device{};
     int device_frames = 0;
-    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, &device_frames))
+    if (!SDL_GetAudioDeviceFormat(chosen, &device, &device_frames))
         device = SDL_AudioSpec{SDL_AUDIO_F32, 2, 48000};
     const SDL_AudioSpec spec{SDL_AUDIO_F32, static_cast<int>(channels), rate ? static_cast<int>(rate) : device.freq};
-    g_audio.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    g_audio.stream = SDL_OpenAudioDeviceStream(chosen, &spec, nullptr, nullptr);
     if (!g_audio.stream || !SDL_ResumeAudioStreamDevice(g_audio.stream)) {
         SL_ERROR(log_module, "cannot open the audio device: %s", SDL_GetError());
         audio_close();
@@ -748,9 +772,36 @@ sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, Audio
     // The device's buffer at our rate, rounded up.
     out->buffer_frames = static_cast<uint32_t>((uint64_t{to_u32(device_frames)} * out->rate + to_u32(device.freq) - 1) /
                                                std::max(1u, to_u32(device.freq)));
-    SL_INFO(log_module, "audio driver %s, device %d Hz, %d frames a buffer, playing %u Hz", SDL_GetCurrentAudioDriver(),
-            device.freq, device_frames, out->rate);
+    SL_INFO(log_module, "audio driver %s, %s, device %d Hz, %d frames a buffer, playing %u Hz",
+            SDL_GetCurrentAudioDriver(),
+            chosen == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ? "the default device" : device_name, device.freq,
+            device_frames, out->rate);
     return SL_OK;
+}
+
+sl_result audio_device_name(uint32_t index, char* buffer, size_t capacity, size_t* length) {
+    if (!g_audio.stream)
+        return SL_ERROR_UNSUPPORTED;
+    int count = 0;
+    SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+    if (!ids) {
+        SL_WARN(log_module, "cannot list the audio devices: %s", SDL_GetError());
+        return SL_ERROR_UNSUPPORTED;
+    }
+    const char* name = index < to_u32(count) ? SDL_GetAudioDeviceName(ids[index]) : nullptr;
+    sl_result result = SL_ERROR_NOT_FOUND;
+    if (name) {
+        const size_t size = std::strlen(name);
+        if (length)
+            *length = size;
+        result = SL_ERROR_INVALID_ARGUMENT;
+        if (buffer && capacity > size) {
+            std::memcpy(buffer, name, size + 1);
+            result = SL_OK;
+        }
+    }
+    SDL_free(ids);
+    return result;
 }
 
 void audio_close() {

@@ -64,6 +64,7 @@ class Engine {
 
     sl_result step(uint32_t frames);
     uint64_t frame_count() const { return frames_.load(); }
+    bool has_device() const { return device_; }
     sl_audio_mix_stats mix_stats();
 
     sl_voice voice_create();

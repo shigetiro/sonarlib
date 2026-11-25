@@ -900,8 +900,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     const bool is_virtual = (desc.flags & SL_WINDOW_VIRTUAL) != 0;
     if (!valid_mode(desc.mode) || !valid_pacing(desc.pacing) || !valid_limit(desc.frame_limit) ||
         !valid_limit(desc.refresh_rate) ||
-        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION)) !=
-            0 ||
+        (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION |
+                        SL_WINDOW_MAXIMIZED)) != 0 ||
         ((desc.flags & SL_WINDOW_AT_POSITION) && (!valid_coordinate(desc.x) || !valid_coordinate(desc.y)))) {
         SL_ERROR(log_module, "invalid window descriptor");
         return {0};
@@ -935,6 +935,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
         pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
         pd.positioned = (desc.flags & SL_WINDOW_AT_POSITION) != 0;
+        pd.maximized = (desc.flags & SL_WINDOW_MAXIMIZED) != 0;
         pd.x = desc.x;
         pd.y = desc.y;
         platform_id = platform::create_window(pd);
@@ -1081,6 +1082,7 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     value.present_wait = w->swap == Pacer::swap_fifo ? 1 : 0;
     value.x = state.x;
     value.y = state.y;
+    value.maximized = state.maximized ? 1 : 0;
     SL_SIZED_WRITE(sl_window_info, out, value);
     return SL_OK;
 }

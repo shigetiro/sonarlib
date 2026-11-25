@@ -68,6 +68,7 @@ struct WindowDesc {
     bool resizable;
     bool positioned; // the top-left corner at x, y in desktop coordinates, not centered on display
     int32_t x, y;
+    bool maximized; // opens maximized where the desktop allows it
 };
 
 struct WindowState {
@@ -79,6 +80,7 @@ struct WindowState {
     bool focused;
     bool minimized;
     int32_t x, y; // the top-left corner in desktop coordinates; 0, 0 where the platform does not tell
+    bool maximized;
 };
 
 // Opens and shows a window; 0 on failure, logged.
@@ -194,11 +196,15 @@ struct AudioDevice {
     uint32_t buffer_frames; // what the device takes from the queue at a time, at `rate`: keep at least this queued
 };
 
-// Opens the default playback device for interleaved float32 at `channels` and `rate` (0: the device's own), and
+// Opens the playback device named `device`, the default for NULL, "" or a name no device has (logged), for
+// interleaved float32 at `channels` and `rate` (0: the device's own), and
 // starts it playing from an empty queue; the platform converts a rate the device does not run at. `driver` forces
 // an audio driver by name, overriding the environment ("dummy" plays nothing, in real time). SL_ERROR_UNSUPPORTED
 // when no driver or device starts, or the build has no platform. Main thread.
-sl_result audio_open(const char* driver, uint32_t channels, uint32_t rate, AudioDevice* out);
+sl_result audio_open(const char* driver, const char* device, uint32_t channels, uint32_t rate, AudioDevice* out);
+// The name of the open driver's playback device at `index`, as audio.h's sl_audio_get_device_name gives it.
+// SL_ERROR_UNSUPPORTED with no device open. Any thread, while no audio_open or audio_close runs.
+sl_result audio_device_name(uint32_t index, char* buffer, size_t capacity, size_t* length);
 // Stops and closes the device, dropping what is queued. Main thread, while no audio_put or audio_queued runs.
 void audio_close();
 // Appends frames to the queue the device plays from. False when the platform failed. One thread at a time.

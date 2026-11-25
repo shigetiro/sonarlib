@@ -136,6 +136,8 @@ typedef enum sl_window_mode {
    in, instead of centered on display; a fullscreen mode fills the display that corner is on. A request, as
    sl_window_set_position is: a Wayland desktop places windows itself. */
 #define SL_WINDOW_AT_POSITION 0x8u
+/* Opens the window maximized, where the desktop allows it; width and height are then its size when restored. */
+#define SL_WINDOW_MAXIMIZED 0x10u
 
 /* How each presented frame is paced. */
 typedef enum sl_window_pacing {
@@ -219,6 +221,7 @@ typedef struct sl_window_info {
     int32_t present_wait;    /* nonzero when presents wait for the display: FIFO */
     int32_t x, y; /* the top-left corner in desktop coordinates, as the platform reports it: 0, 0 where it does not,
                      as on Wayland */
+    int32_t maximized; /* nonzero while maximized, as the platform reports it */
 } sl_window_info;
 
 /* SL_ERROR_INVALID_ARGUMENT for a stale window. Main thread. */

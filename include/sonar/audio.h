@@ -20,9 +20,9 @@
 
    Sinks. The null sink (SL_AUDIO_SINK_NULL) has no device: the mix goes only to the capture callback, so a render
    is deterministic and lands in memory. The device sink (SL_AUDIO_SINK_DEVICE) plays the mix on the platform's
-   default audio device, and hands it to the capture callback too. The device plays it at the output gain, the
-   player's volume, applied after the mix's statistics and the capture callback, so those are the game's at any
-   volume.
+   default audio device, or the one sl_audio_desc.audio_device names, and hands it to the capture callback too. The
+   device plays it at the output gain, the player's volume, applied after the mix's statistics and the capture callback,
+   so those are the game's at any volume.
 
    Pacing. With SL_AUDIO_PACE_MANUAL nothing runs on its own: sl_audio_step runs frames on the caller. With
    SL_AUDIO_PACE_DEVICE the library's audio thread runs them as the sink plays, keeping latency_frames frames queued
@@ -57,7 +57,7 @@ typedef struct sl_voice {
 
 typedef enum sl_audio_sink {
     SL_AUDIO_SINK_NULL = 0,  /* no device: the mix goes to the capture callback alone */
-    SL_AUDIO_SINK_DEVICE = 1 /* the platform's default audio device */
+    SL_AUDIO_SINK_DEVICE = 1 /* a platform audio device */
 } sl_audio_sink;
 
 /* The voice engine's fidelity. */
@@ -114,6 +114,10 @@ typedef struct sl_audio_desc {
     void* frame_user;
     sl_audio_capture_fn capture_fn; /* optional */
     void* capture_user;
+    /* With SL_AUDIO_SINK_DEVICE, the playback device by name, as sl_audio_get_device_name gives it: the first of
+       that name. NULL or "": the default device, which the platform moves to the system's new default when that
+       changes; a named device does not move. A name no device has is logged and the default plays. */
+    const char* audio_device;
 } sl_audio_desc;
 
 /* Starts audio. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED when started,
@@ -129,6 +133,12 @@ SL_API sl_result sl_audio_init(const sl_audio_desc* desc);
 SL_API void sl_audio_shutdown(void);
 /* Nonzero while started. Any thread. */
 SL_API int sl_audio_is_initialized(void);
+/* Writes the name of a playback device of the driver audio started on, NUL-terminated, into `buffer`, by index
+   from 0: for a menu that sets sl_audio_desc.audio_device. Its length without the NUL goes to *length when length is
+   not NULL, also when the buffer is too small (SL_ERROR_INVALID_ARGUMENT). The list changes as devices come and go.
+   SL_ERROR_NOT_FOUND past the last, SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_UNSUPPORTED without
+   SL_AUDIO_SINK_DEVICE or when the driver cannot list them. Any thread. */
+SL_API sl_result sl_audio_get_device_name(uint32_t index, char* buffer, size_t capacity, size_t* length);
 
 /* Runs `frames` audio frames on the caller, each the frame callback, then the mix, then the capture callback.
    SL_ERROR_NOT_INITIALIZED when stopped, SL_ERROR_UNSUPPORTED unless pacing is SL_AUDIO_PACE_MANUAL,

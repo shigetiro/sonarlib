@@ -36,7 +36,8 @@ bool surface_set_swap(uint32_t, uint32_t) { return false; }
 bool surface_present(uint32_t) { return false; }
 bool surface_release(uint32_t) { return false; }
 
-sl_result audio_open(const char*, uint32_t, uint32_t, AudioDevice*) { return SL_ERROR_UNSUPPORTED; }
+sl_result audio_open(const char*, const char*, uint32_t, uint32_t, AudioDevice*) { return SL_ERROR_UNSUPPORTED; }
+sl_result audio_device_name(uint32_t, char*, size_t, size_t*) { return SL_ERROR_UNSUPPORTED; }
 void audio_close() {}
 bool audio_put(const float*, uint32_t) { return false; }
 uint64_t audio_queued() { return 0; }

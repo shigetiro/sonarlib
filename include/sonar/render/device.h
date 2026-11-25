@@ -126,14 +126,18 @@ typedef struct sl_render_desc {
     /* the specialized shaders (sonar.video.specialized_shaders, window.h), one for each distinct classic material;
        at most 32768; 0: 1024 */
     uint32_t max_specializations;
+    /* The GPU sink's presents to windows the GPU may still be working on when the next one starts, 1 to 3; 0 leaves
+       the backend's own, 2 on SDL_GPU. Fewer show each frame sooner after the input it answers; more keep a busy
+       GPU fed. A backend that cannot set it keeps its own, which sl_render_init logs. */
+    uint32_t frames_in_flight;
 } sl_render_desc;
 
 /* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
    negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
    chain with an unknown antialias, upscale or sharpen or a sharpness outside 0 to 1, or samples other than 0, 1, 2, 4
-   or 8, or max_pipelines or max_samplers above 65536 or max_specializations above 32768, SL_ERROR_OUT_OF_MEMORY when
-   the frame slots do not fit. Main thread.
+   or 8, or max_pipelines or max_samplers above 65536 or max_specializations above 32768 or frames_in_flight above 3,
+   SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
 
    The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale or a target
    that its aspect ratio widens past 16384,

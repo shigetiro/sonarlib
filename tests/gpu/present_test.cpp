@@ -276,7 +276,20 @@ TEST_CASE("gpu present: the main target follows a platform window") {
     render.width = 640;
     render.height = 480;
     render.pipeline_cache = "";
+    // One present in flight, which SDL_GPU takes: the sink says nothing of it, and presents go on as before.
+    render.frames_in_flight = 1;
+    struct Kept {
+        static void count(void* user, const sl_log_record* record) {
+            if (std::strstr(record->message, "frames in flight"))
+                ++*static_cast<int*>(user);
+        }
+    };
+    int kept = 0;
+    sl_log_sink sink{};
+    REQUIRE_EQ(sl_log_add_sink(&Kept::count, &kept, &sink), SL_OK);
     REQUIRE_EQ(sl_render_init(&render), SL_OK);
+    sl_log_remove_sink(sink);
+    CHECK_EQ(kept, 0);
     sl_window_desc desc{};
     desc.title = "gpu present test";
     desc.width = 640;

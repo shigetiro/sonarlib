@@ -31,7 +31,8 @@ int sl_test_audio_c(void) {
     /* Values C can store in the enums, but C++ cannot. */
     sl_audio_desc unknown_tier = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .tier = (sl_audio_tier)77};
     sl_audio_desc unknown_sink = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .sink = (sl_audio_sink)9};
-    sl_audio_desc desc = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .capture_fn = capture};
+    sl_audio_desc desc = {SL_SIZE(sl_audio_desc), .pacing = SL_AUDIO_PACE_MANUAL, .capture_fn = capture,
+                          .audio_device = "ignored without the device sink"};
     if (sl_audio_init(&unknown_tier) != SL_ERROR_INVALID_ARGUMENT ||
         sl_audio_init(&unknown_sink) != SL_ERROR_INVALID_ARGUMENT || sl_audio_init(&desc) != SL_OK) {
         sl_shutdown();

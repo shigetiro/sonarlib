@@ -77,10 +77,13 @@ The first release, 0.2.0. Earlier development was not released.
   class that match its windows to its desktop entry and icon; `app_name` and `port_version` now go to the platform
   too. `sl_window_set_icon` gives a window an icon from RGBA pixels. `SL_WINDOW_AT_POSITION` with
   `sl_window_desc.x` and `y` opens a window at a place on the desktop, `sl_window_set_position` moves it, and
-  `sl_window_info.x` and `y` say where it is.
+  `sl_window_info.x` and `y` say where it is. `SL_WINDOW_MAXIMIZED` opens it maximized, and
+  `sl_window_info.maximized` says whether it is.
 - `sl_init_desc.log_dir` puts the log files and crash reports in a host directory of the port's, from `sl_init` on,
   and `log_files_kept` and `crash_reports_kept` set how many of each are kept. `sl_init_desc.crash_fn` adds the
   port's own lines to a crash report, through `sl_crash_info.write`.
+- `sl_render_desc.frames_in_flight` sets how many presents to windows the GPU may be working on at once.
+- `sl_audio_desc.audio_device` plays on a device chosen by name, and `sl_audio_get_device_name` lists them.
 
 ### Changed
 

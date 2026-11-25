@@ -218,6 +218,9 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         bad.max_specializations = 32769;
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
         bad.max_specializations = 0;
+        bad.frames_in_flight = 4;
+        CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        bad.frames_in_flight = 0;
         uint32_t w = 0, h = 0;
         CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_NOT_INITIALIZED);
         CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_NOT_INITIALIZED);

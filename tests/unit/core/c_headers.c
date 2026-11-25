@@ -54,7 +54,7 @@ int sl_test_c_headers(void) {
                              .title = "c-test",
                              .pacing = SL_WINDOW_PACING_LIMITER,
                              .frame_limit = {60, 1},
-                             .flags = SL_WINDOW_AT_POSITION,
+                             .flags = SL_WINDOW_AT_POSITION | SL_WINDOW_MAXIMIZED,
                              .x = -8,
                              .y = 8};
     sl_window_init_desc window_init = {SL_SIZE(sl_window_init_desc), .flags = SL_WINDOW_INIT_NO_FULLSCREEN_KEYS};

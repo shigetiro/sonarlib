@@ -107,10 +107,12 @@ Engine::~Engine() {
 sl_result Engine::init(const sl_audio_desc& desc) {
     desc_ = desc;
     desc_.audio_driver = nullptr; // the caller's, read only here
+    desc_.audio_device = nullptr;
     sl_hash_reset(&hash_, 0);
     if (raw(desc.sink) == SL_AUDIO_SINK_DEVICE) {
         platform::AudioDevice device{};
-        if (const sl_result result = platform::audio_open(desc.audio_driver, 2, desc.output_rate, &device);
+        if (const sl_result result =
+                platform::audio_open(desc.audio_driver, desc.audio_device, 2, desc.output_rate, &device);
             result != SL_OK)
             return result;
         device_ = true;
@@ -836,6 +838,13 @@ sl_result sl_audio_init(const sl_audio_desc* desc) {
 void sl_audio_shutdown(void) { audio_shutdown(); }
 
 int sl_audio_is_initialized(void) { return state().instance.load() ? 1 : 0; }
+
+sl_result sl_audio_get_device_name(uint32_t index, char* buffer, size_t capacity, size_t* length) {
+    Use a;
+    if (!a)
+        return SL_ERROR_NOT_INITIALIZED;
+    return a->has_device() ? platform::audio_device_name(index, buffer, capacity, length) : SL_ERROR_UNSUPPORTED;
+}
 
 sl_result sl_audio_step(uint32_t frames) {
     Use a;

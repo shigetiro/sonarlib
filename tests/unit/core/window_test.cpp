@@ -3505,6 +3505,16 @@ TEST_CASE("window: the program's desktop name, a window's place and its icon") {
     CHECK_EQ(info.x, -16777216);
     CHECK_EQ(info.y, 16777216);
     CHECK_EQ(sl_window_set_position(window, 0, -16777217), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(info.maximized, 0);
+
+    // Opened maximized: the dummy driver has no desktop to fill, so it says whatever it says, 0 or 1.
+    desc.flags = SL_WINDOW_MAXIMIZED;
+    const sl_window maximized = sl_window_create(&desc);
+    REQUIRE(maximized.id != 0);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    info = window_info(maximized);
+    CHECK((info.maximized == 0 || info.maximized == 1));
+    sl_window_destroy(maximized);
 
     // An icon: the dummy driver has no icons to show, so the platform refuses it after the checks.
     uint8_t pixels[2][3 * 4 + 4] = {};
@@ -3518,7 +3528,7 @@ TEST_CASE("window: the program's desktop name, a window's place and its icon") {
 
     // A virtual window is at 0, 0 and has no place or icon to change; a stale window is refused.
     sl_window_desc virtual_desc{};
-    virtual_desc.flags = SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION;
+    virtual_desc.flags = SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION | SL_WINDOW_MAXIMIZED;
     virtual_desc.width = 16;
     virtual_desc.x = 5;
     const sl_window shown = sl_window_create(&virtual_desc);
@@ -3526,6 +3536,7 @@ TEST_CASE("window: the program's desktop name, a window's place and its icon") {
     info = window_info(shown);
     CHECK_EQ(info.x, 0);
     CHECK_EQ(info.y, 0);
+    CHECK_EQ(info.maximized, 0);
     CHECK_EQ(sl_window_set_position(shown, 1, 1), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(sl_window_set_icon(shown, 3, 2, pixels, 0), SL_ERROR_UNSUPPORTED);
     sl_window_destroy(window);

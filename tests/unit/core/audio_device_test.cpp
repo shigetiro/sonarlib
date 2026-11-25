@@ -14,6 +14,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <string>
 #include <thread>
 
 namespace {
@@ -145,6 +147,61 @@ TEST_CASE("the device sink takes frames stepped by hand, at a rate of the caller
     // An output frame for every point at 32000 / 44100 apart before the last 1568 console samples: 1600, less
     // the 32 held back.
     CHECK_EQ(played.output.load(), uint64_t{(1568 * 44100 + 31999) / 32000});
+}
+
+TEST_CASE("the device sink lists the driver's devices and plays on one chosen by name") {
+    Library library;
+    char name[256];
+    size_t length = 0;
+    CHECK_EQ(sl_audio_get_device_name(0, name, sizeof name, &length), SL_ERROR_NOT_INITIALIZED);
+    sl_audio_desc manual{};
+    manual.pacing = SL_AUDIO_PACE_MANUAL;
+    REQUIRE_EQ(sl_audio_init(&manual), SL_OK);
+    CHECK_EQ(sl_audio_get_device_name(0, name, sizeof name, &length), SL_ERROR_UNSUPPORTED);
+    sl_audio_shutdown();
+
+    Played played;
+    sl_audio_desc desc = device(played, SL_AUDIO_PACE_DEVICE);
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_audio_get_device_name(0, name, sizeof name, &length), SL_OK);
+    REQUIRE(length > 0);
+    CHECK_EQ(length, std::strlen(name));
+    const std::string first = name;
+    char small[1];
+    size_t needed = 0;
+    CHECK_EQ(sl_audio_get_device_name(0, small, sizeof small, &needed), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(needed, length);
+    CHECK_EQ(sl_audio_get_device_name(0, nullptr, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    uint32_t count = 1;
+    while (count < 64 && sl_audio_get_device_name(count, name, sizeof name, nullptr) == SL_OK)
+        ++count;
+    CHECK_EQ(sl_audio_get_device_name(count, name, sizeof name, nullptr), SL_ERROR_NOT_FOUND);
+    sl_audio_shutdown();
+
+    // Chosen by name, it plays.
+    desc.audio_device = first.c_str();
+    const uint64_t start = sl_time_now_ns();
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    while (played.frames.load() < 4 && sl_time_now_ns() - start < 20'000'000'000)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(played.frames.load() >= 4);
+    sl_audio_shutdown();
+
+    // A name no device has plays the default, and says so.
+    struct Warned {
+        static void count(void* user, const sl_log_record* record) {
+            if (record->level == SL_LOG_WARN && std::strstr(record->message, "no audio device is named"))
+                ++*static_cast<int*>(user);
+        }
+    };
+    int warned = 0;
+    sl_log_sink sink{};
+    REQUIRE_EQ(sl_log_add_sink(&Warned::count, &warned, &sink), SL_OK);
+    desc.audio_device = "no such device";
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    sl_log_remove_sink(sink);
+    CHECK_EQ(warned, 1);
+    sl_audio_shutdown();
 }
 
 TEST_CASE("a driver that does not exist fails cleanly") {

@@ -3316,6 +3316,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     const sl_result result = gpu::create_device(device_desc, &device_);
     if (result != SL_OK)
         return result;
+    if (desc.frames_in_flight && !device_->set_frames_in_flight(desc.frames_in_flight))
+        SL_WARN("render", "the GPU backend keeps its own frames in flight, not %u", desc.frames_in_flight);
 
     for (uint32_t i = 0; i < shader_count; ++i) {
         const sl_shader_blob_set* set = sl_shader_blob_library_find(&builtin_shaders, shader_names[i]);

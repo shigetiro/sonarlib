@@ -6,7 +6,7 @@ CMakeUserPresets.json
 compile_commands.json
 /.cache/
 
-# Development notes and history, kept in a private repository of their own
+# Development notes and history, kept on disk beside the code and never committed
 /dev/
 
 # Editors, tools and agents

@@ -47,12 +47,13 @@ bool on_rumble(void*, Uint16 low, Uint16) {
     return true;
 }
 
-void start() {
+void start(uint32_t flags = 0) {
     sl_init_desc init{};
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     sl_window_init_desc desc{};
     desc.video_driver = "dummy";
+    desc.flags = flags;
     REQUIRE_EQ(sl_window_init(&desc), SL_OK);
 }
 
@@ -81,11 +82,18 @@ TEST_CASE("window: lifetime") {
     CHECK_EQ(sl_window_init(&desc), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_window_pump(), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_display_list(nullptr, 0), 0u);
+    CHECK_EQ(sl_window_set_input_hook(nullptr, nullptr), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_window_toggle_fullscreen(), SL_ERROR_NOT_INITIALIZED);
     start();
     CHECK(sl_window_is_initialized());
     CHECK_EQ(sl_window_init(&desc), SL_ERROR_ALREADY_INITIALIZED);
     sl_window_shutdown();
     CHECK(!sl_window_is_initialized());
+    // Unknown flags start nothing.
+    desc.flags = 0x2;
+    CHECK_EQ(sl_window_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(!sl_window_is_initialized());
+    desc.flags = 0;
     // Again, and sl_shutdown stops it.
     REQUIRE_EQ(sl_window_init(&desc), SL_OK);
     sl_shutdown();
@@ -833,8 +841,8 @@ void detach_pad(const Pad& pad) {
 }
 
 // A window on the dummy driver, with input started and every device joined.
-sl_window start_with_window() {
-    start();
+sl_window start_with_window(uint32_t flags = 0) {
+    start(flags);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
     sl_window_desc desc{};
     desc.width = 320;
@@ -1303,6 +1311,223 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_Y});
     CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+namespace {
+
+// A port's input hook: records what it is handed and takes the presses of one key or gamepad button, toggling
+// fullscreen at each when `toggle` says.
+struct Hooked {
+    static constexpr uint32_t capacity = 64;
+    sl_window_input_record records[capacity] = {};
+    uint32_t count = 0;
+    uint16_t take_type = SL_INPUT_EVENT_KEY;
+    uint32_t take = 0; // a HID usage or an sl_input_gamepad_button; 0 with a key takes none
+    bool toggle = false;
+};
+
+int hook(void* user, const sl_window_input_record* record) {
+    Hooked& h = *static_cast<Hooked*>(user);
+    if (h.count < Hooked::capacity)
+        h.records[h.count++] = *record;
+    if (record->event.type != h.take_type || record->event.code != h.take ||
+        (h.take_type == SL_INPUT_EVENT_KEY && h.take == 0))
+        return 0;
+    if (h.toggle && record->event.value != 0)
+        CHECK_EQ(sl_window_toggle_fullscreen(), SL_OK);
+    return 1;
+}
+
+// The hook's last record of an event type, or NULL.
+const sl_window_input_record* last_of(const Hooked& h, uint16_t type) {
+    for (uint32_t i = h.count; i-- > 0;)
+        if (h.records[i].event.type == type)
+            return &h.records[i];
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("window: a port's input hook sees each event first, with the modifiers held, and takes presses") {
+    start_with_window();
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_G, SL_INPUT_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_INPUT_GC_BIT_X);
+    (void)gc_pad(); // the edges so far
+    Route route;
+    Hooked hooked;
+    hooked.take = SDL_SCANCODE_G;
+    REQUIRE_EQ(sl_window_set_input_hook(hook, &hooked), SL_OK);
+
+    // Ctrl and Shift held, then G: the hook sees each, Ctrl's press with Ctrl, and takes G's press, which reaches
+    // neither the overlay nor input.
+    push_key(SDL_SCANCODE_LCTRL, true);
+    push_key(SDL_SCANCODE_RSHIFT, true);
+    push_key(SDL_SCANCODE_G, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(hooked.count, 3u);
+    CHECK_EQ(hooked.records[0].event.code, uint16_t{SDL_SCANCODE_LCTRL});
+    CHECK_EQ(hooked.records[0].modifiers, SL_WINDOW_MOD_CTRL);
+    const sl_window_input_record& g = hooked.records[2];
+    CHECK_EQ(g.event.type, uint16_t{SL_INPUT_EVENT_KEY});
+    CHECK_EQ(g.event.code, uint16_t{SDL_SCANCODE_G});
+    CHECK(g.event.value != 0);
+    CHECK_EQ(g.modifiers, SL_WINDOW_MOD_CTRL | SL_WINDOW_MOD_SHIFT);
+    CHECK_EQ(g.kind, SL_INPUT_DEVICE_KEYBOARD);
+    CHECK(g.device.id != 0);
+    CHECK_EQ(g_fake.count, 2u);
+    CHECK_EQ(gc_pad().buttons & SL_INPUT_GC_BUTTON_Y, 0u);
+
+    // Its release goes on, whatever the hook says, to the overlay and input.
+    push_key(SDL_SCANCODE_G, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(hooked.count, 4u);
+    CHECK_EQ(hooked.records[3].event.value, 0);
+    CHECK_EQ(g_fake.count, 3u);
+    CHECK_EQ(gc_pad().buttons & SL_INPUT_GC_BUTTON_Y, 0u);
+
+    // The modifiers follow the releases, and either side's keys: the right Alt and the left GUI.
+    push_key(SDL_SCANCODE_LCTRL, false);
+    push_key(SDL_SCANCODE_RSHIFT, false);
+    push_key(SDL_SCANCODE_RALT, true);
+    push_key(SDL_SCANCODE_LGUI, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(hooked.count, 8u);
+    CHECK_EQ(hooked.records[4].modifiers, SL_WINDOW_MOD_SHIFT);
+    CHECK_EQ(hooked.records[5].modifiers, 0u);
+    CHECK_EQ(hooked.records[7].modifiers, SL_WINDOW_MOD_ALT | SL_WINDOW_MOD_GUI);
+    // They are forgotten when a window loses focus.
+    push_focus_lost(SDL_GetWindowID(sdl_window()));
+    push_key(SDL_SCANCODE_H, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    REQUIRE_EQ(hooked.count, 9u);
+    CHECK_EQ(hooked.records[8].modifiers, 0u);
+    push_key(SDL_SCANCODE_H, false);
+    push_key(SDL_SCANCODE_RALT, false);
+    push_key(SDL_SCANCODE_LGUI, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // A mouse button it leaves reaches input.
+    push_button(1, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    const sl_window_input_record* mouse = last_of(hooked, SL_INPUT_EVENT_MOUSE_BUTTON);
+    REQUIRE(mouse != nullptr);
+    CHECK_EQ(mouse->event.code, uint16_t{1});
+    CHECK_EQ(mouse->kind, SL_INPUT_DEVICE_MOUSE);
+    CHECK((gc_pad().buttons & SL_INPUT_GC_BUTTON_X) != 0);
+    push_button(1, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // A gamepad button it takes, as a port's chord would, never reaches input.
+    hooked.take_type = SL_INPUT_EVENT_GAMEPAD_BUTTON;
+    hooked.take = SL_INPUT_GAMEPAD_SOUTH;
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    const sl_window_input_record* button = last_of(hooked, SL_INPUT_EVENT_GAMEPAD_BUTTON);
+    REQUIRE(button != nullptr);
+    CHECK_EQ(button->event.code, uint16_t{SL_INPUT_GAMEPAD_SOUTH});
+    CHECK_EQ(button->kind, SL_INPUT_DEVICE_GAMEPAD);
+    CHECK(button->device.id != 0);
+    CHECK_EQ(gc_pad().buttons & SL_INPUT_GC_BUTTON_A, 0u);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // Removed, it sees nothing more, and G reaches input.
+    REQUIRE_EQ(sl_window_set_input_hook(nullptr, &hooked), SL_OK);
+    const uint32_t seen = hooked.count;
+    push_key(SDL_SCANCODE_G, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(hooked.count, seen);
+    CHECK((gc_pad().buttons & SL_INPUT_GC_BUTTON_Y) != 0);
+    push_key(SDL_SCANCODE_G, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // The window system forgets it when it stops.
+    REQUIRE_EQ(sl_window_set_input_hook(hook, &hooked), SL_OK);
+    detach_pad(pad);
+    sl_window_shutdown();
+    CHECK_EQ(sl_window_set_input_hook(hook, &hooked), SL_ERROR_NOT_INITIALIZED);
+    sl_window_init_desc init{};
+    init.video_driver = "dummy";
+    REQUIRE_EQ(sl_window_init(&init), SL_OK);
+    sl_window_desc desc{};
+    desc.width = 320;
+    REQUIRE(sl_window_create(&desc).id != 0);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    (void)gc_pad();
+    push_key(SDL_SCANCODE_G, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK((gc_pad().buttons & SL_INPUT_GC_BUTTON_Y) != 0);
+    CHECK_EQ(hooked.count, seen);
+    sl_shutdown();
+}
+
+TEST_CASE("window: the hook takes a fullscreen key's press first, and a port switches fullscreen itself") {
+    const sl_window window = start_with_window();
+    CHECK_EQ(sl_window_toggle_fullscreen(), SL_ERROR_NOT_FOUND);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+
+    // The hook takes F11's press before the fullscreen keys see it.
+    Hooked hooked;
+    hooked.take = SDL_SCANCODE_F11;
+    REQUIRE_EQ(sl_window_set_input_hook(hook, &hooked), SL_OK);
+    push_key(SDL_SCANCODE_F11, true);
+    push_key(SDL_SCANCODE_F11, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(hooked.count, 2u);
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
+
+    // A port's own fullscreen key, F10, through its hook.
+    hooked.take = SDL_SCANCODE_F10;
+    hooked.toggle = true;
+    push_key(SDL_SCANCODE_F10, true);
+    push_key(SDL_SCANCODE_F10, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_BORDERLESS});
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
+
+    // And from anywhere on the main thread, as a menu's item would: windowed again.
+    CHECK_EQ(sl_window_toggle_fullscreen(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    // With the bound window gone, nothing is bound.
+    sl_window_destroy(window);
+    CHECK_EQ(sl_window_toggle_fullscreen(), SL_ERROR_NOT_FOUND);
+    sl_shutdown();
+}
+
+TEST_CASE("window: without the fullscreen keys, F11 and Alt+Return are keys like any other") {
+    const sl_window window = start_with_window(SL_WINDOW_INIT_NO_FULLSCREEN_KEYS);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F11, SL_INPUT_GC_BIT_Y);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting mode = sl_settings_find("sonar.video.mode");
+    REQUIRE(mode.id != 0);
+
+    push_key(SDL_SCANCODE_F11, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_Y});
+    push_key(SDL_SCANCODE_F11, false);
+    push_key(SDL_SCANCODE_LALT, true);
+    push_key(SDL_SCANCODE_RETURN, true);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
+    push_key(SDL_SCANCODE_RETURN, false);
+    push_key(SDL_SCANCODE_LALT, false);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+
+    // The port switches by its own means.
+    CHECK_EQ(sl_window_toggle_fullscreen(), SL_OK);
+    present_frame(window);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
     sl_window_destroy(window);
     sl_shutdown();
 }

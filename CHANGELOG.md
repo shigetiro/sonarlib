@@ -63,6 +63,10 @@ The first release, 0.2.0. Earlier development was not released.
   `sonar/import.h` installs with them. A cross build takes the tools from a host install through
   `SONARLIB_HOST_TOOLS_DIR`. With sonarlib as a subdirectory, the tools have the same `sonar::` names.
 - `--help` and `--version` for each of those tools.
+- `sl_window_set_input_hook`: a port's hook sees each keyboard, mouse button and gamepad event before the
+  fullscreen keys, the overlay and input, with the modifier keys held, and takes the presses it wants, for its own
+  keys and gamepad chords. `sl_window_toggle_fullscreen` does what F11 does, and `SL_WINDOW_INIT_NO_FULLSCREEN_KEYS`
+  in the new `sl_window_init_desc.flags` leaves F11 and Alt+Return to the overlay and input.
 - `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
   samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
   with larger tables still reads; the sink keeps what fits.

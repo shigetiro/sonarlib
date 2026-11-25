@@ -16,15 +16,16 @@
    while the runtime is stopped): an event keeps its age, measured at the pump, so the time the platform stamped it with
    survives the conversion.
 
-   Each keyboard, mouse button and gamepad event goes first to the fullscreen keys, while a window is bound to the
-   video settings (sl_window_settings_bind), then to the overlay (ui.h) while it runs, then to input. A press the
-   overlay takes, and a gamepad axis it takes, go no further; a release always reaches input. While the overlay
+   Each keyboard, mouse button and gamepad event goes first to the port's input hook (sl_window_set_input_hook),
+   then to the fullscreen keys, while a window is bound to the video settings (sl_window_settings_bind), then to the
+   overlay (ui.h) while it runs, then to input. A press the hook or the overlay takes, and a gamepad axis the overlay
+   takes, go no further; a release always reaches input. While the overlay
    takes a keyboard's or the gamepads' input (sl_ui_wants_input), input sees them let go: as it starts taking
    them, input gets a release for each key and button it was told is held and each axis at rest, and as it stops,
    what each device holds then, without the press that made it stop. The pointer, the wheel, typed text and
    window focus go to the overlay alone, and text input is on while the overlay wants the keyboard. Without the
-   overlay, or while it is hidden, every keyboard, mouse and gamepad event reaches input, except the presses of the
-   fullscreen keys and of the overlay's toggle key.
+   overlay, or while it is hidden, every keyboard, mouse and gamepad event reaches input, except the presses the hook
+   takes and those of the fullscreen keys and of the overlay's toggle key.
 
    Presentation. Each window has a presenter: sl_window_frame_begin waits as the window's pacing requires and picks the
    frame's presentation time, and sl_window_present presents and records the frame. A window with no GPU swapchain
@@ -36,6 +37,7 @@
 #ifndef SONAR_WINDOW_H
 #define SONAR_WINDOW_H
 
+#include <sonar/input.h>
 #include <sonar/rate.h>
 #include <sonar/sonar.h>
 
@@ -61,6 +63,10 @@ typedef struct sl_display {
 
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
+/* sl_window_init_desc.flags. NO_FULLSCREEN_KEYS: F11 and Alt+Return are keys like any other, and the port calls
+   sl_window_toggle_fullscreen. */
+#define SL_WINDOW_INIT_NO_FULLSCREEN_KEYS 0x1u
+
 /* A zeroed field means its documented default. */
 typedef struct sl_window_init_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_window_init_desc); /* in C: SL_SIZE(sl_window_init_desc) */
@@ -68,11 +74,13 @@ typedef struct sl_window_init_desc {
        "offscreen" for no output at all (tests); it overrides the SDL_VIDEO_DRIVER environment variable. NULL: the
        environment's choice, else the platform's default. */
     const char* video_driver;
+    uint32_t flags; /* SL_WINDOW_INIT_* */
 } sl_window_init_desc;
 
 /* Starts the window system; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
-   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_UNSUPPORTED in a build without SDL3 or when no video driver
-   starts. Gamepads are optional: when they cannot start, windows still work. Main thread. */
+   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for a desc of an unknown struct_size or with
+   unknown flags, SL_ERROR_UNSUPPORTED in a build without SDL3 or when no video driver starts. Gamepads are optional:
+   when they cannot start, windows still work. Main thread. */
 SL_API sl_result sl_window_init(const sl_window_init_desc* desc);
 /* Destroys every window, removes the window system's devices from input, and stops it. sl_shutdown does this too.
    Main thread. */
@@ -199,8 +207,8 @@ SL_API sl_result sl_window_get_info(sl_window window, sl_window_info* out);
 SL_API int sl_window_quit_requested(void);
 
 /* Drains the platform's events: updates windows and displays, reports devices to input, hands their events to
-   the fullscreen keys, the overlay and input (Events, above), shows or hides the pointer, then calls
-   sl_input_update. Once per main loop iteration, before the runtime waits for the next tick.
+   the port's input hook, the fullscreen keys, the overlay and input (Events, above), shows or hides the pointer,
+   then calls sl_input_update. Once per main loop iteration, before the runtime waits for the next tick.
    A pump drains when the next input partition's deadline, the earlier of the next tick's and the next retrace's,
    is within two of its intervals of now on the runtime's clock (sl_runtime_time_ns), and otherwise returns after
    taking a device script's close and calling sl_input_update. Its interval is the time since the last pump: it
@@ -211,6 +219,33 @@ SL_API int sl_window_quit_requested(void);
    window changes are seen at most one partition later. A game-thread port that pumps at each present at
    1000 fps drains about once a tick. Never allocates. Main thread. */
 SL_API sl_result sl_window_pump(void);
+
+/* Modifier keys held, either side's, in sl_window_input_record.modifiers. */
+#define SL_WINDOW_MOD_CTRL 0x1u
+#define SL_WINDOW_MOD_SHIFT 0x2u
+#define SL_WINDOW_MOD_ALT 0x4u
+#define SL_WINDOW_MOD_GUI 0x8u /* the Windows, Command or Super key */
+
+/* A keyboard, mouse button or gamepad event as the pump hands it to the port's input hook. The library owns it and
+   gives it by const pointer: it may gain fields at its end. */
+typedef struct sl_window_input_record {
+    sl_input_event event;      /* its time on the runtime's clock, as input gets it */
+    sl_input_device device;    /* the input device it is for; zero while input is stopped */
+    sl_input_device_kind kind; /* SL_INPUT_DEVICE_KEYBOARD, _MOUSE or _GAMEPAD */
+    uint32_t modifiers;        /* SL_WINDOW_MOD_*: the modifier keys held, this event's change included */
+} sl_window_input_record;
+
+/* Returns nonzero to take a press: it goes no further, and the window system does not count it as held. The return
+   is ignored for a release and a gamepad axis, which go on whatever the hook says. */
+typedef int (*sl_window_input_fn)(void* user, const sl_window_input_record* record);
+
+/* Installs the port's input hook, replacing the one before; NULL fn removes it. The pump calls it with each
+   keyboard, mouse button and gamepad event before anything else sees it (Events, above), for a port's own keys:
+   a screenshot key, a chord of gamepad buttons, its own fullscreen key. It runs inside sl_window_pump, so it may
+   set settings, toggle the overlay (sl_ui_toggle) or fullscreen (sl_window_toggle_fullscreen) and install another
+   hook, and must not pump, destroy a window or stop the window system, input or the library. The window system
+   forgets the hook when it stops. SL_ERROR_NOT_INITIALIZED while the window system is stopped. Main thread. */
+SL_API sl_result sl_window_set_input_hook(sl_window_input_fn fn, void* user);
 
 /* ---- Presentation ------------------------------------------------------------------------------------------ */
 
@@ -479,14 +514,15 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_window_frame_record
    chain whole, supersampling's averaging with it. Other windows show the target letterboxed, and the null sink
    follows nothing.
 
-   The fullscreen keys. While a window is bound, a press of F11, or of Return or keypad Enter while either Alt key
-   is held, sets sonar.video.mode: to windowed when the platform reports the window fullscreen now, and otherwise
-   to the last fullscreen mode the platform took for the bound window since the window system started, borderless
-   until it has taken one, so a refused exclusive is not asked for again. When the setting already holds that
-   mode, which no watch sees as a change, the press applies it to the window at once: after a window manager's own
-   switch, or after the platform refused the mode the setting holds. The press reaches neither the overlay nor
-   input, so Alt+Return never presses what Return is bound to; its release reaches input. The window system follows
-   the Alt keys from the key events it sees and forgets them when a window loses focus.
+   The fullscreen keys. While a window is bound, and unless the window system started with
+   SL_WINDOW_INIT_NO_FULLSCREEN_KEYS, a press of F11, or of Return or keypad Enter while either Alt key is held,
+   does what sl_window_toggle_fullscreen does (below). It sets sonar.video.mode: to windowed when the platform reports
+   the window fullscreen now, and otherwise to the last fullscreen mode the platform took for the bound window since the
+   window system started, borderless until it has taken one, so a refused exclusive is not asked for again. When the
+   setting already holds that mode, which no watch sees as a change, the press applies it to the window at once: after a
+   window manager's own switch, or after the platform refused the mode the setting holds. The press reaches neither the
+   overlay nor input, so Alt+Return never presses what Return is bound to; its release reaches input. The window system
+   follows the modifier keys from the key events it sees and forgets them when a window loses focus.
 
    The pointer is hidden while the bound window is fullscreen and the overlay takes no input (it is hidden or not
    running), and shown otherwise, as each pump ends.
@@ -496,6 +532,12 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_window_frame_record
    one that failed keeps the settings that one registered, registers the rest and installs the watch, which is
    never installed twice. Main thread. */
 SL_API sl_result sl_window_settings_bind(sl_window window);
+
+/* What the fullscreen keys do (sl_window_settings_bind): sonar.video.mode to windowed when the platform reports the
+   bound window fullscreen, otherwise to the last fullscreen mode the platform took for it. For a port's own key, a
+   menu's item or its input hook. SL_ERROR_NOT_INITIALIZED while the window system is stopped, SL_ERROR_NOT_FOUND
+   while no window is bound, and the setting's error (sl_settings_set_choice) as it comes. Main thread. */
+SL_API sl_result sl_window_toggle_fullscreen(void);
 
 SL_EXTERN_C_END
 

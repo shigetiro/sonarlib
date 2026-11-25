@@ -251,12 +251,20 @@ static_assert(std::size(preset_levels) == preset_custom);
 constexpr sl_setting_cost preset_costs[] = {cost_free, cost_saves, cost_heavy, cost_heavy, cost_unknown};
 static_assert(std::size(preset_costs) == preset_count);
 
-// The fullscreen keys and the Alt keys, as HID usages.
+// The fullscreen keys, and the modifier keys' first and last, as HID usages: left Ctrl, Shift, Alt and GUI, then
+// the right ones.
 constexpr uint32_t key_return = 40;
 constexpr uint32_t key_f11 = 68;
 constexpr uint32_t key_keypad_enter = 88;
-constexpr uint32_t key_left_alt = 226;
-constexpr uint32_t key_right_alt = 230;
+constexpr uint32_t key_left_ctrl = 224;
+constexpr uint32_t key_right_gui = 231;
+
+// SL_WINDOW_MOD_* for the modifier keys held, a bit for each from the left Ctrl's.
+uint32_t modifiers(uint32_t held) {
+    const uint32_t either = (held | held >> 4) & 0xF;
+    return ((either & 1) ? SL_WINDOW_MOD_CTRL : 0) | ((either & 2) ? SL_WINDOW_MOD_SHIFT : 0) |
+           ((either & 4) ? SL_WINDOW_MOD_ALT : 0) | ((either & 8) ? SL_WINDOW_MOD_GUI : 0);
+}
 
 // SDL's mouse buttons 1 (left), 2 (middle), 3 (right), 4 and 5, as the overlay numbers them.
 constexpr uint32_t ui_mouse_buttons[] = {0, 2, 1, 3, 4};
@@ -795,9 +803,14 @@ bool WindowSystem::SurfaceTarget::present() { return window_ ? platform::surface
 // ---- Lifetime -------------------------------------------------------------------------------------------------------
 
 sl_result WindowSystem::init(const sl_window_init_desc& desc) {
+    if (desc.flags & ~SL_WINDOW_INIT_NO_FULLSCREEN_KEYS) {
+        SL_ERROR(log_module, "sl_window_init_desc.flags 0x%x has unknown flags", desc.flags);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     const sl_result result = platform::init(desc.video_driver);
     if (result != SL_OK)
         return result;
+    fullscreen_keys_ = (desc.flags & SL_WINDOW_INIT_NO_FULLSCREEN_KEYS) == 0;
     initialized_ = true;
     quit_ = false;
     // Input that is already running gets the devices at the first pump, which drains.
@@ -830,7 +843,9 @@ void WindowSystem::shutdown() {
     preset_overrode_ = 0;
     last_fullscreen_ = SL_WINDOW_BORDERLESS;
     wants_ = 0;
-    alt_ = 0;
+    mods_ = 0;
+    hook_ = nullptr;
+    hook_user_ = nullptr;
     platform::shutdown();
     default_gpu_ = image_device_ = nullptr;
     image_ = nullptr;
@@ -1138,14 +1153,24 @@ void WindowSystem::attach(Device& d, uint64_t time_ns) {
 
 void WindowSystem::route_input(Device& d, const sl_input_event& event, uint64_t pump_ns) {
     const bool pressed = event.value != 0;
-    if (event.type == SL_INPUT_EVENT_KEY) {
-        const uint32_t alt = event.code == key_left_alt ? 1u : event.code == key_right_alt ? 2u : 0u;
-        alt_ = pressed ? alt_ | alt : alt_ & ~alt;
+    if (event.type == SL_INPUT_EVENT_KEY && event.code >= key_left_ctrl && event.code <= key_right_gui) {
+        const uint32_t bit = 1u << (event.code - key_left_ctrl);
+        mods_ = pressed ? mods_ | bit : mods_ & ~bit;
+    }
+    // A press the hook or a fullscreen key takes goes nowhere else, and the device is not counted as holding it: its
+    // release is harmless. The hook is copied first, as it may install another.
+    const bool press = pressed && event.type != SL_INPUT_EVENT_GAMEPAD_AXIS;
+    if (const sl_window_input_fn hook = hook_) {
+        const sl_window_input_record record{event, d.input, d.kind, modifiers(mods_)};
+        if (hook(hook_user_, &record) != 0 && press)
+            return;
+    }
+    if (event.type == SL_INPUT_EVENT_KEY && fullscreen_keys_) {
+        const bool alt = (modifiers(mods_) & SL_WINDOW_MOD_ALT) != 0;
         const bool fullscreen_key =
-            event.code == key_f11 || (alt_ && (event.code == key_return || event.code == key_keypad_enter));
-        // The press goes nowhere else, and the device is not counted as holding it: its release is harmless.
+            event.code == key_f11 || (alt && (event.code == key_return || event.code == key_keypad_enter));
         if (pressed && fullscreen_key && windows_.get(bound_)) {
-            toggle_fullscreen();
+            (void)toggle_fullscreen();
             return;
         }
     }
@@ -1297,9 +1322,10 @@ sl_result WindowSystem::pump() {
             case platform::EventKind::wheel:
             case platform::EventKind::text:
             case platform::EventKind::window_focus: {
-                // The window system forgets the Alt keys when a window loses focus, as the overlay does its own.
+                // The window system forgets the modifier keys when a window loses focus, as the overlay does its
+                // own.
                 if (e.kind == platform::EventKind::window_focus && !e.focused)
-                    alt_ = 0;
+                    mods_ = 0;
                 sl_ui_event ui{};
                 if (e.kind == platform::EventKind::pointer) {
                     ui.type = SL_UI_EVENT_MOUSE_MOVE;
@@ -1600,7 +1626,18 @@ bool WindowSystem::followed(Followed* out) const {
     return following_;
 }
 
-void WindowSystem::toggle_fullscreen() {
+void WindowSystem::set_input_hook(sl_window_input_fn fn, void* user) {
+    hook_ = fn;
+    hook_user_ = fn ? user : nullptr;
+}
+
+sl_result WindowSystem::toggle_fullscreen_bound() {
+    if (!windows_.get(bound_))
+        return SL_ERROR_NOT_FOUND;
+    return toggle_fullscreen();
+}
+
+sl_result WindowSystem::toggle_fullscreen() {
     const Window* w = windows_.get(bound_);
     platform::WindowState state{};
     const bool fullscreen =
@@ -1611,10 +1648,11 @@ void WindowSystem::toggle_fullscreen() {
     const sl_window_mode target = fullscreen ? SL_WINDOW_WINDOWED : last_fullscreen_;
     // A setting that already holds the target sees no change, so no watch would apply it: the window took another
     // mode behind its back, or refused this one.
-    if (sl_settings_get_choice(setting) == static_cast<uint32_t>(target))
+    if (sl_settings_get_choice(setting) == static_cast<uint32_t>(target)) {
         apply_video_mode();
-    else
-        (void)sl_settings_set_choice(setting, static_cast<uint32_t>(target));
+        return SL_OK;
+    }
+    return sl_settings_set_choice(setting, static_cast<uint32_t>(target));
 }
 
 // ---- Presentation ---------------------------------------------------------------------------------------------------

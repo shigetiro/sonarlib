@@ -112,6 +112,17 @@ int sl_window_quit_requested(void) { return g_windows && g_windows->quit_request
 
 sl_result sl_window_pump(void) { return g_windows ? g_windows->pump() : SL_ERROR_NOT_INITIALIZED; }
 
+sl_result sl_window_set_input_hook(sl_window_input_fn fn, void* user) {
+    if (!g_windows)
+        return SL_ERROR_NOT_INITIALIZED;
+    g_windows->set_input_hook(fn, user);
+    return SL_OK;
+}
+
+sl_result sl_window_toggle_fullscreen(void) {
+    return g_windows ? g_windows->toggle_fullscreen_bound() : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_window_settings_bind(sl_window window) {
     return g_windows ? g_windows->settings_bind(window) : SL_ERROR_NOT_INITIALIZED;
 }

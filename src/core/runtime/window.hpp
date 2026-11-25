@@ -7,14 +7,14 @@
 // moved onto the runtime's clock, and turns input's rumble requests back into platform calls. When input starts
 // after the devices appeared, or starts again, the next pump adds every device anew (input_generation()).
 //
-// Routing. Each keyboard, mouse button and gamepad event meets the fullscreen keys first, while a window is bound
-// to the video settings (settings_bind), then the overlay through the event route (set_event_route), then input;
-// a release always reaches input. For each keyboard and gamepad the system keeps what it holds, as its events
-// said, and what input was told. The two differ only while the route takes that device's input: when the route's
-// wants turn to a device, input is told it lets go, and when they turn away, input is told the difference. A press
-// the route took counts as held only if the route still takes the device's input after it, so the difference never
-// carries one, such as the toggle key's press that hides the overlay. The pointer, the wheel, text and focus go to
-// the route alone.
+// Routing. Each keyboard, mouse button and gamepad event meets the port's input hook first (set_input_hook), then
+// the fullscreen keys, while a window is bound to the video settings (settings_bind) and the port left them on, then
+// the overlay through the event route (set_event_route), then input; a release always reaches input. For each keyboard
+// and gamepad the system keeps what it holds, as its events said, and what input was told. The two differ only while
+// the route takes that device's input: when the route's wants turn to a device, input is told it lets go, and when they
+// turn away, input is told the difference. A press the route took counts as held only if the route still takes the
+// device's input after it, so the difference never carries one, such as the toggle key's press that hides the overlay.
+// The pointer, the wheel, text and focus go to the route alone.
 //
 // Presentation. Each window has a Pacer and a PresentTarget: the window's software surface by default, or a GPU
 // swapchain when the window has a GPU device (set_default_gpu_device, set_gpu_device). Its plan is rebuilt whenever
@@ -124,6 +124,9 @@ class WindowSystem {
 
     sl_result pump();
 
+    // sl_window_set_input_hook and sl_window_toggle_fullscreen.
+    void set_input_hook(sl_window_input_fn fn, void* user);
+    sl_result toggle_fullscreen_bound();
     // sl_window_settings_bind.
     sl_result settings_bind(sl_window window);
     // A video setting changed in effect: applies it to the bound window. The settings watch's, on the main thread.
@@ -318,7 +321,7 @@ class WindowSystem {
     void replan(Window& w);
     // Adds the device to input with what it holds now, at time_ns on the runtime's clock.
     void attach(Device& d, uint64_t time_ns);
-    // One input event, its time on the runtime's clock: through the fullscreen keys, the route and input.
+    // One input event, its time on the runtime's clock: through the hook, the fullscreen keys, the route and input.
     void route_input(Device& d, const sl_input_event& event, uint64_t pump_ns);
     // Hands the route an event of its own; true when it took it.
     bool route(const sl_ui_event& event);
@@ -328,7 +331,7 @@ class WindowSystem {
     void tell(Device& d, const Held& target, uint64_t time_ns);
     // The fullscreen keys' action: sonar.video.mode to windowed or back to the last fullscreen mode the platform
     // took, applied at once when the setting already holds it.
-    void toggle_fullscreen();
+    sl_result toggle_fullscreen();
     // Applies sonar.video.mode, or sonar.video.pacing with sonar.video.frame_limit, to the bound window.
     void apply_video_mode();
     void apply_video_pacing();
@@ -354,7 +357,10 @@ class WindowSystem {
     uint64_t input_generation_ = 0;
     PumpRule pump_rule_;
     uint32_t wants_ = 0;                                    // the route's wants as last read
-    uint32_t alt_ = 0;                                      // bits of the Alt keys held: 1 left, 2 right
+    uint32_t mods_ = 0;                                     // the modifier keys held: bit n is HID usage 224 + n
+    bool fullscreen_keys_ = true;                           // no SL_WINDOW_INIT_NO_FULLSCREEN_KEYS
+    sl_window_input_fn hook_ = nullptr;                     // sl_window_set_input_hook's
+    void* hook_user_ = nullptr;
     sl_window bound_ = {0};                                 // settings_bind's window
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;

@@ -419,7 +419,7 @@ int wrapped(int v, uint w) {
     return v & (((256 >> (w - 1u)) << 7) - 1);
 }
 
-// Whether an alpha passes comparison comp (sl_compare) with ref.
+// Whether an alpha passes comparison comp (sl_alpha_compare) with ref.
 bool compares(uint comp, int alpha, int ref) {
     switch (comp) {
     case 1u: return alpha < ref;

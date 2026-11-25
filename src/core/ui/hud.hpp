@@ -20,7 +20,7 @@ class Hud {
     void write(StatsSource& source, sl_window window, char* out, size_t size);
 
   private:
-    sl_frame_record records_[SL_WINDOW_FRAME_RECORDS];
+    sl_window_frame_record records_[SL_WINDOW_FRAME_RECORDS];
 };
 
 } // namespace sonar::ui

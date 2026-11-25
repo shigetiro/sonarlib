@@ -114,7 +114,7 @@ class MemoryStorage final : public SaveStorage {
 
   private:
     struct File {
-        char name[SL_SAVE_MAX_NAME + 16];
+        char name[SL_SAVE_NAME_MAX_LEN + 16];
         ByteBuffer bytes;
     };
 
@@ -444,8 +444,8 @@ sl_result SaveStore::list(int (*fn)(void* user, const char* name), void* user) {
             const size_t ext = sizeof extension - 1;
             if (size <= ext || std::strcmp(file + size - ext, extension) != 0)
                 return true;
-            char name[SL_SAVE_MAX_NAME + 1];
-            if (size - ext > SL_SAVE_MAX_NAME)
+            char name[SL_SAVE_NAME_MAX_LEN + 1];
+            if (size - ext > SL_SAVE_NAME_MAX_LEN)
                 return true;
             std::memcpy(name, file, size - ext);
             name[size - ext] = '\0';

@@ -101,7 +101,7 @@ std::vector<uint8_t> palette(uint32_t n) {
 // XXH64 of the bytes as Dolphin's names write it.
 std::string hex(const void* data, size_t size) {
     char s[17];
-    std::snprintf(s, sizeof s, "%016" PRIx64, sl_xxh64(data, size, 0));
+    std::snprintf(s, sizeof s, "%016" PRIx64, sl_hash_xxh64(data, size, 0));
     return s;
 }
 
@@ -369,13 +369,13 @@ TEST_CASE("gx texture cache: a level asked for with its texels' hash is the text
     uint8_t a[32];
     std::memcpy(a, black, 32);
     const sl_gx_texture t = i8(a, 8, 4);
-    const uint64_t hash = sl_hash64(a, 32, 0);
+    const uint64_t hash = sl_hash_xxh3(a, 32, 0);
     // Plain first, then hashed; and hashed first, then plain, for other texels.
     const sl_texture plain = sl_gx_texture_cache_get(cache, &t, 1);
     REQUIRE(plain.id != 0);
     CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t, hash).id, plain.id);
     a[0] = 0x11;
-    const uint64_t changed = sl_hash64(a, 32, 0);
+    const uint64_t changed = sl_hash_xxh3(a, 32, 0);
     const sl_texture hashed = sl_gx_texture_cache_get_hashed(cache, &t, changed);
     CHECK(hashed.id != 0);
     CHECK(hashed.id != plain.id);
@@ -402,7 +402,7 @@ TEST_CASE("gx texture cache: a level asked for with its texels' hash is the text
     ci.tlut = p.data();
     ci.tlut_format = SL_GX_TL_RGB5A3;
     ci.tlut_count = 256;
-    const uint64_t index_hash = sl_hash64(indices.data(), 32, 0);
+    const uint64_t index_hash = sl_hash_xxh3(indices.data(), 32, 0);
     const sl_texture with_p = sl_gx_texture_cache_get_hashed(cache, &ci, index_hash);
     CHECK(with_p.id != 0);
     CHECK_EQ(sl_gx_texture_cache_get(cache, &ci, 1).id, with_p.id);
@@ -480,7 +480,7 @@ TEST_CASE("gx texture cache: textures kept while others are released are found b
     for (uint32_t i = 0; i < count; ++i) {
         std::memset(texels.data() + 32 * i, static_cast<int>(i), 32);
         t[i] = i8(texels.data() + 32 * i, 8, 4);
-        hashes[i] = sl_hash64(t[i].data, 32, 0);
+        hashes[i] = sl_hash_xxh3(t[i].data, 32, 0);
         made[i] = i % 3 == 0 ? sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i])
                              : sl_gx_texture_cache_get(cache, &t[i], 1);
         REQUIRE(made[i].id != 0);

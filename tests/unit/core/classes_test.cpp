@@ -585,8 +585,8 @@ TEST_CASE("classes come from each source in order") {
         const sl_view flat2d = r.view(world_view(0.0f, SL_VIEW_2D));
         const sl_view ortho = r.view(ortho_view());
         const sl_view wide = r.view(world_view(0.0f, 0, SL_ANCHOR_STRETCH));
-        const sl_xform scroll[2] = {r.place(xid(30), 0.1f * walk, 0.0f, 0.0f, SL_XF_LERP),
-                                    r.place(xid(31), 0.1f * walk, 0.0f, 0.0f, SL_XF_LERP)};
+        const sl_xform scroll[2] = {r.place(xid(30), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP),
+                                    r.place(xid(31), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP)};
         const auto still = [&](uint32_t owner) { return r.place(xid(owner), 0.0f); };
         const auto moving = [&](uint32_t owner) { return r.place(xid(owner), walk); };
         sl_xform xf[2] = {};
@@ -858,9 +858,9 @@ TEST_CASE("classes across ticks") {
     for (uint32_t tick = 0; tick <= 4; ++tick) {
         Recorder r;
         const sl_view w = r.view(world_view(0.0f));
-        const sl_xform tw[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
-        const sl_xform tv[1] = {r.place(xid(41), scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
-        const sl_xform tu[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XF_LERP)};
+        const sl_xform tw[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XFORM_LERP)};
+        const sl_xform tv[1] = {r.place(xid(41), scroll[tick], 0.0f, 0.0f, SL_XFORM_LERP)};
+        const sl_xform tu[1] = {r.place(0, scroll[tick], 0.0f, 0.0f, SL_XFORM_LERP)};
         const sl_xform pw[1] = {r.place(xid(44), 0.0f)};
         const sl_xform pv[1] = {r.place(xid(45), 0.0f)};
         const sl_xform pu[1] = {r.place(xid(46), 0.0f)};

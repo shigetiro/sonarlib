@@ -528,12 +528,12 @@ sl_result Input::gc_read(uint32_t port, sl_input_view view_kind, sl_input_gc_pad
     out->buttons = static_cast<uint16_t>(s.buttons);
     out->pressed = static_cast<uint16_t>(s.pressed);
     out->released = static_cast<uint16_t>(s.released);
-    out->stick_x = static_cast<int8_t>(s.axes[SL_GC_AXIS_STICK_X]);
-    out->stick_y = static_cast<int8_t>(s.axes[SL_GC_AXIS_STICK_Y]);
-    out->substick_x = static_cast<int8_t>(s.axes[SL_GC_AXIS_SUBSTICK_X]);
-    out->substick_y = static_cast<int8_t>(s.axes[SL_GC_AXIS_SUBSTICK_Y]);
-    out->trigger_l = static_cast<uint8_t>(s.axes[SL_GC_AXIS_TRIGGER_L]);
-    out->trigger_r = static_cast<uint8_t>(s.axes[SL_GC_AXIS_TRIGGER_R]);
+    out->stick_x = static_cast<int8_t>(s.axes[SL_INPUT_GC_AXIS_STICK_X]);
+    out->stick_y = static_cast<int8_t>(s.axes[SL_INPUT_GC_AXIS_STICK_Y]);
+    out->substick_x = static_cast<int8_t>(s.axes[SL_INPUT_GC_AXIS_SUBSTICK_X]);
+    out->substick_y = static_cast<int8_t>(s.axes[SL_INPUT_GC_AXIS_SUBSTICK_Y]);
+    out->trigger_l = static_cast<uint8_t>(s.axes[SL_INPUT_GC_AXIS_TRIGGER_L]);
+    out->trigger_r = static_cast<uint8_t>(s.axes[SL_INPUT_GC_AXIS_TRIGGER_R]);
     out->connected = 1;
     return SL_OK;
 }

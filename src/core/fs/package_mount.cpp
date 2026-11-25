@@ -58,7 +58,7 @@ class PackageBackend final : public MountBackend {
     }
 
     sl_result open(const char* path, uint32_t flags, BackendFile** out) override {
-        if (flags & SL_OPEN_WRITE)
+        if (flags & SL_FS_OPEN_WRITE)
             return SL_ERROR_UNSUPPORTED;
         const size_t size = std::strlen(path);
         const uint32_t* found = find(path, size);
@@ -102,7 +102,7 @@ class PackageBackend final : public MountBackend {
         // The paths inside the directory follow each other in the order searched; each gives the name of its first
         // component below the directory, a directory's once.
         const size_t skip = size == 0 ? 0 : size + 1;
-        char name[SL_FS_MAX_PATH];
+        char name[SL_FS_PATH_SIZE];
         size_t previous_size = 0;
         bool any = false;
         for (const uint32_t* at = first_inside(path, size); at != order().end(); ++at) {
@@ -166,7 +166,7 @@ class PackageBackend final : public MountBackend {
     const uint32_t* first_inside(const char* directory, size_t size) const {
         if (size == 0)
             return order().begin();
-        char probe[SL_FS_MAX_PATH + 1];
+        char probe[SL_FS_PATH_SIZE + 1];
         std::memcpy(probe, directory, size);
         probe[size] = '/';
         return lower_bound(probe, size + 1);

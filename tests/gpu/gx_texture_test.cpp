@@ -270,7 +270,7 @@ Replacement png(uint32_t seed) {
 // The texture's name in a pack, as Dolphin names a 16 x 16 texture of one level and no palette.
 std::string pack_name(const sl_gx_texture& t) {
     char name[64];
-    std::snprintf(name, sizeof name, "tex1_16x16_%016" PRIx64 "_%u", sl_xxh64(t.data, t.size, 0),
+    std::snprintf(name, sizeof name, "tex1_16x16_%016" PRIx64 "_%u", sl_hash_xxh64(t.data, t.size, 0),
                   static_cast<unsigned>(t.format));
     return name;
 }

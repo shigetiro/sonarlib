@@ -47,7 +47,7 @@ SL_EXTERN_C_BEGIN
 /* Most items a declarative page lists. */
 #define SL_UI_MAX_PAGE_ITEMS 256
 /* Longest page title, including the terminating NUL. */
-#define SL_UI_MAX_TITLE 64
+#define SL_UI_TITLE_SIZE 64
 /* The toggle key unless the port names another: F1 (input.h). */
 #define SL_UI_DEFAULT_TOGGLE_KEY ((uint32_t)SL_INPUT_KEY_F1)
 
@@ -147,7 +147,7 @@ typedef struct sl_ui_item {
 } sl_ui_item;
 
 typedef struct sl_ui_page_desc {
-    const char* title; /* required: the page's name on the rail, at most SL_UI_MAX_TITLE - 1 bytes */
+    const char* title; /* required: the page's name on the rail, at most SL_UI_TITLE_SIZE - 1 bytes */
     const sl_ui_item* items;
     uint32_t item_count; /* at most SL_UI_MAX_PAGE_ITEMS */
     const char* lede;    /* the line under its title; NULL: none */
@@ -182,7 +182,7 @@ SL_API sl_result sl_ui_set_save_store(sl_save_store store);
 SL_API sl_result sl_ui_set_page_hidden(sl_ui_page page, int hidden);
 
 /* Longest note of a setting's rule, including the terminating NUL. */
-#define SL_UI_MAX_NOTE 256
+#define SL_UI_NOTE_SIZE 256
 /* Most keys with a rule at once. */
 #define SL_UI_MAX_SETTING_RULES 256
 
@@ -210,7 +210,7 @@ SL_API sl_result sl_ui_set_setting_rule(const sl_ui_setting_rule* rule);
 SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
 
 /* Longest port stylesheet, in bytes. */
-#define SL_UI_MAX_STYLESHEET 65536
+#define SL_UI_STYLESHEET_MAX_LEN 65536
 
 /* The port's RCSS, after sonarlib's stylesheet and the tokens, so a rule of the port's wins a tie; NULL or "" clears
    it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT for one RmlUi reports a fault in, the sheet before kept. A port's
@@ -243,7 +243,7 @@ SL_API sl_result sl_ui_open(const sl_ui_open_desc* desc);
 typedef struct sl_ui_writer sl_ui_writer;
 
 typedef struct sl_ui_markup_page_desc {
-    const char* title;                                           /* required, at most SL_UI_MAX_TITLE - 1 bytes */
+    const char* title;                                           /* required, at most SL_UI_TITLE_SIZE - 1 bytes */
     const char* lede;                                            /* the line under the title; NULL: none */
     void (*write)(void* user, sl_ui_writer* writer);             /* required */
     void (*act)(void* user, const char* id, const char* value);  /* a button or toggle the page wrote */
@@ -259,9 +259,9 @@ typedef struct sl_ui_markup_page_desc {
 SL_API sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* out);
 
 /* Longest id a markup page gives an element or control, in bytes, and a control's value and a field's text. */
-#define SL_UI_MAX_WRITER_ID 40
-#define SL_UI_MAX_WRITER_VALUE 63
-#define SL_UI_MAX_WRITER_TEXT 255
+#define SL_UI_WRITER_ID_MAX_LEN 40
+#define SL_UI_WRITER_VALUE_MAX_LEN 63
+#define SL_UI_WRITER_TEXT_MAX_LEN 255
 
 /* The writer. Ids are the port's, letters, digits, '-' and '_', unique in the page, or NULL for none; each is
    written as "port-<id>". The tags are div, p, h1, h2, h3, span, em, b, table, tr, td, th, thead and tbody. A page

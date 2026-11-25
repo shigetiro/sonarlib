@@ -1578,7 +1578,7 @@ TEST_CASE("kit emu64 record: a GX list's copy is core's, in a view of its own af
     CHECK_EQ(c.source.width, 640u);
     CHECK_EQ(c.source.height, 480u);
     CHECK_EQ(static_cast<int>(c.format), static_cast<int>(SL_COPY_RGB565));
-    CHECK_EQ(c.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM);
+    CHECK_EQ(c.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM);
     CHECK_EQ(unsigned{c.filter[0]}, 0u);
     CHECK_EQ(unsigned{c.filter[1]}, 64u);
     CHECK_EQ(unsigned{c.filter[2]}, 0u);
@@ -1739,7 +1739,7 @@ TEST_CASE(
     const std::vector<Gfx> half_list = {gx_list(half, 64), end_dl}, top_list = {gx_list(top, 64), end_dl};
     check_counts(f.record(half_list.data(), r, 1.0f, wide));
     REQUIRE_EQ(r.copy_count, 1u);
-    CHECK_EQ(r.copies[0].flags & SL_COPY_HALF, SL_COPY_HALF);
+    CHECK_EQ(r.copies[0].flags & SL_COPY_FLAG_HALF, SL_COPY_FLAG_HALF);
     CHECK_EQ(r.copies[0].source.x, 0);
     CHECK_EQ(r.copies[0].source.width, 640u);
     check_counts(f.record(top_list.data(), r, 1.0f, wide));

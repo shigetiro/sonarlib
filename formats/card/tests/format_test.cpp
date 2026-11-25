@@ -20,7 +20,7 @@ sl_card_dir_entry make_entry(const char* game, const char* maker, const char* na
     std::memcpy(e.game_code, game, 4);
     std::memcpy(e.maker_code, maker, 2);
     e.reserved0 = 0xff;
-    std::strncpy(reinterpret_cast<char*>(e.file_name), name, SL_CARD_NAME_MAX);
+    std::strncpy(reinterpret_cast<char*>(e.file_name), name, SL_CARD_NAME_MAX_LEN);
     e.time = 0x2a5b3c4d;
     e.icon_address = SL_CARD_ADDRESS_NONE;
     e.comment_address = SL_CARD_ADDRESS_NONE;
@@ -62,7 +62,7 @@ void reseal_table(std::vector<uint8_t>& card, uint32_t which) {
 
 // The name sl_card_gci_file_name gives an entry, or "(failed)".
 std::string gci_name(const sl_card_dir_entry& e, uint16_t encoding) {
-    char name[SL_CARD_GCI_NAME_MAX];
+    char name[SL_CARD_GCI_NAME_SIZE];
     size_t length = 0;
     if (sl_card_gci_file_name(&e, encoding, name, sizeof name, &length) != SL_CARD_OK || length != std::strlen(name))
         return "(failed)";
@@ -138,8 +138,8 @@ TEST_CASE("card file names compare up to the first NUL, case included") {
     CHECK(!sl_card_dir_entry_same_file(&a, &b));
 
     // A name of all 32 bytes has no NUL.
-    std::memset(a.file_name, 'n', SL_CARD_NAME_MAX);
-    std::memset(b.file_name, 'n', SL_CARD_NAME_MAX);
+    std::memset(a.file_name, 'n', SL_CARD_NAME_MAX_LEN);
+    std::memset(b.file_name, 'n', SL_CARD_NAME_MAX_LEN);
     std::memcpy(b.game_code, "GAFE", 4);
     std::memcpy(b.maker_code, "01", 2);
     CHECK(sl_card_dir_entry_same_file(&a, &b));
@@ -228,7 +228,7 @@ TEST_CASE("GCI file names are Dolphin's GCI folder's, escaped as it escapes them
     CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-a__5f____5f____5f____5f__b.gci"));
 
     // A name of all 32 bytes, and one cut at a NUL with bytes after it.
-    std::memset(e.file_name, 'z', SL_CARD_NAME_MAX);
+    std::memset(e.file_name, 'z', SL_CARD_NAME_MAX_LEN);
     CHECK_EQ(gci_name(e, 0), "01-GAFE-" + std::string(32, 'z') + ".gci");
     std::memcpy(e.file_name, "ab\0cd", 5);
     CHECK_EQ(gci_name(e, 0), std::string("01-GAFE-ab.gci"));
@@ -254,13 +254,13 @@ TEST_CASE("GCI file names are Dolphin's GCI folder's, escaped as it escapes them
     // The longest name: 38 bytes of 6 each, two dashes and ".gci", 234 bytes and the NUL.
     std::memset(e.maker_code, 0x81, sizeof e.maker_code);
     std::memset(e.game_code, 0x81, sizeof e.game_code);
-    std::memset(e.file_name, 0x81, SL_CARD_NAME_MAX);
-    char name[SL_CARD_GCI_NAME_MAX];
+    std::memset(e.file_name, 0x81, SL_CARD_NAME_MAX_LEN);
+    char name[SL_CARD_GCI_NAME_SIZE];
     size_t length = 0;
-    CHECK(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_MAX - 1, &length) == SL_CARD_INVALID_ARGUMENT);
+    CHECK(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_SIZE - 1, &length) == SL_CARD_INVALID_ARGUMENT);
     CHECK_EQ(length, 234u);
     length = 0;
-    REQUIRE(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_MAX, &length) == SL_CARD_OK);
+    REQUIRE(sl_card_gci_file_name(&e, 0, name, SL_CARD_GCI_NAME_SIZE, &length) == SL_CARD_OK);
     CHECK_EQ(length, 234u);
     std::string longest = "__81____81__-";
     for (int i = 0; i < 4; ++i)

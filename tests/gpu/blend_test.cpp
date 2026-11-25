@@ -102,7 +102,7 @@ class Library {
             w.flags = SL_WINDOW_VIRTUAL;
             w.width = 96;
             w.height = 64;
-            w.pacing = SL_PACING_IMMEDIATE;
+            w.pacing = SL_WINDOW_PACING_IMMEDIATE;
             window_ = sl_window_create(&w);
             REQUIRE(window_.id != 0);
         }
@@ -307,11 +307,11 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     const Mat34 jumping = Mat34::from_translation(Vec3{-0.6f, -0.6f + (k == 2 ? 0.8f : 0.0f), 0.0f});
     const Mat34 newcomer = trs({0.1f * t, -0.5f, 0.3f}, Vec3{1, 0, 0}, 0.3f * t, {1, 1, 1});
     const sl_xform x_decomposed = sl_xform_set(f, SL_ID(1, 0), &decomposed, 0);
-    const sl_xform x_sheared = sl_xform_set(f, SL_ID(1, 1), &sheared, SL_XF_LERP);
+    const sl_xform x_sheared = sl_xform_set(f, SL_ID(1, 1), &sheared, SL_XFORM_LERP);
     const sl_xform x_fixed = sl_xform_set(f, 0, &fixed, 0);
     const sl_xform x_limb = sl_xform_set_joint(f, SL_ID(1, 2), &limb, x_decomposed, 0);
     const sl_xform x_small = sl_xform_set(f, SL_ID(1, 3), &small_turn, 0);
-    const sl_xform x_jumping = sl_xform_set(f, SL_ID(1, 4), &jumping, k == 2 ? SL_XF_SNAP : 0);
+    const sl_xform x_jumping = sl_xform_set(f, SL_ID(1, 4), &jumping, k == 2 ? SL_XFORM_SNAP : 0);
     const Mat34 flipped = flipping(t);
     const sl_xform x_flipped = sl_xform_set(f, SL_ID(1, 6), &flipped, 0);
     const Mat34 grows = growing(k);
@@ -334,8 +334,8 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     texture_matrix.m[1][3] = 0.5f;
     const Mat34 post = trs({0.1f * t, 0.0f, 0.0f}, Vec3{0, 0, 1}, 0.0f, {0.5f, 0.5f, 1.0f});
     // Generator 0's texture matrix, generator 1's and its post matrix.
-    const sl_xform generators[] = {sl_xform_set(f, SL_ID(2, 0), &texture_matrix, SL_XF_LERP),
-                                   sl_xform_set(f, SL_ID(2, 1), &texture_matrix, SL_XF_LERP),
+    const sl_xform generators[] = {sl_xform_set(f, SL_ID(2, 0), &texture_matrix, SL_XFORM_LERP),
+                                   sl_xform_set(f, SL_ID(2, 1), &texture_matrix, SL_XFORM_LERP),
                                    {},
                                    {},
                                    {},
@@ -343,7 +343,7 @@ void record(const Assets& a, const Run& run, uint32_t k) {
                                    {},
                                    {},
                                    {},
-                                   sl_xform_set(f, SL_ID(2, 2), &post, SL_XF_LERP)};
+                                   sl_xform_set(f, SL_ID(2, 2), &post, SL_XFORM_LERP)};
 
     // Two lights: one on the small turn, one unblended.
     sl_light_desc ld{};

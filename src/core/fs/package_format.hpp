@@ -69,7 +69,7 @@ constexpr uint64_t align_data(uint64_t value) { return (value + data_alignment -
 
 // 1 to 31 characters of a-z, 0-9, '_', '-' and '.'.
 bool valid_importer_id(const char* id);
-// A path inside a mount as parse_virtual_path leaves it, the root excepted: nonempty, at most SL_FS_MAX_PATH - 1
+// A path inside a mount as parse_virtual_path leaves it, the root excepted: nonempty, at most SL_FS_PATH_SIZE - 1
 // bytes, components separated by single '/', none of them "." or "..", and no '\', ':' or control characters.
 bool normalized_path(const char* path, size_t size);
 // Byte-wise order, with ASCII case folded when `fold` is set.

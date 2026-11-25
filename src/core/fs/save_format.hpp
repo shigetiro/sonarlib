@@ -62,9 +62,9 @@ inline constexpr char meta_id[] = "sonar.meta";
 inline constexpr char image_id[] = "sonar.image";
 inline constexpr char reserved_prefix[] = "sonar.";
 
-// 1 to SL_SAVE_MAX_NAME characters of a-z, 0-9, '_' and '-'.
+// 1 to SL_SAVE_NAME_MAX_LEN characters of a-z, 0-9, '_' and '-'.
 bool valid_save_name(const char* name);
-// 1 to SL_SAVE_MAX_SECTION characters of a-z, 0-9, '_', '-' and '.'.
+// 1 to SL_SAVE_SECTION_MAX_LEN characters of a-z, 0-9, '_', '-' and '.'.
 bool valid_section_id(const char* id);
 bool reserved_section_id(const char* id);
 

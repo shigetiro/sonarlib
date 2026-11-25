@@ -38,11 +38,11 @@ Counts full(uint32_t stick, double degrees, bool octagonal = false) {
 
 // A main-stick deflection of `magnitude` straight right, through the default deadzone.
 int32_t right(double magnitude) {
-    const StickSettings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
+    const StickSettings& settings = gc().stick_defaults[SL_INPUT_GC_STICK_MAIN];
     double x = magnitude, y = 0.0;
     apply_stick_deadzone(settings, x, y);
     Counts c{};
-    quantize_stick(gc().sticks[SL_GC_STICK_MAIN], settings, x, y, c.x, c.y);
+    quantize_stick(gc().sticks[SL_INPUT_GC_STICK_MAIN], settings, x, y, c.x, c.y);
     CHECK_EQ(c.y, 0);
     return c.x;
 }
@@ -53,7 +53,7 @@ TEST_CASE("the GameCube profile describes PADStatus") {
     REQUIRE(find_profile(SL_INPUT_PROFILE_GAMECUBE) != nullptr);
     CHECK(find_profile(SL_INPUT_PROFILE_NONE) == nullptr);
     CHECK(find_profile(99) == nullptr);
-    CHECK_EQ(gc().axis_count, uint8_t{SL_GC_AXIS_COUNT});
+    CHECK_EQ(gc().axis_count, uint8_t{SL_INPUT_GC_AXIS_COUNT});
     CHECK_EQ(gc().buttons, uint64_t{0x1f7f});
     CHECK_EQ(profile_axis_count(SL_INPUT_PROFILE_GAMECUBE), uint8_t{6});
     CHECK_EQ(profile_axis_count(SL_INPUT_PROFILE_NONE), uint8_t{0});
@@ -93,7 +93,7 @@ TEST_CASE("every profile names each control once") {
     }
     CHECK_EQ(profiles, 1u);
     CHECK_EQ(std::string(gc().button_names[0].name), "left");
-    CHECK_EQ(std::string(gc().axis_names[SL_GC_AXIS_TRIGGER_R]), "trigger-r");
+    CHECK_EQ(std::string(gc().axis_names[SL_INPUT_GC_AXIS_TRIGGER_R]), "trigger-r");
 }
 
 TEST_CASE("rounding takes halves away from zero") {
@@ -116,7 +116,7 @@ TEST_CASE("main stick quantization at key angles, round stick") {
         {225, -71, -71}, {315, 71, -71}, {22.5, 93, 39}, {67.5, 39, 93}, {202.5, -93, -39},
     };
     for (const Row& row : rows) {
-        const Counts c = full(SL_GC_STICK_MAIN, row.degrees);
+        const Counts c = full(SL_INPUT_GC_STICK_MAIN, row.degrees);
         CHECK_EQ(c.x, row.x);
         CHECK_EQ(c.y, row.y);
     }
@@ -124,10 +124,10 @@ TEST_CASE("main stick quantization at key angles, round stick") {
 
 TEST_CASE("C-stick quantization at key angles") {
     // Radius 0.7221375 * 127 = 91.71: right 92, a diagonal 64.85.
-    CHECK_EQ(full(SL_GC_STICK_C, 0).x, 92);
-    CHECK_EQ(full(SL_GC_STICK_C, 90).y, 92);
-    CHECK_EQ(full(SL_GC_STICK_C, 180).x, -92);
-    const Counts diagonal = full(SL_GC_STICK_C, 45);
+    CHECK_EQ(full(SL_INPUT_GC_STICK_C, 0).x, 92);
+    CHECK_EQ(full(SL_INPUT_GC_STICK_C, 90).y, 92);
+    CHECK_EQ(full(SL_INPUT_GC_STICK_C, 180).x, -92);
+    const Counts diagonal = full(SL_INPUT_GC_STICK_C, 45);
     CHECK_EQ(diagonal.x, 65);
     CHECK_EQ(diagonal.y, 65);
 }
@@ -135,19 +135,19 @@ TEST_CASE("C-stick quantization at key angles") {
 TEST_CASE("the octagonal gate pulls a round stick back between its corners") {
     // Corners (0, 45, 90... degrees) reach full deflection.
     for (double degrees : {0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0}) {
-        const Counts round = full(SL_GC_STICK_MAIN, degrees);
-        const Counts gated = full(SL_GC_STICK_MAIN, degrees, true);
+        const Counts round = full(SL_INPUT_GC_STICK_MAIN, degrees);
+        const Counts gated = full(SL_INPUT_GC_STICK_MAIN, degrees, true);
         CHECK_EQ(gated.x, round.x);
         CHECK_EQ(gated.y, round.y);
     }
     // Edge middles reach cos 22.5 = 0.924 of it: 22.5 degrees reads (100.80 * 0.8536, 100.80 * 0.3536).
-    const Counts mid = full(SL_GC_STICK_MAIN, 22.5, true);
+    const Counts mid = full(SL_INPUT_GC_STICK_MAIN, 22.5, true);
     CHECK_EQ(mid.x, 86);
     CHECK_EQ(mid.y, 36);
-    const Counts mid2 = full(SL_GC_STICK_MAIN, 112.5, true);
+    const Counts mid2 = full(SL_INPUT_GC_STICK_MAIN, 112.5, true);
     CHECK_EQ(mid2.x, -36);
     CHECK_EQ(mid2.y, 86);
-    const Counts mid3 = full(SL_GC_STICK_MAIN, -22.5, true);
+    const Counts mid3 = full(SL_INPUT_GC_STICK_MAIN, -22.5, true);
     CHECK_EQ(mid3.x, 86);
     CHECK_EQ(mid3.y, -36);
 
@@ -174,7 +174,7 @@ TEST_CASE("the stick deadzone applies in device space, before quantization") {
     CHECK_EQ(right(0.95), 101);
     CHECK_EQ(right(1.0), 101);
     // Radial: a diagonal whose components are each inside the deadzone is past it as a whole.
-    const StickSettings& settings = gc().stick_defaults[SL_GC_STICK_MAIN];
+    const StickSettings& settings = gc().stick_defaults[SL_INPUT_GC_STICK_MAIN];
     double x = 0.06, y = 0.06;
     apply_stick_deadzone(settings, x, y);
     CHECK(x > 0.0);
@@ -188,7 +188,7 @@ TEST_CASE("the stick deadzone applies in device space, before quantization") {
 }
 
 TEST_CASE("a calibrated origin shrinks one side of the range, as ClampS8 did") {
-    const StickDesc& stick = gc().sticks[SL_GC_STICK_MAIN];
+    const StickDesc& stick = gc().sticks[SL_INPUT_GC_STICK_MAIN];
     CHECK_EQ(stick_counts_to_value(stick, 0, 10), 0);
     CHECK_EQ(stick_counts_to_value(stick, 101, 10), 101);
     CHECK_EQ(stick_counts_to_value(stick, 120, 10), 117);   // raw clamps at 255: 127 - 10
@@ -201,9 +201,9 @@ TEST_CASE("a calibrated origin shrinks one side of the range, as ClampS8 did") {
 }
 
 TEST_CASE("triggers map travel onto 0..255") {
-    const TriggerDesc& l = gc().triggers[SL_GC_TRIGGER_L];
-    const TriggerSettings& settings = gc().trigger_defaults[SL_GC_TRIGGER_L];
-    CHECK_EQ(l.click_bit, int8_t{SL_GC_BIT_L});
+    const TriggerDesc& l = gc().triggers[SL_INPUT_GC_TRIGGER_L];
+    const TriggerSettings& settings = gc().trigger_defaults[SL_INPUT_GC_TRIGGER_L];
+    CHECK_EQ(l.click_bit, int8_t{SL_INPUT_GC_BIT_L});
     CHECK_EQ(quantize_trigger(l, apply_trigger_deadzone(settings, 0.0)), 0);
     CHECK_EQ(quantize_trigger(l, apply_trigger_deadzone(settings, 0.02)), 0);
     // (0.5 - 0.03) / 0.92 * 255 = 130.27

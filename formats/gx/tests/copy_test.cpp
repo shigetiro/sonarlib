@@ -108,7 +108,7 @@ TEST_CASE("gx copy: copy_efb_to_texture's list decodes to its copy") {
     CHECK_EQ(copy.desc.source.width, 640u);
     CHECK_EQ(copy.desc.source.height, 480u);
     CHECK_EQ(copy.desc.format, SL_COPY_RGB565);
-    CHECK_EQ(copy.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM);
+    CHECK_EQ(copy.desc.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM);
     CHECK_EQ(copy.desc.filter[0], 0);
     CHECK_EQ(copy.desc.filter[1], 64);
     CHECK_EQ(copy.desc.filter[2], 0);
@@ -118,7 +118,8 @@ TEST_CASE("gx copy: copy_efb_to_texture's list decodes to its copy") {
     // From an EFB without alpha, the copy reads alpha as 255.
     sl_gx_copy rgb8{};
     REQUIRE_EQ(decode_with({}, rgb8, SL_GX_PF_RGB8_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(rgb8.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM | SL_COPY_NO_ALPHA);
+    CHECK_EQ(rgb8.desc.flags,
+             SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM | SL_COPY_FLAG_NO_ALPHA);
     sl_gx_copy rgb565{};
     REQUIRE_EQ(decode_with({}, rgb565, SL_GX_PF_RGB565_Z16), SL_GX_COPY_TEXTURE);
     CHECK_EQ(rgb565.desc.flags, rgb8.desc.flags);
@@ -134,26 +135,28 @@ TEST_CASE("gx copy: each flag of the copy register") {
     CHECK_EQ(c.height, 240u);
     CHECK_EQ(c.desc.source.width, 639u);
     CHECK_EQ(c.bytes, 80u * 60u * 32u);
-    CHECK_EQ(c.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM | SL_COPY_HALF);
+    CHECK_EQ(c.desc.flags,
+             SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM | SL_COPY_FLAG_HALF);
 
     // Depth: the Z24 pixel format, which has no alpha.
     REQUIRE_EQ(decode_with({}, c, SL_GX_PF_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags,
-             SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM | SL_COPY_DEPTH | SL_COPY_NO_ALPHA);
+    CHECK_EQ(c.desc.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM |
+                               SL_COPY_FLAG_DEPTH | SL_COPY_FLAG_NO_ALPHA);
 
     // Intensity: bits 15 and 16 both set, as GXSetTexCopyDst sets them for I4, I8, IA4 and IA8.
     REQUIRE_EQ(decode_with({bp(0x52, base | 1u << 15)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLAMP_BOTTOM | SL_COPY_INTENSITY);
+    CHECK_EQ(c.desc.flags,
+             SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLAMP_BOTTOM | SL_COPY_FLAG_INTENSITY);
     REQUIRE_EQ(decode_with({bp(0x52, (base & ~(1u << 16)) | 1u << 15)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & SL_COPY_INTENSITY, 0u);
+    CHECK_EQ(c.desc.flags & SL_COPY_FLAG_INTENSITY, 0u);
 
     // Each clamp.
     REQUIRE_EQ(decode_with({bp(0x52, base & ~2u)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_TOP);
+    CHECK_EQ(c.desc.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP);
     REQUIRE_EQ(decode_with({bp(0x52, base & ~1u)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags, SL_COPY_FILTER | SL_COPY_CLAMP_BOTTOM);
+    CHECK_EQ(c.desc.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_BOTTOM);
     REQUIRE_EQ(decode_with({bp(0x52, base & ~3u)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags, SL_COPY_FILTER);
+    CHECK_EQ(c.desc.flags, SL_COPY_FLAG_FILTER);
 
     // Each gamma, bits 7 and 8.
     const float gammas[4] = {1.0f, 1.7f, 2.2f, 2.2f};
@@ -180,23 +183,24 @@ TEST_CASE("gx copy: each flag of the copy register") {
         return decode_after(s, {bp(0x41, blend), bp(0x40, zmode), bp(0x52, base | 1u << 11)}, c);
     };
     REQUIRE_EQ(clear(1u << 3, 0, SL_GX_PF_RGBA6_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), SL_COPY_CLEAR_COLOR);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH), SL_COPY_FLAG_CLEAR_COLOR);
     CHECK(near(c.desc.clear_color.x, 0x82 / 255.0f));
     CHECK(near(c.desc.clear_color.y, 0x41 / 255.0f));
     CHECK(near(c.desc.clear_color.z, 0x20 / 255.0f));
     CHECK(near(c.desc.clear_color.w, 1.0f));
     CHECK(near(c.desc.clear_depth, 8388608.0f / 16777215.0f));
     REQUIRE_EQ(clear(1u << 4, 0, SL_GX_PF_RGBA6_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), SL_COPY_CLEAR_COLOR);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH), SL_COPY_FLAG_CLEAR_COLOR);
     REQUIRE_EQ(clear(0, 1u << 4, SL_GX_PF_RGBA6_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), SL_COPY_CLEAR_DEPTH);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH), SL_COPY_FLAG_CLEAR_DEPTH);
     REQUIRE_EQ(clear(3u << 3, 1u << 4, SL_GX_PF_RGBA6_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH),
+             SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH);
     // The bit without an update clears nothing; without the bit, the updates clear nothing.
     REQUIRE_EQ(clear(0, 0, SL_GX_PF_RGBA6_Z24), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), 0u);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH), 0u);
     REQUIRE_EQ(decode_with({bp(0x41, 3u << 3), bp(0x40, 1u << 4)}, c), SL_GX_COPY_TEXTURE);
-    CHECK_EQ(c.desc.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH), 0u);
+    CHECK_EQ(c.desc.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH), 0u);
     // RGB8_Z24 keeps 8 bits and an alpha of 255; RGB565_Z16 keeps 5, 6 and 5 bits and 16 bits of depth.
     REQUIRE_EQ(clear(1u << 3, 1u << 4, SL_GX_PF_RGB8_Z24), SL_GX_COPY_TEXTURE);
     CHECK(near(c.desc.clear_color.x, 0x80 / 255.0f));

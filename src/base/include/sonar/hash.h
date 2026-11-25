@@ -10,11 +10,11 @@
 SL_EXTERN_C_BEGIN
 
 /* XXH3 64-bit of `size` bytes. data may be NULL when size is 0. Any thread. */
-SL_API uint64_t sl_hash64(const void* data, size_t size, uint64_t seed);
+SL_API uint64_t sl_hash_xxh3(const void* data, size_t size, uint64_t seed);
 
 /* XXH64 of `size` bytes, the older xxHash that Dolphin names textures by. data may be NULL when size is 0. Any
    thread. */
-SL_API uint64_t sl_xxh64(const void* data, size_t size, uint64_t seed);
+SL_API uint64_t sl_hash_xxh64(const void* data, size_t size, uint64_t seed);
 
 /* Bytes and alignment of the streaming state; the implementation checks they hold XXH3's state. */
 #define SL_HASH_STATE_SIZE 576
@@ -27,7 +27,7 @@ typedef struct sl_hash_state {
     SL_ALIGNAS(SL_HASH_STATE_ALIGN) unsigned char opaque[SL_HASH_STATE_SIZE];
 } sl_hash_state;
 
-/* Starts a new hash. The digest of updates totalling some bytes equals sl_hash64 of those bytes with the same
+/* Starts a new hash. The digest of updates totalling some bytes equals sl_hash_xxh3 of those bytes with the same
    seed. Any thread; one thread at a time per state. */
 SL_API void sl_hash_reset(sl_hash_state* state, uint64_t seed);
 /* Adds `size` bytes. data may be NULL when size is 0. Any thread; one thread at a time per state. */

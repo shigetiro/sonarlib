@@ -46,7 +46,7 @@ SL_EXTERN_C_BEGIN
 /* Presented frames each window keeps records of. */
 #define SL_WINDOW_FRAME_RECORDS 256
 /* Longest display name kept, including the terminating NUL. */
-#define SL_DISPLAY_NAME_MAX 64
+#define SL_DISPLAY_NAME_SIZE 64
 
 /* A window. A zero handle is invalid. */
 typedef struct sl_window {
@@ -89,8 +89,8 @@ typedef enum sl_display_vrr {
 } sl_display_vrr;
 
 typedef struct sl_display_info {
-    char name[SL_DISPLAY_NAME_MAX]; /* UTF-8, cut to fit */
-    int32_t x, y;                   /* the display's desktop area, in screen coordinates */
+    char name[SL_DISPLAY_NAME_SIZE]; /* UTF-8, cut to fit */
+    int32_t x, y;                    /* the display's desktop area, in screen coordinates */
     uint32_t width, height;
     uint32_t pixel_width, pixel_height; /* the current mode, in pixels */
     sl_rate refresh_rate;               /* the current mode's, exact where the platform gives it; {0, 0} unknown */
@@ -124,25 +124,26 @@ typedef enum sl_window_mode {
 #define SL_WINDOW_VIRTUAL 0x4u
 
 /* How each presented frame is paced. */
-typedef enum sl_pacing {
-    SL_PACING_VSYNC = 0,     /* FIFO present: one frame per refresh */
-    SL_PACING_MAILBOX = 1,   /* low-latency vsync; FIFO plus the limiter at the refresh rate where it is missing */
-    SL_PACING_IMMEDIATE = 2, /* present without waiting, tearing allowed */
-    SL_PACING_LIMITER = 3    /* sleep, then spin, to a target rate, presenting without waiting: for variable
-                                refresh rate displays and frame caps */
-} sl_pacing;
+typedef enum sl_window_pacing {
+    SL_WINDOW_PACING_VSYNC = 0,     /* FIFO present: one frame per refresh */
+    SL_WINDOW_PACING_MAILBOX = 1,   /* low-latency vsync; FIFO plus the limiter at the refresh rate where it is
+                                       missing */
+    SL_WINDOW_PACING_IMMEDIATE = 2, /* present without waiting, tearing allowed */
+    SL_WINDOW_PACING_LIMITER = 3    /* sleep, then spin, to a target rate, presenting without waiting: for variable
+                                       refresh rate displays and frame caps */
+} sl_window_pacing;
 
 /* A zeroed field means its documented default. */
 typedef struct sl_window_desc {
-    const char* title;    /* UTF-8; NULL: "sonarlib" */
-    uint32_t width;       /* the windowed size, in screen coordinates; 0: 1280 by 960 */
-    uint32_t height;      /* 0: 960 when width is 0, else width * 3 / 4 */
-    sl_window_mode mode;  /* default windowed */
-    sl_display display;   /* where it opens; 0: the primary display */
-    uint32_t flags;       /* SL_WINDOW_* */
-    sl_pacing pacing;     /* default VSync */
-    sl_rate frame_limit;  /* the limiter's target rate; {0, 0}: the display's refresh rate */
-    sl_rate refresh_rate; /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
+    const char* title;       /* UTF-8; NULL: "sonarlib" */
+    uint32_t width;          /* the windowed size, in screen coordinates; 0: 1280 by 960 */
+    uint32_t height;         /* 0: 960 when width is 0, else width * 3 / 4 */
+    sl_window_mode mode;     /* default windowed */
+    sl_display display;      /* where it opens; 0: the primary display */
+    uint32_t flags;          /* SL_WINDOW_* */
+    sl_window_pacing pacing; /* default VSync */
+    sl_rate frame_limit;     /* the limiter's target rate; {0, 0}: the display's refresh rate */
+    sl_rate refresh_rate;    /* SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
 } sl_window_desc;
 
 /* Opens a window and shows it. No resize, the player's or sl_window_set_size's, makes a platform window smaller than
@@ -177,9 +178,9 @@ typedef struct sl_window_info {
     sl_rate refresh_rate;               /* that display's, re-read whenever the window moves to another display or
                                            the display's mode changes; {0, 0} unknown */
     sl_display_vrr vrr;
-    sl_pacing pacing;    /* the mode asked for */
-    sl_rate frame_limit; /* the limiter's rate in effect, after fallbacks; {0, 0}: none */
-    uint8_t focused;     /* nonzero while it has keyboard focus */
+    sl_window_pacing pacing; /* the mode asked for */
+    sl_rate frame_limit;     /* the limiter's rate in effect, after fallbacks; {0, 0}: none */
+    uint8_t focused;         /* nonzero while it has keyboard focus */
     uint8_t minimized;
     uint8_t close_requested; /* the player asked to close it; the port decides what that means */
     uint8_t present_wait;    /* nonzero when presents wait for the display: FIFO */
@@ -214,7 +215,7 @@ SL_API sl_result sl_window_pump(void);
    of the two, or else immediately, with the limiter at the refresh rate; Immediate and the limiter present immediately
    where they can, else by mailbox, else by FIFO. The limiter's schedule restarts. SL_ERROR_INVALID_ARGUMENT for an
    unknown mode, an invalid rate or a stale window. Main thread. */
-SL_API sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
+SL_API sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing, sl_rate frame_limit);
 
 /* Begins a presented frame: applies pending SL_SETTING_APPLY_FRAME settings, waits as the pacing's limiter
    requires, and returns the frame's presentation time on the runtime's clock (runtime.h), the time to compute
@@ -253,7 +254,7 @@ SL_API float sl_window_alpha(sl_window window, uint64_t present_ns);
 SL_API sl_result sl_window_present(sl_window window, float alpha);
 
 /* One presented frame. */
-typedef struct sl_frame_record {
+typedef struct sl_window_frame_record {
     uint64_t index;       /* the window's presented frames, counting from 0 */
     uint64_t start_ns;    /* when the frame began, after the limiter's wait: its presentation time */
     uint64_t present_ns;  /* when the present returned */
@@ -263,18 +264,18 @@ typedef struct sl_frame_record {
     uint64_t wait_ns;     /* how long the limiter waited before the frame began */
     float alpha;          /* as given to sl_window_present */
     uint32_t reserved;
-} sl_frame_record;
+} sl_window_frame_record;
 
 /* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
    returns how many it wrote. Main thread. */
-SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity);
+SL_API uint32_t sl_window_frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity);
 
 /* ---- Video settings ---------------------------------------------------------------------------------------- */
 
 /* Binds a window to the library's video settings (settings.h), so the settings file keeps its mode and pacing
    and the overlay shows them. The first call registers:
      sonar.video.mode         choice: windowed, borderless, exclusive (sl_window_mode)
-     sonar.video.pacing       choice: vsync, mailbox, immediate, limiter (sl_pacing)
+     sonar.video.pacing       choice: vsync, mailbox, immediate, limiter (sl_window_pacing)
      sonar.video.frame_limit  int, 0 to 1000: the limiter's rate in Hz, 0 the display's refresh rate
      sonar.video.interpolation  bool, on: blends the game's last two frames at each present; off presents each
                               frame once, at alpha 1 (sl_window_frame_begin, sl_window_alpha)

@@ -66,7 +66,7 @@ struct Expected {
     Expected() {
         for (sl_input_state& s : ports) {
             s.profile = SL_INPUT_PROFILE_GAMECUBE;
-            s.axis_count = SL_GC_AXIS_COUNT;
+            s.axis_count = SL_INPUT_GC_AXIS_COUNT;
         }
     }
     void edges_published() {
@@ -205,26 +205,26 @@ TEST_CASE("a script's recording replays as the script says") {
     // The same twelve retraces at one and at two retraces a tick.
     const std::vector<Change> changes = {
         {0, 0, event_connection, 1, 0},
-        {1, 0, event_button, SL_GC_BIT_A, 1},
-        {1, 0, event_button, SL_GC_BIT_B, 1},
+        {1, 0, event_button, SL_INPUT_GC_BIT_A, 1},
+        {1, 0, event_button, SL_INPUT_GC_BIT_B, 1},
         {1, 1, event_connection, 1, 0},
-        {2, 1, event_axis, SL_GC_AXIS_STICK_X, 50},
-        {2, 1, event_axis, SL_GC_AXIS_SUBSTICK_Y, -20},
-        {3, 0, event_button, SL_GC_BIT_A, 0},
-        {3, 0, event_button, SL_GC_BIT_B, 0},
-        {3, 0, event_button, SL_GC_BIT_A, 1},
-        {4, 0, event_button, SL_GC_BIT_A, 0},
-        {4, 0, event_axis, SL_GC_AXIS_TRIGGER_L, 255},
-        {4, 0, event_button, SL_GC_BIT_L, 1},
-        {5, 1, event_axis, SL_GC_AXIS_STICK_X, 0},
-        {5, 1, event_axis, SL_GC_AXIS_SUBSTICK_Y, 0},
-        {5, 0, event_axis, SL_GC_AXIS_TRIGGER_L, 0},
-        {5, 0, event_button, SL_GC_BIT_L, 0},
-        {5, 1, event_button, SL_GC_BIT_START, 1},
-        {6, 1, event_button, SL_GC_BIT_START, 0},
+        {2, 1, event_axis, SL_INPUT_GC_AXIS_STICK_X, 50},
+        {2, 1, event_axis, SL_INPUT_GC_AXIS_SUBSTICK_Y, -20},
+        {3, 0, event_button, SL_INPUT_GC_BIT_A, 0},
+        {3, 0, event_button, SL_INPUT_GC_BIT_B, 0},
+        {3, 0, event_button, SL_INPUT_GC_BIT_A, 1},
+        {4, 0, event_button, SL_INPUT_GC_BIT_A, 0},
+        {4, 0, event_axis, SL_INPUT_GC_AXIS_TRIGGER_L, 255},
+        {4, 0, event_button, SL_INPUT_GC_BIT_L, 1},
+        {5, 1, event_axis, SL_INPUT_GC_AXIS_STICK_X, 0},
+        {5, 1, event_axis, SL_INPUT_GC_AXIS_SUBSTICK_Y, 0},
+        {5, 0, event_axis, SL_INPUT_GC_AXIS_TRIGGER_L, 0},
+        {5, 0, event_button, SL_INPUT_GC_BIT_L, 0},
+        {5, 1, event_button, SL_INPUT_GC_BIT_START, 1},
+        {6, 1, event_button, SL_INPUT_GC_BIT_START, 0},
         {6, 1, event_connection, 0, 0},
-        {10, 0, event_button, SL_GC_BIT_X, 1},
-        {11, 0, event_button, SL_GC_BIT_X, 0},
+        {10, 0, event_button, SL_INPUT_GC_BIT_X, 1},
+        {11, 0, event_button, SL_INPUT_GC_BIT_X, 0},
     };
     for (const uint64_t per_tick : {uint64_t{1}, uint64_t{2}}) {
         const std::string at = "retraces-per-tick " + std::to_string(per_tick) + ", ";
@@ -306,9 +306,9 @@ TEST_CASE("events at one retrace keep their order") {
     for (const sl_input_view view : {SL_INPUT_VIEW_TICK, SL_INPUT_VIEW_RETRACE}) {
         sl_input_state s{};
         REQUIRE_EQ(in.read(0, view, &s), SL_OK);
-        CHECK_EQ(s.buttons, uint64_t{SL_GC_BUTTON_A});
-        CHECK_EQ(s.pressed, uint64_t{SL_GC_BUTTON_A});
-        CHECK_EQ(s.released, uint64_t{SL_GC_BUTTON_A});
+        CHECK_EQ(s.buttons, uint64_t{SL_INPUT_GC_BUTTON_A});
+        CHECK_EQ(s.pressed, uint64_t{SL_INPUT_GC_BUTTON_A});
+        CHECK_EQ(s.released, uint64_t{SL_INPUT_GC_BUTTON_A});
     }
 }
 
@@ -398,8 +398,8 @@ TEST_CASE("show prints a recording worked by hand") {
     const uint8_t container[] = {1, 2, 3};
     char a_hash[17], bc_hash[17];
     std::snprintf(a_hash, sizeof a_hash, "%016llx",
-                  static_cast<unsigned long long>(sl_hash64(container, sizeof container, 0)));
-    std::snprintf(bc_hash, sizeof bc_hash, "%016llx", static_cast<unsigned long long>(sl_hash64(nullptr, 0, 0)));
+                  static_cast<unsigned long long>(sl_hash_xxh3(container, sizeof container, 0)));
+    std::snprintf(bc_hash, sizeof bc_hash, "%016llx", static_cast<unsigned long long>(sl_hash_xxh3(nullptr, 0, 0)));
     std::string out, reason;
     REQUIRE(replay_script::show(bytes, out, reason));
     CHECK_AT(out == "version 2\n"

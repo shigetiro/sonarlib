@@ -30,12 +30,12 @@ int16_t stream_sample(int32_t bits, int32_t header, int32_t& hist1, int32_t& his
 
 } // namespace
 
-uint32_t sl_dsp_adpcm_decode(const uint8_t* data, size_t size, const int16_t coefs[16], sl_dsp_adpcm_context* context,
+uint32_t sl_adpcm_dsp_decode(const uint8_t* data, size_t size, const int16_t coefs[16], sl_adpcm_dsp_context* context,
                              uint32_t* nibble, int16_t* out, uint32_t count) {
     const uint64_t nibbles = uint64_t{size} * 2;
     uint32_t at = *nibble;
     uint32_t done = 0;
-    sl_dsp_adpcm_context c = *context;
+    sl_adpcm_dsp_context c = *context;
     while (done < count) {
         if (at % 16 < 2) {
             if (at / 2 >= size)
@@ -64,10 +64,10 @@ uint32_t sl_dsp_adpcm_decode(const uint8_t* data, size_t size, const int16_t coe
     return done;
 }
 
-void sl_stream_adpcm_decode_block(sl_stream_adpcm_context* context, const uint8_t block[SL_STREAM_ADPCM_BLOCK_BYTES],
+void sl_adpcm_stream_decode_block(sl_adpcm_stream_context* context, const uint8_t block[SL_ADPCM_STREAM_BLOCK_BYTES],
                                   int16_t out[56]) {
-    constexpr int first = SL_STREAM_ADPCM_BLOCK_BYTES - SL_STREAM_ADPCM_BLOCK_FRAMES;
-    for (int i = 0; i < SL_STREAM_ADPCM_BLOCK_FRAMES; ++i) {
+    constexpr int first = SL_ADPCM_STREAM_BLOCK_BYTES - SL_ADPCM_STREAM_BLOCK_FRAMES;
+    for (int i = 0; i < SL_ADPCM_STREAM_BLOCK_FRAMES; ++i) {
         const uint8_t byte = block[first + i];
         out[i * 2] = stream_sample(byte & 0xf, block[0], context->hist1[0], context->hist2[0]);
         out[i * 2 + 1] = stream_sample(byte >> 4, block[1], context->hist1[1], context->hist2[1]);

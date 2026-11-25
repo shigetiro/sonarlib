@@ -540,7 +540,7 @@ TEST_CASE("settings load from and save to the settings file") {
     CHECK_EQ(sl_settings_load_file(nullptr, nullptr), SL_ERROR_NOT_FOUND);
     REQUIRE_EQ(sl_settings_set_int(volume, 40), SL_OK);
     REQUIRE_EQ(sl_settings_save_file(nullptr), SL_OK);
-    char dir[SL_FS_MAX_PATH];
+    char dir[SL_FS_PATH_SIZE];
     REQUIRE_EQ(sl_fs_user_dir(SL_USER_DIR_CONFIG, dir, sizeof dir, nullptr), SL_OK);
     CHECK(std::filesystem::exists(std::filesystem::path(dir) / "settings.toml"));
 
@@ -706,7 +706,7 @@ TEST_CASE("registration refuses a presentation that does not fit") {
         return sl_settings_register(&desc, &setting) == SL_ERROR_INVALID_ARGUMENT && setting.id == 0 &&
                sl_settings_find(desc.key).id == 0;
     };
-    const std::string long_text(SL_SETTINGS_MAX_LABEL + 1, 'a'), longest(SL_SETTINGS_MAX_LABEL, 'a');
+    const std::string long_text(SL_SETTINGS_LABEL_MAX_LEN + 1, 'a'), longest(SL_SETTINGS_LABEL_MAX_LEN, 'a');
 
     sl_setting_desc choice{};
     choice.key = "port.p.choice";

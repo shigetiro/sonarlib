@@ -64,7 +64,7 @@ class Pacer {
     //   Limiter    immediate, else mailbox, else FIFO, limited to `limit`.
     // A target supporting nothing gets immediate: presenting without a swap mode waits for nothing. The plan's
     // refresh is the display's.
-    static Plan plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh);
+    static Plan plan(sl_window_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh);
     // The period a frame is presented in under a plan, in nanoseconds rounded down: the limiter's when the plan has
     // one, else the refresh's ({0, 0} unknown, taken as 60 Hz); and at least the period of `ticks`, the tick rate
     // frames are held to while interpolation is off ({0, 0} while it is on). Dynamic resolution's target.
@@ -92,7 +92,7 @@ class Pacer {
 
     // The records of the latest frames, up to cap and SL_WINDOW_FRAME_RECORDS, oldest first. Returns how many it
     // wrote.
-    uint32_t records(sl_frame_record* out, uint32_t cap) const;
+    uint32_t records(sl_window_frame_record* out, uint32_t cap) const;
     uint64_t frame_count() const { return frames_; }
     const Clock& clock() const { return clock_; }
 
@@ -110,7 +110,7 @@ class Pacer {
     uint64_t last_present_ns_ = 0;
     bool unshown_ = false; // the frame presented last showed nothing
     uint64_t frames_ = 0;
-    sl_frame_record records_[SL_WINDOW_FRAME_RECORDS] = {};
+    sl_window_frame_record records_[SL_WINDOW_FRAME_RECORDS] = {};
 };
 
 } // namespace sonar

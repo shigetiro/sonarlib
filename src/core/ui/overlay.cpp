@@ -999,7 +999,7 @@ void Overlay::write_popup() {
     const uint32_t count = setting_choice_count(setting);
     const uint32_t at = sl_settings_get_choice(setting);
     Rml::String markup;
-    char label[SL_SETTINGS_MAX_KEY * 2];
+    char label[SL_SETTINGS_KEY_SIZE * 2];
     char head[96];
     for (uint32_t i = 0; i < count; ++i) {
         std::snprintf(head, sizeof head, "<div class=\"opt%s%s\" id=\"pick-%u\" data-act=\"pick\" data-v=\"%u\">",
@@ -1782,7 +1782,7 @@ void Overlay::set_classes_source(ClassesSource* source) {
 // ---- Page management ----
 
 sl_result Overlay::add(Kind kind, const char* title, Page** out) {
-    if (!title || !title[0] || std::strlen(title) >= SL_UI_MAX_TITLE)
+    if (!title || !title[0] || std::strlen(title) >= SL_UI_TITLE_SIZE)
         return SL_ERROR_INVALID_ARGUMENT;
     if (building_ || page_count_ == SL_UI_MAX_PAGES)
         return SL_ERROR_BUSY;
@@ -2031,7 +2031,7 @@ sl_result Overlay::set_stylesheet(const char* rcss) {
         }
         return SL_OK;
     }
-    if (std::strlen(rcss) > SL_UI_MAX_STYLESHEET)
+    if (std::strlen(rcss) > SL_UI_STYLESHEET_MAX_LEN)
         return SL_ERROR_INVALID_ARGUMENT;
     // The port's alone first: a fault RmlUi reports in it, or a file it would read, refuses it.
     const uint32_t faults = system_.faults(), opens = files_.opens();

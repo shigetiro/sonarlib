@@ -137,7 +137,7 @@ void measure(const char* name, sl_audio_tier tier, uint32_t output_rate, sl_audi
 
     const Adpcm adpcm;
     sl_voice_source source{};
-    source.format = SL_SAMPLE_DSP_ADPCM;
+    source.format = SL_VOICE_FORMAT_DSP_ADPCM;
     source.data = adpcm.data.data();
     source.size = adpcm.data.size();
     std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);

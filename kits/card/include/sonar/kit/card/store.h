@@ -41,7 +41,7 @@ SL_EXTERN_C_BEGIN
 
 #define SL_MEMCARD_STORE_REPLACE 0x1u /* the card, or the file of the same game, maker and name, is replaced */
 
-/* 1 when the kit and these calls take `card` as a card's name, 0 otherwise: 1 to SL_MEMCARD_CARD_NAME_MAX
+/* 1 when the kit and these calls take `card` as a card's name, 0 otherwise: 1 to SL_MEMCARD_CARD_NAME_MAX_LEN
    characters of a-z, 0-9, '_' and '-', not ending in "-f" and three digits, which would read as another card's file
    save. A tool checks it before it makes anything. */
 SL_API int sl_memcard_store_valid_name(const char* card);

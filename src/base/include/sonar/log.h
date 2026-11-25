@@ -20,7 +20,7 @@
    SIGILL, SIGFPE or SIGABRT (abort and failed assertions) on Linux and macOS, and an unhandled exception or abort
    on Windows. The report goes to "user:logs/crash-<the log file's stamp>.txt" while a log file is open,
    otherwise to stderr; on Windows a minidump, "crash-<stamp>.dmp", goes beside it. Opening a log file
-   also deletes the oldest reports and minidumps beyond SL_CRASH_REPORTS_KEPT - 1 of each, leaving room for this
+   also deletes the oldest reports and minidumps beyond SL_LOG_CRASH_REPORTS_KEPT - 1 of each, leaving room for this
    run's. Then the crash goes on as it would have without the handler: the handler that was installed before
    sl_init runs, or the host's default action, which writes a core dump where the host is set up to.
 
@@ -92,7 +92,7 @@ SL_API void sl_log_writev(sl_log_level level, const char* module, const char* fi
 /* Log files kept in user:logs, the current run's included. */
 #define SL_LOG_FILES_KEPT 5
 /* Crash reports kept in user:logs, the next one included; minidumps likewise. */
-#define SL_CRASH_REPORTS_KEPT 5
+#define SL_LOG_CRASH_REPORTS_KEPT 5
 
 /* Writes the records the log file's buffer holds. Any thread. */
 SL_API void sl_log_flush(void);
@@ -111,7 +111,7 @@ SL_EXTERN_C_END
     } while (0)
 
 #define SL_TRACE(module, ...) SL_LOG(SL_LOG_TRACE, module, __VA_ARGS__)
-#define SL_DEBUGLOG(module, ...) SL_LOG(SL_LOG_DEBUG, module, __VA_ARGS__)
+#define SL_DEBUG(module, ...) SL_LOG(SL_LOG_DEBUG, module, __VA_ARGS__)
 #define SL_INFO(module, ...) SL_LOG(SL_LOG_INFO, module, __VA_ARGS__)
 #define SL_WARN(module, ...) SL_LOG(SL_LOG_WARN, module, __VA_ARGS__)
 #define SL_ERROR(module, ...) SL_LOG(SL_LOG_ERROR, module, __VA_ARGS__)

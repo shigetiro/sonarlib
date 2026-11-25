@@ -22,7 +22,7 @@ static_assert(offsetof(sl_gx_vertex, position_matrix) == offsetof(sl_gx_vertex, 
 
 constexpr uint32_t unwelded = UINT32_MAX;
 
-uint64_t vertex_hash(const sl_gx_vertex& v) { return sl_hash64(&v, vertex_bytes, 0); }
+uint64_t vertex_hash(const sl_gx_vertex& v) { return sl_hash_xxh3(&v, vertex_bytes, 0); }
 
 bool same(const sl_gx_vertex& a, const sl_gx_vertex& b) { return std::memcmp(&a, &b, vertex_bytes) == 0; }
 

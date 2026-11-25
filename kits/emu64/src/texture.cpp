@@ -112,7 +112,7 @@ sl_texture get_texture(sl_emu64_textures& textures, const sonar::emu64::Tile& ti
         return sl_gx_texture_cache_get(textures.cache, &level, 1);
     if (const sonar::emu64::StaticTexels* found = textures.statics.find(begin); found && found->size == level.size)
         return sl_gx_texture_cache_get_hashed(textures.cache, &level, found->hash);
-    const uint64_t hash = sl_hash64(level.data, level.size, 0);
+    const uint64_t hash = sl_hash_xxh3(level.data, level.size, 0);
     (void)textures.statics.insert_or_assign(begin, sonar::emu64::StaticTexels{level.size, hash});
     return sl_gx_texture_cache_get_hashed(textures.cache, &level, hash);
 }

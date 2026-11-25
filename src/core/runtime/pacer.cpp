@@ -5,7 +5,7 @@
 
 namespace sonar {
 
-Pacer::Plan Pacer::plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh) {
+Pacer::Plan Pacer::plan(sl_window_pacing mode, uint32_t swaps, sl_rate limit, sl_rate refresh) {
     const sl_rate display = sl_rate_is_valid(refresh) ? refresh : sl_rate{60, 1};
     const auto has = [swaps](uint32_t swap) { return (swaps & swap) != 0; };
     // The swap mode that waits least, for modes that pace with the limiter or not at all.
@@ -14,13 +14,13 @@ Pacer::Plan Pacer::plan(sl_pacing mode, uint32_t swaps, sl_rate limit, sl_rate r
                              : has(swap_fifo)    ? swap_fifo
                                                  : swap_immediate;
     switch (mode) {
-    case SL_PACING_MAILBOX:
+    case SL_WINDOW_PACING_MAILBOX:
         if (has(swap_mailbox))
             return {swap_mailbox, {0, 0}, display};
         return {has(swap_fifo) ? swap_fifo : swap_immediate, display, display};
-    case SL_PACING_IMMEDIATE: return {fastest, {0, 0}, display};
-    case SL_PACING_LIMITER: return {fastest, sl_rate_is_valid(limit) ? limit : display, display};
-    case SL_PACING_VSYNC:
+    case SL_WINDOW_PACING_IMMEDIATE: return {fastest, {0, 0}, display};
+    case SL_WINDOW_PACING_LIMITER: return {fastest, sl_rate_is_valid(limit) ? limit : display, display};
+    case SL_WINDOW_PACING_VSYNC:
     default:
         if (has(swap_fifo))
             return {swap_fifo, {0, 0}, display};
@@ -80,8 +80,8 @@ void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool
         wait_ns_ = 0;
     }
     begun_ = false;
-    sl_frame_record& r = records_[frames_ % SL_WINDOW_FRAME_RECORDS];
-    r = sl_frame_record{};
+    sl_window_frame_record& r = records_[frames_ % SL_WINDOW_FRAME_RECORDS];
+    r = sl_window_frame_record{};
     r.index = frames_;
     r.start_ns = begin_ns_;
     r.present_ns = present_ns;
@@ -95,7 +95,7 @@ void Pacer::presented(uint64_t submit_ns, uint64_t present_ns, float alpha, bool
     ++frames_;
 }
 
-uint32_t Pacer::records(sl_frame_record* out, uint32_t cap) const {
+uint32_t Pacer::records(sl_window_frame_record* out, uint32_t cap) const {
     if (!out)
         return 0;
     const uint64_t count = std::min<uint64_t>({frames_, SL_WINDOW_FRAME_RECORDS, cap});

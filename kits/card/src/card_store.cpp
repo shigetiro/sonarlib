@@ -15,7 +15,7 @@ namespace {
 
 constexpr uint32_t section_version = 1;
 constexpr size_t header_bytes = 32 + 2 + 2 + 2; // serial, device ID, size in megabits, encoding
-static_assert(SL_MEMCARD_CARD_NAME_MAX == SL_SAVE_MAX_NAME - 5, "a card's saves add \"-f<slot>\" to its name");
+static_assert(SL_MEMCARD_CARD_NAME_MAX_LEN == SL_SAVE_NAME_MAX_LEN - 5, "a card's saves add \"-f<slot>\" to its name");
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
@@ -81,7 +81,7 @@ bool decode_banner(const sl_card_dir_entry& entry, const void* gci, size_t size,
 
 bool valid_card_name(std::string_view name) {
     const size_t n = name.size();
-    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX)
+    if (n == 0 || n > SL_MEMCARD_CARD_NAME_MAX_LEN)
         return false;
     for (const char c : name) {
         if (!((c >= 'a' && c <= 'z') || is_digit(c) || c == '_' || c == '-'))
@@ -101,7 +101,7 @@ uint32_t data_blocks(uint16_t size_mbits) {
     return uint32_t{size_mbits} * (SL_CARD_MBIT_BYTES / SL_CARD_BLOCK_SIZE) - SL_CARD_SYSTEM_BLOCKS;
 }
 
-void file_save_name(const char* card, uint32_t file_no, char (&out)[SL_SAVE_MAX_NAME + 1]) {
+void file_save_name(const char* card, uint32_t file_no, char (&out)[SL_SAVE_NAME_MAX_LEN + 1]) {
     std::snprintf(out, sizeof out, "%s-f%03u", card, static_cast<unsigned>(file_no));
 }
 
@@ -157,7 +157,7 @@ HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
 
 bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
                 const void* gci, size_t size) {
-    char name[SL_SAVE_MAX_NAME + 1];
+    char name[SL_SAVE_NAME_MAX_LEN + 1];
     file_save_name(card, file_no, name);
     sl_save_metadata metadata{};
     metadata.saved_at_unix_ms = (int64_t{946684800} + entry.time) * 1000; // the card counts from 2000
@@ -178,14 +178,14 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
 }
 
 bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no) {
-    char name[SL_SAVE_MAX_NAME + 1];
+    char name[SL_SAVE_NAME_MAX_LEN + 1];
     file_save_name(card, file_no, name);
     const sl_result r = sl_save_remove(store, name);
     return r == SL_OK || r == SL_ERROR_NOT_FOUND;
 }
 
 bool list_file_saves(sl_save_store store, const char* card, sonar::Vector<uint32_t>& out) {
-    char prefix[SL_SAVE_MAX_NAME + 1];
+    char prefix[SL_SAVE_NAME_MAX_LEN + 1];
     std::snprintf(prefix, sizeof prefix, "%s-f", card);
     NameList list{prefix, std::strlen(prefix), {}};
     if (sl_save_list(store, collect_file_save, &list) != SL_OK || list.failed)

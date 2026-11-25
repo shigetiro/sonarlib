@@ -92,7 +92,7 @@ const uint8_t* sonar::emu64::convert_texels(sl_emu64_textures& textures, uintptr
     std::memset(converted, 0, size);
     texconv_tile(reinterpret_cast<const uint8_t*>(source), converted, wd, fmt, siz, end_wd, end_ht, line_siz);
 
-    const uint64_t hash = sl_hash64(converted, size, 0);
+    const uint64_t hash = sl_hash_xxh3(converted, size, 0);
     hash_out = hash;
     for (const Buffer& b : textures.buffers)
         if (b.hash == hash && b.format == format && b.width == width && b.height == height && b.size == size &&

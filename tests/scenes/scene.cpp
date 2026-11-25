@@ -339,7 +339,7 @@ Image show(const Backend& backend, void (*draw)(), uint32_t window_width, uint32
     desc.flags = SL_WINDOW_VIRTUAL;
     desc.width = window_width;
     desc.height = window_height;
-    desc.pacing = SL_PACING_IMMEDIATE;
+    desc.pacing = SL_WINDOW_PACING_IMMEDIATE;
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);

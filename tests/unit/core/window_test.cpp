@@ -105,7 +105,7 @@ TEST_CASE("window: displays") {
     CHECK_EQ(info.pixel_width, 1024u);
     CHECK_EQ(info.refresh_rate.num, 0u);
     CHECK_EQ(info.vrr, SL_DISPLAY_VRR_UNKNOWN);
-    CHECK(std::strlen(info.name) < SL_DISPLAY_NAME_MAX);
+    CHECK(std::strlen(info.name) < SL_DISPLAY_NAME_SIZE);
     CHECK_EQ(sl_display_get_info(sl_display{0xDEAD}, &info), SL_ERROR_NOT_FOUND);
     CHECK_EQ(sl_display_get_info(displays[0], nullptr), SL_ERROR_INVALID_ARGUMENT);
     sl_shutdown();
@@ -138,7 +138,7 @@ TEST_CASE("window: create, query, pump, destroy") {
     sl_display first{};
     REQUIRE(sl_display_list(&first, 1) >= 1);
     CHECK_EQ(info.display.id, first.id);
-    CHECK_EQ(info.pacing, SL_PACING_VSYNC);
+    CHECK_EQ(info.pacing, SL_WINDOW_PACING_VSYNC);
     // The dummy surface cannot wait for vertical blanks and the display's rate is unknown: VSync is a 60 Hz limiter.
     CHECK_EQ(info.present_wait, uint8_t{0});
     CHECK_EQ(info.frame_limit.num, 60u);
@@ -216,7 +216,7 @@ TEST_CASE("window: a virtual window has its desc's size and rate, and reads back
 
     // A present without frame_begin still leaves a record.
     CHECK_EQ(sl_window_present(window, 0.75f), SL_OK);
-    sl_frame_record records[4];
+    sl_window_frame_record records[4];
     REQUIRE_EQ(sl_window_frame_records(window, records, 4), 2u);
     CHECK_EQ(records[1].alpha, 0.75f);
     CHECK_EQ(records[1].wait_ns, 0u);
@@ -238,7 +238,7 @@ TEST_CASE("window: limited frames leave records") {
     start();
     sl_window_desc desc{};
     desc.width = 320;
-    desc.pacing = SL_PACING_LIMITER;
+    desc.pacing = SL_WINDOW_PACING_LIMITER;
     desc.frame_limit = {1000, 1};
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
@@ -251,7 +251,7 @@ TEST_CASE("window: limited frames leave records") {
         CHECK(sl_window_frame_begin(window) != 0);
         CHECK_EQ(sl_window_present(window, 0.5f), SL_OK);
     }
-    sl_frame_record records[8];
+    sl_window_frame_record records[8];
     REQUIRE_EQ(sl_window_frame_records(window, records, 8), 6u);
     for (uint32_t i = 1; i < 6; ++i) {
         CHECK_EQ(records[i].index, uint64_t{i});
@@ -262,11 +262,11 @@ TEST_CASE("window: limited frames leave records") {
         CHECK(records[i].present_ns >= records[i].start_ns);
     }
 
-    CHECK_EQ(sl_window_set_pacing(window, SL_PACING_IMMEDIATE, sl_rate{0, 0}), SL_OK);
+    CHECK_EQ(sl_window_set_pacing(window, SL_WINDOW_PACING_IMMEDIATE, sl_rate{0, 0}), SL_OK);
     REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
-    CHECK_EQ(info.pacing, SL_PACING_IMMEDIATE);
+    CHECK_EQ(info.pacing, SL_WINDOW_PACING_IMMEDIATE);
     CHECK_EQ(info.frame_limit.num, 0u);
-    CHECK_EQ(sl_window_set_pacing(window, SL_PACING_LIMITER, sl_rate{0, 1}), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_window_set_pacing(window, SL_WINDOW_PACING_LIMITER, sl_rate{0, 1}), SL_ERROR_INVALID_ARGUMENT);
     sl_shutdown();
 }
 
@@ -302,7 +302,7 @@ void loop_present(void* user, double alpha, uint64_t present_ns) {
 TEST_CASE("window: a window's pacing paces callback mode") {
     start();
     sl_window_desc desc{};
-    desc.pacing = SL_PACING_LIMITER;
+    desc.pacing = SL_WINDOW_PACING_LIMITER;
     desc.frame_limit = {400, 1};
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
@@ -332,7 +332,7 @@ TEST_CASE("window: a window's pacing paces callback mode") {
     CHECK(t.ticks >= 6u);
     // About four images a tick; a loaded host may fit fewer.
     REQUIRE(t.images > t.ticks);
-    sl_frame_record records[SL_WINDOW_FRAME_RECORDS];
+    sl_window_frame_record records[SL_WINDOW_FRAME_RECORDS];
     const uint32_t count = sl_window_frame_records(window, records, SL_WINDOW_FRAME_RECORDS);
     REQUIRE_EQ(count, t.images);
     for (uint32_t i = 0; i < count && i < 64; ++i) {
@@ -416,7 +416,7 @@ TEST_CASE("window: a pushed key reaches input") {
 
     push_key(SDL_SCANCODE_SPACE, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
     push_key(SDL_SCANCODE_SPACE, false);
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK_EQ(gc_buttons(), 0u);
@@ -427,7 +427,7 @@ TEST_CASE("window: a pushed key reaches input") {
     CHECK_EQ(sl_window_pump(), SL_OK);
     push_key(SDL_SCANCODE_RETURN, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_START});
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_START});
 
     // A quit request reaches the game.
     SDL_Event quit{};
@@ -461,7 +461,7 @@ TEST_CASE("window: a virtual gamepad's buttons and rumble") {
 
     REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
     REQUIRE(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK_EQ(gc_buttons(), 0u);
@@ -514,10 +514,10 @@ TEST_CASE("window: no host devices while a script is loaded") {
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
     CHECK_EQ(sl_window_pump(), SL_OK);
     CHECK_EQ(sl_input_port_device_count(0), 3u);
-    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_X});
     push_key(SDL_SCANCODE_RETURN, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_buttons(), uint16_t{SL_GC_BUTTON_X | SL_GC_BUTTON_START});
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_X | SL_INPUT_GC_BUTTON_START});
     SDL_CloseJoystick(joystick);
     REQUIRE(SDL_DetachVirtualJoystick(id));
     sl_shutdown();
@@ -653,8 +653,8 @@ TEST_CASE("window: events before the runtime are stamped 0") {
     REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
     sl_input_gc_pad pad{};
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
-    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
-    CHECK_EQ(pad.pressed, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+    CHECK_EQ(pad.pressed, uint16_t{SL_INPUT_GC_BUTTON_A});
     sl_runtime_stop();
     sl_shutdown();
 }
@@ -845,10 +845,10 @@ TEST_CASE("window: the route gets every event, translated") {
     const sl_window window = start_with_window();
     const Pad pad = attach_pad();
     CHECK_EQ(sl_window_pump(), SL_OK);
-    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_W, SL_GC_BIT_Z);
-    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_GC_BIT_X);
-    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 2, SL_GC_BIT_Y);
-    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 3, SL_GC_BIT_LEFT);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_W, SL_INPUT_GC_BIT_Z);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_INPUT_GC_BIT_X);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 2, SL_INPUT_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 3, SL_INPUT_GC_BIT_LEFT);
     (void)gc_pad(); // the edges so far
     const SDL_WindowID id = SDL_GetWindowID(sdl_window());
     REQUIRE(id != 0);
@@ -885,7 +885,8 @@ TEST_CASE("window: the route gets every event, translated") {
     }
     check_routed(11, SL_UI_EVENT_FOCUS, 0, 0);
     // The key and the buttons reached input too: each was pressed and released within the tick.
-    constexpr uint16_t bound = SL_GC_BUTTON_Z | SL_GC_BUTTON_X | SL_GC_BUTTON_Y | SL_GC_BUTTON_LEFT;
+    constexpr uint16_t bound =
+        SL_INPUT_GC_BUTTON_Z | SL_INPUT_GC_BUTTON_X | SL_INPUT_GC_BUTTON_Y | SL_INPUT_GC_BUTTON_LEFT;
     sl_input_gc_pad state = gc_pad();
     CHECK_EQ(state.pressed, bound);
     CHECK_EQ(state.released, bound);
@@ -905,7 +906,7 @@ TEST_CASE("window: the route gets every event, translated") {
                                     SDL_GetGamepadButtonLabelForType(type, SDL_GAMEPAD_BUTTON_NORTH));
     CHECK_EQ(g_fake.pad_family, static_cast<uint8_t>(glyphs.family));
     CHECK_EQ(std::memcmp(g_fake.pad_face, glyphs.face, 3), 0);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
     // At a virtual pad's first axis change, SDL reports each of its axes, some more than once: the route gets
     // them all, the stick among them.
     REQUIRE(SDL_SetJoystickVirtualAxis(pad.joystick, SDL_GAMEPAD_AXIS_LEFTX, 16384));
@@ -922,7 +923,7 @@ TEST_CASE("window: the route gets every event, translated") {
     CHECK(stick);
     state = gc_pad();
     CHECK(state.stick_x > 0);
-    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(state.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
 
     detach_pad(pad);
     sl_window_destroy(window);
@@ -962,7 +963,7 @@ TEST_CASE("window: what the route takes goes no further, except releases") {
     const sl_window window = start_with_window();
     const Pad pad = attach_pad();
     CHECK_EQ(sl_window_pump(), SL_OK);
-    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_GC_BIT_X);
+    bind_button(SL_INPUT_SOURCE_MOUSE_BUTTON, 1, SL_INPUT_GC_BIT_X);
     Route route; // wanting nothing: what it takes is all that changes
 
     // Pressed before the route takes anything: input holds them.
@@ -971,7 +972,7 @@ TEST_CASE("window: what the route takes goes no further, except releases") {
     CHECK_EQ(sl_window_pump(), SL_OK);
     sl_input_gc_pad state = gc_pad();
     CHECK(state.stick_y > 0);
-    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(state.buttons, uint16_t{SL_INPUT_GC_BUTTON_X});
 
     // A route that takes everything still lets the releases through.
     g_fake.take = true;
@@ -981,7 +982,7 @@ TEST_CASE("window: what the route takes goes no further, except releases") {
     state = gc_pad();
     CHECK_EQ(state.stick_y, 0);
     CHECK_EQ(state.buttons, 0u);
-    CHECK_EQ(state.released, uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(state.released, uint16_t{SL_INPUT_GC_BUTTON_X});
 
     // The presses and the stick's motion it takes go no further.
     push_key(SDL_SCANCODE_W, true);
@@ -1010,7 +1011,7 @@ TEST_CASE("window: what the route takes goes no further, except releases") {
     g_fake.take = false;
     push_button(1, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_X});
 
     detach_pad(pad);
     sl_window_destroy(window);
@@ -1097,7 +1098,7 @@ TEST_CASE("window: input lets go while the route wants a device, and catches up 
 TEST_CASE("window: the overlay itself") {
     const sl_window window = start_with_window();
     // F1, the overlay's toggle, also drives Y, so input shows whether it saw it.
-    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F1, SL_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F1, SL_INPUT_GC_BIT_Y);
     REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
 
     // F1 shows the overlay; neither its press nor W's after it reaches input.
@@ -1131,7 +1132,7 @@ TEST_CASE("window: the overlay itself") {
     sl_ui_shutdown();
     push_key(SDL_SCANCODE_F1, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_Y});
 
     sl_window_destroy(window);
     sl_shutdown();
@@ -1205,13 +1206,13 @@ void ignore_change(void*, sl_setting) {}
 TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     sl_window window = start_with_window();
     // F11 and the left Alt also drive Y and X, so input shows whether it saw them; Return is Start.
-    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F11, SL_GC_BIT_Y);
-    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_LALT, SL_GC_BIT_X);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_F11, SL_INPUT_GC_BIT_Y);
+    bind_button(SL_INPUT_SOURCE_KEY, SDL_SCANCODE_LALT, SL_INPUT_GC_BIT_X);
 
     // Unbound, F11 is a key like any other, and no setting is registered.
     push_key(SDL_SCANCODE_F11, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_Y});
     push_key(SDL_SCANCODE_F11, false);
     CHECK_EQ(sl_window_pump(), SL_OK);
     present_frame(window);
@@ -1253,8 +1254,8 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     push_key(SDL_SCANCODE_RETURN, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
     sl_input_gc_pad state = gc_pad();
-    CHECK_EQ(state.buttons, uint16_t{SL_GC_BUTTON_X});
-    CHECK_EQ(state.pressed, uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(state.buttons, uint16_t{SL_INPUT_GC_BUTTON_X});
+    CHECK_EQ(state.pressed, uint16_t{SL_INPUT_GC_BUTTON_X});
     // Return's release reaches input, which reads Return released, as before the press.
     push_key(SDL_SCANCODE_RETURN, false);
     push_key(SDL_SCANCODE_LALT, false);
@@ -1269,7 +1270,7 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     push_key(SDL_SCANCODE_RALT, false);
     push_key(SDL_SCANCODE_RETURN, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_START});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
     push_key(SDL_SCANCODE_RETURN, false);
     CHECK_EQ(sl_window_pump(), SL_OK);
     present_frame(window);
@@ -1280,7 +1281,7 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     push_focus_lost(SDL_GetWindowID(sdl_window()));
     push_key(SDL_SCANCODE_RETURN, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_X | SL_GC_BUTTON_START});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_X | SL_INPUT_GC_BUTTON_START});
     CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
     push_key(SDL_SCANCODE_RETURN, false);
     push_key(SDL_SCANCODE_LALT, false);
@@ -1294,7 +1295,7 @@ TEST_CASE("window: F11 and Alt+Return switch a bound window") {
     REQUIRE(window.id != 0);
     push_key(SDL_SCANCODE_F11, true);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(gc_pad().buttons, uint16_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(gc_pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_Y});
     CHECK_EQ(target(mode), int64_t{SL_WINDOW_WINDOWED});
     sl_window_destroy(window);
     sl_shutdown();
@@ -1398,17 +1399,17 @@ TEST_CASE("window: the video settings apply at the next presented frame") {
     REQUIRE(pacing.id != 0);
     REQUIRE(limit.id != 0);
     // The defaults are the window's: VSync, with no limiter rate asked.
-    CHECK_EQ(sl_settings_get_choice(pacing), uint32_t{SL_PACING_VSYNC});
+    CHECK_EQ(sl_settings_get_choice(pacing), uint32_t{SL_WINDOW_PACING_VSYNC});
     CHECK_EQ(sl_settings_get_int(limit), int64_t{0});
     CHECK_EQ(sl_settings_set_int(limit, 1001), SL_ERROR_INVALID_ARGUMENT);
 
-    REQUIRE_EQ(sl_settings_set_choice(pacing, SL_PACING_LIMITER), SL_OK);
+    REQUIRE_EQ(sl_settings_set_choice(pacing, SL_WINDOW_PACING_LIMITER), SL_OK);
     REQUIRE_EQ(sl_settings_set_int(limit, 90), SL_OK);
     CHECK_EQ(sl_window_pump(), SL_OK);
-    CHECK_EQ(window_info(window).pacing, SL_PACING_VSYNC);
+    CHECK_EQ(window_info(window).pacing, SL_WINDOW_PACING_VSYNC);
     CHECK(sl_window_frame_begin(window) != 0);
     sl_window_info info = window_info(window);
-    CHECK_EQ(info.pacing, SL_PACING_LIMITER);
+    CHECK_EQ(info.pacing, SL_WINDOW_PACING_LIMITER);
     CHECK_EQ(info.frame_limit.num, 90u);
     CHECK_EQ(info.frame_limit.den, 1u);
     CHECK_EQ(sl_window_present(window, 1.0f), SL_OK);
@@ -1466,12 +1467,12 @@ TEST_CASE("window: the bind adopts stored values") {
     desc.frame_limit = {120000, 1001}; // asked, not in use: the window paces by VSync
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
-    CHECK_EQ(window_info(window).pacing, SL_PACING_VSYNC);
+    CHECK_EQ(window_info(window).pacing, SL_WINDOW_PACING_VSYNC);
 
     // The stored pacing applies at once; the limiter's default is the window's asked rate in whole Hz.
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
-    CHECK_EQ(window_info(window).pacing, SL_PACING_IMMEDIATE);
-    CHECK_EQ(sl_settings_get_choice(sl_settings_find("sonar.video.pacing")), uint32_t{SL_PACING_IMMEDIATE});
+    CHECK_EQ(window_info(window).pacing, SL_WINDOW_PACING_IMMEDIATE);
+    CHECK_EQ(sl_settings_get_choice(sl_settings_find("sonar.video.pacing")), uint32_t{SL_WINDOW_PACING_IMMEDIATE});
     CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.video.frame_limit")), int64_t{120});
 
     sl_window_destroy(window);
@@ -1653,7 +1654,7 @@ namespace {
 sl_window bound_without_interpolation() {
     sl_window_desc desc{};
     desc.width = 320;
-    desc.pacing = SL_PACING_LIMITER;
+    desc.pacing = SL_WINDOW_PACING_LIMITER;
     desc.frame_limit = {240, 1};
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
@@ -1926,7 +1927,7 @@ TEST_CASE("window: a window's loop with interpolation off") {
     }
     // Then at the limiter's 240 Hz again, more than one image a tick.
     CHECK(t.images - 6 > t.ticks - 6);
-    sl_frame_record records[SL_WINDOW_FRAME_RECORDS];
+    sl_window_frame_record records[SL_WINDOW_FRAME_RECORDS];
     const uint32_t count = sl_window_frame_records(window, records, SL_WINDOW_FRAME_RECORDS);
     // The records after the one that applied the setting off, one an image.
     REQUIRE_EQ(count, t.images + 1);

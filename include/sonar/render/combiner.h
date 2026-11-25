@@ -10,9 +10,10 @@ SL_EXTERN_C_BEGIN
 
 /* A classic material's combiner: up to 16 stages, each with a color unit for red, green and blue and an alpha unit for
    alpha, that combine four inputs into a register as the GameCube's TEV does. Every value is numbered as the GX API
-   numbers it (GX_CC_*, GX_CA_*, GX_TEV_*, GX_TB_*, GX_CS_*, GX_KCSEL_*, GX_KASEL_* and GX_COLOR*), and the structures
-   keep the fields of formats/gx's sl_gx_tev_combiner, sl_gx_tev_stage and swap tables in their meanings and order, so a
-   format module copies them across as they are.
+   numbers it (GX_CC_*, GX_CA_*, GX_TEV_*, GX_TEVPREV, GX_TEVREG*, GX_TB_*, GX_CS_*, GX_KCSEL_*, GX_KASEL_* and
+   GX_COLOR*), and the structures keep the fields of formats/gx's sl_gx_tev_combiner, sl_gx_tev_stage and swap tables in
+   their meanings and order, so a format module copies them across as they are. Those values keep GX's names with SL_
+   for GX_: SL_CC_CPREV is GX_CC_CPREV, SL_TEVPREV is GX_TEVPREV and SL_COLOR0A0 is GX_COLOR0A0.
 
    The GPU sink runs it with the hardware's integer precision. Inputs a, b and c are 8 bits: a register's value is
    taken modulo 256. Input d and the registers are signed 11 bits, -1024 to 1023. A unit adds the bias to d,
@@ -343,16 +344,16 @@ typedef struct sl_combiner_stage {
 } sl_combiner_stage;
 
 /* An alpha test's comparisons of the combiner's alpha with a reference: alpha < reference for LESS, and so on. */
-typedef enum sl_compare {
-    SL_COMPARE_NEVER = 0,
-    SL_COMPARE_LESS = 1,
-    SL_COMPARE_EQUAL = 2,
-    SL_COMPARE_LEQUAL = 3,
-    SL_COMPARE_GREATER = 4,
-    SL_COMPARE_NEQUAL = 5,
-    SL_COMPARE_GEQUAL = 6,
-    SL_COMPARE_ALWAYS = 7
-} sl_compare;
+typedef enum sl_alpha_compare {
+    SL_ALPHA_COMPARE_NEVER = 0,
+    SL_ALPHA_COMPARE_LESS = 1,
+    SL_ALPHA_COMPARE_EQUAL = 2,
+    SL_ALPHA_COMPARE_LEQUAL = 3,
+    SL_ALPHA_COMPARE_GREATER = 4,
+    SL_ALPHA_COMPARE_NEQUAL = 5,
+    SL_ALPHA_COMPARE_GEQUAL = 6,
+    SL_ALPHA_COMPARE_ALWAYS = 7
+} sl_alpha_compare;
 
 /* How an alpha test combines its two comparisons' results. */
 typedef enum sl_alpha_op { SL_AOP_AND = 0, SL_AOP_OR = 1, SL_AOP_XOR = 2, SL_AOP_XNOR = 3 } sl_alpha_op;
@@ -438,7 +439,7 @@ typedef struct sl_combiner_desc {
     sl_combiner_stage stages[SL_COMBINER_MAX_STAGES]; /* those past the count are ignored */
     uint8_t swap[4][4];    /* each swap table's sources for red, green, blue and alpha: 0 to 3, red to alpha */
     uint8_t alpha_test;    /* 1: the alpha test below decides which fragments are kept; 0: off */
-    uint8_t alpha_comp[2]; /* sl_compare */
+    uint8_t alpha_comp[2]; /* sl_alpha_compare */
     uint8_t alpha_ref[2];
     uint8_t alpha_op;       /* sl_alpha_op */
     uint8_t fog;            /* sl_fog */

@@ -44,13 +44,13 @@ bool tag_allowed(const char* tag) {
 // Checks the port's id and takes it for this frame. False, with the fault, for a bad or repeated one.
 bool take_id(sl_ui_writer& w, const char* id) {
     const size_t length = std::strlen(id);
-    bool ok = length > 0 && length <= SL_UI_MAX_WRITER_ID;
+    bool ok = length > 0 && length <= SL_UI_WRITER_ID_MAX_LEN;
     for (size_t i = 0; ok && i < length; ++i) {
         const char c = id[i];
         ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
     }
     if (!ok) {
-        fail(w, "the id \"%.48s\" is not letters, digits, '-' and '_', at most %d bytes", id, SL_UI_MAX_WRITER_ID);
+        fail(w, "the id \"%.48s\" is not letters, digits, '-' and '_', at most %d bytes", id, SL_UI_WRITER_ID_MAX_LEN);
         return false;
     }
     for (const sl_ui_writer::Id& used : w.ids)
@@ -68,7 +68,7 @@ bool take_id(sl_ui_writer& w, const char* id) {
 }
 
 // The element id the port's id is written as; "" for none.
-void element_id(char (&out)[SL_UI_MAX_WRITER_ID + 6], const char* id) {
+void element_id(char (&out)[SL_UI_WRITER_ID_MAX_LEN + 6], const char* id) {
     if (id)
         std::snprintf(out, sizeof out, "port-%s", id);
     else
@@ -101,7 +101,7 @@ bool control_row(sl_ui_writer& w, const char* id, const char* label, StopKind ki
     std::snprintf(control->id, sizeof control->id, "%s", id);
     control->kind = kind;
     std::snprintf(control->value, sizeof control->value, "%s", value ? value : "");
-    char row[SL_UI_MAX_WRITER_ID + 6];
+    char row[SL_UI_WRITER_ID_MAX_LEN + 6];
     element_id(row, id);
     Stop stop{};
     if (kind == StopKind::field) {
@@ -171,7 +171,7 @@ void sl_ui_write_open(sl_ui_writer* writer, const char* tag, const char* id, con
     }
     if ((id && !take_id(*w, id)) || !push(*w, 0, 1))
         return;
-    char element[SL_UI_MAX_WRITER_ID + 6];
+    char element[SL_UI_WRITER_ID_MAX_LEN + 6];
     element_id(element, id);
     w->markup->open(tag, element, cls);
 }
@@ -201,7 +201,7 @@ void sl_ui_write_leaf(sl_ui_writer* writer, const char* tag, const char* id, con
     }
     if (id && !take_id(*w, id))
         return;
-    char element[SL_UI_MAX_WRITER_ID + 6];
+    char element[SL_UI_WRITER_ID_MAX_LEN + 6];
     element_id(element, id);
     w->markup->leaf(tag, element, cls);
     w->in_leaf = true;
@@ -292,8 +292,8 @@ void sl_ui_write_button(sl_ui_writer* writer, const char* id, const char* label,
         w->in_leaf = false;
     if (!w)
         return;
-    if (value && std::strlen(value) > SL_UI_MAX_WRITER_VALUE) {
-        fail(*w, "the value of \"%.40s\" is longer than %d bytes", id ? id : "", SL_UI_MAX_WRITER_VALUE);
+    if (value && std::strlen(value) > SL_UI_WRITER_VALUE_MAX_LEN) {
+        fail(*w, "the value of \"%.40s\" is longer than %d bytes", id ? id : "", SL_UI_WRITER_VALUE_MAX_LEN);
         return;
     }
     if (!control_row(*w, id, label, StopKind::button, value))
@@ -317,8 +317,8 @@ void sl_ui_write_field(sl_ui_writer* writer, const char* id, const char* label, 
         w->in_leaf = false;
     if (!w)
         return;
-    if (text && std::strlen(text) > SL_UI_MAX_WRITER_TEXT) {
-        fail(*w, "the text of \"%.40s\" is longer than %d bytes", id ? id : "", SL_UI_MAX_WRITER_TEXT);
+    if (text && std::strlen(text) > SL_UI_WRITER_TEXT_MAX_LEN) {
+        fail(*w, "the text of \"%.40s\" is longer than %d bytes", id ? id : "", SL_UI_WRITER_TEXT_MAX_LEN);
         return;
     }
     if (!control_row(*w, id, label, StopKind::field, nullptr))

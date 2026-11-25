@@ -79,7 +79,7 @@ constexpr uint16_t cp1252_80_9f[32] = {0x20ac, 0,      0x201a, 0x0192, 0x201e, 0
 // until the next byte shows whether it makes a "__", which becomes "__5f____5f__". Dolphin's other rule, a name of
 // only dots, never applies: the name holds two dashes.
 struct GciName {
-    char text[SL_CARD_GCI_NAME_MAX];
+    char text[SL_CARD_GCI_NAME_SIZE];
     size_t n = 0;
     bool underscore = false;
 
@@ -163,7 +163,7 @@ void sl_card_dir_entry_decode(const void* bytes, sl_card_dir_entry* entry) {
     std::memcpy(entry->maker_code, b + 4, 2);
     entry->reserved0 = b[6];
     entry->banner_format = b[7];
-    std::memcpy(entry->file_name, b + 8, SL_CARD_NAME_MAX);
+    std::memcpy(entry->file_name, b + 8, SL_CARD_NAME_MAX_LEN);
     entry->time = sl_load_be32(b + 0x28);
     entry->icon_address = sl_load_be32(b + 0x2c);
     entry->icon_formats = sl_load_be16(b + 0x30);
@@ -182,7 +182,7 @@ void sl_card_dir_entry_encode(const sl_card_dir_entry* entry, void* bytes) {
     std::memcpy(b + 4, entry->maker_code, 2);
     b[6] = entry->reserved0;
     b[7] = entry->banner_format;
-    std::memcpy(b + 8, entry->file_name, SL_CARD_NAME_MAX);
+    std::memcpy(b + 8, entry->file_name, SL_CARD_NAME_MAX_LEN);
     sl_store_be32(b + 0x28, entry->time);
     sl_store_be32(b + 0x2c, entry->icon_address);
     sl_store_be16(b + 0x30, entry->icon_formats);
@@ -200,7 +200,7 @@ int sl_card_dir_entry_is_free(const sl_card_dir_entry* entry) { return entry->ga
 int sl_card_dir_entry_same_file(const sl_card_dir_entry* a, const sl_card_dir_entry* b) {
     if (std::memcmp(a->game_code, b->game_code, 4) != 0 || std::memcmp(a->maker_code, b->maker_code, 2) != 0)
         return 0;
-    for (size_t i = 0; i < SL_CARD_NAME_MAX; ++i) {
+    for (size_t i = 0; i < SL_CARD_NAME_MAX_LEN; ++i) {
         if (a->file_name[i] != b->file_name[i])
             return 0;
         if (a->file_name[i] == 0)
@@ -289,7 +289,7 @@ sl_card_result sl_card_gci_file_name(const sl_card_dir_entry* entry, uint16_t en
     name.put('-');
     name.put_text(entry->game_code, sizeof entry->game_code, encoding);
     name.put('-');
-    name.put_text(entry->file_name, SL_CARD_NAME_MAX, encoding);
+    name.put_text(entry->file_name, SL_CARD_NAME_MAX_LEN, encoding);
     for (char c : {'.', 'g', 'c', 'i'})
         name.put(static_cast<unsigned char>(c));
     const size_t n = name.n;

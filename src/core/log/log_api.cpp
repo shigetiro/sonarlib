@@ -109,8 +109,8 @@ const char* open_file_locked(LogState& s) {
     const char* report_name = std::strrchr(c.report_path, '/') + 1;
     const char* dump_name = std::strrchr(c.dump_path, '/') + 1;
     rotate(s.logs_dir.c_str(), "log-", ".log", log_name, SL_LOG_FILES_KEPT - 1);
-    rotate(s.logs_dir.c_str(), "crash-", ".txt", report_name, SL_CRASH_REPORTS_KEPT - 1);
-    rotate(s.logs_dir.c_str(), "crash-", ".dmp", dump_name, SL_CRASH_REPORTS_KEPT - 1);
+    rotate(s.logs_dir.c_str(), "crash-", ".txt", report_name, SL_LOG_CRASH_REPORTS_KEPT - 1);
+    rotate(s.logs_dir.c_str(), "crash-", ".dmp", dump_name, SL_LOG_CRASH_REPORTS_KEPT - 1);
     if (!s.file.open(c.log_path))
         return "cannot open the log file";
     // The records from before the file opened, as far as the tail still has them.

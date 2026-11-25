@@ -195,7 +195,7 @@ bool read_package(Reader& r, RecordedPackage& out) {
 
 bool read_save(Reader& r, RecordedSave& out) {
     uint64_t length;
-    return r.string(out.name, SL_SAVE_MAX_NAME + 1) && !out.name.empty() && r.varint(length) &&
+    return r.string(out.name, SL_SAVE_NAME_MAX_LEN + 1) && !out.name.empty() && r.varint(length) &&
            r.bytes(length, out.container);
 }
 

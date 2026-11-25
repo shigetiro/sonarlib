@@ -107,7 +107,7 @@ sl_result sl_window_settings_bind(sl_window window) {
 
 // ---- Presentation ---------------------------------------------------------------------------------------------------
 
-sl_result sl_window_set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit) {
+sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing, sl_rate frame_limit) {
     return g_windows ? g_windows->set_pacing(window, pacing, frame_limit) : SL_ERROR_NOT_INITIALIZED;
 }
 
@@ -125,7 +125,7 @@ sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, ui
     return g_windows ? g_windows->read_pixels(window, out, capacity, row_bytes) : SL_ERROR_NOT_INITIALIZED;
 }
 
-uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) {
+uint32_t sl_window_frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity) {
     return g_windows ? g_windows->frame_records(window, out, capacity) : 0;
 }
 

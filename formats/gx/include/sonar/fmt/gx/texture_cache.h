@@ -46,7 +46,7 @@ SL_API void sl_gx_texture_cache_destroy(sl_gx_texture_cache* cache);
    whole to its target. Made once per content: a hash of their format and sizes, each level's texels' hash and the
    palette. The zero handle when the first level does not decode or the render module refuses the texture. */
 SL_API sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count);
-/* As sl_gx_texture_cache_get for one level, whose texels' hash the caller has: sl_hash64 of the level's size bytes
+/* As sl_gx_texture_cache_get for one level, whose texels' hash the caller has: sl_hash_xxh3 of the level's size bytes
    with seed 0, as a caller keeps it for texels it holds unchanged. The texels are read only to make the texture. */
 SL_API sl_texture sl_gx_texture_cache_get_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
                                                  uint64_t texels_hash);

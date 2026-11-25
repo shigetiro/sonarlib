@@ -93,7 +93,7 @@ sl_material sl_material_cache_get(sl_material_cache* cache, const sl_material_de
         return {};
     CachedMaterial entry;
     make_key(*desc, entry.key);
-    entry.hash = sl_hash64(entry.key.bytes, sizeof entry.key.bytes, material_seed);
+    entry.hash = sl_hash_xxh3(entry.key.bytes, sizeof entry.key.bytes, material_seed);
     for (CachedMaterial& m : cache->materials)
         if (m.hash == entry.hash && std::memcmp(m.key.bytes, entry.key.bytes, sizeof entry.key.bytes) == 0) {
             m.used = cache->frame;

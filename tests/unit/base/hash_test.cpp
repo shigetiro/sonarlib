@@ -56,19 +56,19 @@ constexpr Expected64 vectors64[] = {
 
 } // namespace
 
-TEST_CASE("sl_xxh64 matches XXH64 reference vectors") {
-    CHECK_EQ(sl_xxh64(nullptr, 0, 0), uint64_t{0xEF46DB3751D8E999ull});
+TEST_CASE("sl_hash_xxh64 matches XXH64 reference vectors") {
+    CHECK_EQ(sl_hash_xxh64(nullptr, 0, 0), uint64_t{0xEF46DB3751D8E999ull});
     const std::vector<unsigned char> buffer = sanity_buffer(2048);
     for (const Expected64& v : vectors64)
-        CHECK_EQ(sl_xxh64(buffer.data(), v.length, v.seed), v.hash);
+        CHECK_EQ(sl_hash_xxh64(buffer.data(), v.length, v.seed), v.hash);
 }
 
-TEST_CASE("sl_hash64 matches XXH3 reference vectors") {
-    CHECK_EQ(sl_hash64(nullptr, 0, 0), uint64_t{0x2D06800538D394C2ull});
+TEST_CASE("sl_hash_xxh3 matches XXH3 reference vectors") {
+    CHECK_EQ(sl_hash_xxh3(nullptr, 0, 0), uint64_t{0x2D06800538D394C2ull});
     const std::vector<unsigned char> buffer = sanity_buffer(2048);
     for (const Expected& v : vectors) {
-        CHECK_EQ(sl_hash64(buffer.data(), v.length, 0), v.seed0);
-        CHECK_EQ(sl_hash64(buffer.data(), v.length, prime64), v.seed_prime64);
+        CHECK_EQ(sl_hash_xxh3(buffer.data(), v.length, 0), v.seed0);
+        CHECK_EQ(sl_hash_xxh3(buffer.data(), v.length, prime64), v.seed_prime64);
     }
 }
 
@@ -77,7 +77,7 @@ TEST_CASE("streaming equals one-shot across split points") {
     const size_t lengths[] = {0, 1, 17, 240, 241, 1000, 2048};
     for (const size_t length : lengths) {
         for (const uint64_t seed : {uint64_t{0}, prime64}) {
-            const uint64_t expected = sl_hash64(buffer.data(), length, seed);
+            const uint64_t expected = sl_hash_xxh3(buffer.data(), length, seed);
             // Every split into two pieces for short inputs, and a spread of them for long ones.
             const size_t step = length > 300 ? 37 : 1;
             for (size_t split = 0; split <= length; split += step) {
@@ -106,13 +106,13 @@ TEST_CASE("digest leaves the state usable, and a copy continues independently") 
     sl_hash_state state;
     sl_hash_reset(&state, 0);
     sl_hash_update(&state, buffer.data(), 300);
-    CHECK_EQ(sl_hash_digest(&state), sl_hash64(buffer.data(), 300, 0));
+    CHECK_EQ(sl_hash_digest(&state), sl_hash_xxh3(buffer.data(), 300, 0));
     sl_hash_state fork = state;
     sl_hash_update(&state, buffer.data() + 300, 300);
-    CHECK_EQ(sl_hash_digest(&state), sl_hash64(buffer.data(), 600, 0));
-    CHECK_EQ(sl_hash_digest(&fork), sl_hash64(buffer.data(), 300, 0));
+    CHECK_EQ(sl_hash_digest(&state), sl_hash_xxh3(buffer.data(), 600, 0));
+    CHECK_EQ(sl_hash_digest(&fork), sl_hash_xxh3(buffer.data(), 300, 0));
     sl_hash_reset(&state, 5);
-    CHECK_EQ(sl_hash_digest(&state), sl_hash64(nullptr, 0, 5));
+    CHECK_EQ(sl_hash_digest(&state), sl_hash_xxh3(nullptr, 0, 5));
 }
 
 TEST_CASE("the C header compiles as C11 and works") { CHECK_EQ(sl_test_hash_c(), 0); }
@@ -129,7 +129,7 @@ TEST_CASE("C++ key hashes: integers mix, bytes and strings use XXH3") {
     CHECK_EQ(sonar::Hash<Kind>{}(Kind::a), sonar::Hash<uint8_t>{}(3));
 
     const std::string_view text = "kits/jsys";
-    CHECK_EQ(sonar::Hash<std::string_view>{}(text), sl_hash64(text.data(), text.size(), 0));
+    CHECK_EQ(sonar::Hash<std::string_view>{}(text), sl_hash_xxh3(text.data(), text.size(), 0));
 
     struct Pair {
         uint32_t a, b;

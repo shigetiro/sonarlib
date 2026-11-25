@@ -3187,8 +3187,8 @@ GpuSink::~GpuSink() {
             device_->release(slot.pipeline.load(std::memory_order_relaxed));
     for (const NativePipeline& p : native_pipelines_)
         device_->release(p.pipeline);
-    SL_DEBUGLOG("render", "native shaders: %u modules and %u pipelines made, for %u specialized pipelines",
-                native_modules_made_, native_pipelines_made_, specialized_made_.load(std::memory_order_relaxed));
+    SL_DEBUG("render", "native shaders: %u modules and %u pipelines made, for %u specialized pipelines",
+             native_modules_made_, native_pipelines_made_, specialized_made_.load(std::memory_order_relaxed));
     for (gpu::GraphicsPipeline* p : clear_pipelines_)
         device_->release(p);
     for (gpu::GraphicsPipeline* p : layer_clears_)
@@ -4270,7 +4270,7 @@ void GpuSink::make_specialized(uint32_t index) {
     if (sl_log_is_enabled("render", SL_LOG_DEBUG)) {
         char text[native_text_size];
         format_native(special, variant, text);
-        SL_DEBUGLOG("render", "lowering record %u: %s", unsigned{record}, text);
+        SL_DEBUG("render", "lowering record %u: %s", unsigned{record}, text);
     }
     LoweredShaders lowered;
     material_ir::Error error{};
@@ -4391,7 +4391,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
 
 uint32_t GpuSink::intern_module(const material_ir::Spirv& module) {
     const size_t size = module.words.size();
-    const uint64_t hash = sl_hash64(module.words.data(), size * sizeof(uint32_t), 0);
+    const uint64_t hash = sl_hash_xxh3(module.words.data(), size * sizeof(uint32_t), 0);
     uint32_t free = 0;
     for (uint32_t i = 0; i < native_modules_.size(); ++i) {
         const NativeModule& m = native_modules_[i];
@@ -6388,10 +6388,10 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
             const XformRecord& x = current.xforms[i];
             const uint32_t p = pairing.match[i];
             const bool matched = p != blend_none && previous;
-            const uint32_t kind = !matched                 ? kind_const
-                                  : (x.flags & SL_XF_LERP) ? kind_lerp
-                                  : pairing.relative[i]    ? kind_relative
-                                                           : kind_trs;
+            const uint32_t kind = !matched                    ? kind_const
+                                  : (x.flags & SL_XFORM_LERP) ? kind_lerp
+                                  : pairing.relative[i]       ? kind_relative
+                                                              : kind_trs;
             const bool has_normal = current.normal_count && current.has_normal[i];
             const uint32_t normal = !has_normal                            ? normal_out
                                     : !matched || !previous->has_normal[p] ? normal_cur
@@ -6682,7 +6682,7 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     const TextureMirror& t = textures_[handle_index(copy.texture.id)];
     if (!t.texture || !t.copy_target || device_scale(t) != scale_)
         return; // reported when it was made or rescaled
-    if ((copy.flags & SL_COPY_DEPTH) && !depth_sampled_ && !depth_color_) {
+    if ((copy.flags & SL_COPY_FLAG_DEPTH) && !depth_sampled_ && !depth_color_) {
         if (!depth_copy_logged_)
             SL_WARN("render", "the GPU cannot sample the GPU sink's depth, or resolve it as a color when "
                               "multisampled: depth copies are skipped");
@@ -6697,7 +6697,7 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
                   y = whole ? 0 : copy.source.y * s;
     const uint32_t w = (whole ? width_ : copy.source.width) * scale_,
                    h = (whole ? height_ : copy.source.height) * scale_;
-    const bool half = (copy.flags & SL_COPY_HALF) != 0;
+    const bool half = (copy.flags & SL_COPY_FLAG_HALF) != 0;
     const uint32_t out_w = half ? w / scale_ / 2 * scale_ : w, out_h = half ? h / scale_ / 2 * scale_ : h;
 
     CopyUniforms u{};
@@ -6707,12 +6707,12 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, uint32
     u.flags = copy.flags;
     // The whole scale's pixels, which a copy reads in whatever the target's size.
     const uint32_t whole_width = display_width_ * scale_, whole_height = height_ * scale_;
-    u.row_min = (copy.flags & SL_COPY_CLAMP_TOP) ? y : 0;
-    u.row_max =
-        (copy.flags & SL_COPY_CLAMP_BOTTOM) ? y + static_cast<int32_t>(h) - 1 : static_cast<int32_t>(whole_height) - 1;
+    u.row_min = (copy.flags & SL_COPY_FLAG_CLAMP_TOP) ? y : 0;
+    u.row_max = (copy.flags & SL_COPY_FLAG_CLAMP_BOTTOM) ? y + static_cast<int32_t>(h) - 1
+                                                         : static_cast<int32_t>(whole_height) - 1;
     u.column_max = static_cast<int32_t>(whole_width) - 1;
     u.gamma_rcp = copy.gamma > 0.0f ? 1.0f / copy.gamma : 1.0f;
-    const bool filtered = (copy.flags & SL_COPY_FILTER) != 0;
+    const bool filtered = (copy.flags & SL_COPY_FLAG_FILTER) != 0;
     for (uint32_t i = 0; i < 3; ++i)
         u.filter[i] = filtered ? copy.filter[i] : (i == 1 ? 64u : 0u);
     u.texel[0] = 1.0f / static_cast<float>(target_width_);
@@ -7385,7 +7385,7 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
             device_->end_render_pass(pass);
             run_copy(cmd, copy, static_cast<uint32_t>(copied.offset()));
             pass = begin_main_pass(cmd, false, m.keep);
-            const uint32_t after = copy.flags & (SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH);
+            const uint32_t after = copy.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH);
             if (pass && after) {
                 const bool whole = copy.source.width == 0;
                 device_->set_viewport(pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
@@ -7394,9 +7394,9 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
                                                            int64_t{copy.source.x} + copy.source.width,
                                                            int64_t{copy.source.y} + copy.source.height));
                 draw_clear(cmd, pass,
-                           clear_pipelines_[after == SL_COPY_CLEAR_COLOR   ? clear_color
-                                            : after == SL_COPY_CLEAR_DEPTH ? clear_depth
-                                                                           : clear_both],
+                           clear_pipelines_[after == SL_COPY_FLAG_CLEAR_COLOR   ? clear_color
+                                            : after == SL_COPY_FLAG_CLEAR_DEPTH ? clear_depth
+                                                                                : clear_both],
                            copy.clear_depth, copy.clear_color);
             }
         }

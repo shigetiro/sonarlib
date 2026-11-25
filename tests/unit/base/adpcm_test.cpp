@@ -58,7 +58,7 @@ std::vector<uint8_t> stream_vector() {
     SplitMix64 random{0x5354524d};
     std::vector<uint8_t> data;
     for (size_t b = 0; b < 64; ++b) {
-        for (int i = 0; i < SL_STREAM_ADPCM_BLOCK_BYTES; ++i)
+        for (int i = 0; i < SL_ADPCM_STREAM_BLOCK_BYTES; ++i)
             data.push_back(static_cast<uint8_t>(random.next() & 0xff));
         data[b * 32 + 2] = data[b * 32];
         data[b * 32 + 3] = data[b * 32 + 1];
@@ -69,10 +69,10 @@ std::vector<uint8_t> stream_vector() {
 // One sample decoded from a one-frame sample whose header is `header` and first nibble `nibble`.
 int16_t one(uint8_t header, uint8_t nibble, const int16_t coefs[16], int16_t yn1, int16_t yn2) {
     uint8_t frame[8] = {header, static_cast<uint8_t>(nibble << 4)};
-    sl_dsp_adpcm_context context{header, yn1, yn2};
+    sl_adpcm_dsp_context context{header, yn1, yn2};
     uint32_t at = 2;
     int16_t out = 0;
-    CHECK_EQ(sl_dsp_adpcm_decode(frame, sizeof frame, coefs, &context, &at, &out, 1), 1u);
+    CHECK_EQ(sl_adpcm_dsp_decode(frame, sizeof frame, coefs, &context, &at, &out, 1), 1u);
     return out;
 }
 
@@ -83,9 +83,9 @@ TEST_CASE("DSP-ADPCM decodes bit-exact to the reference model") {
     CHECK(v.coefs == (std::array<int16_t, 16>{-1253, -394, -1019, 465, 1175, 428, -189, 737, -16, -575, -717, -378,
                                               2288, -1671, 741, -1011}));
     std::vector<int16_t> out(600);
-    sl_dsp_adpcm_context context{};
+    sl_adpcm_dsp_context context{};
     uint32_t at = 0;
-    const uint32_t n = sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, out.data(),
+    const uint32_t n = sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, out.data(),
                                            static_cast<uint32_t>(out.size()));
     REQUIRE_EQ(n, 560u); // stops at the data's end
     out.resize(n);
@@ -136,9 +136,9 @@ TEST_CASE("DSP-ADPCM walks nibble addresses and loads each frame's header") {
     int16_t out[32] = {};
 
     // From a sample's address, the context's header applies until the next frame's is loaded.
-    sl_dsp_adpcm_context context{0x02, 0, 0}; // scale 4 for the rest of frame 0
+    sl_adpcm_dsp_context context{0x02, 0, 0}; // scale 4 for the rest of frame 0
     uint32_t at = 3;
-    CHECK_EQ(sl_dsp_adpcm_decode(data.data(), data.size(), none, &context, &at, out, 15), 15u);
+    CHECK_EQ(sl_adpcm_dsp_decode(data.data(), data.size(), none, &context, &at, out, 15), 15u);
     CHECK_EQ(out[0], 2 * 4);
     CHECK_EQ(out[5], 7 * 4);
     CHECK_EQ(out[12], 1 * 4);
@@ -151,7 +151,7 @@ TEST_CASE("DSP-ADPCM walks nibble addresses and loads each frame's header") {
     for (const uint32_t start : {16u, 17u}) {
         context = {0x0f, 0, 0};
         at = start;
-        CHECK_EQ(sl_dsp_adpcm_decode(data.data(), data.size(), none, &context, &at, out, 3), 3u);
+        CHECK_EQ(sl_adpcm_dsp_decode(data.data(), data.size(), none, &context, &at, out, 3), 3u);
         CHECK_EQ(out[0], 2);
         CHECK_EQ(out[2], 3 * 2);
         CHECK_EQ(at, 21u);
@@ -160,27 +160,27 @@ TEST_CASE("DSP-ADPCM walks nibble addresses and loads each frame's header") {
     // The data's end stops it, header or not; nothing past it is read.
     context = {};
     at = 30;
-    CHECK_EQ(sl_dsp_adpcm_decode(data.data(), data.size(), none, &context, &at, out, 8), 2u);
+    CHECK_EQ(sl_adpcm_dsp_decode(data.data(), data.size(), none, &context, &at, out, 8), 2u);
     CHECK_EQ(at, 32u);
-    CHECK_EQ(sl_dsp_adpcm_decode(data.data(), data.size(), none, &context, &at, out, 8), 0u);
+    CHECK_EQ(sl_adpcm_dsp_decode(data.data(), data.size(), none, &context, &at, out, 8), 0u);
     CHECK_EQ(at, 32u);
-    CHECK_EQ(sl_dsp_adpcm_decode(data.data(), 8, none, &context, &at, out, 8), 0u);
+    CHECK_EQ(sl_adpcm_dsp_decode(data.data(), 8, none, &context, &at, out, 8), 0u);
 
-    CHECK_EQ(sl_dsp_adpcm_nibble(0), 2u);
-    CHECK_EQ(sl_dsp_adpcm_nibble(13), 15u);
-    CHECK_EQ(sl_dsp_adpcm_nibble(14), 18u);
+    CHECK_EQ(sl_adpcm_dsp_nibble(0), 2u);
+    CHECK_EQ(sl_adpcm_dsp_nibble(13), 15u);
+    CHECK_EQ(sl_adpcm_dsp_nibble(14), 18u);
     for (uint32_t i = 0; i < 100; ++i)
-        CHECK_EQ(sl_dsp_adpcm_index(sl_dsp_adpcm_nibble(i)), i);
-    CHECK_EQ(sl_dsp_adpcm_index(16), 14u);
-    CHECK_EQ(sl_dsp_adpcm_index(17), 14u);
+        CHECK_EQ(sl_adpcm_dsp_index(sl_adpcm_dsp_nibble(i)), i);
+    CHECK_EQ(sl_adpcm_dsp_index(16), 14u);
+    CHECK_EQ(sl_adpcm_dsp_index(17), 14u);
 }
 
 TEST_CASE("DSP-ADPCM resumes from a saved context as if never stopped") {
     const DspVector v = dsp_vector();
     std::vector<int16_t> whole(560);
-    sl_dsp_adpcm_context context{};
+    sl_adpcm_dsp_context context{};
     uint32_t at = 0;
-    sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, whole.data(), 560);
+    sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, whole.data(), 560);
 
     // Split anywhere, including at frame edges: the second call continues the first exactly.
     for (const uint32_t split : {1u, 13u, 14u, 15u, 27u, 28u, 299u}) {
@@ -188,8 +188,8 @@ TEST_CASE("DSP-ADPCM resumes from a saved context as if never stopped") {
         context = {};
         at = 0;
         const uint32_t first =
-            sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, parts.data(), split);
-        sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, parts.data() + first,
+            sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, parts.data(), split);
+        sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, parts.data() + first,
                             560 - first);
         CHECK(parts == whole);
     }
@@ -199,24 +199,24 @@ TEST_CASE("DSP-ADPCM resumes from a saved context as if never stopped") {
     context = {};
     at = 0;
     std::vector<int16_t> scratch(560);
-    sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, scratch.data(), loop_start);
-    const sl_dsp_adpcm_context loop = context;
+    sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, scratch.data(), loop_start);
+    const sl_adpcm_dsp_context loop = context;
     const uint32_t loop_nibble = at;
-    CHECK_EQ(loop_nibble, sl_dsp_adpcm_nibble(loop_start));
-    sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, scratch.data(), 200);
+    CHECK_EQ(loop_nibble, sl_adpcm_dsp_nibble(loop_start));
+    sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, scratch.data(), 200);
     context = loop;
     at = loop_nibble;
     std::vector<int16_t> again(200);
-    sl_dsp_adpcm_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, again.data(), 200);
+    sl_adpcm_dsp_decode(v.data.data(), v.data.size(), v.coefs.data(), &context, &at, again.data(), 200);
     CHECK(std::memcmp(again.data(), whole.data() + loop_start, 200 * sizeof(int16_t)) == 0);
 }
 
 TEST_CASE("disc-stream ADPCM decodes bit-exact to FFmpeg's decoder") {
     const std::vector<uint8_t> data = stream_vector();
     std::vector<int16_t> out(64 * 56);
-    sl_stream_adpcm_context context{};
+    sl_adpcm_stream_context context{};
     for (int b = 0; b < 64; ++b)
-        sl_stream_adpcm_decode_block(&context, data.data() + b * 32, out.data() + b * 56);
+        sl_adpcm_stream_decode_block(&context, data.data() + b * 32, out.data() + b * 56);
     CHECK_EQ(fnv1a(out), 0xe0308da52750cab3ull);
     const size_t spots[] = {0, 1, 2, 3, 55, 56, 57, 1000, 1001, 3583};
     const int16_t expected[] = {-1, -2, -2, 2, 3, -2, 256, 1075, -2, 106};
@@ -230,8 +230,8 @@ TEST_CASE("disc-stream ADPCM splits its bytes by channel and keeps 6 bits of his
     block[4] = 0x97; // left 7, right -7
     block[5] = 0x08; // left -8, right 0
     int16_t out[56] = {};
-    sl_stream_adpcm_context context{};
-    sl_stream_adpcm_decode_block(&context, block, out);
+    sl_adpcm_stream_context context{};
+    sl_adpcm_stream_decode_block(&context, block, out);
     CHECK_EQ(out[0], 7 * 4096);
     CHECK_EQ(out[1], -7);
     CHECK_EQ(out[2], -32768);
@@ -244,11 +244,11 @@ TEST_CASE("disc-stream ADPCM splits its bytes by channel and keeps 6 bits of his
     context.hist1[0] = 64 * 1000;
     context.hist1[1] = 64 * 1000;
     uint8_t predict[32] = {0x10, 0x40, 0x10, 0x40};
-    sl_stream_adpcm_decode_block(&context, predict, out);
+    sl_adpcm_stream_decode_block(&context, predict, out);
     CHECK_EQ(out[0], 937); // (64000 * 60 + 32) >> 6 = 60000, then >> 6
     CHECK_EQ(out[1], 0);
     int32_t history = 64 * 1000;
-    for (int i = 0; i < SL_STREAM_ADPCM_BLOCK_FRAMES; ++i) {
+    for (int i = 0; i < SL_ADPCM_STREAM_BLOCK_FRAMES; ++i) {
         history = (history * 60 + 32) >> 6;
         CHECK_EQ(out[i * 2], history >> 6);
     }

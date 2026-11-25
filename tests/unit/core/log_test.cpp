@@ -103,7 +103,7 @@ class Library {
 };
 
 std::string log_file_path() {
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     if (sl_log_file_path(path, sizeof path, nullptr) != SL_OK)
         return {};
     return path;
@@ -280,7 +280,7 @@ TEST_CASE("opening a log file deletes the oldest logs, reports and minidumps") {
     CHECK(std::find(kept_logs.begin(), kept_logs.end(), std::filesystem::path(log_file_path()).filename().string()) !=
           kept_logs.end());
     const std::vector<std::string> reports = files(logs, "crash-", ".txt");
-    REQUIRE_EQ(reports.size(), size_t{SL_CRASH_REPORTS_KEPT - 1});
+    REQUIRE_EQ(reports.size(), size_t{SL_LOG_CRASH_REPORTS_KEPT - 1});
     CHECK_EQ(reports[0], std::string("crash-20000104-120000-104.txt"));
     CHECK_EQ(files(logs, "crash-", ".dmp").size(), size_t{2});
     CHECK(sonar::test::host_exists(logs + "/notes.txt"));

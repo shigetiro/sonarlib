@@ -30,7 +30,7 @@ SL_EXTERN_C_BEGIN
 #define SL_CARD_SYSTEM_BLOCKS 5u
 #define SL_CARD_MAX_FILES 127u
 #define SL_CARD_DIR_ENTRY_SIZE 64u
-#define SL_CARD_NAME_MAX 32u             /* a file name's bytes, without a NUL when it uses all 32 */
+#define SL_CARD_NAME_MAX_LEN 32u         /* a file name's bytes, without a NUL when it uses all 32 */
 #define SL_CARD_ADDRESS_NONE 0xFFFFFFFFu /* an icon or comment address the file does not use */
 #define SL_CARD_MBIT_BYTES 0x20000u      /* bytes per megabit of card size */
 #define SL_CARD_MAX_MBITS 128u           /* the largest card, 16 MB and 2043 data blocks */
@@ -73,7 +73,7 @@ typedef struct sl_card_dir_entry {
     uint8_t maker_code[2];
     uint8_t reserved0;     /* 0xFF as the card library writes it */
     uint8_t banner_format; /* SL_CARD_GRAPHIC_* in bits 0-1, SL_CARD_ANIM_BOUNCE */
-    uint8_t file_name[SL_CARD_NAME_MAX];
+    uint8_t file_name[SL_CARD_NAME_MAX_LEN];
     uint32_t time;            /* the last change, in seconds since 2000-01-01 00:00 */
     uint32_t icon_address;    /* where the banner and icons start in the file, or SL_CARD_ADDRESS_NONE */
     uint16_t icon_formats;    /* SL_CARD_GRAPHIC_* at bits 2n for icon n */
@@ -124,7 +124,7 @@ SL_API sl_card_result sl_card_gci_read(const void* data, size_t size, sl_card_di
 
 /* The longest name sl_card_gci_file_name gives, its NUL included: 38 bytes of codes and name at 6 bytes each, two
    dashes and ".gci". */
-#define SL_CARD_GCI_NAME_MAX 235u
+#define SL_CARD_GCI_NAME_SIZE 235u
 
 /* The name Dolphin's GCI folder gives a new file (GenerateDefaultGCIFilename), "<maker>-<game>-<file name>.gci" in
    UTF-8, NUL-terminated in `buffer`. The codes and the name are each cut at their first NUL and decoded by the

@@ -42,7 +42,7 @@ Mat34 presented(const Frame& cur, const Frame* prev, const Pairing& pairing, uin
         return Mat34(b.world);
     if (t <= 0.0f)
         return Mat34(prev->xforms[p].world);
-    if (b.flags & SL_XF_LERP) {
+    if (b.flags & SL_XFORM_LERP) {
         sl_mat34 before = prev->xforms[p].world;
         for (uint32_t k = 0; k < pairing.shift_count; ++k) {
             if (pairing.shifts[k].xform == i) {

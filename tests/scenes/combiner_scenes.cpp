@@ -485,20 +485,20 @@ SCENE(combiner_alpha_test, 0) {
     };
     std::vector<Cell> cells;
     for (int alpha : {128, 129})
-        for (uint8_t comp = SL_COMPARE_NEVER; comp <= SL_COMPARE_ALWAYS; ++comp)
-            cells.push_back(tested(alpha, comp, 128, SL_AOP_AND, SL_COMPARE_ALWAYS, 0));
+        for (uint8_t comp = SL_ALPHA_COMPARE_NEVER; comp <= SL_ALPHA_COMPARE_ALWAYS; ++comp)
+            cells.push_back(tested(alpha, comp, 128, SL_AOP_AND, SL_ALPHA_COMPARE_ALWAYS, 0));
     // 100 is above 50 and below 150.
-    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_AND, SL_COMPARE_LESS, 150));    // kept
-    cells.push_back(tested(100, SL_COMPARE_GREATER, 150, SL_AOP_OR, SL_COMPARE_LESS, 50));     // failed
-    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_XOR, SL_COMPARE_LESS, 150));    // failed
-    cells.push_back(tested(100, SL_COMPARE_GREATER, 50, SL_AOP_XOR, SL_COMPARE_GREATER, 150)); // kept
-    cells.push_back(tested(100, SL_COMPARE_LESS, 50, SL_AOP_XNOR, SL_COMPARE_GREATER, 150));   // kept
-    cells.push_back(tested(100, SL_COMPARE_LESS, 50, SL_AOP_XNOR, SL_COMPARE_LESS, 150));      // failed
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_GREATER, 50, SL_AOP_AND, SL_ALPHA_COMPARE_LESS, 150));    // kept
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_GREATER, 150, SL_AOP_OR, SL_ALPHA_COMPARE_LESS, 50));     // failed
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_GREATER, 50, SL_AOP_XOR, SL_ALPHA_COMPARE_LESS, 150));    // failed
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_GREATER, 50, SL_AOP_XOR, SL_ALPHA_COMPARE_GREATER, 150)); // kept
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_LESS, 50, SL_AOP_XNOR, SL_ALPHA_COMPARE_GREATER, 150));   // kept
+    cells.push_back(tested(100, SL_ALPHA_COMPARE_LESS, 50, SL_AOP_XNOR, SL_ALPHA_COMPARE_LESS, 150));      // failed
     // 200, 100, 50, 44: alpha 300, unclamped, is 44 in its low 8 bits, below 50.
-    cells.push_back(tested(300, SL_COMPARE_LESS, 50, SL_AOP_AND, SL_COMPARE_ALWAYS, 0));
+    cells.push_back(tested(300, SL_ALPHA_COMPARE_LESS, 50, SL_AOP_AND, SL_ALPHA_COMPARE_ALWAYS, 0));
     // Failed: the test keeps 100, but the alpha cutoff of 0.5 does not.
     {
-        Cell c = tested(100, SL_COMPARE_ALWAYS, 0, SL_AOP_AND, SL_COMPARE_ALWAYS, 0);
+        Cell c = tested(100, SL_ALPHA_COMPARE_ALWAYS, 0, SL_AOP_AND, SL_ALPHA_COMPARE_ALWAYS, 0);
         c.alpha_cutoff = 0.5f;
         cells.push_back(c);
     }
@@ -881,8 +881,8 @@ SCENE(combiner_output, 0) {
     {
         Cell c = output(SL_COMBINER_OUTPUT_RGBA6, 201, 102, 51, 129);
         c.combiner.alpha_test = 1;
-        c.combiner.alpha_comp[0] = SL_COMPARE_LESS;
-        c.combiner.alpha_comp[1] = SL_COMPARE_ALWAYS;
+        c.combiner.alpha_comp[0] = SL_ALPHA_COMPARE_LESS;
+        c.combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
         c.combiner.alpha_ref[0] = 130;
         c.combiner.alpha_op = SL_AOP_AND;
         cells.push_back(c);
@@ -1074,7 +1074,7 @@ SCENE(combiner_depth, 0) {
         c.params.depth_bias = dc.bias;
         if (dc.discards) {
             c.combiner.alpha_test = 1;
-            c.combiner.alpha_comp[0] = c.combiner.alpha_comp[1] = SL_COMPARE_NEVER;
+            c.combiner.alpha_comp[0] = c.combiner.alpha_comp[1] = SL_ALPHA_COMPARE_NEVER;
             c.combiner.alpha_op = SL_AOP_AND;
         }
         if (dc.fogged) {
@@ -1386,7 +1386,7 @@ SCENE(combiner_texgen, 0) {
             uint32_t count = 0;
             for (uint32_t entry = 0; entry < 2 * SL_COMBINER_MAX_TEXGENS; ++entry)
                 if (g.matrix_mask & (1u << entry)) {
-                    xforms[entry] = sl_xform_set(f, 0, &g.matrices[entry], SL_XF_LERP);
+                    xforms[entry] = sl_xform_set(f, 0, &g.matrices[entry], SL_XFORM_LERP);
                     REQUIRE(xforms[entry].id != 0);
                     count = entry + 1;
                 }

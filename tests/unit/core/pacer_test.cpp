@@ -38,46 +38,46 @@ bool same(sl_rate a, sl_rate b) { return a.num == b.num && a.den == b.den; }
 
 TEST_CASE("pacer: each mode's plan, and its fallbacks") {
     using P = Pacer;
-    auto plan = [](sl_pacing mode, uint32_t swaps, sl_rate limit = none, sl_rate refresh = hz144) {
+    auto plan = [](sl_window_pacing mode, uint32_t swaps, sl_rate limit = none, sl_rate refresh = hz144) {
         return P::plan(mode, swaps, limit, refresh);
     };
 
-    P::Plan p = plan(SL_PACING_VSYNC, all);
+    P::Plan p = plan(SL_WINDOW_PACING_VSYNC, all);
     CHECK_EQ(p.swap, P::swap_fifo);
     CHECK(same(p.limit, none));
-    p = plan(SL_PACING_VSYNC, P::swap_immediate);
+    p = plan(SL_WINDOW_PACING_VSYNC, P::swap_immediate);
     CHECK_EQ(p.swap, P::swap_immediate);
     CHECK(same(p.limit, hz144));
-    p = plan(SL_PACING_VSYNC, P::swap_mailbox | P::swap_immediate);
+    p = plan(SL_WINDOW_PACING_VSYNC, P::swap_mailbox | P::swap_immediate);
     CHECK_EQ(p.swap, P::swap_mailbox);
     CHECK(same(p.limit, hz144));
 
-    p = plan(SL_PACING_MAILBOX, all);
+    p = plan(SL_WINDOW_PACING_MAILBOX, all);
     CHECK_EQ(p.swap, P::swap_mailbox);
     CHECK(same(p.limit, none));
     // Without mailbox: FIFO, with the limiter so it never queues images ahead.
-    p = plan(SL_PACING_MAILBOX, P::swap_fifo | P::swap_immediate);
+    p = plan(SL_WINDOW_PACING_MAILBOX, P::swap_fifo | P::swap_immediate);
     CHECK_EQ(p.swap, P::swap_fifo);
     CHECK(same(p.limit, hz144));
-    p = plan(SL_PACING_MAILBOX, P::swap_immediate);
+    p = plan(SL_WINDOW_PACING_MAILBOX, P::swap_immediate);
     CHECK_EQ(p.swap, P::swap_immediate);
     CHECK(same(p.limit, hz144));
 
-    p = plan(SL_PACING_IMMEDIATE, all);
+    p = plan(SL_WINDOW_PACING_IMMEDIATE, all);
     CHECK_EQ(p.swap, P::swap_immediate);
     CHECK(same(p.limit, none));
-    CHECK_EQ(plan(SL_PACING_IMMEDIATE, P::swap_fifo | P::swap_mailbox).swap, P::swap_mailbox);
-    CHECK_EQ(plan(SL_PACING_IMMEDIATE, P::swap_fifo).swap, P::swap_fifo);
+    CHECK_EQ(plan(SL_WINDOW_PACING_IMMEDIATE, P::swap_fifo | P::swap_mailbox).swap, P::swap_mailbox);
+    CHECK_EQ(plan(SL_WINDOW_PACING_IMMEDIATE, P::swap_fifo).swap, P::swap_fifo);
 
-    p = plan(SL_PACING_LIMITER, all, {100, 1});
+    p = plan(SL_WINDOW_PACING_LIMITER, all, {100, 1});
     CHECK_EQ(p.swap, P::swap_immediate);
     CHECK(same(p.limit, {100, 1}));
     // No rate given: the display's.
-    CHECK(same(plan(SL_PACING_LIMITER, all).limit, hz144));
-    CHECK_EQ(plan(SL_PACING_LIMITER, P::swap_fifo, {100, 1}).swap, P::swap_fifo);
+    CHECK(same(plan(SL_WINDOW_PACING_LIMITER, all).limit, hz144));
+    CHECK_EQ(plan(SL_WINDOW_PACING_LIMITER, P::swap_fifo, {100, 1}).swap, P::swap_fifo);
 
     // An unknown refresh rate counts as 60 Hz; a target with no swap modes presents at once.
-    p = P::plan(SL_PACING_VSYNC, 0, none, none);
+    p = P::plan(SL_WINDOW_PACING_VSYNC, 0, none, none);
     CHECK_EQ(p.swap, P::swap_immediate);
     CHECK(same(p.limit, hz60));
 }
@@ -86,14 +86,14 @@ TEST_CASE("pacer: a frame's period, dynamic resolution's target") {
     using P = Pacer;
     constexpr sl_rate hz30 = {30, 1};
     // A 144 Hz limiter, whatever the refresh.
-    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_LIMITER, all, hz144, hz60), hz60, none), uint64_t{6944444});
+    CHECK_EQ(P::frame_ns(P::plan(SL_WINDOW_PACING_LIMITER, all, hz144, hz60), hz60, none), uint64_t{6944444});
     // FIFO at a 60 Hz refresh, and at an unknown one, taken as 60 Hz.
-    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, none), uint64_t{16666666});
-    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, none), none, none), uint64_t{16666666});
+    CHECK_EQ(P::frame_ns(P::plan(SL_WINDOW_PACING_VSYNC, all, none, hz60), hz60, none), uint64_t{16666666});
+    CHECK_EQ(P::frame_ns(P::plan(SL_WINDOW_PACING_VSYNC, all, none, none), none, none), uint64_t{16666666});
     // Interpolation off, 30 Hz ticks at a 60 Hz refresh: a frame a tick.
-    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, hz30), uint64_t{33333333});
+    CHECK_EQ(P::frame_ns(P::plan(SL_WINDOW_PACING_VSYNC, all, none, hz60), hz60, hz30), uint64_t{33333333});
     // Ticks faster than the display leave the display's period.
-    CHECK_EQ(P::frame_ns(P::plan(SL_PACING_VSYNC, all, none, hz60), hz60, hz144), uint64_t{16666666});
+    CHECK_EQ(P::frame_ns(P::plan(SL_WINDOW_PACING_VSYNC, all, none, hz60), hz60, hz144), uint64_t{16666666});
 }
 
 TEST_CASE("pacer: without a limiter frames begin at once") {
@@ -112,7 +112,7 @@ TEST_CASE("pacer: without a limiter frames begin at once") {
 TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate") {
     FakeClock fake;
     Pacer pacer(fake.clock());
-    pacer.set_plan(Pacer::plan(SL_PACING_VSYNC, all, none, {100, 1})); // 10 ms
+    pacer.set_plan(Pacer::plan(SL_WINDOW_PACING_VSYNC, all, none, {100, 1})); // 10 ms
     REQUIRE(same(pacer.plan().refresh, {100, 1}));
     // Shown: the swap paced it, so the next frame begins at once.
     pacer.wait_for_present();
@@ -132,7 +132,7 @@ TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate
     pacer.presented(fake.time.now(), fake.time.now(), 1.0f, false);
     CHECK_EQ(pacer.wait_for_present(), begin + 12 * ms);
     CHECK_EQ(fake.sleeps, 1u);
-    sl_frame_record r[1];
+    sl_window_frame_record r[1];
     REQUIRE_EQ(pacer.records(r, 1), 1u);
     CHECK_EQ(r[0].wait_ns, 9 * ms); // the frame that waited
     // Shown again: no wait.
@@ -148,7 +148,7 @@ TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate
     // A limiter slower than the display keeps its schedule.
     FakeClock limited;
     Pacer paced(limited.clock());
-    paced.set_plan(Pacer::plan(SL_PACING_LIMITER, all, {50, 1}, {100, 1})); // 20 ms
+    paced.set_plan(Pacer::plan(SL_WINDOW_PACING_LIMITER, all, {50, 1}, {100, 1})); // 20 ms
     const uint64_t start = paced.wait_for_present();
     limited.time.advance(1 * ms);
     paced.presented(limited.time.now(), limited.time.now(), 1.0f, false);
@@ -156,7 +156,7 @@ TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate
     // A faster one waits for the refresh too, and once a frame shows its schedule starts again from there.
     FakeClock fast;
     Pacer quick(fast.clock());
-    quick.set_plan(Pacer::plan(SL_PACING_LIMITER, all, {1000, 1}, {100, 1})); // 1 ms
+    quick.set_plan(Pacer::plan(SL_WINDOW_PACING_LIMITER, all, {1000, 1}, {100, 1})); // 1 ms
     const uint64_t first = quick.wait_for_present();
     fast.time.advance(1 * ms);
     quick.presented(fast.time.now(), fast.time.now(), 1.0f, false);
@@ -217,7 +217,7 @@ TEST_CASE("pacer: records hold each frame's times and alpha") {
     FakeClock fake;
     Pacer pacer(fake.clock());
     pacer.set_plan({Pacer::swap_immediate, {100, 1}});
-    sl_frame_record r[8];
+    sl_window_frame_record r[8];
     CHECK_EQ(pacer.records(r, 8), 0u);
 
     for (int i = 0; i < 3; ++i) {
@@ -261,7 +261,7 @@ TEST_CASE("pacer: a frame presented without a begin begins at its submit") {
     const uint64_t submit = fake.time.now();
     fake.time.advance(1 * ms);
     pacer.presented(submit, fake.time.now(), 0.5f);
-    sl_frame_record r[2];
+    sl_window_frame_record r[2];
     REQUIRE_EQ(pacer.records(r, 2), 2u);
     CHECK_EQ(r[1].start_ns, submit);
     CHECK_EQ(r[1].cpu_ns, 0u);
@@ -280,7 +280,7 @@ TEST_CASE("pacer: the records ring keeps the latest frames") {
         pacer.presented(fake.time.now(), fake.time.now(), 1.0f);
     }
     CHECK_EQ(pacer.frame_count(), uint64_t{frames});
-    static sl_frame_record r[SL_WINDOW_FRAME_RECORDS + 4];
+    static sl_window_frame_record r[SL_WINDOW_FRAME_RECORDS + 4];
     REQUIRE_EQ(pacer.records(r, SL_WINDOW_FRAME_RECORDS + 4), uint32_t{SL_WINDOW_FRAME_RECORDS});
     for (uint32_t i = 0; i < SL_WINDOW_FRAME_RECORDS; ++i) {
         CHECK_EQ(r[i].index, uint64_t{frames - SL_WINDOW_FRAME_RECORDS + i});

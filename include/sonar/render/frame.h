@@ -148,8 +148,8 @@ SL_API int sl_view_spans_width(const sl_view_desc* view, uint32_t width);
 SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width);
 
 /* sl_xform_set flags */
-#define SL_XF_LERP 0x1u /* blend the matrix element by element instead of decomposed: for shear */
-#define SL_XF_SNAP 0x2u /* show this frame's matrix unblended, as sl_xform_snap */
+#define SL_XFORM_LERP 0x1u /* blend the matrix element by element instead of decomposed: for shear */
+#define SL_XFORM_SNAP 0x2u /* show this frame's matrix unblended, as sl_xform_snap */
 
 /* A range of a mesh: indices, or vertices for an unindexed mesh. */
 typedef struct sl_range {
@@ -224,7 +224,7 @@ typedef struct sl_draw_desc {
     sl_anchor anchor;
     /* A combiner's generators' matrices (sl_combiner_texgen), as transforms of this frame, which blend by id as the
        others do: entry n is generator n's texture matrix and entry SL_COMBINER_MAX_TEXGENS + n its post matrix. A
-       zero handle, or an entry past the count, is the identity. Record them with SL_XF_LERP, as a projection's rows
+       zero handle, or an entry past the count, is the identity. Record them with SL_XFORM_LERP, as a projection's rows
        do not decompose. A scroll that wraps around blends the short way: where a matrix gives its generator's last
        coordinates, the post matrix, or the texture matrix of a generator without one, and every texture sampled at
        them repeats in an axis, its translation in that axis (row 0's or row 1's last element, s or t) blends from
@@ -232,7 +232,7 @@ typedef struct sl_draw_desc {
        SL_WRAP_MIRROR, as a whole repeat leaves the picture as it was. That holds for a matrix generator not
        projected, whose texture matrix is not normalized nor of the color, its coordinates offset by no dynamic
        indirect matrix nor added to another stage's, and a matrix used as nothing else. Snap any other jump
-       (SL_XF_SNAP). They snap with a cut of the draw's view, but do not count toward detecting one. Copied. */
+       (SL_XFORM_SNAP). They snap with a cut of the draw's view, but do not count toward detecting one. Copied. */
     const sl_xform* texture_xforms;
     uint32_t texture_xform_count; /* at most 2 * SL_COMBINER_MAX_TEXGENS */
     /* A combiner's lights (sl_combiner_lighting and its emboss generators), lights of this frame: entry n is light
@@ -259,7 +259,7 @@ SL_API sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world
    space. world is still the joint's world matrix. The presented joint is the presented root times the joint's blended
    model-relative transform, so a limb follows a fast whole-body turn instead of cutting across it, and turns and jumps
    are judged relative to the root. That needs the root to have an id, the same in both frames; otherwise, with
-   SL_XF_LERP, or when the root's matrix cannot be inverted, the joint blends in world space. A root that is itself a
+   SL_XFORM_LERP, or when the root's matrix cannot be inverted, the joint blends in world space. A root that is itself a
    joint gives its own root. The zero handle when root is not an earlier transform of this frame, and as sl_xform_set.
    Game thread. */
 SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags);
@@ -340,10 +340,10 @@ SL_API sl_model sl_model_create(const sl_model_desc* desc);
    Instances of it can no longer be recorded. A stale or zero handle is ignored. Game thread. */
 SL_API void sl_model_release(sl_model model);
 
-#define SL_SECTION_SKIP 0x1u /* sl_instance_section.flags: the section draws nothing */
+#define SL_INSTANCE_SECTION_SKIP 0x1u /* sl_instance_section.flags: the section draws nothing */
 /* sl_instance_section.flags: the section's draw is order-independent (SL_DRAW_ORDER_INDEPENDENT), for a section
    whose state the instance gives, as its material, decides it */
-#define SL_SECTION_ORDER_INDEPENDENT 0x2u
+#define SL_INSTANCE_SECTION_ORDER_INDEPENDENT 0x2u
 
 /* What one instance changes of one section: each field left 0 or NULL keeps the section's. */
 typedef struct sl_instance_section {
@@ -443,25 +443,23 @@ typedef enum sl_copy_format {
     SL_COPY_XFB = 15
 } sl_copy_format;
 
-/* sl_copy_desc.flags */
-#define SL_COPY_HALF                                                                                                   \
-    0x1u /* each texel is a 2 x 2 block of the source averaged, rounding down; a depth                                 \
-            copy takes the block's bottom-right pixel */
-#define SL_COPY_DEPTH                                                                                                  \
-    0x2u                           /* reads the 24-bit depth instead of the color: its top, middle and bottom bytes    \
-                                      as red, green and blue, and alpha 255 */
-#define SL_COPY_INTENSITY 0x4u     /* converts red, green and blue to GX's Y, U and V before the format */
-#define SL_COPY_NO_ALPHA 0x8u      /* reads alpha as 255, as from a framebuffer format without alpha */
-#define SL_COPY_CLAMP_TOP 0x10u    /* the filter's rows above the source read its top row instead */
-#define SL_COPY_CLAMP_BOTTOM 0x20u /* and those below it, its bottom row */
-#define SL_COPY_FILTER 0x40u       /* filters with sl_copy_desc.filter; otherwise 0, 64, 0 */
-#define SL_COPY_CLEAR_COLOR 0x80u  /* clears the source's color after the copy, to clear_color */
-#define SL_COPY_CLEAR_DEPTH 0x100u /* and its depth, to clear_depth */
+/* sl_copy_desc.flags. With HALF, each texel is a 2 x 2 block of the source averaged, rounding down, and a depth copy
+   takes the block's bottom-right pixel. DEPTH reads the 24-bit depth instead of the color: its top, middle and bottom
+   bytes as red, green and blue, and alpha 255. */
+#define SL_COPY_FLAG_HALF 0x1u
+#define SL_COPY_FLAG_DEPTH 0x2u
+#define SL_COPY_FLAG_INTENSITY 0x4u     /* converts red, green and blue to GX's Y, U and V before the format */
+#define SL_COPY_FLAG_NO_ALPHA 0x8u      /* reads alpha as 255, as from a framebuffer format without alpha */
+#define SL_COPY_FLAG_CLAMP_TOP 0x10u    /* the filter's rows above the source read its top row instead */
+#define SL_COPY_FLAG_CLAMP_BOTTOM 0x20u /* and those below it, its bottom row */
+#define SL_COPY_FLAG_FILTER 0x40u       /* filters with sl_copy_desc.filter; otherwise 0, 64, 0 */
+#define SL_COPY_FLAG_CLEAR_COLOR 0x80u  /* clears the source's color after the copy, to clear_color */
+#define SL_COPY_FLAG_CLEAR_DEPTH 0x100u /* and its depth, to clear_depth */
 
 /* A rectangle of a view's target copied into a texture, as GX copies its framebuffer. The copy reads each pixel's red,
    green, blue and alpha, or its depth; filters red, green and blue across the rows above and below in 64ths, rounding
    down, and keeps them to 9 bits and then to at most 255, as GX does; raises them to the power 1 / gamma; converts them
-   to Y, U and V with SL_COPY_INTENSITY; and keeps the channels and bits its format does. Rows and columns past the
+   to Y, U and V with SL_COPY_FLAG_INTENSITY; and keeps the channels and bits its format does. Rows and columns past the
    target's edge read its edge.
    The source's rows lie inside the main target's logical frame. Its columns may lie past the frame's sides, while at
    least one is inside: there they read the columns of a wider display beside the frame, where the copy's view places
@@ -470,11 +468,12 @@ typedef struct sl_copy_desc {
     sl_view view;       /* runs after this view's draws, before the next view's */
     sl_rect source;     /* in logical pixels of the view's target, as above; zero width: the frame */
     sl_texture texture; /* an SL_TEXTURE_COPY_TARGET texture at least the copy's size, written from its top left:
-                           the source's, or with SL_COPY_HALF half of it, rounded down */
+                           the source's, or with SL_COPY_FLAG_HALF half of it, rounded down */
     sl_copy_format format;
-    uint32_t flags;    /* SL_COPY_* */
-    uint8_t filter[3]; /* the rows above, at and below each pixel, in 64ths, with SL_COPY_FILTER: GX's 7 coefficients
-                          of 6 bits summed by row (0 and 1, 2 to 4, 5 and 6), so at most 126, 189 and 126 */
+    uint32_t flags;    /* SL_COPY_FLAG_* */
+    uint8_t filter[3]; /* the rows above, at and below each pixel, in 64ths, with SL_COPY_FLAG_FILTER: GX's 7
+                          coefficients of 6 bits summed by row (0 and 1, 2 to 4, 5 and 6), so at most 126, 189 and
+                          126 */
     float gamma;       /* GX's 1, 1.7 or 2.2; 0: 1 */
     sl_vec4 clear_color;
     float clear_depth; /* 0 (near) to 1 (far) */

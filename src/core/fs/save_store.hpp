@@ -85,11 +85,11 @@ class SaveStore {
 
   private:
     struct Schema {
-        char section[SL_SAVE_MAX_SECTION + 1];
+        char section[SL_SAVE_SECTION_MAX_LEN + 1];
         uint32_t version;
     };
     struct Migration {
-        char section[SL_SAVE_MAX_SECTION + 1];
+        char section[SL_SAVE_SECTION_MAX_LEN + 1];
         uint32_t from_version;
         sl_save_migrate_fn migrate;
         void* user;

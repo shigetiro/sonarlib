@@ -78,8 +78,8 @@ TEST_CASE("material cache: one material per description, whatever its debug name
     CHECK(culled.id != 0);
     CHECK(culled.id != first.id);
     copy.alpha_test = 1;
-    copy.alpha_comp[0] = SL_COMPARE_GEQUAL;
-    copy.alpha_comp[1] = SL_COMPARE_ALWAYS;
+    copy.alpha_comp[0] = SL_ALPHA_COMPARE_GEQUAL;
+    copy.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
     copy.alpha_ref[0] = 8;
     const sl_material tested = sl_material_cache_get(cache, &b);
     CHECK(tested.id != culled.id);

@@ -35,7 +35,7 @@ SL_EXTERN_C_BEGIN
 
 /* PADStatus, field for field: 12 bytes, err at 0x0A. */
 typedef struct sl_pad_status {
-    uint16_t button; /* PAD_BUTTON_* (sonar/input.h's SL_GC_BUTTON_*) */
+    uint16_t button; /* PAD_BUTTON_* (sonar/input.h's SL_INPUT_GC_BUTTON_*) */
     int8_t stick_x;
     int8_t stick_y;
     int8_t substick_x;

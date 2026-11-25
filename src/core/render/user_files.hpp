@@ -38,10 +38,10 @@ struct UserWalk {
 
     bool stopped() const { return serial && serial->load(std::memory_order_relaxed) != wanted; }
 
-    // path holds the directory, size bytes of it, in a buffer of SL_FS_MAX_PATH; root_size of them are the root's.
+    // path holds the directory, size bytes of it, in a buffer of SL_FS_PATH_SIZE; root_size of them are the root's.
     // False when stopped or memory ran out.
     bool directory(char* path, size_t size, size_t root_size, uint32_t depth);
-    // Walks root, a NUL-terminated path shorter than SL_FS_MAX_PATH: as directory.
+    // Walks root, a NUL-terminated path shorter than SL_FS_PATH_SIZE: as directory.
     bool walk(const char* root);
 
     std::string_view file(uint32_t i) const { return chars.data() + files[i]; }

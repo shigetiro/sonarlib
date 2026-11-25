@@ -92,7 +92,7 @@ TEST_CASE("virtual paths normalize and never leave their mount") {
     CHECK_EQ(parse_virtual_path("game:a\tb", vp), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(parse_virtual_path(nullptr, vp), SL_ERROR_INVALID_ARGUMENT);
 
-    std::string longest = "game:" + std::string(SL_FS_MAX_PATH - 1, 'a');
+    std::string longest = "game:" + std::string(SL_FS_PATH_SIZE - 1, 'a');
     CHECK_EQ(parse_virtual_path(longest.c_str(), vp), SL_OK);
     longest += "a";
     CHECK_EQ(parse_virtual_path(longest.c_str(), vp), SL_ERROR_INVALID_ARGUMENT);
@@ -119,7 +119,7 @@ TEST_CASE("mounts resolve virtual paths and reject escapes") {
     CHECK_EQ(fs.open("game:stage", 0, &file), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(fs.open("game:", 0, &file), SL_ERROR_INVALID_ARGUMENT);
     // Read-only mounts refuse every write.
-    CHECK_EQ(fs.open("game:new.txt", SL_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(fs.open("game:new.txt", SL_FS_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(fs.write_atomic("game:new.txt", "x", 1), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(fs.remove("game:stage/forest.pak"), SL_ERROR_UNSUPPORTED);
     CHECK(sonar::test::host_exists(tmp / "game/stage/forest.pak"));
@@ -202,7 +202,7 @@ TEST_CASE("writable mounts create, write, read back and remove files") {
 
     REQUIRE_EQ(fs.create_directory("user:config/deep"), SL_OK);
     sl_file file{};
-    REQUIRE_EQ(fs.open("user:config/deep/log.txt", SL_OPEN_WRITE, &file), SL_OK);
+    REQUIRE_EQ(fs.open("user:config/deep/log.txt", SL_FS_OPEN_WRITE, &file), SL_OK);
     CHECK_EQ(fs.write(file, 0, "hello world", 11), SL_OK);
     CHECK_EQ(fs.write(file, 6, "there", 5), SL_OK);
     char buffer[32] = {};
@@ -218,7 +218,7 @@ TEST_CASE("writable mounts create, write, read back and remove files") {
     CHECK_EQ(read_host_file(tmp / "user/config/deep/log.txt"), "hello there");
 
     // Opening for writing does not create a missing parent directory.
-    CHECK(fs.open("user:nodir/file.txt", SL_OPEN_WRITE, &file) != SL_OK);
+    CHECK(fs.open("user:nodir/file.txt", SL_FS_OPEN_WRITE, &file) != SL_OK);
 
     REQUIRE_EQ(fs.write_atomic("user:settings.toml", "a = 1\n", 6), SL_OK);
     REQUIRE_EQ(fs.write_atomic("user:settings.toml", "a = 2\n", 6), SL_OK);
@@ -338,7 +338,7 @@ TEST_CASE("many concurrent asynchronous reads deliver correct data in submission
     constexpr size_t count = 300;
     std::vector<std::vector<char>> buffers(count);
     Delivery delivery;
-    std::vector<sl_read> polled;
+    std::vector<sl_read_request> polled;
     for (size_t i = 0; i < count; ++i) {
         // Sizes and offsets vary so reads finish out of order; some run past the end of the file.
         const size_t size = 1 + (i * 977) % 9000;
@@ -352,7 +352,7 @@ TEST_CASE("many concurrent asynchronous reads deliver correct data in submission
         read.user = &delivery;
         read.callback = i % 3 == 0 ? nullptr : &Delivery::record;
         read.context = i % 5 == 0 ? SL_READ_COMPLETE_INTERRUPT : SL_READ_COMPLETE_TICK;
-        sl_read handle{};
+        sl_read_request handle{};
         REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
         if (!read.callback)
             polled.push_back(handle);
@@ -480,7 +480,7 @@ TEST_CASE("a file with a read in progress cannot be closed or unmounted") {
     read.file = file;
     read.buffer = buffer;
     read.size = sizeof buffer;
-    sl_read handle{};
+    sl_read_request handle{};
     REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
     gate.wait_reading();
     CHECK_EQ(fs.close(file), SL_ERROR_BUSY);
@@ -544,7 +544,7 @@ TEST_CASE("deterministic mode completes every read at the next tick boundary in 
             read.callback = &Order::record;
             read.user = &users[i];
             read.context = i % 2 ? SL_READ_COMPLETE_INTERRUPT : SL_READ_COMPLETE_TICK;
-            sl_read handle{};
+            sl_read_request handle{};
             REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
         }
         time.advance(16'666'667);
@@ -561,7 +561,7 @@ TEST_CASE("deterministic mode completes every read at the next tick boundary in 
     read.file = file;
     read.buffer = buffers[0];
     read.size = 16;
-    sl_read handle{};
+    sl_read_request handle{};
     time.set(5'000);
     REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
     time.set(9'000);
@@ -604,7 +604,7 @@ TEST_CASE("a deterministic runtime puts the file system in deterministic mode") 
         read.buffer = buffer;
         read.size = sizeof buffer;
         read.context = SL_READ_COMPLETE_TICK;
-        sl_read handle{};
+        sl_read_request handle{};
         REQUIRE_EQ(sl_fs_read_async(&read, &handle), SL_OK);
         REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK);
         sl_read_result result{};
@@ -672,7 +672,7 @@ TEST_CASE("interrupt reads go to the interrupt runner in order, tick reads wait 
         read.user = &users[i];
         read.context = i % 4 ? SL_READ_COMPLETE_INTERRUPT : SL_READ_COMPLETE_TICK;
         interrupt_reads += read.context == SL_READ_COMPLETE_INTERRUPT;
-        sl_read handle{};
+        sl_read_request handle{};
         REQUIRE_EQ(fs.read_async(&read, &handle), SL_OK);
     }
     size_t ran = 0;
@@ -715,7 +715,7 @@ TEST_CASE("reads of a bad file fail and calls before start are refused") {
     read.file = sl_file{12345};
     read.buffer = &byte;
     read.size = 1;
-    sl_read handle{};
+    sl_read_request handle{};
     CHECK_EQ(fs.read_async(&read, &handle), SL_ERROR_INVALID_ARGUMENT);
     fs.stop();
     fs.stop();

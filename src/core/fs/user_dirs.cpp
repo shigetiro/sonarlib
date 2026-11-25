@@ -77,7 +77,7 @@ sl_result xdg_directory(const char* variable, const char* fallback, PathBuf& out
 
 } // namespace
 
-const PathBuf* UserDirs::get(sl_user_dir which) const {
+const PathBuf* UserDirs::get(sl_user_dir_kind which) const {
     switch (which) {
     case SL_USER_DIR_DATA: return &data;
     case SL_USER_DIR_SAVES: return &saves;

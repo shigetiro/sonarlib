@@ -141,7 +141,9 @@ typedef struct sl_blend_equation {
 typedef enum sl_cull { SL_CULL_BACK = 0, SL_CULL_FRONT = 1, SL_CULL_NONE = 2 } sl_cull;
 
 /* sl_material_desc.depth_compare: the depth test, which keeps a fragment whose depth is less than or equal to the
-   target's for LEQUAL, and so on. SL_MATERIAL_NO_DEPTH_TEST keeps every fragment. */
+   target's for LEQUAL, and so on. SL_MATERIAL_NO_DEPTH_TEST keeps every fragment. Unlike sl_alpha_compare, which keeps
+   GX's numbering, the usual test is 0, so a zeroed sl_material_desc tests depth as most draws do, and there is no
+   ALWAYS: that is SL_MATERIAL_NO_DEPTH_TEST. */
 typedef enum sl_depth_compare {
     SL_DEPTH_LEQUAL = 0,
     SL_DEPTH_LESS = 1,

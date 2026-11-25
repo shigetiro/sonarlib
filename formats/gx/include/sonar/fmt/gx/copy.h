@@ -38,7 +38,7 @@ typedef enum sl_gx_copy_kind {
 /* A copy to a texture. */
 typedef struct sl_gx_copy {
     uint32_t address;       /* the texture's GameCube address: BP 0x4B's 24 bits times 32 */
-    uint32_t width, height; /* the texture's: the source's, halved with SL_COPY_HALF, rounding down */
+    uint32_t width, height; /* the texture's: the source's, halved with SL_COPY_FLAG_HALF, rounding down */
     uint32_t read_format;   /* the sl_gx_texture_format (texture.h) a texture map reads the copy back as, whose
                                texels decode to what the copy writes: R4 to I4, the single channels to I8, RA4 to IA4,
                                the two channels to IA8, and RGB565, RGB5A3 and RGBA8 to themselves */

@@ -271,7 +271,7 @@ static void on_retrace(void* user, uint64_t retrace) {
     run_context* c = (run_context*)user;
     sl_input_gc_pad pad;
     (void)retrace;
-    if (sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad) == SL_OK && (pad.pressed & SL_GC_BUTTON_A)) {
+    if (sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad) == SL_OK && (pad.pressed & SL_INPUT_GC_BUTTON_A)) {
         ++c->pending_presses;
         ++c->result->presses;
     }

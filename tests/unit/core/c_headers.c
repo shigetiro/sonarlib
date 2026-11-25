@@ -33,7 +33,7 @@ int sl_test_c_headers(void) {
     sl_log_flush();
     size_t length = 0;
     const int no_file = sl_log_file_path(NULL, 0, &length) == SL_ERROR_NOT_FOUND;
-    sl_window_desc window = {.title = "c-test", .pacing = SL_PACING_LIMITER, .frame_limit = {60, 1}};
+    sl_window_desc window = {.title = "c-test", .pacing = SL_WINDOW_PACING_LIMITER, .frame_limit = {60, 1}};
     sl_goldens_key key = {.name = "frame", .value = 1};
     sl_goldens_rect shown = {.x = 0, .y = 0, .width = 640, .height = 480};
     int ok = missing.id == 0 && cost == SL_SETTING_COST_UNKNOWN && sl_settings_get_unit(missing) == NULL &&

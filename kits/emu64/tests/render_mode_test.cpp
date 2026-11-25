@@ -72,7 +72,7 @@ uint32_t comps(const sl_combiner_desc& c) {
     return static_cast<uint32_t>(c.alpha_comp[0]) << 24 | static_cast<uint32_t>(c.alpha_ref[0]) << 16 |
            static_cast<uint32_t>(c.alpha_comp[1]) << 8 | c.alpha_ref[1];
 }
-constexpr uint32_t comps(sl_compare comp0, uint32_t ref0, sl_compare comp1, uint32_t ref1) {
+constexpr uint32_t comps(sl_alpha_compare comp0, uint32_t ref0, sl_alpha_compare comp1, uint32_t ref1) {
     return static_cast<uint32_t>(comp0) << 24 | ref0 << 16 | static_cast<uint32_t>(comp1) << 8 | ref1;
 }
 bool off(const sl_combiner_desc& c) { return c.alpha_test == 0 && comps(c) == 0 && c.alpha_op == SL_AOP_AND; }
@@ -87,7 +87,7 @@ TEST_CASE("kit emu64: init is GX's render state after emu64_init") {
     state.cull_all = 1;
     c.stage_count = 5;
     c.alpha_test = 1;
-    c.alpha_comp[1] = SL_COMPARE_LESS;
+    c.alpha_comp[1] = SL_ALPHA_COMPARE_LESS;
     c.alpha_ref[0] = 9;
     c.alpha_op = SL_AOP_XOR;
     c.early_depth = 1;
@@ -234,7 +234,7 @@ TEST_CASE("kit emu64: alpha_compare tests the blend alpha and the texture edge a
         uint8_t blend_alpha, tex_edge_alpha;
         uint32_t expected; // 0: off
     };
-    constexpr sl_compare GE = SL_COMPARE_GEQUAL, ALWAYS = SL_COMPARE_ALWAYS;
+    constexpr sl_alpha_compare GE = SL_ALPHA_COMPARE_GEQUAL, ALWAYS = SL_ALPHA_COMPARE_ALWAYS;
     for (const Case& t : std::initializer_list<Case>{
              // G_AC_THRESHOLD: alpha at least the blend color's.
              {OPA_SURF, 0x80, 144, 0},
@@ -330,12 +330,12 @@ TEST_CASE("kit emu64: the calls set only their own state") {
     emu64::cullmode(&f.state, G_CULL_BACK);
     CHECK_EQ(depth(m), depth(NO_DEPTH | NO_COLOR, SL_DEPTH_GEQUAL));
     CHECK(blends(m, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA));
-    CHECK_EQ(comps(c), comps(SL_COMPARE_GEQUAL, 0x40, SL_COMPARE_GEQUAL, 144));
+    CHECK_EQ(comps(c), comps(SL_ALPHA_COMPARE_GEQUAL, 0x40, SL_ALPHA_COMPARE_GEQUAL, 144));
     CHECK_EQ(m.cull, SL_CULL_BACK);
     CHECK_EQ(f.state.cull_all, 0);
     emu64::zmode(&f.state, OPA_SURF, 0);
     CHECK(blends(m, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA));
-    CHECK_EQ(comps(c), comps(SL_COMPARE_GEQUAL, 0x40, SL_COMPARE_GEQUAL, 144));
+    CHECK_EQ(comps(c), comps(SL_ALPHA_COMPARE_GEQUAL, 0x40, SL_ALPHA_COMPARE_GEQUAL, 144));
     CHECK_EQ(m.cull, SL_CULL_BACK);
     emu64::blend_mode(&f.state, OPA_SURF, 0);
     emu64::alpha_compare(&c, OPA_SURF, 0x40, 144);

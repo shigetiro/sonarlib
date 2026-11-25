@@ -72,17 +72,17 @@ static inline void sl_ps_store1(float* p, sl_ps v) {
    scale is the GQR's 6-bit scale field as a signed value, -32 to 31. A load gives the integer times 2^-scale as a
    single. A store gives the register as a single times 2^scale, clamped to [lo, hi] and truncated toward zero, and
    0 for a NaN, as Dolphin's interpreter stores one on x86. */
-static inline float sl_ps_quant_scale_(int scale) {
+static inline float sl_ps_detail_quant_scale(int scale) {
     const uint32_t bits = (uint32_t)(127 + scale) << 23;
     float f;
     memcpy(&f, &bits, sizeof f);
     return f;
 }
 
-static inline double sl_ps_dequantize(int32_t v, int scale) { return (float)v * sl_ps_quant_scale_(-scale); }
+static inline double sl_ps_dequantize(int32_t v, int scale) { return (float)v * sl_ps_detail_quant_scale(-scale); }
 
 static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi) {
-    const float f = (float)x * sl_ps_quant_scale_(scale);
+    const float f = (float)x * sl_ps_detail_quant_scale(scale);
     if (f != f)
         return 0;
     if (f <= (float)lo)
@@ -93,9 +93,9 @@ static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi
 }
 
 /* A GQR's 6-bit scale field as the signed value it holds. */
-static inline int sl_ps_gqr_scale_(uint32_t field) { return (int)((field & 0x3f) ^ 0x20) - 0x20; }
+static inline int sl_ps_detail_gqr_scale(uint32_t field) { return (int)((field & 0x3f) ^ 0x20) - 0x20; }
 
-static inline double sl_ps_load_int_(const unsigned char* p, uint32_t type, int scale) {
+static inline double sl_ps_detail_load_int(const unsigned char* p, uint32_t type, int scale) {
     switch (type) {
     case 4: return sl_ps_dequantize(p[0], scale);
     case 5: {
@@ -116,7 +116,7 @@ static inline double sl_ps_load_int_(const unsigned char* p, uint32_t type, int 
     }
 }
 
-static inline void sl_ps_store_int_(unsigned char* p, double x, uint32_t type, int scale) {
+static inline void sl_ps_detail_store_int(unsigned char* p, double x, uint32_t type, int scale) {
     switch (type) {
     case 4: p[0] = (uint8_t)sl_ps_quantize(x, scale, 0, UINT8_MAX); break;
     case 5: {
@@ -149,10 +149,10 @@ static inline sl_ps sl_ps_psq_l(const void* p, int w, uint32_t gqr) {
     const uint32_t type = (gqr >> 16) & 7;
     if (type < 4)
         return w ? sl_ps_load1((const float*)p) : sl_ps_load((const float*)p);
-    const int scale = sl_ps_gqr_scale_(gqr >> 24);
+    const int scale = sl_ps_detail_gqr_scale(gqr >> 24);
     const unsigned char* bytes = (const unsigned char*)p;
-    const double ps0 = sl_ps_load_int_(bytes, type, scale);
-    return sl_ps_make(ps0, w ? 1.0 : sl_ps_load_int_(bytes + ((type & 1) ? 2 : 1), type, scale));
+    const double ps0 = sl_ps_detail_load_int(bytes, type, scale);
+    return sl_ps_make(ps0, w ? 1.0 : sl_ps_detail_load_int(bytes + ((type & 1) ? 2 : 1), type, scale));
 }
 
 static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
@@ -164,15 +164,15 @@ static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
             sl_ps_store((float*)p, v);
         return;
     }
-    const int scale = sl_ps_gqr_scale_(gqr >> 8);
+    const int scale = sl_ps_detail_gqr_scale(gqr >> 8);
     unsigned char* bytes = (unsigned char*)p;
-    sl_ps_store_int_(bytes, v.ps0, type, scale);
+    sl_ps_detail_store_int(bytes, v.ps0, type, scale);
     if (!w)
-        sl_ps_store_int_(bytes + ((type & 1) ? 2 : 1), v.ps1, type, scale);
+        sl_ps_detail_store_int(bytes + ((type & 1) ? 2 : 1), v.ps1, type, scale);
 }
 
 /* The address d(r) of a load or a store, as a float*. Animal Crossing's vec.c defines it for itself as PS_EA. */
-#define SL_EA(r, d) ((float*)((char*)(r) + (d)))
+#define SL_PS_EA(r, d) ((float*)((char*)(r) + (d)))
 
 /* The moves, which keep each lane's bits. */
 static inline sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
@@ -185,7 +185,7 @@ static inline sl_ps sl_ps_sel(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(a.ps0 >= -0.0 ? c.ps0 : b.ps0, a.ps1 >= -0.0 ? c.ps1 : b.ps1);
 }
 
-static inline double sl_ps_sign_op_(double x, uint64_t clear, uint64_t flip) {
+static inline double sl_ps_detail_sign_op(double x, uint64_t clear, uint64_t flip) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
     bits = (bits & ~clear) ^ flip;
@@ -195,15 +195,16 @@ static inline double sl_ps_sign_op_(double x, uint64_t clear, uint64_t flip) {
 
 /* ps_neg, ps_abs and ps_nabs: the sign bits alone, NaNs included. */
 static inline sl_ps sl_ps_neg(sl_ps b) {
-    return sl_ps_make(sl_ps_sign_op_(b.ps0, 0, 1ull << 63), sl_ps_sign_op_(b.ps1, 0, 1ull << 63));
+    return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 0, 1ull << 63), sl_ps_detail_sign_op(b.ps1, 0, 1ull << 63));
 }
 
 static inline sl_ps sl_ps_abs(sl_ps b) {
-    return sl_ps_make(sl_ps_sign_op_(b.ps0, 1ull << 63, 0), sl_ps_sign_op_(b.ps1, 1ull << 63, 0));
+    return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 1ull << 63, 0), sl_ps_detail_sign_op(b.ps1, 1ull << 63, 0));
 }
 
 static inline sl_ps sl_ps_nabs(sl_ps b) {
-    return sl_ps_make(sl_ps_sign_op_(b.ps0, 1ull << 63, 1ull << 63), sl_ps_sign_op_(b.ps1, 1ull << 63, 1ull << 63));
+    return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 1ull << 63, 1ull << 63),
+                      sl_ps_detail_sign_op(b.ps1, 1ull << 63, 1ull << 63));
 }
 
 /* The arithmetic, lane by lane. */

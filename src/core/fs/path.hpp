@@ -22,7 +22,7 @@ inline constexpr size_t max_host_path = 4096;
 // is the mount's root.
 struct VirtualPath {
     char mount[max_mount_name + 1];
-    char rel[SL_FS_MAX_PATH];
+    char rel[SL_FS_PATH_SIZE];
     size_t rel_size;
 };
 

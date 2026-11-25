@@ -172,8 +172,8 @@ TEST_CASE("a scripted recording replays to the same partitions and settings") {
     // 9); the speed 7 from tick 3 (retrace 5) and 9 from tick 8 (retrace 15).
     REQUIRE(live.ticks.size() > last);
     CHECK(live.ticks[1].connected);
-    CHECK_EQ(live.ticks[2].pressed, uint64_t{1} << SL_GC_BIT_A);
-    CHECK_EQ(live.ticks[5].released, uint64_t{1} << SL_GC_BIT_A);
+    CHECK_EQ(live.ticks[2].pressed, uint64_t{1} << SL_INPUT_GC_BIT_A);
+    CHECK_EQ(live.ticks[5].released, uint64_t{1} << SL_INPUT_GC_BIT_A);
     CHECK_EQ(live.tick_speed[2], int64_t{1});
     CHECK_EQ(live.tick_speed[3], int64_t{7});
     CHECK_EQ(live.tick_speed[7], int64_t{7});

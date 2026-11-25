@@ -38,8 +38,8 @@ extern "C" int sl_test_input_c(void);
 namespace {
 
 constexpr uint64_t ms = 1000000;
-constexpr uint64_t gc_a = SL_GC_BUTTON_A;
-constexpr uint64_t gc_b = SL_GC_BUTTON_B;
+constexpr uint64_t gc_a = SL_INPUT_GC_BUTTON_A;
+constexpr uint64_t gc_b = SL_INPUT_GC_BUTTON_B;
 
 bool same(const sl_input_state& a, const sl_input_state& b) {
     if (a.connected != b.connected || a.profile != b.profile || a.axis_count != b.axis_count ||
@@ -230,7 +230,7 @@ TEST_CASE("init validates its descriptor") {
     CHECK_EQ(in.read(3, SL_INPUT_VIEW_TICK, &s), SL_OK);
     CHECK_EQ(s.connected, uint8_t{0});
     CHECK_EQ(s.profile, uint8_t{SL_INPUT_PROFILE_GAMECUBE});
-    CHECK_EQ(s.axis_count, uint8_t{SL_GC_AXIS_COUNT});
+    CHECK_EQ(s.axis_count, uint8_t{SL_INPUT_GC_AXIS_COUNT});
     CHECK_EQ(in.read(4, SL_INPUT_VIEW_TICK, &s), SL_ERROR_INVALID_ARGUMENT);
 }
 
@@ -281,13 +281,13 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     input_begin_retrace(10);
     sl_input_gc_pad pad{};
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
-    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad), SL_OK);
-    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
     CHECK_EQ(pad.pressed, uint16_t{0}); // the retrace at 5 published the press
     sl_input_begin_retrace(12);
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad), SL_OK);
-    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_B});
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_B});
     CHECK(sl_input_port_is_connected(0, SL_INPUT_VIEW_TICK));
     CHECK(!sl_input_port_is_connected(1, SL_INPUT_VIEW_TICK));
 
@@ -420,7 +420,7 @@ void see_retrace(void* user, uint64_t retrace) {
     sl_input_gc_pad pad{};
     if (sl_input_gc_read(0, SL_INPUT_VIEW_RETRACE, &pad) != SL_OK)
         ++seen->wrong;
-    else if ((pad.buttons & SL_GC_BUTTON_A) && seen->held_from == UINT64_MAX)
+    else if ((pad.buttons & SL_INPUT_GC_BUTTON_A) && seen->held_from == UINT64_MAX)
         seen->held_from = retrace;
 }
 
@@ -453,8 +453,8 @@ TEST_CASE("the runtime begins input's partitions at its ticks and retraces") {
     REQUIRE_EQ(sl_tick_wait(&info), SL_OK);
     CHECK_EQ(info.index, uint64_t{1});
     REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
-    CHECK_EQ(pad.buttons, uint16_t{SL_GC_BUTTON_A});
-    CHECK_EQ(pad.pressed, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+    CHECK_EQ(pad.pressed, uint16_t{SL_INPUT_GC_BUTTON_A});
     CHECK_EQ(seen.held_from, uint64_t{1});
     CHECK_EQ(seen.wrong, 0);
     sl_runtime_stop();
@@ -497,14 +497,14 @@ void check_script_views(const PadViews& views, uint64_t (*landing)(uint64_t retr
         const std::string where =
             std::string(kind) + " " + std::to_string(i) + " at " + std::to_string(per_tick) + " retraces a tick";
         CHECK_AT((pad.connected != 0) == (i >= at(0) && i < at(8)), where);
-        CHECK_AT(((pad.buttons & SL_GC_BUTTON_A) != 0) == (i >= at(0) && i < at(4)), where);
-        CHECK_AT(((pad.pressed & SL_GC_BUTTON_A) != 0) == (i == at(0)), where);
-        CHECK_AT(((pad.released & SL_GC_BUTTON_A) != 0) == (i == at(4)), where);
+        CHECK_AT(((pad.buttons & SL_INPUT_GC_BUTTON_A) != 0) == (i >= at(0) && i < at(4)), where);
+        CHECK_AT(((pad.pressed & SL_INPUT_GC_BUTTON_A) != 0) == (i == at(0)), where);
+        CHECK_AT(((pad.released & SL_INPUT_GC_BUTTON_A) != 0) == (i == at(4)), where);
         CHECK_AT((pad.stick_x > 0) == (i >= at(3) && i < at(8)), where);
         CHECK_AT((kb.connected != 0) == (i >= at(2) && i < at(8)), where);
-        CHECK_AT(((kb.buttons & SL_GC_BUTTON_A) != 0) == (i >= at(2) && i < at(5)), where);
-        CHECK_AT(((kb.pressed & SL_GC_BUTTON_A) != 0) == (i == at(2)), where);
-        CHECK_AT(((kb.released & SL_GC_BUTTON_A) != 0) == (i == at(5)), where);
+        CHECK_AT(((kb.buttons & SL_INPUT_GC_BUTTON_A) != 0) == (i >= at(2) && i < at(5)), where);
+        CHECK_AT(((kb.pressed & SL_INPUT_GC_BUTTON_A) != 0) == (i == at(2)), where);
+        CHECK_AT(((kb.released & SL_INPUT_GC_BUTTON_A) != 0) == (i == at(5)), where);
     }
 }
 
@@ -698,7 +698,7 @@ TEST_CASE("events up to a tick's deadline belong to it, the deadline included") 
     CHECK_EQ(s.released, gc_a);
     rig.in.begin_tick(1501);
     s = rig.tick();
-    CHECK_EQ(s.buttons, gc_b | uint64_t{SL_GC_BUTTON_Y});
+    CHECK_EQ(s.buttons, gc_b | uint64_t{SL_INPUT_GC_BUTTON_Y});
     CHECK_EQ(s.released, uint64_t{0});
 }
 
@@ -792,7 +792,7 @@ TEST_CASE("per-tick and per-retrace snapshots do not depend on the display rate"
         uint32_t with_edges = 0, with_stick = 0;
         for (size_t i = 0; i < reference.retraces.size(); ++i) {
             with_edges += reference.retraces[i].pressed != 0 ? 1u : 0u;
-            with_stick += reference.retraces[i].axes[SL_GC_AXIS_STICK_X] != 0 ? 1u : 0u;
+            with_stick += reference.retraces[i].axes[SL_INPUT_GC_AXIS_STICK_X] != 0 ? 1u : 0u;
         }
         CHECK(with_edges > 10);
         CHECK(with_stick > 10);
@@ -840,7 +840,7 @@ TEST_CASE("gamepad sticks and triggers reach the GameCube pad quantized") {
     CHECK_EQ(p.substick_y, int8_t{-92});
     CHECK_EQ(p.trigger_l, uint8_t{255});
     CHECK_EQ(p.trigger_r, uint8_t{130});
-    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_L}); // a full pull clicks; half does not
+    CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_L}); // a full pull clicks; half does not
 
     // Deadzone in device space: 0.09 of travel is one count, 0.05 none.
     rig.axis(pad, 11, SL_INPUT_GAMEPAD_LEFT_X, 2949);
@@ -852,25 +852,25 @@ TEST_CASE("gamepad sticks and triggers reach the GameCube pad quantized") {
 
     // The octagonal gate, then a click threshold, through the settings calls.
     StickSettings stick{};
-    REQUIRE_EQ(rig.in.port_stick(0, SL_GC_STICK_MAIN, &stick), SL_OK);
+    REQUIRE_EQ(rig.in.port_stick(0, SL_INPUT_GC_STICK_MAIN, &stick), SL_OK);
     CHECK_NEAR(stick.deadzone, 0.08, 1e-6);
     stick.octagonal_gate = 1;
-    REQUIRE_EQ(rig.in.port_set_stick(0, SL_GC_STICK_MAIN, &stick, 31), SL_OK);
+    REQUIRE_EQ(rig.in.port_set_stick(0, SL_INPUT_GC_STICK_MAIN, &stick, 31), SL_OK);
     rig.axis(pad, 32, SL_INPUT_GAMEPAD_LEFT_X, 30273); // 22.5 degrees up-right at full deflection
     rig.axis(pad, 33, SL_INPUT_GAMEPAD_LEFT_Y, -12539);
     TriggerSettings trigger{};
-    REQUIRE_EQ(rig.in.port_trigger(0, SL_GC_TRIGGER_R, &trigger), SL_OK);
+    REQUIRE_EQ(rig.in.port_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger), SL_OK);
     trigger.click = 0.5f;
-    REQUIRE_EQ(rig.in.port_set_trigger(0, SL_GC_TRIGGER_R, &trigger, 34), SL_OK);
+    REQUIRE_EQ(rig.in.port_set_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger, 34), SL_OK);
     rig.in.begin_tick(40);
     p = rig.pad();
     CHECK_EQ(p.stick_x, int8_t{86});
     CHECK_EQ(p.stick_y, int8_t{36});
-    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_L | SL_GC_BUTTON_R});
+    CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_L | SL_INPUT_GC_BUTTON_R});
 
     stick.deadzone = 0.9f;
     stick.saturation = 0.5f;
-    CHECK_EQ(rig.in.port_set_stick(0, SL_GC_STICK_MAIN, &stick, 41), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.port_set_stick(0, SL_INPUT_GC_STICK_MAIN, &stick, 41), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rig.in.port_set_stick(0, 2, &stick, 41), SL_ERROR_INVALID_ARGUMENT);
 }
 
@@ -887,7 +887,7 @@ TEST_CASE("default keyboard bindings drive the pad on the keyboard port") {
     CHECK_EQ(p.stick_x, int8_t{71});
     CHECK_EQ(p.stick_y, int8_t{71});
     CHECK_EQ(p.trigger_l, uint8_t{255});
-    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_L});
+    CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_L});
     // Opposite directions cancel.
     rig.key(kb, 11, SL_INPUT_KEY_A, true);
     rig.in.begin_tick(20);
@@ -901,7 +901,7 @@ TEST_CASE("default keyboard bindings drive the pad on the keyboard port") {
     CHECK_EQ(rig.in.port_device_count(0), 2u);
     rig.button(pad, 22, SL_INPUT_GAMEPAD_WEST, true);
     rig.in.begin_tick(30);
-    CHECK_EQ(rig.pad().buttons, uint16_t{SL_GC_BUTTON_A | SL_GC_BUTTON_B | SL_GC_BUTTON_L});
+    CHECK_EQ(rig.pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_B | SL_INPUT_GC_BUTTON_L});
 
     // An event its kind cannot produce is refused.
     const sl_input_event wrong{31, SL_INPUT_EVENT_KEY, SL_INPUT_KEY_W, 1};
@@ -914,13 +914,13 @@ TEST_CASE("bindings: combinations, toggles and axes as buttons") {
     Rig rig;
     const sl_input_device pad = rig.add(0);
     sl_input_binding b[3] = {};
-    b[0].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_Z);
+    b[0].control = SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_Z);
     b[0].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_LEFT_SHOULDER};
     b[0].sources[1] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_RIGHT_SHOULDER};
-    b[1].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_A);
+    b[1].control = SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A);
     b[1].flags = SL_INPUT_BINDING_TOGGLE;
     b[1].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_BUTTON, 0, SL_INPUT_GAMEPAD_SOUTH};
-    b[2].control = SL_INPUT_CONTROL_BUTTON(SL_GC_BIT_X);
+    b[2].control = SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_X);
     b[2].sources[0] = {SL_INPUT_SOURCE_GAMEPAD_AXIS, -1, SL_INPUT_GAMEPAD_LEFT_X};
     REQUIRE_EQ(rig.in.port_set_bindings(0, b, 3, 1), SL_OK);
     sl_input_binding back[4] = {};
@@ -935,14 +935,14 @@ TEST_CASE("bindings: combinations, toggles and axes as buttons") {
     rig.button(pad, t, SL_INPUT_GAMEPAD_LEFT_SHOULDER, true);
     CHECK_EQ(buttons(), uint16_t{0});
     rig.button(pad, t, SL_INPUT_GAMEPAD_RIGHT_SHOULDER, true);
-    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_Z});
+    CHECK_EQ(buttons(), uint16_t{SL_INPUT_GC_BUTTON_Z});
     rig.button(pad, t, SL_INPUT_GAMEPAD_LEFT_SHOULDER, false);
     CHECK_EQ(buttons(), uint16_t{0});
 
     rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
-    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
     rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, false);
-    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A}); // toggled on
+    CHECK_EQ(buttons(), uint16_t{SL_INPUT_GC_BUTTON_A}); // toggled on
     rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
     CHECK_EQ(buttons(), uint16_t{0});
     rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, false);
@@ -951,13 +951,13 @@ TEST_CASE("bindings: combinations, toggles and axes as buttons") {
     rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, -16000); // under halfway left
     CHECK_EQ(buttons(), uint16_t{0});
     rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, -20000);
-    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_X});
+    CHECK_EQ(buttons(), uint16_t{SL_INPUT_GC_BUTTON_X});
     rig.axis(pad, t, SL_INPUT_GAMEPAD_LEFT_X, 32767); // the other way
     CHECK_EQ(buttons(), uint16_t{0});
 
     // A hold that began before the bindings changed does not flip a new toggle.
     rig.button(pad, t, SL_INPUT_GAMEPAD_SOUTH, true);
-    CHECK_EQ(buttons(), uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
     REQUIRE_EQ(rig.in.port_set_bindings(0, b, 3, t), SL_OK);
     CHECK_EQ(buttons(), uint16_t{0});
 
@@ -969,7 +969,7 @@ TEST_CASE("bindings: combinations, toggles and axes as buttons") {
     bad.sources[0].kind = 9;
     CHECK_EQ(rig.in.port_set_bindings(0, &bad, 1, t), SL_ERROR_INVALID_ARGUMENT);
     bad = b[0];
-    bad.control = SL_INPUT_CONTROL_STICK(SL_GC_STICK_MAIN); // a stick needs two axes
+    bad.control = SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_MAIN); // a stick needs two axes
     CHECK_EQ(rig.in.port_set_bindings(0, &bad, 1, t), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rig.in.port_bindings(0, nullptr, 0), 3u);
 
@@ -1321,7 +1321,7 @@ TEST_CASE("a version 1 recording still plays") {
     rig.in.begin_tick(0);
     const sl_input_state s = rig.tick();
     CHECK_EQ(s.connected, uint8_t{1});
-    CHECK_EQ(s.buttons, uint64_t{1} << SL_GC_BIT_A);
+    CHECK_EQ(s.buttons, uint64_t{1} << SL_INPUT_GC_BIT_A);
     CHECK_EQ(s.axes[0], -101);
     CHECK(rig.in.replay_active());
     rig.in.begin_tick(0);
@@ -1375,7 +1375,7 @@ TEST_CASE("replay reproduces every recorded snapshot") {
             now += 1000000000 / 144;
         }
         // Live input again: the device's own button.
-        CHECK_EQ(rig.pad().buttons, uint16_t{SL_GC_BUTTON_X});
+        CHECK_EQ(rig.pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_X});
     }
 
     // Retraces 32.. and ticks 11.. were recorded; the replay ended at the first tick past the last recorded one.
@@ -1430,7 +1430,7 @@ TEST_CASE("replay refuses data that is not a valid recording") {
     CHECK_EQ(rig.in.replay_start(sink.bytes.data(), size), SL_OK);
     rig.in.begin_retrace(0);
     // 30000 / 32767 = 0.9156 down: (0.9156 - 0.08) / 0.87 * 100.80 = 96.8 counts.
-    CHECK_EQ(rig.retrace(0).axes[SL_GC_AXIS_STICK_Y], -97);
+    CHECK_EQ(rig.retrace(0).axes[SL_INPUT_GC_AXIS_STICK_Y], -97);
     rig.in.begin_tick(0);
     CHECK(rig.in.replay_active());
     rig.in.begin_tick(0);
@@ -1674,7 +1674,7 @@ TEST_CASE("a full queue delays changes, keeping the latest state") {
         rig.in.update();
     }
     const sl_input_gc_pad p = rig.pad();
-    CHECK_EQ(p.buttons, uint16_t{SL_GC_BUTTON_A});
+    CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
     CHECK_EQ(p.stick_x, int8_t{101}); // 39 * 800 = 31200, past the saturation
 }
 

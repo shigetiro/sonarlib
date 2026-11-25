@@ -276,7 +276,7 @@ TEST_CASE("gx front end: a lit, generated and textured GX scene captures as its 
         at.m[0][3] = 2.0f;
         at.m[1][3] = 1.0f;
         const sl_xform xf_draw = sl_xform_set(frame, 0, &world, 0);
-        const sl_xform texture_xform = sl_xform_set(frame, 0, &texture_rows, SL_XF_LERP);
+        const sl_xform texture_xform = sl_xform_set(frame, 0, &texture_rows, SL_XFORM_LERP);
         sl_light_desc ld{};
         ld.xform = sl_xform_set(frame, 0, &at, 0);
         const uint8_t color[4] = {100, 80, 60, 255};

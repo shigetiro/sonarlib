@@ -37,7 +37,7 @@ constexpr uint32_t spawn_tick = 10;         // body 5 first appears
 constexpr uint32_t teleport_tick = 20;      // body 0 jumps back, sl_xform_snap
 constexpr uint32_t cut_tick = 30;           // the world camera jumps back, sl_view_snap
 constexpr uint32_t slow_tick = 40;          // three retraces a tick from the next tick: 20 Hz
-constexpr uint32_t flag_teleport_tick = 50; // body 1 jumps back, SL_XF_SNAP
+constexpr uint32_t flag_teleport_tick = 50; // body 1 jumps back, SL_XFORM_SNAP
 constexpr uint32_t jump_tick = 60;          // body 2 jumps ahead past snap_distance, unmarked
 constexpr uint32_t turn_tick = 70;          // body 3 turns half a turn, unmarked
 constexpr uint32_t fast_tick = 80;          // two retraces a tick again from the next tick
@@ -323,7 +323,7 @@ void record(Run& run, const sl_tick_info& info) {
     for (uint32_t i = 0; i < body_count; ++i)
         if (drawn(i, info.index))
             draw(i, SL_ID(owner_body + i, 0), g.bodies[i], 0,
-                 info.index == flag_teleport_tick && i == 1 ? SL_XF_SNAP : 0u);
+                 info.index == flag_teleport_tick && i == 1 ? SL_XFORM_SNAP : 0u);
     for (uint32_t i = 0; i < marker_count; ++i)
         draw(body_count + i, SL_ID(owner_markers, i), g.markers[i], 1, 0);
     for (uint32_t i = 0; i < marker_count; ++i) {

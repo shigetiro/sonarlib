@@ -97,9 +97,9 @@ class FileSystem {
     sl_result create_directory(const char* path);
     sl_result write_atomic(const char* path, const void* data, size_t size);
     sl_result list(const char* path, sl_fs_list_fn fn, void* user);
-    sl_result read_async(const sl_read_desc* desc, sl_read* out);
-    sl_result read_poll(sl_read read, sl_read_result* result);
-    sl_result read_release(sl_read read);
+    sl_result read_async(const sl_read_desc* desc, sl_read_request* out);
+    sl_result read_poll(sl_read_request read, sl_read_result* result);
+    sl_result read_release(sl_read_request read);
     uint32_t dispatch();
 
     // The host path of `path` in its newest writable layer. SL_ERROR_UNSUPPORTED when that layer is not a host
@@ -143,7 +143,7 @@ class FileSystem {
         uint64_t offset;
         void* buffer;
         size_t size;
-        sl_read_callback callback;
+        sl_read_request_fn callback;
         void* user;
         sl_read_context context;
         State state;

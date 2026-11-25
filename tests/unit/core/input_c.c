@@ -33,11 +33,12 @@ int sl_test_input_c(void) {
     sl_input_update();
     sl_input_begin_tick(10);
     sl_input_gc_pad gc;
-    ok = ok && sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &gc) == SL_OK && gc.connected && gc.buttons == SL_GC_BUTTON_A &&
-         gc.pressed == SL_GC_BUTTON_A && gc.stick_x == 101 && gc.stick_y == 0;
+    ok = ok && sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &gc) == SL_OK && gc.connected &&
+         gc.buttons == SL_INPUT_GC_BUTTON_A && gc.pressed == SL_INPUT_GC_BUTTON_A && gc.stick_x == 101 &&
+         gc.stick_y == 0;
     sl_input_state state;
     ok = ok && sl_input_read(1, SL_INPUT_VIEW_RETRACE, &state) == SL_OK && !state.connected &&
-         state.axis_count == SL_GC_AXIS_COUNT;
+         state.axis_count == SL_INPUT_GC_AXIS_COUNT;
     sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
     ok = ok && sl_input_default_bindings(SL_INPUT_PROFILE_GAMECUBE, bindings, SL_INPUT_MAX_BINDINGS) > 0;
     ok = ok && sl_input_rumble(0, SL_INPUT_RUMBLE_START) == SL_OK;

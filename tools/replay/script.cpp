@@ -557,7 +557,7 @@ void show_start(const input::RecordStart& start, std::string& out) {
                 char hash[17];
                 std::snprintf(
                     hash, sizeof hash, "%016llx",
-                    static_cast<unsigned long long>(sl_hash64(save.container.data(), save.container.size(), 0)));
+                    static_cast<unsigned long long>(sl_hash_xxh3(save.container.data(), save.container.size(), 0)));
                 *static_cast<std::string*>(user) += "save " + std::string(save.name) + " " +
                                                     std::to_string(save.container.size()) + " hash " + hash + "\n";
                 return true;

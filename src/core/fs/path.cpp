@@ -64,7 +64,7 @@ sl_result parse_virtual_path(const char* path, VirtualPath& out) {
             continue;
         }
         const size_t needed = (size > 0 ? 1 : 0) + length;
-        if (needed >= SL_FS_MAX_PATH - size)
+        if (needed >= SL_FS_PATH_SIZE - size)
             return SL_ERROR_INVALID_ARGUMENT;
         if (size > 0)
             out.rel[size++] = '/';

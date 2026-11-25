@@ -16,7 +16,7 @@ static int count_names(void* user, const char* name) {
 }
 
 static int run(void) {
-    char dir[SL_FS_MAX_PATH];
+    char dir[SL_FS_PATH_SIZE];
     size_t length = 0;
     if (sl_fs_user_dir(SL_USER_DIR_SAVES, dir, sizeof dir, &length) != SL_OK || length == 0 || strlen(dir) != length)
         return 10;
@@ -37,7 +37,7 @@ static int run(void) {
 
     char async_buffer[6] = {0};
     sl_read_desc read = {.file = file, .offset = 0, .buffer = async_buffer, .size = 6};
-    sl_read handle = {0};
+    sl_read_request handle = {0};
     if (sl_fs_read_async(&read, &handle) != SL_OK)
         return 15;
     sl_read_result result = {0};

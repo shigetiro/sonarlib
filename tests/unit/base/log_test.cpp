@@ -46,7 +46,7 @@ TEST_CASE("records reach sinks formatted, with module and line") {
 
 TEST_CASE("the default level filters, and SL_LOG_DEFAULT restores info") {
     Capture c;
-    SL_DEBUGLOG("os", "hidden");
+    SL_DEBUG("os", "hidden");
     CHECK_EQ(c.records.size(), size_t{0});
     sl_log_set_level(nullptr, SL_LOG_TRACE);
     SL_TRACE("os", "shown");

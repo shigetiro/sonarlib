@@ -127,11 +127,11 @@ SL_API sl_result sl_memcard_init(const sl_memcard_desc* desc);
    thread. */
 SL_API void sl_memcard_shutdown(void);
 
-/* The longest card name: a card's saves add "-f<slot>" to it within SL_SAVE_MAX_NAME. */
-#define SL_MEMCARD_CARD_NAME_MAX 59u
+/* The longest card name: a card's saves add "-f<slot>" to it within SL_SAVE_NAME_MAX_LEN. */
+#define SL_MEMCARD_CARD_NAME_MAX_LEN 59u
 
 typedef struct sl_memcard_card_desc {
-    /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-', not
+    /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX_LEN characters of a-z, 0-9, '_' and '-', not
        ending in "-f" and three digits, which name a card's file saves. */
     const char* name;
     /* For a card the store does not hold yet, which is formatted: 4, 8, 16, 32, 64 or 128; 0 means 16. */
@@ -149,7 +149,7 @@ SL_API void sl_memcard_eject(uint32_t slot);
 
 /* The name of the card in the slot, mounted or not, copied to `name`: SL_MEMCARD_READY. With no card, for a slot past
    the last and before init, it writes "" and returns SL_MEMCARD_NO_CARD. Any thread. */
-SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX + 1]);
+SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1]);
 
 /* Registers the card in each slot as a library setting (settings.h), on the first call, so a player picks it, keeps
    it across runs and changes it in the overlay:
@@ -171,8 +171,8 @@ SL_API int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME
 
    A name that is not a card name (sl_memcard_card_desc), that the other slot holds, or whose card cannot be read
    leaves its slot empty and is logged as a warning, a longer name than a card's by its first
-   SL_MEMCARD_CARD_NAME_MAX characters and "...", and the setting keeps it; it is not tried again until it changes. A
-   card whose header save is damaged goes in broken, as sl_memcard_insert puts it in.
+   SL_MEMCARD_CARD_NAME_MAX_LEN characters and "...", and the setting keeps it; it is not tried again until it changes.
+   A card whose header save is damaged goes in broken, as sl_memcard_insert puts it in.
 
    The settings stay registered until sl_shutdown. A call after one that failed finishes what it left, and the
    watch is never installed twice. SL_ERROR_NOT_INITIALIZED before sl_init, or the registration's or the watch's

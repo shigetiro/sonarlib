@@ -77,11 +77,11 @@ typedef struct sl_goldens_rect {
 SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
 
 /* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens nothing
-   on the desktop, made SL_PACING_IMMEDIATE and bound to the video settings (sl_window_settings_bind). Its pacing is
-   then sonar.video.pacing's, which takes the window's as its default: no capture waits for a refresh unless the run set
-   that setting or registered it first. The main target follows it through the video settings, as it follows a player's
-   window, so a capture at a display's ratio runs what a window of that ratio runs, and widescreen off in it is the
-   setting itself. Each capture begins a frame of the display (sl_window_frame_begin) before its present, so the
+   on the desktop, made SL_WINDOW_PACING_IMMEDIATE and bound to the video settings (sl_window_settings_bind). Its pacing
+   is then sonar.video.pacing's, which takes the window's as its default: no capture waits for a refresh unless the run
+   set that setting or registered it first. The main target follows it through the video settings, as it follows a
+   player's window, so a capture at a display's ratio runs what a window of that ratio runs, and widescreen off in it is
+   the setting itself. Each capture begins a frame of the display (sl_window_frame_begin) before its present, so the
    settings apply and the target follows from the first capture; but the texture packs follow sonar.video.texture_packs
    from this call, as a player's window has them from its first frame, and turn off at sl_goldens_close
    (sl_render_set_texture_packs), and so do generated mipmaps, anisotropy and the LOD bias, which follow

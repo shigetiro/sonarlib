@@ -485,7 +485,8 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     desc.width = width;
     desc.height = height;
     desc.flags = SL_WINDOW_VIRTUAL;
-    desc.pacing = SL_PACING_IMMEDIATE; // sonar.video.pacing's default at the bind below: no capture waits for a refresh
+    desc.pacing =
+        SL_WINDOW_PACING_IMMEDIATE; // sonar.video.pacing's default at the bind below: no capture waits for a refresh
     const sl_window window = sl_window_create(&desc);
     if (!window.id)
         return SL_ERROR_UNSUPPORTED; // the window system logged why

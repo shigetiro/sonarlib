@@ -108,7 +108,7 @@ static inline uint32_t sl_fp_store_single(double x) {
     return (uint32_t)(((bits >> 32) & 0xc0000000u) | ((bits >> 29) & 0x3fffffffu));
 }
 
-static inline double sl_fp_fcti_(double x, int nearest) {
+static inline double sl_fp_detail_fcti(double x, int nearest) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
     uint32_t value;
@@ -142,9 +142,9 @@ static inline double sl_fp_fcti_(double x, int nearest) {
    0xFFF80000 in its high word, as a double, so a fallback keeps it in the register it names. Where the integer is 0
    and x's sign is set, as for -0.0, the high word is 0xFFF80001, as Dolphin's hardware tests found. The host's
    rounding mode is not used. Any thread. */
-static inline double sl_fp_fctiw(double x) { return sl_fp_fcti_(x, 1); }
+static inline double sl_fp_fctiw(double x) { return sl_fp_detail_fcti(x, 1); }
 
-static inline double sl_fp_fctiwz(double x) { return sl_fp_fcti_(x, 0); }
+static inline double sl_fp_fctiwz(double x) { return sl_fp_detail_fcti(x, 0); }
 
 /* stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or
    fctiwz, the integer. Any thread. */

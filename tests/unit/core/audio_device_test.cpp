@@ -78,7 +78,7 @@ sl_audio_mix_stats render_square(float gain) {
     CHECK_EQ(sonar::platform::audio_gain(), gain);
 
     sl_voice_source source{};
-    source.format = SL_SAMPLE_PCM16_BE;
+    source.format = SL_VOICE_FORMAT_PCM16_BE;
     source.data = square;
     source.size = sizeof square;
     source.loop = 0;

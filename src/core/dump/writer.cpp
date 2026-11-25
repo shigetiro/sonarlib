@@ -167,7 +167,7 @@ sl_result create_parent(const char* path) {
     const char* slash = std::strrchr(path, '/');
     if (!slash || !std::strchr(path, ':') || slash < std::strchr(path, ':'))
         return SL_OK;
-    char parent[SL_FS_MAX_PATH];
+    char parent[SL_FS_PATH_SIZE];
     const size_t length = static_cast<size_t>(slash - path);
     if (length >= sizeof parent)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -204,7 +204,7 @@ sl_result write_dump(const char* path, uint64_t tick, uint32_t flags) {
     sl_result result = create_parent(path);
     sl_file file{};
     if (result == SL_OK)
-        result = sl_fs_open(path, SL_OPEN_WRITE, &file);
+        result = sl_fs_open(path, SL_FS_OPEN_WRITE, &file);
     if (result != SL_OK)
         return result;
     FileWriter out(file);

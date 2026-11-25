@@ -302,7 +302,7 @@ sl_result FileSystem::unmount(sl_mount mount) {
 sl_result FileSystem::open(const char* path, uint32_t flags, sl_file* out) {
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
-    if (!out || (flags & ~SL_OPEN_WRITE))
+    if (!out || (flags & ~SL_FS_OPEN_WRITE))
         return SL_ERROR_INVALID_ARGUMENT;
     VirtualPath vp;
     sl_result result = parse_virtual_path(path, vp);
@@ -316,7 +316,7 @@ sl_result FileSystem::open(const char* path, uint32_t flags, sl_file* out) {
     BackendFile* file = nullptr;
     uint32_t mount_id = 0;
     Mount* opened = nullptr;
-    if (flags & SL_OPEN_WRITE) {
+    if (flags & SL_FS_OPEN_WRITE) {
         opened = newest_layer(vp.mount, true, &mount_id);
         if (!opened)
             return has_layer(vp.mount) ? SL_ERROR_UNSUPPORTED : SL_ERROR_NOT_FOUND;
@@ -541,7 +541,7 @@ sl_result FileSystem::list(const char* path, sl_fs_list_fn fn, void* user) {
 
 // ---- Asynchronous reads ----
 
-sl_result FileSystem::read_async(const sl_read_desc* desc, sl_read* out) {
+sl_result FileSystem::read_async(const sl_read_desc* desc, sl_read_request* out) {
     if (!running())
         return SL_ERROR_NOT_INITIALIZED;
     if (!desc || !out || (!desc->buffer && desc->size) ||
@@ -692,7 +692,7 @@ sl_read_result FileSystem::result_of(const Request& r) {
 
 void FileSystem::deliver(uint32_t id) {
     sl_read_result result;
-    sl_read_callback callback;
+    sl_read_request_fn callback;
     {
         std::lock_guard lock(req_mutex_);
         Request* r = requests_.get(id);
@@ -765,7 +765,7 @@ uint32_t FileSystem::dispatch() {
     return static_cast<uint32_t>(ready_.size());
 }
 
-sl_result FileSystem::read_poll(sl_read read, sl_read_result* result) {
+sl_result FileSystem::read_poll(sl_read_request read, sl_read_result* result) {
     if (!result)
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(req_mutex_);
@@ -778,7 +778,7 @@ sl_result FileSystem::read_poll(sl_read read, sl_read_result* result) {
     return SL_OK;
 }
 
-sl_result FileSystem::read_release(sl_read read) {
+sl_result FileSystem::read_release(sl_read_request read) {
     std::lock_guard lock(req_mutex_);
     const Request* r = requests_.get(read);
     if (!r)

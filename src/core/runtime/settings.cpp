@@ -19,8 +19,8 @@ int length(std::string_view text) { return static_cast<int>(text.size()); }
 
 // Why `key` is not a valid settings key, or nullptr.
 const char* check_key(std::string_view key) {
-    if (key.empty() || key.size() >= SL_SETTINGS_MAX_KEY)
-        return "a key is 1 to SL_SETTINGS_MAX_KEY - 1 bytes";
+    if (key.empty() || key.size() >= SL_SETTINGS_KEY_SIZE)
+        return "a key is 1 to SL_SETTINGS_KEY_SIZE - 1 bytes";
     size_t segments = 0;
     for (size_t start = 0;;) {
         const size_t dot = key.find('.', start);
@@ -48,8 +48,8 @@ bool collide(std::string_view a, std::string_view b) {
     return longer.substr(0, shorter.size()) == shorter && longer[shorter.size()] == '.';
 }
 
-// A presentation text: NULL or "" for none, otherwise at most SL_SETTINGS_MAX_LABEL bytes.
-bool label_fits(const char* text) { return !text || std::strlen(text) <= SL_SETTINGS_MAX_LABEL; }
+// A presentation text: NULL or "" for none, otherwise at most SL_SETTINGS_LABEL_MAX_LEN bytes.
+bool label_fits(const char* text) { return !text || std::strlen(text) <= SL_SETTINGS_LABEL_MAX_LEN; }
 
 bool cost_valid(sl_setting_cost cost) { return cost >= SL_SETTING_COST_UNKNOWN && cost <= SL_SETTING_COST_SAVES; }
 
@@ -61,7 +61,7 @@ const char* check_presentation(const sl_setting_desc& desc) {
         return "choice_labels and choice_costs are for a choice setting";
     for (uint32_t i = 0; desc.choice_labels && i < desc.choice_count; ++i)
         if (!desc.choice_labels[i] || !desc.choice_labels[i][0] || !label_fits(desc.choice_labels[i]))
-            return "each choice label is 1 to SL_SETTINGS_MAX_LABEL bytes";
+            return "each choice label is 1 to SL_SETTINGS_LABEL_MAX_LEN bytes";
     for (uint32_t i = 0; desc.choice_costs && i < desc.choice_count; ++i)
         if (!cost_valid(desc.choice_costs[i]))
             return "unknown choice cost";
@@ -70,7 +70,7 @@ const char* check_presentation(const sl_setting_desc& desc) {
     if (!number && (has_unit || has_zero))
         return "unit and zero_label are for an int or float setting";
     if (!label_fits(desc.unit) || !label_fits(desc.zero_label))
-        return "a unit or zero label is over SL_SETTINGS_MAX_LABEL bytes";
+        return "a unit or zero label is over SL_SETTINGS_LABEL_MAX_LEN bytes";
     if (has_zero) {
         const bool holds_zero =
             desc.type == SL_SETTING_INT

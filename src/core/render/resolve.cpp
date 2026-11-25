@@ -287,7 +287,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             // A joint in both frames, under a root with the same identity, is judged and blended relative to it.
             const XformRecord& xa = prev->xforms[p];
             const XformRecord& xb = cur.xforms[c.index];
-            const bool relative = xa.root && xb.root && !(xb.flags & SL_XF_LERP) && cur.xforms[xb.root - 1].id &&
+            const bool relative = xa.root && xb.root && !(xb.flags & SL_XFORM_LERP) && cur.xforms[xb.root - 1].id &&
                                   cur.xforms[xb.root - 1].id == prev->xforms[xa.root - 1].id;
             const Trs& a = relative ? prev->local[p] : prev->trs[p];
             const Trs& b = relative ? cur.local[c.index] : cur.trs[c.index];
@@ -304,8 +304,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 xform_match_[c.index] = p;
                 xform_relative_[c.index] = relative ? 1 : 0;
                 // A texture matrix whose translation moved half a repeat or more may have wrapped.
-                if ((xb.flags & SL_XF_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
-                                                std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
+                if ((xb.flags & SL_XFORM_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
+                                                   std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
                     wrap_candidates_[wrap_candidate_count_++] = c.index;
             }
         }
@@ -568,12 +568,12 @@ void Renderer::log_unexplained(const Frame& cur) const {
                                                                     "cut",      "all",       "duplicate", "rotation",
                                                                     "distance", "gap",       "auto-cut"};
         const uint8_t cause = xform_cause_[i];
-        SL_DEBUGLOG(
-            "render", "unexplained snap: frame %llu at %.3f ms, %s, transform %u id %016llx owner %llx, view %u",
-            static_cast<unsigned long long>(cur.serial),
-            cur.sim_ns == UINT64_MAX ? -1.0 : static_cast<double>(cur.sim_ns) / 1e6,
-            cause < SL_SNAP_CAUSE_COUNT ? causes[cause] : "?", i + 1, static_cast<unsigned long long>(cur.xforms[i].id),
-            static_cast<unsigned long long>(cur.xforms[i].id >> 24), view);
+        SL_DEBUG("render", "unexplained snap: frame %llu at %.3f ms, %s, transform %u id %016llx owner %llx, view %u",
+                 static_cast<unsigned long long>(cur.serial),
+                 cur.sim_ns == UINT64_MAX ? -1.0 : static_cast<double>(cur.sim_ns) / 1e6,
+                 cause < SL_SNAP_CAUSE_COUNT ? causes[cause] : "?", i + 1,
+                 static_cast<unsigned long long>(cur.xforms[i].id),
+                 static_cast<unsigned long long>(cur.xforms[i].id >> 24), view);
     }
 }
 
@@ -747,7 +747,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
                 out_xforms_[i] = b.world;
             } else if (t <= 0.0f) {
                 out_xforms_[i] = prev->xforms[p].world;
-            } else if (b.flags & SL_XF_LERP) {
+            } else if (b.flags & SL_XFORM_LERP) {
                 out_xforms_[i] = wrap_shift_count_ ? lerp_elements(shifted(prev->xforms[p].world, i), b.world, t)
                                                    : lerp_elements(prev->xforms[p].world, b.world, t);
             } else if (xform_relative_[i]) {

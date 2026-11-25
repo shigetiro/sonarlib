@@ -424,7 +424,7 @@ void Recorder::gx_list(const Replay&, const GxList& list) {
 void Recorder::record_copy(const ListCopy& c) {
     sl_copy_desc d = c.copy.desc;
     uint32_t columns = c.copy.width;
-    if (widening_ > 1.0f && !(d.flags & SL_COPY_HALF) && d.source.x == 0 && d.source.y == 0 &&
+    if (widening_ > 1.0f && !(d.flags & SL_COPY_FLAG_HALF) && d.source.x == 0 && d.source.y == 0 &&
         d.source.width == frame_width && d.source.height == frame_height) {
         const uint32_t display = static_cast<uint32_t>(std::lround(frame_width * widening_)) & ~1u;
         if (display > frame_width) {
@@ -534,7 +534,7 @@ bool Recorder::record_lights(const Replay& replay) {
             lights_ok_ = false;
             continue;
         }
-        d.xform = sl_xform_set(frame_, id, &x, snap_lights_ ? SL_XF_LERP | SL_XF_SNAP : SL_XF_LERP);
+        d.xform = sl_xform_set(frame_, id, &x, snap_lights_ ? SL_XFORM_LERP | SL_XFORM_SNAP : SL_XFORM_LERP);
         if (d.xform.id != 0)
             lights_[i] = sl_frame_light(frame_, &d);
         if (lights_[i].id == 0) {
@@ -559,7 +559,7 @@ bool Recorder::texture_xforms(const sl_emu64_draw_material& m, uint64_t first, u
         uint64_t id = 0;
         if (!id_of(scope(), first + n, end, id))
             return false;
-        out[n] = sl_xform_set(frame_, id, &x, SL_XF_LERP);
+        out[n] = sl_xform_set(frame_, id, &x, SL_XFORM_LERP);
         if (out[n].id == 0) {
             ++counts_.refused;
             return false;
@@ -679,11 +679,11 @@ void Recorder::instance(const Replay& replay, const Instance& in) {
         uint32_t xform_count = 0;
         skip = skip || !texture_xforms(m, joint_end + matrices + uint64_t{i} * 2, instance_end, xforms, xform_count);
         if (skip) {
-            out.flags = SL_SECTION_SKIP;
+            out.flags = SL_INSTANCE_SECTION_SKIP;
             continue;
         }
         const TileBindings& textures = in.textures[i];
-        out.flags = m.order_independent ? SL_SECTION_ORDER_INDEPENDENT : 0;
+        out.flags = m.order_independent ? SL_INSTANCE_SECTION_ORDER_INDEPENDENT : 0;
         out.material = m.material;
         out.combiner_params = &m.params;
         out.textures = textures.count != 0 ? textures.bindings : nullptr;

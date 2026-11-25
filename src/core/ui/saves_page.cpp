@@ -75,7 +75,7 @@ int SavesPage::list_one(void* user, const char* name) {
 }
 
 void SavesPage::refresh() {
-    char selected[SL_SAVE_MAX_NAME + 1] = {};
+    char selected[SL_SAVE_NAME_MAX_LEN + 1] = {};
     if (selected_ >= 0)
         copy_text(selected, rows_[selected_].name);
     drop_pictures();

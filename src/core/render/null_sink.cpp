@@ -452,7 +452,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
         const bool whole = c.source.width == 0;
         const int64_t x = whole ? 0 : c.source.x, y = whole ? 0 : c.source.y;
         const uint32_t w = whole ? width_ : c.source.width, h = whole ? height_ : c.source.height;
-        const bool half = (c.flags & SL_COPY_HALF) != 0;
+        const bool half = (c.flags & SL_COPY_FLAG_HALF) != 0;
         const char* problem = nullptr;
         // The rows inside the main target; the columns may lie past the frame's sides while one is inside, for a
         // copy of a wider display's.

@@ -803,7 +803,7 @@ TEST_CASE("copies record within max_copies and refuse what GX cannot do") {
     bad.view = sl_frame_view(f, &layer);
     REQUIRE(bad.view.id != 0);
     CHECK(refused(bad)); // 11: copies read the main target alone
-    c.flags = SL_COPY_FILTER | SL_COPY_CLAMP_TOP | SL_COPY_CLEAR_COLOR | SL_COPY_CLEAR_DEPTH;
+    c.flags = SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP | SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH;
     c.filter[0] = 126;
     c.filter[1] = 189;
     c.filter[2] = 126;
@@ -872,7 +872,7 @@ TEST_CASE("the null sink checks each copy's texture and source against the main 
     c.source = {0, 0, 20, 0};
     CHECK_EQ(problems(c), 1u); // empty
     c.source = {0, 0, 1, 1};
-    c.flags = SL_COPY_HALF;
+    c.flags = SL_COPY_FLAG_HALF;
     CHECK_EQ(problems(c), 1u); // nothing left to halve
     c.texture = small;
     c.source = {0, 0, 128, 128};
@@ -924,7 +924,7 @@ TEST_CASE("a frame's hash covers its copies") {
     CHECK(differs([](sl_copy_desc& d) { d.source.y = 17; }));
     CHECK(differs([](sl_copy_desc& d) { d.source.height = 63; }));
     CHECK(differs([](sl_copy_desc& d) { d.format = SL_COPY_RGB565; }));
-    CHECK(differs([](sl_copy_desc& d) { d.flags = SL_COPY_INTENSITY; }));
+    CHECK(differs([](sl_copy_desc& d) { d.flags = SL_COPY_FLAG_INTENSITY; }));
     CHECK(differs([](sl_copy_desc& d) { d.filter[2] = 1; }));
     CHECK(differs([](sl_copy_desc& d) { d.gamma = 1.7f; }));
     CHECK(differs([](sl_copy_desc& d) { d.clear_color.w = 1.0f; }));
@@ -1084,9 +1084,9 @@ TEST_CASE("combiners are checked when their materials are created") {
     // Every comparison and op of the alpha test, whose fields are not read while it is off.
     c = combiner_desc();
     c.alpha_test = 1;
-    for (uint8_t comp = SL_COMPARE_NEVER; comp <= SL_COMPARE_ALWAYS; ++comp) {
+    for (uint8_t comp = SL_ALPHA_COMPARE_NEVER; comp <= SL_ALPHA_COMPARE_ALWAYS; ++comp) {
         c.alpha_comp[0] = comp;
-        c.alpha_comp[1] = static_cast<uint8_t>(SL_COMPARE_ALWAYS - comp);
+        c.alpha_comp[1] = static_cast<uint8_t>(SL_ALPHA_COMPARE_ALWAYS - comp);
         c.alpha_op = static_cast<uint8_t>(comp & 3);
         c.alpha_ref[0] = static_cast<uint8_t>(comp * 30);
         CHECK(sl_material_create(&desc).id != 0);
@@ -1178,7 +1178,7 @@ TEST_CASE("combiners are checked when their materials are created") {
     CHECK(refused([](sl_combiner_desc& b) { b.alpha_test = 2; }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.alpha_test = 1;
-        b.alpha_comp[1] = SL_COMPARE_ALWAYS + 1;
+        b.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS + 1;
     }));
     CHECK(refused([](sl_combiner_desc& b) {
         b.alpha_test = 1;
@@ -1374,7 +1374,7 @@ TEST_CASE("draws reference texture matrices among the frame's transforms, and a 
         const sl_view view = sl_frame_view(f, &vd);
         const Mat34 place_it = place(1, 2, 3), scroll = place(0.5f, 0, 0);
         const sl_xform x = sl_xform_set(f, 0, &place_it, 0);
-        sl_xform_set(f, 0, &scroll, SL_XF_LERP);
+        sl_xform_set(f, 0, &scroll, SL_XFORM_LERP);
         sl_xform texture[2 * SL_COMBINER_MAX_TEXGENS + 1];
         for (uint32_t i = 0; i < count; ++i)
             texture[i] = {ids[i]};
@@ -1461,7 +1461,7 @@ TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's vie
         const sl_view view = sl_frame_view(f, &vd);
         const Mat34 still = place(0, 0, 0), moved = place(scroll, 0, 0);
         const sl_xform x = sl_xform_set(f, id, &still, 0);
-        const sl_xform t = sl_xform_set(f, scroll_id, &moved, SL_XF_LERP);
+        const sl_xform t = sl_xform_set(f, scroll_id, &moved, SL_XFORM_LERP);
         sl_draw_desc d = draw_desc(mesh, material, &x, 1);
         d.texture_xforms = &t;
         d.texture_xform_count = 1;
@@ -1529,9 +1529,9 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
             const sl_view view = sl_frame_view(f, &vd);
             const Mat34 still = place(0, 0, 0), scroll = place(at, at, 0);
             const sl_xform x = sl_xform_set(f, 0, &still, 0);
-            tx[0] = sl_xform_set(f, id, &scroll, SL_XF_LERP);
+            tx[0] = sl_xform_set(f, id, &scroll, SL_XFORM_LERP);
             if (post)
-                tx[SL_COMBINER_MAX_TEXGENS] = sl_xform_set(f, post_id, &scroll, SL_XF_LERP);
+                tx[SL_COMBINER_MAX_TEXGENS] = sl_xform_set(f, post_id, &scroll, SL_XFORM_LERP);
             sl_draw_desc d = draw_desc(mesh, m, &x, 1);
             d.textures = textures.begin();
             d.texture_count = static_cast<uint32_t>(textures.size());
@@ -1723,7 +1723,7 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         const Mat34 place_it = place(1, 2, 3), lamp = place(0, 5, 0);
         const sl_xform x = sl_xform_set(f, 0, &place_it, 0);
         sl_light_desc l = desc;
-        l.xform = sl_xform_set(f, 0, &lamp, SL_XF_LERP);
+        l.xform = sl_xform_set(f, 0, &lamp, SL_XFORM_LERP);
         const sl_light made = sl_frame_light(f, &l);
         CHECK_EQ(made.id, 1u);
         l.color[0] = 7; // the caller's may change since
@@ -1847,7 +1847,7 @@ TEST_CASE("a light blends with its transform by id, and snaps with a cut of its 
         const Mat34 still = place(0, 0, 0), lamp = place(lamp_x, 0, 0);
         const sl_xform x = sl_xform_set(f, id, &still, 0);
         sl_light_desc ld{};
-        ld.xform = sl_xform_set(f, lamp_id, &lamp, SL_XF_LERP);
+        ld.xform = sl_xform_set(f, lamp_id, &lamp, SL_XFORM_LERP);
         const sl_light light = sl_frame_light(f, &ld);
         sl_draw_desc d = draw_desc(mesh, material, &x, 1);
         d.lights = &light;
@@ -2386,12 +2386,12 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
 
     submit_frame(kept, material, &id, &world, 1); // frame 2; frame 1 is still the presenter's previous
     CHECK_EQ(stats().pending_releases, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // holds frames 1 and 2
-    submit_frame(kept, material, &id, &world, 1);        // frame 3
-    submit_frame(kept, material, &id, &world, 1);        // frame 4: the latest are 3 and 4, but 1 is still held
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);   // holds frames 1 and 2
+    submit_frame(kept, material, &id, &world, 1); // frame 3
+    submit_frame(kept, material, &id, &world, 1); // frame 4: the latest are 3 and 4, but 1 is still held
     CHECK_EQ(stats().pending_releases, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // lets go of 1 and 2
-    submit_frame(kept, material, &id, &world, 1);        // frame 5: its begin destroys the mesh
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);   // lets go of 1 and 2
+    submit_frame(kept, material, &id, &world, 1); // frame 5: its begin destroys the mesh
     CHECK_EQ(stats().pending_releases, 0u);
     CHECK_EQ(stats().meshes, 1u);
     CHECK_EQ(stats().problems, 0u);
@@ -2407,9 +2407,9 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
     // Released between frames, a resource waits for the frames in use, then for none.
     sl_material_release(material);
     CHECK_EQ(stats().materials, 1u);
-    CHECK_EQ(stats().pending_releases, 2u);              // the material and `late`
-    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);          // lets go of 3 and 4, holds 6 and 7
-    sl_frame* next = sl_frame_begin();                   // frame 8: frame 7 still draws the material
+    CHECK_EQ(stats().pending_releases, 2u);     // the material and `late`
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK); // lets go of 3 and 4, holds 6 and 7
+    sl_frame* next = sl_frame_begin();          // frame 8: frame 7 still draws the material
     REQUIRE(next);
     CHECK_EQ(stats().pending_releases, 1u);
     CHECK_EQ(stats().meshes, 1u);
@@ -2694,7 +2694,7 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
             x[1] = sl_xform_set(f, 0, &at, 0);
             sl_owner_end(f);
         }
-        x[3] = sl_xform_set(f, flagged, &at, step > 0 ? SL_XF_SNAP : 0);
+        x[3] = sl_xform_set(f, flagged, &at, step > 0 ? SL_XFORM_SNAP : 0);
         const Mat34 turn = place(0, 0, 0, step * 2 * pi / 3); // 120 degrees per step
         x[4] = sl_xform_set(f, turned, &turn, 0);
         const Mat34 away = place(step * 6, 0, 0); // 6 units per step: past 5
@@ -4043,7 +4043,7 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
     constexpr uint32_t kinds = 8;
     for (uint32_t k = 0; k < kinds; ++k) {
         sl_instance_section s[3]{};
-        s[1].flags = s[2].flags = SL_SECTION_SKIP;
+        s[1].flags = s[2].flags = SL_INSTANCE_SECTION_SKIP;
         sl_draw_desc want = base[0];
         switch (k) {
         case 0: s[0].material = want.material = other; break;
@@ -4069,7 +4069,7 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
             s[0].range = want.range = {0, 6};
             break;
         default:
-            s[0].flags = SL_SECTION_ORDER_INDEPENDENT;
+            s[0].flags = SL_INSTANCE_SECTION_ORDER_INDEPENDENT;
             want.flags |= SL_DRAW_ORDER_INDEPENDENT;
             break;
         }
@@ -4639,7 +4639,7 @@ TEST_CASE("an instance that does not fit records nothing, at each of the frame's
     // Section 0 alone, with more than is left of one reference limit each.
     for (uint32_t k = 0; k < 4; ++k) {
         sl_instance_section s[3]{};
-        s[1].flags = s[2].flags = SL_SECTION_SKIP;
+        s[1].flags = s[2].flags = SL_INSTANCE_SECTION_SKIP;
         if (k == 0) {
             s[0].texture_xforms = identity; // 3 + 4 transforms
             s[0].texture_xform_count = 4;
@@ -4694,13 +4694,13 @@ TEST_CASE("models count until a released one is destroyed, within max_models") {
     CHECK_EQ(fig.create().id, 0u); // pending release still counts
 
     // As the release of a mesh: frame 1 is held until the presenter lets go of it.
-    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 2
-    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // holds frames 1 and 2
-    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 3
-    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 4
+    submit_frame(fig.a, fig.material, &id, &world, 1); // frame 2
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);        // holds frames 1 and 2
+    submit_frame(fig.a, fig.material, &id, &world, 1); // frame 3
+    submit_frame(fig.a, fig.material, &id, &world, 1); // frame 4
     CHECK_EQ(stats().models, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // lets go of 1 and 2
-    submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 5: its begin destroys the model
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);        // lets go of 1 and 2
+    submit_frame(fig.a, fig.material, &id, &world, 1); // frame 5: its begin destroys the model
     CHECK_EQ(stats().models, 0u);
     CHECK_EQ(stats().pending_releases, 0u);
     CHECK(fig.create().id != 0);
@@ -4767,7 +4767,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         const Mat34 b = Mat34::from_scale({1, 2, 3});
         sl_xform xs[2];
         xs[0] = sl_xform_set(f, 0, &a, 0);
-        xs[1] = joint ? sl_xform_set_joint(f, 0, &b, xs[0], SL_XF_LERP) : sl_xform_set(f, 0, &b, SL_XF_LERP);
+        xs[1] = joint ? sl_xform_set_joint(f, 0, &b, xs[0], SL_XFORM_LERP) : sl_xform_set(f, 0, &b, SL_XFORM_LERP);
         sl_owner_end(f);
         sl_light_desc ld{};
         ld.xform = xs[0];
@@ -4790,7 +4790,7 @@ TEST_CASE("frame hashes cover the recorded values and nothing else, the same on 
         sl_copy_desc c = copy_desc(view, copy_target);
         c.source = {16, 32, 64, 48};
         c.format = SL_COPY_RGB5A3;
-        c.flags = SL_COPY_HALF | SL_COPY_FILTER | SL_COPY_CLEAR_COLOR;
+        c.flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLEAR_COLOR;
         c.filter[0] = 10;
         c.filter[1] = 44;
         c.filter[2] = 10;

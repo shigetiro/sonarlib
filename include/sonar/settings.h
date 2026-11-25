@@ -2,7 +2,7 @@
 /* Settings: typed values under dotted keys, kept in a TOML file under user:.
 
    Namespaces. A key is two or more bare-key segments ([A-Za-z0-9_-]+) joined by '.', at most
-   SL_SETTINGS_MAX_KEY - 1 bytes, in one of four namespaces:
+   SL_SETTINGS_KEY_SIZE - 1 bytes, in one of four namespaces:
      sonar.*        library settings: video, distance and detail, audio, input, interpolation, enhancements;
      port.*         the game's own settings;
      kit.*          kit options;
@@ -38,7 +38,7 @@
 SL_EXTERN_C_BEGIN
 
 /* Longest key, including the terminating NUL. */
-#define SL_SETTINGS_MAX_KEY 128
+#define SL_SETTINGS_KEY_SIZE 128
 /* Most choices a SL_SETTING_CHOICE may have. */
 #define SL_SETTINGS_MAX_CHOICES 64
 /* Most watch callbacks at once. */
@@ -80,7 +80,7 @@ typedef enum sl_setting_cost {
 } sl_setting_cost;
 
 /* The most bytes of a choice's label, a unit or a zero's label, without the NUL. */
-#define SL_SETTINGS_MAX_LABEL 63
+#define SL_SETTINGS_LABEL_MAX_LEN 63
 
 /* A zeroed field means its documented default. */
 typedef struct sl_setting_desc {
@@ -106,7 +106,7 @@ typedef struct sl_setting_desc {
     const char* const* choices;
     uint32_t choice_count;
     /* How the overlay presents it. Zeroed, each gives the default its comment states. */
-    /* CHOICE: choice_count labels as shown, any text of 1 to SL_SETTINGS_MAX_LABEL bytes; NULL shows each name
+    /* CHOICE: choice_count labels as shown, any text of 1 to SL_SETTINGS_LABEL_MAX_LEN bytes; NULL shows each name
        with its first letter in capitals and '_' as a space. */
     const char* const* choice_labels;
     /* What it costs the GPU: a BOOL's when on, an INT's or FLOAT's at the top of its range, a CHOICE's at its

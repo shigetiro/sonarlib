@@ -30,18 +30,18 @@ constexpr uint32_t depth_flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPT
 constexpr uint32_t write_flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE;
 
 // GXSetZMode: a test that always passes, or none, which writes no depth either.
-void set_depth(sl_material_desc& m, bool test, sl_compare compare, bool write) {
+void set_depth(sl_material_desc& m, bool test, sl_alpha_compare compare, bool write) {
     m.flags &= ~depth_flags;
     m.depth_compare = SL_DEPTH_LEQUAL;
     if (!test)
         m.flags |= depth_flags;
-    else if (compare == SL_COMPARE_ALWAYS)
+    else if (compare == SL_ALPHA_COMPARE_ALWAYS)
         m.flags |= SL_MATERIAL_NO_DEPTH_TEST;
-    else if (compare == SL_COMPARE_LESS)
+    else if (compare == SL_ALPHA_COMPARE_LESS)
         m.depth_compare = SL_DEPTH_LESS;
-    else if (compare == SL_COMPARE_EQUAL)
+    else if (compare == SL_ALPHA_COMPARE_EQUAL)
         m.depth_compare = SL_DEPTH_EQUAL;
-    else if (compare == SL_COMPARE_GEQUAL)
+    else if (compare == SL_ALPHA_COMPARE_GEQUAL)
         m.depth_compare = SL_DEPTH_GEQUAL;
     if (!write)
         m.flags |= SL_MATERIAL_NO_DEPTH_WRITE;
@@ -68,14 +68,15 @@ void set_blend(sl_material_desc& m, sl_blend_factor src, sl_blend_factor dst) {
 }
 
 // GXSetAlphaCompare with GX_AOP_AND.
-void set_alpha_test(sl_combiner_desc& c, sl_compare comp0, uint8_t ref0, sl_compare comp1, uint8_t ref1) {
+void set_alpha_test(sl_combiner_desc& c, sl_alpha_compare comp0, uint8_t ref0, sl_alpha_compare comp1, uint8_t ref1) {
     // GEQUAL 0 passes every alpha, as ALWAYS does.
-    const bool test0 = comp0 != SL_COMPARE_ALWAYS && ref0 != 0, test1 = comp1 != SL_COMPARE_ALWAYS && ref1 != 0;
+    const bool test0 = comp0 != SL_ALPHA_COMPARE_ALWAYS && ref0 != 0,
+               test1 = comp1 != SL_ALPHA_COMPARE_ALWAYS && ref1 != 0;
     c.alpha_test = test0 || test1;
     c.alpha_op = SL_AOP_AND;
-    c.alpha_comp[0] = static_cast<uint8_t>(test0 ? comp0 : SL_COMPARE_ALWAYS);
+    c.alpha_comp[0] = static_cast<uint8_t>(test0 ? comp0 : SL_ALPHA_COMPARE_ALWAYS);
     c.alpha_ref[0] = test0 ? ref0 : 0;
-    c.alpha_comp[1] = static_cast<uint8_t>(test1 ? comp1 : SL_COMPARE_ALWAYS);
+    c.alpha_comp[1] = static_cast<uint8_t>(test1 ? comp1 : SL_ALPHA_COMPARE_ALWAYS);
     c.alpha_ref[1] = test1 ? ref1 : 0;
     if (!c.alpha_test)
         c.alpha_comp[0] = c.alpha_comp[1] = 0;
@@ -153,12 +154,12 @@ void render_init(RenderState* state, sl_combiner_desc* combiner) {
         state->cull_all = 0;
         set_opaque(m);
         set_writes(m, true, false);
-        set_depth(m, true, SL_COMPARE_LEQUAL, true);
+        set_depth(m, true, SL_ALPHA_COMPARE_LEQUAL, true);
     }
     if (combiner) {
         // emu64_init2: an alpha test of ALWAYS and ALWAYS, early depth, GX_ZT_DISABLE, GX_FOG_NONE without range
         // adjustment, GX_BM_NONE (no logic op) and no destination alpha; emu64_init: GX_PF_RGBA6_Z24, dithered.
-        set_alpha_test(*combiner, SL_COMPARE_ALWAYS, 0, SL_COMPARE_ALWAYS, 0);
+        set_alpha_test(*combiner, SL_ALPHA_COMPARE_ALWAYS, 0, SL_ALPHA_COMPARE_ALWAYS, 0);
         combiner->early_depth = 0;
         combiner->depth_texture = SL_COMBINER_DEPTH_TEXTURE_OFF;
         combiner->depth_format = SL_COMBINER_DEPTH_Z8;
@@ -176,22 +177,22 @@ void zmode(RenderState* state, uint32_t othermode_low, uint32_t geometry_mode) {
         return;
     sl_material_desc& m = state->material;
     if (othermode_low & Z_CMP) {
-        sl_compare compare = SL_COMPARE_LESS;
+        sl_alpha_compare compare = SL_ALPHA_COMPARE_LESS;
         if ((othermode_low & ZMODE_DEC) == ZMODE_DEC) {
             const uint32_t decal = geometry_mode & G_DECAL_ALWAYS;
-            compare = decal == G_DECAL_LEQUAL   ? SL_COMPARE_LEQUAL
-                      : decal == G_DECAL_GEQUAL ? SL_COMPARE_GEQUAL
-                      : decal == G_DECAL_EQUAL  ? SL_COMPARE_EQUAL
-                                                : SL_COMPARE_ALWAYS;
+            compare = decal == G_DECAL_LEQUAL   ? SL_ALPHA_COMPARE_LEQUAL
+                      : decal == G_DECAL_GEQUAL ? SL_ALPHA_COMPARE_GEQUAL
+                      : decal == G_DECAL_EQUAL  ? SL_ALPHA_COMPARE_EQUAL
+                                                : SL_ALPHA_COMPARE_ALWAYS;
             // The special GEQUAL decal writes alpha alone, which the special LEQUAL one then blends by.
             const bool alpha_only = (geometry_mode & G_DECAL_SPECIAL) != 0 && decal == G_DECAL_GEQUAL;
             set_writes(m, !alpha_only, alpha_only);
         }
         set_depth(m, true, compare, (othermode_low & Z_UPD) != 0);
     } else if (othermode_low & Z_UPD) {
-        set_depth(m, true, SL_COMPARE_ALWAYS, true);
+        set_depth(m, true, SL_ALPHA_COMPARE_ALWAYS, true);
     } else {
-        set_depth(m, false, SL_COMPARE_ALWAYS, false);
+        set_depth(m, false, SL_ALPHA_COMPARE_ALWAYS, false);
     }
 }
 
@@ -219,8 +220,8 @@ void alpha_compare(sl_combiner_desc* combiner, uint32_t othermode_low, uint8_t b
         (othermode_low & (AA_EN | CVG_X_ALPHA | ALPHA_CVG_SEL)) == (AA_EN | CVG_X_ALPHA | ALPHA_CVG_SEL) &&
         (othermode_low & (CVG_DST_SAVE | ZMODE_XLU)) == 0;
     const bool threshold = (othermode_low & G_AC_DITHER) == G_AC_THRESHOLD;
-    set_alpha_test(*combiner, threshold ? SL_COMPARE_GEQUAL : SL_COMPARE_ALWAYS, blend_alpha,
-                   gequal ? SL_COMPARE_GEQUAL : SL_COMPARE_ALWAYS, tex_edge_alpha);
+    set_alpha_test(*combiner, threshold ? SL_ALPHA_COMPARE_GEQUAL : SL_ALPHA_COMPARE_ALWAYS, blend_alpha,
+                   gequal ? SL_ALPHA_COMPARE_GEQUAL : SL_ALPHA_COMPARE_ALWAYS, tex_edge_alpha);
     combiner->early_depth = 0;
 }
 

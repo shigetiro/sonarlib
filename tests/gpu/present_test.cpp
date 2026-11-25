@@ -199,17 +199,17 @@ TEST_CASE("gpu present: a window moves to a swapchain and back") {
     REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
     CHECK_EQ(info.present_wait, 1); // vsync pacing on the swapchain's FIFO
     // Frames present through the swapchain and are recorded as before.
-    CHECK_EQ(sl_window_set_pacing(window, SL_PACING_IMMEDIATE, sl_rate{0, 0}), SL_OK);
+    CHECK_EQ(sl_window_set_pacing(window, SL_WINDOW_PACING_IMMEDIATE, sl_rate{0, 0}), SL_OK);
     for (int frame = 0; frame < 4; ++frame) {
         CHECK(sl_window_frame_begin(window) != 0);
         CHECK_EQ(sl_window_present(window, 0.5f), SL_OK);
     }
-    CHECK_EQ(sl_window_set_pacing(window, SL_PACING_VSYNC, sl_rate{0, 0}), SL_OK);
+    CHECK_EQ(sl_window_set_pacing(window, SL_WINDOW_PACING_VSYNC, sl_rate{0, 0}), SL_OK);
     REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
     CHECK_EQ(info.present_wait, 1);
     CHECK(sl_window_frame_begin(window) != 0);
     CHECK_EQ(sl_window_present(window, 1.0f), SL_OK);
-    sl_frame_record records[8];
+    sl_window_frame_record records[8];
     CHECK_EQ(sl_window_frame_records(window, records, 8), 5u);
 
     // Back to the software surface, and to the swapchain again. A window that made a surface takes a swapchain on
@@ -278,7 +278,7 @@ TEST_CASE("gpu present: the main target follows a platform window") {
     desc.title = "gpu present test";
     desc.width = 640;
     desc.height = 480;
-    desc.pacing = SL_PACING_IMMEDIATE;
+    desc.pacing = SL_WINDOW_PACING_IMMEDIATE;
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);

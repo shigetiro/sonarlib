@@ -131,7 +131,8 @@ TEST_CASE("one pad reads on channel 0 as the GameCube profile maps it, in analog
     CHECK_EQ(sl_pad_read(status), SL_PAD_CHAN0_BIT);
     const sl_pad_status& s = status[0];
     // L's click: the left trigger is pulled all the way.
-    CHECK_EQ(s.button, static_cast<uint16_t>(SL_GC_BUTTON_A | SL_GC_BUTTON_START | SL_GC_BUTTON_UP | SL_GC_BUTTON_L));
+    CHECK_EQ(s.button, static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_START | SL_INPUT_GC_BUTTON_UP |
+                                             SL_INPUT_GC_BUTTON_L));
     CHECK_EQ(s.stick_x, profile.stick_x);
     CHECK_EQ(s.stick_y, profile.stick_y);
     CHECK_EQ(s.substick_x, profile.substick_x);
@@ -162,9 +163,9 @@ TEST_CASE("an event at a retrace's deadline is in that retrace's read; one after
     REQUIRE(Rig::button(pad, 2000, SL_INPUT_GAMEPAD_SOUTH, 1));
     REQUIRE(Rig::button(pad, 2001, SL_INPUT_GAMEPAD_WEST, 1));
     sl_input_begin_retrace(2000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
     sl_input_begin_retrace(3000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_A | SL_GC_BUTTON_B));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_B));
 }
 
 TEST_CASE("a press and release inside one partition reads as held, then released in the next") {
@@ -176,7 +177,7 @@ TEST_CASE("a press and release inside one partition reads as held, then released
     REQUIRE(Rig::button(pad, 1200, SL_INPUT_GAMEPAD_SOUTH, 1));
     REQUIRE(Rig::button(pad, 1300, SL_INPUT_GAMEPAD_SOUTH, 0));
     sl_input_begin_retrace(2000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
     sl_input_begin_retrace(3000);
     CHECK_EQ(read_buttons(), uint16_t{0});
 }
@@ -189,19 +190,19 @@ TEST_CASE("with tick_view set, reads follow the tick partition, not later retrac
     const sl_input_device pad = Rig::add(1, 0);
     REQUIRE(Rig::button(pad, 500, SL_INPUT_GAMEPAD_SOUTH, 1));
     sl_input_begin_tick(1000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
 
     REQUIRE(Rig::button(pad, 1500, SL_INPUT_GAMEPAD_SOUTH, 0));
     REQUIRE(Rig::button(pad, 1600, SL_INPUT_GAMEPAD_WEST, 1));
     sl_input_begin_retrace(2000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
     sl_input_begin_tick(3000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_B));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_B));
 
     // A second init replaces the desc: the retrace view again.
     REQUIRE(Rig::button(pad, 3500, SL_INPUT_GAMEPAD_WEST, 0));
     sl_input_begin_retrace(4000);
-    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_GC_BUTTON_B));
+    CHECK_EQ(read_buttons(), static_cast<uint16_t>(SL_INPUT_GC_BUTTON_B));
     REQUIRE_EQ(sl_pad_init(nullptr), SL_OK);
     CHECK_EQ(read_buttons(), uint16_t{0});
 }
@@ -228,7 +229,7 @@ TEST_CASE("removing the device reads no controller, and adding it again restores
     sl_input_begin_retrace(3000);
     CHECK_EQ(sl_pad_read(status), SL_PAD_CHAN0_BIT);
     CHECK_EQ(status[0].err, int8_t{SL_PAD_ERR_NONE});
-    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_GC_BUTTON_Y));
+    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_INPUT_GC_BUTTON_Y));
 }
 
 TEST_CASE("the motor reaches input's rumble; bad arguments send nothing, before init too") {

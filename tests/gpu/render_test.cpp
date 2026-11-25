@@ -2101,7 +2101,7 @@ TEST_CASE("gpu render: a generator reads a mesh with joints in world space, as a
         const sl_mat34 m = {{{0.5f, 0, 0, 0.5f}, {0, -0.5f, 0, 0.5f}, {0, 0, 1, 0}}};
         const sl_mat34 m_joint = {{{0, -0.5f, 0, 0.625f}, {-0.5f, 0, 0, 0.625f}, {0, 0, 1, 0.5f}}};
         const sl_xform j = sl_xform_set(frame, 0, &joint, 0);
-        const sl_xform matrix = sl_xform_set(frame, 0, by_joint ? &m : &m_joint, SL_XF_LERP);
+        const sl_xform matrix = sl_xform_set(frame, 0, by_joint ? &m : &m_joint, SL_XFORM_LERP);
         sl_draw_desc d{};
         d.mesh = by_joint ? skinned : rigid;
         d.material = generated;
@@ -3160,14 +3160,14 @@ TEST_CASE("gpu render: copies below the render scale read the drawn region, at t
         copy.texture = whole;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         copy.texture = half;
-        copy.flags = SL_COPY_HALF;
+        copy.flags = SL_COPY_FLAG_HALF;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         copy.texture = corner;
         copy.flags = 0;
         copy.source = {32, 32, 32, 32};
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         copy.texture = depth;
-        copy.flags = SL_COPY_DEPTH;
+        copy.flags = SL_COPY_FLAG_DEPTH;
         copy.source = {};
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
@@ -3640,7 +3640,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
             copy.view = sl_frame_view(frame, &scissored);
             copy.texture = copied;
             copy.format = SL_COPY_RGBA8;
-            copy.flags = SL_COPY_CLEAR_COLOR;
+            copy.flags = SL_COPY_FLAG_CLEAR_COLOR;
             copy.source = {0, 32, 32, 32};
             copy.clear_color = {1, 1, 0, 1};
             REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
@@ -3697,13 +3697,13 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
         copy.view = depths;
         copy.texture = first;
         copy.format = SL_COPY_RGBA8;
-        copy.flags = SL_COPY_DEPTH | SL_COPY_CLEAR_DEPTH;
+        copy.flags = SL_COPY_FLAG_DEPTH | SL_COPY_FLAG_CLEAR_DEPTH;
         copy.clear_depth = 0.5f;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         const sl_view_desc plain = view(0);
         copy.view = sl_frame_view(frame, &plain);
         copy.texture = second;
-        copy.flags = SL_COPY_DEPTH;
+        copy.flags = SL_COPY_FLAG_DEPTH;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
@@ -3906,7 +3906,7 @@ class SampledScene {
         copy.view = v;
         copy.texture = copied_;
         copy.format = SL_COPY_RGBA8;
-        copy.flags = SL_COPY_DEPTH;
+        copy.flags = SL_COPY_FLAG_DEPTH;
         (void)sl_frame_copy(frame, &copy);
         return v;
     }
@@ -5147,9 +5147,9 @@ class SpecialScene {
         // the third quad's.
         sl_combiner_desc early = stage_of(SL_CC_RASC, SL_CA_RASA);
         early.alpha_test = 1;
-        early.alpha_comp[0] = SL_COMPARE_GREATER;
+        early.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
         early.alpha_ref[0] = 128;
-        early.alpha_comp[1] = SL_COMPARE_ALWAYS;
+        early.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
         early.alpha_op = SL_AOP_AND;
         early.early_depth = 1;
         add(0, 0, 16, 0.25f, classic(early));
@@ -5177,9 +5177,9 @@ class SpecialScene {
         // An alpha test with two references, which keeps columns 4 to 11, and the same with others, 6 to 9.
         sl_combiner_desc tested = stage_of(SL_CC_RASC, SL_CA_RASA);
         tested.alpha_test = 1;
-        tested.alpha_comp[0] = SL_COMPARE_GREATER;
+        tested.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
         tested.alpha_ref[0] = 64;
-        tested.alpha_comp[1] = SL_COMPARE_LESS;
+        tested.alpha_comp[1] = SL_ALPHA_COMPARE_LESS;
         tested.alpha_ref[1] = 192;
         tested.alpha_op = SL_AOP_AND;
         add(0, 16, 16, 0.5f, classic(tested));
@@ -5712,7 +5712,7 @@ TEST_CASE("gpu render: a full specialization table") {
 namespace {
 
 // A pipeline list's file as its format lays it out: "SLPL", the format, the key version
-// and the table count, each table's record size and count, the tables' records, and sl_hash64 of all before, seeded
+// and the table count, each table's record size and count, the tables' records, and sl_hash_xxh3 of all before, seeded
 // "SLPL". The GPU sink's tables: 0, the specializations, 91 words each: 76 constants, the generator count, the
 // projected bits, the channel count, 8 generators' words and 4 channels'; 1, the keys, a key of 60 bytes, whose byte
 // 7 is its combiner shader, and the specialization it names at 60, from 1, or 0.
@@ -5729,7 +5729,7 @@ struct ListFile {
         REQUIRE(bytes.size() >= 24);
         REQUIRE(std::memcmp(bytes.data(), "SLPL", 4) == 0);
         const size_t end = bytes.size() - 8;
-        REQUIRE(sl_load_le64(bytes.data() + end) == sl_hash64(bytes.data(), end, seed));
+        REQUIRE(sl_load_le64(bytes.data() + end) == sl_hash_xxh3(bytes.data(), end, seed));
         format = sl_load_le32(bytes.data() + 4);
         key_version = sl_load_le32(bytes.data() + 8);
         const uint32_t count = sl_load_le32(bytes.data() + 12);
@@ -5783,7 +5783,7 @@ struct ListFile {
             bytes.insert(bytes.end(), tables[t].begin(), tables[t].end());
         }
         uint8_t hash[8];
-        sl_store_le64(hash, sl_hash64(bytes.data(), bytes.size(), seed));
+        sl_store_le64(hash, sl_hash_xxh3(bytes.data(), bytes.size(), seed));
         bytes.insert(bytes.end(), hash, hash + 8);
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));

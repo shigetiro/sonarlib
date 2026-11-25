@@ -71,6 +71,35 @@ The first release, 0.2.0. Earlier development was not released.
 - In the `sonar/dev/` headers: `sl_state_hash` is `sl_state_get_hash`, `sl_state_listener` is `sl_state_listen_fn`,
   `sl_dump_pending` is `sl_dump_get_pending`, `sl_capture_free` is `sl_capture_destroy`, `SL_CAPTURE_COUNT` is
   `SL_CAPTURE_COUNTS_DIFFER`, and `sl_golden_key` and `sl_golden_rect` are `sl_goldens_key` and `sl_goldens_rect`.
+- Names carry their module's prefix, with no old names kept:
+  - input: the GameCube pad's `SL_GC_*` buttons, bits, sticks, triggers and axes are `SL_INPUT_GC_*`;
+  - audio: `sl_sample_format` is `sl_voice_format`, and `SL_SAMPLE_DSP_ADPCM`, `PCM16_BE`, `PCM16_LE`, `PCM8` and
+    `FILL` are `SL_VOICE_FORMAT_*`; in `sonar/adpcm.h`, `sl_dsp_adpcm_*` and `SL_DSP_ADPCM_*` are `sl_adpcm_dsp_*` and
+    `SL_ADPCM_DSP_*`, and `sl_stream_adpcm_*` and `SL_STREAM_ADPCM_*` are `sl_adpcm_stream_*` and
+    `SL_ADPCM_STREAM_*`;
+  - file system: `SL_OPEN_WRITE` is `SL_FS_OPEN_WRITE`, `sl_user_dir` is `sl_user_dir_kind`, `sl_read` is
+    `sl_read_request` and `sl_read_callback` is `sl_read_request_fn`;
+  - log: `SL_DEBUGLOG` is `SL_DEBUG`, a name the build check no longer uses, and `SL_CRASH_REPORTS_KEPT` is
+    `SL_LOG_CRASH_REPORTS_KEPT`;
+  - hash: `sl_hash64` is `sl_hash_xxh3` and `sl_xxh64` is `sl_hash_xxh64`;
+  - window: `sl_pacing` is `sl_window_pacing`, its `SL_PACING_*` values `SL_WINDOW_PACING_*`, and `sl_frame_record`
+    is `sl_window_frame_record`;
+  - render: `sl_compare` is `sl_alpha_compare` and its `SL_COMPARE_*` values `SL_ALPHA_COMPARE_*`; `SL_XF_LERP` and
+    `SL_XF_SNAP` are `SL_XFORM_LERP` and `SL_XFORM_SNAP`; `SL_SECTION_SKIP` and `SL_SECTION_ORDER_INDEPENDENT` are
+    `SL_INSTANCE_SECTION_*`; and the copy flags `SL_COPY_HALF`, `DEPTH`, `INTENSITY`, `NO_ALPHA`, `CLAMP_TOP`,
+    `CLAMP_BOTTOM`, `FILTER`, `CLEAR_COLOR` and `CLEAR_DEPTH` are `SL_COPY_FLAG_*`, apart from the `SL_COPY_*`
+    formats;
+  - legacy: `SL_EA` is `SL_PS_EA`, and the helpers `sl_fp_fcti_`, `sl_ps_quant_scale_`, `sl_ps_gqr_scale_`,
+    `sl_ps_load_int_`, `sl_ps_store_int_`, `sl_ps_sign_op_` and `sl_legacy___fpclassifyf` and `d` are
+    `sl_fp_detail_fcti`, `sl_ps_detail_*` and `sl_legacy_fpclassifyf` and `d`.
+- Length limits name what they count: a `_SIZE` counts the terminating NUL and a `_MAX_LEN` does not. Their values
+  are unchanged. `SL_FS_MAX_PATH` is `SL_FS_PATH_SIZE`, `SL_SETTINGS_MAX_KEY` is `SL_SETTINGS_KEY_SIZE`,
+  `SL_DISPLAY_NAME_MAX` is `SL_DISPLAY_NAME_SIZE`, `SL_UI_MAX_TITLE` and `SL_UI_MAX_NOTE` are `SL_UI_TITLE_SIZE` and
+  `SL_UI_NOTE_SIZE`, and `SL_CARD_GCI_NAME_MAX` is `SL_CARD_GCI_NAME_SIZE`; `SL_SETTINGS_MAX_LABEL` is
+  `SL_SETTINGS_LABEL_MAX_LEN`, `SL_UI_MAX_WRITER_ID`, `VALUE` and `TEXT` are `SL_UI_WRITER_*_MAX_LEN`,
+  `SL_UI_MAX_STYLESHEET` is `SL_UI_STYLESHEET_MAX_LEN`, `SL_SAVE_MAX_NAME` and `SL_SAVE_MAX_SECTION` are
+  `SL_SAVE_NAME_MAX_LEN` and `SL_SAVE_SECTION_MAX_LEN`, `SL_MEMCARD_CARD_NAME_MAX` is `SL_MEMCARD_CARD_NAME_MAX_LEN`
+  and `SL_CARD_NAME_MAX` is `SL_CARD_NAME_MAX_LEN`.
 - `sl_emu64_part` is an exported function rather than an inline one.
 - `sl_memcard_result_string` moved from `sonar/kit/card/store.h` to `sonar/kit/card/memcard.h`, beside the results it
   describes. `store.h` includes `memcard.h`, so its callers change nothing.
@@ -100,7 +129,7 @@ The first release, 0.2.0. Earlier development was not released.
   directory a state dump reads, `sl_mem_arena_directory` with its types and macros, to `sonar/dev/mem.h`.
 - `sonar/config.h` keeps only what the headers use: `SL_EXTERN_C_BEGIN` and `SL_EXTERN_C_END`, `SL_API`,
   `SL_DEPRECATED`, `SL_PRINTF_LIKE` and `SL_ALIGNAS`. The compiler and platform macros `SL_COMPILER_*` and
-  `SL_PLATFORM_*`, `SL_DEBUG`, `SL_ASSERT`, `SL_ASSERT_FAIL` and `sl_assert_failed` are internal, and
+  `SL_PLATFORM_*`, the build check `SL_DEBUG`, `SL_ASSERT`, `SL_ASSERT_FAIL` and `sl_assert_failed` are internal, and
   `SL_FORCE_INLINE`, `SL_NOINLINE` and `SL_UNREACHABLE` are gone. Callers test the compiler's own macros, such as
   `_WIN32` and `_MSC_VER`.
 - Made internal, since only the library and its tests call them: `sl_os_hold_begin` and `sl_os_hold_end`,

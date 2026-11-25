@@ -553,9 +553,9 @@ TEST_CASE("gpu measure: snaps are counted once a pair, unexplained apart from ma
         const Resources resources;
         REQUIRE_EQ(open(100, rate), SL_OK);
         // Frame 3, in tick 2, turns half a turn from frame 2, a snap only the library's checks find; frame 5 moves
-        // by SL_XF_SNAP. At 144 Hz they are presented three and two times.
+        // by SL_XFORM_SNAP. At 144 Hz they are presented three and two times.
         TickedGame game(4, [&](TickedGame& g, uint64_t tick) {
-            g.submit(submit_strip(resources, tick, tick >= 2, tick == 4 ? SL_XF_SNAP : 0));
+            g.submit(submit_strip(resources, tick, tick >= 2, tick == 4 ? SL_XFORM_SNAP : 0));
             g.frame();
         });
         CHECK_EQ(sl_measure_serve(), SL_OK);

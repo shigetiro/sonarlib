@@ -164,7 +164,7 @@ bool reads_texture(const sl_gx_tev_stage& s) {
 }
 
 static_assert(sizeof(sl_combiner_unit) == sizeof(sl_gx_tev_combiner), "core's combiner units are GX's");
-static_assert(int{SL_COMPARE_ALWAYS} == int{SL_GX_ALWAYS} && int{SL_COMPARE_GEQUAL} == int{SL_GX_GEQUAL} &&
+static_assert(int{SL_ALPHA_COMPARE_ALWAYS} == int{SL_GX_ALWAYS} && int{SL_ALPHA_COMPARE_GEQUAL} == int{SL_GX_GEQUAL} &&
                   int{SL_AOP_XNOR} == int{SL_GX_AOP_XNOR},
               "core's alpha test numbers its comparisons and ops as GX does");
 
@@ -661,7 +661,7 @@ struct sl_gxf {
     }
 
     sl_material material(const MaterialKey& key) {
-        const uint64_t hash = sl_hash64(&key, sizeof key, material_seed);
+        const uint64_t hash = sl_hash_xxh3(&key, sizeof key, material_seed);
         for (const CachedMaterial& m : materials)
             if (m.hash == hash && m.key == key)
                 return m.handle;

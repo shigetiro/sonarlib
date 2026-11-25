@@ -12,7 +12,7 @@ struct UserDirs {
     PathBuf config;
     PathBuf cache;
 
-    const PathBuf* get(sl_user_dir which) const;
+    const PathBuf* get(sl_user_dir_kind which) const;
 };
 
 // org may be null (no org directory); app may not. With `root`, every directory lives under it: data is the root,

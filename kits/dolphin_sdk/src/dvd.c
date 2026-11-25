@@ -91,7 +91,7 @@ static int32_t entry_capacity;
 static int32_t* folded; /* entry numbers by path folded to lower case, then by path */
 static int32_t* files;  /* the files' entry numbers, by position */
 static int32_t file_count;
-static char root[SL_FS_MAX_PATH]; /* the root's sl_fs path, ending in ':' or '/' */
+static char root[SL_FS_PATH_SIZE]; /* the root's sl_fs path, ending in ':' or '/' */
 static int32_t current_directory;
 static sl_dolphin_sdk_dvd_disk_id disk_id;
 static open_file open_files[OPEN_FILES];
@@ -131,7 +131,7 @@ static int compare_folded_entries(const void* a, const void* b) {
 static int fs_path(char* out, const char* path) {
     const size_t root_length = strlen(root);
     const size_t length = strlen(path);
-    if (root_length + length + 1 > SL_FS_MAX_PATH)
+    if (root_length + length + 1 > SL_FS_PATH_SIZE)
         return 0;
     memcpy(out, root, root_length);
     memcpy(out + root_length, path, length + 1);
@@ -193,13 +193,13 @@ static int is_kind(const char* path, int directory) {
 /* The mount's root and the disk ID. */
 static void find_root(void) {
     const char* disc = sl_dsdk_desc()->disc;
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     size_t length;
     sl_file file;
     if (disc == NULL)
         disc = "game:";
     length = strlen(disc);
-    if (length + sizeof "sys/boot.bin" + 1 > SL_FS_MAX_PATH) {
+    if (length + sizeof "sys/boot.bin" + 1 > SL_FS_PATH_SIZE) {
         SL_ERROR("dvd", "DVDInit: the disc's path %s is too long", disc);
         length = 0;
         disc = "";
@@ -257,7 +257,7 @@ static void forget_table(void) {
 }
 
 static void build_table(void) {
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     uint64_t position = 0;
     int overflowed = 0;
     int32_t i;
@@ -348,7 +348,7 @@ void DVDInit(void) {
 /* The child of `directory` named by `name`'s first `length` bytes, a directory only when `want_directory`: the
    exact name, or else the first in byte order that matches it without case. */
 static int32_t find_child(int32_t directory, const char* name, size_t length, int want_directory) {
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     const char* parent = entries[directory].path;
     const size_t parent_length = strlen(parent);
     const size_t separator = parent_length != 0;
@@ -475,7 +475,7 @@ static int32_t file_at(uint32_t position) {
 
 /* A file of the table opened for reading; files stay open until the glue's shutdown. */
 static int open_entry(int32_t found, sl_file* out) {
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     const int disabled = sl_os_irq_disable();
     int ok = 0;
     int i;

@@ -47,7 +47,7 @@ struct VoiceMix {
     sl_voice_source source{};
     uint32_t current = 0; // the address of the next sample read
     uint32_t loops = 0;
-    sl_dsp_adpcm_context adpcm{};
+    sl_adpcm_dsp_context adpcm{};
     float history[4] = {}; // the last four source samples read, oldest first
     uint32_t phase = 0;    // the position past history[0], in 2^-16 of a source sample
     // The filters' history, newest first: the low-pass's last output, the distortion's last input and output, the

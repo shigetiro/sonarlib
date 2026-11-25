@@ -31,9 +31,9 @@ typedef struct sl_capture_texture {
 
 /* A draw by description. material.combiner points to combiner, or is NULL for the fixed function, and
    material.debug_name is NULL. What no sink reads is left out: material.flags without SL_MATERIAL_UNLIT, the
-   combiner's alpha_ref[i] zeroed where alpha_comp[i] is SL_COMPARE_ALWAYS or SL_COMPARE_NEVER, and in params every
-   fog_ value zeroed when the combiner's fog is SL_FOG_NONE and depth_bias zeroed without a depth texture. The
-   material's depth_offset is folded into the positions and zeroed here. */
+   combiner's alpha_ref[i] zeroed where alpha_comp[i] is SL_ALPHA_COMPARE_ALWAYS or SL_ALPHA_COMPARE_NEVER, and in
+   params every fog_ value zeroed when the combiner's fog is SL_FOG_NONE and depth_bias zeroed without a depth texture.
+   The material's depth_offset is folded into the positions and zeroed here. */
 typedef struct sl_capture_draw {
     uint32_t draw;  /* the frame's draw, counted in record order with instances' draws among them */
     uint32_t view;  /* index into sl_capture.views */

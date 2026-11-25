@@ -528,7 +528,7 @@ bool load_rules(const char* root, const char* game_id, RuleSet& out, const std::
         return out.finish();
     }
     const std::string_view game(game_id), game3 = game.substr(0, 3);
-    char folder[SL_FS_MAX_PATH];
+    char folder[SL_FS_PATH_SIZE];
     const auto exists = [&](std::string_view name) {
         std::snprintf(folder, sizeof folder, "%s/%.*s", root, static_cast<int>(name.size()), name.data());
         sl_file_info info{};
@@ -560,7 +560,7 @@ bool load_rules(const char* root, const char* game_id, RuleSet& out, const std::
         if (walk.stopped())
             return false;
         const std::string_view file = walk.file(i);
-        char path[SL_FS_MAX_PATH];
+        char path[SL_FS_PATH_SIZE];
         const int size =
             std::snprintf(path, sizeof path, "%s/%.*s", folder, static_cast<int>(file.size()), file.data());
         if (size < 0 || static_cast<size_t>(size) >= sizeof path)

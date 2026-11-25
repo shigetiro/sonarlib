@@ -111,7 +111,7 @@ typedef struct channel {
     card_callback attach;
     card_callback detach;
     int mounted;
-    char name[SL_MEMCARD_CARD_NAME_MAX + 1]; /* the card mounted */
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1]; /* the card mounted */
 } channel;
 
 static int initialized;
@@ -506,7 +506,7 @@ int32_t CARDGetStatus(int32_t chan, int32_t file_no, sl_dolphin_sdk_card_stat* s
     memcpy(stat->game_name, entry.game_code, sizeof stat->game_name);
     memcpy(stat->company, entry.maker_code, sizeof stat->company);
     stat->length = (uint32_t)entry.block_count * SL_CARD_BLOCK_SIZE;
-    memcpy(stat->file_name, entry.file_name, SL_CARD_NAME_MAX);
+    memcpy(stat->file_name, entry.file_name, SL_CARD_NAME_MAX_LEN);
     stat->time = entry.time;
     stat->banner_format = entry.banner_format;
     stat->icon_addr = entry.icon_address;

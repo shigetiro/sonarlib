@@ -41,7 +41,7 @@
 //               registered TICK setting's value in effect at the start
 //     PORT      the port's own bytes (sl_input_record_desc.port_data)
 //     SAVE      varint count, then each save of the store the recording started with (sl_input_record_desc.saves),
-//               in sl_save_list's order: string name (1 to SL_SAVE_MAX_NAME bytes), then varint length and the
+//               in sl_save_list's order: string name (1 to SL_SAVE_NAME_MAX_LEN bytes), then varint length and the
 //               save's container bytes, as sl_save_export gives them. No SAVE chunk means no store.
 //   records, until END
 //     0x00                       END: the last byte of the recording

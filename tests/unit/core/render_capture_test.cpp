@@ -301,8 +301,8 @@ TEST_CASE("a skinned, lit and generated draw captures as the same triangle baked
         REQUIRE(light.id != 0);
         const Mat34 texture_matrix(1, 0, 0, 1, 0, 1, 0, 2, 0.5f, 0, 0, 1), post(2, 0, 0, 0, 0, 1, 0, 0.5f, 0, 0, 1, 0);
         sl_xform matrices[SL_COMBINER_MAX_TEXGENS + 1] = {};
-        matrices[0] = sl_xform_set(f, 0, &texture_matrix, SL_XF_LERP);
-        matrices[SL_COMBINER_MAX_TEXGENS] = sl_xform_set(f, 0, &post, SL_XF_LERP);
+        matrices[0] = sl_xform_set(f, 0, &texture_matrix, SL_XFORM_LERP);
+        matrices[SL_COMBINER_MAX_TEXGENS] = sl_xform_set(f, 0, &post, SL_XFORM_LERP);
         sl_instance_section is{};
         is.texture_xforms = matrices;
         is.texture_xform_count = SL_COMBINER_MAX_TEXGENS + 1;
@@ -630,8 +630,8 @@ TEST_CASE("what no sink reads is left out: SL_MATERIAL_UNLIT, the alpha referenc
     // The alpha reference of a comparison always or never true, while the other comparison's is compared.
     sl_combiner_desc tested = c;
     tested.alpha_test = 1;
-    tested.alpha_comp[0] = SL_COMPARE_ALWAYS;
-    tested.alpha_comp[1] = SL_COMPARE_GEQUAL;
+    tested.alpha_comp[0] = SL_ALPHA_COMPARE_ALWAYS;
+    tested.alpha_comp[1] = SL_ALPHA_COMPARE_GEQUAL;
     tested.alpha_ref[1] = 16;
     const Capture ref_zero(capture_of(tested, 0, plain));
     tested.alpha_ref[0] = 8;
@@ -641,11 +641,11 @@ TEST_CASE("what no sink reads is left out: SL_MATERIAL_UNLIT, the alpha referenc
     CHECK_EQ(ref_always->draws[0].combiner.alpha_ref[0], 0u);
     CHECK_EQ(ref_always->draws[0].combiner.alpha_ref[1], 16u);
     compare(ref_zero.get(), ref_always.get(), 1);
-    tested.alpha_comp[0] = SL_COMPARE_NEVER;
+    tested.alpha_comp[0] = SL_ALPHA_COMPARE_NEVER;
     const Capture ref_never(capture_of(tested, 0, plain));
     REQUIRE(ref_never.get());
     CHECK_EQ(ref_never->draws[0].combiner.alpha_ref[0], 0u);
-    tested.alpha_comp[0] = SL_COMPARE_ALWAYS;
+    tested.alpha_comp[0] = SL_ALPHA_COMPARE_ALWAYS;
     tested.alpha_ref[1] = 17;
     const Capture ref_other(capture_of(tested, 0, plain));
     REQUIRE(ref_other.get());

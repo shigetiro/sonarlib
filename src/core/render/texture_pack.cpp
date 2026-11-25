@@ -153,7 +153,7 @@ void TexturePacks::build_index() {
     // folder holding <ID>.txt, <first three>.txt or all.txt at any depth. Sorted, each once, as Dolphin's set.
     Vector<std::string_view> folders;
     const auto exists = [&](std::string_view folder) {
-        char p[SL_FS_MAX_PATH];
+        char p[SL_FS_PATH_SIZE];
         std::snprintf(p, sizeof p, "%s/%.*s", root, static_cast<int>(folder.size()), folder.data());
         sl_file_info info{};
         return sl_fs_stat(p, &info) == SL_OK;
@@ -432,7 +432,7 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
     bool dropping = levels.read > levels.count;
     DdsLevels mip;
     for (uint32_t n = levels.read;; ++n) {
-        char at[SL_FS_MAX_PATH];
+        char at[SL_FS_PATH_SIZE];
         const int size = std::snprintf(at, sizeof at, "%.*s_mip%u%.*s", static_cast<int>(stem.size()), stem.data(), n,
                                        static_cast<int>(extension.size()), extension.data());
         sl_file_info info{};

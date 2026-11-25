@@ -638,7 +638,7 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
                 for (uint32_t n = 0; n < xform_pool; ++n) {
                     sl_mat34 m = xform_matrices[n];
                     m.m[0][3] += 0.0625f * t;
-                    pool[n] = sl_xform_set(frame, 0x600 + n, &m, SL_XF_LERP);
+                    pool[n] = sl_xform_set(frame, 0x600 + n, &m, SL_XFORM_LERP);
                     REQUIRE(pool[n].id != 0);
                 }
                 sl_light frame_lights[light_pool];
@@ -1849,8 +1849,8 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     stage.texture = 0;
     stage.texcoord = 0;
     combiner.alpha_test = 1;
-    combiner.alpha_comp[0] = SL_COMPARE_GREATER;
-    combiner.alpha_comp[1] = SL_COMPARE_ALWAYS;
+    combiner.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+    combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
     combiner.alpha_ref[0] = 127;
     combiner.alpha_op = SL_AOP_AND;
     material.cull = SL_CULL_BACK;
@@ -2244,8 +2244,8 @@ TEST_CASE("material lowering: the largest record's lowering and compile") {
         for (sl_combiner_lighting& l : k.lighting)
             l = {1, 1, 0, 0xFF, SL_DIFFUSE_CLAMP, SL_ATTENUATION_SPOT};
         k.alpha_test = 1;
-        k.alpha_comp[0] = SL_COMPARE_GREATER;
-        k.alpha_comp[1] = SL_COMPARE_LESS;
+        k.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+        k.alpha_comp[1] = SL_ALPHA_COMPARE_LESS;
         k.alpha_op = SL_AOP_XOR;
         k.fog = SL_FOG_EXP2;
         k.fog_range = 1;

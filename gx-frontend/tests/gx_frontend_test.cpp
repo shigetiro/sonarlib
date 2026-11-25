@@ -1075,9 +1075,9 @@ TEST_CASE("gx front end: materials take GX's pixel state and TEV stages") {
     REQUIRE_EQ(sl_gxf_material(&m, SL_GX_TRIANGLES, &d, &c), 1);
     CHECK_EQ(d.alpha_cutoff, 0.0f);
     CHECK_EQ(c.alpha_test, 1u);
-    CHECK_EQ(c.alpha_comp[0], SL_COMPARE_GREATER);
+    CHECK_EQ(c.alpha_comp[0], SL_ALPHA_COMPARE_GREATER);
     CHECK_EQ(c.alpha_ref[0], 10u);
-    CHECK_EQ(c.alpha_comp[1], SL_COMPARE_LESS);
+    CHECK_EQ(c.alpha_comp[1], SL_ALPHA_COMPARE_LESS);
     CHECK_EQ(c.alpha_ref[1], 200u);
     CHECK_EQ(c.alpha_op, SL_AOP_XOR);
     m.alpha_op = SL_GX_AOP_AND;
@@ -1860,8 +1860,8 @@ TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at
     CHECK_EQ(c.source.width, 16u);
     CHECK_EQ(c.source.height, 16u);
     CHECK_EQ(c.format, SL_COPY_RGB565);
-    CHECK_EQ(c.flags, SL_COPY_FILTER | SL_COPY_HALF | SL_COPY_NO_ALPHA | SL_COPY_CLAMP_TOP | SL_COPY_CLEAR_COLOR |
-                          SL_COPY_CLEAR_DEPTH);
+    CHECK_EQ(c.flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_HALF | SL_COPY_FLAG_NO_ALPHA | SL_COPY_FLAG_CLAMP_TOP |
+                          SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH);
     CHECK_EQ(c.filter[0], 0);
     CHECK_EQ(c.filter[1], 64);
     CHECK_EQ(c.filter[2], 0);
@@ -1895,14 +1895,14 @@ TEST_CASE("gx front end: EFB copies run after the draws before them, and bind at
     CHECK_EQ(f.draws[0].desc.textures[0].texture.id, c.texture.id);
     REQUIRE_EQ(f.copy_count, 2u);
     CHECK_EQ(f.copies[0].format, SL_COPY_R8);
-    CHECK_EQ(f.copies[0].flags, SL_COPY_FILTER | SL_COPY_DEPTH | SL_COPY_NO_ALPHA);
+    CHECK_EQ(f.copies[0].flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_DEPTH | SL_COPY_FLAG_NO_ALPHA);
     CHECK_EQ(f.copies[0].filter[0], 3);
     CHECK_EQ(f.copies[0].filter[1], 12);
     CHECK_EQ(f.copies[0].filter[2], 13);
     CHECK_EQ(f.copies[0].gamma, 1.0f);
     CHECK(f.copies[0].texture.id != c.texture.id);
     CHECK_EQ(f.copies[1].format, SL_COPY_RGBA8);
-    CHECK_EQ(f.copies[1].flags, SL_COPY_FILTER | SL_COPY_HALF);
+    CHECK_EQ(f.copies[1].flags, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_HALF);
     CHECK_EQ(f.copies[1].texture.id, c.texture.id);
     CHECK_EQ(stats().textures, 4u);
 

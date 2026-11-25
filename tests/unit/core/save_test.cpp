@@ -218,8 +218,8 @@ TEST_CASE("the container matches its documented layout") {
     CHECK_EQ(sl_load_le32(f + 16), 96u);
     CHECK_EQ(sl_load_le64(f + 24), uint64_t{bytes.size()});
     CHECK_EQ(sl_load_le64(f + 32), uint64_t{42});
-    CHECK_EQ(sl_load_le64(f + 40), sl_hash64(f + 64, 2 * 96, 0));
-    CHECK_EQ(sl_load_le64(f + 56), sl_hash64(f, 56, 0));
+    CHECK_EQ(sl_load_le64(f + 40), sl_hash_xxh3(f + 64, 2 * 96, 0));
+    CHECK_EQ(sl_load_le64(f + 56), sl_hash_xxh3(f, 56, 0));
     const uint8_t* meta = f + 64;
     CHECK_EQ(reinterpret_cast<const char*>(meta), "sonar.meta");
     CHECK_EQ(sl_load_le64(meta + 72), uint64_t{256}); // 64 + 2 * 96, already 16-aligned
@@ -230,7 +230,7 @@ TEST_CASE("the container matches its documented layout") {
     CHECK_EQ(sl_load_le32(game + 64), 9u);
     CHECK_EQ(sl_load_le64(game + 72), uint64_t{256 + 48}); // 256 + 43 rounded up to 16
     CHECK_EQ(sl_load_le64(game + 80), uint64_t{3});
-    CHECK_EQ(sl_load_le64(game + 88), sl_hash64(data, 3, 0));
+    CHECK_EQ(sl_load_le64(game + 88), sl_hash_xxh3(data, 3, 0));
     CHECK_EQ(bytes.size(), size_t{256 + 48 + 3});
     CHECK(std::memcmp(f + 304, "abc", 3) == 0);
 
@@ -240,7 +240,7 @@ TEST_CASE("the container matches its documented layout") {
 
     // A newer format version is refused as such, not as damage.
     sl_store_le16(bytes.data() + 8, 2);
-    sl_store_le64(bytes.data() + 56, sl_hash64(bytes.data(), 56, 0));
+    sl_store_le64(bytes.data() + 56, sl_hash_xxh3(bytes.data(), 56, 0));
     CHECK_EQ(save::decode(bytes.data(), bytes.size(), decoded), SL_ERROR_VERSION_MISMATCH);
     // Any damage is caught.
     REQUIRE_EQ(save::encode(desc, 42, bytes), SL_OK);
@@ -508,7 +508,7 @@ TEST_CASE("bad names, sections and descriptors are refused") {
     TestStore store(Kind::memory, tmp);
     for (const char* name : {"", "Slot", "a/b", "../x", "slot.1", "a b"})
         CHECK_EQ(write_save(*store, name, "x"), SL_ERROR_INVALID_ARGUMENT);
-    const std::string longest(SL_SAVE_MAX_NAME, 'a');
+    const std::string longest(SL_SAVE_NAME_MAX_LEN, 'a');
     CHECK_EQ(write_save(*store, longest.c_str(), "x"), SL_OK);
     CHECK_EQ(write_save(*store, (longest + "a").c_str(), "x"), SL_ERROR_INVALID_ARGUMENT);
 

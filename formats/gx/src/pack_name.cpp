@@ -42,13 +42,13 @@ bool pack_names(const sl_gx_texture& first, bool levels, PackNames* out) {
         if (!first.tlut || high >= first.tlut_count)
             return false;
         const auto* entries = static_cast<const uint8_t*>(first.tlut);
-        const uint64_t hash = sl_xxh64(entries + size_t{2} * low, size_t{2} * (high + 1 - low), 0);
+        const uint64_t hash = sl_hash_xxh64(entries + size_t{2} * low, size_t{2} * (high + 1 - low), 0);
         std::snprintf(tlut, sizeof tlut, "_%016" PRIx64, hash);
     }
 
     char base[32];
     std::snprintf(base, sizeof base, "tex1_%ux%u%s", first.width, first.height, levels ? "_m" : "");
-    const uint64_t hash = sl_xxh64(texels, size, 0);
+    const uint64_t hash = sl_hash_xxh64(texels, size, 0);
     const auto format = static_cast<unsigned>(first.format);
     std::snprintf(out->names[0], sizeof out->names[0], "%s_%016" PRIx64 "%s_%u", base, hash, tlut, format);
     std::snprintf(out->names[1], sizeof out->names[1], "%s_%016" PRIx64 "_$_%u", base, hash, format);

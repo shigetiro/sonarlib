@@ -552,8 +552,7 @@ sl_result sl_os_start(const sl_os_desc* desc) {
         c->service_running = true;
     }
     started_cpu.store(c, std::memory_order_release);
-    SL_DEBUGLOG("os", "CPU model started: time base %u Hz, %s mode", c->hz,
-                c->deterministic ? "deterministic" : "normal");
+    SL_DEBUG("os", "CPU model started: time base %u Hz, %s mode", c->hz, c->deterministic ? "deterministic" : "normal");
     return SL_OK;
 }
 
@@ -623,7 +622,7 @@ void sl_os_stop(void) {
             sl_mem_free(q.slots, sizeof(void*) * q.capacity, alignof(void*));
     });
     c->~Cpu();
-    SL_DEBUGLOG("os", "CPU model stopped");
+    SL_DEBUG("os", "CPU model stopped");
 }
 
 int sl_os_is_started(void) { return cpu() ? 1 : 0; }

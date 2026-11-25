@@ -95,7 +95,7 @@ struct Slot {
     bool mounted = false;
     bool broken = false; // the header save is damaged
     bool busy = false;
-    char name[SL_MEMCARD_CARD_NAME_MAX + 1] = {};
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1] = {};
     uint8_t owner_game[4] = {};  // whose files the slot's calls find by name and may change: the desc's game from
     uint8_t owner_maker[2] = {}; // init, until sl_memcard_set_owner
     sonar::card::Header header;
@@ -116,7 +116,7 @@ struct Kit {
     sl_memcard_desc desc{}; // its views are `views`
     sl_os_irq irq{};
     sl_memcard_view views[SL_MEMCARD_MAX_VIEWS] = {}; // each prefix is its `prefixes` entry
-    char prefixes[SL_MEMCARD_MAX_VIEWS][SL_CARD_NAME_MAX + 1] = {};
+    char prefixes[SL_MEMCARD_MAX_VIEWS][SL_CARD_NAME_MAX_LEN + 1] = {};
     Slot slots[SL_MEMCARD_SLOTS];
 };
 
@@ -168,7 +168,7 @@ uint32_t view_of(const sl_card_dir_entry& e) {
 
 // The entry naming the slot's owner's file `name`, for comparing; false when the name is longer than a card's.
 bool name_entry(const Slot& s, const char* name, sl_card_dir_entry* out) {
-    if (!name || std::strlen(name) > SL_CARD_NAME_MAX)
+    if (!name || std::strlen(name) > SL_CARD_NAME_MAX_LEN)
         return false;
     std::memset(out, 0, sizeof *out);
     std::memcpy(out->game_code, s.owner_game, 4);
@@ -484,7 +484,7 @@ bool read_setting(uint32_t slot, sonar::String& value) {
 
 // Puts in the empty slot the card its setting names, under the lock, as put_in. A name that is not a card name, that
 // the other slot holds, or whose card cannot be read leaves the slot empty, logged; a name longer than a card's is
-// logged by its first SL_MEMCARD_CARD_NAME_MAX characters. An empty name is no card.
+// logged by its first SL_MEMCARD_CARD_NAME_MAX_LEN characters. An empty name is no card.
 void put_wanted(uint32_t slot, const sonar::String& name, uint64_t now) {
     if (name.empty())
         return;
@@ -498,9 +498,9 @@ void put_wanted(uint32_t slot, const sonar::String& name, uint64_t now) {
     } else {
         return;
     }
-    const bool cut = name.size() > SL_MEMCARD_CARD_NAME_MAX;
+    const bool cut = name.size() > SL_MEMCARD_CARD_NAME_MAX_LEN;
     SL_WARN(log_module, "slot %c: \"%.*s%s\" %s; the slot is left empty", 'A' + static_cast<int>(slot),
-            static_cast<int>(cut ? SL_MEMCARD_CARD_NAME_MAX : name.size()), name.c_str(), cut ? "..." : "", why);
+            static_cast<int>(cut ? SL_MEMCARD_CARD_NAME_MAX_LEN : name.size()), name.c_str(), cut ? "..." : "", why);
 }
 
 // A change of either slot's setting reads both whole, before the lock, and marks each slot whose setting differs
@@ -595,9 +595,9 @@ bool valid_views(const sl_memcard_desc& desc) {
         if (!v.prefix || !v.to_host || !v.to_console)
             return false;
         size_t n = 0;
-        while (n <= SL_CARD_NAME_MAX && v.prefix[n] != '\0')
+        while (n <= SL_CARD_NAME_MAX_LEN && v.prefix[n] != '\0')
             ++n;
-        if (n == 0 || n > SL_CARD_NAME_MAX)
+        if (n == 0 || n > SL_CARD_NAME_MAX_LEN)
             return false;
         for (uint32_t j = 0; j < i; ++j)
             if (std::strcmp(desc.views[j].prefix, v.prefix) == 0)
@@ -723,7 +723,7 @@ void sl_memcard_eject(uint32_t slot) {
     raise_completion(raise);
 }
 
-int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX + 1]) {
+int32_t sl_memcard_get_card(uint32_t slot, char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1]) {
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].inserted) {
@@ -1054,7 +1054,7 @@ int32_t sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_n
         *started = true;
         File& f = s.files[file_no];
         sl_card_dir_entry changed = f.entry;
-        std::memcpy(changed.file_name, new_key.file_name, SL_CARD_NAME_MAX);
+        std::memcpy(changed.file_name, new_key.file_name, SL_CARD_NAME_MAX_LEN);
         changed.time = time;
         return change_entry(s, file_no, f, changed);
     });

@@ -341,7 +341,8 @@ sl_result sl_import::add(const sl_import_entry& entry) {
     // 4. A good cache file is reused; otherwise the convert runs and its output is stored.
     sonar::ByteBuffer cached;
     if (fs::host_read_file(added.cache_file.c_str(), cached) == SL_OK && cached.size() >= cache_hash_size &&
-        sl_load_le64(cached.data()) == sl_hash64(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0)) {
+        sl_load_le64(cached.data()) ==
+            sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0)) {
         added.size = cached.size() - cache_hash_size;
         added.hash = sl_load_le64(cached.data());
         ++reused;
@@ -362,7 +363,7 @@ sl_result sl_import::add(const sl_import_entry& entry) {
             return result;
         inputs.clear();
         added.size = converted_output.bytes.size();
-        added.hash = sl_hash64(converted_output.bytes.data(), converted_output.bytes.size(), 0);
+        added.hash = sl_hash_xxh3(converted_output.bytes.data(), converted_output.bytes.size(), 0);
         std::vector<uint8_t> file(cache_hash_size);
         sl_store_le64(file.data(), added.hash);
         file.insert(file.end(), converted_output.bytes.begin(), converted_output.bytes.end());
@@ -423,7 +424,7 @@ sl_result sl_import::write_package(const std::string& temporary, uint64_t& size)
     header.names_size = names.size();
     header.provenance_offset = provenance_offset;
     header.provenance_size = provenance.size();
-    header.tables_hash = sl_hash64(tables.data(), tables.size(), 0);
+    header.tables_hash = sl_hash_xxh3(tables.data(), tables.size(), 0);
     std::memcpy(header.importer, importer.c_str(), importer.size() + 1);
     uint8_t header_bytes[package::header_size];
     package::store_header(header, header_bytes);
@@ -448,7 +449,7 @@ sl_result sl_import::write_package(const std::string& temporary, uint64_t& size)
         if (result != SL_OK)
             break;
         if (cached.size() != cache_hash_size + entries[i].size || sl_load_le64(cached.data()) != entries[i].hash ||
-            sl_hash64(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0) != entries[i].hash) {
+            sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0) != entries[i].hash) {
             result = SL_ERROR_IO;
             break;
         }

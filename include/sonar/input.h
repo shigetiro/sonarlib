@@ -77,10 +77,7 @@ typedef struct sl_input_device {
 
 /* ---- Profiles ---------------------------------------------------------------------------------------------- */
 
-typedef enum sl_input_profile {
-    SL_INPUT_PROFILE_NONE = 0,
-    SL_INPUT_PROFILE_GAMECUBE = 1
-} sl_input_profile;
+typedef enum sl_input_profile { SL_INPUT_PROFILE_NONE = 0, SL_INPUT_PROFILE_GAMECUBE = 1 } sl_input_profile;
 
 /* Which partition a read sees. */
 typedef enum sl_input_view {
@@ -109,49 +106,49 @@ typedef struct sl_input_state {
 
 /* Button bits, in the layout of the console's PADStatus.button, so a kit copies them unchanged. */
 enum {
-    SL_GC_BIT_LEFT = 0,
-    SL_GC_BIT_RIGHT = 1,
-    SL_GC_BIT_DOWN = 2,
-    SL_GC_BIT_UP = 3,
-    SL_GC_BIT_Z = 4,
-    SL_GC_BIT_R = 5, /* R's digital click */
-    SL_GC_BIT_L = 6, /* L's digital click */
-    SL_GC_BIT_A = 8,
-    SL_GC_BIT_B = 9,
-    SL_GC_BIT_X = 10,
-    SL_GC_BIT_Y = 11,
-    SL_GC_BIT_START = 12
+    SL_INPUT_GC_BIT_LEFT = 0,
+    SL_INPUT_GC_BIT_RIGHT = 1,
+    SL_INPUT_GC_BIT_DOWN = 2,
+    SL_INPUT_GC_BIT_UP = 3,
+    SL_INPUT_GC_BIT_Z = 4,
+    SL_INPUT_GC_BIT_R = 5, /* R's digital click */
+    SL_INPUT_GC_BIT_L = 6, /* L's digital click */
+    SL_INPUT_GC_BIT_A = 8,
+    SL_INPUT_GC_BIT_B = 9,
+    SL_INPUT_GC_BIT_X = 10,
+    SL_INPUT_GC_BIT_Y = 11,
+    SL_INPUT_GC_BIT_START = 12
 };
-#define SL_GC_BUTTON_LEFT 0x0001u
-#define SL_GC_BUTTON_RIGHT 0x0002u
-#define SL_GC_BUTTON_DOWN 0x0004u
-#define SL_GC_BUTTON_UP 0x0008u
-#define SL_GC_BUTTON_Z 0x0010u
-#define SL_GC_BUTTON_R 0x0020u
-#define SL_GC_BUTTON_L 0x0040u
-#define SL_GC_BUTTON_A 0x0100u
-#define SL_GC_BUTTON_B 0x0200u
-#define SL_GC_BUTTON_X 0x0400u
-#define SL_GC_BUTTON_Y 0x0800u
-#define SL_GC_BUTTON_START 0x1000u
+#define SL_INPUT_GC_BUTTON_LEFT 0x0001u
+#define SL_INPUT_GC_BUTTON_RIGHT 0x0002u
+#define SL_INPUT_GC_BUTTON_DOWN 0x0004u
+#define SL_INPUT_GC_BUTTON_UP 0x0008u
+#define SL_INPUT_GC_BUTTON_Z 0x0010u
+#define SL_INPUT_GC_BUTTON_R 0x0020u
+#define SL_INPUT_GC_BUTTON_L 0x0040u
+#define SL_INPUT_GC_BUTTON_A 0x0100u
+#define SL_INPUT_GC_BUTTON_B 0x0200u
+#define SL_INPUT_GC_BUTTON_X 0x0400u
+#define SL_INPUT_GC_BUTTON_Y 0x0800u
+#define SL_INPUT_GC_BUTTON_START 0x1000u
 
 /* Axes of sl_input_state in the GameCube profile. Sticks are signed 8-bit, up and right positive; triggers are
    0 to 255. */
 enum {
-    SL_GC_AXIS_STICK_X = 0,
-    SL_GC_AXIS_STICK_Y = 1,
-    SL_GC_AXIS_SUBSTICK_X = 2,
-    SL_GC_AXIS_SUBSTICK_Y = 3,
-    SL_GC_AXIS_TRIGGER_L = 4,
-    SL_GC_AXIS_TRIGGER_R = 5,
-    SL_GC_AXIS_COUNT = 6
+    SL_INPUT_GC_AXIS_STICK_X = 0,
+    SL_INPUT_GC_AXIS_STICK_Y = 1,
+    SL_INPUT_GC_AXIS_SUBSTICK_X = 2,
+    SL_INPUT_GC_AXIS_SUBSTICK_Y = 3,
+    SL_INPUT_GC_AXIS_TRIGGER_L = 4,
+    SL_INPUT_GC_AXIS_TRIGGER_R = 5,
+    SL_INPUT_GC_AXIS_COUNT = 6
 };
-enum { SL_GC_STICK_MAIN = 0, SL_GC_STICK_C = 1 };
-enum { SL_GC_TRIGGER_L = 0, SL_GC_TRIGGER_R = 1 };
+enum { SL_INPUT_GC_STICK_MAIN = 0, SL_INPUT_GC_STICK_C = 1 };
+enum { SL_INPUT_GC_TRIGGER_L = 0, SL_INPUT_GC_TRIGGER_R = 1 };
 
 /* One GameCube pad as PADRead reported it. */
 typedef struct sl_input_gc_pad {
-    uint16_t buttons;  /* SL_GC_BUTTON_* held */
+    uint16_t buttons;  /* SL_INPUT_GC_BUTTON_* held */
     uint16_t pressed;  /* went down during the partition */
     uint16_t released; /* went up during the partition */
     int8_t stick_x;
@@ -557,7 +554,7 @@ SL_API sl_result sl_input_record_status(void);
 typedef struct sl_input_replay_info {
     uint32_t version;
     uint32_t port_count;
-    int has_program; /* the fields to build_id_size are zero without */
+    int has_program;                     /* the fields to build_id_size are zero without */
     uint32_t library_version;            /* sl_get_version of the library that recorded it */
     char app[SL_INPUT_REPLAY_NAME_SIZE]; /* NUL-terminated */
     char port_version[SL_INPUT_REPLAY_NAME_SIZE];

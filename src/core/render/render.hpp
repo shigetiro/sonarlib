@@ -367,7 +367,7 @@ class Renderer {
     // at 0 or 1, as with interpolation off, makes none.
     Vector<CameraPair> camera_pairs_;
     bool cameras_paired_ = false; // camera_pairs_ holds the pair matched_ names
-    // Texture scrolls that wrap (render.h, sl_draw_desc::texture_xforms): the matched SL_XF_LERP transforms whose
+    // Texture scrolls that wrap (render.h, sl_draw_desc::texture_xforms): the matched SL_XFORM_LERP transforms whose
     // translation moved half a repeat or more, and per transform their wraps while wrap_scrolls reads the draws, 0
     // otherwise; then the pair's shifts (sink.hpp, Pairing).
     Vector<uint32_t> wrap_candidates_;

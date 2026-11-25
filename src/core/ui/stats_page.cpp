@@ -58,7 +58,7 @@ class HeapCollector final : public mem::ArenaVisitor {
 
 class LiveStats final : public StatsSource {
   public:
-    uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) override {
+    uint32_t frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity) override {
         return window.id ? sl_window_frame_records(window, out, capacity) : 0;
     }
     void render_stats(sl_render_stats& out) override { sl_render_get_stats(&out); }
@@ -137,7 +137,7 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
         uint64_t cpu = 0, interval = 0, wait = 0, worst = 0;
         uint32_t intervals = 0;
         for (uint32_t i = 0; i < frames_; ++i) {
-            const sl_frame_record& r = records_[i];
+            const sl_window_frame_record& r = records_[i];
             cpu += r.cpu_ns;
             wait += r.wait_ns;
             if (r.interval_ns) {
@@ -146,7 +146,7 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
                 ++intervals;
             }
         }
-        const sl_frame_record& last = records_[frames_ - 1];
+        const sl_window_frame_record& last = records_[frames_ - 1];
         gpu_ = ms(last.gpu_ns);
         interval_ = intervals ? ms(interval) / intervals : 0.0;
         rate_ = interval_ > 0.0 ? 1000.0 / interval_ : 0.0;

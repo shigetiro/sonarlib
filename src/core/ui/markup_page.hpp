@@ -21,9 +21,9 @@ namespace sonar::ui {
 
 // A control a markup page wrote, by the port's id.
 struct PortControl {
-    char id[SL_UI_MAX_WRITER_ID + 1];
+    char id[SL_UI_WRITER_ID_MAX_LEN + 1];
     StopKind kind;
-    char value[SL_UI_MAX_WRITER_VALUE + 1]; // a button's value; a toggle's: "1" or "0", the value asked for
+    char value[SL_UI_WRITER_VALUE_MAX_LEN + 1]; // a button's value; a toggle's: "1" or "0", the value asked for
 };
 
 // What one write of a page gathers, kept until its next write.
@@ -46,7 +46,7 @@ const PortControl* find_control(const MarkupPageState& state, const char* id);
 // The writer: the C API's opaque type, valid during a page's write alone.
 struct sl_ui_writer {
     struct Id {
-        char id[SL_UI_MAX_WRITER_ID + 1];
+        char id[SL_UI_WRITER_ID_MAX_LEN + 1];
     };
 
     sonar::ui::Markup* markup = nullptr;

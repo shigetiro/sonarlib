@@ -100,7 +100,7 @@ static sl_result create_voices(void) {
         sl_voice_params params;
         sl_result result;
         memset(&source, 0, sizeof source);
-        source.format = SL_SAMPLE_FILL;
+        source.format = SL_VOICE_FORMAT_FILL;
         source.fill = fill;
         source.fill_user = (void*)(uintptr_t)channel;
         memset(&params, 0, sizeof params);

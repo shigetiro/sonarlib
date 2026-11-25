@@ -6,7 +6,7 @@
    names are 1 to 31 characters of a-z, 0-9 and '_'. Both '/' and '\' separate components; empty components and
    "." are dropped, and ".." removes the component before it but never leaves the mount, so "game:../x" and
    "game:a/../../x" are rejected with SL_ERROR_INVALID_ARGUMENT. Components may not contain ':' or control
-   characters. A normalized path is at most SL_FS_MAX_PATH - 1 bytes. Paths are UTF-8.
+   characters. A normalized path is at most SL_FS_PATH_SIZE - 1 bytes. Paths are UTF-8.
 
    Layers. Several mounts may share a name. Reads search them newest first, so a later mount layers over an
    earlier one (mods over game data); writes, removals and new directories go to the newest writable layer.
@@ -36,7 +36,7 @@
 SL_EXTERN_C_BEGIN
 
 /* Longest virtual path, including the terminating NUL. */
-#define SL_FS_MAX_PATH 1024
+#define SL_FS_PATH_SIZE 1024
 
 typedef struct sl_mount {
     uint32_t id;
@@ -44,9 +44,9 @@ typedef struct sl_mount {
 typedef struct sl_file {
     uint32_t id;
 } sl_file;
-typedef struct sl_read {
+typedef struct sl_read_request {
     uint32_t id;
-} sl_read;
+} sl_read_request;
 
 /* ---- Lifetime ---- */
 
@@ -78,7 +78,7 @@ SL_API void sl_fs_shutdown(void);
 
 /* ---- User directories ---- */
 
-typedef enum sl_user_dir {
+typedef enum sl_user_dir_kind {
     SL_USER_DIR_DATA = 0,   /* user: (Linux $XDG_DATA_HOME/<org>/<app>; Windows %APPDATA%\<org>\<app>;
                                macOS ~/Library/Application Support/<org>/<app>) */
     SL_USER_DIR_SAVES = 1,  /* user:saves, the save store's directory */
@@ -86,12 +86,12 @@ typedef enum sl_user_dir {
                                data directory) */
     SL_USER_DIR_CACHE = 3   /* caches that may be deleted (Linux $XDG_CACHE_HOME/<org>/<app>; Windows
                                %LOCALAPPDATA%\<org>\<app>\cache; macOS ~/Library/Caches/<org>/<app>) */
-} sl_user_dir;
+} sl_user_dir_kind;
 
 /* Writes the host path of a user directory, NUL-terminated, into `buffer`. The path's length without the NUL
    goes to *length when length is not NULL, also when the buffer is too small (SL_ERROR_INVALID_ARGUMENT). The
    directory may not exist yet. Any thread, after sl_fs_init. */
-SL_API sl_result sl_fs_user_dir(sl_user_dir which, char* buffer, size_t capacity, size_t* length);
+SL_API sl_result sl_fs_user_dir(sl_user_dir_kind which, char* buffer, size_t capacity, size_t* length);
 
 /* ---- Mounts ---- */
 
@@ -130,7 +130,7 @@ SL_API sl_result sl_fs_unmount(sl_mount mount);
 /* ---- Files ---- */
 
 /* sl_fs_open flags; 0 opens an existing file for reading. */
-#define SL_OPEN_WRITE 0x1u /* create or truncate, in the newest writable layer; reads stay allowed */
+#define SL_FS_OPEN_WRITE 0x1u /* create or truncate, in the newest writable layer; reads stay allowed */
 
 typedef struct sl_file_info {
     uint64_t size;
@@ -174,7 +174,7 @@ typedef enum sl_read_context {
 } sl_read_context;
 
 typedef struct sl_read_result {
-    sl_read read;
+    sl_read_request read;
     sl_result result;
     size_t bytes_read;
     /* Time-source nanoseconds at submission and at delivery; virtual time in deterministic mode. */
@@ -184,7 +184,7 @@ typedef struct sl_read_result {
 } sl_read_result;
 
 /* Receives a completion at its delivery point. The read is released when the callback returns. */
-typedef void (*sl_read_callback)(const sl_read_result* result);
+typedef void (*sl_read_request_fn)(const sl_read_result* result);
 
 typedef struct sl_read_desc {
     sl_file file;
@@ -193,17 +193,17 @@ typedef struct sl_read_desc {
     void* buffer;
     size_t size;
     /* NULL: poll with sl_fs_read_poll and release with sl_fs_read_release. */
-    sl_read_callback callback;
+    sl_read_request_fn callback;
     void* user;
     sl_read_context context;
 } sl_read_desc;
 
 /* Queues a read. The completion is never delivered before this returns. Any thread. */
-SL_API sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read* out);
+SL_API sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read_request* out);
 /* SL_OK and the result once the completion has been delivered; SL_ERROR_BUSY before. Any thread. */
-SL_API sl_result sl_fs_read_poll(sl_read read, sl_read_result* result);
+SL_API sl_result sl_fs_read_poll(sl_read_request read, sl_read_result* result);
 /* Releases a delivered read without a callback. SL_ERROR_BUSY before delivery. Any thread. */
-SL_API sl_result sl_fs_read_release(sl_read read);
+SL_API sl_result sl_fs_read_release(sl_read_request read);
 
 /* ---- Save store ----
 
@@ -247,8 +247,8 @@ typedef struct sl_save_schema {
 #define SL_SAVE_STORE_NO_BACKUPS 0x2u /* keep no backups */
 
 #define SL_SAVE_MAX_BACKUPS 16
-#define SL_SAVE_MAX_NAME 64    /* save names: 1 to 64 characters of a-z, 0-9, '_' and '-' */
-#define SL_SAVE_MAX_SECTION 63 /* section ids: 1 to 63 characters of a-z, 0-9, '_', '-' and '.' */
+#define SL_SAVE_NAME_MAX_LEN 64    /* save names: 1 to 64 characters of a-z, 0-9, '_' and '-' */
+#define SL_SAVE_SECTION_MAX_LEN 63 /* section ids: 1 to 63 characters of a-z, 0-9, '_', '-' and '.' */
 #define SL_SAVE_MAX_SECTIONS 1024
 
 typedef struct sl_save_store_desc {

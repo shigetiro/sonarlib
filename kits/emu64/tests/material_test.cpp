@@ -298,7 +298,7 @@ TEST_CASE("kit emu64 materials: a new blend color reaches the alpha test only wh
     sl_emu64_set_othermode_low(t.m, G_AC_THRESHOLD);
     t.draw();
     CHECK_EQ(t.combiner.alpha_test, 1);
-    CHECK_EQ(t.combiner.alpha_comp[0], SL_COMPARE_GEQUAL);
+    CHECK_EQ(t.combiner.alpha_comp[0], SL_ALPHA_COMPARE_GEQUAL);
     CHECK_EQ(t.combiner.alpha_ref[0], 0x20);
     sl_emu64_set_blend_color(t.m, 0x00000040u);
     t.draw();

@@ -350,7 +350,7 @@ TEST_CASE("a card is created from a format, over a cut-short remove's file saves
 
 TEST_CASE("a card's name is checked as the kit checks it") {
     CHECK_EQ(sl_memcard_store_valid_name("card-a"), 1);
-    const std::string longest(SL_MEMCARD_CARD_NAME_MAX, 'a');
+    const std::string longest(SL_MEMCARD_CARD_NAME_MAX_LEN, 'a');
     CHECK_EQ(longest.size(), 59u);
     CHECK_EQ(sl_memcard_store_valid_name(longest.c_str()), 1);
     CHECK_EQ(sl_memcard_store_valid_name("Card A"), 0);
@@ -680,7 +680,7 @@ TEST_CASE("a card a slot holds is busy for every change through its store") {
     Game g("store_busy", "card-a");
     Store& s = *g.files;
     REQUIRE_EQ(g.start(), SL_OK);
-    char name[SL_MEMCARD_CARD_NAME_MAX + 1];
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
     REQUIRE_EQ(sl_memcard_get_card(0, name), SL_MEMCARD_READY);
     const sl_save_store other = open_store("other");
     const Image image;

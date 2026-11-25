@@ -33,7 +33,7 @@ sl_result check_header(const uint8_t* data, uint64_t file_size, const char* impo
                        Header& out, const char** failure) {
     if (std::memcmp(data, magic, sizeof magic) != 0)
         return fail(failure, "not a package: bad magic");
-    if (sl_load_le64(data + hashed_header_size) != sl_hash64(data, hashed_header_size, 0))
+    if (sl_load_le64(data + hashed_header_size) != sl_hash_xxh3(data, hashed_header_size, 0))
         return fail(failure, "header hash differs");
     if (sl_load_le16(data + 8) > format_version)
         return fail(failure, "newer format version", SL_ERROR_VERSION_MISMATCH);
@@ -137,7 +137,7 @@ sl_result check_entries(const HostFile& file, Index& out, const char** failure) 
     std::sort(out.folded.begin(), out.folded.end(), [&](uint32_t a, uint32_t b) {
         return compare_paths(files[a].path, files[a].path_size, files[b].path, files[b].path_size, true) < 0;
     });
-    char probe[SL_FS_MAX_PATH + 1];
+    char probe[SL_FS_PATH_SIZE + 1];
     for (size_t i = 0; i < out.folded.size(); ++i) {
         const Index::File& f = files[out.folded[i]];
         if (i > 0) {
@@ -175,7 +175,7 @@ bool valid_importer_id(const char* id) {
 }
 
 bool normalized_path(const char* path, size_t size) {
-    if (size == 0 || size >= SL_FS_MAX_PATH)
+    if (size == 0 || size >= SL_FS_PATH_SIZE)
         return false;
     size_t start = 0;
     for (size_t i = 0; i <= size; ++i) {
@@ -223,7 +223,7 @@ void store_header(const Header& header, uint8_t out[header_size]) {
     sl_store_le64(out + 64, header.provenance_size);
     sl_store_le64(out + 72, header.tables_hash);
     std::memcpy(out + 80, header.importer, std::strlen(header.importer));
-    sl_store_le64(out + hashed_header_size, sl_hash64(out, hashed_header_size, 0));
+    sl_store_le64(out + hashed_header_size, sl_hash_xxh3(out, hashed_header_size, 0));
 }
 
 void store_entry(const Entry& entry, uint8_t out[entry_size]) {
@@ -257,7 +257,7 @@ sl_result read_index(const HostFile& file, const char* importer, uint32_t import
         return fail(failure, "out of memory", SL_ERROR_OUT_OF_MEMORY);
     if (!read_exact(file, header_size, out.tables.data(), out.tables.size()))
         return fail(failure, "read failed");
-    if (sl_hash64(out.tables.data(), out.tables.size(), 0) != out.header.tables_hash)
+    if (sl_hash_xxh3(out.tables.data(), out.tables.size(), 0) != out.header.tables_hash)
         return fail(failure, "tables hash differs");
     out.provenance = reinterpret_cast<const char*>(out.tables.data()) + (out.header.provenance_offset - header_size);
     result = check_entries(file, out, failure);

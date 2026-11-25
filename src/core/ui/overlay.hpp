@@ -118,7 +118,7 @@ class Overlay {
         uint32_t id = 0;
         Kind kind = Kind::items;
         uint32_t layout = 0; // Kind::layout: its index in layout_pages()
-        char title[SL_UI_MAX_TITLE] = {};
+        char title[SL_UI_TITLE_SIZE] = {};
         String lede;         // the port's, as text; empty: the kind's own
         bool hidden = false; // sl_ui_set_page_hidden
         Vector<Item> items;

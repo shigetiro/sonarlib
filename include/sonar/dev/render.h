@@ -30,7 +30,7 @@ SL_API void sl_render_set_hidden_classes(uint32_t mask);
 typedef enum sl_snap_cause {
     SL_SNAP_NONE = 0,      /* blended */
     SL_SNAP_UNMATCHED = 1, /* no id, or nothing with its id in the previous frame (a frame mesh: and its layout) */
-    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap, sl_owner_snap or SL_XF_SNAP */
+    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap, sl_owner_snap or SL_XFORM_SNAP */
     SL_SNAP_FORGET = 3,    /* sl_owner_forget on its owner */
     SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
     SL_SNAP_ALL = 5,       /* sl_frame_snap_all */

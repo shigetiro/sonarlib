@@ -22,42 +22,43 @@ constexpr uint16_t gc_button(int bit) { return SL_INPUT_CONTROL_BUTTON(bit); }
 // Gamepads by position, as the GameCube's face buttons sit: A is the bottom one, B left, X right, Y top. The
 // right shoulder is Z. Keyboards: WASD for the main stick, IJKL for the C-stick.
 constexpr sl_input_binding gc_bindings[] = {
-    bind(gc_button(SL_GC_BIT_A), pad_button(SL_INPUT_GAMEPAD_SOUTH)),
-    bind(gc_button(SL_GC_BIT_B), pad_button(SL_INPUT_GAMEPAD_WEST)),
-    bind(gc_button(SL_GC_BIT_X), pad_button(SL_INPUT_GAMEPAD_EAST)),
-    bind(gc_button(SL_GC_BIT_Y), pad_button(SL_INPUT_GAMEPAD_NORTH)),
-    bind(gc_button(SL_GC_BIT_START), pad_button(SL_INPUT_GAMEPAD_START)),
-    bind(gc_button(SL_GC_BIT_Z), pad_button(SL_INPUT_GAMEPAD_RIGHT_SHOULDER)),
-    bind(gc_button(SL_GC_BIT_UP), pad_button(SL_INPUT_GAMEPAD_DPAD_UP)),
-    bind(gc_button(SL_GC_BIT_DOWN), pad_button(SL_INPUT_GAMEPAD_DPAD_DOWN)),
-    bind(gc_button(SL_GC_BIT_LEFT), pad_button(SL_INPUT_GAMEPAD_DPAD_LEFT)),
-    bind(gc_button(SL_GC_BIT_RIGHT), pad_button(SL_INPUT_GAMEPAD_DPAD_RIGHT)),
-    bind(SL_INPUT_CONTROL_STICK(SL_GC_STICK_MAIN), pad_axis(SL_INPUT_GAMEPAD_LEFT_X),
+    bind(gc_button(SL_INPUT_GC_BIT_A), pad_button(SL_INPUT_GAMEPAD_SOUTH)),
+    bind(gc_button(SL_INPUT_GC_BIT_B), pad_button(SL_INPUT_GAMEPAD_WEST)),
+    bind(gc_button(SL_INPUT_GC_BIT_X), pad_button(SL_INPUT_GAMEPAD_EAST)),
+    bind(gc_button(SL_INPUT_GC_BIT_Y), pad_button(SL_INPUT_GAMEPAD_NORTH)),
+    bind(gc_button(SL_INPUT_GC_BIT_START), pad_button(SL_INPUT_GAMEPAD_START)),
+    bind(gc_button(SL_INPUT_GC_BIT_Z), pad_button(SL_INPUT_GAMEPAD_RIGHT_SHOULDER)),
+    bind(gc_button(SL_INPUT_GC_BIT_UP), pad_button(SL_INPUT_GAMEPAD_DPAD_UP)),
+    bind(gc_button(SL_INPUT_GC_BIT_DOWN), pad_button(SL_INPUT_GAMEPAD_DPAD_DOWN)),
+    bind(gc_button(SL_INPUT_GC_BIT_LEFT), pad_button(SL_INPUT_GAMEPAD_DPAD_LEFT)),
+    bind(gc_button(SL_INPUT_GC_BIT_RIGHT), pad_button(SL_INPUT_GAMEPAD_DPAD_RIGHT)),
+    bind(SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_MAIN), pad_axis(SL_INPUT_GAMEPAD_LEFT_X),
          pad_axis(SL_INPUT_GAMEPAD_LEFT_Y)),
-    bind(SL_INPUT_CONTROL_STICK(SL_GC_STICK_C), pad_axis(SL_INPUT_GAMEPAD_RIGHT_X), pad_axis(SL_INPUT_GAMEPAD_RIGHT_Y)),
-    bind(SL_INPUT_CONTROL_TRIGGER(SL_GC_TRIGGER_L), pad_axis(SL_INPUT_GAMEPAD_LEFT_TRIGGER)),
-    bind(SL_INPUT_CONTROL_TRIGGER(SL_GC_TRIGGER_R), pad_axis(SL_INPUT_GAMEPAD_RIGHT_TRIGGER)),
+    bind(SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_C), pad_axis(SL_INPUT_GAMEPAD_RIGHT_X),
+         pad_axis(SL_INPUT_GAMEPAD_RIGHT_Y)),
+    bind(SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_L), pad_axis(SL_INPUT_GAMEPAD_LEFT_TRIGGER)),
+    bind(SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_R), pad_axis(SL_INPUT_GAMEPAD_RIGHT_TRIGGER)),
 
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_MAIN, SL_INPUT_DIR_UP), key(SL_INPUT_KEY_W)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_MAIN, SL_INPUT_DIR_LEFT), key(SL_INPUT_KEY_A)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_MAIN, SL_INPUT_DIR_DOWN), key(SL_INPUT_KEY_S)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_MAIN, SL_INPUT_DIR_RIGHT), key(SL_INPUT_KEY_D)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_C, SL_INPUT_DIR_UP), key(SL_INPUT_KEY_I)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_C, SL_INPUT_DIR_LEFT), key(SL_INPUT_KEY_J)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_C, SL_INPUT_DIR_DOWN), key(SL_INPUT_KEY_K)),
-    bind(SL_INPUT_CONTROL_STICK_DIR(SL_GC_STICK_C, SL_INPUT_DIR_RIGHT), key(SL_INPUT_KEY_L)),
-    bind(gc_button(SL_GC_BIT_A), key(SL_INPUT_KEY_SPACE)),
-    bind(gc_button(SL_GC_BIT_B), key(SL_INPUT_KEY_LSHIFT)),
-    bind(gc_button(SL_GC_BIT_X), key(SL_INPUT_KEY_E)),
-    bind(gc_button(SL_GC_BIT_Y), key(SL_INPUT_KEY_Q)),
-    bind(gc_button(SL_GC_BIT_Z), key(SL_INPUT_KEY_R)),
-    bind(gc_button(SL_GC_BIT_START), key(SL_INPUT_KEY_RETURN)),
-    bind(gc_button(SL_GC_BIT_UP), key(SL_INPUT_KEY_UP)),
-    bind(gc_button(SL_GC_BIT_DOWN), key(SL_INPUT_KEY_DOWN)),
-    bind(gc_button(SL_GC_BIT_LEFT), key(SL_INPUT_KEY_LEFT)),
-    bind(gc_button(SL_GC_BIT_RIGHT), key(SL_INPUT_KEY_RIGHT)),
-    bind(SL_INPUT_CONTROL_TRIGGER(SL_GC_TRIGGER_L), key(SL_INPUT_KEY_1)),
-    bind(SL_INPUT_CONTROL_TRIGGER(SL_GC_TRIGGER_R), key(SL_INPUT_KEY_3)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_UP), key(SL_INPUT_KEY_W)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_LEFT), key(SL_INPUT_KEY_A)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_DOWN), key(SL_INPUT_KEY_S)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_RIGHT), key(SL_INPUT_KEY_D)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_UP), key(SL_INPUT_KEY_I)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_LEFT), key(SL_INPUT_KEY_J)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_DOWN), key(SL_INPUT_KEY_K)),
+    bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_RIGHT), key(SL_INPUT_KEY_L)),
+    bind(gc_button(SL_INPUT_GC_BIT_A), key(SL_INPUT_KEY_SPACE)),
+    bind(gc_button(SL_INPUT_GC_BIT_B), key(SL_INPUT_KEY_LSHIFT)),
+    bind(gc_button(SL_INPUT_GC_BIT_X), key(SL_INPUT_KEY_E)),
+    bind(gc_button(SL_INPUT_GC_BIT_Y), key(SL_INPUT_KEY_Q)),
+    bind(gc_button(SL_INPUT_GC_BIT_Z), key(SL_INPUT_KEY_R)),
+    bind(gc_button(SL_INPUT_GC_BIT_START), key(SL_INPUT_KEY_RETURN)),
+    bind(gc_button(SL_INPUT_GC_BIT_UP), key(SL_INPUT_KEY_UP)),
+    bind(gc_button(SL_INPUT_GC_BIT_DOWN), key(SL_INPUT_KEY_DOWN)),
+    bind(gc_button(SL_INPUT_GC_BIT_LEFT), key(SL_INPUT_KEY_LEFT)),
+    bind(gc_button(SL_INPUT_GC_BIT_RIGHT), key(SL_INPUT_KEY_RIGHT)),
+    bind(SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_L), key(SL_INPUT_KEY_1)),
+    bind(SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_R), key(SL_INPUT_KEY_3)),
 };
 static_assert(sizeof gc_bindings / sizeof gc_bindings[0] <= SL_INPUT_MAX_BINDINGS);
 
@@ -68,31 +69,36 @@ constexpr TriggerSettings default_trigger = {0.03f, 0.95f, 1.0f};
 constexpr double gc_main_radius = 0.7937125 * 127.0;
 constexpr double gc_c_radius = 0.7221375 * 127.0;
 
-constexpr uint64_t gc_buttons = SL_GC_BUTTON_LEFT | SL_GC_BUTTON_RIGHT | SL_GC_BUTTON_DOWN | SL_GC_BUTTON_UP |
-                                SL_GC_BUTTON_Z | SL_GC_BUTTON_R | SL_GC_BUTTON_L | SL_GC_BUTTON_A | SL_GC_BUTTON_B |
-                                SL_GC_BUTTON_X | SL_GC_BUTTON_Y | SL_GC_BUTTON_START;
+constexpr uint64_t gc_buttons = SL_INPUT_GC_BUTTON_LEFT | SL_INPUT_GC_BUTTON_RIGHT | SL_INPUT_GC_BUTTON_DOWN |
+                                SL_INPUT_GC_BUTTON_UP | SL_INPUT_GC_BUTTON_Z | SL_INPUT_GC_BUTTON_R |
+                                SL_INPUT_GC_BUTTON_L | SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_B |
+                                SL_INPUT_GC_BUTTON_X | SL_INPUT_GC_BUTTON_Y | SL_INPUT_GC_BUTTON_START;
 
 constexpr ButtonName gc_button_names[] = {
-    {"left", SL_GC_BIT_LEFT}, {"right", SL_GC_BIT_RIGHT}, {"down", SL_GC_BIT_DOWN}, {"up", SL_GC_BIT_UP},
-    {"z", SL_GC_BIT_Z},       {"r", SL_GC_BIT_R},         {"l", SL_GC_BIT_L},       {"a", SL_GC_BIT_A},
-    {"b", SL_GC_BIT_B},       {"x", SL_GC_BIT_X},         {"y", SL_GC_BIT_Y},       {"start", SL_GC_BIT_START},
+    {"left", SL_INPUT_GC_BIT_LEFT}, {"right", SL_INPUT_GC_BIT_RIGHT}, {"down", SL_INPUT_GC_BIT_DOWN},
+    {"up", SL_INPUT_GC_BIT_UP},     {"z", SL_INPUT_GC_BIT_Z},         {"r", SL_INPUT_GC_BIT_R},
+    {"l", SL_INPUT_GC_BIT_L},       {"a", SL_INPUT_GC_BIT_A},         {"b", SL_INPUT_GC_BIT_B},
+    {"x", SL_INPUT_GC_BIT_X},       {"y", SL_INPUT_GC_BIT_Y},         {"start", SL_INPUT_GC_BIT_START},
 };
 
-constexpr const char* gc_axis_names[SL_GC_AXIS_COUNT] = {"stick-x",    "stick-y",   "substick-x",
-                                                         "substick-y", "trigger-l", "trigger-r"};
+constexpr const char* gc_axis_names[SL_INPUT_GC_AXIS_COUNT] = {"stick-x",    "stick-y",   "substick-x",
+                                                               "substick-y", "trigger-l", "trigger-r"};
 
 constexpr ProfileDesc gamecube = {
     SL_INPUT_PROFILE_GAMECUBE,
     "GameCube",
     gc_buttons,
-    SL_GC_AXIS_COUNT,
+    SL_INPUT_GC_AXIS_COUNT,
     2,
     2,
-    {{SL_GC_AXIS_STICK_X, SL_GC_AXIS_STICK_Y, gc_main_radius, -128, 127, true},
-     {SL_GC_AXIS_SUBSTICK_X, SL_GC_AXIS_SUBSTICK_Y, gc_c_radius, -128, 127, true},
+    {{SL_INPUT_GC_AXIS_STICK_X, SL_INPUT_GC_AXIS_STICK_Y, gc_main_radius, -128, 127, true},
+     {SL_INPUT_GC_AXIS_SUBSTICK_X, SL_INPUT_GC_AXIS_SUBSTICK_Y, gc_c_radius, -128, 127, true},
      {},
      {}},
-    {{SL_GC_AXIS_TRIGGER_L, SL_GC_BIT_L, 255}, {SL_GC_AXIS_TRIGGER_R, SL_GC_BIT_R, 255}, {}, {}},
+    {{SL_INPUT_GC_AXIS_TRIGGER_L, SL_INPUT_GC_BIT_L, 255},
+     {SL_INPUT_GC_AXIS_TRIGGER_R, SL_INPUT_GC_BIT_R, 255},
+     {},
+     {}},
     {default_stick, default_stick, default_stick, default_stick},
     {default_trigger, default_trigger, default_trigger, default_trigger},
     gc_bindings,

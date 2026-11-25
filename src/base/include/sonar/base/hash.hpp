@@ -28,7 +28,7 @@ constexpr uint64_t hash_combine(uint64_t seed, uint64_t value) {
 }
 
 // XXH3 of a byte range. Any thread.
-inline uint64_t hash_bytes(const void* data, size_t size, uint64_t seed = 0) { return sl_hash64(data, size, seed); }
+inline uint64_t hash_bytes(const void* data, size_t size, uint64_t seed = 0) { return sl_hash_xxh3(data, size, seed); }
 
 template <class K>
 concept HashableInteger = std::is_integral_v<K> || std::is_enum_v<K> || std::is_pointer_v<K>;

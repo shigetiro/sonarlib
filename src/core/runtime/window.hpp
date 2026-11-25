@@ -133,7 +133,7 @@ class WindowSystem {
     // dummy driver never does.
     void fullscreen_taken(sl_window_mode mode);
 
-    sl_result set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit);
+    sl_result set_pacing(sl_window window, sl_window_pacing pacing, sl_rate frame_limit);
     // sl_window_frame_begin.
     uint64_t frame_begin(sl_window window);
     // What the GPU sink's main target, its samples, its place for the game's 2D and its post chain follow: the bound
@@ -217,7 +217,7 @@ class WindowSystem {
     // Nonzero while the overlay is shown, through the event route.
     static bool overlay_visible();
     sl_result present(sl_window window, float alpha);
-    uint32_t frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const;
+    uint32_t frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity) const;
     sl_result read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
 
     // GPU presentation. A window presents through a swapchain on a device once it has one, else through its
@@ -276,7 +276,7 @@ class WindowSystem {
         SwapchainTarget swapchain;      // set_gpu_device's
         Pacer pacer;
         uint32_t swap = 0; // set on the target; 0 before the first plan
-        sl_pacing pacing = SL_PACING_VSYNC;
+        sl_window_pacing pacing = SL_WINDOW_PACING_VSYNC;
         sl_rate frame_limit = {0, 0}; // as asked
         uint32_t display = 0;
         sl_rate refresh = {0, 0};

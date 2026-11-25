@@ -20,7 +20,7 @@ class StaticRanges; // compile.hpp
 struct Tile {
     sl_emu64_tile desc;
     uint64_t serial; // changes whenever desc does
-    // Its texels' hash, sl_hash64 of hashed_size bytes with seed 0, when its setup converted them into a buffer
+    // Its texels' hash, sl_hash_xxh3 of hashed_size bytes with seed 0, when its setup converted them into a buffer
     // kept by content; hashed_size is 0 otherwise.
     uint64_t texels_hash;
     size_t hashed_size;
@@ -174,7 +174,7 @@ void dirty_tiles(sl_emu64_textures& textures);
 
 // texconv_tile's conversion of the N64 texels at source, a row wd texels wide, from (0, 0) to (end_wd, end_ht), into
 // a buffer of size bytes kept by its content and the format, width and height GX reads it as, and its bytes' hash,
-// sl_hash64 with seed 0. nullptr when out of memory.
+// sl_hash_xxh3 with seed 0. nullptr when out of memory.
 const uint8_t* convert_texels(sl_emu64_textures& textures, uintptr_t source, uint32_t wd, uint32_t fmt, uint32_t siz,
                               uint32_t end_wd, uint32_t end_ht, uint32_t line_siz, size_t size, uint32_t format,
                               uint32_t width, uint32_t height, uint64_t& hash);

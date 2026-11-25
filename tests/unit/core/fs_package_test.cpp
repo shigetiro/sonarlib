@@ -162,8 +162,8 @@ std::string rehash(std::string bytes) {
     auto* p = reinterpret_cast<uint8_t*>(bytes.data());
     const uint64_t end = sl_load_le64(p + 56) + sl_load_le64(p + 64);
     if (end <= bytes.size())
-        sl_store_le64(p + 72, sl_hash64(p + package::header_size, end - package::header_size, 0));
-    sl_store_le64(p + 120, sl_hash64(p, 120, 0));
+        sl_store_le64(p + 72, sl_hash_xxh3(p + package::header_size, end - package::header_size, 0));
+    sl_store_le64(p + 120, sl_hash_xxh3(p, 120, 0));
     return bytes;
 }
 
@@ -471,8 +471,8 @@ TEST_CASE("a package mount refuses writes and bad descs") {
     REQUIRE_EQ(mount_package(fs, path, 0, importer, importer_version, &mount), SL_OK);
 
     sl_file file{};
-    CHECK_EQ(fs.open("game:a.bin", SL_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
-    CHECK_EQ(fs.open("game:new.bin", SL_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(fs.open("game:a.bin", SL_FS_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
+    CHECK_EQ(fs.open("game:new.bin", SL_FS_OPEN_WRITE, &file), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(fs.write_atomic("game:a.bin", "x", 1), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(fs.remove("game:a.bin"), SL_ERROR_UNSUPPORTED);
     CHECK_EQ(fs.create_directory("game:new"), SL_ERROR_UNSUPPORTED);

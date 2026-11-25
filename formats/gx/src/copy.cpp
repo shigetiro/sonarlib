@@ -57,10 +57,11 @@ sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t ef
     d.source = {static_cast<int32_t>(left), static_cast<int32_t>(top), width, height};
     d.format = static_cast<sl_copy_format>(format);
     const uint32_t pixel_format = r.bp[0x43] & 7u;
-    d.flags = SL_COPY_FILTER | (half ? SL_COPY_HALF : 0u) | (pixel_format == SL_GX_PF_Z24 ? SL_COPY_DEPTH : 0u) |
-              (pixel_format != SL_GX_PF_RGBA6_Z24 ? SL_COPY_NO_ALPHA : 0u) | ((trigger & 1u) ? SL_COPY_CLAMP_TOP : 0u) |
-              ((trigger & 2u) ? SL_COPY_CLAMP_BOTTOM : 0u) |
-              (((trigger >> 15) & (trigger >> 16) & 1u) ? SL_COPY_INTENSITY : 0u);
+    d.flags = SL_COPY_FLAG_FILTER | (half ? SL_COPY_FLAG_HALF : 0u) |
+              (pixel_format == SL_GX_PF_Z24 ? SL_COPY_FLAG_DEPTH : 0u) |
+              (pixel_format != SL_GX_PF_RGBA6_Z24 ? SL_COPY_FLAG_NO_ALPHA : 0u) |
+              ((trigger & 1u) ? SL_COPY_FLAG_CLAMP_TOP : 0u) | ((trigger & 2u) ? SL_COPY_FLAG_CLAMP_BOTTOM : 0u) |
+              (((trigger >> 15) & (trigger >> 16) & 1u) ? SL_COPY_FLAG_INTENSITY : 0u);
     const uint32_t f0 = r.bp[0x53], f1 = r.bp[0x54];
     const auto w = [](uint32_t word, uint32_t n) { return (word >> (6 * n)) & 0x3Fu; };
     d.filter[0] = static_cast<uint8_t>(w(f0, 0) + w(f0, 1));
@@ -70,9 +71,9 @@ sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t ef
     d.gamma = gammas[(trigger >> 7) & 3u];
     if ((trigger >> 11) & 1u) {
         if (((r.bp[0x41] >> 3) & 3u) != 0)
-            d.flags |= SL_COPY_CLEAR_COLOR;
+            d.flags |= SL_COPY_FLAG_CLEAR_COLOR;
         if ((r.bp[0x40] >> 4) & 1u)
-            d.flags |= SL_COPY_CLEAR_DEPTH;
+            d.flags |= SL_COPY_FLAG_CLEAR_DEPTH;
         sl_gx_clear_values(state, &d.clear_color, &d.clear_depth);
     }
 

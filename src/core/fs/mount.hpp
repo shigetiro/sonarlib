@@ -32,7 +32,7 @@ struct PackageInfo {
 class MountBackend {
   public:
     virtual ~MountBackend() = default;
-    // SL_OPEN_* flags. SL_ERROR_NOT_FOUND when the file does not exist and is not being created.
+    // SL_FS_OPEN_* flags. SL_ERROR_NOT_FOUND when the file does not exist and is not being created.
     virtual sl_result open(const char* path, uint32_t flags, BackendFile** out) = 0;
     virtual sl_result stat(const char* path, sl_file_info* info) = 0;
     virtual sl_result list(const char* path, BackendListFn fn, void* user) = 0;

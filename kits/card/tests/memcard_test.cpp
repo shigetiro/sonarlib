@@ -383,7 +383,7 @@ TEST_CASE("a file is created, written, read and found again on the card the stor
     REQUIRE_EQ(sl_memcard_get_entry(0, 0, &entry), SL_MEMCARD_READY);
     CHECK(std::memcmp(entry.game_code, game, 4) == 0);
     CHECK(std::memcmp(entry.maker_code, maker, 2) == 0);
-    CHECK(std::strncmp(reinterpret_cast<const char*>(entry.file_name), "Animal Crossing", SL_CARD_NAME_MAX) == 0);
+    CHECK(std::strncmp(reinterpret_cast<const char*>(entry.file_name), "Animal Crossing", SL_CARD_NAME_MAX_LEN) == 0);
     CHECK_EQ(entry.permissions, SL_CARD_PERM_PUBLIC);
     CHECK_EQ(entry.block_count, 2);
     CHECK_EQ(entry.first_block, 0);
@@ -1188,8 +1188,8 @@ TEST_CASE("views are checked at init") {
     REQUIRE(boot.kit_ok);
     ToyView toy;
     const sl_memcard_view view{"toy", toy_to_host, toy_to_console, &toy};
-    const std::string longest(SL_CARD_NAME_MAX, 'a');
-    const std::string too_long(SL_CARD_NAME_MAX + 1, 'a');
+    const std::string longest(SL_CARD_NAME_MAX_LEN, 'a');
+    const std::string too_long(SL_CARD_NAME_MAX_LEN + 1, 'a');
     sl_memcard_view bad = view;
     bad.prefix = "";
     CHECK_EQ(boot.start_views(&bad, 1), SL_ERROR_INVALID_ARGUMENT);
@@ -1225,7 +1225,7 @@ TEST_CASE("views are checked at init") {
     CHECK_EQ(boot.start_views(many.data(), SL_MEMCARD_MAX_VIEWS), SL_OK);
 
     // The views are copied: their prefixes need not outlive init.
-    prefixes.assign(prefixes.size(), std::string(SL_CARD_NAME_MAX, 'z'));
+    prefixes.assign(prefixes.size(), std::string(SL_CARD_NAME_MAX_LEN, 'z'));
     REQUIRE(boot.mount());
     sl_memcard_file file{};
     REQUIRE_EQ(sl_memcard_create(0, "toy15", toy_length, &file, nullptr, nullptr), SL_MEMCARD_READY);
@@ -1309,7 +1309,7 @@ struct Slots {
 
     // The slot's card, or "" for none.
     std::string card(uint32_t slot) {
-        char name[SL_MEMCARD_CARD_NAME_MAX + 1];
+        char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
         const int32_t result = sl_memcard_get_card(slot, name);
         CHECK_EQ(result, name[0] ? SL_MEMCARD_READY : SL_MEMCARD_NO_CARD);
         return name;
@@ -1462,7 +1462,7 @@ namespace {
 
 // Slot A's card at each settings change, from a watch added after the kit's.
 void see_slot_a(void* user, sl_setting) {
-    char name[SL_MEMCARD_CARD_NAME_MAX + 1];
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
     (void)sl_memcard_get_card(0, name);
     static_cast<std::vector<std::string>*>(user)->push_back(name);
 }

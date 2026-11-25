@@ -93,8 +93,8 @@ sl_material shadow_material(bool cutout) {
         stage.texcoord = 0;
         stage.channel = SL_COLOR_ZERO;
         combiner.alpha_test = 1;
-        combiner.alpha_comp[0] = SL_COMPARE_GREATER;
-        combiner.alpha_comp[1] = SL_COMPARE_ALWAYS;
+        combiner.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+        combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
         combiner.alpha_ref[0] = 127;
         combiner.alpha_op = SL_AOP_AND;
     } else {

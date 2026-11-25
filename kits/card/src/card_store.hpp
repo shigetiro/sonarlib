@@ -35,13 +35,13 @@ struct StoredFile {
     sonar::Vector<uint8_t> gci; // the entry's 64 bytes, kept encoded from `entry` when written, then the blocks
 };
 
-// A card's name: 1 to SL_MEMCARD_CARD_NAME_MAX characters of a-z, 0-9, '_' and '-', not ending in "-f" and three
+// A card's name: 1 to SL_MEMCARD_CARD_NAME_MAX_LEN characters of a-z, 0-9, '_' and '-', not ending in "-f" and three
 // digits, which reads as a file save of the card its start names (file_save_name).
 bool valid_card_name(std::string_view name);
 bool valid_mbits(uint32_t mbits);
 // The blocks a card of `size_mbits` holds files in.
 uint32_t data_blocks(uint16_t size_mbits);
-void file_save_name(const char* card, uint32_t file_no, char (&out)[SL_SAVE_MAX_NAME + 1]);
+void file_save_name(const char* card, uint32_t file_no, char (&out)[SL_SAVE_NAME_MAX_LEN + 1]);
 // The serial of a card named `card` formatted at `format_time`, in console ticks.
 void new_serial(const char* card, uint64_t format_time, uint8_t serial[32]);
 
@@ -74,7 +74,7 @@ bool read_file_save(sl_save_store store, const char* name, sl_save* save, sl_sav
 template <class File>
 bool load_file(sl_save_store store, const char* card, uint32_t file_no, uint32_t data_blocks,
                File (&files)[SL_CARD_MAX_FILES], uint32_t& used_blocks) {
-    char name[SL_SAVE_MAX_NAME + 1];
+    char name[SL_SAVE_NAME_MAX_LEN + 1];
     file_save_name(card, file_no, name);
     if (file_no >= SL_CARD_MAX_FILES) {
         SL_WARN(log_module, "%s: directory slot %u is past the card's last", name, static_cast<unsigned>(file_no));

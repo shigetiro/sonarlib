@@ -32,10 +32,10 @@ struct Records {
     }
 };
 
-// The bytes given, then sl_hash64 of them, as a list ends.
+// The bytes given, then sl_hash_xxh3 of them, as a list ends.
 std::string hashed(std::string bytes) {
     uint8_t hash[8];
-    sl_store_le64(hash, sl_hash64(bytes.data(), bytes.size(), hash_seed));
+    sl_store_le64(hash, sl_hash_xxh3(bytes.data(), bytes.size(), hash_seed));
     return bytes.append(reinterpret_cast<const char*>(hash), sizeof hash);
 }
 
@@ -91,7 +91,7 @@ TEST_CASE("the pipeline list matches its documented layout") {
     CHECK(sl_load_le32(data + 36) == 0);
     CHECK(std::memcmp(data + 40, records.first, 632) == 0);
     CHECK(std::memcmp(data + 672, records.second, 186) == 0);
-    CHECK(sl_load_le64(data + 858) == sl_hash64(data, 858, hash_seed));
+    CHECK(sl_load_le64(data + 858) == sl_hash_xxh3(data, 858, hash_seed));
 }
 
 TEST_CASE("a pipeline list of another format or layout is a version mismatch") {

@@ -68,7 +68,7 @@ class HostBackend final : public MountBackend {
 
     sl_result open(const char* path, uint32_t flags, BackendFile** out) override {
         PathBuf host;
-        const bool write = (flags & SL_OPEN_WRITE) != 0;
+        const bool write = (flags & SL_FS_OPEN_WRITE) != 0;
         sl_result result = resolve(path, write, host);
         if (result != SL_OK)
             return result;
@@ -142,10 +142,10 @@ class HostBackend final : public MountBackend {
         if (!case_insensitive_ || size == 0 || host_stat(out.c_str()).kind != HostKind::missing)
             return SL_OK;
 
-        char folded[SL_FS_MAX_PATH];
+        char folded[SL_FS_PATH_SIZE];
         for (size_t i = 0; i < size; ++i)
             folded[i] = fold_ascii(path[i]);
-        const uint64_t key = sl_hash64(folded, size, 0);
+        const uint64_t key = sl_hash_xxh3(folded, size, 0);
         if (lookup_cache(key, folded, size, out))
             return SL_OK;
 

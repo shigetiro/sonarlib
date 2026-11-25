@@ -17,7 +17,7 @@ namespace {
 
 struct Request {
     uint64_t tick;
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
 };
 
 // The boundary writes with the lock held, so a request made meanwhile waits and then sees its tick begun.
@@ -31,7 +31,7 @@ struct Requests {
 Requests requests;
 
 bool valid_path(const sl_dump_desc* desc) {
-    return desc && desc->path && desc->path[0] && std::strlen(desc->path) < SL_FS_MAX_PATH;
+    return desc && desc->path && desc->path[0] && std::strlen(desc->path) < SL_FS_PATH_SIZE;
 }
 
 } // namespace

@@ -74,7 +74,7 @@ void sl_fs_shutdown(void) {
     global_file_system().stop();
 }
 
-sl_result sl_fs_user_dir(sl_user_dir which, char* buffer, size_t capacity, size_t* length) {
+sl_result sl_fs_user_dir(sl_user_dir_kind which, char* buffer, size_t capacity, size_t* length) {
     FileSystem& fs = global_file_system();
     if (!fs.running())
         return SL_ERROR_NOT_INITIALIZED;
@@ -114,11 +114,13 @@ sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user) {
     return global_file_system().list(path, fn, user);
 }
 
-sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read* out) {
+sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read_request* out) {
     return global_file_system().read_async(desc, out);
 }
-sl_result sl_fs_read_poll(sl_read read, sl_read_result* result) { return global_file_system().read_poll(read, result); }
-sl_result sl_fs_read_release(sl_read read) { return global_file_system().read_release(read); }
+sl_result sl_fs_read_poll(sl_read_request read, sl_read_result* result) {
+    return global_file_system().read_poll(read, result);
+}
+sl_result sl_fs_read_release(sl_read_request read) { return global_file_system().read_release(read); }
 uint32_t sl_fs_dispatch(void) { return global_file_system().dispatch(); }
 
 // ---- Save store ----

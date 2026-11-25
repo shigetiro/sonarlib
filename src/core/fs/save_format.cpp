@@ -106,7 +106,7 @@ bool valid_save_name(const char* name) {
     size_t size = 0;
     for (; name[size] != '\0'; ++size) {
         const char c = name[size];
-        if (size == SL_SAVE_MAX_NAME || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+        if (size == SL_SAVE_NAME_MAX_LEN || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
             return false;
     }
     return size > 0;
@@ -117,7 +117,7 @@ bool valid_section_id(const char* id) {
         return false;
     size_t size = 0;
     for (; id[size] != '\0'; ++size) {
-        if (size == SL_SAVE_MAX_SECTION || !section_char(id[size]))
+        if (size == SL_SAVE_SECTION_MAX_LEN || !section_char(id[size]))
             return false;
     }
     return size > 0;
@@ -194,7 +194,7 @@ sl_result encode(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& 
         sl_store_le32(entry + 64, s.version);
         sl_store_le64(entry + 72, at);
         sl_store_le64(entry + 80, s.size);
-        sl_store_le64(entry + 88, sl_hash64(s.data, s.size, 0));
+        sl_store_le64(entry + 88, sl_hash_xxh3(s.data, s.size, 0));
         if (s.size)
             std::memcpy(file + at, s.data, s.size);
         at += s.size;
@@ -206,8 +206,8 @@ sl_result encode(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& 
     sl_store_le32(file + 16, static_cast<uint32_t>(entry_size));
     sl_store_le64(file + 24, end);
     sl_store_le64(file + 32, sequence);
-    sl_store_le64(file + 40, sl_hash64(file + header_size, static_cast<size_t>(table_end) - header_size, 0));
-    sl_store_le64(file + 56, sl_hash64(file, 56, 0));
+    sl_store_le64(file + 40, sl_hash_xxh3(file + header_size, static_cast<size_t>(table_end) - header_size, 0));
+    sl_store_le64(file + 56, sl_hash_xxh3(file, 56, 0));
     return SL_OK;
 }
 
@@ -216,7 +216,7 @@ sl_result decode(const uint8_t* data, size_t size, Decoded& out) {
     out.mods.clear();
     out.metadata = {};
     if (size < header_size || std::memcmp(data, magic, sizeof magic) != 0 ||
-        sl_load_le64(data + 56) != sl_hash64(data, 56, 0))
+        sl_load_le64(data + 56) != sl_hash_xxh3(data, 56, 0))
         return SL_ERROR_IO;
     if (sl_load_le16(data + 8) > format_version)
         return SL_ERROR_VERSION_MISMATCH;
@@ -226,7 +226,7 @@ sl_result decode(const uint8_t* data, size_t size, Decoded& out) {
         sl_load_le64(data + 48) != 0 || count == 0 || count > max_sections)
         return SL_ERROR_IO;
     const size_t table_end = header_size + size_t{count} * entry_size;
-    if (table_end > size || sl_load_le64(data + 40) != sl_hash64(data + header_size, table_end - header_size, 0))
+    if (table_end > size || sl_load_le64(data + 40) != sl_hash_xxh3(data + header_size, table_end - header_size, 0))
         return SL_ERROR_IO;
     out.sequence = sl_load_le64(data + 32);
     if (!out.sections.reserve(count))
@@ -258,7 +258,7 @@ sl_result decode(const uint8_t* data, size_t size, Decoded& out) {
         }
         const size_t at = static_cast<size_t>(offset);
         const size_t length = static_cast<size_t>(section_size);
-        if (sl_load_le64(entry + 88) != sl_hash64(data + at, length, 0))
+        if (sl_load_le64(entry + 88) != sl_hash_xxh3(data + at, length, 0))
             return SL_ERROR_IO;
         for (const DecodedSection& other : out.sections) {
             if (std::strcmp(other.id, id) == 0)

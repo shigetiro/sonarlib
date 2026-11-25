@@ -82,7 +82,7 @@ bool UserWalk::directory(char* path, size_t size, size_t root_size, uint32_t dep
             return false;
         const char* name = listing.chars.data() + listing.names[i];
         const size_t length = std::strlen(name);
-        if (size + 1 + length >= SL_FS_MAX_PATH)
+        if (size + 1 + length >= SL_FS_PATH_SIZE)
             continue;
         path[size] = '/';
         std::memcpy(path + size + 1, name, length + 1);
@@ -111,7 +111,7 @@ bool UserWalk::directory(char* path, size_t size, size_t root_size, uint32_t dep
 }
 
 bool UserWalk::walk(const char* root) {
-    char path[SL_FS_MAX_PATH];
+    char path[SL_FS_PATH_SIZE];
     const size_t size = std::strlen(root);
     if (size >= sizeof path)
         return true;

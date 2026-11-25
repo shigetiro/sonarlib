@@ -158,7 +158,7 @@ class SettingRules {
 
   private:
     struct Rule {
-        char key[SL_SETTINGS_MAX_KEY];
+        char key[SL_SETTINGS_KEY_SIZE];
         uint32_t flags;
         uint32_t setting; // 0 while not registered
         String note;
@@ -240,7 +240,7 @@ bool write_details(String& out, sl_setting setting, const SettingRules& rules);
 // key's second part, in order of registration.
 struct OtherSetting {
     sl_setting setting;
-    char section[SL_SETTINGS_MAX_KEY]; // the section's title; empty: the section goes on
+    char section[SL_SETTINGS_KEY_SIZE]; // the section's title; empty: the section goes on
 };
 bool list_other(Vector<OtherSetting>& out, const SettingRules& rules);
 
@@ -264,7 +264,7 @@ class StatsPage {
   private:
     void sample(StatsSource& source, sl_window window, const uint32_t* snap_counts);
 
-    sl_frame_record records_[SL_WINDOW_FRAME_RECORDS];
+    sl_window_frame_record records_[SL_WINDOW_FRAME_RECORDS];
     float plot_[SL_WINDOW_FRAME_RECORDS];
     uint32_t plot_count_ = 0;
     float worst_ = 0; // the worst interval in the graph, ms
@@ -322,7 +322,7 @@ class SavesPage {
     bool cancel();
     bool confirming() const { return pending_ != Action::none; }
     // What the last action did, for its toast, once: false when nothing is new. warn: it failed.
-    static constexpr size_t notice_size = SL_SAVE_MAX_NAME + 96;
+    static constexpr size_t notice_size = SL_SAVE_NAME_MAX_LEN + 96;
     bool take_notice(char (&out)[notice_size], bool& warn);
     // The saves' pictures: each card's <img> has the source "sl-save:<list>/<row>", made into a texture by the renderer
     // from picture(). release is how a picture's texture is let go (Rml::ReleaseTexture): drop_pictures() lets go of
@@ -336,7 +336,7 @@ class SavesPage {
     enum class Action : uint8_t { none, export_save, import_save, remove_save };
 
     struct Row {
-        char name[SL_SAVE_MAX_NAME + 1];
+        char name[SL_SAVE_NAME_MAX_LEN + 1];
         char port_id[32];
         char build[32];
         uint64_t play_time_ms;
@@ -356,20 +356,20 @@ class SavesPage {
 
     sl_save_store store_{0};
     Row rows_[max_saves];
-    Vector<uint8_t> pictures_[max_saves];       // each row's image_rgba8, copied when the list is read
-    uint32_t list_ = 0;                         // the list's number, in its pictures' sources
-    bool pictures_shown_ = false;               // a picture of this list may have a texture
+    Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
+    uint32_t list_ = 0;                   // the list's number, in its pictures' sources
+    bool pictures_shown_ = false;         // a picture of this list may have a texture
     Release release_ = nullptr;
     uint32_t row_count_ = 0;
     bool truncated_ = false;
     int selected_ = -1;
     Action pending_ = Action::none;
-    char action_name_[SL_SAVE_MAX_NAME + 1] = {};
-    char action_path_[SL_FS_MAX_PATH] = {};
-    char export_path_[SL_FS_MAX_PATH] = {};
-    char import_name_[SL_SAVE_MAX_NAME + 1] = {};
-    char import_path_[SL_FS_MAX_PATH] = {};
-    char status_[SL_FS_MAX_PATH + 128] = {};
+    char action_name_[SL_SAVE_NAME_MAX_LEN + 1] = {};
+    char action_path_[SL_FS_PATH_SIZE] = {};
+    char export_path_[SL_FS_PATH_SIZE] = {};
+    char import_name_[SL_SAVE_NAME_MAX_LEN + 1] = {};
+    char import_path_[SL_FS_PATH_SIZE] = {};
+    char status_[SL_FS_PATH_SIZE + 128] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
 };

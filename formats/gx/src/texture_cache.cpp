@@ -97,7 +97,7 @@ void sl_gx_texture_cache_destroy(sl_gx_texture_cache* cache) {
 namespace {
 
 // The texture for count levels, as sl_gx_texture_cache_get makes it; known, when given, is the first level's texels'
-// hash, sl_hash64 of its size bytes with seed 0, which the caller has.
+// hash, sl_hash_xxh3 of its size bytes with seed 0, which the caller has.
 sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count, const uint64_t* known) {
     if (!cache || !levels || count == 0)
         return {};
@@ -136,7 +136,7 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     sl_hash_update(&state, header, sizeof header);
     uint64_t texels[SL_GX_MAX_LEVELS];
     for (uint32_t i = 0; i < n; ++i)
-        texels[i] = i == 0 && known ? *known : sl_hash64(levels[i].data, levels[i].size, 0);
+        texels[i] = i == 0 && known ? *known : sl_hash_xxh3(levels[i].data, levels[i].size, 0);
     sl_hash_update(&state, texels, sizeof texels[0] * n);
     if (first.tlut)
         sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);

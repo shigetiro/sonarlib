@@ -96,33 +96,33 @@ SCENE(copies, 0) {
     std::vector<Copy> copies;
     for (const sl_copy_format f : {SL_COPY_RGBA8, SL_COPY_RGB565, SL_COPY_RGB5A3})
         copies.push_back({a, f});
-    copies.push_back({a, SL_COPY_RGB5A3, SL_COPY_NO_ALPHA});
+    copies.push_back({a, SL_COPY_RGB5A3, SL_COPY_FLAG_NO_ALPHA});
     for (const sl_copy_format f : {SL_COPY_R4, SL_COPY_RA4, SL_COPY_RA8, SL_COPY_A8, SL_COPY_R8, SL_COPY_G8, SL_COPY_B8,
                                    SL_COPY_RG8, SL_COPY_GB8, SL_COPY_XFB})
         copies.push_back({a, f});
-    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_INTENSITY});
-    copies.push_back({a, SL_COPY_R8_1, SL_COPY_INTENSITY});
+    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_FLAG_INTENSITY});
+    copies.push_back({a, SL_COPY_R8_1, SL_COPY_FLAG_INTENSITY});
     copies.push_back({a, SL_COPY_RGBA8, 0, {0, 64, 0}, 2.2f});
-    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_FILTER, {20, 30, 10}});
-    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_FILTER, {126, 189, 126}});
-    copies.push_back({a, SL_COPY_RGB565, SL_COPY_HALF});
-    copies.push_back({rows, SL_COPY_RGBA8, SL_COPY_HALF | SL_COPY_FILTER, {16, 32, 16}});
+    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_FLAG_FILTER, {20, 30, 10}});
+    copies.push_back({a, SL_COPY_RGBA8, SL_COPY_FLAG_FILTER, {126, 189, 126}});
+    copies.push_back({a, SL_COPY_RGB565, SL_COPY_FLAG_HALF});
+    copies.push_back({rows, SL_COPY_RGBA8, SL_COPY_FLAG_HALF | SL_COPY_FLAG_FILTER, {16, 32, 16}});
     copies.push_back({rows, SL_COPY_RGBA8});
-    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FILTER, {64, 0, 0}});
-    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FILTER | SL_COPY_CLAMP_TOP, {64, 0, 0}});
-    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FILTER | SL_COPY_CLAMP_BOTTOM, {0, 0, 64}});
-    copies.push_back({depth, SL_COPY_RGBA8, SL_COPY_DEPTH});
-    copies.push_back({depth, SL_COPY_R8, SL_COPY_DEPTH | SL_COPY_HALF});
-    copies.push_back({clear, SL_COPY_RGBA8, SL_COPY_DEPTH});
-    copies.push_back({{62, 2, 16, 16}, SL_COPY_RGBA8, SL_COPY_CLEAR_COLOR, {0, 64, 0}, 0.0f, {1, 1, 0, 1}});
+    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FLAG_FILTER, {64, 0, 0}});
+    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_TOP, {64, 0, 0}});
+    copies.push_back({a_all, SL_COPY_RGBA8, SL_COPY_FLAG_FILTER | SL_COPY_FLAG_CLAMP_BOTTOM, {0, 0, 64}});
+    copies.push_back({depth, SL_COPY_RGBA8, SL_COPY_FLAG_DEPTH});
+    copies.push_back({depth, SL_COPY_R8, SL_COPY_FLAG_DEPTH | SL_COPY_FLAG_HALF});
+    copies.push_back({clear, SL_COPY_RGBA8, SL_COPY_FLAG_DEPTH});
+    copies.push_back({{62, 2, 16, 16}, SL_COPY_RGBA8, SL_COPY_FLAG_CLEAR_COLOR, {0, 64, 0}, 0.0f, {1, 1, 0, 1}});
     copies.push_back({{62, 2, 16, 16}, SL_COPY_RGBA8});
-    copies.push_back({{82, 2, 16, 16}, SL_COPY_RGBA8, SL_COPY_CLEAR_DEPTH, {0, 64, 0}, 0.0f, {0, 0, 0, 0}, 0.75f});
+    copies.push_back({{82, 2, 16, 16}, SL_COPY_RGBA8, SL_COPY_FLAG_CLEAR_DEPTH, {0, 64, 0}, 0.0f, {0, 0, 0, 0}, 0.75f});
 
     std::vector<sl_texture> textures;
     std::vector<sl_mesh> quads;
     for (size_t i = 0; i < copies.size(); ++i) {
         const Copy& c = copies[i];
-        const uint32_t shift = (c.flags & SL_COPY_HALF) ? 1 : 0;
+        const uint32_t shift = (c.flags & SL_COPY_FLAG_HALF) ? 1 : 0;
         textures.push_back(copy_target(c.source.width >> shift, c.source.height >> shift));
         quads.push_back(cell_quad(static_cast<int>(i) + 8));
     }

@@ -102,7 +102,7 @@ sl_window virtual_window(uint32_t width, uint32_t height) {
     desc.flags = SL_WINDOW_VIRTUAL;
     desc.width = width;
     desc.height = height;
-    desc.pacing = SL_PACING_IMMEDIATE;
+    desc.pacing = SL_WINDOW_PACING_IMMEDIATE;
     const sl_window window = sl_window_create(&desc);
     REQUIRE(window.id != 0);
     return window;
@@ -361,7 +361,7 @@ TEST_CASE("gpu window: a virtual window shows the main target letterboxed") {
     CHECK_PIXEL(t, 15, 23, 255, 0, 0, 255);
     CHECK_PIXEL(t, 8, 24, 0, 0, 0, 255);
 
-    sl_frame_record records[4];
+    sl_window_frame_record records[4];
     CHECK_EQ(sl_window_frame_records(wide, records, 4), 1u);
 
     // Without the sink it presents black again.
@@ -2109,7 +2109,7 @@ TEST_CASE("gpu window: copies at a followed window's box keep their size and rea
         copy.texture = whole;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         copy.texture = half;
-        copy.flags = SL_COPY_HALF;
+        copy.flags = SL_COPY_FLAG_HALF;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         copy.texture = scene.copied;
         copy.flags = 0;

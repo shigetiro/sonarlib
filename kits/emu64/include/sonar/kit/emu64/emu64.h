@@ -95,7 +95,7 @@ SL_API void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user,
 /* emu64_refresh: every program hashes its ranges again at its next use, and all static texels at their next bind. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
 SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
-/* The game's lights changed which light is where: every light the next task records snaps (SL_XF_SNAP), as lights
+/* The game's lights changed which light is where: every light the next task records snaps (SL_XFORM_SNAP), as lights
    are matched by their place in a draw's list. For a light added to the game's list or taken out of it. */
 SL_API void sl_emu64_snap_lights(sl_emu64* emu);
 

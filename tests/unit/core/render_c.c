@@ -85,7 +85,7 @@ int sl_test_render_c(void) {
                              .source = {0, 0, 64, 64},
                              .texture = target,
                              .format = SL_COPY_RA8,
-                             .flags = SL_COPY_HALF | SL_COPY_INTENSITY | SL_COPY_FILTER,
+                             .flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_FILTER,
                              .filter = {16, 32, 16}};
         ok = ok && frame && view.id == 1 && xform.id == 1 && joint.id == 2 &&
              sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_OK &&
@@ -143,7 +143,7 @@ int sl_test_render_c(void) {
     view = sl_frame_view(frame, &model_view);
     sl_mat34 world = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
     sl_xform joint = sl_xform_set(frame, 7, &world, 0);
-    sl_instance_section skip = {.flags = SL_SECTION_SKIP};
+    sl_instance_section skip = {.flags = SL_INSTANCE_SECTION_SKIP};
     sl_instance_desc instance = {.model = model, .joints = &joint, .joint_count = 1, .id = SL_ID(3, 0)};
     sl_instance_desc skipped = {.model = model, .joints = &joint, .joint_count = 1, .sections = &skip};
     ok = ok && model.id != 0 && frame && sl_frame_instance(frame, view, &instance) == SL_OK &&

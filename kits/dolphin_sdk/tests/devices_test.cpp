@@ -494,7 +494,7 @@ TEST_CASE("PADRead reads the pad kit's channels once PADInit has run; reset and 
     PADSetSpec(5);
     CHECK_EQ(PADRead(status), SL_PAD_CHAN0_BIT);
     CHECK_EQ(status[0].err, int8_t{SL_PAD_ERR_NONE});
-    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
     for (int chan = 1; chan < 4; ++chan)
         CHECK_EQ(status[chan].err, int8_t{SL_PAD_ERR_NO_CONTROLLER});
     CHECK_EQ(PADReset(SL_PAD_CHAN0_BIT), 1);
@@ -520,7 +520,7 @@ TEST_CASE("PADInit reads the view the sdk desc names") {
     CHECK_EQ(status[0].button, uint16_t{0}); // no tick has begun
     sl_input_begin_tick(200);
     PADRead(status);
-    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_GC_BUTTON_A));
+    CHECK_EQ(status[0].button, static_cast<uint16_t>(SL_INPUT_GC_BUTTON_A));
 }
 
 TEST_CASE("SI probes a connected pad's channel as a standard controller and every other channel as none") {

@@ -171,8 +171,8 @@ bool valid_combiner(const sl_combiner_desc& c) {
         c.depth_texture > SL_COMBINER_DEPTH_TEXTURE_REPLACE || c.depth_format > SL_COMBINER_DEPTH_Z24X8 ||
         c.early_depth > 1)
         return false;
-    return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_COMPARE_ALWAYS &&
-                                 c.alpha_comp[1] <= SL_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
+    return c.alpha_test == 0 || (c.alpha_test == 1 && c.alpha_comp[0] <= SL_ALPHA_COMPARE_ALWAYS &&
+                                 c.alpha_comp[1] <= SL_ALPHA_COMPARE_ALWAYS && c.alpha_op <= SL_AOP_XNOR);
 }
 
 namespace {
@@ -220,7 +220,7 @@ bool valid_references(const Frame& f, const sl_draw_desc& desc) {
 
 // Whether an instance leaves section s out.
 bool skipped(const sl_instance_desc& desc, uint32_t s) {
-    return desc.sections && (desc.sections[s].flags & SL_SECTION_SKIP);
+    return desc.sections && (desc.sections[s].flags & SL_INSTANCE_SECTION_SKIP);
 }
 
 // The draw an instance records for section s, its transforms the instance's joints before the section's joint map.
@@ -242,7 +242,7 @@ sl_draw_desc section_draw(const Model& model, uint32_t s, const sl_instance_desc
     if (!desc.sections)
         return d;
     const sl_instance_section& o = desc.sections[s];
-    if (o.flags & SL_SECTION_ORDER_INDEPENDENT)
+    if (o.flags & SL_INSTANCE_SECTION_ORDER_INDEPENDENT)
         d.flags |= SL_DRAW_ORDER_INDEPENDENT;
     if (o.mesh.id) {
         d.mesh = o.mesh;
@@ -311,24 +311,24 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
 
 uint64_t state_hash(const sl_draw_desc& d) {
     const DrawState state = draw_state(d);
-    uint64_t h = sl_hash64(&state, sizeof state, 0);
+    uint64_t h = sl_hash_xxh3(&state, sizeof state, 0);
     if (d.texture_count)
-        h = sl_hash64(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+        h = sl_hash_xxh3(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
     if (d.combiner_params)
-        h = sl_hash64(d.combiner_params, sizeof(sl_combiner_params), h);
+        h = sl_hash_xxh3(d.combiner_params, sizeof(sl_combiner_params), h);
     if (d.texture_xform_count)
-        h = sl_hash64(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
+        h = sl_hash_xxh3(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
     if (d.light_count)
-        h = sl_hash64(d.lights, sizeof(sl_light) * d.light_count, h);
+        h = sl_hash_xxh3(d.lights, sizeof(sl_light) * d.light_count, h);
     return h;
 }
 
 // A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
 // and the same textures.
 uint64_t material_hash(const sl_draw_desc& d) {
-    uint64_t h = sl_hash64(&d.material.id, sizeof d.material.id, 0);
+    uint64_t h = sl_hash_xxh3(&d.material.id, sizeof d.material.id, 0);
     if (d.texture_count)
-        h = sl_hash64(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+        h = sl_hash_xxh3(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
     return h;
 }
 
@@ -1468,7 +1468,7 @@ void Renderer::prepare(Frame& f) {
         const XformRecord& x = f.xforms[i];
         if (x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
             cause[i] = SL_SNAP_FORGET;
-        if ((x.flags & SL_XF_SNAP) || (x.id && snapped(x.id)))
+        if ((x.flags & SL_XFORM_SNAP) || (x.id && snapped(x.id)))
             cause[i] = SL_SNAP_EXPLICIT;
         if (f.snap_all)
             cause[i] = SL_SNAP_ALL;

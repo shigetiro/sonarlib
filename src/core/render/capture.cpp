@@ -572,7 +572,8 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
         out.combiner.channel_count = 0;
         std::memset(out.combiner.lighting, 0, sizeof out.combiner.lighting);
         for (uint32_t j = 0; j < 2; ++j)
-            if (out.combiner.alpha_comp[j] == SL_COMPARE_ALWAYS || out.combiner.alpha_comp[j] == SL_COMPARE_NEVER)
+            if (out.combiner.alpha_comp[j] == SL_ALPHA_COMPARE_ALWAYS ||
+                out.combiner.alpha_comp[j] == SL_ALPHA_COMPARE_NEVER)
                 out.combiner.alpha_ref[j] = 0;
 
         out.params = d.combiner_params ? *d.combiner_params : sl_combiner_params{};

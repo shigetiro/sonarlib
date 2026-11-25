@@ -12,7 +12,7 @@ SL_EXTERN_C_BEGIN
 typedef struct sl_audio_mix_stats {
     uint64_t frames;      /* output frames, one sample per channel at the output rate */
     uint64_t loud_frames; /* those with a sample at or above 1/256 of full scale */
-    uint64_t hash;        /* sl_hash64 (seed 0) of every output sample's float bits, in order, in host order */
+    uint64_t hash;        /* sl_hash_xxh3 (seed 0) of every output sample's float bits, in order, in host order */
 } sl_audio_mix_stats;
 
 /* Fills *stats, all zero when stopped; does nothing for no stats. Any thread. */

@@ -67,9 +67,9 @@ bool valid_mode(sl_window_mode mode) {
     return mode == SL_WINDOW_WINDOWED || mode == SL_WINDOW_BORDERLESS || mode == SL_WINDOW_EXCLUSIVE;
 }
 
-bool valid_pacing(sl_pacing pacing) {
-    return pacing == SL_PACING_VSYNC || pacing == SL_PACING_MAILBOX || pacing == SL_PACING_IMMEDIATE ||
-           pacing == SL_PACING_LIMITER;
+bool valid_pacing(sl_window_pacing pacing) {
+    return pacing == SL_WINDOW_PACING_VSYNC || pacing == SL_WINDOW_PACING_MAILBOX ||
+           pacing == SL_WINDOW_PACING_IMMEDIATE || pacing == SL_WINDOW_PACING_LIMITER;
 }
 
 // A limit is a rate or {0, 0}.
@@ -135,7 +135,8 @@ constexpr const char* preset = "sonar.video.preset";
 constexpr const char* mode_names[] = {"windowed", "borderless", "exclusive"};
 constexpr const char* pacing_names[] = {"vsync", "mailbox", "immediate", "limiter"};
 static_assert(SL_WINDOW_WINDOWED == 0 && SL_WINDOW_BORDERLESS == 1 && SL_WINDOW_EXCLUSIVE == 2);
-static_assert(SL_PACING_VSYNC == 0 && SL_PACING_MAILBOX == 1 && SL_PACING_IMMEDIATE == 2 && SL_PACING_LIMITER == 3);
+static_assert(SL_WINDOW_PACING_VSYNC == 0 && SL_WINDOW_PACING_MAILBOX == 1 && SL_WINDOW_PACING_IMMEDIATE == 2 &&
+              SL_WINDOW_PACING_LIMITER == 3);
 constexpr uint32_t mode_count = std::size(mode_names);
 constexpr uint32_t pacing_count = std::size(pacing_names);
 constexpr int64_t max_frame_limit = 1000;
@@ -342,7 +343,7 @@ sl_result register_int(const char* key, const char* label, const char* help, int
 
 // Registers each video setting not registered yet, so a bind after a failed one keeps what that one registered
 // and registers the rest.
-sl_result register_video_settings(sl_window_mode mode, sl_pacing pacing, int64_t frame_limit) {
+sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, int64_t frame_limit) {
     if (!sl_settings_find(video_key::mode).id) {
         const sl_result result =
             register_choice(video_key::mode, "Window mode", mode_names, mode_count, static_cast<uint32_t>(mode));
@@ -1521,7 +1522,7 @@ void WindowSystem::apply_video_pacing() {
         return;
     const int64_t hz = sl_settings_get_int(limit);
     const sl_rate rate = hz > 0 ? sl_rate{static_cast<uint32_t>(hz), 1} : sl_rate{0, 0};
-    (void)set_pacing(bound_, static_cast<sl_pacing>(sl_settings_get_choice(pacing)), rate);
+    (void)set_pacing(bound_, static_cast<sl_window_pacing>(sl_settings_get_choice(pacing)), rate);
 }
 
 void WindowSystem::apply_video_interpolation() {
@@ -1613,7 +1614,7 @@ void WindowSystem::toggle_fullscreen() {
 
 // ---- Presentation ---------------------------------------------------------------------------------------------------
 
-sl_result WindowSystem::set_pacing(sl_window window, sl_pacing pacing, sl_rate frame_limit) {
+sl_result WindowSystem::set_pacing(sl_window window, sl_window_pacing pacing, sl_rate frame_limit) {
     Window* w = windows_.get(window);
     if (!w || !valid_pacing(pacing) || !valid_limit(frame_limit))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -1712,7 +1713,7 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
     return ok ? SL_OK : SL_ERROR_IO;
 }
 
-uint32_t WindowSystem::frame_records(sl_window window, sl_frame_record* out, uint32_t capacity) const {
+uint32_t WindowSystem::frame_records(sl_window window, sl_window_frame_record* out, uint32_t capacity) const {
     const Window* w = windows_.get(window);
     return w ? w->pacer.records(out, capacity) : 0;
 }

@@ -34,8 +34,8 @@ int sl_test_legacy_fp_c(void) {
     /* psq_l and psq_st with a GQR of s16 scaled by 8, and the address d(r). */
     int16_t s16s[3] = {256, -512, 0};
     const char* r3 = (const char*)s16s;
-    const sl_ps q = sl_ps_psq_l(SL_EA(r3, 0), 0, 0x08070807u);
-    sl_ps_psq_st(SL_EA(r3, 4), q, 1, 0x08070807u);
+    const sl_ps q = sl_ps_psq_l(SL_PS_EA(r3, 0), 0, 0x08070807u);
+    sl_ps_psq_st(SL_PS_EA(r3, 4), q, 1, 0x08070807u);
     if (q.ps0 != 1.0 || q.ps1 != -2.0 || s16s[2] != 256)
         return 11;
     if (sl_int_rotlw(0x80000001u, 1) != 3u || sl_int_rlwinm(0x12345678u, 8, 28, 3) != 0x30000002u)

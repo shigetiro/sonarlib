@@ -498,7 +498,7 @@ int files(Store& s, const char* card) {
         std::printf("%3u %s %s %4u %04d-%02d-%02d %02d:%02d:%02d %s\n", static_cast<unsigned>(f.slot),
                     printable(e.game_code, 4).c_str(), printable(e.maker_code, 2).c_str(),
                     static_cast<unsigned>(e.block_count), t.year, t.month, t.day, t.hour, t.minute, t.second,
-                    printable(e.file_name, SL_CARD_NAME_MAX).c_str());
+                    printable(e.file_name, SL_CARD_NAME_MAX_LEN).c_str());
         const size_t data_size = f.gci.size() - SL_CARD_GCI_HEADER_SIZE;
         if (e.comment_address != SL_CARD_ADDRESS_NONE && e.comment_address <= data_size &&
             data_size - e.comment_address >= 64) {
@@ -736,7 +736,7 @@ int extract(Store& s, const char* card, const std::string& folder, const Args& a
                              e.path.c_str(), target.c_str());
         }
         if (target.empty()) {
-            char name[SL_CARD_GCI_NAME_MAX];
+            char name[SL_CARD_GCI_NAME_SIZE];
             sl_card_gci_file_name(&f->entry, info.encoding, name, sizeof name, nullptr);
             target = folder + "/" + name;
             for (size_t j = 0; j < targets.size(); ++j)

@@ -24,12 +24,12 @@ const XXH3_state_t* xxh_state(const sl_hash_state* state) {
 
 extern "C" {
 
-uint64_t sl_hash64(const void* data, size_t size, uint64_t seed) {
+uint64_t sl_hash_xxh3(const void* data, size_t size, uint64_t seed) {
     SL_ASSERT(data || size == 0);
     return XXH3_64bits_withSeed(data, size, seed);
 }
 
-uint64_t sl_xxh64(const void* data, size_t size, uint64_t seed) {
+uint64_t sl_hash_xxh64(const void* data, size_t size, uint64_t seed) {
     SL_ASSERT(data || size == 0);
     return XXH64(data, size, seed);
 }

@@ -46,7 +46,7 @@ sl_result decode(const ByteBuffer& file, const PipelineListHeader& header, ByteB
     const size_t size = file.size();
     if (size < fixed_size + hash_size || std::memcmp(data, magic, 4) != 0)
         return SL_ERROR_IO;
-    if (sl_load_le64(data + size - hash_size) != sl_hash64(data, size - hash_size, hash_seed))
+    if (sl_load_le64(data + size - hash_size) != sl_hash_xxh3(data, size - hash_size, hash_seed))
         return SL_ERROR_IO;
     if (sl_load_le32(data + 4) != format_version || sl_load_le32(data + 8) != header.key_version ||
         sl_load_le32(data + 12) != header.table_count)
@@ -124,7 +124,7 @@ sl_result write_pipeline_list(const char* path, const PipelineListHeader& header
             std::memcpy(records, tables[i].records, bytes);
         records += bytes;
     }
-    sl_store_le64(data + tables_end + body, sl_hash64(data, tables_end + body, hash_seed));
+    sl_store_le64(data + tables_end + body, sl_hash_xxh3(data, tables_end + body, hash_seed));
     if (const sl_result result = create_parent(path); result != SL_OK)
         return result;
     return fs::host_write_atomic(path, file.data(), file.size());

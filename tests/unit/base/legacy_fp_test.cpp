@@ -591,12 +591,12 @@ TEST_CASE("psq_l and psq_st decode a GQR's types and scales as the hardware does
     }
 }
 
-TEST_CASE("SL_EA is the address d(r)") {
+TEST_CASE("SL_PS_EA is the address d(r)") {
     float memory[4] = {1.0f, 2.0f, 3.0f, 4.0f};
     char* r3 = reinterpret_cast<char*>(memory);
-    CHECK_EQ(SL_EA(r3, 8), &memory[2]);
-    CHECK_EQ(*SL_EA(memory + 3, -4), 3.0f);
-    const sl_ps v = sl_ps_load(SL_EA(r3, 4));
+    CHECK_EQ(SL_PS_EA(r3, 8), &memory[2]);
+    CHECK_EQ(*SL_PS_EA(memory + 3, -4), 3.0f);
+    const sl_ps v = sl_ps_load(SL_PS_EA(r3, 4));
     CHECK_EQ(v.ps0, 2.0);
     CHECK_EQ(v.ps1, 3.0);
 }

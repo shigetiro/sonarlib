@@ -94,8 +94,8 @@
 #define scalbnf sl_legacy_scalbnf
 
 /* MSL's classification, which glibc also declares. */
-#define __fpclassifyf sl_legacy___fpclassifyf
-#define __fpclassifyd sl_legacy___fpclassifyd
+#define __fpclassifyf sl_legacy_fpclassifyf
+#define __fpclassifyd sl_legacy_fpclassifyd
 
 /* fdlibm's internals. */
 #define __ieee754_acos sl_legacy___ieee754_acos
@@ -189,11 +189,11 @@ float scalbnf(float x, int n);
    definition. */
 #pragma weak sl_legacy_fabs
 #pragma weak sl_legacy_sqrt
-#pragma weak sl_legacy___fpclassifyf
-#pragma weak sl_legacy___fpclassifyd
+#pragma weak sl_legacy_fpclassifyf
+#pragma weak sl_legacy_fpclassifyd
 double sl_legacy_sqrt(double x);
-int sl_legacy___fpclassifyf(float x);
-int sl_legacy___fpclassifyd(double x);
+int sl_legacy_fpclassifyf(float x);
+int sl_legacy_fpclassifyd(double x);
 #endif
 
 #ifdef __cplusplus

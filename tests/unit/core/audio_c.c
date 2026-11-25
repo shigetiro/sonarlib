@@ -40,12 +40,12 @@ int sl_test_audio_c(void) {
 
     static const uint8_t bytes[4] = {0x40, 0x00, 0xc0, 0x00}; /* 0.5, then -0.5, big-endian */
     sl_voice_source source = {
-        .format = SL_SAMPLE_PCM16_BE, .data = bytes, .size = sizeof bytes, .end = 1, .looping = 1};
+        .format = SL_VOICE_FORMAT_PCM16_BE, .data = bytes, .size = sizeof bytes, .end = 1, .looping = 1};
     sl_voice_params params = {.pitch = 1.0f, .interpolation = SL_VOICE_INTERPOLATION_NONE, .volume = {.value = 1.0f}};
     params.sends[SL_VOICE_SEND_MAIN_R].value = 1.0f;
     const sl_voice voice = sl_voice_create();
     sl_voice_source unknown_format = source;
-    unknown_format.format = (sl_sample_format)7;
+    unknown_format.format = (sl_voice_format)7;
     sl_voice_params unknown_interpolation = params;
     unknown_interpolation.interpolation = (sl_voice_interpolation)5;
     if (sl_voice_set_source(voice, &unknown_format) != SL_ERROR_INVALID_ARGUMENT ||

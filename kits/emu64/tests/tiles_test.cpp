@@ -776,7 +776,7 @@ TEST_CASE("kit emu64 tiles: a converted tile keeps its texels' hash, and binds t
     const size_t size = sl_gx_texture_size(format, d.width, d.height);
     REQUIRE(size != 0);
     CHECK_EQ(tile.hashed_size, size);
-    CHECK_EQ(tile.texels_hash, sl_hash64(d.texels, size, 0));
+    CHECK_EQ(tile.texels_hash, sl_hash_xxh3(d.texels, size, 0));
     // Bound, it is the texture the cache makes for its texels hashed again.
     sl_gx_texture level{};
     level.format = format;

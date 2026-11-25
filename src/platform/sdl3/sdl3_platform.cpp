@@ -66,8 +66,8 @@ uint64_t persistent_id(SDL_Gamepad* pad, SDL_JoystickID id) {
         tail = SDL_GetGamepadPath(pad);
     if (!tail || !*tail)
         return 0;
-    const uint64_t seed = sl_hash64(guid.data, sizeof(guid.data), 0);
-    const uint64_t hash = sl_hash64(tail, std::strlen(tail), seed);
+    const uint64_t seed = sl_hash_xxh3(guid.data, sizeof(guid.data), 0);
+    const uint64_t hash = sl_hash_xxh3(tail, std::strlen(tail), seed);
     return hash ? hash : 1;
 }
 

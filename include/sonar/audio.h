@@ -160,13 +160,13 @@ SL_API sl_result sl_audio_settings_bind(void);
 
 /* ---- Voices ---------------------------------------------------------------------------------------------- */
 
-typedef enum sl_sample_format {
-    SL_SAMPLE_DSP_ADPCM = 0, /* addresses are nibbles (sonar/adpcm.h) */
-    SL_SAMPLE_PCM16_BE = 1,  /* addresses are samples, 2 bytes each, console order */
-    SL_SAMPLE_PCM16_LE = 2,  /* host order */
-    SL_SAMPLE_PCM8 = 3,      /* addresses are bytes, signed */
-    SL_SAMPLE_FILL = 4       /* samples from the source's fill callback; no data or addresses */
-} sl_sample_format;
+typedef enum sl_voice_format {
+    SL_VOICE_FORMAT_DSP_ADPCM = 0, /* addresses are nibbles (sonar/adpcm.h) */
+    SL_VOICE_FORMAT_PCM16_BE = 1,  /* addresses are samples, 2 bytes each, console order */
+    SL_VOICE_FORMAT_PCM16_LE = 2,  /* host order */
+    SL_VOICE_FORMAT_PCM8 = 3,      /* addresses are bytes, signed */
+    SL_VOICE_FORMAT_FILL = 4       /* samples from the source's fill callback; no data or addresses */
+} sl_voice_format;
 
 /* Gives a fill voice its next `count` source samples, at most, in `samples`, and returns how many it wrote; 0 ends
    the stream, and the voice stops as one without a loop does at its end. It is asked once a frame for the samples
@@ -179,7 +179,7 @@ typedef uint32_t (*sl_voice_fill_fn)(void* user, float* samples, uint32_t count)
 /* What a voice plays. Addresses count from `data` in the format's units, as the accelerator's did, so a kit can pass
    the console's own: `data` is then the start of the ARAM arena (SL_MEM_ARENA_ARAM). */
 typedef struct sl_voice_source {
-    sl_sample_format format;
+    sl_voice_format format;
     const void* data; /* the caller's, kept until the voice gets another source or is destroyed */
     size_t size;      /* bytes; no read goes past them */
     uint32_t current; /* where it starts */
@@ -191,10 +191,10 @@ typedef struct sl_voice_source {
     int32_t stream;
     /* DSP-ADPCM: the coefficient table, the context at `current` and the context restored at `loop`. */
     int16_t coefs[16];
-    sl_dsp_adpcm_context adpcm;
-    sl_dsp_adpcm_context loop_adpcm;
-    /* SL_SAMPLE_FILL: what gives its samples, a stream that only ends, without addresses; `current` then counts the
-       samples read. Data, size, loop, end, looping and stream are not used. */
+    sl_adpcm_dsp_context adpcm;
+    sl_adpcm_dsp_context loop_adpcm;
+    /* SL_VOICE_FORMAT_FILL: what gives its samples, a stream that only ends, without addresses; `current` then counts
+       the samples read. Data, size, loop, end, looping and stream are not used. */
     sl_voice_fill_fn fill;
     void* fill_user;
 } sl_voice_source;
@@ -270,7 +270,7 @@ typedef struct sl_voice_state {
     int32_t running;            /* zero once a voice without a loop has played its end, or after sl_voice_stop */
     uint32_t current;           /* the address of the next sample it reads */
     uint32_t loops;             /* times a stream voice has looped since it got its source */
-    sl_dsp_adpcm_context adpcm; /* DSP-ADPCM: the context at `current` */
+    sl_adpcm_dsp_context adpcm; /* DSP-ADPCM: the context at `current` */
     sl_voice_ramp volume;       /* the ramps as they stand */
     sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
 } sl_voice_state;
@@ -299,7 +299,7 @@ SL_API sl_result sl_voice_set_priority(sl_voice voice, uint32_t priority);
 
 /* Replaces what it plays, from the source's `current`, with its interpolation and filter history cleared and its
    loop count at 0. SL_ERROR_INVALID_ARGUMENT for an unknown format, no data, addresses past the data or out of
-   order (current and loop after end), a DSP-ADPCM end on a frame header, or SL_SAMPLE_FILL without a fill
+   order (current and loop after end), a DSP-ADPCM end on a frame header, or SL_VOICE_FORMAT_FILL without a fill
    callback. Any thread. */
 SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
 /* Replaces its whole parameter block, ramps' values included. SL_ERROR_INVALID_ARGUMENT for a pitch that is

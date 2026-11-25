@@ -293,11 +293,11 @@ std::string nav(sl_ui_page page) { return "nav-" + std::to_string(page.id); }
 class StubStats final : public sonar::ui::StatsSource {
   public:
     uint64_t gpu_ns = 0; // each record's
-    uint32_t frame_records(sl_window, sl_frame_record* out, uint32_t capacity) override {
+    uint32_t frame_records(sl_window, sl_window_frame_record* out, uint32_t capacity) override {
         ++frame_calls;
         const uint32_t count = capacity < 3 ? capacity : 3;
         for (uint32_t i = 0; i < count; ++i) {
-            out[i] = sl_frame_record{};
+            out[i] = sl_window_frame_record{};
             out[i].index = 10 + i;
             out[i].cpu_ns = 4'000'000;
             out[i].interval_ns = i ? 16'666'667 : 0;
@@ -539,7 +539,7 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         CHECK_EQ(sl_ui_add_page(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
         sl_ui_page_desc untitled{};
         CHECK_EQ(sl_ui_add_page(&untitled, nullptr), SL_ERROR_INVALID_ARGUMENT);
-        std::string long_title(SL_UI_MAX_TITLE, 'x');
+        std::string long_title(SL_UI_TITLE_SIZE, 'x');
         sl_ui_page_desc too_long{};
         too_long.title = long_title.c_str();
         CHECK_EQ(sl_ui_add_page(&too_long, nullptr), SL_ERROR_INVALID_ARGUMENT);
@@ -2200,12 +2200,12 @@ TEST_CASE("a setting rule is refused when it is not one") {
     CHECK_EQ(sl_ui_set_setting_rule(nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule(nullptr, SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule("", SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
-    const std::string long_key(SL_SETTINGS_MAX_KEY, 'k'), key(SL_SETTINGS_MAX_KEY - 1, 'k');
+    const std::string long_key(SL_SETTINGS_KEY_SIZE, 'k'), key(SL_SETTINGS_KEY_SIZE - 1, 'k');
     CHECK_EQ(rule(long_key.c_str(), SL_UI_SETTING_HIDDEN), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule(key.c_str(), SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("port.x", 0x4), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule("port.x", SL_UI_SETTING_HIDDEN | SL_UI_SETTING_LOCKED), SL_ERROR_INVALID_ARGUMENT);
-    const std::string long_note(SL_UI_MAX_NOTE, 'n'), note(SL_UI_MAX_NOTE - 1, 'n');
+    const std::string long_note(SL_UI_NOTE_SIZE, 'n'), note(SL_UI_NOTE_SIZE - 1, 'n');
     CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, long_note.c_str()), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, ""), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(rule("port.x", SL_UI_SETTING_LOCKED, note.c_str()), SL_OK);
@@ -2310,7 +2310,7 @@ TEST_CASE("a port's stylesheet wins over sonarlib's, and one RmlUi can't read is
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sonar::fs::open_count(), opens);
     CHECK_EQ(sonar::ui_file_opens(), 0u);
-    const std::string huge(SL_UI_MAX_STYLESHEET + 1, ' ');
+    const std::string huge(SL_UI_STYLESHEET_MAX_LEN + 1, ' ');
     CHECK_EQ(sl_ui_set_stylesheet(huge.c_str()), SL_ERROR_INVALID_ARGUMENT);
     library.frame();
     CHECK_EQ(property("page-title", "font-size"), port_size);
@@ -2579,7 +2579,7 @@ TEST_CASE("a markup page is refused when it is not one") {
     CHECK_EQ(sl_ui_add_markup_page(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
     desc.write = &PortPage::write;
     CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_INVALID_ARGUMENT); // no title
-    const std::string long_title(SL_UI_MAX_TITLE, 't');
+    const std::string long_title(SL_UI_TITLE_SIZE, 't');
     desc.title = long_title.c_str();
     CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_INVALID_ARGUMENT);
     desc.title = "Port";

@@ -40,7 +40,7 @@ bool segmented(sl_setting setting, const sl_setting_info& info) {
     if (info.choice_count == 0 || info.choice_count > max_segments)
         return false;
     size_t length = 0;
-    char label[SL_SETTINGS_MAX_KEY * 2];
+    char label[SL_SETTINGS_KEY_SIZE * 2];
     for (uint32_t i = 0; i < info.choice_count; ++i) {
         choice_text(label, sizeof label, setting, i);
         length += std::strlen(label);
@@ -209,8 +209,8 @@ Stop action_stop(StopKind kind, const char* act, const char* value) {
 
 sl_result SettingRules::set(const sl_ui_setting_rule& rule) {
     constexpr uint32_t known = SL_UI_SETTING_HIDDEN | SL_UI_SETTING_LOCKED;
-    if (!rule.key || !rule.key[0] || std::strlen(rule.key) >= SL_SETTINGS_MAX_KEY || (rule.flags & ~known) ||
-        rule.flags == known || (rule.note && (!rule.note[0] || std::strlen(rule.note) >= SL_UI_MAX_NOTE)))
+    if (!rule.key || !rule.key[0] || std::strlen(rule.key) >= SL_SETTINGS_KEY_SIZE || (rule.flags & ~known) ||
+        rule.flags == known || (rule.note && (!rule.note[0] || std::strlen(rule.note) >= SL_UI_NOTE_SIZE)))
         return SL_ERROR_INVALID_ARGUMENT;
     Rule* at = nullptr;
     for (size_t i = 0; i < rules_.size(); ++i)

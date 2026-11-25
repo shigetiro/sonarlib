@@ -8,7 +8,7 @@ int sl_test_card_format_c(void);
 
 int sl_test_card_format_c(void) {
     unsigned char bytes[SL_CARD_DIR_ENTRY_SIZE];
-    char name[SL_CARD_GCI_NAME_MAX];
+    char name[SL_CARD_GCI_NAME_SIZE];
     size_t length = 0, offset = 0;
     sl_card_dir_entry entry;
     sl_card_image image;

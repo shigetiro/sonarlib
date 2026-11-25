@@ -56,7 +56,7 @@ void Hud::write(StatsSource& source, sl_window window, char* out, size_t size) {
     if (count) {
         const uint64_t last = records_[count - 1].present_ns;
         for (uint32_t i = count; i-- > 0;) {
-            const sl_frame_record& r = records_[i];
+            const sl_window_frame_record& r = records_[i];
             if (last - r.present_ns > window_ns)
                 break;
             if (r.interval_ns) {

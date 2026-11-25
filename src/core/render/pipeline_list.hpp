@@ -4,7 +4,7 @@
 // across drivers and GPUs; the drivers keep their own caches of compiled code.
 //
 // Format 2, little-endian: "SLPL", the format version, the caller's key version and the table count, then each
-// table's record size and record count (u32 each), then each table's records in order, then sl_hash64 of everything
+// table's record size and record count (u32 each), then each table's records in order, then sl_hash_xxh3 of everything
 // before it. A file that is missing, truncated, of another version or layout or with a wrong hash reads as empty: the
 // list is a cache, rebuilt as the game runs.
 #pragma once

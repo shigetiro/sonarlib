@@ -9,6 +9,7 @@
 #include <gpu/types.hpp>
 #include <platform/platform.hpp>
 
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/time.h>
 #include <sonar/runtime.h>

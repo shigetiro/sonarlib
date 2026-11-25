@@ -10,9 +10,11 @@
 #include "render/texture_convert.hpp"
 #include "render/texture_levels.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
+#include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
@@ -209,7 +211,7 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_NOT_INITIALIZED);
         CHECK(!sl_render_is_initialized());
         CHECK(!sl_frame_begin());
-        CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_render_present(1.0f), SL_ERROR_NOT_INITIALIZED);
         uint64_t gpu_ns = 1;
         CHECK_EQ(sl_render_wait_gpu(&gpu_ns), SL_ERROR_NOT_INITIALIZED);
         CHECK_EQ(gpu_ns, 0u);
@@ -443,7 +445,7 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     CHECK_EQ(s.problems, 7u);
 
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK_EQ(r.view_count, 2u);
     CHECK_EQ(r.xform_count, 4u);
     CHECK_EQ(r.draw_count, 3u);
@@ -508,7 +510,7 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     (void)sl_frame_view(f, &layer); // 9: no such target
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     // The repeated id counts once the frame is prepared, which the present waits for.
-    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
 
     const sl_render_stats s = stats();
     CHECK_EQ(s.frames_submitted, 2u);
@@ -574,12 +576,12 @@ TEST_CASE("textures are checked when they are created and released as meshes are
     CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 1u);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     for (int i = 0; i < 3; ++i) {
         f = sl_frame_begin();
         REQUIRE(f);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     CHECK_EQ(stats().pending_releases, 0u);
     CHECK_EQ(stats().textures, 5u);
@@ -628,7 +630,7 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     CHECK_EQ(s.problems, 3u);
     CHECK_EQ(s.frames_invalid, 1u);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 2u);
     // Copied at sl_frame_draw: the bindings changed since.
     REQUIRE_EQ(r.draws[0].desc.texture_count, 2u);
@@ -816,7 +818,7 @@ TEST_CASE("copies record within max_copies and refuse what GX cannot do") {
     CHECK_EQ(s.frames_invalid, 0u);
 
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.copy_count, 2u);
     CHECK_EQ(r.copies[0].format, SL_COPY_RGBA8);
     CHECK_EQ(r.copies[1].format, SL_COPY_XFB);
@@ -958,16 +960,16 @@ TEST_CASE("a frame with copies that no present shows is drawn unpresented, once"
         submit_copying(target);
         submit_copying(target);
         CHECK_EQ(drawn_unpresented(), 0u);
-        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         CHECK_EQ(drawn_unpresented(), 1u);
-        REQUIRE_EQ(sl_render_present(0.75f, nullptr), SL_OK); // the same pair again
+        REQUIRE_EQ(sl_render_present(0.75f), SL_OK); // the same pair again
         CHECK_EQ(drawn_unpresented(), 1u);
     });
     // Each frame presented: none.
     part([](sl_texture target) {
         for (uint32_t n = 0; n < 4; ++n) {
             submit_copying(target);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         CHECK_EQ(drawn_unpresented(), 0u);
     });
@@ -978,7 +980,7 @@ TEST_CASE("a frame with copies that no present shows is drawn unpresented, once"
         CHECK_EQ(drawn_unpresented(), 0u);
         submit_copying(target);
         CHECK_EQ(drawn_unpresented(), 1u);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(drawn_unpresented(), 2u);
     });
     // No copies, or only one the sink refused: nothing to draw.
@@ -986,17 +988,17 @@ TEST_CASE("a frame with copies that no present shows is drawn unpresented, once"
         const sl_texture plain = make_texture();
         for (uint32_t n = 0; n < 3; ++n)
             submit_copying(n % 2 ? plain : sl_texture{0});
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(drawn_unpresented(), 0u);
         CHECK_EQ(stats().problems, 1u); // the refused copy
     });
     // Presented as current, then replaced by two submits: its copies ran.
     part([](sl_texture target) {
         submit_copying(target);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         submit_copying(sl_texture{0});
         submit_copying(sl_texture{0});
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(drawn_unpresented(), 0u);
     });
 }
@@ -1021,7 +1023,7 @@ TEST_CASE("a game thread's dropped frames run their copies while the main thread
             std::this_thread::yield();
             continue;
         }
-        if (sl_render_present(1.0f, nullptr) != SL_OK)
+        if (sl_render_present(1.0f) != SL_OK)
             ++failures;
         presented_at = n;
     }
@@ -1298,7 +1300,7 @@ TEST_CASE("draws copy their combiner parameters, and a frame's hash covers them"
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         const uint64_t hash = sl_render_frame_hash();
         if (resolved)
-            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+            REQUIRE_EQ(sl_render_present_resolved(1.0f, resolved), SL_OK);
         return hash;
     };
     sl_combiner_params params{};
@@ -1384,7 +1386,7 @@ TEST_CASE("draws reference texture matrices among the frame's transforms, and a 
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         const uint64_t hash = sl_render_frame_hash();
         if (resolved)
-            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+            REQUIRE_EQ(sl_render_present_resolved(1.0f, resolved), SL_OK);
         return result == SL_OK ? hash : 0;
     };
     const uint32_t ids[3] = {2, 0, 1};
@@ -1470,11 +1472,11 @@ TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's vie
     record(0.0f, false);
     record(1.0f, false);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.25f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 2u);
     CHECK(same(r.xforms[1], place(0.25f, 0, 0)));
     record(3.0f, true);
-    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.25f, &r), SL_OK);
     CHECK(same(r.xforms[1], place(3.0f, 0, 0)));
     CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
 }
@@ -1538,7 +1540,7 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
             CHECK_EQ(sl_frame_submit(f), SL_OK);
         }
         sl_resolved_frame r;
-        REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
         CHECK_EQ(r.snaps[tx[0].id - 1], SL_SNAP_NONE);
         return Blended{r.xforms[tx[0].id - 1], post ? r.xforms[tx[SL_COMBINER_MAX_TEXGENS].id - 1] : sl_mat34{}};
     };
@@ -1587,9 +1589,9 @@ TEST_CASE("a texture scroll that wraps blends the short way") {
     // Presented at 0 and at 1, a wrapped scroll is its frames' own matrices.
     b = blend(one, {repeat}, false, 0.9f, 0.1f);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     CHECK_EQ(r.xforms[1].m[0][3], 0.9f);
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK_EQ(r.xforms[1].m[0][3], 0.1f);
 }
 
@@ -1619,7 +1621,7 @@ TEST_CASE("the debug log names an unexplained snap") {
     turn(0.0f);
     turn(2.0f);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 1u);
     REQUIRE_EQ(lines.lines.size(), 1u);
     char want[160];
@@ -1630,7 +1632,7 @@ TEST_CASE("the debug log names an unexplained snap") {
     // At info, nothing.
     sl_log_set_level("render", SL_LOG_INFO);
     turn(0.0f);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 1u);
     CHECK_EQ(lines.lines.size(), 1u);
     sl_log_remove_sink(sink);
@@ -1660,7 +1662,7 @@ TEST_CASE("a transform scaled to nothing turns with its pair") {
     };
     const auto halfway = [&]() {
         sl_resolved_frame r;
-        REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
         CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 0u);
         CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 0u);
         // Half its size, at the orientation it has, halfway along.
@@ -1672,7 +1674,7 @@ TEST_CASE("a transform scaled to nothing turns with its pair") {
         CHECK_NEAR(m.m[1][1], 0.5, 1e-6);
         CHECK_NEAR(m.m[0][1], 0.0, 1e-6);
         // At 0 and 1, the frames' own.
-        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
         return r.xforms[1];
     };
     pair(nothing, grown);
@@ -1685,7 +1687,7 @@ TEST_CASE("a transform scaled to nothing turns with its pair") {
     moved.m[0][3] = 6.0f;
     pair(nothing, moved);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 0u);
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
@@ -1736,7 +1738,7 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         const uint64_t hash = sl_render_frame_hash();
         if (resolved)
-            REQUIRE_EQ(sl_render_present(1.0f, resolved), SL_OK);
+            REQUIRE_EQ(sl_render_present_resolved(1.0f, resolved), SL_OK);
         return result == SL_OK ? hash : 0;
     };
     const uint32_t ids[2] = {1, 0};
@@ -1857,13 +1859,13 @@ TEST_CASE("a light blends with its transform by id, and snaps with a cut of its 
     record(0.0f, false);
     record(1.0f, false);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.25f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 2u);
     REQUIRE_EQ(r.light_count, 1u);
     CHECK_EQ(r.lights[0].xform.id, 2u);
     CHECK(same(r.xforms[1], place(0.25f, 0, 0)));
     record(3.0f, true);
-    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.25f, &r), SL_OK);
     CHECK(same(r.xforms[1], place(3.0f, 0, 0)));
     CHECK_EQ(r.snap_counts[SL_SNAP_CUT], 2u);
 }
@@ -2383,11 +2385,11 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
 
     submit_frame(kept, material, &id, &world, 1); // frame 2; frame 1 is still the presenter's previous
     CHECK_EQ(stats().pending_releases, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // holds frames 1 and 2
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // holds frames 1 and 2
     submit_frame(kept, material, &id, &world, 1);        // frame 3
     submit_frame(kept, material, &id, &world, 1);        // frame 4: the latest are 3 and 4, but 1 is still held
     CHECK_EQ(stats().pending_releases, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // lets go of 1 and 2
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // lets go of 1 and 2
     submit_frame(kept, material, &id, &world, 1);        // frame 5: its begin destroys the mesh
     CHECK_EQ(stats().pending_releases, 0u);
     CHECK_EQ(stats().meshes, 1u);
@@ -2405,7 +2407,7 @@ TEST_CASE("a released resource lives until no queued or presented frame can use 
     sl_material_release(material);
     CHECK_EQ(stats().materials, 1u);
     CHECK_EQ(stats().pending_releases, 2u);              // the material and `late`
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // lets go of 3 and 4, holds 6 and 7
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);          // lets go of 3 and 4, holds 6 and 7
     sl_frame* next = sl_frame_begin();                   // frame 8: frame 7 still draws the material
     REQUIRE(next);
     CHECK_EQ(stats().pending_releases, 1u);
@@ -2432,7 +2434,7 @@ TEST_CASE("latched at each tick, presents never decide when a released resource 
         submit_frame(kept, material, &id, &world, 1); // frame 4
         // Unlatched, this present would let go of 1 and 2, and frame 5's begin would destroy the mesh.
         if (presents)
-            REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         submit_frame(kept, material, &id, &world, 1); // frame 5
         CHECK_EQ(stats().pending_releases, 1u);
         CHECK_EQ(stats().meshes, 2u);
@@ -2441,7 +2443,7 @@ TEST_CASE("latched at each tick, presents never decide when a released resource 
         CHECK_EQ(stats().pending_releases, 0u);
         CHECK_EQ(stats().meshes, 1u);
         reused[presents] = make_mesh().id;
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(stats().problems, 0u);
     }
     CHECK_EQ(reused[0], reused[1]);
@@ -2452,7 +2454,7 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
     REQUIRE_EQ(lib.started(), SL_OK);
     const sl_mesh mesh = make_mesh();
     const sl_material material = make_material();
-    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_render_present(1.0f), SL_ERROR_NOT_FOUND);
 
     const uint64_t a = SL_ID(1, 0), b = SL_ID(2, 0), c = SL_ID(3, 0);
     const uint64_t first_ids[4] = {a, b, 0, SL_ID(4, 0)};
@@ -2461,7 +2463,7 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
 
     // One frame: nothing to blend with.
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.serial, 1u);
     CHECK_EQ(r.previous_serial, 0u);
     CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 4u);
@@ -2484,7 +2486,7 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
     // Alpha 1 is the current frame, bit for bit.
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK_EQ(r.serial, 2u);
     CHECK_EQ(r.previous_serial, 1u);
     CHECK_EQ(r.alpha, 1.0f);
@@ -2499,20 +2501,20 @@ TEST_CASE("transforms blend by identity between the two latest frames") {
     CHECK_EQ(r.snap_counts[SL_SNAP_UNMATCHED], 2u);
     CHECK_EQ(r.snap_counts[SL_SNAP_EXPLICIT], 1u);
     // Past 1 is clamped.
-    REQUIRE_EQ(sl_render_present(3.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(3.0f, &r), SL_OK);
     CHECK_EQ(r.alpha, 1.0f);
     CHECK(same(r.xforms[0], second[0]));
 
     // Alpha 0 is the previous frame, bit for bit, where matched; the snapped show the current frame.
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     CHECK(same(r.xforms[0], first[0]));
     for (uint32_t i = 1; i < 4; ++i)
         CHECK(same(r.xforms[i], second[i]));
-    REQUIRE_EQ(sl_render_present(-1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(-1.0f, &r), SL_OK);
     CHECK(same(r.xforms[0], first[0]));
 
     // Halfway: translation lerped, rotation slerped.
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     const Mat34 mid = r.xforms[0];
     CHECK_NEAR(mid.m[0][3], 1.0, 1e-6);
     CHECK_NEAR(mid.m[0][0], std::cos(pi / 6), 1e-5);
@@ -2619,7 +2621,7 @@ TEST_CASE("normal matrices are set once per transform, resolve as their transfor
 
     // Set and unset: the set one as recorded, the others their transforms' own matrices.
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE(r.normal_xforms);
     CHECK(same(r.normal_xforms[0], turned));
     CHECK(same(r.normal_xforms[1], r.xforms[1]));
@@ -2629,7 +2631,7 @@ TEST_CASE("normal matrices are set once per transform, resolve as their transfor
     const Mat34 second[3] = {place(2, 0, 0, pi / 3), place(6, 0, 0), place(10, 0, 0, pi / 4)};
     const sl_mat34* const normals[3] = {&scaled, &tilted, nullptr};
     record(second, normals, false);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE(r.normal_xforms);
     sl_mat34 mid;
     for (int i = 0; i < 3; ++i)
@@ -2639,13 +2641,13 @@ TEST_CASE("normal matrices are set once per transform, resolve as their transfor
     CHECK(same(r.normal_xforms[1], tilted));
     CHECK(same(r.normal_xforms[2], r.xforms[2])); // blended as its transform
     CHECK(!same(r.xforms[2], second[2]));
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK(same(r.normal_xforms[0], scaled));
 
     // A snapped transform does not blend, so neither does its normal matrix.
     const sl_mat34* const first_only[3] = {&turned, nullptr, nullptr};
     record(first, first_only, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE(r.normal_xforms);
     CHECK(same(r.normal_xforms[0], turned));
     CHECK(same(r.normal_xforms[1], r.xforms[1]));
@@ -2653,7 +2655,7 @@ TEST_CASE("normal matrices are set once per transform, resolve as their transfor
     // A frame that sets none resolves none, though the frame before set some.
     const sl_mat34* const none[3] = {};
     record(second, none, false);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK(!r.normal_xforms);
     CHECK_EQ(stats().problems, problems + 7);
 }
@@ -2715,7 +2717,7 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     CHECK_EQ(sl_xform_forget(7), SL_OK); // between frames: applies to the next submitted
     record(1, true, false, false);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 8u);
     // Set in the order SL_ID(7, 0), SL_ID(8, 0), SL_ID(7, 1).
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_FORGET});
@@ -2731,14 +2733,14 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
 
     // The owners' ordinals gave SL_ID(owner, n): the same ids given explicitly, in another order, match them.
     record(2, false, false, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_NONE});
     CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
 
     record(3, false, true, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ALL], 8u);
 
     // An id set twice snaps both, in the frame it repeats in and in the next.
@@ -2747,14 +2749,14 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     submit_frame(mesh, material, ids, worlds, 3);
     submit_frame(mesh, material, ids + 2, worlds + 2, 1);
     submit_frame(mesh, material, ids, worlds, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_UNMATCHED});
     submit_frame(mesh, material, ids, worlds, 3);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
     CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_DUPLICATE});
     submit_frame(mesh, material, ids, worlds, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
 }
 
@@ -2774,21 +2776,21 @@ TEST_CASE("a history gap snaps everything, and a view whose transforms mostly ju
     // Frames begun before any tick have no time, so they never gap.
     submit_frame(mesh, material, ids, still, 5);
     submit_frame(mesh, material, ids, still, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
 
     // 250 ms of simulation time between two frames still blends; a nanosecond more matches nothing.
     sonar::render_tick_boundary(1'000'000'000);
     submit_frame(mesh, material, ids, still, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
     sonar::render_tick_boundary(1'250'000'000);
     submit_frame(mesh, material, ids, still, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
     sonar::render_tick_boundary(1'500'000'001);
     submit_frame(mesh, material, ids, still, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_GAP], 5u);
     CHECK(same(r.xforms[4], still[4]));
     CHECK_EQ(r.view_count, 1u);
@@ -2797,7 +2799,7 @@ TEST_CASE("a history gap snaps everything, and a view whose transforms mostly ju
     for (uint32_t i = 0; i < 5; ++i)
         some_turned[i] = i < 2 ? turned[i] : still[i];
     submit_frame(mesh, material, ids, some_turned, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 2u);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 3u);
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
@@ -2806,14 +2808,14 @@ TEST_CASE("a history gap snaps everything, and a view whose transforms mostly ju
     submit_frame(mesh, material, ids, still, 5);
     some_turned[2] = turned[2];
     submit_frame(mesh, material, ids, some_turned, 5);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 5u);
     for (uint32_t i = 0; i < 5; ++i)
         CHECK(same(r.xforms[i], some_turned[i]));
 
     // Below four uses, even all of them jumping is not a cut.
     submit_frame(mesh, material, ids, still, 3);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 3u);
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 0u);
 }
@@ -2830,20 +2832,20 @@ TEST_CASE("a tick that submits no frame holds the latest one at alpha 1") {
     submit_frame(mesh, material, &id, &at[0], 1);
     sonar::render_tick_boundary(33'000'000);
     submit_frame(mesh, material, &id, &at[1], 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 0.5f);
     CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
 
     // The next tick began and submitted nothing (a load): blending would replay the last step every tick.
     sonar::render_tick_boundary(66'000'000);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 1.0f);
     CHECK(same(r.xforms[0], at[1]));
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
 
     // Its frame blends again.
     submit_frame(mesh, material, &id, &at[2], 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 0.5f);
     CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
 }
@@ -2863,14 +2865,14 @@ TEST_CASE("a frame begun in one tick and submitted in the next is that tick's, a
     // The game waits for the retrace with its frame begun, as Animal Crossing's does, and submits it in the next tick.
     sonar::render_tick_boundary(66'000'000);
     record_and_submit(f, mesh, material, &id, &at[1], 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 0.5f);
     CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
 
     // A tick since its submit with no frame holds it.
     sonar::render_tick_boundary(99'000'000);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.alpha, 1.0f);
     CHECK(same(r.xforms[0], at[1]));
 }
@@ -2890,7 +2892,7 @@ TEST_CASE("a frame begun before a load and submitted after it gaps from the fram
     sonar::render_tick_boundary(1'200'000'000);
     sonar::render_tick_boundary(1'300'000'000);
     record_and_submit(f, mesh, material, ids, at, 3);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_GAP], 3u);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 0u);
 }
@@ -2933,7 +2935,7 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     frame(0, SL_ID(1, 0));
     const Mat34 first[4] = {recorded[0], recorded[1], recorded[2], recorded[3]};
     frame(80 * pi / 180, SL_ID(1, 0));
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 4u);
     CHECK_NEAR(reach(r.xforms[1]), 1.0, 1e-5);
     CHECK_NEAR(reach(r.xforms[2]), 2.0, 1e-5);
@@ -2941,17 +2943,17 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     CHECK_NEAR(r.xforms[1].m[0][3], std::cos(40 * pi / 180), 1e-5); // where the turning body points
     CHECK_NEAR(r.xforms[1].m[2][3], -std::sin(40 * pi / 180), 1e-5);
     // The ends are the recorded matrices, bit for bit.
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     for (uint32_t i = 0; i < 4; ++i)
         CHECK(same(r.xforms[i], recorded[i]));
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     for (uint32_t i = 0; i < 4; ++i)
         CHECK(same(r.xforms[i], first[i]));
 
     // A 100 degree turn snaps the body and the world-space arm. The joints did not move relative to the body, so
     // they blend, and land where the snapped body puts them.
     frame(180 * pi / 180, SL_ID(1, 0));
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_ROTATION});
     CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_NONE});
@@ -2963,7 +2965,7 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     // A root with another identity: the joints blend in world space, as the copy does, and the hand's world move
     // snaps it.
     frame(260 * pi / 180, SL_ID(2, 0));
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_UNMATCHED});
     CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.snaps[2], uint8_t{SL_SNAP_DISTANCE});
@@ -3011,15 +3013,15 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     }
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 3u);
     for (uint32_t v = 0; v < 3; ++v)
         CHECK(same(r.views[v].camera, cams[1]));
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     CHECK(same(r.views[0].camera, cams[0]));
     CHECK(same(r.views[1].camera, cams[0]));
     CHECK(same(r.views[2].camera, cams[1]));
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t v = 0; v < 2; ++v) {
         Mat34 eye;
         REQUIRE(sonar::inverse_affine(Mat34(r.views[v].camera.view), eye));
@@ -3039,7 +3041,7 @@ TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     (void)sl_frame_view(f, &vd);
     sl_frame_snap_all(f);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 2u);
     CHECK(same(r.views[0].camera, cams[0]));
     CHECK(same(r.views[1].camera, cams[0]));
@@ -3064,10 +3066,10 @@ TEST_CASE("views with no id pair by place only when alike") {
     };
     sl_resolved_frame r;
     record({view(false, 0), view(true, 10), view(true, 20)});
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     // A 2D view put before the scene's: at the first two places the views are not alike, and are not paired.
     record({view(true, 30), view(false, 40), view(true, 50)});
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 3u);
     CHECK(same(r.views[0].camera, view(true, 30).camera));
     CHECK(same(r.views[1].camera, view(false, 40).camera));
@@ -3080,7 +3082,7 @@ TEST_CASE("views with no id pair by place only when alike") {
     CHECK_EQ(r.view_history[2], 1u);
     // Alike at each place, they pair and blend as before.
     record({view(true, 60), view(false, 70), view(true, 80)});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t v = 0; v < 3; ++v) {
         CHECK_NEAR(r.views[v].camera.view.m[0][3], 45.0 + 10.0 * v, 1e-4);
         CHECK_EQ(r.view_history[v], 1u);
@@ -3091,7 +3093,7 @@ TEST_CASE("views with no id pair by place only when alike") {
     sl_view_desc flat_scene = view(false, 100);
     flat_scene.camera.projection = Mat44{};
     record({other, flat_scene, view(true, 110)});
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     CHECK(same(r.views[0].camera, other.camera));
     CHECK(same(r.views[1].camera, flat_scene.camera));
     CHECK(same(r.views[2].camera, view(true, 80).camera));
@@ -3138,7 +3140,7 @@ TEST_CASE("a present's cameras blend from their pair, byte for byte as each pres
     };
     sl_resolved_frame r;
     const auto check = [&](float alpha, const sl_camera& a, const sl_camera& b) {
-        REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(alpha, &r), SL_OK);
         REQUIRE_EQ(r.view_count, 2u);
         const sl_camera expected = alpha <= 0.0f ? a : alpha >= 1.0f ? b : camera_between(a, b, alpha);
         for (uint32_t v = 0; v < 2; ++v)
@@ -3241,14 +3243,14 @@ TEST_CASE("a draw's color and combiner parameters blend through its first transf
     sl_resolved_frame r;
 
     // Alpha 1 is the current frame's draws, as recorded.
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 6u);
     CHECK(r.draw_blends == nullptr);
     CHECK(color_is(r.draws[0].desc.color, blue));
     CHECK_EQ(r.draws[1].desc.combiner_params->konst[0][0], 100);
 
     // Halfway: only a's draws blend.
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE(r.draw_blends != nullptr);
     const uint8_t blends[6] = {1, 1, 0, 0, 0, 0};
     for (uint32_t i = 0; i < 6; ++i)
@@ -3270,14 +3272,14 @@ TEST_CASE("a draw's color and combiner parameters blend through its first transf
         CHECK(color_is(r.draws[i].desc.color, blue));
 
     // Alpha 0 is the previous frame's values, bit for bit.
-    REQUIRE_EQ(sl_render_present(0.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
     REQUIRE(r.draw_blends != nullptr);
     CHECK(color_is(r.draws[0].desc.color, red));
     CHECK_EQ(std::memcmp(r.draws[1].desc.combiner_params, &from, sizeof from), 0);
 
     // The same values again: nothing blends.
     record(blue, to, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK(r.draw_blends == nullptr);
     CHECK(color_is(r.draws[0].desc.color, blue));
 }
@@ -3294,13 +3296,13 @@ TEST_CASE("each present has what the last one showed, and whether it is the same
 
     // The first present has no history: previous is current, so nothing moves.
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t i = 0; i < 5; ++i) {
         CHECK_EQ(r.xform_history[i], 0u);
         CHECK(same(r.previous_xforms[i], r.xforms[i]));
     }
     // Again on the same pair: what has an id once continues; repeated ids and transforms without one never do.
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.xform_history[0], 1u);
     CHECK_EQ(r.xform_history[1], 1u);
     for (uint32_t i = 2; i < 5; ++i)
@@ -3312,7 +3314,7 @@ TEST_CASE("each present has what the last one showed, and whether it is the same
     const uint64_t second_ids[4] = {a, b, c, 0};
     const Mat34 second[4] = {place(2, 0, 0), place(10, 0, 0, pi), place(3, 0, 0), place(6, 6, 6)};
     submit_frame(mesh, material, second_ids, second, 4);
-    REQUIRE_EQ(sl_render_present(0.25f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.25f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 4u);
     CHECK_EQ(r.snaps[1], uint8_t{SL_SNAP_ROTATION});
     CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
@@ -3323,7 +3325,7 @@ TEST_CASE("each present has what the last one showed, and whether it is the same
         CHECK(same(r.previous_xforms[i], second[i]));
     }
     // Within the pair, the snapped and the new continue from what the last present showed.
-    REQUIRE_EQ(sl_render_present(0.75f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.75f, &r), SL_OK);
     CHECK_NEAR(r.previous_xforms[0].m[0][3], 0.5, 1e-6);
     CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
     CHECK_EQ(r.xform_history[1], 1u);
@@ -3334,7 +3336,7 @@ TEST_CASE("each present has what the last one showed, and whether it is the same
     // Across the next pair, from the last present's blend.
     const Mat34 third[3] = {place(4, 0, 0), place(10, 0, 0, pi), place(3, 0, 0)};
     submit_frame(mesh, material, second_ids, third, 3);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_NEAR(r.previous_xforms[0].m[0][3], 1.5, 1e-6);
     CHECK_NEAR(r.xforms[0].m[0][3], 3.0, 1e-6);
     for (uint32_t i = 0; i < 3; ++i)
@@ -3372,11 +3374,11 @@ TEST_CASE("each present has every view's last shown camera, matched as views mat
     };
     submit(0, false);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 3u);
     for (uint32_t v = 0; v < 3; ++v)
         CHECK_EQ(r.view_history[v], 0u);
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     for (uint32_t v = 0; v < 3; ++v) {
         CHECK_EQ(r.view_history[v], 1u);
         CHECK(same(r.previous_cameras[v], cams[0]));
@@ -3384,7 +3386,7 @@ TEST_CASE("each present has every view's last shown camera, matched as views mat
 
     // Views 0 (by place) and 77 (now at 3) continue, 9 cuts, and the new one at 2 has no view there before.
     submit(1, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 4u);
     CHECK_EQ(r.view_history[0], 1u);
     CHECK_EQ(r.view_history[1], 0u);
@@ -3474,7 +3476,7 @@ TEST_CASE("frame meshes record within their caps and keep a copy of their data")
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.frame_mesh_count, 3u);
     CHECK_EQ(r.frame_meshes[0].vertex_count, 4u);
     CHECK_EQ(static_cast<const float*>(r.frame_meshes[0].vertices)[0], 0.0f);
@@ -3540,7 +3542,7 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
     CHECK_EQ(sl_xform_forget(55), SL_OK);
     record(true, false, 4);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.frame_mesh_count, 6u);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_CUT});
@@ -3557,13 +3559,13 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
 
     // The owner's ordinal gave SL_ID(55, 0): forgotten for one frame only, it matches again.
     record(false, false, 4);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t i = 0; i < 5; ++i)
         CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(r.frame_mesh_snaps[5], uint8_t{SL_SNAP_UNMATCHED});
 
     record(false, true, 4);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t i = 0; i < 6; ++i)
         CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_ALL});
 
@@ -3579,14 +3581,14 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
     const uint64_t ids[2] = {SL_ID(56, 0), SL_ID(56, 0)};
     record_ids(ids, 1);
     record_ids(ids, 2);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_DUPLICATE});
     CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_DUPLICATE});
     record_ids(ids, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_DUPLICATE});
     record_ids(ids, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
 
     // A history gap.
@@ -3594,7 +3596,7 @@ TEST_CASE("frame meshes match by id and vertex layout, and snap as transforms do
     record_ids(ids, 1);
     sonar::render_tick_boundary(1'500'000'001);
     record_ids(ids, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_GAP});
     CHECK(!r.previous_frame_meshes[0].vertices);
 }
@@ -3622,10 +3624,10 @@ TEST_CASE("a frame mesh drawn in a view detected as cut snaps with it") {
     record(0);
     record(0);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
     record(pi);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.snap_counts[SL_SNAP_AUTO_CUT], 4u);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_AUTO_CUT});
     CHECK(!r.previous_frame_meshes[0].vertices);
@@ -3671,7 +3673,7 @@ TEST_CASE("a particle set is a frame mesh whose particles each blend from their 
     CHECK_EQ(sl_frame_particles(f, set, &one, 0).id, 0u);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 2u);
-    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
 
     // 30 twice, then 0: neither has a previous record of its own.
     const sl_particle before[5] = {particle(10, 1), particle(20, 2), particle(0, 3), particle(30, 4), particle(30, 5)};
@@ -3680,7 +3682,7 @@ TEST_CASE("a particle set is a frame mesh whose particles each blend from their 
     CHECK_EQ(record(before, 5), hash);
     record(after, 5);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.frame_mesh_count, 1u);
     CHECK_EQ(r.frame_meshes[0].primitive, SL_PRIMITIVE_PARTICLES);
     CHECK_EQ(r.frame_meshes[0].vertex_count, 5u);
@@ -3698,14 +3700,14 @@ TEST_CASE("a particle set is a frame mesh whose particles each blend from their 
     // The set matches whatever its count, but not a mesh with its id, either way round.
     const sl_particle fewer[1] = {particle(20, 11)};
     record(fewer, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
     CHECK_EQ(previous_x(r, 0), 7.0f);
     record(nullptr, 0, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
     record(fewer, 1);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
     CHECK(!r.previous_frame_meshes[0].vertices);
 
@@ -3765,7 +3767,7 @@ TEST_CASE("the null sink checks draws of frame meshes, and a frame's hash covers
     (void)record(SL_ID(1, 0), quad_vertices, quad_indices, {}, {0, 6});
     CHECK_EQ(stats().frames_invalid, 1u);
     (void)record(SL_ID(1, 0), quad_vertices, quad_indices, sl_mesh{2}, {}); // the frame has one
-    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(stats().frames_invalid, 2u);
     CHECK_EQ(stats().problems, 2u);
 }
@@ -3839,7 +3841,7 @@ TEST_CASE("a mesh's joints are UINT8X4 of triangles, and a draw of it needs a tr
     CHECK_EQ(f->draw_ok[1], uint8_t{1});
     CHECK_EQ(f->draw_ok[2], uint8_t{1});
     CHECK_EQ(f->draw_ok[3], uint8_t{0});
-    CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(stats().problems, 3u);
     CHECK_EQ(stats().frames_invalid, 1u);
 }
@@ -3992,7 +3994,7 @@ TEST_CASE("an instance records the draws its sections give, as sl_frame_draw rec
     CHECK_EQ(stats().problems, 0u);
 
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 6u);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK(same_draw(r.draws[i], r.draws[i + 3]));
@@ -4086,7 +4088,7 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
     CHECK_EQ(stats().problems, 0u);
 
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 2 * kinds + 6);
     for (uint32_t k = 0; k < kinds; ++k)
         CHECK(same_draw(r.draws[2 * k], r.draws[2 * k + 1]));
@@ -4140,7 +4142,7 @@ TEST_CASE("instances with ids match by id, model and section, whatever order the
     // Recorded the other way round, each blends with its own previous draws.
     record({{a, red, {0}}, {b, blue, {0}}});
     record({{b, white, {0}}, {a, green, {0}}});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 6u);
     for (uint32_t s = 0; s < 3; ++s) {
         CHECK_EQ(blended(r, s), 1);
@@ -4151,29 +4153,29 @@ TEST_CASE("instances with ids match by id, model and section, whatever order the
 
     // A snapped joint snaps the draws it is first transform of, section 0's; another material blends nothing.
     record({{b, blue, {0}}, {a, red, other}}, SL_ID(1, 0));
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     const uint8_t snapped[6] = {0, 1, 1, 0, 0, 0};
     for (uint32_t d = 0; d < 6; ++d)
         CHECK_EQ(blended(r, d), snapped[d]);
 
     // An id given to two instances matches nothing, in its frame or the next.
     record({{a, white, {0}}, {a, white, {0}}, {b, white, {0}}});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 9u);
     for (uint32_t d = 0; d < 9; ++d)
         CHECK_EQ(blended(r, d), d >= 6 ? 1 : 0);
     record({{a, red, {0}}, {b, red, {0}}});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t d = 0; d < 6; ++d)
         CHECK_EQ(blended(r, d), d >= 3 ? 1 : 0);
 
     // A forgotten owner's instances match nothing.
     record({{a, white, {0}}, {b, white, {0}}});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(blended(r, 0), 1);
     CHECK_EQ(sl_xform_forget(5), SL_OK);
     record({{a, red, {0}}, {b, red, {0}}});
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t d = 0; d < 6; ++d)
         CHECK_EQ(blended(r, d), d >= 3 ? 1 : 0);
     CHECK_EQ(stats().problems, 0u);
@@ -4229,7 +4231,7 @@ TEST_CASE("an instance's id 0 is SL_ID(owner, n) with its own count, and outside
     // took: given those ids outside it, in the other order, each blends with its own.
     record({{0, red}, {0, blue}}, true);
     record({{SL_ID(9, 1), white}, {SL_ID(9, 0), green}}, false);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 6u);
     for (uint32_t s = 0; s < 3; ++s) {
         CHECK_EQ(blended(r, s), 1);
@@ -4241,7 +4243,7 @@ TEST_CASE("an instance's id 0 is SL_ID(owner, n) with its own count, and outside
     // draw recorded first takes section 0's place among joint 0's draws.
     record({{0, red}}, false);
     record({{0, white}}, false, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 4u);
     const uint8_t plain[4] = {1, 0, 1, 1};
     for (uint32_t d = 0; d < 4; ++d)
@@ -4252,7 +4254,7 @@ TEST_CASE("an instance's id 0 is SL_ID(owner, n) with its own count, and outside
     // The draws of an instance with an id are left out of that: a plain draw after one blends with nothing.
     record({{SL_ID(4, 0), red}}, false);
     record({{SL_ID(4, 0), white}}, false, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     const uint8_t apart[4] = {0, 1, 1, 1};
     for (uint32_t d = 0; d < 4; ++d)
         CHECK_EQ(blended(r, d), apart[d]);
@@ -4307,7 +4309,7 @@ TEST_CASE("sl_owner_snap snaps the owner's transforms, frame meshes and instance
     // Without the snap everything matches: the transforms and the frame mesh blend, and so do the instance's draws.
     record(0, red, false);
     record(1, white, false);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 6u);
     REQUIRE_EQ(r.draw_count, 7u);
     REQUIRE_EQ(r.frame_mesh_count, 1u);
@@ -4319,7 +4321,7 @@ TEST_CASE("sl_owner_snap snaps the owner's transforms, frame meshes and instance
 
     // Owner 9 snapped after its first transform was set: all it has shows this frame, owner 10's still blends.
     record(2, red, true);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK_EQ(r.snaps[i], uint8_t{SL_SNAP_NONE}); // the instance's joints, owner 1's
     CHECK_EQ(r.snaps[3], uint8_t{SL_SNAP_EXPLICIT});
@@ -4391,7 +4393,7 @@ TEST_CASE("the snap distance applies only to transforms that place a draw") {
     record(0);
     record(1);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 6u);
     const uint8_t causes[6] = {SL_SNAP_NONE,     SL_SNAP_NONE,     SL_SNAP_NONE,
                                SL_SNAP_DISTANCE, SL_SNAP_DISTANCE, SL_SNAP_NONE};
@@ -4435,7 +4437,7 @@ TEST_CASE("the snap distance applies only in perspective views") {
     record(0);
     record(1);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, 3u);
     CHECK_EQ(r.snaps[0], SL_SNAP_NONE);
     CHECK_EQ(r.snaps[1], SL_SNAP_DISTANCE);
@@ -4472,7 +4474,7 @@ TEST_CASE("an orthographic view cuts by turns alone") {
     record(0, 0);
     record(1, 0);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, count);
     for (uint32_t i = 0; i < count; ++i) {
         CHECK_EQ(r.snaps[i], SL_SNAP_NONE);
@@ -4480,7 +4482,7 @@ TEST_CASE("an orthographic view cuts by turns alone") {
     }
     // All of them turning past 90 degrees in a frame: a cut nobody marked.
     record(1, 2.0f);
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     REQUIRE_EQ(r.xform_count, count);
     for (uint32_t i = 0; i < count; ++i)
         CHECK_EQ(r.snaps[i], SL_SNAP_AUTO_CUT);
@@ -4604,7 +4606,7 @@ TEST_CASE("models refuse what they cannot draw, instances what sl_frame_draw ref
     CHECK_EQ(stats().problems, refusals + 2);
     CHECK_EQ(stats().overflows, 0u);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK_EQ(r.draw_count, 0u);
 }
 
@@ -4655,7 +4657,7 @@ TEST_CASE("an instance that does not fit records nothing, at each of the frame's
     CHECK_EQ(stats().problems, 0u);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     CHECK_EQ(r.draw_count, 4u);
     CHECK_EQ(r.draws[3].desc.light_count, 1u);
 }
@@ -4692,11 +4694,11 @@ TEST_CASE("models count until a released one is destroyed, within max_models") {
 
     // As the release of a mesh: frame 1 is held until the presenter lets go of it.
     submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 2
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // holds frames 1 and 2
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // holds frames 1 and 2
     submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 3
     submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 4
     CHECK_EQ(stats().models, 1u);
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK); // lets go of 1 and 2
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);          // lets go of 1 and 2
     submit_frame(fig.a, fig.material, &id, &world, 1);   // frame 5: its begin destroys the model
     CHECK_EQ(stats().models, 0u);
     CHECK_EQ(stats().pending_releases, 0u);
@@ -4934,7 +4936,7 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
     record(a, ky, oi);       // 11
     record(b, kx, oi);       // 12
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK); // which waits for the frame to be prepared
 
     REQUIRE_EQ(f->view_first[0], 0u);
     REQUIRE_EQ(f->view_first[1], 10u);
@@ -5017,7 +5019,7 @@ TEST_CASE(
     record(mc, nullptr, true, false);  // 7: one state with 2
     record(ma, &b1, false, true);      // 8
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK); // which waits for the frame to be prepared
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK); // which waits for the frame to be prepared
     CHECK_EQ(stats().problems, 0u);
 
     REQUIRE_EQ(f->view_first[1], 9u);
@@ -5273,8 +5275,8 @@ TEST_CASE("recording, submitting and presenting allocate nothing after warm-up")
         if (n % 11 == 0)
             CHECK_EQ(sl_xform_forget(4), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
-        CHECK_EQ(sl_render_present(0.25f, nullptr), SL_OK);
-        CHECK_EQ(sl_render_present(0.75f, nullptr), SL_OK);
+        CHECK_EQ(sl_render_present(0.25f), SL_OK);
+        CHECK_EQ(sl_render_present(0.75f), SL_OK);
     };
     for (uint32_t n = 0; n < 8; ++n)
         frame(n);
@@ -5319,7 +5321,7 @@ TEST_CASE("the game thread records while the main thread presents, and neither w
     while (!done.load() || last_serial < frames) {
         const float alpha = presents % 2 ? 1.0f : 0.5f;
         sl_resolved_frame r;
-        if (sl_render_present(alpha, &r) != SL_OK)
+        if (sl_render_present_resolved(alpha, &r) != SL_OK)
             continue; // nothing submitted yet
         ++presents;
         const float x = r.xforms[0].m[0][3];
@@ -5772,7 +5774,7 @@ TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
         std::memcpy(&d.anchor, &draw_anchor, sizeof draw_anchor);
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
-        CHECK_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        CHECK_EQ(sl_render_present(1.0f), SL_OK);
         const sl_render_stats s = stats();
         return Recorded{sl_render_frame_hash(), s.problems, s.frames_invalid};
     };

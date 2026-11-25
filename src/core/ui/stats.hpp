@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Where the statistics page reads its numbers. The live source reads the public APIs (window.h, render.h) and the
-// arenas' registry; tests install their own with ui_set_stats_source (ui/ui.hpp).
+// Where the statistics page reads its numbers. The live source reads the public APIs (window.h, render.h), the
+// render module's latest present and the arenas' registry; tests install their own with ui_set_stats_source
+// (ui/ui.hpp).
 #pragma once
 
-#include <sonar/render.h>
+#include <sonar/dev/render.h>
 #include <sonar/window.h>
 
 #include <cstdint>
@@ -28,6 +29,8 @@ class StatsSource {
     virtual bool target_layout(sl_target_layout& out) = 0;
     // Every registered heap, at most `capacity`; returns how many, and sets `more` when some were left out.
     virtual uint32_t heaps(HeapRow* out, uint32_t capacity, bool& more) = 0;
+    // The latest present's snap counts, by sl_snap_cause (sonar/dev/render.h); false before the first present.
+    virtual bool snap_counts(uint32_t (&out)[SL_SNAP_CAUSE_COUNT]) = 0;
 
   protected:
     ~StatsSource() = default;

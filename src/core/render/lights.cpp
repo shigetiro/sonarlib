@@ -4,6 +4,7 @@
 #include "render/texture_convert.hpp"
 
 #include <sonar/base/math.hpp>
+#include <sonar/dev/render.h>
 
 #include <algorithm>
 #include <bit>

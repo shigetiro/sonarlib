@@ -16,6 +16,7 @@
 #include "render/shadows.hpp"
 
 #include <gpu/device.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
@@ -731,7 +732,7 @@ Drawn draw_cells(const std::vector<Cell>& list, const Options& options, bool nat
                 pd.color = {1, 1, 1, 1};
                 REQUIRE_EQ(sl_frame_draw(frame, view, &pd), SL_OK);
                 REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-                REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+                REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f), SL_OK);
                 if (page == 0 && frame_index == 0)
                     out.first_present = std::chrono::steady_clock::now();
                 out.pixels.resize(out.pixels.size() + frame_bytes);
@@ -1531,7 +1532,7 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
                 REQUIRE_EQ(sl_frame_draw(frame, view, &ld), SL_OK);
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         std::vector<uint8_t> pixels(frame_bytes);
         REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
@@ -1929,7 +1930,7 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
             }
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         std::vector<uint8_t> pixels(frame_bytes);
         REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);

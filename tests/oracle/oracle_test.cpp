@@ -164,7 +164,7 @@ void check_log(const fs::path& path) {
         }
         if (sl_gxf_record(gxf, f) != SL_OK)
             std::printf("  %s: the render module refused some of the frame\n", label.c_str());
-        if (sl_frame_submit(f) != SL_OK || sl_render_present(1.0f, nullptr) != SL_OK) {
+        if (sl_frame_submit(f) != SL_OK || sl_render_present(1.0f) != SL_OK) {
             fail(format("%s: the frame did not present", label.c_str()));
             break;
         }

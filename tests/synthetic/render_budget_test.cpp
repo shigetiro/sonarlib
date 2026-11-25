@@ -15,7 +15,9 @@
 // the general one, and no pipeline is made over the timed presents, the ubershader and blocking-compile rows; and it
 // prints the presents that waited for the GPU, and how long.
 #include <sonar/base/math.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
+#include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 
@@ -191,7 +193,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         for (uint32_t n = 0; n < warm_up; ++n, ++tick) {
             place(tick, world);
             record(world, mesh, set, flags);
-            CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+            CHECK_EQ(sl_render_present(0.5f), SL_OK);
         }
         // Each present straight after its submit, so it waits for the worker almost every time; the stats tell the
         // wait apart from the present's own work.
@@ -210,7 +212,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             // The first present after a submit is the costly one: it matches the new frame against the one before.
             sl_resolved_frame out;
             start = Clock::now();
-            CHECK_EQ(sl_render_present(0.5f, &out), SL_OK);
+            CHECK_EQ(sl_render_present_resolved(0.5f, &out), SL_OK);
             const double present_ms = ms_since(start);
             CHECK_EQ(out.previous_serial + 1, out.serial);
             const sl_render_stats after = render_stats();
@@ -313,7 +315,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             const float alpha =
                 std::min(1.0f, std::chrono::duration<float>(since) / std::chrono::duration<float>(tick_period));
             const Clock::time_point start = Clock::now();
-            const sl_result r = sl_render_present(alpha, nullptr);
+            const sl_result r = sl_render_present(alpha);
             CHECK_EQ(r, SL_OK);
             present_ms[presents++] = ms_since(start);
         }

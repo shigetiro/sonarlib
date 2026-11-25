@@ -3,6 +3,7 @@
 
 #include "image.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>

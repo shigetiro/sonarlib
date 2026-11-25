@@ -3,7 +3,9 @@
 // lit and generated on the CPU by the front end, captures the same as the scene recorded natively with a lighting
 // channel and a coordinate generator for core to evaluate.
 #include <sonar/dev/gx_frontend.h>
+#include <sonar/dev/render.h>
 #include <sonar/dev/render_capture.h>
+#include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 

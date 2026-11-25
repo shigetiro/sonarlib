@@ -3,6 +3,7 @@
 
 #include <gpu/device.hpp>
 
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 

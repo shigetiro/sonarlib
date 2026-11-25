@@ -29,6 +29,7 @@
 
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/fs.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>

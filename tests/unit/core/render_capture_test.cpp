@@ -2,8 +2,10 @@
 // Frame captures through their C API (render_capture.h): what a capture holds, evaluated per vertex as the GPU sink's
 // vertex shader evaluates it, and how two captures compare. Every case runs on the null sink.
 #include <sonar/base/math.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/dev/render_capture.h>
+#include <sonar/sonar.h>
 
 #include "sl_test.hpp"
 

@@ -99,7 +99,7 @@ void frame(F&& record) {
     REQUIRE(f != nullptr);
     record(f);
     REQUIRE_EQ(sl_frame_submit(f), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 }
 
 } // namespace sonar::scenes

@@ -43,6 +43,11 @@ The first release, 0.2.0. Earlier development was not released.
   - the test, measurement and porting tools' headers moved under `sonar/dev/`: `goldens.h`, `measure.h`,
     `render_capture.h`, `dump.h`, `state.h` and `gx_frontend.h` keep their names, and `sonar/gx/dff.h` is
     `sonar/dev/gx_dff.h`.
+- `sonar/render.h` is split into `sonar/render/device.h`, `combiner.h`, `resources.h`, `frame.h` and `present.h`, and
+  includes them all. It no longer includes `sonar/sonar.h`: a caller that uses `sl_init` includes it.
+- `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
+  blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
+- `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 
@@ -54,3 +59,11 @@ The first release, 0.2.0. Earlier development was not released.
 - base's C++ headers and its internal C headers (`sonar/base/`) are no longer installed; they were never part of the
   API.
 - The `sonar/dev/` headers are not installed.
+- The render module's controls for tests, measurements and hosts without a window moved to `sonar/dev/render.h`,
+  outside the stable API: `sl_render_set_samples`, `specialized_shaders`, `exact_materials`, `texture_packs`,
+  `mipmaps`, `anisotropy`, `lod_bias`, `bloom`, `ambient_occlusion`, `lighting`, `shadows`, `shader_wait`, `scale`,
+  `draw_scale`, `dynamic_resolution`, `aspect`, `ui_scale`, `post` and `hidden_classes`, `sl_render_get_samples`,
+  `sl_render_read_motion`, `sl_render_wait_gpu`, `sl_resolved_frame` with its causes, and the flags
+  `SL_RENDER_MOTION_VECTORS` and `SL_RENDER_CAPTURE_FRAMES`. A port sets what they set through a window's
+  `sonar.video.*` settings (`sl_window_settings_bind`, `sonar/window.h`).
+- `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.

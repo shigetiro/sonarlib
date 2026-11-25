@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* The render module's controls for tests, measures and hosts without a window, outside the stable API: a window's
+   sonar.video.* settings are a port's way to set what these set (sl_window_settings_bind, window.h). The flags
+   sl_render_desc keeps for them, the scene's hidden classes, the blended frame a present resolves, the GPU sink's
+   settings, its motion vectors and its wait for the GPU. Not installed. */
+#ifndef SONAR_DEV_RENDER_H
+#define SONAR_DEV_RENDER_H
+
+#include <sonar/render.h>
+
+SL_EXTERN_C_BEGIN
+
+/* sl_render_desc.flags, beside the stable SL_RENDER_HASH_FRAMES. With this one the GPU sink draws motion vectors beside
+   the main target (sl_render_read_motion); without a GPU that can, it draws without them, logged. The null sink
+   ignores it. */
+#define SL_RENDER_MOTION_VECTORS 0x2u
+/* Each submitted frame is flattened into a capture (sonar/dev/render_capture.h, sl_capture_take): the module keeps a
+   copy of every mesh's vertices and indices and hashes every texture's texels at creation, and builds the capture at
+   sl_frame_submit on the game thread, which allocates. The frame hash and the sinks are the same with it and
+   without it. */
+#define SL_RENDER_CAPTURE_FRAMES 0x4u
+
+/* Hides the draws of the classes in mask, bit 1 << sl_draw_class, from the next frame submitted: every sink passes
+   them by as it does a draw it refused, while the frame's hash keeps them. Bit 0, unknown, and the bits past
+   SL_DRAW_CLASS_HUD are ignored; 0 shows every class. While a class is hidden, classes are wanted. A window's
+   sonar.video.hidden_classes, a hidden and transient setting, sets it by names: "hud,blob_shadow". Any thread. */
+SL_API void sl_render_set_hidden_classes(uint32_t mask);
+
+/* Why a transform shows the current frame unblended. */
+typedef enum sl_snap_cause {
+    SL_SNAP_NONE = 0,      /* blended */
+    SL_SNAP_UNMATCHED = 1, /* no id, or nothing with its id in the previous frame (a frame mesh: and its layout) */
+    SL_SNAP_EXPLICIT = 2,  /* sl_xform_snap, sl_owner_snap or SL_XF_SNAP */
+    SL_SNAP_FORGET = 3,    /* sl_xform_forget on its owner */
+    SL_SNAP_CUT = 4,       /* a draw in a cut view uses it */
+    SL_SNAP_ALL = 5,       /* sl_frame_snap_all */
+    SL_SNAP_DUPLICATE = 6, /* its id appears twice in one of the two frames */
+    SL_SNAP_ROTATION = 7,  /* it turned more than 90 degrees */
+    SL_SNAP_DISTANCE = 8,  /* it moved further than snap_distance allows */
+    SL_SNAP_GAP = 9,       /* more than 250 ms of simulation time passed since the previous frame */
+    SL_SNAP_AUTO_CUT = 10, /* most of a view's transforms turned or moved too far: a camera cut nobody marked */
+    SL_SNAP_CAUSE_COUNT = 11
+} sl_snap_cause;
+
+/* A draw of the current frame. desc.xforms and desc.textures point into the frame. */
+typedef struct sl_resolved_draw {
+    sl_view view;
+    sl_draw_desc desc;
+} sl_resolved_draw;
+
+/* The current frame blended with the previous one at alpha. Every pointer stays valid until the next
+   sl_render_present or sl_render_shutdown. */
+typedef struct sl_resolved_frame {
+    uint64_t serial;          /* the current frame's: submitted frames count from 1 */
+    uint64_t previous_serial; /* 0: no previous frame, so nothing blends */
+    float alpha;              /* clamped to 0 to 1; 1 once a tick has begun since the latest frame's submit */
+    uint32_t view_count;
+    const sl_view_desc* views; /* cameras blended; the rest as the current frame has it */
+    uint32_t draw_count;
+    const sl_resolved_draw* draws; /* color and combiner parameters blended; the rest as the current frame has it */
+    /* Per draw: 1 when its color or combiner parameters are blended, so differ from the current frame's; NULL when
+       no draw's are, as at alpha 1. */
+    const uint8_t* draw_blends;
+    uint32_t copy_count;
+    const sl_copy_desc* copies; /* as the current frame has them */
+    uint32_t frame_mesh_count;
+    /* The current frame's meshes (sl_frame_mesh), indexed by sl_mesh.id - 1, their data in the frame. */
+    const sl_mesh_desc* frame_meshes;
+    /* Per frame mesh: the previous frame's mesh its vertices blend from, of the same vertex count, stride and
+       attributes; one of no vertices when it shows this frame's. A particle set's has, for each particle, the
+       previous frame's record of it, or the particle itself when it does not blend. */
+    const sl_mesh_desc* previous_frame_meshes;
+    const uint8_t* frame_mesh_snaps; /* sl_snap_cause per frame mesh */
+    uint32_t xform_count;
+    const sl_mat34* xforms; /* blended, indexed by sl_xform.id - 1 */
+    const uint8_t* snaps;   /* sl_snap_cause per transform */
+    uint32_t snap_counts[SL_SNAP_CAUSE_COUNT];
+    /* For motion vectors: what the previous present showed, per transform and per view (by id, or by place when
+       the view has none). History 1: the same object, continuing. 0: no history, such as a snap, a cut, a
+       transform or view new since then, or a transform without identity; its previous is its current, so it has
+       no motion and is reactive. */
+    const sl_mat34* previous_xforms;
+    const uint8_t* xform_history;
+    const sl_camera* previous_cameras; /* indexed as views */
+    const uint8_t* view_history;
+    uint32_t light_count;
+    const sl_light_desc* lights;   /* as the current frame has them, indexed by sl_light.id - 1; xforms places them */
+    const sl_mat34* normal_xforms; /* indexed as xforms: the normal matrix set, or the transform's own matrix; NULL
+                                      when the frame sets none */
+} sl_resolved_frame;
+
+/* sl_render_present, and the blended frame it presents into out, when out is not NULL. Where the GPU blends between
+   ticks (on a device that takes SPIR-V), filling it blends every transform on the CPU as well, which
+   sl_render_present does not. Main thread. */
+SL_API sl_result sl_render_present_resolved(float alpha, sl_resolved_frame* out);
+
+/* The GPU sink's samples a pixel of the main target: the count asked for last, by sl_render_desc.samples,
+   sl_render_set_samples or a followed window's sonar.video.msaa, or fewer where the GPU cannot, 1 for none. A
+   change shows here from the sl_render_present that made it. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL samples. Any thread. */
+SL_API sl_result sl_render_get_samples(uint32_t* samples);
+/* Sets the GPU sink's samples a pixel of the main target (MSAA), 0 or 1 for one, 2, 4 or 8, as
+   sl_render_desc.samples, from the start of the next sl_render_present, as one change with the target's size: the
+   target, its clears and every pipeline that draws to it are made again at the count, so that present draws
+   wholly at the new count and the one before it wholly at the old. The target starts cleared, as after a change
+   of size; copy targets keep their texels. Where the GPU cannot draw the count it takes the most below it that
+   it can, logged once. Until that present sl_render_get_samples gives the count the target has, and a later call
+   replaces the pending one. Frames, their hashes, the pipeline list and sl_render_stats.pipelines do not change;
+   the target's pixels do, at the edges of shapes. The 2D layer, copy targets, the post chain and the overlay keep
+   one sample. The memory of the target's color and depth multiplies with the count. When the GPU cannot make the
+   target at the count, everything stays as it was and the error is logged.
+   SL_ERROR_INVALID_ARGUMENT for any other number; otherwise SL_ERROR_BUSY while the target follows a window,
+   whose sonar.video.msaa sets the count (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null
+   sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_samples(uint32_t samples);
+/* Whether the GPU sink draws each combiner material with native shaders of its own, on or off, from the next frame
+   submitted and the next present; off at sl_render_init. Off, a material's combiner, the stages and tests it sets up,
+   is drawn by one general shader that reads them for every pixel. On, the sink writes the material's choices as code, a
+   vertex and a fragment shader of its own, in the background, one pipeline for each pipeline the material's draws need,
+   and a draw takes them once each of its passes' is made, the general ones until then and when one cannot be made. Both
+   draw the same pixels; the native ones cost the GPU less, the more the larger the target. Nothing is compiled from
+   source: the library writes each shader's binary itself, in under a millisecond, and the driver compiles it. Off,
+   every draw takes the general shader again and the specialized pipelines made stay made. Frames, their hashes and
+   sl_render_stats.pipelines and draws do not change, on or off. While on, draw_calls and pipeline_binds may grow: calls
+   of two materials that shared a general pipeline take one each, and so are no longer one indirect call.
+   pipelines_specialized, pipelines_specializing, pipelines_specialized_warmed, draws_specialized and
+   draws_unspecialized count what this adds. The pipeline list keeps the specialized pipelines beside the general ones:
+   those it names are read at sl_render_init, held while the switch is off and kept in the lists written then, and made
+   in the background from the first time it is on, so a later start draws with them from its first frames; with the
+   shader wait on, that call, or the present taking a window's setting, returns once they are made. The sink holds 1024
+   specializations, a material beyond them keeping the general shader, logged once. Where the device takes no native
+   shader (any but Vulkan's SPIR-V) the call succeeds and changes nothing. SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.specialized_shaders sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on
+   the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_specialized_shaders(int on);
+/* Whether the specialized shaders compute GX's 8-bit steps exactly, on or off; on at sl_render_init. On, a native
+   shader computes each stage's 8-bit result, its wraps, the fog's 8-bit blend and the dither as GX does, and draws the
+   general shader's pixels byte for byte: the Exact tier. Off, it draws its material's stages, fog and alpha test in
+   floats from 0 to 1, as the GPU's own math does, which costs the GPU less: the Presentation tier, whose colors differ
+   from GX's by a level or two and whose alpha-tested edges move by a pixel where the alpha meets its reference. A
+   material with an indirect lookup, a compare operation, a depth texture, or a coordinate that wraps or adds the
+   previous stage's computes GX's steps either way. It decides only what the specialized shaders draw
+   (sl_render_set_specialized_shaders): a change draws by the general shader until the other choice's pipelines are
+   made, and the pipeline list keeps both. Frames, their hashes and sl_render_stats.pipelines and draws do not change.
+   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_BUSY while the target follows
+   a window, whose sonar.video.exact_materials sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the
+   null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_exact_materials(int on);
+/* Whether Dolphin's texture packs replace the game's textures, on or off; off at sl_render_init. On, a job finds the
+   packs of the game's ID (sl_init_desc.game_id) in user:textures and indexes their files, and once it is done
+   sl_texture_pack_generation turns nonzero: a texture made with an entry (sl_texture_desc.pack) is drawn with its
+   pack's file in its place, loaded off the game's thread, from the frame submitted after the load, at most 8 MiB of
+   texels a frame. The replacement is drawn at the texture's size, so frames and their hashes do not change, and
+   render-to-texture copies are never replaced. Off, or on with other packs, every texture is drawn as it is again from
+   a frame submitted after; off, the index is emptied and the generation reads 0, and with other packs a texture cache
+   gives its textures their entries again (sl_texture_set_pack). Nothing is found without a game ID or a pack of it.
+   Goldens hold packs off while they run but for a display's settings (goldens.h). SL_ERROR_BUSY while the target
+   follows a window, whose sonar.video.texture_packs sets it (sl_window_settings_bind, window.h);
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_texture_packs(int on);
+/* The textures' detail: each off at sl_render_init, and with each off nothing a frame draws changes. They change what
+   is shown, never what is simulated: frames and their hashes do not change. Goldens hold all three off while they run
+   but for a display's settings (goldens.h). Each applies from the next sl_render_present, where draws prepared before
+   are prepared again; SL_ERROR_BUSY while the target follows a window, whose sonar.video.mipmaps, anisotropy and
+   lod_bias set them (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main thread.
+
+   Generated mipmaps, on or off. On, a texture of one level that is not a copy target, has a side longer than 1 and
+   is held uncompressed in a format the device draws into (RGBA8, R8, RG8 or B5G6R5) is drawn with every level down
+   to 1 x 1, made on the GPU from its first by a linear blit each: from the frame submitted after it is made or the
+   setting turns on, at most 8 MiB of levels a frame past the first texture. A texture pack's replacement of one
+   level is given its levels on a worker, each texel the rounded mean of the four above it, RGBA8 staying RGBA8 and
+   BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept from a BC7 file. It is drawn at its file's level
+   from the frame its load is taken at, as with the setting off, and with its levels from a later frame, once they
+   are made; where the device cannot sample its file's format, with its levels from the first. A draw that minifies
+   one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
+   first level alone. A change while a pack is in use changes sl_texture_pack_generation, so its replacements load
+   again. Off, every texture is drawn as it is again. */
+SL_API sl_result sl_render_set_mipmaps(int on);
+/* Anisotropic filtering: 0 or 1 off, or 2, 4, 8 or 16 samples. On, each sampler a draw uses whose minifying or
+   magnifying filter is linear is made with both linear, its level filter linear unless the draw samples a first
+   level alone, and the device's anisotropy at that count; one with both filters nearest stays as it is.
+   SL_ERROR_INVALID_ARGUMENT for another count. */
+SL_API sl_result sl_render_set_anisotropy(uint32_t samples);
+/* A LOD bias in levels, -2 to 2, 0 at sl_render_init, a negative one sharper: added to each texture's own bias
+   (sl_sampler_desc.lod_bias) in the shader. A combiner draw whose bias then passes +-2 samples every read by its
+   gradients, as one whose own bias passes it. Kept in hundredths of a level, rounded to nearest.
+   SL_ERROR_INVALID_ARGUMENT for a bias that is not finite or is past +-2. */
+SL_API sl_result sl_render_set_lod_bias(float levels);
+/* The effects, of the Liberty tier: each off at sl_render_init, and with both off nothing a frame draws changes. They
+   are drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
+   comes after one not marked, among the frame's views of the main target the sink draws, or after the last view with no
+   such one. They read the scene view, the last view before the point that is not marked SL_VIEW_2D and whose
+   projection's w depends on the depth, and apply within its pixels; a main pass with none draws neither
+   (sl_render_stats::effects_unplaced). While one is on, the main target, sl_render_read_pixels and copies after the
+   point hold it; frames and their hashes do not change, nor does what is simulated. Goldens hold both off while they
+   run but for a display's settings (goldens.h). Each applies from the next sl_render_present; SL_ERROR_BUSY while the
+   target follows a window, whose sonar.video.bloom and sonar.video.ambient_occlusion set them (sl_window_settings_bind,
+   window.h); SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while stopped. Main thread. A device that
+   cannot make what one needs draws without it, logged once. */
+typedef enum sl_bloom {
+    SL_BLOOM_OFF = 0,
+    SL_BLOOM_SUBTLE = 1, /* sl_effects_tuning::bloom_subtle's strength */
+    SL_BLOOM_STRONG = 2, /* bloom_strong's */
+    SL_BLOOM_FAINT = 3   /* bloom_faint's, the least */
+} sl_bloom;
+/* Bloom: the bright parts of the scene, each pixel weighted by smoothstep(threshold - knee, threshold + knee) of
+   its largest channel, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer
+   side, and added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
+SL_API sl_result sl_render_set_bloom(sl_bloom bloom);
+/* Ambient occlusion, on or off: ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) from the main
+   depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene
+   view's height at every depth, blurred across and down by depth, and multiplied into the target's color. Faces
+   that meet at a shallow angle do not darken each other. Where a see-through draw, blended without writing the
+   depth, lies well in front of what it darkens, the darkening is lessened by the share of what is behind that the
+   draw's blend hides. It fades out from a share of the projection's far distance to the far distance, and never
+   darkens a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it
+   again, as a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor,
+   multisampled, a resolved copy of it draws none, logged once. */
+SL_API sl_result sl_render_set_ambient_occlusion(int on);
+
+/* sl_render_set_lighting's flags. */
+#define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
+#define SL_LIGHTING_ADDED 0x2u        /* lights added where draws give light */
+#define SL_LIGHTING_MADE_NORMALS 0x4u /* normals made for meshes made without them */
+/* How the specialized shaders light each classic material, by SL_LIGHTING_* flags; 0, the original's, at
+   sl_render_init. With SL_LIGHTING_PER_PIXEL a material that lights a channel sums the game's lights at each pixel,
+   where the original sums them at each vertex and blends the colors between: the same lights, coefficients, enable
+   bits and channel controls, by the interpolated normal normalized again. In GX's exact steps
+   (sl_render_set_exact_materials) each pixel's sum is truncated to 0 to 255 and scales the material in 256ths, as a
+   vertex's does, so a pixel at a vertex is that vertex's color; in floats the same from 0 to 1. A texture coordinate
+   made from a light's direction stays a vertex's, as do particles and the general shader's draws. The Liberty tier:
+   spots and highlights fall inside a shape, not only at its corners, for a little more GPU. It decides only what the
+   specialized shaders draw, as sl_render_set_exact_materials does: a change draws by the general shader until the
+   other choice's pipelines are made. Frames, their hashes and sl_render_stats.pipelines and draws do not change.
+   With SL_LIGHTING_MADE_NORMALS each mesh of triangles sl_mesh_create makes is given normals made from its triangles,
+   on the thread that makes it: each vertex's is its triangles' normals weighted by their angles there, with those of
+   the vertices at its exact position within 60 degrees of it added, so a crease stays and a seam of texture coordinates
+   is smoothed; a skinned mesh's in its bind pose, turned by its joints as normals are. A draw lit at each pixel whose
+   mesh has no SL_VERTEX_NORMAL lights by them, where the original lights by none. A mesh made while it was off has
+   none, and its draws light as with the flag off (sl_render_stats.normals_missing).
+   With SL_LIGHTING_ADDED each draw of the world that gives light (SL_DRAW_GIVES_LIGHT, the scene's classes being
+   wanted while it is on) adds a light at its mesh's box's center, the 256 nearest the camera a frame: its color its
+   rule's or its first texture's mean, weighted by alpha, taken at sl_texture_create while it is on; its reach its
+   rule's or four times the box's largest side by the transform's scale. A light falls off as (1 - (d/r)^2)^2 and
+   lights by GX's diffuse clamp. It is one more of GX's lights in a lit channel's sum, in its color parts, of the
+   world's, characters' and water's draws lit at each pixel; with SL_LIGHTING_MADE_NORMALS a world draw whose material
+   lights no channel scales its color by one plus the added light over 255, to at most twice. A draw that receives
+   them is lit at each pixel even with SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added).
+   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag
+   not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
+   (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_lighting(uint32_t flags);
+/* sl_render_set_shadows's levels: the cascades and the side of their maps. */
+typedef enum sl_shadows {
+    SL_SHADOWS_OFF = 0,
+    SL_SHADOWS_LOW = 1,    /* 2 cascades of 1,024 texels a side */
+    SL_SHADOWS_MEDIUM = 2, /* 3 of 2,048 */
+    SL_SHADOWS_HIGH = 3    /* 4 of 4,096 */
+} sl_shadows;
+/* Dynamic shadows from the key light, at a level; off at sl_render_init. The Liberty tier. The key light is one of the
+   frame's lights (sl_frame_light), placed by a transform at least 100 times the far distance of the first view of the
+   world from its camera (a perspective view of the main target, not 2D, whose near is above 0), so it shines one way
+   across the view as a directional light does: the brightest by its color's luminance, kept until another is 1.25 times
+   brighter. Its view is split from near to far into cascades, each a map the GPU sink draws its casters into from the
+   light, its square snapped to a whole texel so it does not crawl as the camera moves. The scene's classes are wanted
+   while shadows are on: a draw of the world or a character that blends nothing and writes depth casts
+   (SL_DRAW_CASTS_SHADOWS); one of the world, a character or water in a material that lights a channel receives
+   (SL_DRAW_RECEIVES_SHADOWS, SL_DRAW_LIT), lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share
+   of its light darkened where the maps shadow it, its other lights and ambient as they are. The game's blob shadows
+   (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is bright, a glow, and the hidden classes are left as
+   they are (sl_render_set_hidden_classes). Frames and their hashes do not change. A change of level draws by the
+   general shader, unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
+   (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes
+   nothing. SL_ERROR_INVALID_ARGUMENT for a level not defined here; SL_ERROR_BUSY while the target follows a window,
+   whose sonar.video.shadows sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_shadows(sl_shadows level);
+/* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
+   returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
+   and an sl_render_present that changes the main target's samples only once those it made again are: what a run
+   draws then never depends on how fast the background compiles, which a test or a capture needs and a game does
+   not. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
+SL_API sl_result sl_render_set_shader_wait(int on);
+
+/* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
+   target is made again at the new size, and so is each copy target the next presents use, with the texels it held
+   resampled to the nearest. Views, viewports, scissors and copies stay in logical pixels, so frames and their hashes
+   do not change. Until then the target keeps its size (sl_render_get_target_size), and a later call replaces the
+   pending scale. When the GPU cannot make the new target the scale stays as it was and the error is logged.
+   SL_ERROR_INVALID_ARGUMENT for a scale of 0 or above 16, or one that makes the target larger than 16384 a side;
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.render_scale and sonar.video.supersampling
+   set the scale (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_scale(uint32_t scale);
+
+/* Fixes the GPU sink's draw scale, in sixteenths of a logical pixel, from the next sl_render_present: 16 to 256, 1x to
+   16x, held at each present to the ceiling, the draw scale that draws the whole target (sl_target_layout), so a render
+   scale set later lowers or raises it; 0 draws at the ceiling, as at sl_render_init. Below the ceiling the main target
+   keeps its size and the frame is drawn in its top-left (sl_target_layout's drawn_width and drawn_height); copy targets
+   keep their size and read the drawn region, a window shows it where it shows the whole target, and frames and their
+   hashes do not change. It is for a host or a test that wants a scale between whole numbers that holds still; dynamic
+   resolution moves it on its own (sl_render_set_dynamic_resolution). SL_ERROR_INVALID_ARGUMENT for 1 to 15 or above
+   256; SL_ERROR_BUSY while dynamic resolution is on, by that call or a window's sonar.video.dynamic_resolution;
+   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_draw_scale(uint32_t sixteenths);
+
+/* Turns the GPU sink's dynamic resolution on, with a target in nanoseconds, or off with 0, as at sl_render_init, from
+   the next sl_render_present. On, a thread of the sink's times each present's GPU work by its fences, and the draw
+   scale falls from the ceiling (sl_target_layout) while the presents take longer than the target and rises back, never
+   above it, as they fit again; sl_render_stats counts what it does. Off, the draw scale is the ceiling, or the one
+   sl_render_set_draw_scale fixed. It is for a host with no window followed: a window's sonar.video.dynamic_resolution
+   takes the target from its pacing. Frames and their hashes do not change. It costs a thread that polls the fences, one
+   or two empty submits a present, and while lowered a copy of the drawn region for each window's present of it.
+   SL_ERROR_INVALID_ARGUMENT for a target past 10 s; SL_ERROR_BUSY while the target follows a window;
+   SL_ERROR_UNSUPPORTED on the null sink and on a GPU whose fences cannot be queried beside its submits (none of SDL
+   3.4's), SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
+
+/* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
+   target is made again with as many logical columns as that ratio needs at the logical height, added in equal numbers
+   on both sides, so the width grows by an even number. Each view is then placed by its anchor (sl_anchor): by default
+   in the middle, at the logical size, so a game that anchors nothing looks as it does at the logical ratio, with bars
+   at the sides. A ratio no wider than the logical size's, or 0 : 0, shows the logical size. Copy targets keep their
+   size, and frames and their hashes do not change. When the GPU cannot make the new target it stays as it was and the
+   error is logged. SL_ERROR_INVALID_ARGUMENT when only one of width and height is 0, or for a ratio that makes the
+   target larger than 16384 a side at the render scale; SL_ERROR_BUSY while the target follows a window, whose shape and
+   sonar.video.widescreen set the ratio (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
+
+/* Sets the GPU sink's UI scale, 50 to 100 percent, from the start of the next sl_render_present: how large the
+   game's 2D is drawn, 100, the default, being the game's own size. A view of the game's 2D (SL_VIEW_2D) anchored
+   center, left or right draws its logical frame that much smaller about the point its anchor holds: the frame's
+   left edge, middle column or right edge, and its top, middle or bottom row (sl_anchor). A draw anchored left or
+   right in a stretched view scales the same way. Nothing else is scaled, and the scale does not depend on the
+   display's shape. Below 100 a texel of the 2D covers no whole number of pixels and is drawn by its material's own
+   filter, and a copy of a 2D view still reads the logical frame where the view stands at 100. It stops at 100: a
+   layout made for the frame's height has no room to grow on a display of that height. The target is not made
+   again, and frames and their hashes do not change.
+   SL_ERROR_INVALID_ARGUMENT outside 50 to 100; SL_ERROR_BUSY while the target follows a window, whose
+   sonar.video.ui_scale sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_ui_scale(uint32_t percent);
+
+/* Sets the GPU sink's post chain, from each window's next present: how the main target is antialiased, then
+   scaled into the window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's
+   resolution. It changes only what windows show: the main target, sl_render_read_pixels and frame hashes stay as they
+   were. Antialiasing, sharpening, or an upscale other than bilinear, draws through the chain's shaders, which also make
+   textures of the main target's size to antialias and of the letterbox's size for each window size that sharpens;
+   when the GPU cannot make them, that window shows the target bilinear and the error is logged once. NULL: the
+   defaults, no antialiasing, bilinear and no sharpening. The chain is the sink's, one for every window, and a
+   chain set here replaces it whole: it averages nothing down, as a followed window's supersampling does
+   (sl_window_settings_bind, window.h).
+   SL_ERROR_INVALID_ARGUMENT for an unknown antialias, upscale or sharpen, or a sharpness that is not 0 to 1;
+   otherwise SL_ERROR_BUSY while the target follows a window, whose sonar.video.antialiasing, sonar.video.upscale,
+   sonar.video.sharpen and sonar.video.sharpness set the chain; SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_render_set_post(const sl_post_desc* post);
+
+/* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out: for each pixel of the
+   main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8). Each is how far the
+   surface the pixel shows moved back since the previous present: where it was, less where it is, in the target's
+   pixels, y down; below the ceiling, in the drawn region's pixels, at its top-left. Draws that blend nothing
+   and write color and depth write them; the rest leave them, and clears and pixels nothing drew have none (0, 0). A
+   transform without history (sl_resolved_frame) moves with its view's camera alone, and a view without history not at
+   all. Like sl_render_read_pixels, it waits for the GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU
+   that draws them, or on the null sink; SL_ERROR_INVALID_ARGUMENT for a NULL out or row_bytes below width * 8;
+   SL_ERROR_IO when the GPU fails. Main thread. */
+SL_API sl_result sl_render_read_motion(void* out, uint32_t row_bytes);
+
+/* Waits until the GPU has finished every present submitted. gpu_ns, when not NULL, receives the time from the latest
+   present's submit to the end of the wait, on the host clock (sl_time_now_ns), or 0 before the first present: that
+   present's GPU time when nothing else ran on the GPU, as in measured runs (measure.h). It counts in neither
+   gpu_waits nor gpu_wait_ns. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped,
+   SL_ERROR_IO when the wait fails; gpu_ns is 0 after any error. Main thread. */
+SL_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
+
+SL_EXTERN_C_END
+
+#endif

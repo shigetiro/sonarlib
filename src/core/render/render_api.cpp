@@ -10,6 +10,7 @@
 #include "runtime/window.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/dev/render_capture.h>
@@ -410,10 +411,12 @@ void sl_frame_label(sl_frame* frame, uint64_t label) {
         r->label(frame, label);
 }
 
-sl_result sl_render_present(float alpha, sl_resolved_frame* out) {
+sl_result sl_render_present_resolved(float alpha, sl_resolved_frame* out) {
     Use r;
     return r ? r->present(alpha, out) : SL_ERROR_NOT_INITIALIZED;
 }
+
+sl_result sl_render_present(float alpha) { return sl_render_present_resolved(alpha, nullptr); }
 
 uint64_t sl_render_frame_hash(void) {
     Use r;

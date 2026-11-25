@@ -17,6 +17,7 @@
 // SDL's GPU device needs a video driver with Vulkan: SONAR_GPU_TEST_VIDEO_DRIVER names one, such as "offscreen" on
 // lavapipe, else the platform's default runs. No window appears either way: a virtual window has none.
 #include <sonar/base/math.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
@@ -116,7 +117,7 @@ class Library {
     // Presents at alpha, asking for the result or not, then the window, whose layer the next present tells.
     void present(float alpha, bool out) const {
         sl_resolved_frame resolved;
-        REQUIRE_EQ(sl_render_present(alpha, out ? &resolved : nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(alpha, out ? &resolved : nullptr), SL_OK);
         if (window_.id) {
             CHECK(sl_window_frame_begin(window_) != 0);
             REQUIRE_EQ(sl_window_present(window_, alpha), SL_OK);

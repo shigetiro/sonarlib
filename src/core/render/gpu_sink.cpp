@@ -28,6 +28,7 @@
 #include "ui/ui.hpp"
 #endif
 
+#include <sonar/dev/render.h>
 #include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/base/handle_pool.hpp>

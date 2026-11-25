@@ -35,6 +35,7 @@
 
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 
 #include <cstdint>
 

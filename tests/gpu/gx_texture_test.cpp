@@ -9,6 +9,7 @@
 // made by the GPU, and a pack's BC7 replacement's on its load, draw as the levels the test makes by the mean, nearest
 // as without them; anisotropy changes the far part but for both filters nearest; a bias of a level draws as the
 // game's; and with all three off, as before. Needs a GPU.
+#include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/base/math.hpp>
 #include <sonar/kit/emu64/texture.h>
@@ -125,7 +126,7 @@ class Target {
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         pixels_.assign(size_t{size} * size * 4, 0);
         REQUIRE_EQ(sl_render_read_pixels(pixels_.data(), 0), SL_OK);
         return pixels_;
@@ -330,7 +331,7 @@ class Plane {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         if (!present)
             return {};
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         std::vector<uint8_t> pixels(size_t{size} * size * 4);
         REQUIRE_EQ(sl_render_read_pixels(pixels.data(), 0), SL_OK);
         return pixels;

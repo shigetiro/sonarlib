@@ -9,6 +9,7 @@
 #include "render/render.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
@@ -324,7 +325,7 @@ sl_result capture(Goldens& g, uint64_t frame, const sl_golden_rect& shown, const
     if (g.display.id)
         (void)sl_window_frame_begin(g.display);
     sonar::render_settle_texture_packs(); // the replacements loaded so far, drawn in this frame too
-    sl_result result = sl_render_present(1.0f, nullptr);
+    sl_result result = sl_render_present(1.0f);
     if (result != SL_OK) {
         SL_ERROR("goldens", "frame %llu: the present failed: %s", static_cast<unsigned long long>(frame),
                  sl_result_string(result));

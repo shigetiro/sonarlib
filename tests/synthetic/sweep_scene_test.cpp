@@ -11,6 +11,7 @@
 // Every body moves in +x and turns one way, and every camera pans in +x, so going backward is a smaller x or angle.
 // The second view also draws a particle set, a particle on each marker, which snaps with the view and whose particles
 // blend each from its own previous record, in whatever order the frame gives them.
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 
@@ -494,7 +495,7 @@ void on_tick(void* user, const sl_tick_info* info) {
         // Requirement 2, at every rate: the frame at alpha 1 is the frame recorded. Only motion history, which this
         // test does not read, remembers this present.
         sl_resolved_frame r;
-        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
         check_present(run, r, false);
     }
     if (info->index <= ticks) {
@@ -510,7 +511,7 @@ void on_tick(void* user, const sl_tick_info* info) {
 void on_present(void* user, double alpha, uint64_t) {
     Run& run = *static_cast<Run*>(user);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(static_cast<float>(alpha), &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(static_cast<float>(alpha), &r), SL_OK);
     ++run.result->presents;
     if (r.alpha >= 1.0f && alpha < 1.0)
         ++run.result->holds;

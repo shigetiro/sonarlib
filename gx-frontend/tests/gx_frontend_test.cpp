@@ -4,7 +4,9 @@
 // materials, combiners and textures, and the projection, viewport, scissor and texture coordinates as Dolphin computes
 // them.
 #include <sonar/dev/gx_frontend.h>
+#include <sonar/dev/render.h>
 #include <sonar/dev/render_capture.h>
+#include <sonar/sonar.h>
 
 #include "dff_log.hpp"
 #include "sl_test.hpp"
@@ -134,7 +136,7 @@ sl_resolved_frame record(sl_gxf* gxf, sl_result expected = SL_OK) {
     CHECK_EQ(sl_gxf_record(gxf, frame), expected);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     sl_resolved_frame resolved{};
-    REQUIRE_EQ(sl_render_present(1.0f, &resolved), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &resolved), SL_OK);
     return resolved;
 }
 
@@ -295,7 +297,7 @@ TEST_CASE("gx front end: a frame shared with another recorder takes later record
     CHECK_EQ(vertices[0].position[2], 1.0f);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     sl_resolved_frame f{};
-    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &f), SL_OK);
 
     // The first record's clear view and its two, the other recorder's, then the later record's two with no clear.
     REQUIRE_EQ(f.view_count, 6u);
@@ -370,7 +372,7 @@ TEST_CASE("gx front end: a frame's first record clears the display") {
     CHECK_EQ(sl_gxf_record(gxf, frame), SL_OK);
     CHECK_EQ(sl_gxf_record_more(gxf, frame), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, &f), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &f), SL_OK);
     REQUIRE_EQ(f.view_count, 1u);
     CHECK_EQ(f.draw_count, 0u);
     check_clear_view(f.views[0]);
@@ -1733,7 +1735,7 @@ TEST_CASE("gx front end: a stage that reads a texture binds it, made once for ea
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         sl_resolved_frame resolved{};
-        REQUIRE_EQ(sl_render_present(1.0f, &resolved), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &resolved), SL_OK);
         CHECK_EQ(resolved.draw_count, 3u);
     };
     for (uint32_t i = 1; i < 30; ++i)

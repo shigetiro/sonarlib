@@ -290,7 +290,7 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
                               the console's resolution
      sonar.video.dynamic_resolution  bool, off: the GPU sink lowers the resolution while the GPU cannot keep up
                               with the window's frame rate, and raises it back as it can, never above the render
-                              scale (render.h, sl_render_set_dynamic_resolution)
+                              scale (sonar/dev/render.h, sl_render_set_dynamic_resolution)
      sonar.video.ui_scale     int, 50 to 100: the size of the game's 2D, its menus, text and HUD, in percent of
                               the game's own (render.h, SL_VIEW_2D)
      sonar.video.antialiasing choice: off, smaa, smaa_ultra: what smooths edges after the frame is drawn (render.h,
@@ -303,40 +303,40 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
      sonar.video.supersampling  int, 1 to 4: the GPU sink's main target is made at that many times the window's
                               resolution a side, and each window shows it averaged down; 1 is off
      sonar.video.msaa         choice: off, 2x, 4x, 8x: the GPU sink's main target is drawn with that many samples
-                              a pixel, which smooths the edges of shapes (render.h, sl_render_set_samples)
+                              a pixel, which smooths the edges of shapes (sonar/dev/render.h, sl_render_set_samples)
      sonar.video.specialized_shaders  bool, on: the GPU sink draws each classic material with native shaders of
                               its own, made in the background; off draws them all with one general shader,
-                              which costs the GPU more (render.h, sl_render_set_specialized_shaders)
+                              which costs the GPU more (sonar/dev/render.h, sl_render_set_specialized_shaders)
      sonar.video.exact_materials  bool, off: native shaders compute each material's colors, fog and alpha test
                               in floats, which costs the GPU less and differs from the original by a level or
                               two; on computes them in GX's 8-bit steps, the general shader's picture byte for
-                              byte (render.h, sl_render_set_exact_materials)
+                              byte (sonar/dev/render.h, sl_render_set_exact_materials)
      sonar.video.texture_packs  bool, off: on, the files of Dolphin's texture packs for the game's ID, in
                               user:textures, replace the textures the game makes through formats/gx's cache, drawn
-                              at the textures' sizes (render.h, sl_render_set_texture_packs)
+                              at the textures' sizes (sonar/dev/render.h, sl_render_set_texture_packs)
      sonar.video.mipmaps      bool, off: on, each texture of one level, the game's or a pack's, is drawn with the
-                              rest of its levels, made by the GPU or on a pack's load (render.h,
+                              rest of its levels, made by the GPU or on a pack's load (sonar/dev/render.h,
                               sl_render_set_mipmaps)
      sonar.video.anisotropy   choice: off, 2x, 4x, 8x, 16x: the anisotropic filtering of each sampler with a linear
-                              filter (render.h, sl_render_set_anisotropy)
+                              filter (sonar/dev/render.h, sl_render_set_anisotropy)
      sonar.video.lod_bias     int, -200 to 200: hundredths of a level added to each texture's LOD bias, below 0
-                              sharper (render.h, sl_render_set_lod_bias)
+                              sharper (sonar/dev/render.h, sl_render_set_lod_bias)
      sonar.video.bloom        choice: off, faint, subtle, strong: the scene's bright parts glow into what is around
-                              them, by that strength (render.h, sl_render_set_bloom)
+                              them, by that strength (sonar/dev/render.h, sl_render_set_bloom)
      sonar.video.ambient_occlusion  bool, off: on, the scene's corners and creases and the ground under things
-                              are darkened (render.h, sl_render_set_ambient_occlusion)
+                              are darkened (sonar/dev/render.h, sl_render_set_ambient_occlusion)
      sonar.video.pixel_lighting  bool, off: on, the native shaders light each pixel by the game's own lights,
-                              where the original lights each vertex and blends between them (render.h,
+                              where the original lights each vertex and blends between them (sonar/dev/render.h,
                               sl_render_set_lighting, SL_LIGHTING_PER_PIXEL)
      sonar.video.made_normals  bool, off: on, each shape the game makes without a surface direction is given one
                               made from its triangles, for per-pixel lighting to light it by; shapes made before it
-                              is on have none (render.h, sl_render_set_lighting, SL_LIGHTING_MADE_NORMALS)
+                              is on have none (sonar/dev/render.h, sl_render_set_lighting, SL_LIGHTING_MADE_NORMALS)
      sonar.video.added_lights  bool, off: on, what glows in the game, a lamp, a window by night or a fire, lights
-                              what is around it; textures and shapes made before it is on give none (render.h,
+                              what is around it; textures and shapes made before it is on give none (sonar/dev/render.h,
                               sl_render_set_lighting, SL_LIGHTING_ADDED)
      sonar.video.shadows      choice: off, low, medium, high: things cast shadows from the key light, the sun or the
                               brightest far light, in place of the game's round ones, sharper and farther at each
-                              level; the preset never sets it (render.h, sl_render_set_shadows)
+                              level; the preset never sets it (sonar/dev/render.h, sl_render_set_shadows)
    applying at the start of the next presented frame (SL_SETTING_APPLY_FRAME). Their defaults are the window's
    mode as the platform reports it, its pacing, its limiter's rate as asked rounded to whole Hz, interpolation
    on, widescreen on, render scale 0, dynamic resolution off, UI scale 100, no antialiasing, bilinear, no sharpening, a
@@ -380,8 +380,10 @@ SL_API uint32_t sl_window_frame_records(sl_window window, sl_frame_record* out, 
    its own; the setting keeps the choice, so the next run tries it again. A window destroyed while bound is unbound,
    and so is any window when the window system stops; the settings stay registered until sl_shutdown.
 
-   Following. From the bound window's first sl_window_frame_begin until it is destroyed or another window is
-   bound, the GPU sink's main target (render.h) follows it: each sl_render_present makes the target again when
+   Following. The sl_render_set_* calls named from here on, but for sl_render_set_effects_tuning, and
+   sl_render_get_samples are sonar/dev/render.h's, controls for tests and hosts without a window outside the stable
+   API. From the bound window's first sl_window_frame_begin until it is destroyed or another window is bound, the GPU
+   sink's main target (render.h) follows it: each sl_render_present makes the target again when
    the window's size in pixels, widescreen, the render scale, supersampling or the samples changed since the
    last, as one change, so a resize, a display of another pixel density and a switch to fullscreen all show from
    the frame after the platform reports them.

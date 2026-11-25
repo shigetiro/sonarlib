@@ -2,6 +2,7 @@
 // JFWDisplay's clear on the kit on the null sink: the view, the values at each pixel format's precision, core's refusal
 // and the arguments. Each expected value is worked by hand from JFWDisplay.cpp in the Animal Crossing decompilation,
 // GX's pixel formats and the precision rule of sl_gx_efb_values.
+#include <sonar/dev/render.h>
 #include <sonar/kit/jsys/display.h>
 #include <sonar/sonar.h>
 
@@ -39,7 +40,7 @@ class Fixture {
     void present(sl_resolved_frame& r) {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         frame = nullptr;
-        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     }
 
     sl_frame* frame = nullptr;

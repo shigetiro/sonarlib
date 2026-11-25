@@ -7,6 +7,7 @@
 // module.
 #include "pack_name.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/fs.h>
 #include <sonar/fmt/gx/texture_cache.h>

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* The render module's lifetime: its sinks and backends, the descriptor it starts from, the GPU sink's post chain
+   and the port's tuning of its effects. Part of render.h. */
+#ifndef SONAR_RENDER_DEVICE_H
+#define SONAR_RENDER_DEVICE_H
+
+#include <sonar/config.h>
+#include <sonar/result.h>
+
+SL_EXTERN_C_BEGIN
+
+/* ---- Lifetime ---------------------------------------------------------------------------------------------- */
+
+typedef enum sl_render_sink {
+    SL_RENDER_SINK_NULL = 0, /* no GPU device: checks and hashes frames */
+    SL_RENDER_SINK_GPU = 1   /* draws on a GPU device into the main target, which windows show */
+} sl_render_sink;
+
+/* The GPU sink's backend. */
+typedef enum sl_gpu_backend {
+    SL_GPU_BACKEND_AUTO = 0,   /* SDL_GPU where it can run, else OpenGL */
+    SL_GPU_BACKEND_SDLGPU = 1, /* Vulkan, Direct3D 12 or Metal, through SDL_GPU */
+    SL_GPU_BACKEND_GL = 2      /* OpenGL 3.3 or OpenGL ES 3.0 */
+} sl_gpu_backend;
+
+/* sl_render_desc.flags */
+#define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
+/* Bits 0x2 and 0x4 are the development flags' (sonar/dev/render.h): SL_RENDER_MOTION_VECTORS and
+   SL_RENDER_CAPTURE_FRAMES. */
+
+/* What antialiases the GPU sink's main target before it is scaled, at its own resolution. */
+typedef enum sl_antialias {
+    SL_ANTIALIAS_NONE = 0,
+    SL_ANTIALIAS_SMAA = 1, /* Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
+    SL_ANTIALIAS_SMAA_ULTRA = 2 /* SMAA 1x at its ultra preset: edges of half the contrast, and longer searches */
+} sl_antialias;
+
+/* How the GPU sink's main target is scaled into each window, where it lands letterboxed. */
+typedef enum sl_upscale {
+    SL_UPSCALE_BILINEAR = 0, /* linear filtered */
+    SL_UPSCALE_POINT = 1,    /* each window pixel the target pixel under its center */
+    /* point scaled to the largest whole multiple of the target that fits, then linear: square pixels with soft
+       edges */
+    SL_UPSCALE_SHARP_BILINEAR = 2,
+    SL_UPSCALE_AREA = 3,    /* each window pixel the average of the target it covers: for a target larger than it */
+    SL_UPSCALE_BICUBIC = 4, /* Catmull-Rom */
+    /* AMD FidelityFX Super Resolution 1's edge-adaptive upsampling (EASU); area where the window shows the target
+       smaller */
+    SL_UPSCALE_FSR1 = 5
+} sl_upscale;
+
+/* What sharpens the upscaled image. */
+typedef enum sl_sharpen {
+    SL_SHARPEN_NONE = 0,
+    SL_SHARPEN_RCAS = 1 /* FSR 1's robust contrast-adaptive sharpening, after any upscale */
+} sl_sharpen;
+
+/* The GPU sink's post chain, in the order its stages run (a bound window's sonar.video.antialiasing, upscale,
+   sharpen and sharpness, window.h). Zeroed: no antialiasing, bilinear,
+   no sharpening. */
+typedef struct sl_post_desc {
+    sl_antialias antialias;
+    sl_upscale upscale;
+    sl_sharpen sharpen;
+    /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: FSR 1's default of 0.2 stops,
+       about 0.8706 */
+    float sharpness;
+} sl_post_desc;
+
+/* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
+   allocated then. */
+typedef struct sl_render_desc {
+    uint32_t max_meshes;       /* live and pending release at once; 0: 4096 */
+    uint32_t max_materials;    /* 0: 4096 */
+    uint32_t max_textures;     /* 0: 4096 */
+    uint32_t max_views;        /* per frame; 0: 16 */
+    uint32_t max_draws;        /* per frame; 0: 4096 */
+    uint32_t max_xforms;       /* per frame; 0: 4096 */
+    uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
+    uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
+    /* per frame: sl_xform_snap and sl_owner_snap calls, and sl_xform_forget calls between submits; 0: 256 */
+    uint32_t max_snaps;
+    uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
+    uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
+    uint32_t max_frame_meshes; /* per frame: sl_frame_mesh calls; 0: 256 */
+    /* per frame: the vertices and indices of its meshes (sl_frame_mesh) together, each rounded up to 16 bytes;
+       0: 1 MiB; at most 1 GiB */
+    uint32_t max_frame_mesh_bytes;
+    uint32_t max_lights;     /* per frame: sl_frame_light calls; 0: 256 */
+    uint32_t max_light_refs; /* per frame: the lights all draws name together; 0: 2 * max_draws */
+    sl_render_sink sink;
+    sl_gpu_backend backend; /* the GPU sink's */
+    uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
+    uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
+                               a side; 0: 1 */
+    /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
+       to it. 0 for both: width : height, the logical size's. The scale, the ratio and the
+       post chain hold until a window bound to the video settings has its first frame: the target and the chain
+       then follow that window (sl_window_settings_bind, window.h). */
+    uint32_t aspect_width, aspect_height;
+    sl_post_desc post; /* the GPU sink's post chain, until a bound window's first frame */
+    /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
+       most below it that it can. It too holds until
+       a bound window's first frame: the count then follows that window's sonar.video.msaa. */
+    uint32_t samples;
+    uint32_t flags; /* SL_RENDER_* */
+    /* a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
+       and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
+       by turn, marks and identity; 0: never by distance */
+    float snap_distance;
+    const char* pipeline_cache; /* the GPU sink's pipeline list, a host path, of the general and specialized pipelines
+                                   made; NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "":
+                                   none */
+    uint32_t max_models;        /* live and pending release at once; 0: 4096 */
+} sl_render_desc;
+
+/* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
+   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
+   negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
+   chain with an unknown antialias, upscale or sharpen or a sharpness outside 0 to 1, or samples other than 0, 1, 2, 4
+   or 8, SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
+
+   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale or a target
+   that its aspect ratio widens past 16384,
+   SL_ERROR_UNSUPPORTED when the backend is not built or finds no GPU it can use. Start the window system first
+   (sl_window_init), so the device shares its video driver, and create windows after this call: they then present
+   through the device from the start. A window created before tries to move to the device and, where the platform
+   refuses, keeps its black software surface. */
+SL_API sl_result sl_render_init(const sl_render_desc* desc);
+/* Drops every frame, destroys every resource still alive and stops. sl_shutdown does this too, before it stops the
+   window system. Main thread, while no other render call runs. */
+SL_API void sl_render_shutdown(void);
+/* Nonzero while started. Any thread. */
+SL_API int sl_render_is_initialized(void);
+/* Holds the renderer for every render call the calling thread makes until the matching sl_render_hold_end: each call
+   holds it for its own length otherwise, counting itself in and out. Holds nest, and the outermost end lets go. A
+   shutdown on another thread waits for the hold to end, so a hold spans only work that ends without waiting for another
+   thread. A shutdown inside the thread's own hold returns, and the hold's later calls find no renderer, as do those of
+   a hold begun before an init. Any thread. */
+SL_API void sl_render_hold_begin(void);
+/* Ends the calling thread's innermost hold; without one, does nothing. Any thread. */
+SL_API void sl_render_hold_end(void);
+
+/* A port's tuning of the effects for its game: each field 0 for its default. */
+typedef struct sl_effects_tuning {
+    float bloom_threshold;    /* the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
+    float bloom_knee;         /* half the ramp's width; 0.2; 0 to 1 */
+    float bloom_subtle;       /* sonar.video.bloom subtle's strength; 0.6; 0 to 8 */
+    float bloom_strong;       /* strong's; 1.5; 0 to 8 */
+    float occlusion_radius;   /* the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
+    float occlusion_strength; /* 1; 0 to 4 */
+    float occlusion_fade;     /* where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
+    float bloom_faint;        /* faint's, the least; 0.3; 0 to 8 */
+} sl_effects_tuning;
+/* Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
+   follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field
+   that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
+   stopped. Main thread. */
+SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
+
+SL_EXTERN_C_END
+
+#endif

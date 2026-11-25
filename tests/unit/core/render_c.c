@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the render headers, render.h and render_capture.h, are valid C, and a C caller can record,
    submit and present a frame and cache materials. */
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/dev/render_capture.h>
+#include <sonar/sonar.h>
 
 #include <math.h>
 #include <string.h>
@@ -93,8 +95,8 @@ int sl_test_render_c(void) {
     memset(&resolved, 0, sizeof resolved);
     sl_render_stats stats;
     sl_render_get_stats(&stats);
-    ok = ok && sl_render_present(0.5f, &resolved) == SL_OK && resolved.serial == 2 && resolved.previous_serial == 1 &&
-         resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
+    ok = ok && sl_render_present_resolved(0.5f, &resolved) == SL_OK && resolved.serial == 2 &&
+         resolved.previous_serial == 1 && resolved.xform_count == 2 && resolved.xforms[0].m[0][3] == 1.5f &&
          fabsf(resolved.xforms[1].m[0][3] - 1.5f) < 1e-6f && resolved.snaps[0] == SL_SNAP_NONE &&
          resolved.normal_xforms && resolved.normal_xforms[0].m[0][3] == 1.5f &&
          resolved.normal_xforms[1].m[0][1] == 1.0f && resolved.normal_xforms[1].m[1][0] == -1.0f &&
@@ -147,7 +149,7 @@ int sl_test_render_c(void) {
     ok = ok && model.id != 0 && frame && sl_frame_instance(frame, view, &instance) == SL_OK &&
          sl_frame_instance(frame, view, &skipped) == SL_OK && sl_frame_submit(frame) == SL_OK;
     sl_render_get_stats(&stats);
-    ok = ok && stats.models == 1 && stats.problems == 4 && sl_render_present(1.0f, &resolved) == SL_OK &&
+    ok = ok && stats.models == 1 && stats.problems == 4 && sl_render_present_resolved(1.0f, &resolved) == SL_OK &&
          resolved.draw_count == 1 && resolved.draws[0].desc.xform_count == 1 &&
          resolved.draws[0].desc.xforms[0].id == joint.id;
     sl_model_release(model);

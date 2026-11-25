@@ -298,19 +298,12 @@ static void tick(void* user, const sl_tick_info* info) {
         sl_runtime_quit();
 }
 
-static volatile float presented_sink;
-
 static void present(void* user, double alpha, uint64_t present_ns) {
     run_context* c = (run_context*)user;
     tick30_result* r = c->result;
-    float sum = 0.0f;
     (void)present_ns;
-    /* State sampling: every body between the frames of its previous and current tick, matched by identity. */
-    sl_resolved_frame frame;
-    if (sl_render_present((float)alpha, &frame) == SL_OK)
-        for (uint32_t i = 0; i < frame.xform_count; ++i)
-            sum += frame.xforms[i].m[0][3];
-    presented_sink = sum;
+    /* State sampling: every body drawn between the frames of its previous and current tick, matched by identity. */
+    (void)sl_render_present((float)alpha);
     const double place = (double)c->current_tick - 1.0 + alpha;
     if (r->presents && place < c->last_presented)
         ++r->backward;

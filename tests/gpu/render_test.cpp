@@ -20,6 +20,7 @@
 // lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
 // whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
 // A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown.
+#include <sonar/dev/render.h>
 #include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/log.h>
@@ -178,7 +179,7 @@ void present(const sl_view_desc& desc, std::initializer_list<Draw> draws) {
     for (const Draw& d : draws)
         draw(frame, v, d);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 }
 
 } // namespace
@@ -362,7 +363,7 @@ void Quadrants::present(uint32_t width, uint32_t height) const {
     scissored.scissor = {0, static_cast<int32_t>(height / 2), width / 2, height / 2};
     sl_frame_view(frame, &scissored);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 }
 
 void present_quadrants(uint32_t width = size, uint32_t height = size) { Quadrants().present(width, height); }
@@ -422,7 +423,7 @@ TEST_CASE("gpu render: vertex colors, indices, lines and points") {
     half.color = {1, 1, 1, 1};
     REQUIRE_EQ(sl_frame_draw(frame, v, &half), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     const Pixels lower;
     CHECK(lower.at(59, 59).r > 0);
     CHECK_PIXEL(lower, 4, 4, 0, 0, 0, 255);
@@ -486,7 +487,7 @@ TEST_CASE("gpu render: frame meshes draw what each frame gave them, beside poole
         draw(frame, v, {a, opaque, {1, 0, 0, 1}});
         draw(frame, v, {b, opaque, {0, 0, 1, 1}});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Pixels p;
         CHECK_PIXEL(p, 16, 16, 0, 255, 0, 255);
         CHECK_PIXEL(p, 16, 48, 0, 255, 0, 255);
@@ -507,7 +508,7 @@ TEST_CASE("gpu render: frame meshes draw what each frame gave them, beside poole
         const sl_view v = sl_frame_view(frame, &full);
         draw(frame, v, {frame_mesh(frame, 0, many.data(), 6000, nullptr), opaque, {1, 1, 0, 1}});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Pixels p;
         CHECK_PIXEL(p, 8, 8, 255, 255, 0, 255);
         CHECK_PIXEL(p, 56, 56, 255, 255, 0, 255);
@@ -560,10 +561,10 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
         const bool motion_on = flags != 0;
 
         submit(-1.0f, true); // pixels 0 to 16
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         // To pixels 32 to 48: a quarter of the way it is at 8 to 24, from 0 to 16 at the last present.
         submit(0.0f, true);
-        REQUIRE_EQ(sl_render_present(0.25f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.25f), SL_OK);
         const Pixels quarter;
         CHECK(white(quarter, 20));
         CHECK(!white(quarter, 4));
@@ -571,14 +572,14 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
         if (motion_on)
             CHECK(moved(20, 32, -8.0f, 0.0f));
         // The same pair again: from where the last present showed it.
-        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         const Pixels half;
         CHECK(white(half, 28));
         CHECK(!white(half, 12));
         CHECK(!white(half, 36));
         if (motion_on)
             CHECK(moved(28, 32, -8.0f, 0.0f));
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Pixels whole;
         CHECK(white(whole, 32));
         CHECK(white(whole, 47));
@@ -588,7 +589,7 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
             CHECK(moved(40, 32, -16.0f, 0.0f));
         // The next pair, from the current frame of the last: halfway to 48 to 64.
         submit(0.5f, true);
-        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         const Pixels next;
         CHECK(white(next, 44));
         CHECK(!white(next, 36));
@@ -597,7 +598,7 @@ TEST_CASE("gpu render: a frame mesh that matches blends its vertices from the pr
             CHECK(moved(44, 32, -8.0f, 0.0f));
         // Six vertices do not match four: the current frame's, at any alpha, with no motion of its own.
         submit(-0.5f, false);
-        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         const Pixels unmatched;
         CHECK(white(unmatched, 20));
         CHECK(!white(unmatched, 44));
@@ -651,14 +652,14 @@ TEST_CASE("gpu render: particles face the view and blend each from its own previ
                                        particle(1, 0.25f, 0.0f, 0.0f, {0.25f, 0.25f}, magenta),
                                        particle(3, -0.5f, -0.5f, 1.5f * pi, {0.5f, 0.125f}, white)};
         submit(first, 2);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Pixels before;
         CHECK_PIXEL(before, 8, 32, 255, 255, 255, 255);
         CHECK(lit(before, 22, 48));
         CHECK(!lit(before, 16, 42));
 
         submit(second, 3);
-        REQUIRE_EQ(sl_render_present(0.25f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.25f), SL_OK);
         const Pixels quarter;
         CHECK(near(quarter.at(16, 32), Rgba{255, 191, 255, 255}, 2));
         CHECK(!lit(quarter, 8, 32));
@@ -673,7 +674,7 @@ TEST_CASE("gpu render: particles face the view and blend each from its own previ
             CHECK(moved(48, 16, 0.0f, 0.0f));
         }
 
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Pixels whole;
         CHECK_PIXEL(whole, 40, 32, 255, 0, 255, 255);
         CHECK(!lit(whole, 16, 32));
@@ -745,7 +746,7 @@ TEST_CASE("gpu render: textures sample through texture 0, also those converted o
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     present_textured(textured, red, {1, 1, 1, 1});
     CHECK_PIXEL(Pixels(), 32, 32, 255, 0, 0, 255);
@@ -778,11 +779,11 @@ TEST_CASE("gpu render: a transform blends between frames at the present's alpha"
     }
     // x -0.5 is pixel 16, 0 is pixel 32, 0.5 is pixel 48.
     const auto lit = [](uint32_t x) { return Pixels().at(x, 32).r == 255; };
-    REQUIRE_EQ(sl_render_present(0.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.0f), SL_OK);
     CHECK(lit(16) && !lit(32) && !lit(48));
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
     CHECK(!lit(16) && lit(32) && !lit(48));
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK(!lit(16) && !lit(32) && lit(48));
 }
 
@@ -838,7 +839,7 @@ TEST_CASE("gpu render: a draw's color and combiner constants blend at the presen
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     }
     // x -0.75 is pixel 8, -0.25 pixel 24, 0.25 pixel 40 and 0.75 pixel 56.
-    REQUIRE_EQ(sl_render_present(0.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.0f), SL_OK);
     {
         const Pixels p;
         CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
@@ -846,7 +847,7 @@ TEST_CASE("gpu render: a draw's color and combiner constants blend at the presen
         CHECK_PIXEL(p, 40, 32, 255, 0, 0, 255);
         CHECK_PIXEL(p, 56, 32, 0, 0, 0, 255);
     }
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
     {
         const Pixels p;
         CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
@@ -854,7 +855,7 @@ TEST_CASE("gpu render: a draw's color and combiner constants blend at the presen
         CHECK_PIXEL(p, 40, 32, 255, 0, 0, 255);
         CHECK_PIXEL(p, 56, 32, 100, 50, 0, 255);
     }
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     {
         const Pixels p;
         CHECK_PIXEL(p, 8, 32, 255, 0, 0, 255);
@@ -901,14 +902,14 @@ TEST_CASE("gpu render: motion vectors follow each draw's transform and camera fr
         };
         // The first present has no history: nothing moves.
         submit({-0.5f, 0.0f, 0.0f}, {0.5f, -0.5f, 0.0f}, 0.0f, false);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
         CHECK(moved(16, 32, 0.0f, 0.0f));
 
         // Halfway to (0.5, 0.5) the quad is at pixel (32, 24), from (16, 32) at the last present. The blended quad
         // writes none, so where it is shows the clear's.
         submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.0f, false);
-        REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
         REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(32, 24).r, 255);
         CHECK(moved(32, 24, -16.0f, 8.0f));
@@ -918,14 +919,14 @@ TEST_CASE("gpu render: motion vectors follow each draw's transform and camera fr
 
         // The quad stays and the camera pans right by half the view: shown at (32, 16), from (32, 24).
         submit({0.5f, 0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, false);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(32, 16).r, 255);
         CHECK(moved(32, 16, 0.0f, 8.0f));
 
         // A snapped quad has no history, and the camera stood still.
         submit({0.0f, -0.5f, 0.0f}, {-0.5f, -0.5f, 0.0f}, 0.5f, true);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
         CHECK_EQ(Pixels(scale).at(16, 48).r, 255);
         CHECK(moved(16, 48, 0.0f, 0.0f));
@@ -1137,7 +1138,7 @@ TEST_CASE("gpu render: a combiner's pipeline goes in the pipeline list, and its 
         d.combiner_params = &params;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         if (sink == SL_RENDER_SINK_GPU) {
             CHECK(near(Pixels().at(32, 32), Rgba{10, 20, 255, 40}, 0));
             sl_render_get_stats(&stats);
@@ -1241,7 +1242,7 @@ TEST_CASE("gpu render: a new render scale applies at the next present, copy targ
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return sl_render_frame_hash();
     };
     // Each scaled pixel the color of the logical pixel it is in.
@@ -1272,7 +1273,7 @@ TEST_CASE("gpu render: a new render scale applies at the next present, copy targ
         copy.format = SL_COPY_RGBA8;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     present_quadrants_copied(copied);
     const std::vector<uint8_t> one = read(1);
@@ -1373,7 +1374,7 @@ TEST_CASE("gpu render: a frame with HUD hidden is the same frame drawn without i
             draw(frame, h, {cover, blended, {1, 1, 1, 0.5f}});
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return sl_render_frame_hash();
     };
 
@@ -1409,7 +1410,7 @@ TEST_CASE("gpu render: on a wider display each view takes its anchor's place, at
         for (const sl_view_desc& v : views)
             sl_frame_view(frame, &v);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return sl_render_frame_hash();
     };
     const uint64_t hash = present_anchored();
@@ -1467,7 +1468,7 @@ TEST_CASE("gpu render: a stretched view widens, and its draws keep their shapes 
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
     }
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 
     const Target t;
     REQUIRE_EQ(t.width(), 2 * size);
@@ -1523,7 +1524,7 @@ TEST_CASE("gpu render: order-independent draws, drawn as instances, look and mov
                 REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f), SL_OK);
         }
         uint32_t w = 0, h = 0;
         REQUIRE_EQ(sl_render_get_target_size(&w, &h), SL_OK);
@@ -1650,11 +1651,11 @@ TEST_CASE("gpu render: a mesh with joints draws each vertex by its joint's trans
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         };
         submit(-0.5f, 0.5f);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         submit(0.0f, -0.5f);
         std::vector<Shown> shown;
         for (const float alpha : {0.0f, 0.5f, 1.0f}) {
-            REQUIRE_EQ(sl_render_present(alpha, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(alpha), SL_OK);
             Shown s{std::vector<uint8_t>(size_t{size} * size * 4), std::vector<float>(size_t{size} * size * 2)};
             REQUIRE_EQ(sl_render_read_pixels(s.pixels.data(), 0), SL_OK);
             REQUIRE_EQ(sl_render_read_motion(s.motion.data(), 0), SL_OK);
@@ -1732,7 +1733,7 @@ TEST_CASE("gpu render: order-independent draws by joints, drawn as instances, lo
                 REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(frame_index ? 0.5f : 1.0f), SL_OK);
         }
         pixels = target_pixels();
         if (render_flags & SL_RENDER_MOTION_VECTORS) {
@@ -1844,7 +1845,7 @@ TEST_CASE("gpu render: a lit draw by a turned joint is lit as the rigid draw by 
         d.light_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return Pixels();
     };
     const Pixels by_transform = shown(false), by_joint = shown(true);
@@ -1969,10 +1970,10 @@ TEST_CASE("gpu render: a lit draw takes its normals through its transform's norm
         };
         if (first) {
             submit(first);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         submit(second);
-        REQUIRE_EQ(sl_render_present(alpha, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(alpha), SL_OK);
         return Pixels();
     };
     // z doubled, which the turn's 3x3 does not, with a translation, which is ignored; then y and z halved.
@@ -2030,7 +2031,7 @@ TEST_CASE("gpu render: a lit draw takes its normals through its transform's norm
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
     }
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     const Pixels batch;
     uint32_t wrong = 0;
     for (uint32_t i = 0; i < 40; ++i)
@@ -2103,7 +2104,7 @@ TEST_CASE("gpu render: a generator reads a mesh with joints in world space, as a
         d.texture_xform_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return Pixels();
     };
     const Pixels by_transform = shown(false), by_joint = shown(true);
@@ -2225,7 +2226,7 @@ TEST_CASE("gpu render: an emboss generator reads the tangent and binormal throug
         d.light_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return Pixels();
     };
     CHECK(near(embossed(world), Rgba{144, 144, 100, 255}, 0));
@@ -2278,7 +2279,7 @@ TEST_CASE("gpu render: in a stretched view a draw by joints keeps its shape wher
             REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 
         const Target t;
         REQUIRE_EQ(t.width(), 2 * size);
@@ -2352,7 +2353,7 @@ TEST_CASE("gpu render: a material's depth offset decides the depth test between 
             }
             REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             const Pixels p;
             if (c.drawn)
                 CHECK_PIXEL(p, 32, 32, 0, 0, 255, 255);
@@ -2402,7 +2403,7 @@ TEST_CASE("gpu render: on a wider display a copy reads its view's place") {
     copy.format = SL_COPY_RGBA8;
     REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 
     // Drawn over a left-anchored view: columns 0 to 63.
     frame = sl_frame_begin();
@@ -2419,7 +2420,7 @@ TEST_CASE("gpu render: on a wider display a copy reads its view's place") {
     d.texture_count = 1;
     REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     const Target t;
     CHECK_PIXEL(t, 0, 32, 255, 0, 0, 255);
     CHECK_PIXEL(t, 31, 32, 255, 0, 0, 255);
@@ -2466,7 +2467,7 @@ TEST_CASE("gpu render: a clear view clears a wider display to its edges") {
         const sl_view_desc middle = anchored(SL_ANCHOR_CENTER, {}, {0, 0, 1, 1});
         REQUIRE(sl_frame_view(frame, &middle).id != 0);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     // The pixels of columns [x0, x1) that are not `color`, over every row.
     const auto others = [](const Target& t, uint32_t x0, uint32_t x1, Rgba color) {
@@ -2573,7 +2574,7 @@ TEST_CASE("gpu render: a copy of a wider display's whole width, drawn back acros
         copy.format = SL_COPY_RGBA8;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Target first;
         REQUIRE_EQ(first.width(), columns);
         // The gradient's corners at the display's, the square in the middle.
@@ -2597,7 +2598,7 @@ TEST_CASE("gpu render: a copy of a wider display's whole width, drawn back acros
         r.anchor = SL_ANCHOR_STRETCH;
         REQUIRE_EQ(sl_frame_draw(frame, back, &r), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Target second;
         REQUIRE_EQ(second.width(), columns);
         CHECK(first.bytes() == second.bytes());
@@ -2682,7 +2683,7 @@ TEST_CASE("gpu render: a frame whose copy no present shows is drawn unpresented,
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
             if (shown)
-                REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             first = false;
         }
         const Target t;
@@ -2781,7 +2782,7 @@ TEST_CASE("gpu render: a dither's pattern starts at the logical frame") {
         d.anchor = draw_anchor;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return Target();
     };
 
@@ -2855,7 +2856,7 @@ TEST_CASE("gpu render: the main target's layout") {
         const sl_view_desc v = view();
         sl_frame_view(frame, &v);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     check(0, 1); // init's, before the first present
     present_once();
@@ -3034,7 +3035,7 @@ TEST_CASE("gpu render: below the render scale views, scissors and clears land on
         small.viewport = {3, 3, 2, 2, 0, 1};
         draw(frame, sl_frame_view(frame, &small), {fullscreen(), opaque});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     check_drawn(20, 800, 600);
     {
@@ -3066,7 +3067,7 @@ TEST_CASE("gpu render: below the render scale views, scissors and clears land on
         strip.scissor = {320, 400, 1, 80};
         sl_frame_view(frame, &strip);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     check_drawn(20, 1068, 600);
     const Target t;
@@ -3118,7 +3119,7 @@ TEST_CASE("gpu render: copies below the render scale read the drawn region, at t
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &full), &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return Target();
     };
     // A red view, then its right half by viewport cleared green, copied whole after it.
@@ -3135,7 +3136,7 @@ TEST_CASE("gpu render: copies below the render scale read the drawn region, at t
         copy.format = SL_COPY_RGBA8;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     // A view cleared green at depth 0.75, copied whole, halved, from its bottom-right quarter and of its depth.
     const auto copy_flat = [&] {
@@ -3160,7 +3161,7 @@ TEST_CASE("gpu render: copies below the render scale read the drawn region, at t
         copy.source = {};
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
 
     // At the ceiling, by default or asked, or asked above it, the same target and the same copy.
@@ -3228,7 +3229,7 @@ TEST_CASE("gpu render: motion vectors below the render scale are in the drawn re
         const Mat34 world = Mat34::from_translation(at);
         draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     check_drawn(24, 96, 96);
     // From logical (16, 32) to (48, 16), at 1.5 pixels a logical pixel drawn (24, 48) to (72, 24).
@@ -3378,7 +3379,7 @@ TEST_CASE("gpu render: 2D views stand at the display's edges and scale about the
             draw(frame, id, {v.mesh, opaque, v.color});
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     struct Box {
         uint32_t x0, y0, x1, y1;
@@ -3636,7 +3637,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
             const sl_view_desc after = view(0);
             draw(frame, sl_frame_view(frame, &after), {middle, opaque, {1, 0, 1, 1}});
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             read();
 
             frame = sl_frame_begin();
@@ -3652,7 +3653,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
             d.texture_count = 1;
             REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &full), &d), SL_OK);
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             read();
         }
         sl_texture_release(copied);
@@ -3695,7 +3696,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
         copy.flags = SL_COPY_DEPTH;
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 
         const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
                                                   {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
@@ -3723,7 +3724,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
             d.texture_count = 1;
             REQUIRE_EQ(sl_frame_draw(f, sl_frame_view(f, &full), &d), SL_OK);
             REQUIRE_EQ(sl_frame_submit(f), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             return Pixels();
         };
         // 0.25 is 0x400000 of 24 bits, 0.75 0xBFFFFF and 0.5 0x800000.
@@ -3750,7 +3751,7 @@ TEST_CASE("gpu render: a multisampled target smooths edges, and copies, depth co
         const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
         draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     REQUIRE_EQ(sl_render_read_motion(motion.data(), 0), SL_OK);
     const float* m = &motion[(size_t{32} * size + 32) * 2];
@@ -3929,10 +3930,10 @@ Sampled started_at(uint32_t samples) {
     Sampled out;
     out.made = samples_now();
     REQUIRE_EQ(scene.first(), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     out.first = target_pixels();
     REQUIRE_EQ(scene.second(), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     out.second = target_pixels();
     return out;
 }
@@ -3954,7 +3955,7 @@ TEST_CASE("gpu render: the samples change at a present, to what a library starte
         Library lib;
         const SampledScene scene;
         REQUIRE_EQ(scene.first(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK(target_pixels() == one.first);
         const uint32_t pipelines = pipelines_made();
 
@@ -3962,34 +3963,34 @@ TEST_CASE("gpu render: the samples change at a present, to what a library starte
         REQUIRE_EQ(sl_render_set_samples(count), SL_OK);
         CHECK_EQ(samples_now(), 1u);
         CHECK(target_pixels() == one.first);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(samples_now(), at.made);
         CHECK(target_pixels() == at.first);
         CHECK_EQ(pipelines_made(), pipelines);
 
         // Frames submitted after it are that library's: the copy too, by the path the count has.
         REQUIRE_EQ(scene.first(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK(target_pixels() == at.first);
         CHECK_EQ(pipelines_made(), pipelines);
         REQUIRE_EQ(scene.second(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK(target_pixels() == at.second);
 
         // And back at one sample.
         REQUIRE_EQ(sl_render_set_samples(1), SL_OK);
         CHECK_EQ(samples_now(), at.made);
         REQUIRE_EQ(scene.first(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(samples_now(), 1u);
         CHECK(target_pixels() == one.first);
         REQUIRE_EQ(scene.second(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK(target_pixels() == one.second);
 
         // A number that is no count changes nothing.
         CHECK_EQ(sl_render_set_samples(3), SL_ERROR_INVALID_ARGUMENT);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_EQ(samples_now(), 1u);
     }
 
@@ -4007,7 +4008,7 @@ TEST_CASE("gpu render: the samples change at a present, to what a library starte
             const Mat34 world = Mat34::from_translation(Vec3{x, 0.0f, 0.0f});
             draw(frame, sl_frame_view(frame, &full), {small, opaque, {1, 1, 1, 1}, sl_xform_set(frame, 7, &world, 0)});
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             if (asked && x < 0.0f)
                 REQUIRE_EQ(sl_render_set_samples(asked), SL_OK);
         }
@@ -4032,7 +4033,7 @@ TEST_CASE("gpu render: the samples change under a game thread") {
         made[i] = samples_now();
         REQUIRE(made[i] <= 8);
         REQUIRE_EQ(scene.first(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         pictures[made[i]] = target_pixels();
     }
     for (uint32_t i = 0; i < 3; ++i)
@@ -4075,7 +4076,7 @@ TEST_CASE("gpu render: the samples change under a game thread") {
 
     uint32_t expected = 1, wrong_counts = 0, wrong_pictures = 0;
     for (uint32_t present = 1; present <= presents; ++present) {
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const uint32_t samples = samples_now();
         wrong_counts += samples != expected;
         wrong_pictures += samples > 8 || target_pixels() != pictures[samples];
@@ -4111,7 +4112,7 @@ DrawCounts draw_counts() {
 // Whether one sl_render_present of the frame submitted last adds `want` to them, printing what it adds when not.
 bool present_adds(const DrawCounts& want) {
     const DrawCounts before = draw_counts();
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     DrawCounts added = draw_counts();
     for (size_t i = 0; i < added.size(); ++i)
         added[i] -= before[i];
@@ -4422,7 +4423,7 @@ TEST_CASE("gpu render: a batch past one push's instance limits is one call, each
             });
         };
         lit_frame(0);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const std::vector<uint8_t> in_order = target_pixels();
         lit_frame(SL_DRAW_ORDER_INDEPENDENT);
         CHECK(present_adds({40, 1, 1, 1, 1, 2, 0}));
@@ -4686,7 +4687,7 @@ TEST_CASE("gpu render: shared mesh buffers") {
     for (uint32_t n = 0; n < 100; ++n) {
         const sl_mesh l = squares({places[n % 3]});
         submit_ranges(opaque, {{l}});
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         Pixels px;
         for (uint32_t x = 0; x < 3; ++x)
             CHECK(near(px.at(xs[x], square_y), x == n % 3 ? white : black));
@@ -4915,7 +4916,7 @@ TEST_CASE("gpu render: at most three presents in flight, and waiting for the GPU
         for (int d = 0; d < 16; ++d)
             draw(frame, v, {m, add, n == 30 ? sl_vec4{0, 1, 0, 1} : sl_vec4{1, 0, 0, 1}});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
     const auto after = waits();
     const uint64_t waited = after.first - before.first, waited_ns = after.second - before.second;
@@ -4985,7 +4986,7 @@ TEST_CASE("gpu render: new textures and meshes are copied to the GPU by the next
             REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     const Rgba colors[8] = {{255, 0, 0, 255},   {0, 255, 0, 255},   {0, 0, 255, 255},     {255, 255, 0, 255},
                             {255, 0, 255, 255}, {0, 255, 255, 255}, {255, 255, 255, 255}, {128, 128, 128, 255}};
@@ -5046,7 +5047,7 @@ TEST_CASE("gpu render: new textures and meshes are copied to the GPU by the next
         done.store(true);
     });
     while (!done.load())
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     game.join();
     REQUIRE(made);
     for (uint32_t s = 0; s < 8; ++s) {
@@ -5353,7 +5354,7 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
 
             // Off, as a sink starts: the general shader draws every draw.
             REQUIRE_EQ(scene.submit(), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             const std::vector<uint8_t> general = target_pixels();
             const Special off = special();
             CHECK_EQ(off.made, 0u);
@@ -5369,7 +5370,7 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
             REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
             REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
             REQUIRE_EQ(scene.submit(), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             CHECK(target_pixels() == general);
             const Special on = special();
             CHECK_EQ(on.made, SpecialScene::keys);
@@ -5383,7 +5384,7 @@ TEST_CASE("gpu render: specialized shaders draw what the general shader draws") 
             // Off again: the same picture by the general shader, and the specialized pipelines stay made.
             REQUIRE_EQ(sl_render_set_specialized_shaders(0), SL_OK);
             REQUIRE_EQ(scene.submit(), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             CHECK(target_pixels() == general);
             const Special again = special();
             CHECK_EQ(again.made, SpecialScene::keys);
@@ -5398,7 +5399,7 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
     Library lib;
     const SpecialScene scene;
     REQUIRE_EQ(scene.submit(), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     const std::vector<uint8_t> general = target_pixels();
 
     // On, with no wait: the submit asks for the frame's pipelines and returns, and the general shader draws what
@@ -5408,7 +5409,7 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
     const Special asked = special();
     CHECK_EQ(asked.made + asked.making, SpecialScene::keys);
     CHECK_EQ(asked.unspecialized, 0u);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK(target_pixels() == general);
     // Its classic draws that no specialized pipeline drew are counted.
     const Special first = special();
@@ -5424,7 +5425,7 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
         const Special before = special();
         all_made = before.making == 0;
         REQUIRE_EQ(scene.submit(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         wrong += target_pixels() != general;
         const Special after = special();
         uncounted += after.drawn - before.drawn + (after.unspecialized - before.unspecialized) != SpecialScene::draws;
@@ -5438,7 +5439,7 @@ TEST_CASE("gpu render: specialized shaders are made in the background") {
         if (present < 2)
             REQUIRE_EQ(scene.submit(), SL_OK);
         const Special before = special();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Special after = special();
         CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
         CHECK_EQ(after.unspecialized, before.unspecialized);
@@ -5453,7 +5454,7 @@ TEST_CASE("gpu render: specialized shaders through a change of samples") {
         Library lib(SL_RENDER_SINK_GPU, "", 0, 0, samples);
         const SpecialScene scene;
         REQUIRE_EQ(scene.submit(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return std::pair<uint32_t, std::vector<uint8_t>>(samples_now(), target_pixels());
     };
     const auto [one_made, one] = general_at(1);
@@ -5466,14 +5467,14 @@ TEST_CASE("gpu render: specialized shaders through a change of samples") {
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
     REQUIRE_EQ(scene.submit(), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK(target_pixels() == one);
     CHECK_EQ(special().made, SpecialScene::keys);
 
     // The count changes at the next present, of the same frame: its specialized pipelines are made again for the
     // count, and counted once.
     REQUIRE_EQ(sl_render_set_samples(4), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(samples_now(), four_made);
     CHECK(target_pixels() == four);
     CHECK_EQ(special().made, SpecialScene::keys);
@@ -5483,7 +5484,7 @@ TEST_CASE("gpu render: specialized shaders through a change of samples") {
     const auto all_specialized = [&](const std::vector<uint8_t>& picture) {
         REQUIRE_EQ(scene.submit(), SL_OK);
         const Special before = special();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Special after = special();
         CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
         CHECK_EQ(after.made, SpecialScene::keys);
@@ -5494,7 +5495,7 @@ TEST_CASE("gpu render: specialized shaders through a change of samples") {
 
     // And back at one sample.
     REQUIRE_EQ(sl_render_set_samples(1), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(samples_now(), 1u);
     CHECK(target_pixels() == one);
     all_specialized(one);
@@ -5511,7 +5512,7 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
         REQUIRE_EQ(scene.submit(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(special().made, SpecialScene::keys);
     }
 
@@ -5525,7 +5526,7 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
         made[i] = samples_now();
         REQUIRE(made[i] <= 8);
         REQUIRE_EQ(scene.submit(), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         pictures[made[i]] = target_pixels();
     }
 
@@ -5560,7 +5561,7 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
     uint32_t expected = 1, wrong_counts = 0, wrong_pictures = 0;
     bool on = true;
     for (uint32_t present = 1; present <= presents; ++present) {
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const uint32_t samples = samples_now();
         wrong_counts += samples != expected;
         wrong_pictures += samples > 8 || target_pixels() != pictures[samples];
@@ -5590,7 +5591,7 @@ TEST_CASE("gpu render: specialized shaders under a game thread") {
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
     REQUIRE_EQ(scene.submit(), SL_OK);
     const Special before = special();
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     const Special after = special();
     CHECK_EQ(after.drawn - before.drawn, SpecialScene::draws);
     CHECK_EQ(after.making, 0u);
@@ -5669,7 +5670,7 @@ TEST_CASE("gpu render: a full specialization table") {
                 draw(frame, v, q);
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
             const Special before = special();
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             CHECK_EQ(special().draws - before.draws, count); // every draw is drawn
         }
         return Shown{target_pixels(), warnings.count(0), warnings.count(1), special()};
@@ -5817,7 +5818,7 @@ Listed list_scene(const std::string& path) {
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
     REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     Listed listed{special(), target_pixels()};
     REQUIRE_EQ(listed.stats.made, listed_keys);
     REQUIRE_EQ(listed.stats.drawn, listed_draws);
@@ -5858,7 +5859,7 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
 
         // Off: the general shader draws the frame, and they stay held.
         REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Special off = special();
         CHECK_EQ(off.drawn, 0u);
         CHECK_EQ(off.unspecialized, 0u);
@@ -5880,7 +5881,7 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
         // The frame then drawn: every classic draw by a specialized pipeline, none made at its submit, and A's
         // picture.
         REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Special drawn = special();
         CHECK_EQ(drawn.drawn, listed_draws);
         CHECK_EQ(drawn.unspecialized, 0u);
@@ -5912,7 +5913,7 @@ TEST_CASE("gpu render: a list of key version 11 is not read, and the run writes 
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
         REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK(target_pixels() == a.picture);
         const Special drawn = special();
         CHECK_EQ(drawn.made, a.stats.made);
@@ -5935,7 +5936,7 @@ TEST_CASE("gpu render: the list keeps specialized pipelines with the switch off"
         Library lib(SL_RENDER_SINK_GPU, path.c_str());
         const SpecialScene scene;
         REQUIRE_EQ(scene.submit(material(SL_BLEND_ADD)), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         const Special c = special();
         CHECK_EQ(c.pipelines, a.stats.pipelines + 1);
         CHECK_EQ(c.making, a.stats.made);
@@ -6057,7 +6058,7 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
             REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
             REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
             REQUIRE_EQ(scene.submit(material(), generating()), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             CHECK(target_pixels() == a.picture);
             const Special drawn = special();
             CHECK_EQ(drawn.drawn, listed_draws);
@@ -6136,7 +6137,7 @@ class EffectScene {
         REQUIRE(frame != nullptr);
         record(frame, shade, card, overlay, copy, pane);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
 
   private:
@@ -6347,7 +6348,7 @@ TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it
         const sl_view_desc ui = view(SL_VIEW_2D);
         draw(frame, sl_frame_view(frame, &ui), {quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f), opaque});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     };
     present_flat();
     const std::vector<uint8_t> off = target_pixels();
@@ -6390,7 +6391,7 @@ TEST_CASE("gpu render: a copy before the effect point holds the picture of the e
         d.texture_count = 1;
         REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         return std::pair{scene_pixels, target_pixels()};
     };
     const auto [scene_off, copy_off] = copy_drawn();

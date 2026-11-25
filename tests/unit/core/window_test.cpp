@@ -9,6 +9,7 @@
 
 #include <platform/platform.hpp>
 
+#include <sonar/dev/render.h>
 #include <sonar/input.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
@@ -1827,7 +1828,7 @@ TEST_CASE("window: interpolation off waits for each frame") {
         const float a = sl_window_alpha(window, ns);
         CHECK_EQ(a, 1.0f);
         sl_resolved_frame r{};
-        if (sl_render_present(a, &r) == SL_OK) {
+        if (sl_render_present_resolved(a, &r) == SL_OK) {
             if (resolved > 0 && r.serial == serial[resolved - 1])
                 ++repeats;
             serial[resolved] = r.serial;

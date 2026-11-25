@@ -7,6 +7,7 @@
 #include "render/valid_combiner.hpp"
 #include "runtime/window.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>

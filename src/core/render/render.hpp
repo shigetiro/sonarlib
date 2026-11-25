@@ -38,6 +38,7 @@
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/dev/render_capture.h>
 
@@ -62,8 +63,8 @@ struct Model {
     uint64_t last_serial = 0;
 };
 
-// What the latest present showed: its resolved frame's serials, alpha and snap counts (render.h, sl_resolved_frame),
-// which a caller reads here instead of asking sl_render_present for its result.
+// What the latest present showed: its resolved frame's serials, alpha and snap counts (sonar/dev/render.h,
+// sl_resolved_frame), which a caller reads here instead of asking sl_render_present_resolved for them.
 struct Presented {
     uint64_t serial = 0;
     uint64_t previous_serial = 0;

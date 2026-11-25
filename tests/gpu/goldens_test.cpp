@@ -12,6 +12,7 @@
 // way: the display is virtual.
 #include <sonar/base/math.hpp>
 #include <sonar/dev/goldens.h>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
@@ -357,7 +358,7 @@ TEST_CASE("gpu goldens: a goldens run draws with specialized shaders") {
     // byte.
     REQUIRE_EQ(sl_render_set_specialized_shaders(0), SL_OK);
     REQUIRE(submit(3, resources.left, resources.opaque));
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(stats().draws_specialized, run.draws_specialized);
     CHECK_EQ(stats().draws, run.draws + 1);
     std::vector<uint8_t> pixels(size_t{size} * size * 4);

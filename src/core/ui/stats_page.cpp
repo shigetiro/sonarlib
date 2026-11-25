@@ -2,6 +2,7 @@
 // The Statistics page and its live source.
 #include "mem/arena.hpp"
 #include "render/dynamic_resolution.hpp"
+#include "render/render.hpp"
 #include "ui/graph.hpp"
 #include "ui/pages.hpp"
 
@@ -10,6 +11,7 @@
 
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
 
 namespace sonar::ui {
 namespace {
@@ -66,6 +68,13 @@ class LiveStats final : public StatsSource {
         (void)mem::visit_arenas(collector);
         more = collector.more();
         return collector.count();
+    }
+    bool snap_counts(uint32_t (&out)[SL_SNAP_CAUSE_COUNT]) override {
+        render::Presented presented;
+        if (!render_presented(presented))
+            return false;
+        std::memcpy(out, presented.snap_counts, sizeof out);
+        return true;
     }
 };
 

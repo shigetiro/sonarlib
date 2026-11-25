@@ -1041,13 +1041,8 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     if (desc.width == 0 || desc.height == 0)
         return SL_ERROR_INVALID_ARGUMENT;
     window_ = desc.window;
-    if (desc.resolved) {
-        std::memcpy(snap_counts_, desc.resolved->snap_counts, sizeof snap_counts_);
+    if (stats_->snap_counts(snap_counts_))
         has_snaps_ = true;
-    } else if (render::Presented presented; render_presented(presented)) {
-        std::memcpy(snap_counts_, presented.snap_counts, sizeof snap_counts_);
-        has_snaps_ = true;
-    }
     ++frame_;
     sl_result result = SL_OK;
     const double delta = desc.delta_seconds > 0 ? desc.delta_seconds : 1.0 / 60.0;

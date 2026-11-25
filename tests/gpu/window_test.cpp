@@ -18,6 +18,7 @@
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
 // none.
 #include <sonar/dev/goldens.h>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -147,7 +148,7 @@ void render_red() {
     const sl_view_desc v = view({1.0f, 0.0f, 0.0f, 1.0f});
     (void)sl_frame_view(frame, &v);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
 }
 
 // A rectangle in clip space, wound counter-clockwise, at depth z.
@@ -241,7 +242,7 @@ class Edge {
             const sl_view v = sl_frame_view(frame, &main);
             draw(frame, v, mesh_, material_, {light_, light_, light_, 1.0f});
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             present(window);
         }
     }
@@ -300,7 +301,7 @@ class Middle {
     void pass(sl_window window) const {
         REQUIRE(sl_window_frame_begin(window) != 0);
         submit();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     }
 
@@ -389,7 +390,7 @@ TEST_CASE("gpu window: the 2D layer draws over the main target at the window's r
         REQUIRE(l.id != 0);
         draw(frame, l, sliver, material, {0.0f, 0.0f, 1.0f, 1.0f});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         present(window);
     }
     const Pixels p(window, width, height);
@@ -410,7 +411,7 @@ TEST_CASE("gpu window: the 2D layer draws over the main target at the window's r
     // Presenting the target again draws nothing, its view having no draws; a window present draws the layer's one
     // draw, its records bound to both stages.
     DrawCounts before = draw_counts();
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     CHECK(added_since(before) == (DrawCounts{0, 0, 0, 0, 0, 0, 0}));
     before = draw_counts();
     present(window);
@@ -446,7 +447,7 @@ TEST_CASE("gpu window: the 2D layer is placed by its anchors on a wider display"
         const sl_view s = sl_frame_view(frame, &stretched);
         draw(frame, s, left_edge, material, {1.0f, 1.0f, 0.0f, 1.0f}, SL_ANCHOR_RIGHT);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         present(window);
     }
     const Pixels p(window, width, height);
@@ -708,7 +709,7 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
     const OffScene scene{quad(-0.5f, -0.5f, 0.5f, 0.5f), opaque()};
     // A frame first, which makes the pipeline and applies the setting.
     REQUIRE_EQ(submit_off_frame(scene, 0), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     present(window);
 
     // The run: the main loop pumps, begins the frame, resolves the latest at the window's alpha and presents, and
@@ -729,7 +730,7 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
             const float alpha = sl_window_alpha(window, ns);
             CHECK_EQ(alpha, 1.0f);
             sl_resolved_frame r{};
-            REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+            REQUIRE_EQ(sl_render_present_resolved(alpha, &r), SL_OK);
             REQUIRE_EQ(sl_window_present(window, alpha), SL_OK);
             if (!serials.empty() && r.serial == serials.back() && r.serial != 1) // 1: the frame before the run
                 ++repeats;
@@ -746,7 +747,7 @@ TEST_CASE("gpu window: interpolation off presents each frame as it was rendered"
     std::vector<Pixels> reference;
     for (uint32_t k = 0; k < off_frames; ++k) {
         REQUIRE_EQ(submit_off_frame(scene, k), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         present(window);
         reference.emplace_back(window, size, size);
         if (k > 0)
@@ -851,10 +852,10 @@ TEST_CASE("gpu window: a game thread's frames that copy, presented at a third of
         const sl_window window = virtual_window(size, size);
         const CopyScene scene = copy_scene();
         REQUIRE_EQ(submit_copying(scene, last), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         present(window);
         REQUIRE_EQ(submit_copied(scene), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         present(window);
         const Pixels shown(window, size, size);
         CHECK(!near(shown.at(size / 2, size / 2), {0, 0, 0, 255}));
@@ -888,7 +889,7 @@ TEST_CASE("gpu window: a game thread's frames that copy, presented at a third of
             }
             CHECK_EQ(sl_window_pump(), SL_OK);
             CHECK(sl_window_frame_begin(window) != 0);
-            CHECK_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+            CHECK_EQ(sl_render_present(0.5f), SL_OK);
             CHECK_EQ(sl_window_present(window, 0.5f), SL_OK);
             presented.fetch_add(1);
         }
@@ -902,7 +903,7 @@ TEST_CASE("gpu window: a game thread's frames that copy, presented at a third of
     // The last pair, presented at alpha 1: X(60)'s copy ran, so the window shows the reference.
     REQUIRE_EQ(submit_copying(scene, last), SL_OK);
     REQUIRE_EQ(submit_copied(scene), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     present(window);
     CHECK(Pixels(window, size, size) == reference);
     sl_render_stats st;
@@ -938,7 +939,7 @@ TEST_CASE("gpu window: the target follows the window") {
         REQUIRE(sl_window_frame_begin(window) != 0);
         CHECK(target_size() == last);
         scene.submit();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         CHECK_TARGET(step.width, 480);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
         check_middle(window, step.width, step.left);
@@ -1057,7 +1058,7 @@ TEST_CASE("gpu window: the widening follows the bound window") {
     const Middle scene;
     const auto finish = [&] {
         scene.submit();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     };
     // A new size is the widening's as the window's next frame begins, before that frame's present: 21:9's 1120.
@@ -1152,7 +1153,7 @@ class Layered {
             layer.viewport = {40.0f, 40.0f, 80.0f, 80.0f, 0.0f, 0.0f};
             draw(frame, sl_frame_view(frame, &layer), left_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
         }
         return Pixels(window, width, height);
@@ -1380,7 +1381,7 @@ TEST_CASE("gpu window: the 2D follows the settings") {
             draw(frame, v, main ? low : high, material, main ? sl_vec4{0, 0, 1, 1} : sl_vec4{0, 1, 0, 1});
         }
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         if (with_window)
             REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     };
@@ -1484,7 +1485,7 @@ class Shape {
         const sl_view_desc main = view(dark_);
         draw(frame, sl_frame_view(frame, &main), mesh_, material_, light_);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     }
 
@@ -1688,7 +1689,7 @@ TEST_CASE("gpu window: specialized shaders follow the setting") {
     const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f);
     const sl_view_desc main = view({0.05f, 0.1f, 0.3f, 1.0f});
     const auto present_frame = [&] {
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     };
     // A port's loop, once: the window's frame begins, the game's frame is submitted, the sink presents it and the
@@ -1701,7 +1702,7 @@ TEST_CASE("gpu window: specialized shaders follow the setting") {
         REQUIRE(frame != nullptr);
         draw(frame, sl_frame_view(frame, &main), left, classic, {1.0f, 1.0f, 1.0f, 1.0f});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(shown, 1.0f), SL_OK);
         sl_render_get_stats(&after);
         CHECK_EQ(after.draws - before.draws, 1u);
@@ -1809,7 +1810,7 @@ TEST_CASE("gpu window: exact materials follow the setting") {
         REQUIRE(frame != nullptr);
         draw(frame, sl_frame_view(frame, &main), left, classic, {1.0f, 1.0f, 1.0f, 1.0f});
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(shown, 1.0f), SL_OK);
         sl_render_get_stats(&after);
         CHECK_EQ(after.draws - before.draws, 1u);
@@ -1981,7 +1982,7 @@ class FlatLayered {
             layer.viewport = {40.0f, 40.0f, 80.0f, 80.0f, 0.0f, 0.0f};
             draw(frame, sl_frame_view(frame, &layer), left_, material_, {0.0f, 0.0f, 1.0f, 1.0f});
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
         }
         return Pixels(window, width, height);
@@ -2114,7 +2115,7 @@ TEST_CASE("gpu window: copies at a followed window's box keep their size and rea
         copy.source = {624, 464, 16, 16};
         REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     };
     // A copy drawn back across the frame on black, point sampled, twice, the first submit making the pipeline: the
@@ -2136,7 +2137,7 @@ TEST_CASE("gpu window: copies at a followed window's box keep their size and rea
             desc.texture_count = 1;
             REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &main), &desc), SL_OK);
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
         }
         const sl_target_layout layout = target_layout();
@@ -2445,7 +2446,7 @@ class Passes {
     void pass(sl_window window, bool half = false) const {
         REQUIRE(sl_window_frame_begin(window) != 0);
         submit(half);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     }
 
@@ -2541,7 +2542,7 @@ TEST_CASE("gpu window: the main target read or waited for between a present and 
         sonar::render::set_pass_switches(on, on);
         REQUIRE(sl_window_frame_begin(window) != 0);
         scene.submit();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         std::vector<uint8_t> between;
         uint64_t gpu_ns = 0;
         if (read)
@@ -2610,7 +2611,7 @@ TEST_CASE("gpu window: a second window shows the main target a pass drawn straig
         REQUIRE(sl_window_frame_begin(bound) != 0);
         REQUIRE(sl_window_frame_begin(other) != 0);
         scene.submit();
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         for (const sl_window w : bound_first ? std::array{bound, other} : std::array{other, bound})
             REQUIRE_EQ(sl_window_present(w, 1.0f), SL_OK);
         return std::array<std::vector<uint8_t>, 3>{Pixels(bound, 128, 96).bytes(), Pixels(other, 100, 60).bytes(),
@@ -2642,7 +2643,7 @@ TEST_CASE("gpu window: a frame drawn unpresented between a present and the windo
         for (int i = 0; i < 3; ++i) {
             REQUIRE(sl_window_frame_begin(window) != 0);
             REQUIRE_EQ(submit_copied(scene), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
             REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
         }
         sl_render_stats stats;
@@ -2651,7 +2652,7 @@ TEST_CASE("gpu window: a frame drawn unpresented between a present and the windo
         const sonar::render::PassCounts before = sonar::render::pass_counts();
         REQUIRE(sl_window_frame_begin(window) != 0);
         REQUIRE_EQ(submit_copied(scene), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         // X(1) and X(2) replace frames without copies; X(3) replaces X(1), whose copies no present ran.
         for (uint32_t k = 1; k <= 3; ++k)
             REQUIRE_EQ(submit_copying(scene, k), SL_OK);

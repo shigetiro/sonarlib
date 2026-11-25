@@ -31,7 +31,7 @@ typedef struct sl_init_desc {
     /* SL_INIT_* */
     uint32_t flags;
     /* The game's ID, as its disc gives it: six characters for a GameCube disc ("GAFE01"). Texture packs are found by
-       it (render.h, sl_render_set_texture_packs). Copied; NULL means none, and no pack is used, as for an ID that is
+       it (sonar.video.texture_packs, window.h). Copied; NULL means none, and no pack is used, as for an ID that is
        not 1 to 15 ASCII letters and digits, which sl_init logs. */
     const char* game_id;
 } sl_init_desc;

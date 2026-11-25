@@ -5,6 +5,7 @@
 // from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD,
 // dirty_check, emu64_init, C_MTXOrtho, draw_rectangle and fill_rectangle) and the kit's rules (emu64/emu64.h); the
 // frame hash is the one value taken from a run. The matrices hold small integers and halves, so each product is exact.
+#include <sonar/dev/render.h>
 #include <sonar/kit/emu64/emu64.h>
 #include <sonar/kit/emu64/gfx.h>
 #include <sonar/kit/emu64/material.h>
@@ -210,7 +211,7 @@ class Fixture {
         REQUIRE(replay.run(list, recorder));
         recorder.finish();
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(alpha, &r), SL_OK);
         return recorder.counts();
     }
 
@@ -382,7 +383,7 @@ TEST_CASE("kit emu64 record: a scene inside owner markers keeps every id over tw
     check_mat34(r.xforms[3], b_rows);
 
     // Halfway: each transform matched, the moved joint and the lights included.
-    REQUIRE_EQ(sl_render_present(0.5f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
     CHECK_EQ(r.previous_serial, 1u);
     REQUIRE_EQ(r.xform_count, 6u);
     CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 6u);

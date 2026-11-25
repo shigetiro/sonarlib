@@ -117,7 +117,7 @@ class Text {
         }
         sl_jsys_j2d_end_frame(j2d_);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         sl_jsys_j2d_stats stats{};
         sl_jsys_j2d_get_stats(j2d_, &stats);
         CHECK_EQ(stats.refused, 0u);

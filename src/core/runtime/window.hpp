@@ -37,6 +37,7 @@
 #include "runtime/swapchain_target.hpp"
 
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/input.h>
 #include <sonar/render.h>
 #include <sonar/settings.h>

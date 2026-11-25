@@ -3,6 +3,7 @@
 // last port drawn under, the fill rule with the fader's own port and five that keep the 2D's marks, the blends'
 // materials, core's refusals, the arguments and the stats. Each expected value is worked by hand from
 // J2DGrafContext.cpp and J2DOrthoGraph.cpp in the Animal Crossing decompilation and the kit's rules (jsys/j2d.h).
+#include <sonar/dev/render.h>
 #include <sonar/kit/jsys/j2d.h>
 #include <sonar/dev/render_capture.h>
 #include <sonar/sonar.h>
@@ -63,7 +64,7 @@ struct Fixture {
     void present(sl_resolved_frame& r) {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         frame = nullptr;
-        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     }
 
     sl_jsys_j2d_stats stats() const {

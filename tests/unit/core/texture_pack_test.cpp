@@ -4,6 +4,7 @@
 // each case makes below the build directory.
 #include "render/dds.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/fs.h>
 #include <sonar/render.h>
@@ -528,7 +529,7 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
     const auto present = [] {
         submit();
         sl_resolved_frame r{};
-        REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     };
     const uint64_t without = sl_texture_pack_generation();
     REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
@@ -585,7 +586,7 @@ TEST_CASE("texture packs: a replacement of one level is handed over at its file'
     REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
     submit();
     sl_resolved_frame r{};
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
 
     // RGBA8: its 16 x 16 at the submit that takes its load, its levels' job released only then; the chain at a
     // later one, which the cache then holds in its place.

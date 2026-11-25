@@ -6,6 +6,7 @@
 // hashes, kept until a write over them or a refresh; and the views' ids, by kind and order, and the lights' snap. Each
 // expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_VTX, set_position,
 // emu64_init and emu64_taskstart) and the kit's rules (emu64/emu64.h), never taken from a run.
+#include <sonar/dev/render.h>
 #include <sonar/kit/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -172,7 +173,7 @@ void task(sl_emu64* emu, const Gfx* list, sl_resolved_frame& r, float alpha = 1.
     REQUIRE(frame != nullptr);
     sl_emu64_task(emu, frame, list);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(alpha, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(alpha, &r), SL_OK);
 }
 
 // The texture each draw binds in slot 0, 0 for none.
@@ -910,7 +911,7 @@ TEST_CASE("kit emu64: a clear view core refuses counts in view_overflows, and th
     REQUIRE(sl_frame_view(frame, &other).id != 0);
     sl_emu64_task(e.emu, frame, two.data());
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.view_count, 1u);
     CHECK(clears_nothing(r.views[0]));
     CHECK_EQ(stats(e.emu).view_overflows, 4u);

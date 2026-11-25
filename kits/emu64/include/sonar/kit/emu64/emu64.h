@@ -5,10 +5,10 @@
    ignored. Game thread, as the render module's frames are.
    A view the kit adds is one of two kinds, by its shape at emu64's 640 columns (sl_view_wide_anchor). A perspective
    view of the whole frame's columns is the scene: stretched, so a display wider than the frame
-   (sl_render_set_aspect) shows more of it. Every other is the game's 2D, an orthographic view, the rectangles' and
-   a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale against the
-   display's edges, and the anchor of the task's mark, the center until a port's anchor marker says another (gfx.h,
-   SL_EMU64_TAG_ANCHOR). A draw's anchor is the mark's too.
+   (sonar.video.widescreen, window.h) shows more of it. Every other is the game's 2D, an orthographic view, the
+   rectangles' and a perspective view of part of the columns: it carries SL_VIEW_2D, which core draws at the UI scale
+   against the display's edges, and the anchor of the task's mark, the center until a port's anchor marker says another
+   (gfx.h, SL_EMU64_TAG_ANCHOR). A draw's anchor is the mark's too.
    Each view the kit adds has an id (sl_view_desc::id) from its kind and its order among the task's views of that
    kind. Its kind is whether it is the copy clear's, a copy's, the scene's or another, its target, whether its
    projection is orthographic, SL_VIEW_2D and its anchor. So a 2D view a task adds or drops leaves the scene's view

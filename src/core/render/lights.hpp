@@ -8,6 +8,7 @@
 #include "render/sink.hpp"
 
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 
 #include <cstddef>

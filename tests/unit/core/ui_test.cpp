@@ -9,6 +9,7 @@
 #include "ui/rml_render.hpp"
 #include "ui/ui.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/fs.h>
 #include <sonar/input.h>
 #include <sonar/log.h>
@@ -109,7 +110,7 @@ class Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 
-    void frame(int count = 1, const sl_resolved_frame* resolved = nullptr, float delta_seconds = 0) {
+    void frame(int count = 1, float delta_seconds = 0) {
         for (int i = 0; i < count; ++i) {
             sl_ui_frame_desc desc{};
             desc.width = frame_width;
@@ -117,14 +118,13 @@ class Library {
             desc.window = frame_window;
             desc.framebuffer_scale = frame_scale;
             desc.delta_seconds = delta_seconds;
-            desc.resolved = resolved;
             REQUIRE_EQ(sl_ui_frame(&desc), SL_OK);
         }
     }
     // Three frames of a second each, so the sheet's motion is over: a change the overlay makes in the first, its
     // transitions started in the second and ended in the third. An element is then where its box is, in its rules'
     // colors.
-    void settle() { frame(3, nullptr, 1.0f); }
+    void settle() { frame(3, 1.0f); }
 
     // An element of the sheet as of the last frame, or a zero view when there is none.
     static View find(const char* id) {
@@ -341,6 +341,13 @@ class StubStats final : public sonar::ui::StatsSource {
         }
         more = true;
         return count;
+    }
+    bool snap_counts(uint32_t (&out)[SL_SNAP_CAUSE_COUNT]) override {
+        for (uint32_t& count : out)
+            count = 0;
+        out[SL_SNAP_NONE] = 12;
+        out[SL_SNAP_CUT] = 3;
+        return true;
     }
 
     int frame_calls = 0, render_calls = 0, heap_calls = 0, layout_calls = 0;
@@ -849,11 +856,7 @@ TEST_CASE("the statistics page reads its source") {
     REQUIRE(sonar::ui_set_stats_source(&stats));
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Statistics")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.frame(2);
-    sl_resolved_frame resolved{};
-    resolved.snap_counts[SL_SNAP_NONE] = 12;
-    resolved.snap_counts[SL_SNAP_CUT] = 3;
-    library.frame(2, &resolved);
+    library.frame(4);
     CHECK(stats.frame_calls >= 4); // the graph, every frame
     CHECK(stats.render_calls >= 1);
     CHECK(stats.heap_calls >= 1);
@@ -869,10 +872,10 @@ TEST_CASE("the statistics page reads its source") {
 
     // The numbers are a sample, held between samples: a quarter of a second of the overlay's clock.
     const int sampled = stats.render_calls, records = stats.frame_calls;
-    library.frame(5, &resolved);
+    library.frame(5);
     CHECK_EQ(stats.render_calls, sampled);
     CHECK_EQ(stats.frame_calls, records + 5);
-    library.frame(15, &resolved);
+    library.frame(15);
     CHECK(stats.render_calls > sampled);
 
     // The live source, with no window, renderer or heaps, draws too.
@@ -3071,7 +3074,7 @@ TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn 
     REQUIRE(sonar::ui_set_stats_source(&stats));
     REQUIRE(sonar::ui_set_renderer(&renderer));
     set_now("sonar.ui.hud", true);
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     // Hidden, it draws the HUD and nothing of the sheet: 60 fps from the records' 16.67 ms, the layout's line.
     CHECK(renderer.last_commands > 0);
     CHECK(Library::find("hud").width > 0);
@@ -3086,7 +3089,7 @@ TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn 
     const uint64_t updates = sonar::ui_update_count();
     const sonar::ui::UiDrawData kept = sonar::ui_draw_data();
     const int records = stats.frame_calls;
-    library.frame(3, nullptr, 0.1f);
+    library.frame(3, 0.1f);
     CHECK_EQ(sonar::ui_update_count(), updates);
     CHECK_EQ(stats.frame_calls, records);
     CHECK_EQ(sonar::ui_draw_data().vertices, kept.vertices);
@@ -3096,37 +3099,37 @@ TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn 
     CHECK(sonar::ui_draw_data().same); // its geometry not sent again
     CHECK(renderer.textures_known);
     // Its half second past, the text is read again; unchanged, RmlUi is still not called.
-    library.frame(2, nullptr, 0.1f);
+    library.frame(2, 0.1f);
     CHECK(stats.frame_calls > records);
     CHECK_EQ(sonar::ui_update_count(), updates);
     // The GPU's time and its share of the frame, under 0.1 ms in microseconds.
     stats.gpu_ns = 40'000;
-    library.frame(6, nullptr, 0.1f);
+    library.frame(6, 0.1f);
     CHECK(Library::text("hud").find("GPU 40 µs · 0.2%") != std::string::npos);
     stats.gpu_ns = 810'000;
-    library.frame(6, nullptr, 0.1f);
+    library.frame(6, 0.1f);
     CHECK(Library::text("hud").find("GPU 0.81 ms · 4.9%") != std::string::npos);
 
     // The effects off: no blur.
     set_now("sonar.ui.effects", false);
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     CHECK(!sonar::ui_draw_data().reads_base);
     CHECK(draws_alone(sonar::ui_draw_data()));
     set_now("sonar.ui.effects", true);
 
     // Opening the sheet hides it; closing shows it again.
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.frame(2, nullptr, 0.1f);
+    library.frame(2, 0.1f);
     CHECK(Library::has_class("hud", "hidden"));
     CHECK_EQ(property("sheet", "display"), "flex");
     REQUIRE_EQ(sl_ui_hide(), SL_OK);
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     CHECK(!Library::has_class("hud", "hidden"));
     CHECK(Library::find("hud").width > 0);
 
     // Off: the hidden overlay draws nothing.
     set_now("sonar.ui.hud", false);
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     CHECK_EQ(renderer.last_commands, 0u);
     library.frame_window = sl_window{0};
 }
@@ -3164,15 +3167,15 @@ TEST_CASE("the overlay's actions give toasts, which end after their time, shown 
     CHECK_EQ(Library::text("toast-text"), "Page reset to defaults");
 
     // Closed, a toast showing still draws, until its time is over; then nothing does.
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     REQUIRE_EQ(sl_ui_hide(), SL_OK);
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     CHECK(renderer.last_commands > 0);
     CHECK(!Library::has_class("toast-row", "hidden"));
     const uint64_t updates = sonar::ui_update_count();
-    library.frame(1, nullptr, 0.1f);
+    library.frame(1, 0.1f);
     CHECK(sonar::ui_update_count() > updates); // it moves
-    library.frame(3, nullptr, 1.0f);
+    library.frame(3, 1.0f);
     CHECK(Library::has_class("toast-row", "hidden"));
     CHECK_EQ(renderer.last_commands, 0u);
 
@@ -3251,11 +3254,11 @@ TEST_CASE("a hidden frame does nothing after one that showed the HUD and a toast
     library.frame();
     library.click("sw-" + Library::row(bloom));
     REQUIRE_EQ(sl_ui_hide(), SL_OK);
-    library.frame(2, nullptr, 0.1f);
+    library.frame(2, 0.1f);
     CHECK(renderer.last_commands > 0);
     CHECK(!Library::has_class("toast-row", "hidden"));
     set_now("sonar.ui.hud", false);
-    library.frame(3, nullptr, 1.0f);
+    library.frame(3, 1.0f);
     CHECK_EQ(renderer.last_commands, 0u);
     const uint64_t updates = sonar::ui_update_count();
 

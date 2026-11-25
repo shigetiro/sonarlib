@@ -25,6 +25,7 @@
 
 #include "render/sink.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 

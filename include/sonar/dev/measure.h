@@ -36,6 +36,7 @@
 #ifndef SONAR_DEV_MEASURE_H
 #define SONAR_DEV_MEASURE_H
 
+#include <sonar/dev/render.h>
 #include <sonar/rate.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>

@@ -309,5 +309,5 @@ SCENE(interpolated_motion) {
         draw(f, v, {box, opaque, white, sl_xform_set(f, 1, &world, 0)});
         REQUIRE_EQ(sl_frame_submit(f), SL_OK);
     }
-    REQUIRE_EQ(sl_render_present(0.5f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
 }

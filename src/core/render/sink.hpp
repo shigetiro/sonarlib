@@ -12,6 +12,7 @@
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 
 #include <cstdint>

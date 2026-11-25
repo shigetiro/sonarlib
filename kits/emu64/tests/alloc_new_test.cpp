@@ -5,6 +5,7 @@
 // path: a compile, a kept program, static texels hashed and kept, a write over them, a refresh, a list outside every
 // range calling static ones, and validation. It is its own executable because the replacement is process-wide.
 #include <sonar/alloc.h>
+#include <sonar/dev/render.h>
 #include <sonar/kit/emu64/emu64.h>
 #include <sonar/sonar.h>
 
@@ -183,7 +184,7 @@ uint32_t task(sl_emu64* emu, const Gfx* list) {
     kit([&] { sl_emu64_task(emu, frame, list); });
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
     sl_resolved_frame r;
-    REQUIRE_EQ(sl_render_present(1.0f, &r), SL_OK);
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     return r.draw_count;
 }
 

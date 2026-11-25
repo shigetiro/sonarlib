@@ -296,7 +296,7 @@ TEST_CASE("gpu present: the main target follows a platform window") {
         view.clear_color = {1.0f, 0.0f, 0.0f, 1.0f};
         (void)sl_frame_view(frame, &view);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-        REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
     };
     // Whether the window has the size, in pixels.

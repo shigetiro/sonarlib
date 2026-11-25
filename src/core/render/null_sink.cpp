@@ -3,6 +3,7 @@
 
 #include "render/place.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/endian.h>
 #include <sonar/log.h>
 

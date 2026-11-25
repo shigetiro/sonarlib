@@ -7,6 +7,7 @@
 // frame taken is always finished, so the game thread never submits another before the one it posted is done.
 #include "render/render.hpp"
 
+#include <sonar/dev/render.h>
 #include <sonar/rate.h>
 #include <sonar/time.h>
 #include <sonar/base/vector.hpp>
@@ -272,7 +273,7 @@ sl_result sl_measure_serve(void) {
             sl_render_stats before{};
             sl_render_get_stats(&before);
             const uint64_t start = sl_time_now_ns();
-            result = sl_render_present(alpha, nullptr);
+            result = sl_render_present(alpha);
             const uint64_t end = sl_time_now_ns();
             sl_render_get_stats(&after);
             if (result != SL_OK)

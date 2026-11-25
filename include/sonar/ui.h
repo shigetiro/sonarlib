@@ -92,9 +92,6 @@ typedef struct sl_ui_frame_desc {
     float framebuffer_scale; /* pixels per viewport unit; 0 means 1 */
     /* The window whose presented frames the statistics page shows; the zero handle shows none. */
     sl_window window;
-    /* The frame sl_render_present resolved last, for the statistics page's snap counts; NULL takes them from the
-       renderer's last present, so sl_render_present needs no out for them. Read during the call only. */
-    const sl_resolved_frame* resolved;
 } sl_ui_frame_desc;
 
 /* Builds this presented frame's overlay from the events handled since the last frame and hands it to the

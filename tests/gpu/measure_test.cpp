@@ -13,6 +13,7 @@
 // 3.4's backends does.
 #include <sonar/base/math.hpp>
 #include <sonar/dev/measure.h>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/sonar.h>
@@ -424,7 +425,7 @@ TEST_CASE("gpu measure: open turns specialized shaders on") {
 
     // Close turns the wait off and leaves the switch: a frame after it is drawn specialized, by the pipeline made.
     REQUIRE(submit(resources, resources.quad, nullptr, 0, true));
-    REQUIRE_EQ(sl_render_present(1.0f, nullptr), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     sl_render_get_stats(&render);
     CHECK_EQ(render.draws, uint64_t{9});
     CHECK_EQ(render.draws_specialized, uint64_t{9});

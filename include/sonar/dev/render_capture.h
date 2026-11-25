@@ -5,20 +5,14 @@
    two recorders that draw the same thing in different ways give equal captures, and two captures compare triangle
    by triangle.
 
-   Captures are built only with SL_RENDER_CAPTURE_FRAMES (render.h): at each sl_frame_submit, on the game thread.
-   Without it, sl_capture_take gives NULL, and labels are kept but go nowhere. */
+   Captures are built only with SL_RENDER_CAPTURE_FRAMES (sonar/dev/render.h): at each sl_frame_submit, on the game
+   thread. Without it, sl_capture_take gives NULL, and labels (sl_frame_label) are kept but go nowhere. */
 #ifndef SONAR_DEV_RENDER_CAPTURE_H
 #define SONAR_DEV_RENDER_CAPTURE_H
 
-#include <sonar/render.h>
+#include <sonar/dev/render.h>
 
 SL_EXTERN_C_BEGIN
-
-/* Labels the draws recorded after it in frame, until the next label: a recorder's own value, such as the address
-   of the command that made them, for captures to report. Each frame starts at 0. Instances' draws take the label
-   current at sl_frame_instance. Sinks and the frame hash ignore labels. A NULL frame or one not being recorded is
-   ignored, counted as other frame calls count a refused call. Game thread. */
-SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
 
 /* A vertex as the combiner reads it. */
 typedef struct sl_capture_vertex {

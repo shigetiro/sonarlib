@@ -532,7 +532,9 @@ if(TARGET sonar_shared)
     else()
         sl_add_test(abi_check TIER unit COMMAND ${SONAR_ABI_CHECK_COMMAND} --abidiff "${SONAR_ABIDIFF}"
                     --work-dir "${CMAKE_CURRENT_BINARY_DIR}/abi_check")
-        set_tests_properties(abi_check PROPERTIES SKIP_RETURN_CODE 77)
+        if(TEST abi_check)
+            set_tests_properties(abi_check PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
     endif()
 endif()
 

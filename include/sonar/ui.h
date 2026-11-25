@@ -35,6 +35,7 @@
 #define SONAR_UI_H
 
 #include <sonar/fs.h>
+#include <sonar/input.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
@@ -47,8 +48,8 @@ SL_EXTERN_C_BEGIN
 #define SL_UI_MAX_PAGE_ITEMS 256
 /* Longest page title, including the terminating NUL. */
 #define SL_UI_MAX_TITLE 64
-/* The toggle key unless the port names another: F1, as a USB HID usage (input.h). */
-#define SL_UI_DEFAULT_TOGGLE_KEY 58u
+/* The toggle key unless the port names another: F1 (input.h). */
+#define SL_UI_DEFAULT_TOGGLE_KEY ((uint32_t)SL_INPUT_KEY_F1)
 
 typedef struct sl_ui_page {
     uint32_t id;

@@ -19,6 +19,9 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl_init_versioned`, which takes the version of the caller's headers. `sl_init` is now a macro that passes
   `SL_VERSION` to it.
 - `SL_DEPRECATED(message)`, which marks a declaration deprecated.
+- The whole USB HID keyboard table as `sl_input_key`: letters, digits, the punctuation and editing keys, F1 to F24,
+  the keypad and the modifiers, where only the keys of the default bindings were named. Device scripts take each
+  key by its name, such as `f1` or `kp-enter`, and `SL_UI_DEFAULT_TOGGLE_KEY` is `SL_INPUT_KEY_F1`.
 - The installed package installs the Dolphin SDK kit's headers and `sonar/version.h`.
 
 ### Changed

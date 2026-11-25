@@ -650,6 +650,26 @@ TEST_CASE("a script refuses what it can't place") {
     sl_shutdown();
 }
 
+TEST_CASE("a script names the keys of the whole table") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_input_desc desc{};
+    desc.event_capacity = 1024;
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    std::string presses, releases;
+    for (const char* key : {"z", "0", "escape", "grave", "nonushash", "f1", "f12", "printscreen", "kp-divide", "kp-9",
+                            "kp-0", "kp-period", "nonusbackslash", "application", "f13", "f24", "lctrl", "rgui"}) {
+        presses += std::string("1 0 press ") + key + "\n";
+        releases += std::string("2 0 release ") + key + "\n";
+    }
+    const std::string text = "0 0 add keyboard\n" + presses + releases;
+    const sl_input_script_desc script{text.c_str(), text.size(), {}};
+    sl_input_script_error error{};
+    CHECK_AT(sl_input_script_load(&script, &error) == SL_OK, error.message ? error.message : "no message");
+    sl_shutdown();
+}
+
 TEST_CASE("events up to a tick's deadline belong to it, the deadline included") {
     Rig rig;
     const sl_input_device pad = rig.add(0);

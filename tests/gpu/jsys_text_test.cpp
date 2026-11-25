@@ -6,9 +6,9 @@
 // stage 1 that times the vertex color, blended by its alpha over the clear. At RGBA6 a channel keeps its top 6 bits,
 // those repeated below (render.h, sl_combiner_output). No GX front end draws here: it is no test's reference.
 // Needs a GPU.
-#include <sonar/gx/texture.h>
-#include <sonar/jsys/font.h>
-#include <sonar/jsys/j2d.h>
+#include <sonar/fmt/gx/texture.h>
+#include <sonar/kit/jsys/font.h>
+#include <sonar/kit/jsys/j2d.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 

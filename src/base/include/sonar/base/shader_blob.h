@@ -5,7 +5,7 @@
 #ifndef SONAR_BASE_SHADER_BLOB_H
 #define SONAR_BASE_SHADER_BLOB_H
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 SL_EXTERN_C_BEGIN
 

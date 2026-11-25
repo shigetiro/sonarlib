@@ -5,11 +5,11 @@
 // from emu64.c in the Animal Crossing decompilation (dl_G_MTX, N64Mtx_to_DOLMtx, dl_G_MOVEMEM, dl_G_MOVEWORD,
 // dirty_check, emu64_init, C_MTXOrtho, draw_rectangle and fill_rectangle) and the kit's rules (emu64/emu64.h); the
 // frame hash is the one value taken from a run. The matrices hold small integers and halves, so each product is exact.
-#include <sonar/emu64/emu64.h>
-#include <sonar/emu64/gfx.h>
-#include <sonar/emu64/material.h>
-#include <sonar/emu64/texture.h>
-#include <sonar/render_capture.h>
+#include <sonar/kit/emu64/emu64.h>
+#include <sonar/kit/emu64/gfx.h>
+#include <sonar/kit/emu64/material.h>
+#include <sonar/kit/emu64/texture.h>
+#include <sonar/dev/render_capture.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"

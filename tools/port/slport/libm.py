@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """No game object calls the host's math library: a port computes the game's math with the decompilation's own MSL,
-under sonar/legacy_libm.h's names."""
+under sonar/legacy/libm.h's names."""
 
 import subprocess
 
@@ -43,5 +43,5 @@ def check_libm(objects, nm="nm"):
             failures.append(f"{path} calls the host's math library: {', '.join(calls)}")
     if failures:
         raise Error(f"{len(failures)} of {len(objects)} objects call the host's math library, where the game's own "
-                    f"MSL must compute (sonar/legacy_libm.h):\n" + "\n".join("  " + line for line in failures))
+                    f"MSL must compute (sonar/legacy/libm.h):\n" + "\n".join("  " + line for line in failures))
     return len(objects)

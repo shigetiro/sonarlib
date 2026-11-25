@@ -32,7 +32,7 @@
 
 #include "os/retrace_clock.hpp"
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 
 #include <cstdint>
 

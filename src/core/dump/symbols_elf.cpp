@@ -3,7 +3,7 @@
 // bytes, never from the host's own headers, so the reader works on any host.
 #include "dump/symbols.hpp"
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <algorithm>
 #include <cstring>

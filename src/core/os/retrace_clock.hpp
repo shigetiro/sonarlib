@@ -22,7 +22,7 @@
 // sl_retrace_wait waits on the runtime, not on this object. Never allocates.
 #pragma once
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 
 #include <cstdint>
 

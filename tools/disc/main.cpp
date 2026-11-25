@@ -2,7 +2,7 @@
 // sl-disc: the bring-your-own build's first steps: show what a disc image is, verify it against
 // the IDs, revisions and hashes a port declares, and extract it in the layout decompilation builds read.
 #include <sonar/base/sha1.h>
-#include <sonar/disc/disc.h>
+#include <sonar/fmt/disc/disc.h>
 
 #include <cerrno>
 #include <cinttypes>

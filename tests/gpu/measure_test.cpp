@@ -12,7 +12,7 @@
 // resolution one whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL
 // 3.4's backends does.
 #include <sonar/base/math.hpp>
-#include <sonar/measure.h>
+#include <sonar/dev/measure.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/sonar.h>

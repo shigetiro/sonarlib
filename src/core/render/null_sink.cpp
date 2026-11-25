@@ -3,8 +3,8 @@
 
 #include "render/place.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/log.h>
+#include <sonar/endian.h>
+#include <sonar/log.h>
 
 #include <cinttypes>
 #include <cmath>

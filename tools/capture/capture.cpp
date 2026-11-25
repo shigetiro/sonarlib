@@ -1241,7 +1241,7 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             continue;
         }
         // The port's frame is its line's rectangle, with the columns a wider display adds half on each side
-        // (sonar/goldens.h). The rectangle, the frame's middle, is what the reference shows.
+        // (sonar/dev/goldens.h). The rectangle, the frame's middle, is what the reference shows.
         const uint32_t width = port_scene->second.width, height = port_scene->second.height;
         if (mine.width != uint64_t{width} + added || mine.height != height) {
             fail("port " + decimal(mine.width) + " x " + decimal(mine.height) + " is not its line's " + decimal(width) +

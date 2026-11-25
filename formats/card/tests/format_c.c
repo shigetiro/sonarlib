@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: card/format.h must be valid C. */
-#include <sonar/card/format.h>
+#include <sonar/fmt/card/card.h>
 
 #include <string.h>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/hash.hpp>
 
 #include "sl_test.hpp"

@@ -42,7 +42,7 @@
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/handle_pool.hpp>
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 #include <sonar/base/ring_buffer.hpp>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>

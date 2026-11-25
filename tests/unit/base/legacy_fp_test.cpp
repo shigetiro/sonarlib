@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/legacy_fp.h>
-#include <sonar/legacy_math.h>
+#include <sonar/legacy/fp.h>
+#include <sonar/legacy/math.h>
 
 #include "sl_test.hpp"
 
@@ -649,4 +649,4 @@ TEST_CASE("integer divides give the console's results where C leaves them undefi
     CHECK_EQ(sl_int_remw(INT32_MIN, -1), INT32_MAX); // INT32_MIN - (-1 * -1), wrapped
 }
 
-TEST_CASE("legacy_fp.h compiles as C") { CHECK_EQ(sl_test_legacy_fp_c(), 0); }
+TEST_CASE("sonar/legacy/fp.h compiles as C") { CHECK_EQ(sl_test_legacy_fp_c(), 0); }

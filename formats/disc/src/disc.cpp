@@ -2,10 +2,10 @@
 // GameCube disc images (disc.h). The layout is the disc's own: Dolphin's Source/Core/DiscIO (VolumeGC.cpp,
 // FileSystemGCWii.cpp, DiscUtils.cpp; GPL-2.0-or-later) reads the same fields, and the container magic numbers are
 // those its Blob readers check.
-#include <sonar/disc/disc.h>
+#include <sonar/fmt/disc/disc.h>
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/endian.h>
+#include <sonar/alloc.h>
+#include <sonar/endian.h>
 
 #include <cstring>
 #include <new>

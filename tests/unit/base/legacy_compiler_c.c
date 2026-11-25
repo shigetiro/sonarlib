@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11 with sonar/legacy_compiler.h forced in by sonar::legacy, as a port's game units are. */
+/* Compiled as C11 with sonar/legacy/compiler.h forced in by sonar::legacy, as a port's game units are. */
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>

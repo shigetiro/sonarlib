@@ -15,7 +15,7 @@
 // passes is ALWAYS against 0, and an equation the blend ignores is 0.
 #pragma once
 
-#include <sonar/emu64/material.h>
+#include <sonar/kit/emu64/material.h>
 
 #include <cstdint>
 

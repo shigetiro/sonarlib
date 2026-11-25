@@ -6,7 +6,7 @@
 // hashes, kept until a write over them or a refresh; and the views' ids, by kind and order, and the lights' snap. Each
 // expected value is worked by hand from emu64.c in the Animal Crossing decompilation (dl_G_VTX, set_position,
 // emu64_init and emu64_taskstart) and the kit's rules (emu64/emu64.h), never taken from a run.
-#include <sonar/emu64/emu64.h>
+#include <sonar/kit/emu64/emu64.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"

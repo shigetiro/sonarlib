@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dump/image.hpp"
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 #include <cstring>
 

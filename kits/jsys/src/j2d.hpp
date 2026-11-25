@@ -4,9 +4,9 @@
 #ifndef SONAR_KITS_JSYS_J2D_HPP
 #define SONAR_KITS_JSYS_J2D_HPP
 
-#include <sonar/gx/texture_cache.h>
-#include <sonar/jsys/font.h>
-#include <sonar/jsys/j2d.h>
+#include <sonar/fmt/gx/texture_cache.h>
+#include <sonar/kit/jsys/font.h>
+#include <sonar/kit/jsys/j2d.h>
 
 #include <sonar/base/vector.hpp>
 

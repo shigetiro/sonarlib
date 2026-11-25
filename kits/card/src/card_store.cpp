@@ -2,9 +2,9 @@
 // The save store code the kit and the store API share (card_store.hpp).
 #include "card_store.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/card/memcard.h>
-#include <sonar/gx/texture.h>
+#include <sonar/endian.h>
+#include <sonar/kit/card/memcard.h>
+#include <sonar/fmt/gx/texture.h>
 
 #include <cstdio>
 #include <utility>

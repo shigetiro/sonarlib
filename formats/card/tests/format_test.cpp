@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/base/endian.h>
-#include <sonar/card/format.h>
+#include <sonar/endian.h>
+#include <sonar/fmt/card/card.h>
 
 #include "sl_test.hpp"
 

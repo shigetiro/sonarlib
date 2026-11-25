@@ -6,8 +6,8 @@
 
 #include <material_ir/ir.hpp>
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/result.h>
+#include <sonar/alloc.h>
+#include <sonar/result.h>
 
 #include "sl_test.hpp"
 

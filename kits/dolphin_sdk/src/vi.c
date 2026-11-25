@@ -7,7 +7,7 @@
    always the field below. */
 #include "internal.h"
 
-#include <sonar/vi/vi.h>
+#include <sonar/kit/vi/vi.h>
 
 #include <stdint.h>
 

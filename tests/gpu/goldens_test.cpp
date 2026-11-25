@@ -11,7 +11,7 @@
 // SONAR_GPU_TEST_VIDEO_DRIVER names one, else SDL's own choice runs (SDL_VIDEO_DRIVER). No window appears either
 // way: the display is virtual.
 #include <sonar/base/math.hpp>
-#include <sonar/goldens.h>
+#include <sonar/dev/goldens.h>
 #include <sonar/render.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>

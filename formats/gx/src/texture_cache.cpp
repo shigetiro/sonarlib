@@ -4,11 +4,11 @@
 // pack is in use, each made with the pack's entry for its Dolphin names, or given it when found again after the packs
 // changed; and while the scene's classes are wanted, each given those names at its make, or when found again after
 // their generation changed.
-#include <sonar/gx/texture_cache.h>
+#include <sonar/fmt/gx/texture_cache.h>
 
 #include "pack_name.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>

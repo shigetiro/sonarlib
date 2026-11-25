@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/base/jobs.hpp>
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
 
 #include <cstdio>
 #include <new>

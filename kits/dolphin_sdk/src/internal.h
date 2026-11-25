@@ -3,8 +3,8 @@
 #ifndef SONAR_DOLPHIN_SDK_INTERNAL_H
 #define SONAR_DOLPHIN_SDK_INTERNAL_H
 
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 
 #include <stdint.h>
 

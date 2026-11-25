@@ -12,9 +12,9 @@
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/memory.hpp>
 
-#include <sonar/base/log.h>
-#include <sonar/base/rate.h>
-#include <sonar/base/time.h>
+#include <sonar/log.h>
+#include <sonar/rate.h>
+#include <sonar/time.h>
 #include <sonar/settings.h>
 
 #include <algorithm>

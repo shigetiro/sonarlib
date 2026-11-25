@@ -5,7 +5,7 @@
 // GX call becomes the material, combiner and parameter fields GX's state maps to.
 #include "render_mode.hpp"
 
-#include <sonar/legacy_fp.h>
+#include <sonar/legacy/fp.h>
 
 #include <cstdint>
 #include <cstring>
@@ -96,7 +96,7 @@ float fog_register(float x) {
     return x;
 }
 
-// GXSetFog, each operation the single-precision one the console's object makes, in its order (legacy_fp.h).
+// GXSetFog, each operation the single-precision one the console's object makes, in its order (sonar/legacy/fp.h).
 void set_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t type, float startz, float endz,
              float nearz, float farz, uint32_t color) {
     float a = 0.0f, b = 0.5f, c = 0.0f;

@@ -6,8 +6,8 @@
 #include "os_test_util.hpp"
 
 #include <sonar/audio.h>
-#include <sonar/base/rate.h>
-#include <sonar/base/time.h>
+#include <sonar/rate.h>
+#include <sonar/time.h>
 
 #include <atomic>
 #include <chrono>

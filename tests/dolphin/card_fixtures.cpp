@@ -5,8 +5,8 @@
 //   card_fixtures kit <folder>   the game's own writes, through kits/card on a file store in <folder> with core os
 //
 // Exits 0 when done and 1 when a call fails, naming it.
-#include <sonar/card/format.h>
-#include <sonar/card/memcard.h>
+#include <sonar/fmt/card/card.h>
+#include <sonar/kit/card/memcard.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 

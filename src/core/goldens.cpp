@@ -9,10 +9,10 @@
 #include "render/render.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/goldens.h>
+#include <sonar/dev/goldens.h>
 #include <sonar/render.h>
 #include <sonar/settings.h>
 #include <sonar/window.h>

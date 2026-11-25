@@ -9,10 +9,10 @@
 #include "render/render.hpp"
 #include "runtime/window.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
-#include <sonar/render_capture.h>
+#include <sonar/dev/render_capture.h>
 #include <sonar/settings.h>
 
 #include <atomic>

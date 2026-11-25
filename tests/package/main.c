@@ -5,22 +5,22 @@
    started, asks the emu64 kit for a culled draw's material and a tile's native texture, renders a frame of the
    JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the
    video kit for the retrace count and the pad kit for a read of nothing, neither started, and shuts down. */
-#include <sonar/card/format.h>
-#include <sonar/card/memcard.h>
-#include <sonar/disc/disc.h>
-#include <sonar/dolphin_os/os.h>
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
-#include <sonar/emu64/material.h>
-#include <sonar/emu64/texture.h>
-#include <sonar/jaudio/dsp.h>
-#include <sonar/jsys/display.h>
-#include <sonar/jsys/font.h>
-#include <sonar/jsys/j2d.h>
-#include <sonar/pad/pad.h>
+#include <sonar/fmt/card/card.h>
+#include <sonar/kit/card/memcard.h>
+#include <sonar/fmt/disc/disc.h>
+#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
+#include <sonar/kit/emu64/material.h>
+#include <sonar/kit/emu64/texture.h>
+#include <sonar/kit/jaudio/dsp.h>
+#include <sonar/kit/jsys/display.h>
+#include <sonar/kit/jsys/font.h>
+#include <sonar/kit/jsys/j2d.h>
+#include <sonar/kit/pad/pad.h>
 #include <sonar/sonar.h>
 #include <sonar/version.h>
-#include <sonar/vi/vi.h>
+#include <sonar/kit/vi/vi.h>
 
 #include <stdio.h>
 #include <string.h>

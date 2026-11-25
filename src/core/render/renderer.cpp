@@ -7,10 +7,10 @@
 #include "render/valid_combiner.hpp"
 #include "runtime/window.hpp"
 
-#include <sonar/base/hash.h>
-#include <sonar/base/log.h>
+#include <sonar/hash.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 
 #include <algorithm>
 #include <cinttypes>

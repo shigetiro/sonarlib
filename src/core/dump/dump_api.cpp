@@ -3,8 +3,8 @@
 #include "dump/dump.hpp"
 #include "dump/format.hpp"
 
-#include <sonar/base/log.h>
-#include <sonar/dump.h>
+#include <sonar/log.h>
+#include <sonar/dev/dump.h>
 #include <sonar/fs.h>
 #include <sonar/runtime.h>
 

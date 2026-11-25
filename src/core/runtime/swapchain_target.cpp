@@ -3,7 +3,7 @@
 
 #include <gpu/device.hpp>
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <utility>
 

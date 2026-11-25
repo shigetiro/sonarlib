@@ -8,9 +8,9 @@
 // dl_G_SETSCISSOR, dl_G_NOOP, dl_G_SETCOMBINE, replace_combine_to_tev, seg2k0 and emu64_taskstart_r), never taken from
 // a run.
 // The matrices hold small integers, so each product is exact.
-#include <sonar/emu64/gfx.h>
-#include <sonar/emu64/material.h>
-#include <sonar/emu64/texture.h>
+#include <sonar/kit/emu64/gfx.h>
+#include <sonar/kit/emu64/material.h>
+#include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"

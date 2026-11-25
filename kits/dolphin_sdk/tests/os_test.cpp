@@ -2,9 +2,9 @@
 // The SDK library os under its own names: OSInit's arena and default thread, the time base and calendar, threads,
 // message queues, mutexes and alarms on the kit, contexts, reset functions in priority order, interrupt nesting
 // and OSLink.
-#include <sonar/dolphin_os/os.h>
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_os/os.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 #include <sonar/os.h>
 
 #include "sl_test.hpp"

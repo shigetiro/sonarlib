@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 
 #include "sl_test.hpp"
 #include "uint128.hpp" // base's private portable path, checked here on every host

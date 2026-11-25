@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GX display-list decoding (display_list.h): a cursor over the list's commands, and a vertex reader driven by the
 // vertex state's descriptor and formats.
-#include <sonar/gx/display_list.h>
+#include <sonar/fmt/gx/display_list.h>
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <bit>
 #include <cstring>

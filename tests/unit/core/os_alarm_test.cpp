@@ -4,7 +4,7 @@
 #include "os/time_source.hpp"
 #include "os_test_util.hpp"
 
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 
 #include <atomic>
 #include <chrono>

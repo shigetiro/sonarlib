@@ -2,13 +2,13 @@
 // The GX front end (gx_frontend.h): GX state from the stream, draws gathered into meshes per kind of primitive, native
 // materials with GX's combiners and native textures for the texture maps their stages read, recorded into native
 // frames.
-#include <sonar/gx_frontend.h>
+#include <sonar/dev/gx_frontend.h>
 
-#include <sonar/gx/copy.h>
-#include <sonar/gx/texture.h>
+#include <sonar/fmt/gx/copy.h>
+#include <sonar/fmt/gx/texture.h>
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 

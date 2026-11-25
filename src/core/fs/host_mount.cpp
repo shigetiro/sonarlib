@@ -3,7 +3,7 @@
 #include "fs/host_io.hpp"
 #include "fs/mount.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/hash_map.hpp>
 
 #include <mutex>

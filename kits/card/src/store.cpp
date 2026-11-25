@@ -5,7 +5,7 @@
 #include "card_store.hpp"
 
 #include <sonar/base/memory.hpp>
-#include <sonar/card/store.h>
+#include <sonar/kit/card/store.h>
 
 #include <cstring>
 

@@ -28,7 +28,7 @@
 #ifndef SONAR_RENDER_H
 #define SONAR_RENDER_H
 
-#include <sonar/base/math.h>
+#include <sonar/math.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN

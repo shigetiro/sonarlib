@@ -2,7 +2,7 @@
 // JFWDisplay's clear on the kit on the null sink: the view, the values at each pixel format's precision, core's refusal
 // and the arguments. Each expected value is worked by hand from JFWDisplay.cpp in the Animal Crossing decompilation,
 // GX's pixel formats and the precision rule of sl_gx_efb_values.
-#include <sonar/jsys/display.h>
+#include <sonar/kit/jsys/display.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"

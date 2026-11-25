@@ -9,9 +9,9 @@
 #include "os/cpu.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
-#include <sonar/base/config.h>
-#include <sonar/base/endian.h>
-#include <sonar/base/log.h>
+#include <sonar/config.h>
+#include <sonar/endian.h>
+#include <sonar/log.h>
 #include <sonar/fs.h>
 
 #include <cstring>

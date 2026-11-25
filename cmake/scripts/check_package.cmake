@@ -22,6 +22,13 @@ if(CONFIG)
     set(config_args --config "${CONFIG}")
 endif()
 run("installing sonarlib" "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --prefix "${prefix}" ${config_args})
+# Only the stable C headers install: not base's internals (sonar/base/), not the test and measurement tools' headers
+# (sonar/dev/), and no C++ headers.
+file(GLOB_RECURSE unstable RELATIVE "${prefix}" "${prefix}/include/sonar/base/*" "${prefix}/include/sonar/dev/*"
+     "${prefix}/include/*.hpp")
+if(unstable)
+    message(FATAL_ERROR "package test: headers outside the stable set were installed: ${unstable}")
+endif()
 # The port builds with the same compilers and sanitizer flags, so it links the installed static libraries.
 run("configuring the port" "${CMAKE_COMMAND}" -S "${SOURCE}" -B "${build}" -G "${GENERATOR}"
     "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${CONFIG}"

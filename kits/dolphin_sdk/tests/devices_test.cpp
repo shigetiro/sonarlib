@@ -4,13 +4,13 @@
 // callbacks in interrupt context, AI's blocks on audio's frames in deterministic mode, and the DSP's task mails with a
 // test microcode and with none.
 #include <sonar/audio.h>
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 #include <sonar/input.h>
 #include <sonar/os.h>
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 #include <sonar/runtime.h>
-#include <sonar/vi/vi.h>
+#include <sonar/kit/vi/vi.h>
 
 #include "sl_test.hpp"
 

@@ -3,8 +3,8 @@
 // runs, so a waiter that was cancelled or outrun never strands the others.
 #include "os/cpu.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
 
 namespace sonar::os {
 namespace {

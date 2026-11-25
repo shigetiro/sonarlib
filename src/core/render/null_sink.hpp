@@ -25,7 +25,7 @@
 
 #include "render/sink.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 
 #include <cstdint>

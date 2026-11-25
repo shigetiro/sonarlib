@@ -37,7 +37,7 @@
 #include "audio/resampler.hpp"
 #include "audio/voice.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/os.h>
 

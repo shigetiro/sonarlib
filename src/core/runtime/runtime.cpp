@@ -3,7 +3,7 @@
 
 #include "os/cpu.hpp"
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 #include <algorithm>
 

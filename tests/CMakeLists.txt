@@ -19,12 +19,12 @@ sl_add_test(base_sha1 TIER unit SOURCES unit/base/sha1_test.cpp unit/base/sha1_c
 sl_add_test(base_legacy_types TIER unit SOURCES unit/base/legacy_types_test.cpp unit/base/legacy_types_c.c
             LIBRARIES sonar::base)
 sl_add_test(base_legacy_fp TIER unit SOURCES unit/base/legacy_fp_test.cpp unit/base/legacy_fp_c.c LIBRARIES sonar::base)
-# sonar::legacy forces sonar/legacy_compiler.h and sonar/legacy_libm.h into these sources, as into a port's game units.
+# sonar::legacy forces sonar/legacy/compiler.h and sonar/legacy/libm.h into these sources, as into a port's game units.
 # GCC and Clang only.
 if(NOT MSVC)
     sl_add_test(base_legacy_compiler TIER unit SOURCES unit/base/legacy_compiler_test.cpp unit/base/legacy_compiler_c.c
                 LIBRARIES sonar::legacy)
-    # And sonar/legacy_libm.h: two of its sources stand in for a port's MSL, its math library units.
+    # And sonar/legacy/libm.h: two of its sources stand in for a port's MSL, its math library units.
     sl_add_test(base_legacy_libm TIER unit SOURCES unit/base/legacy_libm_test.cpp unit/base/legacy_libm_c.c
                 unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c LIBRARIES sonar::legacy)
     set_source_files_properties(unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c
@@ -110,7 +110,7 @@ if(TARGET sl-schema)
             SL_TEST_SCHEMA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools")
     endif()
 endif()
-# sl-card's commands, refusals and usage errors, on cards made through sonar/card/store.h below the build directory.
+# sl-card's commands, refusals and usage errors, on cards made through sonar/kit/card/store.h below the build directory.
 if(TARGET sl-card)
     sl_add_test(tools_card TIER unit SOURCES unit/tools/card_test.cpp LIBRARIES sonar::kit_card)
     if(TARGET tools_card)

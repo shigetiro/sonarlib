@@ -10,8 +10,8 @@
 #include "os_test_util.hpp"
 #include "tool_io.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/dump.h>
+#include <sonar/endian.h>
+#include <sonar/dev/dump.h>
 #include <sonar/fs.h>
 #include <sonar/mem.h>
 #include <sonar/os.h>

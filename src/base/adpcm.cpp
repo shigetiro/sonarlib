@@ -3,7 +3,7 @@
 // GPL-2.0-or-later, copyright 2008 Dolphin Emulator Project): the accelerator's ADPCM step from
 // Source/Core/Core/DSP/DSPAccelerator.cpp, and the disc-stream decoder from Source/Core/Core/HW/StreamADPCM.cpp,
 // which Dolphin adapted from in_cube by hcs and destop.
-#include <sonar/base/adpcm.h>
+#include <sonar/adpcm.h>
 
 #include <algorithm>
 

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The pieces behind include/sonar/log.h: raw host files the crash handler can write, the console line format, the
+// The pieces behind sonar/log.h: raw host files the crash handler can write, the console line format, the
 // log tail and the log file's buffer. None of them locks; log_api.cpp holds one lock around all of them, and the
 // crash handler reads them without it.
 #pragma once
 
-#include <sonar/base/log.h>
 #include <sonar/log.h>
 
 #include <atomic>

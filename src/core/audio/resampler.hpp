@@ -12,7 +12,7 @@
 // Deterministic: the same input gives the same output however it is split into calls. Allocates only in init.
 #pragma once
 
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 #include <sonar/base/vector.hpp>
 
 #include <cstdint>

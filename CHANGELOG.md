@@ -33,12 +33,24 @@ The first release, 0.2.0. Earlier development was not released.
 - `sl-replay show` prints the recording library's version as `library 0.1.0`.
 - The installed package's version file accepts only the same minor version before 1.0, and the same major version
   from 1.0, the rule `sl_init` applies.
+- Headers are grouped by kind, and their include guards follow their paths. Callers change their includes:
+  - base's C headers moved up from `sonar/base/` to `sonar/`, such as `sonar/base/endian.h` to `sonar/endian.h`;
+  - `sonar/base/log.h` and core's `sonar/log.h` are one header, `sonar/log.h`;
+  - the legacy headers moved from `sonar/legacy_<name>.h` to `sonar/legacy/<name>.h`;
+  - the format modules' headers moved under `sonar/fmt/`: `sonar/gx/*.h` to `sonar/fmt/gx/`, `sonar/disc/disc.h` to
+    `sonar/fmt/disc/disc.h` and `sonar/card/format.h` to `sonar/fmt/card/card.h`;
+  - the kits' headers moved under `sonar/kit/`, such as `sonar/pad/pad.h` to `sonar/kit/pad/pad.h`;
+  - the test, measurement and porting tools' headers moved under `sonar/dev/`: `goldens.h`, `measure.h`,
+    `render_capture.h`, `dump.h`, `state.h` and `gx_frontend.h` keep their names, and `sonar/gx/dff.h` is
+    `sonar/dev/gx_dff.h`.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
-  include `sonar/legacy_compiler.h`, which redefines `__declspec`, still import correctly.
+  include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
 
 ### Removed
 
 - `sl_init_desc.api_version`, `SL_API_VERSION`, `SL_API_VERSION_MAJOR`, `SL_API_VERSION_MINOR` and `sl_api_version`.
   `sonar/version.h` and `sl_get_version` replace them.
 - The GX front end is no longer installed. Only sonarlib's own tests use it.
-- base's C++ headers are no longer installed; they were never part of the API.
+- base's C++ headers and its internal C headers (`sonar/base/`) are no longer installed; they were never part of the
+  API.
+- The `sonar/dev/` headers are not installed.

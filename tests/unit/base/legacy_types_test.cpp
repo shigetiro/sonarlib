@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/legacy_types.h>
+#include <sonar/legacy/types.h>
 
 #include "sl_test.hpp"
 
@@ -31,4 +31,4 @@ TEST_CASE("size_t stays the host's") {
     CHECK_EQ(sizeof(size_t), sizeof(void*));
 }
 
-TEST_CASE("legacy_types.h compiles as C") { CHECK_EQ(sl_test_legacy_types_c(), 0); }
+TEST_CASE("sonar/legacy/types.h compiles as C") { CHECK_EQ(sl_test_legacy_types_c(), 0); }

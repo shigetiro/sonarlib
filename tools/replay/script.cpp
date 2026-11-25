@@ -6,7 +6,7 @@
 #include "input/replay.hpp"
 #include "input/stream.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/version.h>
 
 #include <cstdio>

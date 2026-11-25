@@ -3,7 +3,7 @@
 // sharing their addresses, XF register writes, and decoding the combiner, indirect, fog, pixel-engine,
 // texture-coordinate and lighting-channel state GX's own register-writing functions set. The BP writes are encoded as
 // the SDK's GD library encodes them, the XF writes as GXSetTexCoordGen2 and GXSetChanCtrl do.
-#include <sonar/gx/material.h>
+#include <sonar/fmt/gx/material.h>
 
 #include "sl_test.hpp"
 

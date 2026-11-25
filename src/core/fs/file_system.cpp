@@ -4,7 +4,7 @@
 #include "fs/host_io.hpp"
 #include "fs/package_format.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <algorithm>
 #include <cstdio>

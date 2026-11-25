@@ -7,12 +7,12 @@
 // (store.cpp) takes the same lock while it changes a card, so no slot puts in a card it is writing.
 #include "card_store.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/card/memcard.h>
-#include <sonar/card/store.h>
+#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/store.h>
 #include <sonar/os.h>
 #include <sonar/settings.h>
 

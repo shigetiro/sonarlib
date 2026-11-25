@@ -4,7 +4,7 @@
 // each case makes below the build directory.
 #include "render/dds.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/fs.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>

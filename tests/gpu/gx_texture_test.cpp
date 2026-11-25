@@ -9,11 +9,11 @@
 // made by the GPU, and a pack's BC7 replacement's on its load, draw as the levels the test makes by the mean, nearest
 // as without them; anisotropy changes the far part but for both filters nearest; a bias of a level draws as the
 // game's; and with all three off, as before. Needs a GPU.
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/math.hpp>
-#include <sonar/emu64/texture.h>
+#include <sonar/kit/emu64/texture.h>
 #include <sonar/fs.h>
-#include <sonar/gx/texture_cache.h>
+#include <sonar/fmt/gx/texture_cache.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 

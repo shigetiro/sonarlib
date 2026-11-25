@@ -17,7 +17,7 @@
 // SDL's GPU device needs a video driver with Vulkan, so not "dummy": SONAR_GPU_TEST_VIDEO_DRIVER names one, such
 // as "offscreen" on lavapipe, else the platform's default runs. Either way no window appears: virtual windows have
 // none.
-#include <sonar/goldens.h>
+#include <sonar/dev/goldens.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -30,7 +30,7 @@
 #endif
 
 #include <sonar/base/math.hpp>
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 
 #include "render/gpu_sink.hpp"
 #include "render/render.hpp"

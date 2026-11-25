@@ -6,11 +6,11 @@
 #include "material.hpp"
 #include "texture.hpp"
 
-#include <sonar/emu64/emu64.h>
-#include <sonar/gx/copy.h>
-#include <sonar/gx/display_list.h>
-#include <sonar/gx/material.h>
-#include <sonar/render_capture.h>
+#include <sonar/kit/emu64/emu64.h>
+#include <sonar/fmt/gx/copy.h>
+#include <sonar/fmt/gx/display_list.h>
+#include <sonar/fmt/gx/material.h>
+#include <sonar/dev/render_capture.h>
 
 #include <cmath>
 #include <cstddef>

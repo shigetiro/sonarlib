@@ -13,7 +13,7 @@
 // (fork-join); a job that waits on a group filled by an unrelated, later job can.
 #pragma once
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 #include <atomic>
 #include <condition_variable>

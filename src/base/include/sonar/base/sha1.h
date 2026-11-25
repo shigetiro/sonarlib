@@ -5,7 +5,7 @@
 #ifndef SONAR_BASE_SHA1_H
 #define SONAR_BASE_SHA1_H
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 SL_EXTERN_C_BEGIN
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/base/alloc.h>
-#include <sonar/disc/disc.h>
+#include <sonar/alloc.h>
+#include <sonar/fmt/disc/disc.h>
 
 #include "disc_image.hpp"
 #include "sl_test.hpp"

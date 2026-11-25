@@ -55,7 +55,7 @@
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 #include <sonar/sonar.h>

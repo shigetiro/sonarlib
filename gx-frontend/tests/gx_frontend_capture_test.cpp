@@ -2,8 +2,8 @@
 // The GX front end against a native recording through frame captures (render_capture.h): a lit, textured GX scene,
 // lit and generated on the CPU by the front end, captures the same as the scene recorded natively with a lighting
 // channel and a coordinate generator for core to evaluate.
-#include <sonar/gx_frontend.h>
-#include <sonar/render_capture.h>
+#include <sonar/dev/gx_frontend.h>
+#include <sonar/dev/render_capture.h>
 
 #include "sl_test.hpp"
 

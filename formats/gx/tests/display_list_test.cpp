@@ -2,7 +2,7 @@
 // GX display-list decoding (display_list.h): register writes and the vertex state they change, direct and indexed
 // attributes in every component and color format, normal-binormal-tangent triples, matrix indices, the errors
 // that stop a decode, a FIFO stream's calls and unknown opcodes, and triangulating each primitive.
-#include <sonar/gx/display_list.h>
+#include <sonar/fmt/gx/display_list.h>
 
 #include "sl_test.hpp"
 

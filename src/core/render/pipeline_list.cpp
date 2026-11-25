@@ -3,8 +3,8 @@
 
 #include "fs/host_io.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 
 #include <cstring>
 

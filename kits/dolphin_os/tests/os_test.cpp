@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Dolphin SDK's OS objects on core os: queues keep the SDK's fields and order, wake blocked threads and rebind
 // in place; a queue and a mutex initialized write every byte; interrupt state and time read as the SDK's.
-#include <sonar/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/os.h>
 
 #include "boot.hpp"
 #include "sl_test.hpp"

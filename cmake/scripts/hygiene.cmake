@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Checks the files git tracks: no game data, no oversized files, no local absolute paths, no agent or session
-# notes. Run as a unit test: cmake -DGIT=<git> -DSOURCE_DIR=<repo> -P hygiene.cmake
+# notes, and each library header's include guard named after its path (CONTRIBUTING.md). Run as a unit test:
+# cmake -DGIT=<git> -DSOURCE_DIR=<repo> -P hygiene.cmake
 
 execute_process(COMMAND "${GIT}" -c core.quotePath=false ls-files WORKING_DIRECTORY "${SOURCE_DIR}"
                 OUTPUT_VARIABLE listing RESULT_VARIABLE result)
@@ -46,6 +47,16 @@ foreach(path IN LISTS files)
         file(STRINGS "${SOURCE_DIR}/${path}" hits REGEX "${local_path}")
         if(hits)
             list(APPEND problems "${path}: names a local absolute path")
+        endif()
+    endif()
+    # sonar/kit/pad/pad.h is guarded by SONAR_KIT_PAD_PAD_H.
+    if(path MATCHES "(^|/)include/sonar/(.+)\\.h$")
+        string(MAKE_C_IDENTIFIER "SONAR_${CMAKE_MATCH_2}_H" guard)
+        string(TOUPPER "${guard}" guard)
+        file(STRINGS "${SOURCE_DIR}/${path}" guard_lines REGEX "^#(ifndef|define) ${guard}$")
+        list(LENGTH guard_lines guard_count)
+        if(NOT guard_count EQUAL 2)
+            list(APPEND problems "${path}: its include guard is not ${guard}")
         endif()
     endif()
 endforeach()

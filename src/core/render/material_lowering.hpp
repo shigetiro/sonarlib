@@ -11,7 +11,7 @@
 #include <material_ir/ir.hpp>
 #include <material_ir/spirv.hpp>
 
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 #include <sonar/render.h>
 
 #include <cstddef>

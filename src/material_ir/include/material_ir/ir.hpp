@@ -12,7 +12,7 @@
 // Threads. A Builder and a Program are plain values: each is safe on any thread for its own objects.
 #pragma once
 
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 #include <sonar/base/vector.hpp>
 
 #include <array>

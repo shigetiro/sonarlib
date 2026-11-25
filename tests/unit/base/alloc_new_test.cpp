@@ -3,7 +3,7 @@
 // its game's, so this program replaces every form, counting the calls, and checks that sl_mem_alloc and sl_mem_free
 // make none, and that host scopes, which a port's replacement asks, nest per thread. It is its own executable because
 // the replacement is process-wide.
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 
 #include "sl_test.hpp"
 

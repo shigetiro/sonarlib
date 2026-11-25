@@ -6,7 +6,7 @@
 // combiner description, a render state, combiner parameters and coordinate generators 0 and 1 (combine.hpp,
 // render_mode.hpp); each draw's material is that state with its coordinate generators and lighting channels as core
 // describes them, found in the material cache (render.h).
-#include <sonar/emu64/material.h>
+#include <sonar/kit/emu64/material.h>
 
 #include "combine.hpp"
 #include "material.hpp"

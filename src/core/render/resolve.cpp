@@ -3,7 +3,7 @@
 #include "render/render.hpp"
 #include "runtime/window.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/math.hpp>
 
 #include <algorithm>

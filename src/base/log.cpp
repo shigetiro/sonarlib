@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <array>
 #include <atomic>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the kit's headers must be valid C. */
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 
 int sl_test_dolphin_sdk_c(void);
 

@@ -3,7 +3,7 @@
 // state.
 #include "os_test_util.hpp"
 
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 
 using namespace os_test;
 

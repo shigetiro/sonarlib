@@ -44,7 +44,7 @@
 #ifndef SONAR_AUDIO_H
 #define SONAR_AUDIO_H
 
-#include <sonar/base/adpcm.h>
+#include <sonar/adpcm.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN
@@ -172,7 +172,7 @@ SL_API sl_result sl_audio_settings_bind(void);
 /* ---- Voices ---------------------------------------------------------------------------------------------- */
 
 typedef enum sl_sample_format {
-    SL_SAMPLE_DSP_ADPCM = 0, /* addresses are nibbles (sonar/base/adpcm.h) */
+    SL_SAMPLE_DSP_ADPCM = 0, /* addresses are nibbles (sonar/adpcm.h) */
     SL_SAMPLE_PCM16_BE = 1,  /* addresses are samples, 2 bytes each, console order */
     SL_SAMPLE_PCM16_LE = 2,  /* host order */
     SL_SAMPLE_PCM8 = 3,      /* addresses are bytes, signed */

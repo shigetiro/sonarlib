@@ -4,8 +4,8 @@
 #include "fs/file_system.hpp"
 #include "fs/package_format.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/fs.h>
 #include <sonar/import.h>
 #include <sonar/sonar.h>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dump/symbols.hpp"
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <algorithm>
 #include <cstdarg>

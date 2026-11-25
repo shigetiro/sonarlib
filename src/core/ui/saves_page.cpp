@@ -8,7 +8,7 @@
 // system, so they work wherever the port mounted a writable directory ("user:" by default).
 #include "ui/pages.hpp"
 
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 
 #include <cinttypes>
 #include <cstdio>

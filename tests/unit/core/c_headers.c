@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: every public header must be valid C, because C game code calls the API directly. */
-#include <sonar/base/endian.h>
-#include <sonar/dump.h>
-#include <sonar/goldens.h>
+#include <sonar/endian.h>
+#include <sonar/dev/dump.h>
+#include <sonar/dev/goldens.h>
 #include <sonar/log.h>
-#include <sonar/measure.h>
+#include <sonar/dev/measure.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
-#include <sonar/state.h>
+#include <sonar/dev/state.h>
 #include <sonar/window.h>
 #ifdef SONAR_WITH_UI /* the overlay's header exists in every build, its functions only with the overlay */
 #include <sonar/ui.h>

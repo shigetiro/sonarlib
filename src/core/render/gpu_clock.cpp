@@ -4,7 +4,7 @@
 #include "render/dynamic_resolution.hpp"
 
 #include <gpu/device.hpp>
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 
 namespace sonar::render {
 

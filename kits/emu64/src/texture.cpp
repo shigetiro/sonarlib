@@ -6,10 +6,10 @@
 
 #include "compile.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
-#include <sonar/gx/texture_cache.h>
+#include <sonar/fmt/gx/texture_cache.h>
 
 #include <cstddef>
 #include <cstdint>

@@ -16,7 +16,7 @@
 #ifndef SONAR_IMPORT_H
 #define SONAR_IMPORT_H
 
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 
 SL_EXTERN_C_BEGIN
 

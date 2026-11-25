@@ -14,7 +14,7 @@
 // succeeds: a lost device, or a window that cannot present, fails each frame and would flood the log.
 #include "backend.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 
 #include <SDL3/SDL.h>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: display_list.h must be valid C, because C kits decode the display lists games build. Decodes
    one direct triangle through the C API. */
-#include <sonar/gx/display_list.h>
+#include <sonar/fmt/gx/display_list.h>
 
 int sl_test_gx_display_list_c(void);
 

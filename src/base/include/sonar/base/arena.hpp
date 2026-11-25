@@ -7,8 +7,8 @@
 // init and freed by release or the destructor. Not thread-safe: one thread at a time per arena.
 #pragma once
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/config.h>
+#include <sonar/alloc.h>
+#include <sonar/config.h>
 
 #include <cstddef>
 #include <cstdint>

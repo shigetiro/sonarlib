@@ -2,7 +2,7 @@
 // GX FIFO-log reading (dff.h): the header, register banks and texture memory of each version, frames and their
 // memory updates, decoding a frame's FIFO bytes against the memory its updates write, playing a frame as Dolphin's
 // FIFO player does, and the errors a damaged log gives, at every length it can be cut to.
-#include <sonar/gx/dff.h>
+#include <sonar/dev/gx_dff.h>
 
 #include "dff_log.hpp"
 #include "sl_test.hpp"

@@ -11,7 +11,7 @@
    game calls these with interrupts disabled or from one thread. */
 #include "internal.h"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <stddef.h>
 #include <stdint.h>

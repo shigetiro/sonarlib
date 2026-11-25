@@ -7,10 +7,10 @@
 // frame taken is always finished, so the game thread never submits another before the one it posted is done.
 #include "render/render.hpp"
 
-#include <sonar/base/rate.h>
-#include <sonar/base/time.h>
+#include <sonar/rate.h>
+#include <sonar/time.h>
 #include <sonar/base/vector.hpp>
-#include <sonar/measure.h>
+#include <sonar/dev/measure.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 

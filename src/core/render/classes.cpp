@@ -6,7 +6,7 @@
 #include "render/user_files.hpp"
 
 #include <sonar/base/hash.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/fs.h>
 

@@ -2,7 +2,7 @@
 // FIFO logs built in memory for tests, laid out as Dolphin's FifoDataFile writes them (dff.h).
 #pragma once
 
-#include <sonar/gx/dff.h>
+#include <sonar/dev/gx_dff.h>
 
 #include <cstdint>
 #include <cstring>

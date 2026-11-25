@@ -7,11 +7,11 @@
 
 #include "compile.hpp"
 
-#include <sonar/base/math.h>
+#include <sonar/math.h>
 #include <sonar/base/vector.hpp>
-#include <sonar/emu64/gfx.h>
-#include <sonar/emu64/material.h>
-#include <sonar/emu64/texture.h>
+#include <sonar/kit/emu64/gfx.h>
+#include <sonar/kit/emu64/material.h>
+#include <sonar/kit/emu64/texture.h>
 
 #include <cstdint>
 

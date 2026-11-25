@@ -5,7 +5,7 @@
 #include "os_test_util.hpp"
 #include "runtime/settings.hpp"
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 #include <sonar/settings.h>
 
 #include <cstring>

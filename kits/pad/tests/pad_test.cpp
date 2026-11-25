@@ -2,7 +2,7 @@
 // The pad kit on input: reads in PADStatus's layout at their partition's deadline in either view, the tap rule,
 // connection, and the motor through input's rumble. Input runs without the runtime, so the tests begin its
 // partitions themselves.
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 
 #include "sl_test.hpp"
 

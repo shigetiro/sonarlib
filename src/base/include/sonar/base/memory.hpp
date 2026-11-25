@@ -7,7 +7,7 @@
 // objects are created (reserve, init), so growth during a frame is never needed.
 #pragma once
 
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 
 #include <cstddef>
 #include <cstdint>

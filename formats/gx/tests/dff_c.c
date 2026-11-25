@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: dff.h must be valid C, because C tools read FIFO logs. Refuses a buffer that is not a log
    through the C API, reads its registers as empty, and sizes main memory. */
-#include <sonar/gx/dff.h>
+#include <sonar/dev/gx_dff.h>
 
 int sl_test_gx_dff_c(void);
 

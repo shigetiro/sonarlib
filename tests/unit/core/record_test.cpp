@@ -11,7 +11,7 @@
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include "sl_test.hpp"
 

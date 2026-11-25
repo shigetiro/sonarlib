@@ -2,8 +2,8 @@
 // The SDK's DVD library on a fixture disc in a host directory: files opened by path and by entry number, the
 // current directory changed, reads synchronous and queued in interrupt context, a read canceled, a missing file
 // refused, and the disk ID read from sys/boot.bin.
-#include <sonar/dolphin_sdk/layouts.h>
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/layouts.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 

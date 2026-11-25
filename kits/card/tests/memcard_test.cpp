@@ -2,9 +2,9 @@
 // The virtual memory card: the card library's results and their order, callbacks in interrupt context at the next
 // dispatch, files reached by owner and permission, and every change in the save store, where a card read back is the
 // card written.
-#include <sonar/base/endian.h>
-#include <sonar/card/memcard.h>
-#include <sonar/card/store.h>
+#include <sonar/endian.h>
+#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/store.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>

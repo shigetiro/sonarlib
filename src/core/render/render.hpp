@@ -39,7 +39,7 @@
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
-#include <sonar/render_capture.h>
+#include <sonar/dev/render_capture.h>
 
 #include <atomic>
 #include <cstdint>

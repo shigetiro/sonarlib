@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The kit's set-up: the desc's defaults and limits, init once until shutdown, and the DSP's microcode.
-#include <sonar/dolphin_sdk/sdk.h>
+#include <sonar/kit/dolphin_sdk/sdk.h>
 
 #include "sl_test.hpp"
 

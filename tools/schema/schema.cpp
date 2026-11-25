@@ -575,7 +575,7 @@ class Writer {
         put("");
         for (const std::string& include : includes)
             put("#include \"" + include + "\"");
-        put("#include <sonar/base/endian.h>");
+        put("#include <sonar/endian.h>");
         put("");
         for (const Struct& s : schema_.structs)
             put("#define " + upper(prefix_) + "_" + upper(s.name) + "_CONSOLE_SIZE " + std::to_string(s.size));

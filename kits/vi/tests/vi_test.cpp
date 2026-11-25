@@ -4,7 +4,7 @@
 // callbacks in interrupt context and the threads waiting on them.
 #include <sonar/os.h>
 #include <sonar/runtime.h>
-#include <sonar/vi/vi.h>
+#include <sonar/kit/vi/vi.h>
 
 #include "sl_test.hpp"
 

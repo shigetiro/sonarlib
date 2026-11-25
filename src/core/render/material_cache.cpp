@@ -3,7 +3,7 @@
 // with what it ignores zeroed, and released once unfound for 30 frames, as formats/gx's texture cache keeps textures.
 #include <sonar/render.h>
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 

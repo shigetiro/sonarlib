@@ -3,10 +3,10 @@
 // the position matrix, runs and what closes one, the colors, the page's native texture, ports that draw nothing, core's
 // refusals, the arguments and the stats. Each expected value is worked by hand from JUTResFont.cpp in the Animal
 // Crossing decompilation and the kit's rules (jsys/font.h).
-#include <sonar/gx/texture.h>
-#include <sonar/jsys/font.h>
-#include <sonar/jsys/j2d.h>
-#include <sonar/render_capture.h>
+#include <sonar/fmt/gx/texture.h>
+#include <sonar/kit/jsys/font.h>
+#include <sonar/kit/jsys/j2d.h>
+#include <sonar/dev/render_capture.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"

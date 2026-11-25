@@ -7,9 +7,9 @@
 
 #include "platform/platform.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 #include <sonar/fs.h>
 
 #include <algorithm>

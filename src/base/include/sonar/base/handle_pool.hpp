@@ -17,7 +17,7 @@
 // failure policy in memory.hpp. Not thread-safe: one thread at a time per pool.
 #pragma once
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 

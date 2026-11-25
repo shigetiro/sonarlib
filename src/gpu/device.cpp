@@ -2,7 +2,7 @@
 // The device's checks, shared by every backend, and the synchronous readbacks.
 #include "backend.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <algorithm>
 #include <bit>

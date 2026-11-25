@@ -3,7 +3,7 @@
 // named twice, empty slots and a looping vector, and a synthetic wave set with every kind of structure, a shared wave
 // id and the -1 the engine never relocates; then each failure. The host image is read back by following its
 // pointers, so the case holds for any pointer width.
-#include <sonar/jaudio/jaudio1.h>
+#include <sonar/kit/jaudio/jaudio1.h>
 
 #include "sl_test.hpp"
 

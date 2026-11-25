@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: jaudio/dsp.h, jaudio/nas_rom.h and jaudio/jaudio1.h must be valid C. sl_test_jaudio_dsp_c runs with
    the kit started and not yet set up. */
-#include <sonar/jaudio/dsp.h>
-#include <sonar/jaudio/jaudio1.h>
-#include <sonar/jaudio/nas_rom.h>
+#include <sonar/kit/jaudio/dsp.h>
+#include <sonar/kit/jaudio/jaudio1.h>
+#include <sonar/kit/jaudio/nas_rom.h>
 
 int sl_test_jaudio_dsp_c(void);
 

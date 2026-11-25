@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: material.h must be valid C, because C tools decode register state. Decodes the starting state
    through the C API. */
-#include <sonar/gx/material.h>
+#include <sonar/fmt/gx/material.h>
 
 int sl_test_gx_material_c(void);
 

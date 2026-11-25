@@ -2,8 +2,8 @@
 // The store API: a store's cards read and changed outside a running game, as an insert shows them, with every check
 // before the first write, and refused while a slot of the kit holds the card. Each case runs on a file store below
 // the build directory.
-#include <sonar/base/endian.h>
-#include <sonar/card/store.h>
+#include <sonar/endian.h>
+#include <sonar/kit/card/store.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>

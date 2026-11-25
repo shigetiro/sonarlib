@@ -6,10 +6,10 @@
 #include "fs/host_io.hpp"
 #include "fs/package_format.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/sha1.h>
-#include <sonar/disc/disc.h>
+#include <sonar/fmt/disc/disc.h>
 
 #include <algorithm>
 #include <cstring>

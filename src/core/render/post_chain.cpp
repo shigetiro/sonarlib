@@ -5,7 +5,7 @@
 
 #include <gpu/device.hpp>
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include <AreaTex.h>

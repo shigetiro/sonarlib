@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Dolphin SDK's pad library on input. Reads go to input's GameCube profile in the view the desc chose; the motor
 // goes to input's rumble. The state is in atomics, so every call but the read is safe on any thread.
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 
 #include <atomic>
 #include <cstdint>

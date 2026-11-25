@@ -17,10 +17,10 @@
    (sl_memcard_set_owner): the files its calls find by name, create and change, as the SDK's diskID was. */
 #include "internal.h"
 
-#include <sonar/base/log.h>
-#include <sonar/card/memcard.h>
-#include <sonar/card/store.h>
-#include <sonar/dolphin_os/os.h>
+#include <sonar/log.h>
+#include <sonar/kit/card/memcard.h>
+#include <sonar/kit/card/store.h>
+#include <sonar/kit/dolphin_os/os.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 

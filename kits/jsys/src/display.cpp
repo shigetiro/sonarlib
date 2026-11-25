@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // JFWDisplay's clear of the EFB as core's view (jsys/display.h).
-#include <sonar/gx/copy.h>
-#include <sonar/jsys/display.h>
+#include <sonar/fmt/gx/copy.h>
+#include <sonar/kit/jsys/display.h>
 
 #include <cstdint>
 #include <cstring>

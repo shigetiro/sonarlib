@@ -4,7 +4,7 @@
 #include "os/cpu.hpp"
 #include "os_test_util.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <atomic>
 #include <chrono>

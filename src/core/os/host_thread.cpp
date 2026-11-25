@@ -3,7 +3,7 @@
 
 #include "log/crash.hpp"
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 #include <chrono>
 #include <cstring>

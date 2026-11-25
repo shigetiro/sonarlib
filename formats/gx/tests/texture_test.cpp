@@ -2,7 +2,7 @@
 // GX texture decoding (texture.h): tile sizes, texel placement across tiles and padding, each format's values to
 // RGBA8 and to its native target, palettes, CMPR as the GameCube decodes it and as BC1, refused arguments, and
 // texture maps from the registers.
-#include <sonar/gx/texture.h>
+#include <sonar/fmt/gx/texture.h>
 
 #include "sl_test.hpp"
 

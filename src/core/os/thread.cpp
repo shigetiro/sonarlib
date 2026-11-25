@@ -3,7 +3,7 @@
 // token's release for blocking host calls.
 #include "os/cpu.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 namespace sonar::os {
 namespace {

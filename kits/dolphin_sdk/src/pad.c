@@ -5,7 +5,7 @@
    succeed, as the SDK's report a request accepted. */
 #include "internal.h"
 
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 
 #include <stdint.h>
 

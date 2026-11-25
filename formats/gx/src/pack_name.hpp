@@ -3,7 +3,7 @@
 // HiresTextures.cpp looks them up. The texture cache's, kept apart for their tests. Any thread.
 #pragma once
 
-#include <sonar/gx/texture.h>
+#include <sonar/fmt/gx/texture.h>
 
 #include <cstdint>
 

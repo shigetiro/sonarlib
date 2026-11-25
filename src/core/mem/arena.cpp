@@ -3,9 +3,9 @@
 // after each registered heap, heap high-water marks, and the directory state dumps read.
 #include "mem/arena.hpp"
 
-#include <sonar/base/alloc.h>
+#include <sonar/alloc.h>
 #include <sonar/base/handle_pool.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/mem.h>
 
 #include <cstdio>

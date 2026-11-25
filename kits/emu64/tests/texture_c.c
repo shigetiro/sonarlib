@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: emu64/texture.h must be valid C, because emu64's C glue calls it. Sets a CI4 tile and binds it
    with the render module stopped, then takes a G_SETTIMG, refuses another command and resets the textures. */
-#include <sonar/emu64/texture.h>
+#include <sonar/kit/emu64/texture.h>
 
 int sl_test_emu64_texture_c(void);
 

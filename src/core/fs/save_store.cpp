@@ -3,7 +3,7 @@
 
 #include "fs/host_io.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <algorithm>
 #include <cstdio>

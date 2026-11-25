@@ -2,9 +2,9 @@
 // The CPU token, the scheduler, interrupt delivery, the alarm list and os's lifetime.
 #include "os/cpu.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
-#include <sonar/base/rate.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
+#include <sonar/rate.h>
 
 #include <atomic>
 #include <chrono>

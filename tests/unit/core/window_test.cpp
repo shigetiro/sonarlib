@@ -16,8 +16,8 @@
 #include <sonar/ui.h>
 #include <sonar/window.h>
 
-#include <sonar/base/log.h>
-#include <sonar/base/time.h>
+#include <sonar/log.h>
+#include <sonar/time.h>
 
 #include "sl_test.hpp"
 

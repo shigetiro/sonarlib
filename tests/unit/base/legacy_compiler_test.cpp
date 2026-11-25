@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// sonar/legacy_compiler.h, forced into this file and legacy_compiler_c.c by sonar::legacy, as into a port's game
+// sonar/legacy/compiler.h, forced into this file and legacy_compiler_c.c by sonar::legacy, as into a port's game
 // units: CodeWarrior's extensions and intrinsics with the console's results.
-#include <sonar/legacy_types.h>
+#include <sonar/legacy/types.h>
 
 #include "sl_test.hpp"
 
@@ -64,7 +64,7 @@ TEST_CASE("__fabs clears the sign only, and a NaN keeps its payload") {
     CHECK_EQ(std::bit_cast<uint32_t>(__fabsf(-0.0f)), 0u);
 }
 
-TEST_CASE("__frsqrte and __fres give legacy_fp.h's estimates, __fres as a float") {
+TEST_CASE("__frsqrte and __fres give sonar/legacy/fp.h's estimates, __fres as a float") {
     const double inputs[] = {1.0, 2.0, 0.3, 1e-30, -4.0, 0.0};
     for (const double x : inputs) {
         CHECK_EQ(bits_of(__frsqrte(x)), bits_of(sl_fp_frsqrte(x)));

@@ -11,7 +11,6 @@
    program. */
 #include "internal.h"
 
-#include <sonar/base/log.h>
 #include <sonar/log.h>
 
 #include <stdarg.h>

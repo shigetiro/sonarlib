@@ -14,8 +14,8 @@
 // throws; nothing allocates per event.
 #pragma once
 
-#include <sonar/base/rate.h>
-#include <sonar/base/result.h>
+#include <sonar/rate.h>
+#include <sonar/result.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/input.h>
 

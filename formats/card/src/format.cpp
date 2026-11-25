@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// GameCube memory card formats (format.h), written from the card's documented layout and checked against card
+// GameCube memory card formats (card.h), written from the card's documented layout and checked against card
 // images and GCI files Dolphin wrote. sl_card_savefile_read is adapted from Dolphin
 // (https://github.com/dolphin-emu/dolphin, tag 2609, commit f84df020, GPL-2.0-or-later, copyright 2020 Dolphin
 // Emulator Project): ReadSavefile and its GCI, GCS and SAV readers in
 // Source/Core/Core/HW/GCMemcard/GCMemcardUtils.cpp.
-#include <sonar/card/format.h>
+#include <sonar/fmt/card/card.h>
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <cstring>
 #include <initializer_list>

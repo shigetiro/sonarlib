@@ -2,9 +2,9 @@
 // The platform backend on SDL3.
 #include "platform/platform.hpp"
 
-#include <sonar/base/hash.h>
-#include <sonar/base/log.h>
-#include <sonar/base/time.h>
+#include <sonar/hash.h>
+#include <sonar/log.h>
+#include <sonar/time.h>
 
 #include <SDL3/SDL.h>
 

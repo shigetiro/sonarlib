@@ -5,7 +5,7 @@
 // Game thread.
 #pragma once
 
-#include <sonar/emu64/gfx.h>
+#include <sonar/kit/emu64/gfx.h>
 #include <sonar/render.h>
 
 #include <sonar/base/hash_map.hpp>

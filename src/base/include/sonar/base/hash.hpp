@@ -3,7 +3,7 @@
 // composite keys. Results are 64-bit and the same on every host and build, except for pointer keys.
 #pragma once
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 
 #include <cstdint>
 #include <string_view>

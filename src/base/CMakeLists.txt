@@ -30,8 +30,8 @@ if(SONAR_PROFILE STREQUAL "GENERATE")
 endif()
 sl_target_defaults(sonar_base)
 
-# legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy_compiler.h
-# and the console's math library's names from sonar/legacy_libm.h, included before each C and C++ source, and the
+# legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy/compiler.h
+# and the console's math library's names from sonar/legacy/libm.h, included before each C and C++ source, and the
 # exact-sim flags. GCC and Clang only; on MSVC it is empty.
 add_library(sonar_legacy INTERFACE)
 add_library(sonar::legacy ALIAS sonar_legacy)
@@ -39,8 +39,8 @@ target_link_libraries(sonar_legacy INTERFACE sonar::base)
 target_compile_features(sonar_legacy INTERFACE c_std_11 cxx_std_20)
 if(NOT MSVC)
     target_compile_options(sonar_legacy INTERFACE
-        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy_compiler.h>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy_libm.h>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv;-fno-strict-aliasing;-fno-delete-null-pointer-checks;-ffp-contract=off>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
         "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"

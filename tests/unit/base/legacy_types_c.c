@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: legacy_types.h must be valid C. */
-#include <sonar/legacy_types.h>
+/* Compiled as C11: sonar/legacy/types.h must be valid C. */
+#include <sonar/legacy/types.h>
 
 #include <stdint.h>
 

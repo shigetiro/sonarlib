@@ -10,7 +10,7 @@
 // Not thread-safe: one thread at a time per map.
 #pragma once
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 #include <sonar/base/hash.hpp>
 #include <sonar/base/memory.hpp>
 

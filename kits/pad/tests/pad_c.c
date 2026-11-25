@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: pad/pad.h must be valid C, its layout assertions included. Runs with the kit not started. */
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 
 int sl_test_pad_c(void);
 

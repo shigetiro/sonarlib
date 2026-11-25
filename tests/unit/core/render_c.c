@@ -2,7 +2,7 @@
 /* Compiled as C11: the render headers, render.h and render_capture.h, are valid C, and a C caller can record,
    submit and present a frame and cache materials. */
 #include <sonar/render.h>
-#include <sonar/render_capture.h>
+#include <sonar/dev/render_capture.h>
 
 #include <math.h>
 #include <string.h>

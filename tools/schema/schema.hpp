@@ -78,7 +78,7 @@ struct Output {
 };
 
 // The converters' C source and header: from_console, to_console and update_console for each structure. The source
-// includes the header as `header_name`; the header includes each of `includes`, then sonar/base/endian.h. The prefix
+// includes the header as `header_name`; the header includes each of `includes`, then sonar/endian.h. The prefix
 // is a C identifier.
 Output generate(const Schema& schema, const std::string& prefix, const std::string& header_name,
                 const std::vector<std::string>& includes);

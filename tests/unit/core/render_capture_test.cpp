@@ -3,7 +3,7 @@
 // vertex shader evaluates it, and how two captures compare. Every case runs on the null sink.
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
-#include <sonar/render_capture.h>
+#include <sonar/dev/render_capture.h>
 
 #include "sl_test.hpp"
 

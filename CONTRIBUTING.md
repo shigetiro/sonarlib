@@ -42,6 +42,16 @@ Before sending a change, make sure that:
 
 The public API is C, in `include/sonar/` and each module's `include/sonar/` directory.
 
+- **Where headers go.** Core's headers are `include/sonar/<area>.h` and base's are `src/base/include/sonar/<name>.h`.
+  A format module's are under `sonar/fmt/<format>/`, and a kit's under `sonar/kit/<kit>/`, each in its own
+  `include/` directory. A header outside the version promise, for a test, measurement or porting tool, goes in that
+  directory's `sonar/dev/`; base's internal headers are in `sonar/base/`. Neither is installed. The include guard is
+  `SONAR_` and the path below `sonar/`, in capitals with `_` for each separator: `sonar/kit/pad/pad.h` has
+  `SONAR_KIT_PAD_PAD_H`.
+- **Self-contained.** Every installed header compiles as C on its own, which the package test checks. The two
+  exceptions are the legacy headers, which `sonar::legacy` puts first in a unit itself, and the Dolphin SDK kit's
+  layout check, which a port includes after its own SDK headers.
+
 - **Names.** Functions are `sl_<module>_<verb>`, or `sl_<object>_<verb>` for a module's objects (`sl_texture_create`,
   `sl_frame_draw`). Types are `sl_<name>`, constants and macros are `SL_<NAME>`. A getter that pairs with a setter is
   `sl_<x>_get_<y>`, and a predicate is `sl_<x>_is_<y>`.

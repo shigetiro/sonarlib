@@ -3,9 +3,9 @@
 
 #include "render/texture_convert.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/alloc.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/math.hpp>
 
 #include <algorithm>

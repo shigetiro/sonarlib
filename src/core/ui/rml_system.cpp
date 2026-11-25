@@ -3,7 +3,7 @@
 #include "ui/rml_system.hpp"
 
 #include <platform/platform.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 
 #include <cstdio>
 

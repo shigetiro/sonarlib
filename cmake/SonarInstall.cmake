@@ -52,13 +52,14 @@ install(TARGETS ${_sl_install_targets} EXPORT sonarlibTargets
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(EXPORT sonarlibTargets NAMESPACE sonar:: DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
 
-# The public headers: core's, base's, the format modules' and the kits'. Only the C headers: base's C++ headers are
-# its own internals.
+# The public headers: core's, base's, the format modules' and the kits'. Only the C headers outside sonar/base/, which
+# holds base's internals, and sonar/dev/, which holds the test and measurement tools' headers that the version promise
+# does not cover.
 foreach(dir include src/base/include formats/card/include formats/disc/include formats/gx/include kits/card/include
         kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include kits/jaudio/include kits/jsys/include
         kits/pad/include kits/vi/include)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/${dir}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        FILES_MATCHING PATTERN "*.h")
+        FILES_MATCHING PATTERN "*.h" PATTERN "sonar/base" EXCLUDE PATTERN "sonar/dev" EXCLUDE)
 endforeach()
 install(FILES "${SONAR_GENERATED_INCLUDE_DIR}/sonar/version.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/sonar")
 if(TARGET sonar_rmlui)

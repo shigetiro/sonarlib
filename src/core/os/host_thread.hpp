@@ -3,7 +3,7 @@
 // size its stack, and game threads need it sized.
 #pragma once
 
-#include <sonar/base/config.h>
+#include <sonar/config.h>
 
 #include <cstddef>
 #include <cstdint>

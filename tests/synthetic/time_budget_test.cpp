@@ -5,7 +5,7 @@
 // percentile. Every build measures and prints them; only a build configured with SONAR_PERF_BUDGETS, the reference
 // machine profile, fails when a wait's CPU is over its budget, and only on Linux, where a wait does not spin. Other
 // systems spin the last stretch of every wait.
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 
 #include "sl_test.hpp"
 

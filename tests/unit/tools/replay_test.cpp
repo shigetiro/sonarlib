@@ -5,7 +5,7 @@
 #include "input/input.hpp"
 #include "script.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/input.h>
 
 #include "fs_test_util.hpp"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A Nas_* engine's audio ROM laid out for the host (nas_rom.h). The console's banks are read as the engine reads
 // them, big-endian with 32-bit offsets, by the counts in the bank table; the host's are written field by field.
-#include <sonar/base/endian.h>
-#include <sonar/jaudio/nas_rom.h>
+#include <sonar/endian.h>
+#include <sonar/kit/jaudio/nas_rom.h>
 
 #include <algorithm>
 #include <cstddef>

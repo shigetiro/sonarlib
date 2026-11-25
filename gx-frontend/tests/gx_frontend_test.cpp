@@ -3,8 +3,8 @@
 // projection, viewport or scissor starts, the draws that merge, those that transform on the CPU and those dropped, the
 // materials, combiners and textures, and the projection, viewport, scissor and texture coordinates as Dolphin computes
 // them.
-#include <sonar/gx_frontend.h>
-#include <sonar/render_capture.h>
+#include <sonar/dev/gx_frontend.h>
+#include <sonar/dev/render_capture.h>
 
 #include "dff_log.hpp"
 #include "sl_test.hpp"

@@ -28,14 +28,14 @@
 #include "ui/ui.hpp"
 #endif
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/base/memory.hpp>
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/fs.h>
 #include <sonar/shaders/builtin_shaders.hpp>

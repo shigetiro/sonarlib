@@ -8,7 +8,7 @@
 #ifndef SONAR_BASE_MATH_HPP
 #define SONAR_BASE_MATH_HPP
 
-#include <sonar/base/math.h>
+#include <sonar/math.h>
 
 #include <bit>
 #include <cmath>

@@ -102,6 +102,16 @@ find_package(sonarlib REQUIRED)      # or add_subdirectory(sonarlib)
 target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::kit_pad sonar::kit_vi)
 ```
 
+Every header is included as `<sonar/...>`:
+
+| Include | Contents |
+|---|---|
+| `sonar/sonar.h` and `sonar/<area>.h` | core and base: `sonar.h` starts and stops the library; `runtime.h`, `window.h`, `render.h`, `audio.h`, `input.h`, `fs.h`, `os.h`, `mem.h`, `settings.h`, `ui.h`, `log.h` and the rest each cover one area |
+| `sonar/fmt/<format>/` | the format modules: `fmt/gx/`, `fmt/disc/`, `fmt/card/` |
+| `sonar/kit/<kit>/` | the kits, such as `sonar/kit/pad/pad.h` and `sonar/kit/dolphin_os/os.h` |
+| `sonar/legacy/` | the console compiler's types, intrinsics and math library, which `sonar::legacy` puts before each of a port's game units |
+| `sonar/dev/` | the headers of the test, measurement and porting tools: golden images, measurements, state hashes and dumps, render captures, Dolphin's FIFO logs and the GX front end. They are not installed, and the version promise does not cover them |
+
 `cmake --install build/dev --prefix <dir>` installs the package. `find_package` takes a version too: before 1.0 it
 accepts only the same minor version, from 1.0 the same major version. `sl_init` makes the same check between the
 headers a port was built with and the library it runs on, and fails with `SL_ERROR_VERSION_MISMATCH` when they do not

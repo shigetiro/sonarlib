@@ -3,7 +3,7 @@
 // handler moves gfx_p, in the Animal Crossing decompilation's emu64.c.
 #include "compile.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 
 #include <algorithm>

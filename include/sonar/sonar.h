@@ -4,10 +4,10 @@
 #ifndef SONAR_SONAR_H
 #define SONAR_SONAR_H
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/config.h>
-#include <sonar/base/log.h>
-#include <sonar/base/result.h>
+#include <sonar/alloc.h>
+#include <sonar/config.h>
+#include <sonar/log.h>
+#include <sonar/result.h>
 #include <sonar/version.h>
 
 SL_EXTERN_C_BEGIN

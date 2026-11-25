@@ -5,7 +5,7 @@
 // debug flags (aflags) clear.
 #include "texture.hpp"
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <cstdint>
 #include <cstring>

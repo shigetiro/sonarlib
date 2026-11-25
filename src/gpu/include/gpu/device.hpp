@@ -24,7 +24,7 @@
 #include "gpu/types.hpp"
 
 #include <sonar/base/shader_blob.h>
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 
 #include <atomic>
 #include <cstdint>

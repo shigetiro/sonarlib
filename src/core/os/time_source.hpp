@@ -4,7 +4,7 @@
 // depends on wall time.
 #pragma once
 
-#include <sonar/base/time.h>
+#include <sonar/time.h>
 
 #include <atomic>
 #include <cstdint>

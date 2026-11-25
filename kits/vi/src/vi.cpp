@@ -4,7 +4,7 @@
 // races a retrace on another thread lands at that retrace or the next.
 #include <sonar/os.h>
 #include <sonar/runtime.h>
-#include <sonar/vi/vi.h>
+#include <sonar/kit/vi/vi.h>
 
 #include <atomic>
 #include <cstdint>

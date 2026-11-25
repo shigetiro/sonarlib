@@ -2,9 +2,9 @@
 // GX copies of the EFB (copy.h): the copy Animal Crossing's copy_efb_to_texture builds into a display list, decoded
 // from its bytes, and each register's part in a copy, against values worked out by hand from the SDK's register
 // writes (GXFrameBuf.c's GXSetCopyFilter and GXCopyTex) and Dolphin's BPStructs.
-#include <sonar/gx/copy.h>
-#include <sonar/gx/display_list.h>
-#include <sonar/gx/texture.h>
+#include <sonar/fmt/gx/copy.h>
+#include <sonar/fmt/gx/display_list.h>
+#include <sonar/fmt/gx/texture.h>
 
 #include "sl_test.hpp"
 

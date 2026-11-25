@@ -4,8 +4,8 @@
 // (ac-decomp), into buffers kept by their content rather than by the address emu64's texture caches key them by.
 #include "texture.hpp"
 
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 
 #include <cstdint>

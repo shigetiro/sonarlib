@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: texture.h must be valid C, because C game code decodes textures it builds at runtime. Decodes
    one I8 tile and a texture map through the C API. */
-#include <sonar/gx/texture.h>
+#include <sonar/fmt/gx/texture.h>
 
 int sl_test_gx_texture_c(void);
 

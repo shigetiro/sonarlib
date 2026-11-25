@@ -2,7 +2,7 @@
 // RmlUi's render interface (ui/rml_render.hpp).
 #include "ui/rml_render.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 
 #include <RmlUi/Core/DecorationTypes.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: hash.h must be valid C, including the aligned streaming state. */
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 
 #include <stdalign.h>
 

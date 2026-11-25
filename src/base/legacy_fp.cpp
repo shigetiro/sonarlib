@@ -4,7 +4,7 @@
 // ApproximateReciprocalSquareRoot and ApproximateReciprocal from Source/Core/Common/FloatUtils.cpp (copyright 2018
 // Dolphin Emulator Project), and Force25Bit, the NI_ operations and the single conversions from
 // Source/Core/Core/PowerPC/Interpreter/Interpreter_FPUtils.h (copyright 2009 Dolphin Emulator Project).
-#include <sonar/legacy_fp.h>
+#include <sonar/legacy/fp.h>
 
 #include <bit>
 #include <cmath>

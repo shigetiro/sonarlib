@@ -55,7 +55,7 @@
 #ifndef SONAR_RUNTIME_H
 #define SONAR_RUNTIME_H
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
 

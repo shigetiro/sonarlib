@@ -6,11 +6,11 @@
 #include "dump/compare.hpp"
 #include "fs_test_util.hpp"
 
-#include <sonar/base/hash.h>
-#include <sonar/dump.h>
+#include <sonar/hash.h>
+#include <sonar/dev/dump.h>
 #include <sonar/fs.h>
 #include <sonar/runtime.h>
-#include <sonar/state.h>
+#include <sonar/dev/state.h>
 
 #include <cstddef>
 #include <cstdint>

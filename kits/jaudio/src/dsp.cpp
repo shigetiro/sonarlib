@@ -4,8 +4,8 @@
 // in Source/Core/Core/HW/DSPHLE/UCodes/Zelda.cpp, for the flags Dolphin gives CRC 0x4BE6A5CB. The arithmetic is
 // Dolphin's, its 32-bit sums wrapping as Dolphin's do on the hosts it runs on. Where Dolphin would read past a table
 // or ARAM, or spin on a loop with no samples, the kit reads silence instead.
-#include <sonar/base/log.h>
-#include <sonar/jaudio/dsp.h>
+#include <sonar/log.h>
+#include <sonar/kit/jaudio/dsp.h>
 
 #include <algorithm>
 #include <array>

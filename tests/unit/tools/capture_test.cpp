@@ -510,7 +510,7 @@ TEST_CASE("compare: equal, at the threshold and the share and past them, the cro
     auto scene = [&](const std::string& name, int frame, int x, Image& ref, const Image& port) {
         save_png("ref/" + name + ".png", ref);
         save_ppm("port/" + name + ".ppm", port);
-        // As sonar/goldens.h writes it: TAB-separated, decimal, no header.
+        // As sonar/dev/goldens.h writes it: TAB-separated, decimal, no header.
         port_scenes += name + "\t" + std::to_string(frame) + "\t" + std::to_string(x) + "\t6\t" +
                        std::to_string(port.width) + "\t" + std::to_string(port.height) + "\n";
     };
@@ -598,7 +598,7 @@ TEST_CASE("compare takes the columns a display adds") {
     InDir in(dir);
     write_host_file("ref/frames.tsv", "frame\tfield\tk\n1\t5\t1\n2\t7\t2\n3\t9\t3\n4\t11\t4\n");
     std::string port_scenes;
-    // A scene's line holds the rectangle shown, whatever the display adds beside it (sonar/goldens.h).
+    // A scene's line holds the rectangle shown, whatever the display adds beside it (sonar/dev/goldens.h).
     auto scene = [&](const std::string& name, int frame, int x, int width, int height, Image& ref, const Image& port) {
         save_png("ref/" + name + ".png", ref);
         save_ppm("port/" + name + ".ppm", port);

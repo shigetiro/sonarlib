@@ -7,7 +7,7 @@
 #include "internal.h"
 
 #include <sonar/os.h>
-#include <sonar/pad/pad.h>
+#include <sonar/kit/pad/pad.h>
 
 #include <stddef.h>
 #include <stdint.h>

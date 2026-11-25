@@ -2,7 +2,7 @@
 // The Dolphin SDK's threads, mutexes, conditions, thread queues and alarms on core os: threads start suspended and
 // run at the SDK's priorities, end their bindings at a join or when detached, mutexes keep the SDK's owner and
 // count, and alarms keep the SDK's fields as they fire.
-#include <sonar/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/os.h>
 
 #include "boot.hpp"
 #include "sl_test.hpp"

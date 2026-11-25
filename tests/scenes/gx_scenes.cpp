@@ -3,7 +3,7 @@
 // from every register 0, as a game does after GXInit: the EFB's viewport, scissor and offset, the projection, the
 // matrices in XF memory, the vertex format and the pixel state, so the scene checks what the front end makes of
 // GX's numbers as well as what the sink draws.
-#include <sonar/gx_frontend.h>
+#include <sonar/dev/gx_frontend.h>
 
 #include "scene.hpp"
 

@@ -4,9 +4,9 @@
 // holds its own.
 #pragma once
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/vector.hpp>
-#include <sonar/card/format.h>
+#include <sonar/fmt/card/card.h>
 #include <sonar/fs.h>
 
 #include <cstdint>

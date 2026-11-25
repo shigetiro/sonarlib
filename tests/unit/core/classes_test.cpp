@@ -6,7 +6,7 @@
 #include "render/frame.hpp"
 #include "render/lights.hpp"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/base/string.hpp>
 #include <sonar/fs.h>

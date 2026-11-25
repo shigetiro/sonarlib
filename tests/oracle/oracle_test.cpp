@@ -3,8 +3,8 @@
 // GPU sink, and each frame Dolphin's software renderer has a reference for is compared with it. The corpus is never
 // committed; SONAR_CORPUS_DIR names it. Its logs are <corpus>/fifo/<name>.dff, and a log's references are
 // <corpus>/fifo/<name>/<frame>.png, each named by its frame's index from 0.
-#include <sonar/gx/dff.h>
-#include <sonar/gx_frontend.h>
+#include <sonar/dev/gx_dff.h>
+#include <sonar/dev/gx_frontend.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 

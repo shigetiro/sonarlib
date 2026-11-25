@@ -8,7 +8,7 @@
 // handles go to later compiles in that order whatever the lists' addresses.
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/hash_map.hpp>
-#include <sonar/emu64/gfx.h>
+#include <sonar/kit/emu64/gfx.h>
 #include <sonar/sonar.h>
 
 #include "compile.hpp"

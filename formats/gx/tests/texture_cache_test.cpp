@@ -7,9 +7,9 @@
 // module.
 #include "pack_name.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/fs.h>
-#include <sonar/gx/texture_cache.h>
+#include <sonar/fmt/gx/texture_cache.h>
 #include <sonar/sonar.h>
 
 #include "fs_test_util.hpp"

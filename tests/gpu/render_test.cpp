@@ -20,9 +20,9 @@
 // lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
 // whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
 // A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown.
-#include <sonar/base/endian.h>
-#include <sonar/base/hash.h>
-#include <sonar/base/log.h>
+#include <sonar/endian.h>
+#include <sonar/hash.h>
+#include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
 #include <sonar/sonar.h>

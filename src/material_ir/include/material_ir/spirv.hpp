@@ -8,7 +8,7 @@
 
 #include <material_ir/ir.hpp>
 
-#include <sonar/base/result.h>
+#include <sonar/result.h>
 #include <sonar/base/vector.hpp>
 
 #include <cstdint>

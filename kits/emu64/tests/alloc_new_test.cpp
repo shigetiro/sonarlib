@@ -4,8 +4,8 @@
 // counting the calls the test's thread makes while it is in the kit and outside a host scope, and runs tasks over each
 // path: a compile, a kept program, static texels hashed and kept, a write over them, a refresh, a list outside every
 // range calling static ones, and validation. It is its own executable because the replacement is process-wide.
-#include <sonar/base/alloc.h>
-#include <sonar/emu64/emu64.h>
+#include <sonar/alloc.h>
+#include <sonar/kit/emu64/emu64.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"

@@ -3,8 +3,8 @@
 #include "os/cpu.hpp"
 #include "runtime/settings.hpp"
 
-#include <sonar/base/log.h>
-#include <sonar/base/rate.h>
+#include <sonar/log.h>
+#include <sonar/rate.h>
 #include <sonar/settings.h>
 
 #include <chrono>

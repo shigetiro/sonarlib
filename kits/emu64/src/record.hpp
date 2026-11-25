@@ -8,11 +8,11 @@
 #include "replay.hpp"
 
 #include <sonar/base/hash_map.hpp>
-#include <sonar/base/math.h>
+#include <sonar/math.h>
 #include <sonar/base/vector.hpp>
-#include <sonar/emu64/material.h>
-#include <sonar/emu64/texture.h>
-#include <sonar/gx/copy.h>
+#include <sonar/kit/emu64/material.h>
+#include <sonar/kit/emu64/texture.h>
+#include <sonar/fmt/gx/copy.h>
 #include <sonar/render.h>
 
 #include <cstddef>

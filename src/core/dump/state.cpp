@@ -2,10 +2,10 @@
 // The C API of state.h: the entries ports register, and their hash at each tick boundary.
 #include "dump/dump.hpp"
 
-#include <sonar/base/hash.h>
+#include <sonar/hash.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/string.hpp>
-#include <sonar/state.h>
+#include <sonar/dev/state.h>
 
 #include <atomic>
 #include <mutex>

@@ -3,10 +3,10 @@
 // own lock, which is never held across a core call: a call that blocks gives up the token, an interrupt delivered
 // in one may call back into the kit, and another thread's call on the table must still go through.
 #include <sonar/base/hash_map.hpp>
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
-#include <sonar/dolphin_os/os.h>
+#include <sonar/kit/dolphin_os/os.h>
 
 #include <atomic>
 #include <cstdint>

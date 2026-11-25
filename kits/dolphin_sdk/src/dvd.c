@@ -18,7 +18,7 @@
    finishes. The drive is always ready and the disk always checked; nothing streams audio. */
 #include "internal.h"
 
-#include <sonar/base/log.h>
+#include <sonar/log.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 

@@ -36,7 +36,7 @@
 #ifndef SONAR_WINDOW_H
 #define SONAR_WINDOW_H
 
-#include <sonar/base/rate.h>
+#include <sonar/rate.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN

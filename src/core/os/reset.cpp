@@ -4,8 +4,8 @@
 // in host byte order, since the same build reads it back.
 #include "os/cpu.hpp"
 
-#include <sonar/base/alloc.h>
-#include <sonar/base/log.h>
+#include <sonar/alloc.h>
+#include <sonar/log.h>
 
 #include <cstdio>
 #include <cstdlib>

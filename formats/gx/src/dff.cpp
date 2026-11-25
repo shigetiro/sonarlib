@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GX FIFO-log reading (dff.h). The layout is that of Dolphin's Source/Core/Core/FifoPlayer/FifoDataFile.cpp
 // (GPL-2.0-or-later): a 128-byte header, 64-byte frame records and 24-byte memory-update records, all packed.
-#include <sonar/gx/dff.h>
+#include <sonar/dev/gx_dff.h>
 
-#include <sonar/base/endian.h>
+#include <sonar/endian.h>
 
 #include <bit>
 #include <cstring>

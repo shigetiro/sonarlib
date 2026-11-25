@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Where the image holding sonarlib keeps its writable data, for state dumps, its read-only and initialized data
-// (mem.h, sl_mem_image_data) and its zero-initialized data (sl_mem_image_zero_data). Linked to the shared libsonar,
-// that image is libsonar, not the game's executable: a known gap, to fix.
+// Where the program's executable keeps its writable data, for state dumps, its read-only and initialized data
+// (mem.h, sl_mem_image_data) and its zero-initialized data (sl_mem_image_zero_data), and its build id, for input
+// recordings. The executable holds the game, whether sonarlib is linked into it or is the shared libsonar.
 #pragma once
 
 #include "dump/format.hpp"
@@ -34,8 +34,8 @@ struct ImageLayout {
     uint8_t build_id[max_build_id] = {};
 };
 
-// The layout of the image holding sonarlib's own code: the executable, or the shared library sonarlib is linked
-// into. False where the host gives no way to read it (only ELF hosts do so far). Any thread.
+// The layout of the program's executable, never of the shared libsonar. False where the host gives no way to read
+// it (only ELF hosts do so far). Any thread.
 bool image_layout(ImageLayout& out);
 
 // Copies bytes the game may be writing, or that a sanitizer marks unreadable (ASan's red zones around globals),

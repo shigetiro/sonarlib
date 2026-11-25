@@ -15,11 +15,7 @@ namespace {
 
 #if defined(SL_DUMP_ELF)
 
-// Any object of this image: the image whose loaded segments hold it is sonarlib's.
-const int anchor = 0;
-
 struct Search {
-    uintptr_t anchor;
     ImageLayout* out;
     bool found;
 };
@@ -47,17 +43,10 @@ void read_build_id(const dl_phdr_info& info, const ElfW(Phdr) & note, ImageLayou
     }
 }
 
-int visit_object(dl_phdr_info* info, size_t, void* user) {
+// The loader visits the program's executable first, so this reads it and stops: the game's image, whether sonarlib
+// is linked into it or is the shared libsonar beside it.
+int visit_program(dl_phdr_info* info, size_t, void* user) {
     Search& search = *static_cast<Search*>(user);
-    bool holds_anchor = false;
-    for (size_t i = 0; i < info->dlpi_phnum; ++i) {
-        const ElfW(Phdr) & ph = info->dlpi_phdr[i];
-        const uintptr_t begin = info->dlpi_addr + ph.p_vaddr;
-        if (ph.p_type == PT_LOAD && search.anchor >= begin && search.anchor - begin < ph.p_memsz)
-            holds_anchor = true;
-    }
-    if (!holds_anchor)
-        return 0;
     ImageLayout& out = *search.out;
     out = ImageLayout{};
     out.load_bias = info->dlpi_addr;
@@ -90,8 +79,8 @@ int visit_object(dl_phdr_info* info, size_t, void* user) {
 
 bool image_layout(ImageLayout& out) {
 #if defined(SL_DUMP_ELF)
-    Search search{reinterpret_cast<uintptr_t>(&anchor), &out, false};
-    dl_iterate_phdr(visit_object, &search);
+    Search search{&out, false};
+    dl_iterate_phdr(visit_program, &search);
     return search.found;
 #else
     (void)out;

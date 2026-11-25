@@ -128,12 +128,13 @@ typedef struct sl_mem_range {
     const void* begin; /**< the first byte */
     const void* end;   /**< one past the last byte */
 } sl_mem_range;
-/** The read-only and initialized data of the image holding sonarlib: the executable, which a statically linked
-    game shares, or the shared library sonarlib is linked into. Neither its code nor its zero-initialized data.
-    Writes the first max ranges, in address order, to out (out may be NULL when max is 0) and returns how many
-    the image has. Only ELF images are read: on other hosts it returns 0. Any thread. */
+/** The read-only and initialized data of the program's executable, which holds the game's, whether sonarlib is
+    linked into it or is the shared libsonar. Neither its code nor its zero-initialized data. A game built into a
+    shared library of its own is not read. Writes the first max ranges, in address order, to out (out may be NULL
+    when max is 0) and returns how many the executable has. Only ELF executables are read: on other hosts it returns
+    0. Any thread. */
 SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
-/** The zero-initialized data of the image holding sonarlib, as sl_mem_image_data gives its initialized data:
+/** The zero-initialized data of the program's executable, as sl_mem_image_data gives its initialized data:
     in address order, the first max ranges written to out and the count returned; 0 where the host gives no
     way to read them. On ELF, each non-executable loaded segment's part past its file size. Any thread. */
 SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);

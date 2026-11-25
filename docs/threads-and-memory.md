@@ -303,7 +303,7 @@ context after `ARQPostRequest` returns ([Audio](audio.md#the-dolphin-sdk-kit)).
 
 ### The program's data
 
-`sl_mem_image_data` gives the address ranges of the read-only and initialized data of the image that holds
-sonarlib, and `sl_mem_image_zero_data` those of its zero-initialized data. With sonarlib linked statically that image is
-the executable, which holds the game's static data too; with the shared `libsonar` it is the library, not the game.
-They read ELF images only and return 0 on other hosts.
+`sl_mem_image_data` gives the address ranges of the read-only and initialized data of the program's executable, and
+`sl_mem_image_zero_data` those of its zero-initialized data. The executable holds the game's static data, whether
+sonarlib is linked into it or is the shared `libsonar`. A game built into a shared library of its own is not read.
+They read ELF executables only and return 0 on other hosts.

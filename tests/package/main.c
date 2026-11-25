@@ -5,7 +5,8 @@
    started, makes an emu64 kit object that has compiled nothing, renders a frame of the JAudio DSP kit, not started,
    asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the video kit for the retrace
    count and the pad kit for a read of nothing, neither started, and shuts down. Converts a console structure with
-   the converters the installed sl-schema wrote, and asks sonar::import to start with no desc. */
+   the converters the installed sl-schema wrote, and asks sonar::import to start with no desc. On ELF, finds this
+   program's own initialized and zero-initialized data in the ranges mem.h gives, from libsonar too. */
 #include "package.schema.h"
 
 #include <sonar/fmt/card/card.h>
@@ -24,9 +25,23 @@
 #include <sonar/sonar.h>
 #include <sonar/version.h>
 #include <sonar/kit/vi/vi.h>
+#include <sonar/mem.h>
 
 #include <stdio.h>
 #include <string.h>
+
+/* Data of this program, which sl_mem_image_data and sl_mem_image_zero_data give, never libsonar's. */
+static int program_data[4] = {1, 2, 3, 4};
+static int program_zero_data[64];
+
+/* Whether one of ranges' first count holds object. */
+static int ranges_hold(const sl_mem_range* ranges, uint32_t count, const void* object) {
+    const unsigned char* p = (const unsigned char*)object;
+    for (uint32_t i = 0; i < count; ++i)
+        if (p >= (const unsigned char*)ranges[i].begin && p < (const unsigned char*)ranges[i].end)
+            return 1;
+    return 0;
+}
 
 static int read_nothing(void* user, uint64_t offset, void* buffer, size_t size) {
     (void)user;
@@ -100,6 +115,15 @@ int main(void) {
     failed = failed || pair.a != 1 || !pkg_Pair_update_console(back, &pair) || back[5] != 3 || back[6] != 0xEE;
     sl_import* import = NULL;
     failed = failed || sl_import_begin(NULL, &import) != SL_ERROR_INVALID_ARGUMENT || import != NULL;
+#if defined(__ELF__)
+    sl_mem_range data[16], zero_data[16];
+    const uint32_t data_count = sl_mem_image_data(data, 16), zero_count = sl_mem_image_zero_data(zero_data, 16);
+    if (data_count > 16 || zero_count > 16 || !ranges_hold(data, data_count, &program_data[3]) ||
+        !ranges_hold(zero_data, zero_count, &program_zero_data[63])) {
+        fprintf(stderr, "package test: the program's data is not in the ranges mem.h gives\n");
+        failed = 1;
+    }
+#endif
     sl_shutdown();
     if (failed)
         fprintf(stderr, "package test: the version, the disc or card reader, the kits, the converters or the importer"

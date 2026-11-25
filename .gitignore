@@ -1,3 +1,20 @@
-build/
-throwaway-docs/*
+# Build and install trees
+/build/
+/out/
+/install/
+CMakeUserPresets.json
+compile_commands.json
+/.cache/
+
+# Development notes and history, kept in a private repository of their own
+/dev/
+
+# Editors, tools and agents
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
 __pycache__/
+*.pyc
+/.claude/

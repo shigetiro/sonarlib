@@ -156,7 +156,7 @@ class Overlay {
     void write_items(Page& page);
     void write_markup(Page& page);
     bool shown(sl_setting setting) const;
-    bool locked_stop(int stop) const; // a setting's row the port locked
+    bool locked_stop(int stop) const; // a setting's row whose control changes nothing (setting_fixed)
     void port_act(const char* id);
     void apply_theme();
     bool write_sheet(Page& page);

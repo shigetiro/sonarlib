@@ -82,6 +82,10 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
 - **Memory.** The library allocates through the allocator given to `sl_init`, and never once per presented frame. The
   overlay is the one exception while it is shown, because RmlUi allocates as it lays out text.
 - **Booleans** in structs are `int32_t`. In a callback, the user pointer is the first argument.
+- **Capabilities.** A GPU backend declares the renderer features it was written to carry in
+  `gpu::Caps::render_features`, and a new backend declares none until each is proven on it. A setting that needs a
+  feature the running system lacks is marked with `sl_settings_set_available`, never silently ignored, and its
+  value is kept.
 
 ## Versions and deprecation
 

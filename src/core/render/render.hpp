@@ -203,6 +203,9 @@ class Renderer {
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result target_layout(sl_target_layout* out) const;
     float widening() const { return sink_->widening(); }
+    uint32_t features() const { return sink_->features(); }
+    // Whether the sink is the GPU sink, whose features gate the video settings (render_mark_video_settings).
+    bool on_gpu() const { return on_gpu_; }
     sl_result samples(uint32_t* samples) const;
     sl_result set_samples(uint32_t samples) {
         return valid_samples(samples) ? sink_->set_samples(samples) : SL_ERROR_INVALID_ARGUMENT;
@@ -345,6 +348,7 @@ class Renderer {
     Vector<Pending> pending_;
     uint32_t pending_count_ = 0;
     bool capture_frames_ = false;   // SL_RENDER_CAPTURE_FRAMES
+    bool on_gpu_ = false;           // SL_RENDER_SINK_GPU
     sl_capture* capture_ = nullptr; // the last frame's, until taken or the next submit
 
     // Slot roles, under mutex_. latest_[1] is the newest submitted frame, held_ the presenter's pair. latched_ is
@@ -496,6 +500,10 @@ namespace sonar {
 
 // The library's renderer, for sl_shutdown: shuts it down before the window system.
 void render_shutdown();
+// Marks each registered sonar.video.* setting that needs an SL_RENDER_FEATURE_* bit the running sink lacks
+// unavailable, and every other one available: all while stopped and on the null sink. sl_render_init and
+// render_shutdown call it, and the window system after it registers the settings. Main thread.
+void render_mark_video_settings();
 // The goldens library's: holds the GPU sink at the whole render scale from the next present while `hold`: a followed
 // window's target at the whole scale, not at the window's box, and the draw scale at its ceiling, whatever dynamic
 // resolution or a fixed draw scale asks. Nothing while stopped. Any thread.

@@ -280,6 +280,11 @@ bool setting_shown(sl_setting setting, const SettingRules& rules) {
     return visible_info(setting, info) && !rules.hidden(setting);
 }
 
+bool setting_fixed(sl_setting setting, const SettingRules& rules) {
+    sl_setting_info info;
+    return rules.locked(setting) || (sl_settings_get_info(setting, &info) == SL_OK && info.unavailable);
+}
+
 // ---- The snapshot ----
 
 void Snapshot::take() {
@@ -346,14 +351,16 @@ bool Snapshot::changed(sl_setting setting) {
 uint32_t Snapshot::changed_count(const SettingRules& rules) {
     uint32_t count = 0;
     for (Entry& entry : entries_)
-        count += rules.flags(sl_setting{entry.id}) == 0 && differs(entry) ? 1u : 0u;
+        count += rules.flags(sl_setting{entry.id}) == 0 && !setting_fixed(sl_setting{entry.id}, rules) && differs(entry)
+                     ? 1u
+                     : 0u;
     return count;
 }
 
 void Snapshot::undo(const SettingRules& rules) {
     for (Entry& entry : entries_) {
         const sl_setting setting{entry.id};
-        if (rules.locked(setting) || !differs(entry))
+        if (setting_fixed(setting, rules) || !differs(entry))
             continue;
         switch (entry.type) {
         case SL_SETTING_BOOL: (void)sl_settings_set_bool(setting, entry.i ? 1 : 0); break;
@@ -375,11 +382,14 @@ bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, S
     const bool dirty = snapshot.changed(setting);
     const bool locked = rules.locked(setting);
     char cls[32];
-    std::snprintf(cls, sizeof cls, "row%s%s%s", first ? " first" : "", dirty ? " dirty" : "", locked ? " locked" : "");
+    std::snprintf(cls, sizeof cls, "row%s%s%s", first ? " first" : "", dirty ? " dirty" : "",
+                  locked || info.unavailable ? " locked" : "");
     m.stop("div", row, cls, setting_stop(setting.id));
     m.raw("<div class=\"lbl\"><div class=\"dot\"></div><span class=\"name\">");
     m.text(info.label[0] ? info.label : info.key);
     m.raw("</span>");
+    if (info.unavailable)
+        m.raw("<span class=\"tag locked\">NOT AVAILABLE</span>");
     if (locked)
         m.raw("<span class=\"tag locked\">SET BY PORT</span>");
     if (info.apply == SL_SETTING_APPLY_TICK)
@@ -605,6 +615,10 @@ bool write_details(String& out, sl_setting setting, const SettingRules& rules) {
              out.append("</div></div>"))) &&
            out.append("<div class=\"fact\"><div class=\"k\">Default</div><div class=\"v\">") &&
            append_escaped(out, fallback) && out.append("</div></div>") &&
+           (!info.unavailable ||
+            (out.append("<div class=\"fact\" id=\"detail-unavailable\"><div class=\"k\">Not available</div>"
+                        "<div class=\"v\">") &&
+             append_escaped(out, info.unavailable_note) && out.append("</div></div>"))) &&
            (!note || (out.append("<div class=\"fact\" id=\"detail-port\"><div class=\"k\">Port</div>"
                                  "<div class=\"v\">") &&
                       append_escaped(out, note) && out.append("</div></div>"))) &&

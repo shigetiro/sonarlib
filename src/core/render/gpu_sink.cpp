@@ -1707,6 +1707,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     float widening() const override;
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
+    uint32_t features() const override { return features_; }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -2071,6 +2072,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The most samples a pixel, of 8, 4 and 2 and not above those asked for, that every format of the main target
     // takes, its color in format; 1 when it takes none of them.
     uint32_t supported_samples(uint32_t asked, gpu::Format format) const;
+    // Init's end: features_, the backend's declared features whose parts were made, with what each lacks logged.
+    void find_features(bool post_made, bool effects_made);
     // Sets the count that targets, clears and pipelines are made at from here on, and how depth copies read the
     // depth at it. At init, and in a change, alone under change_lock_.
     void use_samples(uint32_t samples);
@@ -2958,6 +2961,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The GPU's blend between ticks: a device that takes SPIR-V and runs compute, with its pipeline made at init.
     // Without it the presenter blends on the CPU.
     bool gpu_blend_ = false;
+    // The SL_RENDER_FEATURE_* bits the backend declares and whose parts init made; fixed from then on.
+    uint32_t features_ = 0;
     // The native tables, the workers' under native_lock_, a change's under change_lock_ held alone. A module: a lowered
     // module's words and their 64-bit hash, an id for equal modules of any record; free with no words. A native
     // pipeline: one made from a key without its record's index and two modules, which each slot of that state and those
@@ -3093,6 +3098,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
 };
 
 GpuSink::~GpuSink() {
+    // Its wants end with it, so a renderer started after it draws the classes they hid.
+    classes_want(classes_want_lights, false);
+    classes_want(classes_want_shadows, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
@@ -3373,18 +3381,19 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     clock_ = mem_new<GpuClock>(*device_);
     // Without it windows show the target bilinear, as they do when its parts cannot be made.
     post_ = mem_new<PostChain>(*device_);
+    bool post_made = false;
     if (post_) {
-        (void)post_->init();
+        post_made = post_->init();
         post_->set(*desc.post, false);
     } else {
         SL_WARN("render", "the GPU sink has no post chain: windows show the target bilinear");
     }
     // Without it the effects are not drawn, as when their parts cannot be made.
     effects_chain_ = mem_new<EffectChain>(*device_);
-    if (effects_chain_)
-        (void)effects_chain_->init();
-    else
+    const bool effects_made = effects_chain_ && effects_chain_->init();
+    if (!effects_chain_)
         SL_WARN("render", "the GPU sink has no effects: bloom and ambient occlusion are not drawn");
+    find_features(post_made, effects_made);
 #if SONAR_WITH_UI
     // Without it the game still runs; only the overlay is not drawn.
     ui_ = mem_new<UiRenderer>(*device_);
@@ -4492,6 +4501,9 @@ void GpuSink::use_specialized(bool on) {
             prepared.serial = 0;
     }
     ++pair_generation_; // the templates name the other choice's pipelines
+    // Added lights and shadows are drawn by native shaders alone (use_lighting, use_shadows).
+    classes_want(classes_want_lights, on && (lighting_ & SL_LIGHTING_ADDED) != 0);
+    classes_want(classes_want_shadows, on && shadow_level_ != 0);
     // The list's, made from the first time the switch is on, at the samples the target has then.
     if (on && !special_listed_.empty())
         queue_specialized(special_listed_);
@@ -4517,7 +4529,8 @@ void GpuSink::use_lighting(uint32_t flags) {
         SL_WARN("render", "the GPU sink adds no lights: could not have their buffer");
         flags &= ~uint32_t{SL_LIGHTING_ADDED};
     }
-    classes_want(classes_want_lights, (flags & SL_LIGHTING_ADDED) != 0);
+    // Only native shaders draw them, so the classes the general shader would draw stay drawn without.
+    classes_want(classes_want_lights, specialized_ && (flags & SL_LIGHTING_ADDED) != 0);
     make_normals_.store((flags & SL_LIGHTING_MADE_NORMALS) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
@@ -4575,7 +4588,7 @@ void GpuSink::use_shadows(uint32_t level) {
             shadow_.cascades = desc.depth_or_layers;
         }
     }
-    classes_want(classes_want_shadows, level != 0);
+    classes_want(classes_want_shadows, specialized_ && level != 0);
     if (level == shadow_level_)
         return;
     {
@@ -5152,6 +5165,43 @@ uint32_t GpuSink::supported_samples(uint32_t asked, gpu::Format format) const {
             (!motion_vectors_ || device_->supports_samples(motion_format, s)))
             return s;
     return 1;
+}
+
+static_assert(gpu::feature_native_materials == SL_RENDER_FEATURE_NATIVE_MATERIALS &&
+                  gpu::feature_added_lights == SL_RENDER_FEATURE_ADDED_LIGHTS &&
+                  gpu::feature_shadows == SL_RENDER_FEATURE_SHADOWS && gpu::feature_msaa == SL_RENDER_FEATURE_MSAA &&
+                  gpu::feature_post == SL_RENDER_FEATURE_POST && gpu::feature_bloom == SL_RENDER_FEATURE_BLOOM &&
+                  gpu::feature_ambient_occlusion == SL_RENDER_FEATURE_AMBIENT_OCCLUSION &&
+                  gpu::feature_dynamic_resolution == SL_RENDER_FEATURE_DYNAMIC_RESOLUTION,
+              "the backends' feature bits are the renderer's");
+
+void GpuSink::find_features(bool post_made, bool effects_made) {
+    const gpu::Caps& caps = device_->caps();
+    uint32_t made = 0;
+    if (special_ready_)
+        made |= SL_RENDER_FEATURE_NATIVE_MATERIALS | SL_RENDER_FEATURE_ADDED_LIGHTS;
+    // The shadows' maps: a 2D array of 16-bit depth, drawn into and compared by their sampler.
+    if (special_ready_ && device_->supports_format(gpu::Format::d16_unorm, gpu::TextureType::tex2d_array,
+                                                   gpu::texture_depth_target | gpu::texture_sampler))
+        made |= SL_RENDER_FEATURE_SHADOWS;
+    if (supported_samples(8, color_format_) > 1)
+        made |= SL_RENDER_FEATURE_MSAA;
+    if (post_made)
+        made |= SL_RENDER_FEATURE_POST;
+    if (effects_made) {
+        made |= SL_RENDER_FEATURE_BLOOM;
+        // The occlusion reads the main depth at one sample, or its resolved color.
+        if (depth_samplable_ || device_->supports_format(depth_color_format, gpu::TextureType::tex2d,
+                                                         gpu::texture_color_target | gpu::texture_sampler))
+            made |= SL_RENDER_FEATURE_AMBIENT_OCCLUSION;
+    }
+    if (caps.query_beside_submit && clock_)
+        made |= SL_RENDER_FEATURE_DYNAMIC_RESOLUTION;
+    features_ = caps.render_features & made;
+    const uint32_t declared_only = caps.render_features & ~made;
+    if (declared_only)
+        SL_INFO("render", "the GPU sink lacks features 0x%x on this device (sl_render_get_features)",
+                static_cast<unsigned>(declared_only));
 }
 
 void GpuSink::use_samples(uint32_t samples) {

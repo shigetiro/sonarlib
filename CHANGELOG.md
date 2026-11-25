@@ -48,9 +48,17 @@ The first release, 0.2.0. Earlier development was not released.
 - A check in `sonar/result.h` that stops a build whose enums are not int-sized, as `-fshort-enums` makes them.
 - `sl_disc_get_system` and `sl_disc_system_name`: a system area's range on the disc, and its file name.
 - `SL_CARD_OUT_OF_MEMORY`, from `sl_card_image_open` when the image's state cannot be allocated.
+- `sl_settings_set_available`, with `unavailable` and `unavailable_note` in `sl_setting_info`: the module that applies
+  a setting marks it while this system cannot honor it. The value stays stored, saved and returned, and the overlay
+  disables the setting's row and shows the reason.
+- `sl_render_get_features` and the `SL_RENDER_FEATURE_*` bits: what the running sink can draw. Each GPU backend
+  declares the features it was written to carry, and the GPU sink keeps those whose parts it makes on the device. The
+  video settings that need a missing feature are marked unavailable while the renderer runs.
 
 ### Changed
 
+- `SL_GPU_BACKEND_AUTO` and `SL_GPU_BACKEND_GL` say what is built: AUTO is SDL_GPU, and GL is not built yet, so
+  `sl_render_init` returns `SL_ERROR_UNSUPPORTED` for it.
 - The README describes the library, its build and its use. The development notes and plans are no longer part of the
   repository.
 - `sl_init` refuses headers of another major version, of another minor version before 1.0, or of a newer minor
@@ -242,3 +250,9 @@ The first release, 0.2.0. Earlier development was not released.
   strength is set through `sl_input_settings_bind`.
 - `SL_CARD_RESULT_COUNT`, `SL_DISC_RESULT_COUNT` and `SL_DISC_SYSTEM_COUNT`, which a later version's values would
   have changed. A loop over the system areas calls `sl_disc_get_system` until it returns `SL_DISC_NOT_FOUND`.
+
+### Fixed
+
+- With specialized shaders off, `sonar.video.shadows` no longer hides blob shadows, and added lights no longer collect
+  the lights draws give: the general shader draws neither shadows nor added lights, so both wait for specialized
+  shaders. A renderer started after the GPU sink stops no longer finds blob shadows hidden.

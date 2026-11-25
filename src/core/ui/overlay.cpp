@@ -211,7 +211,8 @@ bool Overlay::shown(sl_setting setting) const { return setting_shown(setting, ru
 
 bool Overlay::locked_stop(int stop) const {
     return stop >= 0 && static_cast<uint32_t>(stop) < body_.stop_count() &&
-           body_.stops()[stop].kind == StopKind::setting && rules_.locked(sl_setting{body_.stops()[stop].setting});
+           body_.stops()[stop].kind == StopKind::setting &&
+           setting_fixed(sl_setting{body_.stops()[stop].setting}, rules_);
 }
 
 Overlay::~Overlay() {
@@ -847,10 +848,10 @@ void Overlay::click() {
     if (editing() && edited() != focused)
         end_edit(true);
     if (!editing() && focused && focused->GetTagName() == "input" && focused->HasAttribute("data-field")) {
-        // A locked setting's field takes no text.
+        // A locked or unavailable setting's field takes no text.
         const char* name = attribute(focused, "data-field", scratch);
         if (name && std::strncmp(name, "set:", 4) == 0 &&
-            rules_.locked(sl_setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))}))
+            setting_fixed(sl_setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))}, rules_))
             focused->Blur();
         else
             begin_edit(focused);
@@ -919,7 +920,7 @@ void Overlay::end_edit(bool commit) {
         const char* name = attribute(input, "data-field", field);
         if (name && std::strncmp(name, "set:", 4) == 0) {
             const sl_setting setting{static_cast<uint32_t>(std::strtoul(name + 4, nullptr, 10))};
-            kept = rules_.locked(setting);
+            kept = setting_fixed(setting, rules_);
             if (!kept)
                 changing(setting, [&] { kept = !setting_commit(setting, text.c_str()); });
         } else if (name && std::strncmp(name, "port:", 5) == 0) {
@@ -1705,7 +1706,7 @@ bool Overlay::write_sheet(Page& page) {
 void Overlay::reset_page(Page& page) {
     bool any = false;
     for_each_setting(page, [&](sl_setting setting) {
-        if (!rules_.locked(setting)) {
+        if (!setting_fixed(setting, rules_)) {
             (void)sl_settings_reset(setting);
             any = true;
         }

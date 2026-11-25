@@ -415,6 +415,15 @@ sl_result sl_settings_reset(sl_setting setting) {
     return change(setting, [&](Settings& settings, bool& changed) { return settings.reset(setting.id, changed); });
 }
 
+sl_result sl_settings_set_available(sl_setting setting, int32_t available, const char* note) {
+    if (!available && note && (!note[0] || std::strlen(note) > SL_SETTINGS_NOTE_MAX_LEN))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    return state().settings.set_available(setting.id, available != 0, note ? note : "Not available on this system");
+}
+
 sl_result sl_settings_override(const char* assignment) {
     if (!assignment)
         return SL_ERROR_INVALID_ARGUMENT;

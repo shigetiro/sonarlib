@@ -1363,6 +1363,8 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     if (const sl_result result = register_video_settings(now.mode, w->pacing, whole_hz(w->frame_limit));
         result != SL_OK)
         return result;
+    // Those the running sink cannot draw are marked unavailable, from now until the renderer stops.
+    render_mark_video_settings();
     // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
     (void)sl_settings_remove_watch(video_watch, nullptr);
     if (const sl_result result = sl_settings_add_watch(video_watch, nullptr); result != SL_OK)

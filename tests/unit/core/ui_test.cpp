@@ -2239,6 +2239,54 @@ TEST_CASE("a locked setting's row is marked and changes nothing in the overlay")
     CHECK_EQ(sl_settings_get_bool(flag), 0);
 }
 
+TEST_CASE("an unavailable setting's row is marked, says why and changes nothing in the overlay") {
+    Library library;
+    const sl_setting flag = add_bool("port.flag", "Flag");
+    const sl_setting count = add_int("port.count", "Count", 3, 0, 10);
+    const sl_setting free = add_bool("port.free", "Free");
+    const sl_ui_item items[] = {
+        {SL_UI_ITEM_SETTING, "port.flag"}, {SL_UI_ITEM_SETTING, "port.count"}, {SL_UI_ITEM_SETTING, "port.free"}};
+    const sl_ui_page game = add_items_page("Game", items, 3);
+    REQUIRE_EQ(sl_settings_set_available(flag, 0, "Needs a GPU with compute shaders"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_available(count, 0, nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(game), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    const std::string flag_row = Library::row(flag), count_row = Library::row(count), free_row = Library::row(free);
+
+    CHECK(Library::has_class(flag_row.c_str(), "locked"));
+    CHECK(!Library::has_class(free_row.c_str(), "locked"));
+    CHECK(Library::text(flag_row.c_str()).find("NOT AVAILABLE") != std::string::npos);
+    CHECK(Library::text(flag_row.c_str()).find("SET BY PORT") == std::string::npos);
+    CHECK(Library::text("detail-unavailable").find("Needs a GPU with compute shaders") != std::string::npos);
+    CHECK(!Library::has("detail-port"));
+    library.click(count_row, 0.05f);
+    CHECK(Library::text("detail-unavailable").find("Not available on this system") != std::string::npos);
+
+    // The mouse and keys change nothing; Undo and Reset page leave it.
+    library.click("sw-" + flag_row);
+    library.key(key_return);
+    CHECK_EQ(sl_settings_get_bool(flag), 0);
+    library.click("tr-" + count_row, 1.0f);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_int(count), int64_t{3});
+    REQUIRE_EQ(sl_settings_set_bool(flag, 1), SL_OK);
+    library.click("sw-" + free_row);
+    library.click("undo");
+    CHECK_EQ(sl_settings_get_bool(free), 0);
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+    library.click("reset");
+    CHECK_EQ(sl_settings_get_bool(flag), 1);
+
+    // Available again: the row is plain and changes.
+    REQUIRE_EQ(sl_settings_set_available(flag, 1, nullptr), SL_OK);
+    library.frame();
+    CHECK(!Library::has_class(flag_row.c_str(), "locked"));
+    CHECK(Library::text(flag_row.c_str()).find("NOT AVAILABLE") == std::string::npos);
+    library.click("sw-" + flag_row);
+    CHECK_EQ(sl_settings_get_bool(flag), 0);
+}
+
 TEST_CASE("a setting rule is refused when it is not one") {
     Library library;
     CHECK_EQ(sl_ui_set_setting_rule(nullptr), SL_ERROR_INVALID_ARGUMENT);

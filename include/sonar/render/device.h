@@ -16,11 +16,12 @@ typedef enum sl_render_sink {
     SL_RENDER_SINK_GPU = 1   /* draws on a GPU device into the main target, which windows show */
 } sl_render_sink;
 
-/* The GPU sink's backend. */
+/* The GPU sink's backend. Only SDL_GPU is built, and only its Vulkan driver is tested. */
 typedef enum sl_gpu_backend {
-    SL_GPU_BACKEND_AUTO = 0,   /* SDL_GPU where it can run, else OpenGL */
+    SL_GPU_BACKEND_AUTO = 0,   /* SDL_GPU, the one built */
     SL_GPU_BACKEND_SDLGPU = 1, /* Vulkan, Direct3D 12 or Metal, through SDL_GPU */
-    SL_GPU_BACKEND_GL = 2      /* OpenGL 3.3 or OpenGL ES 3.0 */
+    SL_GPU_BACKEND_GL = 2      /* OpenGL 3.3 or OpenGL ES 3.0: not built yet, so sl_render_init returns
+                                  SL_ERROR_UNSUPPORTED */
 } sl_gpu_backend;
 
 /* sl_render_desc.flags */
@@ -144,6 +145,24 @@ SL_API int sl_render_is_initialized(void);
 SL_API void sl_render_hold_begin(void);
 /* Ends the calling thread's innermost hold; without one, does nothing. Any thread. */
 SL_API void sl_render_hold_end(void);
+
+/* What the running sink can draw beyond the game's own frames (sl_render_get_features). Each GPU backend declares
+   the features it was written to carry, and a new backend declares none until each is proven on it; the GPU sink
+   then keeps those whose parts it made on the device it found. A setting that needs a feature the sink lacks stays
+   stored, saved and returned, but is marked unavailable (sl_settings_set_available) from sl_render_init until
+   sl_render_shutdown, so the overlay disables its row and says why. The null sink, which draws nothing, marks none. */
+/* Native shaders, which need SPIR-V: sonar.video.specialized_shaders, exact_materials, pixel_lighting and
+   made_normals. */
+#define SL_RENDER_FEATURE_NATIVE_MATERIALS 0x01u
+#define SL_RENDER_FEATURE_ADDED_LIGHTS 0x02u       /* sonar.video.added_lights */
+#define SL_RENDER_FEATURE_SHADOWS 0x04u            /* sonar.video.shadows */
+#define SL_RENDER_FEATURE_MSAA 0x08u               /* sonar.video.msaa: more than one sample a pixel */
+#define SL_RENDER_FEATURE_POST 0x10u               /* sonar.video.antialiasing, upscale, sharpen and sharpness */
+#define SL_RENDER_FEATURE_BLOOM 0x20u              /* sonar.video.bloom */
+#define SL_RENDER_FEATURE_AMBIENT_OCCLUSION 0x40u  /* sonar.video.ambient_occlusion */
+#define SL_RENDER_FEATURE_DYNAMIC_RESOLUTION 0x80u /* sonar.video.dynamic_resolution: GPU timing beside submits */
+/* The running sink's SL_RENDER_FEATURE_* bits: 0 on the null sink and while stopped. Any thread. */
+SL_API uint32_t sl_render_get_features(void);
 
 /* A port's tuning of the effects for its game: each field 0 for its default. */
 typedef struct sl_effects_tuning {

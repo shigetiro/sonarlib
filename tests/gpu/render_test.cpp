@@ -26,6 +26,7 @@
 #include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
@@ -6436,4 +6437,34 @@ TEST_CASE("gpu render: below the render scale the effects keep to the drawn regi
     const sl_render_stats stats = effect_stats();
     CHECK_EQ(stats.bloom_presents, 2u);
     CHECK_EQ(stats.occlusion_presents, 2u);
+}
+
+TEST_CASE("gpu render: the sink's features are the backend's it made, and mark the video settings they gate") {
+    // Registered before the renderer starts, so its start marks them, as a window's bind does.
+    Library lib;
+    sl_render_shutdown();
+    sl_setting_desc desc{};
+    desc.key = "sonar.video.bloom";
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    sl_setting bloom{};
+    REQUIRE_EQ(sl_settings_register(&desc, &bloom), SL_OK);
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, "not yet"), SL_OK);
+    sl_render_desc render{};
+    render.sink = SL_RENDER_SINK_GPU;
+    render.width = render.height = size;
+    REQUIRE_EQ(sl_render_init(&render), SL_OK);
+    // SDL_GPU declares every feature; a device that takes SPIR-V makes the native shaders', and every device the
+    // post chain's and the effects'.
+    const uint32_t features = sl_render_get_features();
+    CHECK_EQ(features & ~uint32_t{0xff}, 0u);
+    CHECK((features & SL_RENDER_FEATURE_NATIVE_MATERIALS) != 0);
+    CHECK((features & SL_RENDER_FEATURE_ADDED_LIGHTS) != 0);
+    CHECK((features & SL_RENDER_FEATURE_POST) != 0);
+    CHECK((features & SL_RENDER_FEATURE_BLOOM) != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    sl_render_shutdown();
+    CHECK_EQ(sl_render_get_features(), 0u);
 }

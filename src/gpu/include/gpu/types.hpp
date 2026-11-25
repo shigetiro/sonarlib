@@ -64,6 +64,17 @@ struct DeviceDesc {
     bool prefer_low_power; // an integrated GPU over a discrete one
 };
 
+// The renderer's features a backend declares in Caps::render_features: SL_RENDER_FEATURE_* (sonar/render/device.h),
+// whose values the GPU sink checks are these.
+inline constexpr uint32_t feature_native_materials = 0x01;
+inline constexpr uint32_t feature_added_lights = 0x02;
+inline constexpr uint32_t feature_shadows = 0x04;
+inline constexpr uint32_t feature_msaa = 0x08;
+inline constexpr uint32_t feature_post = 0x10;
+inline constexpr uint32_t feature_bloom = 0x20;
+inline constexpr uint32_t feature_ambient_occlusion = 0x40;
+inline constexpr uint32_t feature_dynamic_resolution = 0x80;
+
 // What a device can do. A feature the backend lacks is reported here and never emulated silently, so callers
 // choose the workaround.
 struct Caps {
@@ -84,6 +95,9 @@ struct Caps {
     bool compute;           // compute pipelines and passes
     // A thread may query fences (`signaled`) while another submits: the query takes no lock a submit takes.
     bool query_beside_submit;
+    // The renderer's features (feature_*) this backend was written to carry; a new backend declares 0 until each is
+    // proven on it. The GPU sink keeps those whose parts it then makes.
+    uint32_t render_features;
 };
 
 // ---- Formats --------------------------------------------------------------------------------------------------------

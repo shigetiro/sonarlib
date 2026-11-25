@@ -54,6 +54,10 @@ class Settings {
     // The default, as registered. False for an id that names no registered setting.
     bool fallback(uint32_t id, Value& out) const;
     bool overridden(uint32_t id) const;
+    // Marks a registered setting available or not, with the note (settings.h); the note is copied and kept until
+    // the store's end, so info()'s pointer stays valid. SL_ERROR_INVALID_ARGUMENT for an id that names no
+    // registered setting.
+    sl_result set_available(uint32_t id, bool available, std::string_view note);
 
     // Each change sets `changed` when the value in effect changed at once (SL_SETTING_APPLY_NOW); otherwise a
     // change of the target leaves the setting pending until apply() for its mode.
@@ -136,6 +140,9 @@ class Settings {
         bool has_override = false;
         bool has_replay = false;
         bool pending = false;
+        // Availability: while unavailable, why, one of notes_.
+        bool unavailable = false;
+        const char* note = "";
         // Before registration: the file's value, written back as it was, and the override's and the replay's
         // text.
         toml::Entry file;
@@ -178,6 +185,7 @@ class Settings {
     Vector<uint32_t> order_;                    // registered ids in registration order
     Vector<uint32_t> pending_[mode_count];      // by apply mode; NOW is never pending
     Vector<uint32_t> changed_[mode_count];      // apply()'s result by mode; NOW holds load()'s
+    Vector<String> notes_;                      // each distinct availability note, never freed before the end
     bool replaying_ = false;
 };
 

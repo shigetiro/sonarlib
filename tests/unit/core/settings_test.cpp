@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -771,4 +772,55 @@ TEST_CASE("registration refuses a presentation that does not fit") {
     CHECK(rejected(real));
     real.min_float = real.max_float = 0.0; // unbounded holds 0
     add(real);
+}
+
+TEST_CASE("an unavailable setting keeps its value and says why") {
+    CHECK_EQ(sl_settings_set_available(sl_setting{1}, 0, nullptr), SL_ERROR_NOT_INITIALIZED);
+    Library library;
+    const sl_setting bloom = add_bool("sonar.video.bloom", 1);
+    const sl_setting level = add_int("sonar.video.level", 2, 0, 4);
+
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    CHECK_EQ(std::string_view(info.unavailable_note), std::string_view(""));
+
+    // NULL gives the default note; a note is copied.
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, nullptr), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 1);
+    CHECK_EQ(std::string_view(info.unavailable_note), std::string_view("Not available on this system"));
+    char note[] = "Needs compute shaders";
+    REQUIRE_EQ(sl_settings_set_available(level, 0, note), SL_OK);
+    note[0] = 'X';
+    REQUIRE_EQ(sl_settings_get_info(level, &info), SL_OK);
+    CHECK_EQ(std::string_view(info.unavailable_note), std::string_view("Needs compute shaders"));
+    // A note already kept stays where it is while others are added.
+    const char* kept = info.unavailable_note;
+    for (int i = 0; i < 40; ++i) {
+        char other[32];
+        std::snprintf(other, sizeof other, "reason %d", i);
+        REQUIRE_EQ(sl_settings_set_available(bloom, 0, other), SL_OK);
+    }
+    CHECK_EQ(std::string_view(kept), std::string_view("Needs compute shaders"));
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, "Needs compute shaders"), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK(info.unavailable_note == kept);
+
+    // The value is untouched: changed, saved and read back as before.
+    REQUIRE_EQ(sl_settings_set_int(level, 4), SL_OK);
+    CHECK_EQ(sl_settings_get_int(level), int64_t{4});
+    char text[256];
+    CHECK(saved(text, sizeof text).find("level = 4") != std::string_view::npos);
+
+    REQUIRE_EQ(sl_settings_set_available(level, 1, "ignored"), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(level, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    CHECK_EQ(std::string_view(info.unavailable_note), std::string_view(""));
+
+    CHECK_EQ(sl_settings_set_available(sl_setting{999}, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_available(bloom, 0, ""), SL_ERROR_INVALID_ARGUMENT);
+    const std::string long_note(SL_SETTINGS_NOTE_MAX_LEN + 1, 'n');
+    CHECK_EQ(sl_settings_set_available(bloom, 0, long_note.c_str()), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_available(bloom, 0, long_note.substr(1).c_str()), SL_OK);
 }

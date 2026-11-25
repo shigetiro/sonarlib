@@ -545,7 +545,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
-    if (desc.sink == SL_RENDER_SINK_GPU) {
+    on_gpu_ = desc.sink == SL_RENDER_SINK_GPU;
+    if (on_gpu_) {
         const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         if (result != SL_OK)
             return result;

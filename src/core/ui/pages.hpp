@@ -173,6 +173,9 @@ class SettingRules {
 
 // True when the setting is registered, not SL_SETTING_HIDDEN and not hidden by a rule.
 bool setting_shown(sl_setting setting, const SettingRules& rules);
+// True when its row's control changes nothing: the port locked it, or this system cannot honor it
+// (sl_settings_set_available).
+bool setting_fixed(sl_setting setting, const SettingRules& rules);
 
 // The settings' values when the overlay opened, for Undo and the rows' marks.
 class Snapshot {
@@ -181,10 +184,11 @@ class Snapshot {
     void take();
     // The setting's target differs from the one kept; a setting registered since is kept now, unchanged.
     bool changed(sl_setting setting);
-    // The settings changed, but those a rule hides or locks.
+    // The settings changed, but those a rule hides or locks and those unavailable.
     uint32_t changed_count(const SettingRules& rules);
     void clear() { entries_.clear(); }
-    // Sets each setting changed back to the target kept, through the settings API, but the locked.
+    // Sets each setting changed back to the target kept, through the settings API, but the fixed
+    // (setting_fixed).
     void undo(const SettingRules& rules);
 
   private:
@@ -233,8 +237,8 @@ bool setting_is_select(sl_setting setting);
 // True when it is a text or number field.
 bool setting_is_field(sl_setting setting);
 
-// The details of a setting: its label, key, help, when a change applies, its cost, its default and, locked, the
-// rule's note, as markup.
+// The details of a setting: its label, key, help, when a change applies, its cost, its default, the note of an
+// unavailable one and, locked, the rule's note, as markup.
 bool write_details(String& out, sl_setting setting, const SettingRules& rules);
 
 // Every visible sonar.* setting not on sonarlib's settings pages, as the page Other lists them: a section per the

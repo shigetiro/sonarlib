@@ -127,7 +127,42 @@ void bind_hidden_classes() {
         apply_hidden_classes(setting);
 }
 
+// The video settings each feature gates, and what their rows say while the sink lacks it.
+struct FeatureSetting {
+    const char* key;
+    uint32_t feature;
+    const char* note;
+};
+constexpr const char* native_note = "Needs native shaders, which this GPU backend or device cannot run (SPIR-V)";
+constexpr FeatureSetting feature_settings[] = {
+    {"sonar.video.specialized_shaders", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
+    {"sonar.video.exact_materials", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
+    {"sonar.video.pixel_lighting", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
+    {"sonar.video.made_normals", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
+    {"sonar.video.added_lights", SL_RENDER_FEATURE_ADDED_LIGHTS, native_note},
+    {"sonar.video.shadows", SL_RENDER_FEATURE_SHADOWS, "Needs native shaders and shadow maps on this GPU"},
+    {"sonar.video.msaa", SL_RENDER_FEATURE_MSAA, "This GPU draws one sample a pixel"},
+    {"sonar.video.antialiasing", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
+    {"sonar.video.upscale", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
+    {"sonar.video.sharpen", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
+    {"sonar.video.sharpness", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
+    {"sonar.video.bloom", SL_RENDER_FEATURE_BLOOM, "This GPU backend cannot draw the effects"},
+    {"sonar.video.ambient_occlusion", SL_RENDER_FEATURE_AMBIENT_OCCLUSION,
+     "This GPU backend cannot draw the effects or read the depth they need"},
+    {"sonar.video.dynamic_resolution", SL_RENDER_FEATURE_DYNAMIC_RESOLUTION,
+     "This GPU backend cannot time its frames beside its submits"},
+};
+
 } // namespace
+
+void render_mark_video_settings() {
+    uint32_t features = ~0u;
+    if (Use r; r && r->on_gpu())
+        features = r->features();
+    for (const FeatureSetting& f : feature_settings)
+        if (const sl_setting setting = sl_settings_find(f.key); setting.id)
+            (void)sl_settings_set_available(setting, (features & f.feature) != 0, f.note);
+}
 
 void render_shutdown() {
     const HostScope scope;
@@ -145,6 +180,7 @@ void render_shutdown() {
     while (s.users.load() != 0)
         std::this_thread::yield();
     mem_delete(renderer);
+    render_mark_video_settings();
 }
 
 void render_tick_boundary(uint64_t sim_ns, bool latch) {
@@ -245,6 +281,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
     window_frames_start();
     s.instance.store(renderer);
     bind_hidden_classes();
+    render_mark_video_settings();
     return SL_OK;
 }
 
@@ -519,6 +556,11 @@ sl_result sl_render_get_target_layout(sl_target_layout* out) {
     if (result == SL_OK)
         SL_SIZED_WRITE(sl_target_layout, out, layout);
     return result;
+}
+
+uint32_t sl_render_get_features(void) {
+    Use r;
+    return r ? r->features() : 0u;
 }
 
 float sl_render_get_widening(void) {

@@ -174,7 +174,8 @@ scrollbarhorizontal { height: 0; }
     background-color: var(--warn-soft); color: var(--warn);
 }
 .tag.locked { background-color: var(--raise-2); color: var(--fg-2); margin-left: 6dp; }
-/* A setting the port locked (sl_ui_set_setting_rule): its row takes the focus, its control is dimmed. */
+/* A setting the port locked (sl_ui_set_setting_rule) or this system cannot honor (sl_settings_set_available): its
+   row takes the focus, its control is dimmed. */
 .row.locked .ctl { opacity: 0.45; }
 .row.locked .name { color: var(--fg-2); }
 .pending { font-family: "JetBrains Mono"; font-size: 12dp; color: var(--warn); white-space: nowrap; }

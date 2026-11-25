@@ -81,6 +81,8 @@ typedef enum sl_setting_cost {
 
 /* The most bytes of a choice's label, a unit or a zero's label, without the NUL. */
 #define SL_SETTINGS_LABEL_MAX_LEN 63
+/* The most bytes of an unavailable setting's note, without the NUL. */
+#define SL_SETTINGS_NOTE_MAX_LEN 255
 
 /* A zeroed field means its documented default. */
 typedef struct sl_setting_desc {
@@ -158,6 +160,10 @@ typedef struct sl_setting_info {
     double target_float;
     int32_t pending;    /* nonzero while a change waits for its tick boundary or presented frame */
     int32_t overridden; /* nonzero while a command-line override is in effect */
+    /* Nonzero while this system cannot honor it (sl_settings_set_available), with the reason, valid until
+       sl_shutdown; "" while it is available. */
+    int32_t unavailable;
+    const char* unavailable_note;
 } sl_setting_info;
 
 /* SL_ERROR_INVALID_ARGUMENT for an invalid handle or a NULL info. Any thread. */
@@ -199,6 +205,15 @@ SL_API sl_result sl_settings_set_string(sl_setting setting, const char* value);
 SL_API sl_result sl_settings_set_text(sl_setting setting, const char* value);
 /* Forgets the stored value and any override, so the default applies. Any thread. */
 SL_API sl_result sl_settings_reset(sl_setting setting);
+
+/* Availability. A setting is available from its registration. The module that applies a setting marks it
+   unavailable while this system cannot honor it, such as the renderer for a GPU without the feature an effect
+   needs, and available again when it can. Its value is untouched: still stored, saved and returned by the
+   getters, so a settings file shared with another system loses nothing; the module ignores it while it cannot
+   apply it. The overlay shows the row with its control disabled and `note`, read only when `available` is 0: one
+   line of at most SL_SETTINGS_NOTE_MAX_LEN bytes, copied; NULL shows "Not available on this system". Runs no
+   watches. SL_ERROR_INVALID_ARGUMENT for an invalid handle or a note that is empty or too long. Any thread. */
+SL_API sl_result sl_settings_set_available(sl_setting setting, int32_t available, const char* note);
 
 /* A command-line override, "key=value", with the value read as by sl_settings_set_text. It lasts for the session
    and is never saved. A key no code has registered yet is kept and checked when it is registered.

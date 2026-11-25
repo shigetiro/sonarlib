@@ -317,6 +317,9 @@ class SdlDevice final : public Device {
         caps_.query_beside_submit = std::strcmp(caps_.driver, "vulkan") == 0 ||
                                     std::strcmp(caps_.driver, "direct3d12") == 0 ||
                                     std::strcmp(caps_.driver, "metal") == 0;
+        // Every feature the renderer has was written on this backend; only its Vulkan driver is tested.
+        caps_.render_features = feature_native_materials | feature_added_lights | feature_shadows | feature_msaa |
+                                feature_post | feature_bloom | feature_ambient_occlusion | feature_dynamic_resolution;
     }
 
     void destroy() override {

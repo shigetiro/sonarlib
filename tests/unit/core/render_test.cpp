@@ -15,6 +15,7 @@
 #include <sonar/log.h>
 #include <sonar/base/math.hpp>
 #include <sonar/render.h>
+#include <sonar/settings.h>
 #include <sonar/sonar.h>
 
 #include "sl_test.hpp"
@@ -5898,6 +5899,31 @@ TEST_CASE("the widening is 1 with nothing to widen") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
     CHECK_EQ(sl_render_get_widening(), 1.0f); // the null sink shows nothing
+}
+
+TEST_CASE("the null sink has no features, and gates no video setting") {
+    CHECK_EQ(sl_render_get_features(), 0u); // stopped
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    CHECK_EQ(sl_render_get_features(), 0u); // the null sink draws nothing
+    // A gated setting marked unavailable is available again from the next start, and from a stop, on the null sink.
+    sl_render_shutdown();
+    sl_setting_desc desc{};
+    desc.key = "sonar.video.bloom";
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    sl_setting bloom{};
+    REQUIRE_EQ(sl_settings_register(&desc, &bloom), SL_OK);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, "not now"), SL_OK);
+    const sl_render_desc hashing = Library::hashing();
+    REQUIRE_EQ(sl_render_init(&hashing), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, "not now"), SL_OK);
+    sl_render_shutdown();
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
 }
 
 TEST_CASE("the render header compiles and works as C") { CHECK_EQ(sl_test_render_c(), 0); }

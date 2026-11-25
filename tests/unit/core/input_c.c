@@ -41,6 +41,12 @@ int sl_test_input_c(void) {
          state.axis_count == SL_INPUT_GC_AXIS_COUNT;
     sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
     ok = ok && sl_input_default_bindings(SL_INPUT_PROFILE_GAMECUBE, bindings, SL_INPUT_MAX_BINDINGS) > 0;
+    sl_input_stick_settings stick = {SL_SIZE(sl_input_stick_settings)};
+    sl_input_trigger_settings trigger = {SL_SIZE(sl_input_trigger_settings)};
+    ok = ok && sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &stick) == SL_OK && stick.saturation > 0.9f &&
+         sl_input_port_set_stick(1, SL_INPUT_GC_STICK_C, &stick, 11) == SL_OK &&
+         sl_input_port_get_trigger(0, SL_INPUT_GC_TRIGGER_L, &trigger) == SL_OK && trigger.click == 1.0f &&
+         sl_input_port_set_trigger(1, SL_INPUT_GC_TRIGGER_R, &trigger, 11) == SL_OK;
     ok = ok && sl_input_rumble(0, SL_INPUT_RUMBLE_START) == SL_OK;
     sl_input_shutdown();
     ok = ok && !sl_input_is_initialized() && sl_input_port_count() == 0 &&

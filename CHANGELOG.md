@@ -63,6 +63,9 @@ The first release, 0.2.0. Earlier development was not released.
   `sonar/import.h` installs with them. A cross build takes the tools from a host install through
   `SONARLIB_HOST_TOOLS_DIR`. With sonarlib as a subdirectory, the tools have the same `sonar::` names.
 - `--help` and `--version` for each of those tools.
+- `sl_input_port_set_stick`, `sl_input_port_get_stick`, `sl_input_port_set_trigger`, `sl_input_port_get_trigger`,
+  `sl_input_stick_settings` and `sl_input_trigger_settings`: a port's stick deadzones, saturations, gates and origins
+  and its triggers' deadzones, saturations and click points, each port's own.
 - `sl_render_desc.max_pipelines`, `max_samplers` and `max_specializations`: the GPU sink's tables of pipelines,
   samplers and specialized shaders, fixed at 1024, 256 and 1024 before, are sized by the port. A pipeline list written
   with larger tables still reads; the sink keeps what fits.

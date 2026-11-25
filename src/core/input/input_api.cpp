@@ -511,6 +511,71 @@ uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32
     return input ? input->port_bindings(port, out, capacity) : 0;
 }
 
+sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
+                                  uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_input_stick_settings scratch;
+    if (!settings || !(settings = SL_SIZED_READ(sl_input_stick_settings, settings, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    input::StickSettings s{};
+    s.deadzone = settings->deadzone;
+    s.saturation = settings->saturation;
+    s.octagonal_gate = settings->octagonal_gate;
+    s.origin_x = settings->origin_x;
+    s.origin_y = settings->origin_y;
+    return input->port_set_stick(port, stick, &s, time_ns);
+}
+
+sl_result sl_input_port_get_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!out || !SL_SIZED_CHECK(sl_input_stick_settings, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    input::StickSettings s{};
+    if (const sl_result result = input->port_stick(port, stick, &s); result != SL_OK)
+        return result;
+    sl_input_stick_settings value{};
+    value.deadzone = s.deadzone;
+    value.saturation = s.saturation;
+    value.octagonal_gate = s.octagonal_gate;
+    value.origin_x = s.origin_x;
+    value.origin_y = s.origin_y;
+    (void)SL_SIZED_WRITE(sl_input_stick_settings, out, value); // checked above
+    return SL_OK;
+}
+
+sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
+                                    uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_input_trigger_settings scratch;
+    if (!settings || !(settings = SL_SIZED_READ(sl_input_trigger_settings, settings, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const input::TriggerSettings s{settings->deadzone, settings->saturation, settings->click};
+    return input->port_set_trigger(port, trigger, &s, time_ns);
+}
+
+sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!out || !SL_SIZED_CHECK(sl_input_trigger_settings, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    input::TriggerSettings s{};
+    if (const sl_result result = input->port_trigger(port, trigger, &s); result != SL_OK)
+        return result;
+    sl_input_trigger_settings value{};
+    value.deadzone = s.deadzone;
+    value.saturation = s.saturation;
+    value.click = s.click;
+    (void)SL_SIZED_WRITE(sl_input_trigger_settings, out, value); // checked above
+    return SL_OK;
+}
+
 float sl_input_port_get_rumble_strength(uint32_t port) {
     Use input;
     return input ? input->port_rumble_strength(port) : 0.0f;

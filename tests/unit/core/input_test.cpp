@@ -377,6 +377,95 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     sl_shutdown();
 }
 
+TEST_CASE("a port's stick and trigger settings, through the library's calls") {
+    sl_input_stick_settings stick{};
+    sl_input_trigger_settings trigger{};
+    CHECK_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &stick), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_port_set_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger, 0), SL_ERROR_NOT_INITIALIZED);
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_input_desc desc{};
+    desc.port_count = 2;
+    desc.keyboard_port = SL_INPUT_PORT_NONE;
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+
+    // The GameCube's defaults.
+    REQUIRE_EQ(sl_input_port_get_stick(1, SL_INPUT_GC_STICK_C, &stick), SL_OK);
+    CHECK_EQ(stick.struct_size, uint32_t{sizeof stick});
+    CHECK_EQ(stick.deadzone, 0.08f);
+    CHECK_EQ(stick.saturation, 0.95f);
+    CHECK_EQ(stick.octagonal_gate, 0);
+    CHECK_EQ(stick.origin_x, 0);
+    REQUIRE_EQ(sl_input_port_get_trigger(1, SL_INPUT_GC_TRIGGER_L, &trigger), SL_OK);
+    CHECK_EQ(trigger.deadzone, 0.03f);
+    CHECK_EQ(trigger.saturation, 0.95f);
+    CHECK_EQ(trigger.click, 1.0f);
+
+    // A half deflection and a half pull, then a saturation of a half and a click at a half: a full stick, and R.
+    const sl_input_device_desc gamepad{.kind = SL_INPUT_DEVICE_GAMEPAD, .caps = 0, .backend_id = 1, .persistent_id = 1};
+    const sl_input_device pad = sl_input_device_add(&gamepad, 0);
+    REQUIRE_EQ(sl_input_device_get_port(pad), 0u);
+    const sl_input_event tilt{1, SL_INPUT_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, 16384};
+    const sl_input_event pull{2, SL_INPUT_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_RIGHT_TRIGGER, 16384};
+    REQUIRE_EQ(sl_input_device_event(pad, &tilt), SL_OK);
+    REQUIRE_EQ(sl_input_device_event(pad, &pull), SL_OK);
+    sl_input_update();
+    input_begin_tick(10);
+    sl_input_gc_pad before{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &before), SL_OK);
+    CHECK(before.stick_x > 0);
+    CHECK(before.stick_x < 101);
+    CHECK_EQ(before.buttons & SL_INPUT_GC_BUTTON_R, 0u);
+
+    REQUIRE_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &stick), SL_OK);
+    stick.saturation = 0.5f;
+    REQUIRE_EQ(sl_input_port_set_stick(0, SL_INPUT_GC_STICK_MAIN, &stick, 11), SL_OK);
+    REQUIRE_EQ(sl_input_port_get_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger), SL_OK);
+    trigger.click = 0.4f;
+    REQUIRE_EQ(sl_input_port_set_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger, 12), SL_OK);
+    sl_input_update();
+    input_begin_tick(20);
+    sl_input_gc_pad after{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &after), SL_OK);
+    CHECK_EQ(after.stick_x, 101);
+    CHECK_EQ(after.buttons & SL_INPUT_GC_BUTTON_R, SL_INPUT_GC_BUTTON_R);
+    sl_input_stick_settings back{};
+    REQUIRE_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &back), SL_OK);
+    CHECK_EQ(back.saturation, 0.5f);
+    CHECK_EQ(sl_input_port_get_stick(1, SL_INPUT_GC_STICK_MAIN, &back), SL_OK);
+    CHECK_EQ(back.saturation, 0.95f); // the other port's own
+
+    // Refused, and nothing changed.
+    stick.saturation = stick.deadzone;
+    CHECK_EQ(sl_input_port_set_stick(0, SL_INPUT_GC_STICK_MAIN, &stick, 21), SL_ERROR_INVALID_ARGUMENT);
+    stick.saturation = 0.5f;
+    CHECK_EQ(sl_input_port_set_stick(0, 2, &stick, 21), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_port_set_stick(2, SL_INPUT_GC_STICK_MAIN, &stick, 21), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_port_set_stick(0, SL_INPUT_GC_STICK_MAIN, nullptr, 21), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    trigger.click = 1.5f;
+    CHECK_EQ(sl_input_port_set_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger, 21), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_port_get_trigger(0, 2, &trigger), SL_ERROR_INVALID_ARGUMENT);
+    sl_input_trigger_settings unsized{};
+    unsized.struct_size = 0;
+    CHECK_EQ(sl_input_port_get_trigger(0, SL_INPUT_GC_TRIGGER_R, &unsized), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_port_set_trigger(0, SL_INPUT_GC_TRIGGER_R, &unsized, 21), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_input_port_get_trigger(0, SL_INPUT_GC_TRIGGER_R, &trigger), SL_OK);
+    CHECK_EQ(trigger.click, 0.4f);
+
+    // Settings stay with the port when its device leaves and comes back; a restarted input has the defaults.
+    REQUIRE_EQ(sl_input_device_remove(pad, 30), SL_OK);
+    REQUIRE_EQ(sl_input_device_get_port(sl_input_device_add(&gamepad, 31)), 0u);
+    REQUIRE_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &back), SL_OK);
+    CHECK_EQ(back.saturation, 0.5f);
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_input_port_get_stick(0, SL_INPUT_GC_STICK_MAIN, &back), SL_OK);
+    CHECK_EQ(back.saturation, 0.95f);
+    sl_shutdown();
+}
+
 TEST_CASE("shutdown waits for calls on other threads") {
     sl_init_desc init{};
     init.log_level = SL_LOG_WARN;

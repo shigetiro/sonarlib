@@ -461,6 +461,44 @@ SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_bindin
 /* Writes up to `capacity` of the port's bindings and returns how many it has. Main thread. */
 SL_API uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
 
+/* A stick's settings, in device space: deflections from 0 at rest to 1 at full. A port starts with its profile's;
+   the GameCube's are a deadzone of 0.08, a saturation of 0.95, a round gate and a centered origin. */
+typedef struct sl_input_stick_settings {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_stick_settings); /* in C: SL_SIZE(sl_input_stick_settings) */
+    float deadzone;   /* radial, 0 to 1: deflections at or below it read as rest, and those above rescale from 0 */
+    float saturation; /* above deadzone, to 1: deflections at or past it read as full */
+    uint8_t octagonal_gate; /* nonzero: the stick is held to the GameCube's octagonal gate */
+    int8_t origin_x;        /* the calibrated origin's offset from the 8-bit center: shifts the values the stick
+                               reaches, as a controller whose stick rested off-center did */
+    int8_t origin_y;
+} sl_input_stick_settings;
+
+/* A trigger's settings, in device space: travel from 0 released to 1 fully pressed. A port starts with its
+   profile's; the GameCube's are a deadzone of 0.03, a saturation of 0.95 and the click at full travel. */
+typedef struct sl_input_trigger_settings {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_trigger_settings); /* in C: SL_SIZE(sl_input_trigger_settings) */
+    float deadzone;   /* 0 to 1: travel at or below it reads as released, and travel above it rescales from 0 */
+    float saturation; /* above deadzone, to 1: travel at or past it reads as full */
+    float click;      /* 0 to 1: the trigger's digital click is down while its rescaled travel is at or past this */
+} sl_input_trigger_settings;
+
+/* Sets the port's stick `stick` (SL_INPUT_GC_STICK_* in the GameCube profile), effective at time_ns. The port keeps
+   it, whatever devices join or leave, until input stops. SL_ERROR_NOT_INITIALIZED while input is stopped;
+   SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, a NULL settings or one of an unknown
+   struct_size, a deadzone or saturation outside 0 to 1, or a saturation not above the deadzone. Main thread. */
+SL_API sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
+                                         uint64_t time_ns);
+/* Writes the port's stick `stick` settings to *out, whose struct_size the caller sets. SL_ERROR_NOT_INITIALIZED
+   while input is stopped; SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, or a NULL
+   out or one of an unknown struct_size. Main thread. */
+SL_API sl_result sl_input_port_get_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out);
+/* Sets the port's trigger `trigger` (SL_INPUT_GC_TRIGGER_* in the GameCube profile), effective at time_ns, as
+   sl_input_port_set_stick does a stick; SL_ERROR_INVALID_ARGUMENT also for a click outside 0 to 1. Main thread. */
+SL_API sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
+                                           uint64_t time_ns);
+/* Writes the port's trigger `trigger` settings to *out, as sl_input_port_get_stick does a stick's. Main thread. */
+SL_API sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out);
+
 /* The port's rumble strength, from 0 (off) to 1 (full, the default), which sl_input_settings_bind sets. Any
    thread. */
 SL_API float sl_input_port_get_rumble_strength(uint32_t port);

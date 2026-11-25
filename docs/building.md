@@ -80,7 +80,7 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 A port uses sonarlib as an installed CMake package or as a subdirectory, and links the modules it uses:
 
 ```cmake
-find_package(sonarlib 0.1 REQUIRED)    # or add_subdirectory(sonarlib)
+find_package(sonarlib 0.2 REQUIRED)    # or add_subdirectory(sonarlib)
 target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::kit_pad sonar::kit_vi)
 ```
 
@@ -143,7 +143,7 @@ under the same target names, so a port's build works with either install unchang
   is in the static libraries only.
 - The Dolphin SDK kit stays a static library, built against `libsonar`. It defines the SDK's own names, which are
   the SDK's interface and not sonarlib's API, so `libsonar` does not export them.
-- Its file is versioned `0.minor` before 1.0, when each minor release may change the ABI (`libsonar.so.0.1`), and by
+- Its file is versioned `0.minor` before 1.0, when each minor release may change the ABI (`libsonar.so.0.2`), and by
   the major version from 1.0.
 - Shared builds are tested on Linux only.
 

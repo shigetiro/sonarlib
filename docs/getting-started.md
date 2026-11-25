@@ -50,7 +50,7 @@ can link the modules it uses one by one instead, such as `sonar::core` and the k
 cmake_minimum_required(VERSION 3.25)
 project(first LANGUAGES C CXX)
 
-find_package(sonarlib 0.1 REQUIRED)
+find_package(sonarlib 0.2 REQUIRED)
 add_executable(first main.c)
 target_link_libraries(first PRIVATE sonar::sonar)
 ```

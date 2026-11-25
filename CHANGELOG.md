@@ -7,6 +7,8 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-25
+
 The first release, 0.2.0. Earlier development was not released.
 
 ### Added
@@ -122,7 +124,7 @@ The first release, 0.2.0. Earlier development was not released.
   `api_version` line from their `sl_init_desc`.
 - `sl_replay_info.api_version` is now `library_version`, the `sl_get_version` of the library that recorded the
   replay. The recording format is unchanged.
-- `sl-replay show` prints the recording library's version as `library 0.1.0`.
+- `sl-replay show` prints the recording library's version as `library 0.2.0`.
 - The installed package's version file accepts only the same minor version before 1.0, and the same major version
   from 1.0, the rule `sl_init` applies.
 - Headers are grouped by kind, and their include guards follow their paths. Callers change their includes:

@@ -135,7 +135,7 @@ cause: SIGSEGV (invalid memory access), signal 11, address 0x10
 app: My port
 port version: 1.2.0
 package version: 3
-sonarlib version: 0.1.0
+sonarlib version: 0.2.0
 process: 48211
 time: 2026-01-31 14:25:40 UTC
 log file: .../example/myport/logs/log-20260131-142512-48211.log

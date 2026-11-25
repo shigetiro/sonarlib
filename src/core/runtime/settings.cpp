@@ -485,7 +485,7 @@ const char* Settings::convert_text(const Slot& slot, std::string_view text, Valu
     const char* why = toml::parse_value(text, scratch, error) ? convert(slot, scratch.value(), out) : error.message;
     if (!why || (slot.type != SL_SETTING_STRING && slot.type != SL_SETTING_CHOICE))
         return why;
-    // Strings and choices also take bare text: --set sonar.video.backend=vulkan.
+    // Strings and choices also take bare text: --set sonar.video.anisotropy=4x.
     toml::Value bare;
     bare.type = toml::Type::string;
     bare.string = text;

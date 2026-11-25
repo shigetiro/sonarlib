@@ -138,7 +138,7 @@ std::vector<std::string> list(FileSystem& fs, const char* path) {
     return names.names;
 }
 
-// The package's layout, read back from its header and entry table.
+// The package's layout, read back from its header and entry table (docs/file-formats.md, "Package format").
 struct Layout {
     uint64_t names_offset, provenance_offset, provenance_end;
     std::vector<std::pair<std::string, size_t>> entries; // each entry's path and table offset

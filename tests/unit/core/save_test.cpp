@@ -205,6 +205,7 @@ TEST_CASE("a save round-trips its sections and metadata"){FOR_EACH_KIND({
         CHECK(sonar::test::host_exists(store.host("slot_1.slsave")));
 })}
 
+// The layout docs/file-formats.md describes under "Save container".
 TEST_CASE("the container matches its documented layout") {
     const char data[] = "abc";
     const sl_save_section section{"game", 9, data, 3};

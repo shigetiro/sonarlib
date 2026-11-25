@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The GX front end: GX command streams into native frames. Only ports and sonarlib's tests link it.
+# The GX front end: GX command streams into native frames, a test scaffold and porting aid. sonarlib's tests link
+# it; a player's build and a port do not, and it is not installed.
 add_library(sonar_gx_frontend STATIC src/gx_frontend.cpp)
 add_library(sonar::gx_frontend ALIAS sonar_gx_frontend)
 target_include_directories(sonar_gx_frontend PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sl-schema: the converters it writes from schema_test.schema into schema_test.h's structures, its parser's errors,
-// and its output's determinism.
+// and its output's determinism. docs/file-formats.md describes the schema files under "Schema files".
 #include "schema.hpp"
 
 #include "schema_test.schema.h"

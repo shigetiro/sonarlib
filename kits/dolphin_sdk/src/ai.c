@@ -6,9 +6,9 @@
    block's right and left samples to the main bus, the block over again if no other comes. The interface's 32 kHz is
    32028.5 Hz, which audio takes as 32029.
 
-   AIStartDMA starts core audio when the port has not: frames the size of the first block, paced by an os alarm,
-   to the host's audio device, or with none, or in deterministic mode, to no device. Audio the port started has
-   another frame callback, so the blocks never advance; the glue says so once. */
+   AIStartDMA starts core audio when the port has not: frames the size of the first block, paced by an os alarm (by
+   sl_audio_step while core os is not started), to the host's audio device, or with none, or in deterministic mode, to
+   no device. Audio the port started has another frame callback, so the blocks never advance; the glue says so once. */
 #include "internal.h"
 
 #include <sonar/audio.h>

@@ -7,7 +7,8 @@
 //     8  u16      format version, 1
 //    10  u16      header size, 128
 //    12  u32      flags, 0
-//    16  u8       pointer size (16 to 18: the ABI of the importer's build, which laid out the converted structures)
+//    16  u8       pointer size (bytes 16 to 18 are the ABI of the importer's build, which laid out the converted
+//                 structures)
 //    17  u8       long size
 //    18  u8       byte order, 1 (little-endian)
 //    19  u8       0

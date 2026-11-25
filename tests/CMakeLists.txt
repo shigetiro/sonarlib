@@ -538,6 +538,17 @@ if(TARGET sonar_shared)
     endif()
 endif()
 
+# The documentation, as the docs target writes it (cmake/SonarDocs.cmake): any warning Doxygen gives fails it, such as
+# a public name without its comment or a broken link in a guide.
+if(SONAR_DOXYFILE)
+    sl_add_test(api_docs TIER unit COMMAND Doxygen::doxygen "${SONAR_DOXYFILE}")
+    if(TEST api_docs)
+        set_tests_properties(api_docs PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    endif()
+else()
+    message(STATUS "api_docs: no test, since Doxygen 1.10 or newer is missing")
+endif()
+
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}

@@ -1224,6 +1224,7 @@ struct Sink {
 
 } // namespace
 
+// The format docs/file-formats.md describes under "Input recordings".
 TEST_CASE("a recording's bytes follow the documented format") {
     sl_input_desc desc{};
     desc.port_count = 1;

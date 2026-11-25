@@ -71,6 +71,7 @@ TEST_CASE("a pipeline list round-trips its tables") {
     CHECK(!sonar::test::host_exists(path + ".tmp"));
 }
 
+// The layout docs/file-formats.md describes under "Pipeline list".
 TEST_CASE("the pipeline list matches its documented layout") {
     TempDir tmp("layout");
     const std::string path = tmp / "pipelines.slpc";

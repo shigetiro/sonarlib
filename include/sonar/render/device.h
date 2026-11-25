@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The render module's lifetime: its sinks and backends, the descriptor it starts from, the GPU sink's post chain
+/** @file
+   The render module's lifetime: its sinks and backends, the descriptor it starts from, the GPU sink's post chain
    and the port's tuning of its effects. Part of render.h. */
 #ifndef SONAR_RENDER_DEVICE_H
 #define SONAR_RENDER_DEVICE_H
@@ -11,189 +12,210 @@ SL_EXTERN_C_BEGIN
 
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
+/** What draws the render module's frames: checks alone, or a GPU device. */
 typedef enum sl_render_sink {
-    SL_RENDER_SINK_NULL = 0, /* no GPU device: checks and hashes frames */
-    SL_RENDER_SINK_GPU = 1   /* draws on a GPU device into the main target, which windows show */
+    SL_RENDER_SINK_NULL = 0, /**< no GPU device: checks and hashes frames */
+    SL_RENDER_SINK_GPU = 1   /**< draws on a GPU device into the main target, which windows show */
 } sl_render_sink;
 
-/* The GPU sink's backend. Only SDL_GPU is built, and only its Vulkan driver is tested. */
+/** The GPU sink's backend. Only SDL_GPU is built, and only its Vulkan driver is tested. */
 typedef enum sl_gpu_backend {
-    SL_GPU_BACKEND_AUTO = 0,   /* SDL_GPU, the one built */
-    SL_GPU_BACKEND_SDLGPU = 1, /* Vulkan, Direct3D 12 or Metal, through SDL_GPU */
-    SL_GPU_BACKEND_GL = 2      /* OpenGL 3.3 or OpenGL ES 3.0: not built yet, so sl_render_init returns
-                                  SL_ERROR_UNSUPPORTED */
+    SL_GPU_BACKEND_AUTO = 0,   /**< SDL_GPU, the one built */
+    SL_GPU_BACKEND_SDLGPU = 1, /**< Vulkan, Direct3D 12 or Metal, through SDL_GPU */
+    SL_GPU_BACKEND_GL = 2      /**< OpenGL 3.3 or OpenGL ES 3.0: not built yet, so sl_render_init returns
+                                    SL_ERROR_UNSUPPORTED */
 } sl_gpu_backend;
 
-/* sl_render_desc.flags */
-#define SL_RENDER_HASH_FRAMES 0x1u /* hash every submitted frame (sl_render_frame_hash) */
+/** @name sl_render_desc.flags */
+/** @{ */
+#define SL_RENDER_HASH_FRAMES 0x1u /**< hash every submitted frame (sl_render_frame_hash) */
+/** @} */
 /* Bits 0x2 and 0x4 are the development flags' (sonar/dev/render.h): SL_RENDER_MOTION_VECTORS and
    SL_RENDER_CAPTURE_FRAMES. */
 
-/* What antialiases the GPU sink's main target before it is scaled, at its own resolution. */
+/** What antialiases the GPU sink's main target before it is scaled, at its own resolution. */
 typedef enum sl_antialias {
-    SL_ANTIALIAS_NONE = 0,
-    SL_ANTIALIAS_SMAA = 1, /* Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
-    SL_ANTIALIAS_SMAA_ULTRA = 2 /* SMAA 1x at its ultra preset: edges of half the contrast, and longer searches */
+    SL_ANTIALIAS_NONE = 0, /**< no antialiasing */
+    SL_ANTIALIAS_SMAA = 1, /**< Enhanced Subpixel Morphological Antialiasing, SMAA 1x at its high preset, luma edges */
+    SL_ANTIALIAS_SMAA_ULTRA = 2 /**< SMAA 1x at its ultra preset: edges of half the contrast, and longer searches */
 } sl_antialias;
 
-/* How the GPU sink's main target is scaled into each window, where it lands letterboxed. */
+/** How the GPU sink's main target is scaled into each window, where it lands letterboxed. */
 typedef enum sl_upscale {
-    SL_UPSCALE_BILINEAR = 0, /* linear filtered */
-    SL_UPSCALE_POINT = 1,    /* each window pixel the target pixel under its center */
-    /* point scaled to the largest whole multiple of the target that fits, then linear: square pixels with soft
-       edges */
+    SL_UPSCALE_BILINEAR = 0, /**< linear filtered */
+    SL_UPSCALE_POINT = 1,    /**< each window pixel the target pixel under its center */
+    /** point scaled to the largest whole multiple of the target that fits, then linear: square pixels with soft
+        edges */
     SL_UPSCALE_SHARP_BILINEAR = 2,
-    SL_UPSCALE_AREA = 3,    /* each window pixel the average of the target it covers: for a target larger than it */
-    SL_UPSCALE_BICUBIC = 4, /* Catmull-Rom */
-    /* AMD FidelityFX Super Resolution 1's edge-adaptive upsampling (EASU); area where the window shows the target
-       smaller */
+    SL_UPSCALE_AREA = 3,    /**< each window pixel the average of the target it covers: for a target larger than it */
+    SL_UPSCALE_BICUBIC = 4, /**< Catmull-Rom */
+    /** AMD FidelityFX Super Resolution 1's edge-adaptive upsampling (EASU); area where the window shows the target
+        smaller */
     SL_UPSCALE_FSR1 = 5
 } sl_upscale;
 
-/* What sharpens the upscaled image. */
+/** What sharpens the upscaled image. */
 typedef enum sl_sharpen {
-    SL_SHARPEN_NONE = 0,
-    SL_SHARPEN_RCAS = 1 /* FSR 1's robust contrast-adaptive sharpening, after any upscale */
+    SL_SHARPEN_NONE = 0, /**< no sharpening */
+    SL_SHARPEN_RCAS = 1  /**< FSR 1's robust contrast-adaptive sharpening, after any upscale */
 } sl_sharpen;
 
-/* The GPU sink's post chain, in the order its stages run (a bound window's sonar.video.antialiasing, upscale,
-   sharpen and sharpness, window.h). Zeroed: no antialiasing, bilinear,
-   no sharpening. */
+/** The GPU sink's post chain, in the order its stages run (a bound window's sonar.video.antialiasing, upscale,
+    sharpen and sharpness, window.h). Zeroed: no antialiasing, bilinear,
+    no sharpening. */
 typedef struct sl_post_desc {
-    uint32_t struct_size SL_SIZE_INIT(sl_post_desc); /* in C: SL_SIZE(sl_post_desc) */
-    sl_antialias antialias;
-    sl_upscale upscale;
-    sl_sharpen sharpen;
-    /* RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: FSR 1's default of 0.2 stops,
-       about 0.8706 */
+    uint32_t struct_size SL_SIZE_INIT(sl_post_desc); /**< in C: SL_SIZE(sl_post_desc) */
+    sl_antialias antialias; /**< the antialiasing, first, of the main target at its own resolution */
+    sl_upscale upscale;     /**< the scaling into each window, second */
+    sl_sharpen sharpen;     /**< the sharpening of the upscaled image, last */
+    /** RCAS's strength, 0 to 1: 2 to the power of minus the stops below the most; 0: FSR 1's default of 0.2 stops,
+        about 0.8706 */
     float sharpness;
 } sl_post_desc;
 
-/* A zeroed field means its documented default. Per-frame capacities are fixed at init: every frame slot is
-   allocated then. */
+/** How the render module starts: its sink, its capacities, the main target and the GPU sink's settings. A zeroed
+    field means its documented default. Per-frame capacities are fixed at init: every frame slot is
+    allocated then. */
 typedef struct sl_render_desc {
-    uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /* in C: SL_SIZE(sl_render_desc) */
-    uint32_t max_meshes;       /* live and pending release at once; 0: 4096 */
-    uint32_t max_materials;    /* 0: 4096 */
-    uint32_t max_textures;     /* 0: 4096 */
-    uint32_t max_models;       /* live and pending release at once; 0: 4096 */
-    uint32_t max_views;        /* per frame; 0: 16 */
-    uint32_t max_draws;        /* per frame; 0: 4096 */
-    uint32_t max_xforms;       /* per frame; 0: 4096 */
-    uint32_t max_xform_refs;   /* per frame: the transforms all draws name together; 0: 2 * max_draws */
-    uint32_t max_texture_refs; /* per frame: the texture bindings all draws make together; 0: max_draws */
-    /* per frame: sl_xform_snap and sl_owner_snap calls, and sl_owner_forget calls between submits; 0: 256 */
+    uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /**< in C: SL_SIZE(sl_render_desc) */
+    uint32_t max_meshes;       /**< live and pending release at once; 0: 4096 */
+    uint32_t max_materials;    /**< 0: 4096 */
+    uint32_t max_textures;     /**< 0: 4096 */
+    uint32_t max_models;       /**< live and pending release at once; 0: 4096 */
+    uint32_t max_views;        /**< per frame; 0: 16 */
+    uint32_t max_draws;        /**< per frame; 0: 4096 */
+    uint32_t max_xforms;       /**< per frame; 0: 4096 */
+    uint32_t max_xform_refs;   /**< per frame: the transforms all draws name together; 0: 2 * max_draws */
+    uint32_t max_texture_refs; /**< per frame: the texture bindings all draws make together; 0: max_draws */
+    /** per frame: sl_xform_snap and sl_owner_snap calls, and sl_owner_forget calls between submits; 0: 256 */
     uint32_t max_snaps;
-    uint32_t max_copies;       /* per frame: sl_frame_copy calls; 0: 64 */
-    uint32_t max_owner_depth;  /* sl_owner_begin nesting; 0: 16 */
-    uint32_t max_frame_meshes; /* per frame: sl_frame_mesh calls; 0: 256 */
-    /* per frame: the vertices and indices of its meshes (sl_frame_mesh) together, each rounded up to 16 bytes;
-       0: 1 MiB; at most 1 GiB */
+    uint32_t max_copies;       /**< per frame: sl_frame_copy calls; 0: 64 */
+    uint32_t max_owner_depth;  /**< sl_owner_begin nesting; 0: 16 */
+    uint32_t max_frame_meshes; /**< per frame: sl_frame_mesh calls; 0: 256 */
+    /** per frame: the vertices and indices of its meshes (sl_frame_mesh) together, each rounded up to 16 bytes;
+        0: 1 MiB; at most 1 GiB */
     uint32_t max_frame_mesh_bytes;
-    uint32_t max_lights;     /* per frame: sl_frame_light calls; 0: 256 */
-    uint32_t max_light_refs; /* per frame: the lights all draws name together; 0: 2 * max_draws */
-    sl_render_sink sink;
-    sl_gpu_backend backend; /* the GPU sink's */
-    uint32_t width, height; /* the GPU sink's main target, in logical pixels, at most 16384; 0: 640 x 480 */
-    uint32_t render_scale;  /* the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
-                               a side; 0: 1 */
-    /* The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
-       to it. 0 for both: width : height, the logical size's. The scale, the ratio and the
-       post chain hold until a window bound to the video settings has its first frame: the target and the chain
-       then follow that window (sl_window_settings_bind, window.h). */
-    uint32_t aspect_width, aspect_height;
-    /* The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
-       most below it that it can. It holds as the scale does, until a bound window's first frame: the count then
-       follows that window's sonar.video.msaa. */
+    uint32_t max_lights;     /**< per frame: sl_frame_light calls; 0: 256 */
+    uint32_t max_light_refs; /**< per frame: the lights all draws name together; 0: 2 * max_draws */
+    sl_render_sink sink;     /**< what draws the frames; 0: the null sink */
+    sl_gpu_backend backend; /**< the GPU sink's */
+    /** The main target's width in logical pixels, which the null sink checks copies against too: on the GPU sink, times
+        render_scale, at most 16384; 0: 640 */
+    uint32_t width, height; /**< the main target's height in logical pixels, as width; 0: 480 */
+    uint32_t render_scale;  /**< the GPU sink's pixels a side per logical pixel, 1 to 16, the main target at most 16384
+                                 a side; 0: 1 */
+    /** The GPU sink's display aspect ratio, aspect_width : aspect_height, for widescreen: the main target is widened
+        to it. 0 for both: width : height, the logical size's. The scale, the ratio and the
+        post chain hold until a window bound to the video settings has its first frame: the target and the chain
+        then follow that window (sl_window_settings_bind, window.h). */
+    uint32_t aspect_width, aspect_height; /**< the display aspect ratio's height, as aspect_width */
+    /** The GPU sink's samples a pixel of the main target (MSAA): 0 or 1 for one, 2, 4 or 8. Where the GPU cannot, the
+        most below it that it can. It holds as the scale does, until a bound window's first frame: the count then
+        follows that window's sonar.video.msaa. */
     uint32_t samples;
-    uint32_t flags; /* SL_RENDER_* */
-    /* a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
-       and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
-       by turn, marks and identity; 0: never by distance */
+    uint32_t flags; /**< SL_RENDER_* */
+    /** a matched transform that places a draw in a perspective view (one of its transforms, or such a joint's root)
+        and moves further than this, times the larger of 1 and its largest scale, snaps; orthographic views snap only
+        by turn, marks and identity; 0: never by distance */
     float snap_distance;
-    /* the GPU sink's post chain, until a bound window's first frame; read during the call; NULL: the defaults, as a
-       zeroed one */
+    /** the GPU sink's post chain, until a bound window's first frame; read during the call; NULL: the defaults, as a
+        zeroed one */
     const sl_post_desc* post;
-    const char* pipeline_cache; /* the GPU sink's pipeline list, a host path, of the general and specialized pipelines
-                                   made; NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "":
-                                   none */
-    /* The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
-       finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
-       pipeline finds the pipelines three quarters full, keeps the general shader. Each is logged once. */
-    uint32_t max_pipelines; /* each mix of a mesh's layout, a material's blend, depth and shader, and a target's
-                               format the game draws with; at most 65536; 0: 1024 */
-    uint32_t max_samplers;  /* each mix of filters, wrap modes, level range and anisotropy; at most 65536; 0: 256 */
-    /* the specialized shaders (sonar.video.specialized_shaders, window.h), one for each distinct classic material;
-       at most 32768; 0: 1024 */
+    const char* pipeline_cache; /**< the GPU sink's pipeline list, a host path, of the pipelines it made; NULL:
+                                     "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
+    /** The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
+        finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
+        pipeline finds the pipelines three quarters full, falls back to the general shader, an interpreter that goes
+        against the library's design: a temporary fallback, planned for removal together with its switch, call and
+        counts (max_specializations). Each is logged once. */
+    uint32_t max_pipelines; /**< each mix of a mesh's layout, a material's blend, depth and shader, and a target's
+                                 format the game draws with; at most 65536; 0: 1024 */
+    uint32_t max_samplers;  /**< each mix of filters, wrap modes, level range and anisotropy; at most 65536; 0: 256 */
+    /** The GPU sink's specialized shaders, one for each distinct classic material: at most 32768; 0: 1024. By the
+        library's design each classic material is compiled into shaders of its own, made in the background. The
+        general shader is an interpreter that runs any material's stages at every pixel, which goes against that
+        design. It is a temporary fallback, planned for removal together with its switch
+        (sonar.video.specialized_shaders, window.h), that switch's call (sl_render_set_specialized_shaders,
+        sonar/dev/render.h) and their counts (sl_render_stats). Until then it draws a material while its own shaders
+        are made and where they cannot be made (a material past this count, a full table, a failed make), every
+        classic material while the switch is off, and every one on a device that takes no SPIR-V. */
     uint32_t max_specializations;
-    /* The GPU sink's presents to windows the GPU may still be working on when the next one starts, 1 to 3; 0 leaves
-       the backend's own, 2 on SDL_GPU. Fewer show each frame sooner after the input it answers; more keep a busy
-       GPU fed. A backend that cannot set it keeps its own, which sl_render_init logs. */
+    /** The GPU sink's presents to windows the GPU may still be working on when the next one starts, 1 to 3; 0 leaves
+        the backend's own, 2 on SDL_GPU. Fewer show each frame sooner after the input it answers; more keep a busy
+        GPU fed. A backend that cannot set it keeps its own, which sl_render_init logs. */
     uint32_t frames_in_flight;
 } sl_render_desc;
 
-/* Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
-   SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
-   negative snap_distance or a render_scale above 16 or only one of aspect_width and aspect_height set or a post
-   chain with an unknown antialias, upscale or sharpen or a sharpness outside 0 to 1, or samples other than 0, 1, 2, 4
-   or 8, or max_pipelines or max_samplers above 65536 or max_specializations above 32768 or frames_in_flight above 3,
-   SL_ERROR_OUT_OF_MEMORY when the frame slots do not fit. Main thread.
+/** Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
+    SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for an unknown sink or backend or a
+    snap_distance that is negative or not finite or a render_scale above 16 or only one of aspect_width and
+    aspect_height set or a post chain with an unknown antialias, upscale or sharpen or a sharpness that is NaN or
+    outside 0 to 1, or samples other than 0, 1, 2, 4 or 8, or max_pipelines or max_samplers above 65536 or
+    max_specializations above 32768 or frames_in_flight above 3, SL_ERROR_OUT_OF_MEMORY when the renderer or its frame
+    slots do not fit.
 
-   The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale or a target
-   that its aspect ratio widens past 16384,
-   SL_ERROR_UNSUPPORTED when the backend is not built or finds no GPU it can use. Start the window system first
-   (sl_window_init), so the device shares its video driver, and create windows after this call: they then present
-   through the device from the start. A window created before tries to move to the device and, where the platform
-   refuses, keeps its black software surface. */
+    The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale, a target
+    that its aspect ratio widens past 16384 or a pipeline_cache path too long for the host;
+    SL_ERROR_OUT_OF_MEMORY when its tables, targets or textures do not fit; SL_ERROR_UNSUPPORTED when the backend is
+    not built, the library was built without the GPU sink's shaders, or the GPU cannot be opened or lacks a depth
+    format, a shader or a pipeline the sink needs; SL_ERROR_IO when clearing the main target fails. Start the window
+    system first (sl_window_init), so the device shares its video driver, and create windows after this call: they
+    then present through the device from the start. A window created before tries to move to the device and, where
+    the platform refuses, keeps its black software surface. Main thread. */
 SL_API sl_result sl_render_init(const sl_render_desc* desc);
-/* Drops every frame, destroys every resource still alive and stops. sl_shutdown does this too, before it stops the
-   window system. Main thread, while no other render call runs. */
+/** Drops every frame, destroys every resource still alive and stops. sl_shutdown does this too, before it stops the
+    window system. Main thread, while no other render call runs. */
 SL_API void sl_render_shutdown(void);
-/* Nonzero while started. Any thread. */
+/** Nonzero while started. Any thread. */
 SL_API int sl_render_is_initialized(void);
-/* Holds the renderer for every render call the calling thread makes until the matching sl_render_hold_end: each call
-   holds it for its own length otherwise, counting itself in and out. Holds nest, and the outermost end lets go. A
-   shutdown on another thread waits for the hold to end, so a hold spans only work that ends without waiting for another
-   thread. A shutdown inside the thread's own hold returns, and the hold's later calls find no renderer, as do those of
-   a hold begun before an init. Any thread. */
+/** Holds the renderer for every render call the calling thread makes until the matching sl_render_hold_end: each call
+    holds it for its own length otherwise, counting itself in and out. Holds nest, and the outermost end lets go. A
+    shutdown on another thread waits for the hold to end, so a hold spans only work that ends without waiting for
+    another thread. A shutdown inside the thread's own hold returns, and the hold's later calls find no renderer, as do
+    those of a hold begun before an init. Any thread. */
 SL_API void sl_render_hold_begin(void);
-/* Ends the calling thread's innermost hold; without one, does nothing. Any thread. */
+/** Ends the calling thread's innermost hold; without one, does nothing. Any thread. */
 SL_API void sl_render_hold_end(void);
 
-/* What the running sink can draw beyond the game's own frames (sl_render_get_features). Each GPU backend declares
-   the features it was written to carry, and a new backend declares none until each is proven on it; the GPU sink
-   then keeps those whose parts it made on the device it found. A setting that needs a feature the sink lacks stays
-   stored, saved and returned, but is marked unavailable (sl_settings_set_available) from sl_render_init until
-   sl_render_shutdown, so the overlay disables its row and says why. The null sink, which draws nothing, marks none. */
-/* Native shaders, which need SPIR-V: sonar.video.specialized_shaders, exact_materials, pixel_lighting and
-   made_normals. */
+/** @name Render features (sl_render_get_features)
+    What the running sink can draw beyond the game's own frames. Each GPU backend declares the features it was written
+    to carry, and a new backend declares none until each is proven on it; the GPU sink then keeps those whose parts it
+    made on the device it found. A setting that needs a feature the sink lacks stays stored, saved and returned, but is
+    marked unavailable (sl_settings_set_available) from sl_render_init until sl_render_shutdown, so the overlay
+    disables its row and says why. The null sink, which draws nothing, marks none. */
+/** @{ */
+/** Native shaders, each classic material's own, which need SPIR-V: sonar.video.specialized_shaders, exact_materials,
+    pixel_lighting and made_normals. Without them every classic material draws by the general shader, an interpreter
+    that goes against the library's design: a temporary fallback, planned for removal together with its switch, call
+    and counts (sl_render_desc.max_specializations). */
 #define SL_RENDER_FEATURE_NATIVE_MATERIALS 0x01u
-#define SL_RENDER_FEATURE_ADDED_LIGHTS 0x02u       /* sonar.video.added_lights */
-#define SL_RENDER_FEATURE_SHADOWS 0x04u            /* sonar.video.shadows */
-#define SL_RENDER_FEATURE_MSAA 0x08u               /* sonar.video.msaa: more than one sample a pixel */
-#define SL_RENDER_FEATURE_POST 0x10u               /* sonar.video.antialiasing, upscale, sharpen and sharpness */
-#define SL_RENDER_FEATURE_BLOOM 0x20u              /* sonar.video.bloom */
-#define SL_RENDER_FEATURE_AMBIENT_OCCLUSION 0x40u  /* sonar.video.ambient_occlusion */
-#define SL_RENDER_FEATURE_DYNAMIC_RESOLUTION 0x80u /* sonar.video.dynamic_resolution: GPU timing beside submits */
-/* The running sink's SL_RENDER_FEATURE_* bits: 0 on the null sink and while stopped. Any thread. */
+#define SL_RENDER_FEATURE_ADDED_LIGHTS 0x02u       /**< sonar.video.added_lights */
+#define SL_RENDER_FEATURE_SHADOWS 0x04u            /**< sonar.video.shadows */
+#define SL_RENDER_FEATURE_MSAA 0x08u               /**< sonar.video.msaa: more than one sample a pixel */
+#define SL_RENDER_FEATURE_POST 0x10u               /**< sonar.video.antialiasing, upscale, sharpen and sharpness */
+#define SL_RENDER_FEATURE_BLOOM 0x20u              /**< sonar.video.bloom */
+#define SL_RENDER_FEATURE_AMBIENT_OCCLUSION 0x40u  /**< sonar.video.ambient_occlusion */
+#define SL_RENDER_FEATURE_DYNAMIC_RESOLUTION 0x80u /**< sonar.video.dynamic_resolution: GPU timing beside submits */
+/** @} */
+/** The running sink's SL_RENDER_FEATURE_* bits: 0 on the null sink and while stopped. Any thread. */
 SL_API uint32_t sl_render_get_features(void);
 
-/* A port's tuning of the effects for its game: each field 0 for its default. */
+/** A port's tuning of the effects for its game: each field 0 for its default. */
 typedef struct sl_effects_tuning {
-    uint32_t struct_size SL_SIZE_INIT(sl_effects_tuning); /* in C: SL_SIZE(sl_effects_tuning) */
-    float bloom_threshold;    /* the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
-    float bloom_knee;         /* half the ramp's width; 0.2; 0 to 1 */
-    float bloom_subtle;       /* sonar.video.bloom subtle's strength; 0.6; 0 to 8 */
-    float bloom_strong;       /* strong's; 1.5; 0 to 8 */
-    float occlusion_radius;   /* the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
-    float occlusion_strength; /* 1; 0 to 4 */
-    float occlusion_fade;     /* where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
-    float bloom_faint;        /* faint's, the least; 0.3; 0 to 8 */
+    uint32_t struct_size SL_SIZE_INIT(sl_effects_tuning); /**< in C: SL_SIZE(sl_effects_tuning) */
+    float bloom_threshold;    /**< the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
+    float bloom_knee;         /**< half the ramp's width; 0.2; 0 to 1 */
+    float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 0.6; 0 to 8 */
+    float bloom_strong;       /**< strong's; 1.5; 0 to 8 */
+    float occlusion_radius;   /**< the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
+    float occlusion_strength; /**< 1; 0 to 4 */
+    float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
+    float bloom_faint;        /**< faint's, the least; 0.3; 0 to 8 */
 } sl_effects_tuning;
-/* Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
-   follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field
-   that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
-   stopped. Main thread. */
+/** Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
+    follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field
+    that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
+    stopped. Main thread. */
 SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
 
 SL_EXTERN_C_END

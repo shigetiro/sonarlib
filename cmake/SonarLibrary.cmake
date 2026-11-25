@@ -9,8 +9,9 @@
 # (cmake/SonarInstall.cmake). In the build tree the module targets stay static in both, for the tests and tools,
 # which use internals.
 #
-# The Dolphin SDK kit stays a static library in both. It defines the SDK's own names, which a port may define itself
-# and which carry no export marker. A shared build compiles it a second time, against libsonar, for the install.
+# The Dolphin SDK kit stays a static library in both. It defines the SDK's own names, which are the SDK's interface, not
+# sonarlib's API, and carry no export marker. A shared build compiles it a second time, against libsonar, for the
+# install.
 # sonar::legacy stays an interface target, with its compile options over sonar::sonar.
 
 # The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public

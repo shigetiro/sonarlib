@@ -5,7 +5,7 @@
    player's window.
 
    Scenes. A scenes file names the frames captured, one scene a line, `<name> <key>=<hex> ...`, '#' to the line's
-   end a comment, as sl-capture reads it (tools/capture). A scene is the first frame whose keys hold every value its
+   end a comment, as sl-capture reads it. A scene is the first frame whose keys hold every value its
    line gives. `port:<key>=<hex>` applies to the port only, so it is read here; `ref:<key>=<hex>` applies to the
    reference only, so it is skipped. A key a frame does not have matches nothing.
 

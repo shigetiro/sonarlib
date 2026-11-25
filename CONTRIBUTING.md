@@ -16,7 +16,7 @@ Every test belongs to a tier. A build only builds and runs the tiers in `SONAR_T
 | `unit` | Nothing | every preset |
 | `synthetic` | Generated scenes and sounds, no game data; headless | every preset |
 | `gpu` | A GPU the SDL_GPU backend can use | `gpu`, `asan-gpu` |
-| `corpus` | FIFO logs and audio captures from games you own | `corpus` |
+| `corpus` | FIFO logs from games you own | `corpus` |
 | `dolphin` | A build tree of Dolphin, named by `SONAR_DOLPHIN_BUILD` | `dolphin` |
 
 `check-tests` fails unless every registered test of an enabled tier ran and passed, so a test that silently did not
@@ -80,7 +80,7 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   object opens with `_open` and frees with `_close`, and a loaded save and a polled read are freed by `sl_save_release`
   and `sl_fs_read_release`. A kit that stands in for one of the console's libraries, of which a process has one, starts
   with `sl_<kit>_init(desc)` and stops with `sl_<kit>_shutdown()`. A NULL desc takes every default, unless a field has
-  none (the card kit's game codes, the DSP kit's ARAM); a second init returns `SL_ERROR_ALREADY_INITIALIZED` until
+  none (the card kit's game codes, the JAudio DSP's ARAM); a second init returns `SL_ERROR_ALREADY_INITIALIZED` until
   shutdown, except `sl_pad_init`, which repeats as PADInit did; and a shutdown while stopped does nothing.
 - **Sized structs.** A struct that may gain fields starts with `uint32_t struct_size SL_SIZE_INIT(T)`. A C caller sets
   it with `SL_SIZE(T)` in its initializer, `sl_window_desc desc = {SL_SIZE(sl_window_desc), .width = 640};`, and in
@@ -101,9 +101,18 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
 - **Errors.** A function that can fail returns `sl_result`, or its module's own result enum where callers act on finer
   causes (`sl_disc_result`, `sl_card_result`, `sl_memcard_result`, `sl_gx_dl_result`): 0 is success, and the module has
   a `_result_string` for it. A function that makes an object returns it, a zero handle or NULL on failure, or returns a
-  result and passes the object out. A new function's comment names the errors it returns, besides the sized-struct
+  result and passes the object out. A function's comment names the errors it returns, besides the sized-struct
   refusal. Nothing throws across the API. A programming error asserts in debug builds and logs in release builds.
 - **Threads.** Each function's comment says which threads may call it: any thread, the game thread or the main thread.
+- **Documentation.** Every public name has a Doxygen comment, in plain prose whose first sentence sums it up:
+  `/** ... */` just before it, or `/**< ... */` after it on its line. A function's comment says what it does, what
+  its arguments mean where their names do not say it (NULL, units, ranges, who owns what), what it returns, each
+  error it returns and when, and last which threads may call it. Each field, enum value and macro has its own. A
+  family of functions with one contract, such as a load for each width, shares one comment in a Doxygen member group:
+  `/** @name ... */`, then `/** @{ */` before the family and `/** @} */` after it. A header starts with a
+  `/** @file` comment that says what the module is for. `cmake --build <build> --target docs` writes the guides and
+  the reference to `<build>/docs/html`, and the `api_docs` test fails on any warning Doxygen gives, such as a public
+  name without its comment.
 - **Memory.** The library allocates through the allocator given to `sl_init`, and never once per presented frame. The
   overlay is the one exception while it is shown, because RmlUi allocates as it lays out text.
 - **Booleans** in structs are `int32_t`. In a callback, the user pointer is the first argument.

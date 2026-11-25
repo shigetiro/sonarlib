@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Input: devices, bindings, virtual controller profiles, per-tick and per-retrace partitioning, rumble, recording
+/** @file
+   Input: devices, bindings, virtual controller profiles, per-tick and per-retrace partitioning, rumble, recording
    and replay.
 
    Layers, from the device up:
@@ -51,7 +52,17 @@
    window's pump drains at the last pump before a deadline (window.h, sl_window_pump), so the same holds for
    events the platform delivered by then. An event that arrives after its partition began joins the next one, as
    one can when a present stalls more than two of the pump's intervals just before a deadline. Recordings capture the
-   partitions as they happened, so replays are exact either way. */
+   partitions as they happened, so replays are exact either way.
+
+   Recording. A recording holds the profile events and partitions the game side saw, and a start block: how the run
+   started. The block holds the program (sl_init_desc's app name, port version and package version, sl_get_version
+   and the build id), the packages fs has mounted, the calendar os started at, every registered TICK setting's value
+   in effect (settings.h), the port's own bytes, and, given a save store, every save it holds. At each tick boundary
+   the recording also holds the TICK settings whose value in effect that boundary changed, and those registered
+   since the boundary before. A replay publishes the same partitions and gives the settings back at the same
+   boundaries, whatever the devices and deadlines then. A port seeds a memory store with the recorded saves
+   (sl_input_replay_import_saves), so a replay saves where the record run saved without reading or changing the
+   player's. The format is SLIR version 2; `sl-replay show` prints a recording. */
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 
@@ -62,184 +73,204 @@
 
 SL_EXTERN_C_BEGIN
 
-#define SL_INPUT_MAX_PORTS 8
-#define SL_INPUT_MAX_AXES 16
-#define SL_INPUT_MAX_STICKS 4
-#define SL_INPUT_MAX_TRIGGERS 4
-#define SL_INPUT_MAX_BINDINGS 64
-#define SL_INPUT_MAX_COMBO 4
-#define SL_INPUT_PORT_NONE 0xFFu
+#define SL_INPUT_MAX_PORTS 8     /**< most ports: sl_input_desc.port_count's limit */
+#define SL_INPUT_MAX_AXES 16     /**< most axes a profile has: sl_input_state.axes's size */
+#define SL_INPUT_MAX_STICKS 4    /**< most sticks a profile has */
+#define SL_INPUT_MAX_TRIGGERS 4  /**< most analog triggers a profile has */
+#define SL_INPUT_MAX_BINDINGS 64 /**< most bindings a port holds */
+#define SL_INPUT_MAX_COMBO 4     /**< most sources one binding combines */
+#define SL_INPUT_PORT_NONE 0xFFu /**< no port: a device's without one, or sl_input_desc.keyboard_port for none */
 
-/* A device the backend reported. A zero handle is invalid. */
+/** A device the backend reported: sl_input_device_add makes one, and sl_input_device_remove or the input module's
+    stop forgets it. A zero handle is invalid. */
 typedef struct sl_input_device {
-    uint32_t id;
+    uint32_t id; /**< the device's number; 0 for none */
 } sl_input_device;
 
 /* ---- Profiles ---------------------------------------------------------------------------------------------- */
 
+/** A virtual controller, the one a port's state follows. SL_INPUT_PROFILE_GAMECUBE is the GameCube pad (The
+    GameCube profile, below). SL_INPUT_PROFILE_NONE is no profile: sl_input_default_bindings has no bindings for it,
+    and as sl_input_desc.profile it means the GameCube's. */
 typedef enum sl_input_profile { SL_INPUT_PROFILE_NONE = 0, SL_INPUT_PROFILE_GAMECUBE = 1 } sl_input_profile;
 
-/* Which partition a read sees. */
+/** Which partition a read sees. */
 typedef enum sl_input_view {
-    /* As of the current tick's deadline: for games that read their pads once per frame. */
+    /** As of the current tick's deadline: for games that read their pads once per frame. */
     SL_INPUT_VIEW_TICK = 0,
-    /* As of the latest retrace's deadline: for pad reads in retrace callbacks and retrace loops. */
+    /** As of the latest retrace's deadline: for pad reads in retrace callbacks and retrace loops. */
     SL_INPUT_VIEW_RETRACE = 1
 } sl_input_view;
 
-/* A port's state in any profile. buttons and axes are the state as of the partition's deadline: what polling the
-   controller at that instant returned. pressed and released hold every transition during the partition, so a tap
-   shorter than one partition shows in pressed and released while buttons no longer has it; polled hardware
-   missed such taps, and kits that reproduce it compute their own edges from successive states. */
+/** A port's state in any profile. buttons and axes are the state as of the partition's deadline: what polling the
+    controller at that instant returned. pressed and released hold every transition during the partition, so a tap
+    shorter than one partition shows in pressed and released while buttons no longer has it; polled hardware
+    missed such taps, and kits that reproduce it compute their own edges from successive states. */
 typedef struct sl_input_state {
-    uint8_t connected;  /* nonzero while a device drives the port */
-    uint8_t profile;    /* sl_input_profile */
-    uint8_t axis_count; /* axes in use by the profile */
-    uint8_t reserved;
-    uint64_t buttons;  /* bit n: the profile's button n, held */
-    uint64_t pressed;  /* went down during the partition */
-    uint64_t released; /* went up during the partition */
+    uint8_t connected;  /**< nonzero while a device drives the port */
+    uint8_t profile;    /**< sl_input_profile */
+    uint8_t axis_count; /**< axes in use by the profile */
+    uint8_t reserved;   /**< 0 */
+    uint64_t buttons;   /**< bit n: the profile's button n, held */
+    uint64_t pressed;   /**< went down during the partition */
+    uint64_t released;  /**< went up during the partition */
+    /** The profile's axes, the first axis_count in use; the GameCube profile's are SL_INPUT_GC_AXIS_*. */
     int32_t axes[SL_INPUT_MAX_AXES];
 } sl_input_state;
 
 /* ---- The GameCube profile ---------------------------------------------------------------------------------- */
 
-/* Button bits, in the layout of the console's PADStatus.button, so a kit copies them unchanged. */
+/** Button bits, in the layout of the console's PADStatus.button, so a kit copies them unchanged. */
 enum {
-    SL_INPUT_GC_BIT_LEFT = 0,
-    SL_INPUT_GC_BIT_RIGHT = 1,
-    SL_INPUT_GC_BIT_DOWN = 2,
-    SL_INPUT_GC_BIT_UP = 3,
-    SL_INPUT_GC_BIT_Z = 4,
-    SL_INPUT_GC_BIT_R = 5, /* R's digital click */
-    SL_INPUT_GC_BIT_L = 6, /* L's digital click */
-    SL_INPUT_GC_BIT_A = 8,
-    SL_INPUT_GC_BIT_B = 9,
-    SL_INPUT_GC_BIT_X = 10,
-    SL_INPUT_GC_BIT_Y = 11,
-    SL_INPUT_GC_BIT_START = 12
+    SL_INPUT_GC_BIT_LEFT = 0,  /**< the control pad's left */
+    SL_INPUT_GC_BIT_RIGHT = 1, /**< the control pad's right */
+    SL_INPUT_GC_BIT_DOWN = 2,  /**< the control pad's down */
+    SL_INPUT_GC_BIT_UP = 3,    /**< the control pad's up */
+    SL_INPUT_GC_BIT_Z = 4,     /**< the Z button */
+    SL_INPUT_GC_BIT_R = 5,     /**< R's digital click */
+    SL_INPUT_GC_BIT_L = 6,     /**< L's digital click */
+    SL_INPUT_GC_BIT_A = 8,     /**< the A button */
+    SL_INPUT_GC_BIT_B = 9,     /**< the B button */
+    SL_INPUT_GC_BIT_X = 10,    /**< the X button */
+    SL_INPUT_GC_BIT_Y = 11,    /**< the Y button */
+    SL_INPUT_GC_BIT_START = 12 /**< the START/PAUSE button */
 };
-#define SL_INPUT_GC_BUTTON_LEFT 0x0001u
-#define SL_INPUT_GC_BUTTON_RIGHT 0x0002u
-#define SL_INPUT_GC_BUTTON_DOWN 0x0004u
-#define SL_INPUT_GC_BUTTON_UP 0x0008u
-#define SL_INPUT_GC_BUTTON_Z 0x0010u
-#define SL_INPUT_GC_BUTTON_R 0x0020u
-#define SL_INPUT_GC_BUTTON_L 0x0040u
-#define SL_INPUT_GC_BUTTON_A 0x0100u
-#define SL_INPUT_GC_BUTTON_B 0x0200u
-#define SL_INPUT_GC_BUTTON_X 0x0400u
-#define SL_INPUT_GC_BUTTON_Y 0x0800u
-#define SL_INPUT_GC_BUTTON_START 0x1000u
+/** @name GameCube button masks: 1 shifted left by the bit above, for sl_input_gc_pad.buttons */
+/** @{ */
+#define SL_INPUT_GC_BUTTON_LEFT 0x0001u  /**< SL_INPUT_GC_BIT_LEFT's mask */
+#define SL_INPUT_GC_BUTTON_RIGHT 0x0002u /**< SL_INPUT_GC_BIT_RIGHT's mask */
+#define SL_INPUT_GC_BUTTON_DOWN 0x0004u  /**< SL_INPUT_GC_BIT_DOWN's mask */
+#define SL_INPUT_GC_BUTTON_UP 0x0008u    /**< SL_INPUT_GC_BIT_UP's mask */
+#define SL_INPUT_GC_BUTTON_Z 0x0010u     /**< SL_INPUT_GC_BIT_Z's mask */
+#define SL_INPUT_GC_BUTTON_R 0x0020u     /**< SL_INPUT_GC_BIT_R's mask */
+#define SL_INPUT_GC_BUTTON_L 0x0040u     /**< SL_INPUT_GC_BIT_L's mask */
+#define SL_INPUT_GC_BUTTON_A 0x0100u     /**< SL_INPUT_GC_BIT_A's mask */
+#define SL_INPUT_GC_BUTTON_B 0x0200u     /**< SL_INPUT_GC_BIT_B's mask */
+#define SL_INPUT_GC_BUTTON_X 0x0400u     /**< SL_INPUT_GC_BIT_X's mask */
+#define SL_INPUT_GC_BUTTON_Y 0x0800u     /**< SL_INPUT_GC_BIT_Y's mask */
+#define SL_INPUT_GC_BUTTON_START 0x1000u /**< SL_INPUT_GC_BIT_START's mask */
+/** @} */
 
-/* Axes of sl_input_state in the GameCube profile. Sticks are signed 8-bit, up and right positive; triggers are
-   0 to 255. */
+/** Axes of sl_input_state in the GameCube profile. Sticks are signed 8-bit, up and right positive; triggers are
+    0 to 255. */
 enum {
-    SL_INPUT_GC_AXIS_STICK_X = 0,
-    SL_INPUT_GC_AXIS_STICK_Y = 1,
-    SL_INPUT_GC_AXIS_SUBSTICK_X = 2,
-    SL_INPUT_GC_AXIS_SUBSTICK_Y = 3,
-    SL_INPUT_GC_AXIS_TRIGGER_L = 4,
-    SL_INPUT_GC_AXIS_TRIGGER_R = 5,
-    SL_INPUT_GC_AXIS_COUNT = 6
+    SL_INPUT_GC_AXIS_STICK_X = 0,    /**< the control stick's x */
+    SL_INPUT_GC_AXIS_STICK_Y = 1,    /**< the control stick's y */
+    SL_INPUT_GC_AXIS_SUBSTICK_X = 2, /**< the C stick's x */
+    SL_INPUT_GC_AXIS_SUBSTICK_Y = 3, /**< the C stick's y */
+    SL_INPUT_GC_AXIS_TRIGGER_L = 4,  /**< L's analog travel */
+    SL_INPUT_GC_AXIS_TRIGGER_R = 5,  /**< R's analog travel */
+    SL_INPUT_GC_AXIS_COUNT = 6       /**< the axes the profile uses */
 };
+/** The GameCube profile's sticks, for SL_INPUT_CONTROL_STICK, SL_INPUT_CONTROL_STICK_DIR and the stick settings:
+    SL_INPUT_GC_STICK_MAIN is the control stick, SL_INPUT_GC_STICK_C the C stick. */
 enum { SL_INPUT_GC_STICK_MAIN = 0, SL_INPUT_GC_STICK_C = 1 };
+/** The GameCube profile's analog triggers, for SL_INPUT_CONTROL_TRIGGER and the trigger settings:
+    SL_INPUT_GC_TRIGGER_L is L, SL_INPUT_GC_TRIGGER_R is R. */
 enum { SL_INPUT_GC_TRIGGER_L = 0, SL_INPUT_GC_TRIGGER_R = 1 };
 
-/* One GameCube pad as PADRead reported it. */
+/** One GameCube pad as PADRead reported it. */
 typedef struct sl_input_gc_pad {
-    uint16_t buttons;  /* SL_INPUT_GC_BUTTON_* held */
-    uint16_t pressed;  /* went down during the partition */
-    uint16_t released; /* went up during the partition */
-    int8_t stick_x;
-    int8_t stick_y;
-    int8_t substick_x;
-    int8_t substick_y;
-    uint8_t trigger_l;
-    uint8_t trigger_r;
-    uint8_t connected; /* zero: PAD_ERR_NO_CONTROLLER, every other field zero */
+    uint16_t buttons;  /**< SL_INPUT_GC_BUTTON_* held */
+    uint16_t pressed;  /**< went down during the partition */
+    uint16_t released; /**< went up during the partition */
+    int8_t stick_x;    /**< the control stick's x, right positive */
+    int8_t stick_y;    /**< the control stick's y, up positive */
+    int8_t substick_x; /**< the C stick's x, right positive */
+    int8_t substick_y; /**< the C stick's y, up positive */
+    uint8_t trigger_l; /**< L's analog travel, 0 to 255 */
+    uint8_t trigger_r; /**< R's analog travel, 0 to 255 */
+    uint8_t connected; /**< zero: PAD_ERR_NO_CONTROLLER, every other field zero */
 } sl_input_gc_pad;
 
 /* ---- Bindings ---------------------------------------------------------------------------------------------- */
 
-/* A profile control: what a binding drives. */
-#define SL_INPUT_CONTROL_BUTTON(bit) ((uint16_t)(bit))                               /* button `bit`, 0 to 63 */
-#define SL_INPUT_CONTROL_STICK(n) ((uint16_t)(0x100u | (n)))                         /* stick n, from an axis pair */
-#define SL_INPUT_CONTROL_STICK_DIR(n, dir) ((uint16_t)(0x200u | ((n) << 2) | (dir))) /* stick n, fully in dir */
-#define SL_INPUT_CONTROL_TRIGGER(n) ((uint16_t)(0x300u | (n)))                       /* analog trigger n */
+/** @name A profile control: what a binding drives. */
+/** @{ */
+#define SL_INPUT_CONTROL_BUTTON(bit) ((uint16_t)(bit))                               /**< button `bit`, 0 to 63 */
+#define SL_INPUT_CONTROL_STICK(n) ((uint16_t)(0x100u | (n)))                         /**< stick n, from an axis pair */
+#define SL_INPUT_CONTROL_STICK_DIR(n, dir) ((uint16_t)(0x200u | ((n) << 2) | (dir))) /**< stick n, fully in dir */
+#define SL_INPUT_CONTROL_TRIGGER(n) ((uint16_t)(0x300u | (n)))                       /**< analog trigger n */
+/** @} */
+/** The directions SL_INPUT_CONTROL_STICK_DIR takes: up, down, left and right. */
 enum { SL_INPUT_DIR_UP = 0, SL_INPUT_DIR_DOWN = 1, SL_INPUT_DIR_LEFT = 2, SL_INPUT_DIR_RIGHT = 3 };
 
+/** What kind of device input an sl_input_source is, and what its code numbers. */
 typedef enum sl_input_source_kind {
-    SL_INPUT_SOURCE_NONE = 0,
-    SL_INPUT_SOURCE_GAMEPAD_BUTTON = 1, /* code: sl_input_gamepad_button */
-    SL_INPUT_SOURCE_GAMEPAD_AXIS = 2,   /* code: sl_input_gamepad_axis */
-    SL_INPUT_SOURCE_KEY = 3,            /* code: USB HID usage, as SDL scancodes are, below 512 */
-    SL_INPUT_SOURCE_MOUSE_BUTTON = 4    /* code: 1 left, 2 middle, 3 right, 4 and 5 side, as SDL numbers them */
+    SL_INPUT_SOURCE_NONE = 0,           /**< none: an unused slot of sl_input_binding.sources */
+    SL_INPUT_SOURCE_GAMEPAD_BUTTON = 1, /**< code: sl_input_gamepad_button */
+    SL_INPUT_SOURCE_GAMEPAD_AXIS = 2,   /**< code: sl_input_gamepad_axis */
+    SL_INPUT_SOURCE_KEY = 3,            /**< code: USB HID usage, as SDL scancodes are, below 512 */
+    SL_INPUT_SOURCE_MOUSE_BUTTON = 4    /**< code: 1 left, 2 middle, 3 right, 4 and 5 side, as SDL numbers them */
 } sl_input_source_kind;
 
-/* One device input. An axis drives a stick or trigger with its value, or a button when it is pushed at least
-   halfway in `direction`; direction -1 also inverts an axis that drives a stick or trigger. */
+/** One device input. An axis drives a stick or trigger with its value, or a button when it is pushed at least
+    halfway in `direction`; direction -1 also inverts an axis that drives a stick or trigger. */
 typedef struct sl_input_source {
-    uint8_t kind;     /* sl_input_source_kind */
-    int8_t direction; /* axes: +1 or -1; 0 means +1 */
-    uint16_t code;
+    uint8_t kind;     /**< sl_input_source_kind */
+    int8_t direction; /**< axes: +1 or -1; 0 means +1 */
+    uint16_t code;    /**< the button, axis, key or mouse button, as kind numbers them */
 } sl_input_source;
 
-/* The binding turns into a toggle: each press of its sources flips the control. Digital controls only. */
+/** The binding turns into a toggle: each press of its sources flips the control. Digital controls only: a whole
+    stick refuses it, and a trigger with it reads fully pressed or released. */
 #define SL_INPUT_BINDING_TOGGLE 0x1u
 
-/* Drives `control` from device inputs. A button, a stick direction or a trigger is active while every source
-   given is held: one source is a plain binding, several are a combination. A stick takes its X axis from
-   sources[0] and its Y axis from sources[1]. A trigger takes its analog value from an axis in sources[0], or is
-   fully pressed while a digital source is held. Several bindings may drive one control: buttons are ORed, the
-   stick or trigger pushed furthest wins. */
+/** Drives `control` from device inputs. A button, a stick direction or a trigger is active while every source
+    given is held: one source is a plain binding, several are a combination. A stick takes its X axis from
+    sources[0] and its Y axis from sources[1]. A trigger takes its analog value from an axis in sources[0], or is
+    fully pressed while a digital source is held. Several bindings may drive one control: buttons are ORed, the
+    stick or trigger pushed furthest wins. */
 typedef struct sl_input_binding {
-    uint16_t control; /* SL_INPUT_CONTROL_* */
-    uint16_t flags;   /* SL_INPUT_BINDING_* */
+    uint16_t control; /**< SL_INPUT_CONTROL_* */
+    uint16_t flags;   /**< SL_INPUT_BINDING_* */
+    /** The device inputs, at least one; a slot whose kind is SL_INPUT_SOURCE_NONE is unused. */
     sl_input_source sources[SL_INPUT_MAX_COMBO];
 } sl_input_binding;
 
 /* ---- Devices and the backend ------------------------------------------------------------------------------- */
 
+/** What a device is, which says what events it reports. */
 typedef enum sl_input_device_kind {
-    SL_INPUT_DEVICE_GAMEPAD = 1,
-    SL_INPUT_DEVICE_KEYBOARD = 2,
-    SL_INPUT_DEVICE_MOUSE = 3
+    SL_INPUT_DEVICE_GAMEPAD = 1,  /**< gamepad buttons and axes */
+    SL_INPUT_DEVICE_KEYBOARD = 2, /**< keys */
+    SL_INPUT_DEVICE_MOUSE = 3     /**< mouse buttons */
 } sl_input_device_kind;
 
-/* Gamepad buttons and axes, numbered as SDL3 numbers them, so the SDL3 backend passes its values through. */
+/** Gamepad buttons and axes, numbered as SDL3 numbers them, so the SDL3 backend passes its values through. */
 typedef enum sl_input_gamepad_button {
-    SL_INPUT_GAMEPAD_SOUTH = 0,
-    SL_INPUT_GAMEPAD_EAST = 1,
-    SL_INPUT_GAMEPAD_WEST = 2,
-    SL_INPUT_GAMEPAD_NORTH = 3,
-    SL_INPUT_GAMEPAD_BACK = 4,
-    SL_INPUT_GAMEPAD_GUIDE = 5,
-    SL_INPUT_GAMEPAD_START = 6,
-    SL_INPUT_GAMEPAD_LEFT_STICK = 7,
-    SL_INPUT_GAMEPAD_RIGHT_STICK = 8,
-    SL_INPUT_GAMEPAD_LEFT_SHOULDER = 9,
-    SL_INPUT_GAMEPAD_RIGHT_SHOULDER = 10,
-    SL_INPUT_GAMEPAD_DPAD_UP = 11,
-    SL_INPUT_GAMEPAD_DPAD_DOWN = 12,
-    SL_INPUT_GAMEPAD_DPAD_LEFT = 13,
-    SL_INPUT_GAMEPAD_DPAD_RIGHT = 14,
-    SL_INPUT_GAMEPAD_BUTTON_COUNT = 32 /* codes below this are accepted */
+    SL_INPUT_GAMEPAD_SOUTH = 0,           /**< the bottom face button */
+    SL_INPUT_GAMEPAD_EAST = 1,            /**< the right face button */
+    SL_INPUT_GAMEPAD_WEST = 2,            /**< the left face button */
+    SL_INPUT_GAMEPAD_NORTH = 3,           /**< the top face button */
+    SL_INPUT_GAMEPAD_BACK = 4,            /**< the left center button: Back, Select or View */
+    SL_INPUT_GAMEPAD_GUIDE = 5,           /**< the center button, often the maker's logo */
+    SL_INPUT_GAMEPAD_START = 6,           /**< the right center button: Start, Options or Menu */
+    SL_INPUT_GAMEPAD_LEFT_STICK = 7,      /**< the left stick, pressed in */
+    SL_INPUT_GAMEPAD_RIGHT_STICK = 8,     /**< the right stick, pressed in */
+    SL_INPUT_GAMEPAD_LEFT_SHOULDER = 9,   /**< the left shoulder button */
+    SL_INPUT_GAMEPAD_RIGHT_SHOULDER = 10, /**< the right shoulder button */
+    SL_INPUT_GAMEPAD_DPAD_UP = 11,        /**< the D-pad's up */
+    SL_INPUT_GAMEPAD_DPAD_DOWN = 12,      /**< the D-pad's down */
+    SL_INPUT_GAMEPAD_DPAD_LEFT = 13,      /**< the D-pad's left */
+    SL_INPUT_GAMEPAD_DPAD_RIGHT = 14,     /**< the D-pad's right */
+    SL_INPUT_GAMEPAD_BUTTON_COUNT = 32    /**< codes below this are accepted */
 } sl_input_gamepad_button;
 
+/** Gamepad axes, numbered as SDL3 numbers them. */
 typedef enum sl_input_gamepad_axis {
-    SL_INPUT_GAMEPAD_LEFT_X = 0, /* -32768 to 32767, positive right */
-    SL_INPUT_GAMEPAD_LEFT_Y = 1, /* positive down */
-    SL_INPUT_GAMEPAD_RIGHT_X = 2,
-    SL_INPUT_GAMEPAD_RIGHT_Y = 3,
-    SL_INPUT_GAMEPAD_LEFT_TRIGGER = 4, /* 0 to 32767 */
-    SL_INPUT_GAMEPAD_RIGHT_TRIGGER = 5,
-    SL_INPUT_GAMEPAD_AXIS_COUNT = 8
+    SL_INPUT_GAMEPAD_LEFT_X = 0,        /**< the left stick's x: -32768 to 32767, positive right */
+    SL_INPUT_GAMEPAD_LEFT_Y = 1,        /**< the left stick's y: positive down */
+    SL_INPUT_GAMEPAD_RIGHT_X = 2,       /**< the right stick's x, as LEFT_X */
+    SL_INPUT_GAMEPAD_RIGHT_Y = 3,       /**< the right stick's y, as LEFT_Y */
+    SL_INPUT_GAMEPAD_LEFT_TRIGGER = 4,  /**< the left trigger: 0 to 32767 */
+    SL_INPUT_GAMEPAD_RIGHT_TRIGGER = 5, /**< the right trigger, as LEFT_TRIGGER */
+    SL_INPUT_GAMEPAD_AXIS_COUNT = 8     /**< codes below this are accepted */
 } sl_input_gamepad_axis;
 
-/* Keys: USB HID usages from the keyboard page, as the platform reports them, named as on a US layout by their
-   position. NONUSHASH and NONUSBACKSLASH are the keys some other layouts add beside Return and left Shift;
-   APPLICATION is the menu key and GUI the Windows or Command key. A key code is below SL_INPUT_KEY_COUNT. */
+/** Keys: USB HID usages from the keyboard page, as the platform reports them, named as on a US layout by their
+    position. NONUSHASH and NONUSBACKSLASH are the keys some other layouts add beside Return and left Shift;
+    APPLICATION is the menu key and GUI the Windows or Command key. A key code is below SL_INPUT_KEY_COUNT. */
 typedef enum sl_input_key {
     SL_INPUT_KEY_A = 4,
     SL_INPUT_KEY_B = 5,
@@ -362,294 +393,312 @@ typedef enum sl_input_key {
     SL_INPUT_KEY_COUNT = 512
 } sl_input_key;
 
-/* The device can rumble. */
+/** The device can rumble. */
 #define SL_INPUT_DEVICE_CAN_RUMBLE 0x1u
 
+/** A device for sl_input_device_add. */
 typedef struct sl_input_device_desc {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_device_desc); /* in C: SL_SIZE(sl_input_device_desc) */
-    sl_input_device_kind kind; /* required */
-    uint32_t caps;             /* SL_INPUT_DEVICE_* */
-    uint64_t backend_id;       /* the backend's own id for the device, handed back to it in callbacks */
-    uint64_t persistent_id;    /* the same for one physical device across reconnects, such as a hash of its GUID
-                                  and serial; 0: none, so a reconnect is a new device */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_device_desc); /**< in C: SL_SIZE(sl_input_device_desc) */
+    sl_input_device_kind kind; /**< required */
+    uint32_t caps;             /**< SL_INPUT_DEVICE_* */
+    uint64_t backend_id;       /**< the backend's own id for the device, handed back to it in callbacks */
+    uint64_t persistent_id;    /**< the same for one physical device across reconnects, such as a hash of its GUID
+                                    and serial; 0: none, so a reconnect is a new device */
 } sl_input_device_desc;
 
+/** What an sl_input_event reports; each kind of device reports its own. */
 typedef enum sl_input_event_type {
-    SL_INPUT_EVENT_GAMEPAD_BUTTON = 1, /* code: sl_input_gamepad_button; value: nonzero while held */
-    SL_INPUT_EVENT_GAMEPAD_AXIS = 2,   /* code: sl_input_gamepad_axis; value: as that enum describes */
-    SL_INPUT_EVENT_KEY = 3,            /* code: USB HID usage; value: nonzero while held */
-    SL_INPUT_EVENT_MOUSE_BUTTON = 4    /* code: SDL's button number; value: nonzero while held */
+    SL_INPUT_EVENT_GAMEPAD_BUTTON = 1, /**< code: sl_input_gamepad_button; value: nonzero while held */
+    SL_INPUT_EVENT_GAMEPAD_AXIS = 2,   /**< code: sl_input_gamepad_axis; value: as that enum describes */
+    SL_INPUT_EVENT_KEY = 3,            /**< code: USB HID usage; value: nonzero while held */
+    SL_INPUT_EVENT_MOUSE_BUTTON = 4    /**< code: SDL's button number; value: nonzero while held */
 } sl_input_event_type;
 
-/* One raw device event. time_ns is on the runtime's time source, the clock tick deadlines use. A backend
-   reports events in time order; one stamped earlier than an event already reported counts as simultaneous with
-   it. */
+/** One raw device event. time_ns is on the runtime's time source, the clock tick deadlines use. A backend
+    reports events in time order; one stamped earlier than an event already reported counts as simultaneous with
+    it. */
 typedef struct sl_input_event {
-    uint64_t time_ns;
-    uint16_t type; /* sl_input_event_type */
-    uint16_t code;
-    int32_t value;
+    uint64_t time_ns; /**< when it happened, in nanoseconds */
+    uint16_t type;    /**< sl_input_event_type */
+    uint16_t code;    /**< the button, axis or key, as type numbers them */
+    int32_t value;    /**< as type says: nonzero while held, or the axis's value */
 } sl_input_event;
 
-/* What the module asks of the backend. Called on the main thread, from sl_input_update and sl_input_shutdown. */
+/** What the module asks of the backend. Called on the main thread, from sl_input_update and sl_input_shutdown. */
 typedef struct sl_input_backend {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_backend); /* in C: SL_SIZE(sl_input_backend) */
-    /* Sets a rumbling device's motor: intensity 0 stops it, 1 is full strength. hard_stop is nonzero when the
-       game asked for a hard stop (the motor brakes) rather than a stop (it coasts). NULL: the window system's
-       gamepads (window.h), and nowhere while it is stopped. */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_backend); /**< in C: SL_SIZE(sl_input_backend) */
+    /** Sets a rumbling device's motor: intensity 0 stops it, 1 is full strength. hard_stop is nonzero when the
+        game asked for a hard stop (the motor brakes) rather than a stop (it coasts). NULL: the window system's
+        gamepads (window.h), and nowhere while it is stopped. */
     void (*rumble)(void* user, sl_input_device device, uint64_t backend_id, float intensity, int hard_stop);
-    void* user;
+    void* user; /**< passed to rumble as its first argument */
 } sl_input_backend;
 
-/* A zeroed field means its documented default. */
+/** How sl_input_init starts the input module. A zeroed field means its documented default. */
 typedef struct sl_input_desc {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_desc); /* in C: SL_SIZE(sl_input_desc) */
-    uint32_t port_count;      /* 1 to SL_INPUT_MAX_PORTS; 0: 4 */
-    sl_input_profile profile; /* every port's profile; 0: GameCube */
-    uint32_t event_capacity;  /* profile events in flight from the main side to the game side; 0: 4096 */
-    uint32_t keyboard_port;   /* the port keyboards and mice join; 0: port 0; SL_INPUT_PORT_NONE: none */
-    const sl_input_backend* backend; /* copied by sl_input_init; NULL: the window system's gamepads */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_desc); /**< in C: SL_SIZE(sl_input_desc) */
+    uint32_t port_count;      /**< 1 to SL_INPUT_MAX_PORTS; 0: 4 */
+    sl_input_profile profile; /**< every port's profile; 0: GameCube */
+    uint32_t event_capacity;  /**< profile events in flight from the main side to the game side; 0: 4096 */
+    uint32_t keyboard_port;   /**< the port keyboards and mice join; 0: port 0; SL_INPUT_PORT_NONE: none */
+    const sl_input_backend* backend; /**< copied by sl_input_init; NULL: the window system's gamepads */
 } sl_input_desc;
 
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
-/* Starts the library's input module; NULL desc means every default. Every port starts disconnected, with the
-   default bindings of its profile. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED while
-   started, SL_ERROR_INVALID_ARGUMENT for an invalid desc. Main thread. */
+/** Starts the library's input module; NULL desc means every default. Every port starts disconnected, with the
+    default bindings of its profile. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED while
+    started, SL_ERROR_INVALID_ARGUMENT for a port_count above SL_INPUT_MAX_PORTS, an event_capacity above 1048576,
+    an unknown profile or a keyboard_port at or above the port count other than SL_INPUT_PORT_NONE,
+    SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
 SL_API sl_result sl_input_init(const sl_input_desc* desc);
-/* Stops it: rumbling devices get a stop through the backend, devices are forgotten, a replay ends and a recording
-   in progress is dropped without its end (stop it first to keep it). Calls running on other threads finish first; later
-   ones fail as before sl_input_init. sl_shutdown does this too. Main thread, not from the backend's or a recording's
-   callbacks. */
+/** Stops it: rumbling devices get a stop through the backend, devices are forgotten, a replay ends and a recording in
+    progress is dropped without its end (stop it first to keep it). Calls running on other threads finish first; later
+    ones fail as before sl_input_init. sl_shutdown does this too. Main thread, not from the backend's or a recording's
+    callbacks. */
 SL_API void sl_input_shutdown(void);
-/* Nonzero while started. Any thread. */
+/** Nonzero while started. Any thread. */
 SL_API int sl_input_is_initialized(void);
-/* Ports, from desc.port_count; 0 while stopped. Any thread. */
+/** Ports, from desc.port_count; 0 while stopped. Any thread. */
 SL_API uint32_t sl_input_port_count(void);
 
 /* ---- Main side: the backend -------------------------------------------------------------------------------- */
 
-/* Adds a device at time_ns and assigns it a port: keyboards and mice join desc.keyboard_port; a gamepad returns
-   to the port it was removed from when its persistent_id matches, or else takes the lowest port with no
-   gamepad, preferring ports no removed gamepad is waiting for. A port with a device reads as connected. Returns
-   the zero handle when the device table is full or desc is invalid. Main thread. */
+/** Adds a device at time_ns and assigns it a port: keyboards and mice join desc.keyboard_port; a gamepad returns
+    to the port it was removed from when its persistent_id matches, or else takes the lowest port with no
+    gamepad, preferring ports no removed gamepad is waiting for; with every port's gamepad taken, a gamepad gets no
+    port. A port with a device reads as connected. Returns the zero handle while input is stopped, when the device
+    table (64 devices) is full, and for a NULL desc or one of an unknown kind. Main thread. */
 SL_API sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t time_ns);
-/* Removes a device at time_ns. A port left without devices reads as disconnected, and keeps its place for the
-   device: reconnecting it restores the port. Main thread. */
+/** Removes a device at time_ns. A port left without devices reads as disconnected, and keeps its place for the
+    device: reconnecting it restores the port. SL_ERROR_INVALID_ARGUMENT for a stale device. Main thread. */
 SL_API sl_result sl_input_device_remove(sl_input_device device, uint64_t time_ns);
-/* Reports one raw event. SL_ERROR_INVALID_ARGUMENT for a stale device or an event its kind cannot produce.
-   Main thread. */
+/** Reports one raw event. SL_ERROR_INVALID_ARGUMENT for a stale device, a NULL event, an unknown type, an event
+    the device's kind cannot produce, or a code at or above its type's limit: SL_INPUT_GAMEPAD_BUTTON_COUNT,
+    SL_INPUT_GAMEPAD_AXIS_COUNT, SL_INPUT_KEY_COUNT, or 32 for mouse buttons. Main thread. */
 SL_API sl_result sl_input_device_event(sl_input_device device, const sl_input_event* event);
-/* Delivers rumble to the backend and anything the event queue could not take earlier. Once per main loop
-   iteration. Main thread. */
+/** Delivers rumble to the backend and anything the event queue could not take earlier. Once per main loop
+    iteration. Main thread. */
 SL_API void sl_input_update(void);
 
 /* ---- Main side: ports and settings ------------------------------------------------------------------------- */
 
-/* The device's port, or SL_INPUT_PORT_NONE. Main thread. */
+/** The device's port, or SL_INPUT_PORT_NONE for a device without one, a stale device, and while input is stopped.
+    Main thread. */
 SL_API uint32_t sl_input_device_get_port(sl_input_device device);
-/* Devices assigned to `port`. Main thread. */
+/** Devices assigned to `port`; 0 for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
 
-/* Writes up to `capacity` of a profile's default bindings and returns how many it has. Any thread, started or
-   not. */
+/** Writes up to `capacity` of a profile's default bindings and returns how many it has; `out` may be NULL to
+    count them. 0 for SL_INPUT_PROFILE_NONE and unknown profiles. Any thread, started or not. */
 SL_API uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* out, uint32_t capacity);
-/* Replaces the port's bindings with a copy of `count` (at most SL_INPUT_MAX_BINDINGS), effective at time_ns;
-   toggles start released. Main thread. */
+/** Replaces the port's bindings with a copy of `count` (at most SL_INPUT_MAX_BINDINGS), effective at time_ns;
+    toggles start released. SL_ERROR_INVALID_ARGUMENT, the bindings before kept, for a port out of range, too many
+    bindings, NULL bindings with a nonzero count, or a binding with no source, a source of an unknown kind or a code
+    past its kind's limit, an unknown flag, a control the profile lacks, or a whole stick not driven by two gamepad
+    axes or with SL_INPUT_BINDING_TOGGLE. Main thread. */
 SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count,
                                             uint64_t time_ns);
-/* Writes up to `capacity` of the port's bindings and returns how many it has. Main thread. */
+/** Writes up to `capacity` of the port's bindings and returns how many it has; `out` may be NULL to count them. 0
+    for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
 
-/* A stick's settings, in device space: deflections from 0 at rest to 1 at full. A port starts with its profile's;
-   the GameCube's are a deadzone of 0.08, a saturation of 0.95, a round gate and a centered origin. */
+/** A stick's settings, in device space: deflections from 0 at rest to 1 at full. A port starts with its profile's;
+    the GameCube's are a deadzone of 0.08, a saturation of 0.95, a round gate and a centered origin. */
 typedef struct sl_input_stick_settings {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_stick_settings); /* in C: SL_SIZE(sl_input_stick_settings) */
-    float deadzone;   /* radial, 0 to 1: deflections at or below it read as rest, and those above rescale from 0 */
-    float saturation; /* above deadzone, to 1: deflections at or past it read as full */
-    uint8_t octagonal_gate; /* nonzero: the stick is held to the GameCube's octagonal gate */
-    int8_t origin_x;        /* the calibrated origin's offset from the 8-bit center: shifts the values the stick
-                               reaches, as a controller whose stick rested off-center did */
-    int8_t origin_y;
+    uint32_t struct_size SL_SIZE_INIT(sl_input_stick_settings); /**< in C: SL_SIZE(sl_input_stick_settings) */
+    float deadzone;   /**< radial, 0 to 1: deflections at or below it read as rest, and those above rescale from 0 */
+    float saturation; /**< above deadzone, to 1: deflections at or past it read as full */
+    uint8_t octagonal_gate; /**< nonzero: the stick is held to the GameCube's octagonal gate */
+    int8_t origin_x;        /**< the calibrated origin's offset from the 8-bit center: shifts the values the stick
+                                 reaches, as a controller whose stick rested off-center did */
+    int8_t origin_y;        /**< as origin_x, for y */
 } sl_input_stick_settings;
 
-/* A trigger's settings, in device space: travel from 0 released to 1 fully pressed. A port starts with its
-   profile's; the GameCube's are a deadzone of 0.03, a saturation of 0.95 and the click at full travel. */
+/** A trigger's settings, in device space: travel from 0 released to 1 fully pressed. A port starts with its
+    profile's; the GameCube's are a deadzone of 0.03, a saturation of 0.95 and the click at full travel. */
 typedef struct sl_input_trigger_settings {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_trigger_settings); /* in C: SL_SIZE(sl_input_trigger_settings) */
-    float deadzone;   /* 0 to 1: travel at or below it reads as released, and travel above it rescales from 0 */
-    float saturation; /* above deadzone, to 1: travel at or past it reads as full */
-    float click;      /* 0 to 1: the trigger's digital click is down while its rescaled travel is at or past this */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_trigger_settings); /**< in C: SL_SIZE(sl_input_trigger_settings) */
+    float deadzone;   /**< 0 to 1: travel at or below it reads as released, and travel above it rescales from 0 */
+    float saturation; /**< above deadzone, to 1: travel at or past it reads as full */
+    float click;      /**< 0 to 1: the trigger's digital click is down while its rescaled travel is at or past this */
 } sl_input_trigger_settings;
 
-/* Sets the port's stick `stick` (SL_INPUT_GC_STICK_* in the GameCube profile), effective at time_ns. The port keeps
-   it, whatever devices join or leave, until input stops. SL_ERROR_NOT_INITIALIZED while input is stopped;
-   SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, a NULL settings or one of an unknown
-   struct_size, a deadzone or saturation outside 0 to 1, or a saturation not above the deadzone. Main thread. */
+/** Sets the port's stick `stick` (SL_INPUT_GC_STICK_* in the GameCube profile), effective at time_ns. The port keeps
+    it, whatever devices join or leave, until input stops. SL_ERROR_NOT_INITIALIZED while input is stopped;
+    SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, a NULL settings or one of an unknown
+    struct_size, a deadzone or saturation outside 0 to 1, or a saturation not above the deadzone. Main thread. */
 SL_API sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,
                                          uint64_t time_ns);
-/* Writes the port's stick `stick` settings to *out, whose struct_size the caller sets. SL_ERROR_NOT_INITIALIZED
-   while input is stopped; SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, or a NULL
-   out or one of an unknown struct_size. Main thread. */
+/** Writes the port's stick `stick` settings to *out, whose struct_size the caller sets. SL_ERROR_NOT_INITIALIZED
+    while input is stopped; SL_ERROR_INVALID_ARGUMENT for a port out of range, a stick its profile lacks, or a NULL
+    out or one of an unknown struct_size. Main thread. */
 SL_API sl_result sl_input_port_get_stick(uint32_t port, uint32_t stick, sl_input_stick_settings* out);
-/* Sets the port's trigger `trigger` (SL_INPUT_GC_TRIGGER_* in the GameCube profile), effective at time_ns, as
-   sl_input_port_set_stick does a stick; SL_ERROR_INVALID_ARGUMENT also for a click outside 0 to 1. Main thread. */
+/** Sets the port's trigger `trigger` (SL_INPUT_GC_TRIGGER_* in the GameCube profile), effective at time_ns, as
+    sl_input_port_set_stick does a stick; SL_ERROR_INVALID_ARGUMENT also for a click outside 0 to 1. Main thread. */
 SL_API sl_result sl_input_port_set_trigger(uint32_t port, uint32_t trigger, const sl_input_trigger_settings* settings,
                                            uint64_t time_ns);
-/* Writes the port's trigger `trigger` settings to *out, as sl_input_port_get_stick does a stick's. Main thread. */
+/** Writes the port's trigger `trigger` settings to *out, as sl_input_port_get_stick does a stick's. Main thread. */
 SL_API sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_input_trigger_settings* out);
 
-/* The port's rumble strength, from 0 (off) to 1 (full, the default), which sl_input_settings_bind sets. Any
-   thread. */
+/** The port's rumble strength, from 0 (off) to 1 (full, the default), which sl_input_settings_bind sets; 0 for a
+    port out of range. Any thread. */
 SL_API float sl_input_port_get_rumble_strength(uint32_t port);
 
-/* Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
-   shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
-     sonar.input.rumble  int 0 to 100, default 100, applied at once
-   A value the settings file or the command line holds is adopted at registration. A restarted input starts every
-   port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
-   A call after one that failed finishes what it left, and the watch is never installed twice.
-   SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
-   (sl_settings_add_watch). Main thread. A change to the setting may come from any thread, which sets the
-   strengths. */
+/** Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
+    shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
+      sonar.input.rumble  int 0 to 100, default 100, applied at once
+    A value the settings file or the command line holds is adopted at registration. A restarted input starts every
+    port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
+    A call after one that failed finishes what it left, and the watch is never installed twice.
+    SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
+    (sl_settings_add_watch). Main thread. A change to the setting may come from any thread, which sets the
+    strengths. */
 SL_API sl_result sl_input_settings_bind(void);
 
 /* ---- Game side: partitions and reads ----------------------------------------------------------------------- */
 
-/* Begins a tick whose deadline is deadline_ns (TickClock's wall_ns): every event at or before it now belongs to
-   the tick view. The retrace view never falls behind it. A deadline earlier than the previous tick's counts as
-   equal to it. Game side.
+/** Begins a tick whose deadline is deadline_ns (TickClock's wall_ns): every event at or before it now belongs to
+    the tick view. The retrace view never falls behind it. A deadline earlier than the previous tick's counts as
+    equal to it. Does nothing while input is stopped.
 
-   The runtime begins every tick and retrace itself (Threads, above). These two are for loops it does not drive and
-   for tests; with the runtime running, calling them begins extra partitions. */
+    The runtime begins every tick and retrace itself (Threads, above). This call and sl_input_begin_retrace are for
+    loops it does not drive and for tests; with the runtime running, calling them begins extra partitions. Game
+    side. */
 SL_API void sl_input_begin_tick(uint64_t deadline_ns);
-/* Begins a retrace whose deadline is deadline_ns (RetraceClock::deadline): every event at or before it now
-   belongs to the retrace view. Once per retrace, before the game's retrace callbacks. Game side. */
+/** Begins a retrace whose deadline is deadline_ns (RetraceClock::deadline): every event at or before it now
+    belongs to the retrace view. Once per retrace, before the game's retrace callbacks. Does nothing while input is
+    stopped. The runtime begins retraces itself; this is for loops it does not drive and for tests. Game side. */
 SL_API void sl_input_begin_retrace(uint64_t deadline_ns);
 
-/* The port's state in a view. SL_ERROR_INVALID_ARGUMENT for a port out of range. Game side. */
+/** Writes the port's state in a view to *out. SL_ERROR_INVALID_ARGUMENT for a NULL out, a port out of range or an
+    unknown view; SL_ERROR_NOT_INITIALIZED, with *out zeroed, while input is stopped. Game side. */
 SL_API sl_result sl_input_read(uint32_t port, sl_input_view view, sl_input_state* out);
-/* The port as a GameCube pad. SL_ERROR_UNSUPPORTED, with *out zeroed, when the port has another profile. Game
-   side. */
+/** Writes the port as a GameCube pad to *out; while no device drives the port, every field, connected too, is zero.
+    SL_ERROR_UNSUPPORTED when the port has another profile; SL_ERROR_INVALID_ARGUMENT for a NULL out, a port out of
+    range or an unknown view; SL_ERROR_NOT_INITIALIZED while input is stopped. *out is zeroed on each failure but a
+    NULL out. Game side. */
 SL_API sl_result sl_input_gc_read(uint32_t port, sl_input_view view, sl_input_gc_pad* out);
-/* Nonzero while the port is connected in the view. Game side. */
+/** Nonzero while the port is connected in the view; 0 for a port out of range or an unknown view. Game side. */
 SL_API int sl_input_port_is_connected(uint32_t port, sl_input_view view);
 
 /* ---- Game side: rumble ------------------------------------------------------------------------------------- */
 
+/** A command for a port's motor, as the SDK's PADControlMotor takes it. */
 typedef enum sl_input_rumble_command {
-    SL_INPUT_RUMBLE_STOP = 0,     /* PAD_MOTOR_STOP */
-    SL_INPUT_RUMBLE_START = 1,    /* PAD_MOTOR_RUMBLE */
-    SL_INPUT_RUMBLE_HARD_STOP = 2 /* PAD_MOTOR_STOP_HARD */
+    SL_INPUT_RUMBLE_STOP = 0,     /**< PAD_MOTOR_STOP */
+    SL_INPUT_RUMBLE_START = 1,    /**< PAD_MOTOR_RUMBLE */
+    SL_INPUT_RUMBLE_HARD_STOP = 2 /**< PAD_MOTOR_STOP_HARD */
 } sl_input_rumble_command;
 
-/* Sets the port's motor. The latest command per port reaches the port's rumbling devices at the next
-   sl_input_update, scaled by the port's rumble strength. Any thread. */
+/** Sets the port's motor. The latest command per port reaches the port's rumbling devices at the next
+    sl_input_update, scaled by the port's rumble strength. SL_ERROR_INVALID_ARGUMENT for a port out of range or an
+    unknown command. Any thread. */
 SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command);
 
 /* ---- Game side: recording and replay ----------------------------------------------------------------------- */
 
-/* A recording holds the profile events and partitions the game side saw, and a start block: how the run started.
-   The block holds the program (sl_init_desc's app name, port version and package version, sl_get_version and the
-   build id), the packages fs has mounted, the calendar os started at, every registered TICK setting's value in
-   effect (settings.h), the port's own bytes, and, given a save store, every save it holds. At each tick boundary
-   the recording also holds the TICK settings whose value in effect that boundary changed, and those registered
-   since the boundary before. A replay publishes the same partitions and gives the settings back at the same
-   boundaries, whatever the devices and deadlines then. A port seeds a memory store with the recorded saves
-   (sl_input_replay_import_saves), so a replay saves where the record run saved without reading or changing the
-   player's.
-   The format is SLIR version 2 (src/core/input/replay.hpp); `sl-replay show` prints a recording. */
-
+/** How sl_input_record_start records: where the bytes go, and what the start block holds beyond what the library
+    knows (Recording, above). */
 typedef struct sl_input_record_desc {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_record_desc); /* in C: SL_SIZE(sl_input_record_desc) */
-    /* Receives the recording's bytes in order; returns nonzero on success. Called on the game side, and from the
-       runtime's tick boundary, which holds input's lock: it must not call input. Required. */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_record_desc); /**< in C: SL_SIZE(sl_input_record_desc) */
+    /** Receives the recording's bytes in order; returns nonzero on success. Called on the game side, and from the
+        runtime's tick boundary, which holds input's lock: it must not call input. Required. */
     int (*write)(void* user, const void* data, size_t size);
-    void* user;
-    /* The port's own bytes for the start block, copied at the start: what the port needs to start a replay as
-       the record run started, such as a random seed (sl_input_replay_info). Optional. */
+    void* user; /**< passed to write as its first argument */
+    /** The port's own bytes for the start block, copied at the start: what the port needs to start a replay as
+        the record run started, such as a random seed (sl_input_replay_info). Optional. */
     const void* port_data;
-    size_t port_data_size;
-    /* The store the game saves to: every save it holds at the start, as sl_save_export gives it, goes into the
-       start block. Id 0: none, and the recording carries no saves. Optional. */
+    size_t port_data_size; /**< port_data's size in bytes; 0: none */
+    /** The store the game saves to: every save it holds at the start, as sl_save_export gives it, goes into the
+        start block. Id 0: none, and the recording carries no saves. Optional. */
     sl_save_store saves;
 } sl_input_record_desc;
 
-/* Starts recording the partitions begun from now on, after the start block. SL_ERROR_BUSY while recording or
-   replaying, SL_ERROR_OUT_OF_MEMORY, or the save store's error when listing or exporting its saves failed; nothing
-   is written then. Game side. */
+/** Starts recording the partitions begun from now on, after the start block. SL_ERROR_INVALID_ARGUMENT for a NULL
+    desc or write, or a NULL port_data with a nonzero port_data_size; SL_ERROR_BUSY while recording or replaying,
+    SL_ERROR_OUT_OF_MEMORY, or the save store's error when listing or exporting its saves failed; nothing is written
+    then. Game side. */
 SL_API sl_result sl_input_record_start(const sl_input_record_desc* desc);
-/* Ends the recording. While the runtime runs, returns SL_OK and ends it at the next tick boundary, after that
-   boundary's settings, as a stop in a retrace callback needs (sl_input_record_get_state says when it has ended);
-   when the runtime stops first, it ends there, with no boundary's settings after the last. Otherwise ends it at
-   once and flushes it: SL_ERROR_IO when a write failed. SL_ERROR_NOT_FOUND when not recording. Game side. */
+/** Ends the recording. While the runtime runs, returns SL_OK and ends it at the next tick boundary, after that
+    boundary's settings, as a stop in a retrace callback needs (sl_input_record_get_state says when it has ended);
+    when the runtime stops first, it ends there, with no boundary's settings after the last. Otherwise ends it at
+    once and flushes it: SL_ERROR_IO when a write failed. SL_ERROR_NOT_FOUND when not recording. Game side. */
 SL_API sl_result sl_input_record_stop(void);
+/** Where the latest recording is, for sl_input_record_get_state. */
 typedef enum sl_input_record_state {
-    SL_INPUT_RECORD_NONE = 0, /* nothing recorded since sl_input_init, or input is stopped */
-    SL_INPUT_RECORD_RECORDING = 1,
-    SL_INPUT_RECORD_ENDING = 2, /* stopped, and ending at the next tick boundary */
-    SL_INPUT_RECORD_DONE = 3,   /* the last recording ended with every write done */
-    SL_INPUT_RECORD_FAILED = 4  /* the last recording ended and a write failed */
+    SL_INPUT_RECORD_NONE = 0,      /**< nothing recorded since sl_input_init, or input is stopped */
+    SL_INPUT_RECORD_RECORDING = 1, /**< started and not stopped */
+    SL_INPUT_RECORD_ENDING = 2,    /**< stopped, and ending at the next tick boundary */
+    SL_INPUT_RECORD_DONE = 3,      /**< the last recording ended with every write done */
+    SL_INPUT_RECORD_FAILED = 4     /**< the last recording ended and a write failed */
 } sl_input_record_state;
 
-/* Where the latest recording is. Any thread. */
+/** Where the latest recording is. Any thread. */
 SL_API sl_input_record_state sl_input_record_get_state(void);
 
+/** Size of sl_input_replay_info's names, in bytes, including the terminating NUL. */
 #define SL_INPUT_REPLAY_NAME_SIZE 64
+/** Most bytes of a build id, the size of sl_input_replay_info.build_id. */
 #define SL_INPUT_REPLAY_BUILD_ID_SIZE 32
 
-/* What a recording says about its start, from its bytes alone. */
+/** What a recording says about its start, from its bytes alone. */
 typedef struct sl_input_replay_info {
-    uint32_t struct_size SL_SIZE_INIT(sl_input_replay_info); /* in C: SL_SIZE(sl_input_replay_info) */
-    uint32_t version;
-    uint32_t port_count;
-    int32_t has_program;                 /* the fields to build_id_size are zero without */
-    uint32_t library_version;            /* sl_get_version of the library that recorded it */
-    char app[SL_INPUT_REPLAY_NAME_SIZE]; /* NUL-terminated */
+    uint32_t struct_size SL_SIZE_INIT(sl_input_replay_info); /**< in C: SL_SIZE(sl_input_replay_info) */
+    uint32_t version;                                        /**< the recording format's version */
+    uint32_t port_count;                                     /**< the ports recorded */
+    int32_t has_program;                 /**< the fields to build_id_size are zero without */
+    uint32_t library_version;            /**< sl_get_version of the library that recorded it */
+    char app[SL_INPUT_REPLAY_NAME_SIZE]; /**< NUL-terminated */
+    /** The port's version, from sl_init_desc; NUL-terminated. */
     char port_version[SL_INPUT_REPLAY_NAME_SIZE];
+    /** The package version, from sl_init_desc; NUL-terminated. */
     char package_version[SL_INPUT_REPLAY_NAME_SIZE];
+    /** The build id of the program that recorded it, build_id_size bytes. */
     uint8_t build_id[SL_INPUT_REPLAY_BUILD_ID_SIZE];
-    uint32_t build_id_size; /* 0 when the build had none */
-    int32_t has_calendar;
-    sl_os_calendar calendar; /* the calendar os started at */
-    const void* port_data;   /* into the recording's bytes, NULL without */
-    size_t port_data_size;
-    int32_t has_saves;   /* the recording carries a save store's saves, perhaps none */
-    uint32_t save_count; /* 0 without */
+    uint32_t build_id_size;  /**< 0 when the build had none */
+    int32_t has_calendar;    /**< nonzero when the recording holds the calendar; calendar is zero without */
+    sl_os_calendar calendar; /**< the calendar os started at */
+    const void* port_data;   /**< into the recording's bytes, NULL without */
+    size_t port_data_size;   /**< port_data's size in bytes; 0 without */
+    int32_t has_saves;       /**< the recording carries a save store's saves, perhaps none */
+    uint32_t save_count;     /**< 0 without */
 } sl_input_replay_info;
 
-/* Reads a recording's header and start block into *out, for a port to start a replay as the record run started:
-   os at the recorded calendar, and the port's own data. SL_ERROR_INVALID_ARGUMENT for a NULL out or bytes that are
-   not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read. Its records are checked by
-   sl_input_replay_start. Any thread, with or without sl_input_init. */
+/** Reads a recording's header and start block into *out, for a port to start a replay as the record run started:
+    os at the recorded calendar, and the port's own data. SL_ERROR_INVALID_ARGUMENT for a NULL out or bytes that are
+    not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read; *out is zeroed on either. Its
+    records are checked by sl_input_replay_start. Any thread, with or without sl_input_init. */
 SL_API sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out);
 
-/* Writes each save a recording carries into `store` with sl_save_import, in the recorded order, so a replay's
-   store starts as the record run's did. Meant for an empty memory store (SL_SAVE_STORE_MEMORY), never the
-   player's. SL_ERROR_NOT_FOUND when the recording carries no saves, SL_ERROR_INVALID_ARGUMENT for bytes that are
-   not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read, or the store's error for a save
-   it refuses, after the saves before it. Any thread, with or without sl_input_init. */
+/** Writes each save a recording carries into `store` with sl_save_import, in the recorded order, so a replay's
+    store starts as the record run's did. Meant for an empty memory store (SL_SAVE_STORE_MEMORY), never the
+    player's. SL_ERROR_NOT_FOUND when the recording carries no saves, SL_ERROR_INVALID_ARGUMENT for bytes that are
+    not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read, SL_ERROR_OUT_OF_MEMORY when
+    memory runs out, or the store's error for a save it refuses, after the saves before it. Any thread, with or
+    without sl_input_init. */
 SL_API sl_result sl_input_replay_import_saves(const void* data, size_t size, sl_save_store store);
 
-/* Replays a recording: from now on, each tick and each retrace begun publishes the next recorded partition of
-   its kind, whatever the deadline, and live input waits behind it. The data must stay valid until the replay
-   ends. Ends by itself at the first tick begun after the last recorded tick, which reads live input again.
+/** Replays a recording: from now on, each tick and each retrace begun publishes the next recorded partition of
+    its kind, whatever the deadline, and live input waits behind it. The data must stay valid until the replay
+    ends. Ends by itself at the first tick begun after the last recorded tick, which reads live input again.
 
-   Settings. The recorded settings go to the settings store's replay layer (settings.h): those of the start at
-   once before the runtime starts, else at the next tick boundary, and each tick's at its boundary, before
-   settings_apply. While the replay runs, a TICK setting the recording doesn't name holds its default, and the
-   player's own changes to TICK settings are stored but wait. The layer ends at the first boundary after the
-   replay's end, or at once when the replay is stopped with the runtime stopped.
+    Settings. The recorded settings go to the settings store's replay layer (settings.h): those of the start at
+    once before the runtime starts, else at the next tick boundary, and each tick's at its boundary, before
+    settings_apply. While the replay runs, a TICK setting the recording doesn't name holds its default, and the
+    player's own changes to TICK settings are stored but wait. The layer ends at the first boundary after the
+    replay's end, or at once when the replay is stopped with the runtime stopped.
 
-   SL_ERROR_INVALID_ARGUMENT for data that is not a recording, SL_ERROR_UNSUPPORTED for another version or port
-   count, SL_ERROR_VERSION_MISMATCH when a recorded package is not mounted under its name with the same importer,
-   version and tables hash, SL_ERROR_BUSY while recording or replaying or with a device script loaded
-   (sonar/dev/input_script.h). Logs a warning when the recording names another program. Game side, or the main thread
-   before the runtime starts. */
+    SL_ERROR_INVALID_ARGUMENT for data that is not a recording, SL_ERROR_UNSUPPORTED for another version or port
+    count, SL_ERROR_VERSION_MISMATCH when a recorded package is not mounted under its name with the same importer,
+    version and tables hash, SL_ERROR_BUSY while recording or replaying or with a device script loaded
+    (sonar/dev/input_script.h), SL_ERROR_OUT_OF_MEMORY when memory runs out. Logs a warning when the recording names
+    another program. Game side, or the main thread before the runtime starts. */
 SL_API sl_result sl_input_replay_start(const void* data, size_t size);
-/* Ends a replay early. Game side, or the main thread while the runtime is stopped. */
+/** Ends a replay early; does nothing while not replaying. Game side, or the main thread while the runtime is
+    stopped. */
 SL_API void sl_input_replay_stop(void);
-/* Nonzero while replaying. Game side. */
+/** Nonzero while replaying. Game side. */
 SL_API int sl_input_replay_is_active(void);
 
 SL_EXTERN_C_END

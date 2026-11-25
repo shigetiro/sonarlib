@@ -162,8 +162,8 @@ struct PipelineKey {
     // pixel, of the main target; 0: none.
     uint8_t shadows = 0;
     uint8_t spare = 0;
-    // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline,
-    // the only kind the pipeline list holds.
+    // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline.
+    // The pipeline list holds both kinds.
     uint16_t specialization = 0;
 
     bool operator==(const PipelineKey&) const = default;

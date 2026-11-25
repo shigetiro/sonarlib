@@ -1,0 +1,710 @@
+# Rendering
+
+The render module, `sonar/render.h`, is sonarlib's own renderer. Each tick, the game thread records a frame: views,
+transforms, lights and draws of meshes, materials and textures made earlier. The main thread presents the two latest
+frames, blended at the moment the image is shown, and the GPU sink draws them into the main target that every window
+shows. This page explains how a port starts the module, records frames, describes GX's materials and copies, places
+the game's 2D on any shape of window, and replaces textures. It is for anyone who writes a port's seam files or a kit.
+The `sonar.video.*` settings that change how the picture is drawn have their own page,
+[Video settings](video-settings.md), and how frames blend between ticks is in
+[Ticks, frames and interpolation](time-and-frames.md#interpolation).
+
+## Seams, kits and the renderer
+
+A port replaces the game's rendering where the game meets the hardware, at two kinds of seam:
+
+- **Kits** replace the hardware-facing functions of the game's middleware, such as emu64's display-list processor or
+  JSystem's J2D ([Kits and formats](kits-and-formats.md)).
+- **Seam files** replace the game's own files that call GX directly: the port substitutes files of its own, which
+  describe the same drawing to this module.
+
+Both call this module, directly or through a kit. sonarlib is a native library, not a layer that translates, emulates
+or interprets GX: what the game's GX state means is described once, as the module's own resources.
+
+- **Models.** A kit compiles what its middleware draws from, its display lists, shapes and model trees, into models,
+  textures and materials once, and each tick records instances of them ([Models and instances](#models-and-instances)).
+  The executable's own data and the lists the game builds are compiled when first used and found again by content.
+- **Lists the game builds** while it runs are data. A kit decodes them with the stateless decoder in `formats/gx`
+  and records what they ask for as this module's own operation, an EFB copy as a copy ([Copies](#copies)). They are
+  never replayed as console commands.
+- **Materials.** Each GX material, its TEV stages and pixel state, becomes a classic material that the GPU sink
+  compiles into shaders of its own ([Classic materials](#classic-materials)).
+
+## Fidelity tiers
+
+The renderer sorts what it can do into three tiers. None of them changes what the game simulates: a frame records the
+same views, transforms and draws in every tier, its hash is the same, and a recording holds no video setting.
+
+| Tier | What it promises | In the renderer | Default |
+|---|---|---|---|
+| Exact | The console's pixels | Classic materials computed in GX's 8-bit steps, as Dolphin computes them | On with no window bound; off once a window is bound to the video settings |
+| Presentation | The game's picture, drawn for the host | Classic materials in floats, interpolation, render scale, widescreen, the UI scale, multisampling, supersampling and the post chain | Floats and interpolation on, the rest at the game's size and look |
+| Liberty | A changed look the player asks for | Bloom, ambient occlusion, per-pixel lighting, made normals, added lights and shadows | All off |
+
+The Exact and Presentation tiers differ only in `sonar.video.exact_materials`: in floats, colors differ from GX's by
+a level or two, and an alpha-tested edge can move by a pixel. A material with an indirect lookup, a compare operation,
+a depth texture, or a coordinate that wraps or adds the previous stage's is computed in GX's steps in both.
+
+## The render module
+
+### Starting it
+
+The render module starts after `sl_init` and the window system, and before the windows are made, so the GPU device
+shares the window system's video driver and every window presents through it from the start:
+
+```c
+sl_render_desc rd = {SL_SIZE(sl_render_desc)};
+rd.sink = SL_RENDER_SINK_GPU;
+rd.width = 640;                    /* the game's framebuffer, in logical pixels */
+rd.height = 480;
+rd.flags = SL_RENDER_HASH_FRAMES;  /* optional: hash every frame */
+sl_result r = sl_render_init(&rd);
+```
+
+A zeroed field takes its documented default. `sl_render_shutdown` stops the module and destroys every resource still
+alive; `sl_shutdown` calls it too. Both run on the main thread while no other render call runs.
+
+`sl_render_desc` also sets the render scale, the display's aspect ratio, the sample count and the post chain. These
+hold only until a window bound to the video settings has its first frame: the target then follows that window
+([Binding a window](video-settings.md#binding-a-window)). A port with a window sets them through the settings, and the
+fields serve hosts without one.
+
+### Sinks and backends
+
+| Sink | What it does |
+|---|---|
+| `SL_RENDER_SINK_NULL` | No GPU. It checks each submitted frame's handles and structure, logs and counts what is wrong, and can hash each frame. For tests and headless runs. |
+| `SL_RENDER_SINK_GPU` | Checks and hashes frames the same way, and draws each presented frame into the main target. Every window shows that target, scaled to fit with black bars. With no window it draws all the same, for captures. |
+
+The GPU sink has one backend, SDL_GPU (`SL_GPU_BACKEND_AUTO` or `SL_GPU_BACKEND_SDLGPU`), which drives Vulkan,
+Direct3D 12 or Metal. Only its Vulkan driver is tested. There is no OpenGL backend yet: `SL_GPU_BACKEND_GL` makes
+`sl_render_init` return `SL_ERROR_UNSUPPORTED`. See [Backend support](#backend-support).
+
+### Features
+
+`sl_render_get_features` returns what the running sink can draw beyond the game's own frames, as
+`SL_RENDER_FEATURE_*` bits: native materials, added lights, shadows, multisampling, the post chain, bloom, ambient
+occlusion and dynamic resolution. The null sink returns 0. A video setting that needs a missing feature stays stored,
+but the overlay shows it as unavailable and says why
+([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).
+
+### Threads
+
+The game thread makes and releases resources and records frames: every call from `sl_mesh_create` to
+`sl_frame_submit`. The main thread presents with `sl_render_present`. The two threads meet only when a frame is
+submitted, and neither waits for the other's work. In callback mode one thread plays both roles
+([Loop modes](time-and-frames.md#loop-modes)).
+
+A thread that makes several render calls in a row while another thread may shut the module down can hold it with
+`sl_render_hold_begin` and `sl_render_hold_end`, so the shutdown waits until the hold ends.
+
+### Capacities and overflows
+
+Every frame slot is allocated at `sl_render_init`, so recording allocates nothing. The descriptor sets the limits:
+
+| Field | Default | Counts |
+|---|---|---|
+| `max_meshes`, `max_materials`, `max_textures`, `max_models` | 4096 each | Resources alive or awaiting release |
+| `max_views` | 16 | Views a frame |
+| `max_draws` | 4096 | Draws a frame, an instance's draws included |
+| `max_xforms` | 4096 | Transforms a frame |
+| `max_xform_refs`, `max_texture_refs`, `max_light_refs` | 2 × draws, draws, 2 × draws | Handles all draws name together |
+| `max_lights` | 256 | Lights a frame |
+| `max_copies` | 64 | Copies a frame |
+| `max_frame_meshes`, `max_frame_mesh_bytes` | 256, 1 MiB | Meshes a frame owns, and their data |
+| `max_snaps` | 256 | Snap and forget calls a frame |
+| `max_owner_depth` | 16 | Nested owners |
+| `max_pipelines`, `max_samplers`, `max_specializations` | 1024, 256, 1024 | The GPU sink's tables |
+
+A full frame drops the call instead of growing: the call returns `SL_ERROR_BUSY` or a zero handle, and
+`sl_render_get_stats` counts it in `overflows`. A draw whose pipeline or sampler finds the GPU sink's table full is
+skipped, and a material past `max_specializations` keeps the general shader; each is logged once.
+
+`frames_in_flight` sets how many presents the GPU may still be working on when the next starts, 1 to 3. Fewer show
+each frame sooner after its input; more keep a busy GPU fed. 0 keeps SDL_GPU's own, 2.
+
+## Recording a frame
+
+A frame is the picture of one tick. The game thread begins it, adds views, transforms and draws in any order, and
+submits it; the presenter blends it with the frame before at each image ([Presentation and
+pacing](time-and-frames.md#presentation-and-pacing)):
+
+```c
+sl_frame* frame = sl_frame_begin();
+
+sl_view_desc vd = {SL_SIZE(sl_view_desc)};
+vd.target = SL_TARGET_MAIN;
+vd.camera.view = camera;            /* the game's view Mtx */
+vd.camera.projection = projection;  /* see Views and targets */
+vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+vd.clear_depth = 1.0f;
+vd.anchor = SL_ANCHOR_STRETCH;      /* a scene: it sees further on a wider display */
+sl_view view = sl_frame_view(frame, &vd);
+
+sl_owner_begin(frame, (uint64_t)(uintptr_t)actor);
+sl_xform xf = sl_xform_set(frame, 0, &actor_world, 0);  /* id 0 in an owner: SL_ID(actor, 0) */
+sl_owner_end(frame);
+
+sl_draw_desc dd = {SL_SIZE(sl_draw_desc)};
+dd.mesh = actor_mesh;
+dd.material = actor_material;
+dd.xforms = &xf;
+dd.xform_count = 1;
+dd.color = (sl_vec4){1.0f, 1.0f, 1.0f, 1.0f};
+sl_frame_draw(frame, view, &dd);
+
+sl_frame_submit(frame);  /* the frame pointer is invalid afterwards */
+```
+
+On the main thread, `sl_render_present(alpha)` takes the two latest submitted frames, blends them at alpha and draws
+the result. It returns `SL_ERROR_NOT_FOUND` until the first frame is submitted. After a load or a stall, when a tick
+has begun since the latest submit, it holds that frame at alpha 1 until another arrives.
+
+### Views and targets
+
+A view is a camera, a viewport and a scissor on a target. Its draws are drawn in the order recorded, and its copies
+run after them.
+
+- **Targets.** `SL_TARGET_MAIN` is the main target, drawn at the render scale. `SL_TARGET_LAYER` is the 2D layer
+  ([The 2D layer](#the-2d-layer)).
+- **The camera.** `sl_camera` holds the view matrix, an `sl_mat34` in the GameCube `Mtx` layout, and the projection,
+  an `sl_mat44` laid out as `Mtx44`. Clip space has y up and depth from 0 near to w far. GX's projection gives depth
+  from -w to 0, so a port adds the projection's row 3 to its row 2 before it records the camera.
+- **Viewports and scissors** are in logical pixels of the target, from its top-left corner, as GX's are. A viewport
+  of zero width or height is the whole target; a scissor of zero width is none.
+- **Clears.** `SL_VIEW_CLEAR_COLOR` and `SL_VIEW_CLEAR_DEPTH` clear before the view's draws, inside its viewport and
+  scissor. Set `clear_depth` to 1 for an ordinary clear: 0 clears to the near plane. Each present starts from a black
+  target at far depth, so the first view need not clear.
+- **Identity.** A view's `id` matches it with the previous frame's view to blend the camera. With 0, a view matches
+  the view at its place among the frame's views when both are alike: the same target, both orthographic or both not,
+  and both 2D or neither. A port that adds or drops views from frame to frame gives them ids.
+- **The anchor** and `SL_VIEW_2D` say where the view goes on a display wider than the game's
+  ([Widescreen and anchors](#widescreen-and-anchors)).
+
+### Transforms and identity
+
+`sl_xform_set(frame, id, world, flags)` records a world matrix for this frame and returns a handle for its draws. The
+64-bit id matches it with the same transform in the previous frame so the presenter can blend the two. Inside
+`sl_owner_begin` and `sl_owner_end`, an id of 0 takes `SL_ID(owner, n)`, counting the owner's transforms from 0.
+`SL_XFORM_LERP` blends a matrix element by element, for shear and texture matrices, and `SL_XFORM_SNAP` shows this
+frame's matrix unblended.
+
+`sl_xform_set_joint` records a joint that blends relative to its root, so a limb follows a fast turn of the body.
+`sl_xform_set_normal` sets GX's normal matrix for a transform, for lighting.
+
+Snaps (`sl_xform_snap`, `sl_owner_snap`, `sl_view_snap` for a camera cut, `sl_frame_snap_all` for a scene load) and
+`sl_owner_forget`, for an object destroyed, are explained in [Identity](time-and-frames.md#identity),
+[Snapping](time-and-frames.md#snapping) and [Hierarchies](time-and-frames.md#hierarchies).
+
+### Draws
+
+`sl_frame_draw(frame, view, &desc)` draws a range of a mesh in a material:
+
+- **Transforms.** One for a rigid mesh; one for each joint of a mesh with joints, whose vertices name their joint.
+- **Textures.** Up to `SL_DRAW_MAX_TEXTURES` bindings, each a texture and an `sl_sampler_desc`. An empty slot reads as
+  white in a combiner.
+- **Color.** Without a combiner the fragment is the vertex color times `color`, times texture 0 where the draw binds
+  it and the mesh has coordinates. A combiner material ignores `color` and reads `combiner_params` instead.
+- **Combiner values.** `combiner_params`, `texture_xforms` (the coordinate generators' matrices, recorded as
+  transforms of the frame so they blend) and `lights` ([Classic materials](#classic-materials)).
+- **Class and flags.** `cls` and the `SL_DRAW_*` flags tell the enhancements what a draw is
+  ([Draw classes and rule files](#draw-classes-and-rule-files)).
+- **Anchor.** In a stretched view, where the draw goes on a wider display.
+
+`SL_DRAW_ORDER_INDEPENDENT` marks a draw that may be drawn in any order among the order-independent draws recorded next
+to it in its view, such as opaque draws that test and write depth. The GPU sink draws such a run's draws that differ
+only in their transforms and anchor as instances of one draw.
+
+The arrays a draw names are copied. Meshes, materials, textures and ranges are checked when the frame is submitted,
+where a problem is logged and counted (`sl_render_get_stats`' `problems`) and the draw skipped.
+
+### Lights
+
+`sl_frame_light` adds a light, GX's `GXLightObj`: a transform of the frame places it and points it along the
+transform's z axis, so it blends, snaps and cuts as that transform does. Its color and its angle and distance
+attenuation are the current frame's. A draw names up to `SL_COMBINER_MAX_LIGHTS` (8) lights in `lights`, and its
+material's lighting channels pick from them.
+
+### Models and instances
+
+A model is meshes and sections made once, of which each frame records instances: how a kit draws what it compiled from
+its middleware's data, one call for a whole model. `sl_model_create` takes the meshes, one section per draw (mesh,
+range, material, textures, joint map, color, combiner values, class and flags) and the number of joints each instance
+gives. `sl_frame_instance` records one draw per section, in section order. An `sl_instance_section` array can change any
+section for that instance: skip it, or give its own material, color, combiner values, textures, texture matrices, lights
+or a frame mesh. An instance's `id`, or `SL_ID(owner, n)` inside an owner, matches each of its draws with the previous
+frame's draw of the same instance and section, whatever order instances are recorded in.
+
+### Frame meshes and particles
+
+Geometry the game writes every tick, such as trails, weather or debug lines, goes into the frame instead of a mesh:
+`sl_frame_mesh(frame, id, &desc)` copies the vertices and indices and returns a handle for this frame only. The
+presenter blends its vertices with the previous frame's mesh of the same id and layout. A frame mesh cannot have
+joints.
+
+`sl_frame_particles(frame, id, particles, count)` adds a particle set: one camera-facing quad for each `sl_particle`,
+with its own id, position, rotation, size and color. Each particle blends with the one of the same id in the previous
+frame's set of the same id, and one without a match appears unblended.
+
+### Checks and hashes
+
+With `SL_RENDER_HASH_FRAMES`, `sl_render_frame_hash` gives the hash of the frame submitted last: its values in a
+defined order, the same on every host and at every render scale. Owners given as integers keep it stable from run to
+run; pointer owners do not. `sl_render_get_stats` counts frames, problems, overflows and what the GPU sink did.
+
+## Resources
+
+Resources are made and released on the game thread. Each create call returns a zero handle on failure, and the data
+it reads is copied, so the caller may free it after the call.
+
+### Meshes
+
+`sl_mesh_create` takes vertices described by up to `SL_MESH_MAX_ATTRIBUTES` attributes, each a semantic, a format and
+an offset, with optional 16- or 32-bit indices:
+
+```c
+const sl_vertex_attribute attrs[] = {
+    {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+    {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12},
+    {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 16},
+};
+sl_mesh_desc md = {SL_SIZE(sl_mesh_desc)};
+md.vertex_count = count;
+md.vertex_stride = 24;
+md.attributes = attrs;
+md.attribute_count = 3;
+md.index_format = SL_INDEX_NONE;
+md.primitive = SL_PRIMITIVE_TRIANGLES;
+md.vertices = vertices;
+sl_mesh mesh = sl_mesh_create(&md);
+```
+
+The semantics are GX's: a position, a normal, colors 0 and 1, texture coordinates 0 to 7, a binormal, a tangent, and
+joints (`SL_VERTEX_JOINTS`, `SL_VERTEX_UINT8X4`, the first byte naming the vertex's transform) for a skinned triangle
+mesh. Weights are accepted and ignored. Primitives are triangles, lines and points; lines and points are one pixel of
+the main target wide at any render scale. A port that draws GX's line widths draws them as triangles.
+
+### Textures
+
+`sl_texture_create` takes a 2D texture of 1 to 16384 texels a side, with every level packed after the largest. The
+formats are `SL_TEXTURE_RGBA8`, `R8`, `RG8`, `RGB565`, `BC1`, `BC2`, `BC3` and `BC7`; the first five equal the
+targets of the GX texture decoders, so their output goes in as it is. A device that cannot sample BC2, BC3 or BC7 draws
+the texture untextured and logs it. `SL_TEXTURE_COPY_TARGET` makes a texture that copies write
+([Copies](#copies)). `pack` names a replacement from a texture pack ([Texture replacement](#texture-replacement)).
+
+### Samplers
+
+An `sl_sampler_desc` is a description in each texture binding, not an object: wrap modes (repeat, clamp, mirror),
+minifying, magnifying and level filters, a level range and a LOD bias. The GPU sink keeps one device sampler for each
+distinct description. The texture detail settings act on these samplers
+([Shaders and textures](video-settings.md#shaders-and-textures)).
+
+### Materials
+
+`sl_material_create` takes the state a draw needs besides its textures and values:
+
+- **Blend.** `SL_BLEND_OPAQUE`, `ALPHA`, `ADD`, `MULTIPLY`, or `SL_BLEND_CUSTOM` with a `blend_equation` of factors
+  and operations. `SL_BLEND_OP_SUBTRACT` subtracts as GX's subtract mode does.
+- **Cull.** `SL_CULL_BACK`, `FRONT` or `NONE`. Front faces wind counter-clockwise in clip space with y up.
+- **Depth.** `depth_compare` (less or equal by default), the `SL_MATERIAL_NO_DEPTH_TEST` and `NO_DEPTH_WRITE` flags,
+  and `depth_offset`, added to clip z times w.
+- **Color writes.** `SL_MATERIAL_NO_COLOR_WRITE` and `NO_ALPHA_WRITE`.
+- **Alpha cutoff.** Fragments below it are discarded; on a multisampled target the edge it cuts is smoothed.
+- **The combiner.** NULL for the fixed function described at [Draws](#draws), or a classic material's combiner.
+
+A kit whose middleware builds materials while it runs uses an `sl_material_cache`: `sl_material_cache_get` makes one
+material for each distinct description, and `sl_material_cache_advance`, once a frame, releases those not found for 30
+frames.
+
+### Releasing
+
+`sl_mesh_release`, `sl_texture_release`, `sl_material_release` and `sl_model_release` take effect for frames recorded
+after the call. The resource is destroyed once no queued or presented frame can refer to it, never during the call.
+
+## Classic materials
+
+A classic material is a combiner: GX's TEV, with its coordinate generators, lighting channels, indirect lookups, alpha
+test, fog and pixel-engine state, described as data in `sl_combiner_desc` (`sonar/render/combiner.h`). Every value is
+numbered as the GX API numbers it, with `SL_` in place of `GX_`: `SL_CC_CPREV` is `GX_CC_CPREV`, `SL_TEVPREV` is
+`GX_TEVPREV`. A seam file fills it from the GX calls of the code it replaces, once for each material it draws with,
+and a kit from what its middleware's data says.
+
+### From GX calls to a combiner
+
+| GX | `sl_combiner_desc` or the draw |
+|---|---|
+| `GXSetNumTevStages` | `stage_count`, 1 to 16 |
+| `GXSetTevColorIn`, `GXSetTevAlphaIn` | each stage's `color` and `alpha` units: `a`, `b`, `c` and `d` |
+| `GXSetTevColorOp`, `GXSetTevAlphaOp` | the unit's `op`, `bias`, `scale`, `clamp` and `dest` |
+| `GXSetTevOrder` | the stage's `texture`, `texcoord` and `channel` |
+| `GXSetTevKColorSel`, `GXSetTevKAlphaSel` | the stage's `konst_color` and `konst_alpha` |
+| `GXSetTevSwapMode`, `GXSetTevSwapModeTable` | the stage's `ras_swap` and `tex_swap`; the combiner's `swap` |
+| `GXSetTevIndirect` | the stage's `indirect` |
+| `GXSetNumIndStages`, `GXSetIndTexOrder`, `GXSetIndTexCoordScale` | `indirect_count` and `indirects` |
+| `GXSetAlphaCompare` | `alpha_test`, `alpha_comp`, `alpha_ref` and `alpha_op` |
+| `GXSetFog`, `GXSetFogRangeAdj` | `fog` and `fog_range`; the fog values in `sl_combiner_params` |
+| `GXSetNumTexGens`, `GXSetTexCoordGen2` | `texgen_count` and `texgens`; the matrices in the draw's `texture_xforms` |
+| `GXSetNumChans`, `GXSetChanCtrl` | `channel_count` and `lighting` |
+| `GXSetZTexture` | `depth_texture` and `depth_format`; `depth_bias` in `sl_combiner_params` |
+| `GXSetZCompLoc` | `early_depth` |
+| `GXSetDstAlpha` | `constant_alpha` and `constant_alpha_value` |
+| `GXSetPixelFmt`, `GXSetDither` | `output`: RGBA8, RGBA6, or RGBA6 dithered |
+| `GXSetBlendMode` logic ops | `write`; the blend itself is the material's `blend` |
+| `GXSetTevColor`, `GXSetTevColorS10`, `GXSetTevKColor` | `registers` and `konst` in `sl_combiner_params` |
+| `GXSetChanAmbColor`, `GXSetChanMatColor` | `ambient` and `material` in `sl_combiner_params` |
+| `GXSetIndTexMtx` | `ind_matrix` and `ind_scale_exp` in `sl_combiner_params` |
+| `GXSetTexCoordScaleManually` | `texcoord_size` in `sl_combiner_params`; 0 takes the texture's size |
+| `GXInitLightObj`, `GXLoadLightObjImm` | `sl_frame_light`, named in the draw's `lights` |
+
+The combiner belongs to the material and is copied at `sl_material_create`. The values GX sets per draw, registers,
+konst colors, channel colors, fog values and indirect matrices, belong to the draw's `sl_combiner_params`, so one
+material serves every draw that differs only in them.
+
+### How the GPU sink draws it
+
+Each classic material compiles into native shaders of its own, which do that material's work and nothing else: the
+library writes their SPIR-V itself, one shader for each distinct material, and the driver compiles them in the
+background. By design a material is never interpreted on the GPU.
+
+As built there is one exception, a transitional fallback rather than a feature: a general shader that runs any
+material's stages at every pixel, in GX's integer steps, still draws a material
+
+- while the material's own shaders are being made in the background;
+- where they cannot be made, as when the sink's table of them is full;
+- every material while `sonar.video.specialized_shaders` is off, and with no window bound until the development call
+  `sl_render_set_specialized_shaders` turns them on, since the module starts with them off;
+- every material on Direct3D 12 and Metal, for which the library has no shader writer yet.
+
+The general shader is an interpreter, which goes against the library's design. It is planned for removal, together
+with the `specialized_shaders` setting, once those writers exist; from then on a material waits for its own shaders.
+A port must not rely on it. It draws the same picture as the native shaders in GX's steps, for more GPU time.
+
+`sonar.video.exact_materials` chooses what the native shaders compute: on, GX's 8-bit steps, byte for byte what the
+general shader draws (the Exact tier); off, floats from 0 to 1 (the Presentation tier). With no window bound the module
+starts in GX's steps.
+
+The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slpc` in the user cache folder
+(`sl_render_desc.pipeline_cache`), and makes the listed ones again at the next start, the native ones in the
+background, so later runs draw with native shaders from their first frames.
+
+### Lighting
+
+A combiner's lighting channels light each vertex as GX does: the ambient and material colors from the draw's values or
+the vertex color, the draw's lights picked by bit, GX's diffuse and attenuation functions, all in view space through
+the draw's transform and normal matrix. Coordinate generators run per vertex too: matrix generators from a position,
+normal, color, binormal, tangent or texture coordinate, emboss (GX's bump mapping) toward a light, and color
+generators. Particles are never lit and take no generators.
+
+### GX data in kits
+
+A kit meets GX state as data: the display lists and register writes its middleware, or the game, builds. The
+`formats/gx` module decodes that data and keeps no state of its own:
+
+- `sl_gx_dl_decode` reads a display list's commands into vertices and register writes;
+- `sl_gx_register_bp_write` and `sl_gx_register_xf_write` apply those writes to a plain register state;
+- `sl_gx_material_decode` and `sl_gx_material_params_decode` turn that state into a material and its per-draw
+  values, laid out as the combiner's;
+- `sl_gx_copy_decode` turns a copy's registers into an `sl_copy_desc`;
+- `sl_gx_texture_cache_get` makes textures from GX texture data, and `sl_gx_sampler` maps GX's sampling to an
+  `sl_sampler_desc`.
+
+The kit makes the module's resources from what it decodes, and records what a list asks for as the module's own
+operations; nothing goes to the GPU as console commands. [Kits and formats](kits-and-formats.md) describes the module.
+
+## Copies
+
+GameCube games copy the framebuffer into textures for reflections, heat haze, blur, shadows that pack depth into color,
+and screen transitions. `sl_frame_copy` records such a copy, as `GXCopyTex` makes one:
+
+```c
+sl_texture_desc td = {SL_SIZE(sl_texture_desc)};
+td.width = 320;
+td.height = 240;
+td.format = SL_TEXTURE_RGBA8;           /* a copy target is RGBA8 of one level */
+td.flags = SL_TEXTURE_COPY_TARGET;      /* data may be NULL: it starts at zero */
+sl_texture blur = sl_texture_create(&td);
+
+sl_copy_desc cd = {SL_SIZE(sl_copy_desc)};
+cd.view = view;                         /* runs after this view's draws */
+cd.source = (sl_rect){0, 0, 640, 480};  /* logical pixels */
+cd.texture = blur;
+cd.format = SL_COPY_RGB565;
+cd.flags = SL_COPY_FLAG_HALF;           /* 2 x 2 box average */
+sl_frame_copy(frame, &cd);
+```
+
+A view's copies run in the order added, after all its draws; a later draw in the frame, or a draw in a later frame,
+samples the texture. The copy works as Dolphin's copy shader does, in integers:
+
+- **Formats.** GX's copy formats, with the values the copy register gives them: `SL_COPY_R4` to `SL_COPY_GB8` and
+  `SL_COPY_XFB`. Each writes RGBA8 texels holding what a texture of that format samples.
+- **Depth.** `SL_COPY_FLAG_DEPTH` copies the 24-bit depth as three bytes, so Z8 is an R8 copy of the depth and Z16 an
+  RG8 one.
+- **Conversions.** Halving, the vertical filter's three rows in 64ths, gamma, GX's YUV intensity conversion, and
+  reading alpha as 255 for a framebuffer format without alpha.
+- **Clears.** `SL_COPY_FLAG_CLEAR_COLOR` and `SL_COPY_FLAG_CLEAR_DEPTH` clear the source after the copy, as GX's copy
+  clears.
+
+Copies stay on the GPU and scale with the render scale, as Dolphin's do at its internal resolution: the source is in
+logical pixels, the copy reads render pixels, and a copy target is made at the scale's size. On a wider display, a
+copy reads its logical source where its view's anchor placed it, and its columns may reach past the frame's sides into
+the display's added columns.
+
+A frame with a copy that no present shows, as when the game submits two frames between presents, is still drawn once
+so its copies run before a later frame reads their targets (`sl_render_get_stats`' `frames_drawn_unpresented`).
+
+The null sink checks each copy's texture and source against the main target, and the frame hash covers copies. Copies
+run only from the main target, never from the 2D layer, and there are no render targets other than the main target
+and the layer.
+
+### Reading pixels back
+
+`sl_render_read_pixels` copies the main target, as the latest present left it, to memory as RGBA8 rows from the top,
+and `sl_render_get_target_layout` says where the game's frame lies in it. The read waits for the GPU, so it is for
+captures and tests, not for every frame. The library has no depth or occlusion queries: a port whose game reads the
+framebuffer back with `GXPeekZ` or similar handles that read itself.
+
+## Resolution, widescreen and the game's 2D
+
+### Logical coordinates and the render scale
+
+A port records views in logical coordinates: the console's framebuffer, `sl_render_desc.width` by `height`, such as
+640 by 480. The GPU sink draws the main target at the render scale, a whole number of pixels a logical pixel, or at
+a followed window's own size; viewports, scissors and copies stay in logical pixels, and the frame hash is the same at
+every scale. The main target is at most 16384 pixels a side. A window bound to the video settings picks the scale, the
+supersampling and the dynamic resolution
+([How the picture follows the window](video-settings.md#how-the-picture-follows-the-window)).
+
+### Widescreen and anchors
+
+On a display wider than the game's frame, the main target gains an even number of logical columns, half on each side:
+640 by 480 at 16:9 is 854 by 480. `sonar.video.widescreen` off keeps the game's size, with bars beside it. Each view's
+`anchor` says where it goes:
+
+| Anchor | A view | A draw in a stretched view |
+|---|---|---|
+| `SL_ANCHOR_CENTER` (0) | At its logical size in the middle of the display | As the widened projection shows it: 3D sees further to the sides |
+| `SL_ANCHOR_LEFT`, `SL_ANCHOR_RIGHT` | At its size against that edge of the display | Against that edge of the widened viewport, at its shape |
+| `SL_ANCHOR_STRETCH` | Widened across the display: viewport and scissor stretched, projection widened, vertical field of view kept | Stretched across it, as the game drew it |
+
+A row, `SL_ANCHOR_TOP` or `SL_ANCHOR_BOTTOM`, may be joined to a column with `|`, as in
+`SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM`. The display adds no rows, so the row only names the row the UI scale holds still.
+
+So a port has three kinds of view:
+
+- **A scene,** stretched: the camera's view of the world, which has more to show at the sides.
+- **A frame,** at its logical size, centered by default: a port that marks nothing draws every view this way, with
+  bars beside the game on a wider display.
+- **2D,** flagged `SL_VIEW_2D`: the game's menus, text and HUD, placed by its anchor and scaled by the UI scale.
+
+A frame's clear needs a view of its own: a view clears only inside its viewport and scissor, so a clear carried by a
+centered first view leaves the added columns black. A stretched view with no viewport, no scissor and no draws, both
+clear flags and an identity camera clears the whole display, as GX's copy clears the whole EFB.
+
+### Marking views
+
+A kit decides each view's kind from what its middleware knows. Two pure helpers, which need no running module, help
+where a middleware gives a view no more than a projection, a viewport and a scissor:
+
+- `sl_view_default_anchor(view, width)` returns `SL_ANCHOR_STRETCH` for a perspective view that spans the logical
+  width, and `SL_ANCHOR_CENTER` for every other view: an orthographic one, laid out against the frame in pixels, or one
+  of part of the width, such as a model in a menu's box.
+- `sl_view_spans_width(view, width)` says whether a view's viewport and scissor reach both sides of the logical width,
+  whatever its projection. A kit uses it to stretch what covers the frame from edge to edge, such as a fade's
+  rectangle, across a wider display.
+
+A port marks through its kit only the few elements only the game knows, such as a clock that belongs in a corner. The
+JSystem and emu64 kits mark their middleware's 2D themselves ([Kits and formats](kits-and-formats.md)).
+
+### The game's 2D and the UI scale
+
+A view flagged `SL_VIEW_2D` is the game's 2D. The GPU sink draws its logical frame at the UI scale
+(`sonar.video.ui_scale`, 50 to 100 percent) about the point its anchor holds:
+
+- the left edge at the display's left edge for `SL_ANCHOR_LEFT`, the middle column at the display's middle for
+  `SL_ANCHOR_CENTER`, and the right edge at the display's right edge for `SL_ANCHOR_RIGHT`;
+- the top row for `SL_ANCHOR_TOP`, the bottom row for `SL_ANCHOR_BOTTOM`, and the middle row with neither.
+
+The viewport and scissor are moved and scaled while the projection stays as given, so everything the view draws scales
+together, and views of one anchor stay in register: a menu's orthographic view, its rectangles and the views of its
+models. On a stretched view the flag does nothing. A draw anchored left or right in a stretched view, HUD drawn in a
+view of the world, scales the same way against the display's edge.
+
+At 100 every element is at the game's size; with widescreen off every element is at its place on the console, and the
+UI scale still applies. A 2D view's clear covers its scaled canvas only, and scaled 2D has no filter of its own: it is
+sampled by its material's filter.
+
+### The 2D layer
+
+Views of `SL_TARGET_LAYER` draw over the main target in each window, at the window's resolution, after the post chain
+and before the overlay. Their viewports and scissors are in the main target's logical pixels and placed as there, so
+text and icons drawn there stay sharp at any render scale and are never blurred by upscaling. The layer has no depth,
+its views clear color only, and nothing copies from it.
+
+### Culling at the wider edges
+
+A game culls what lies outside its own frame, so on a wider display objects at the new edges can be missing. A port or
+kit can widen the cull for drawing only. `sl_render_get_widening` gives how much wider than the logical frame a
+stretched view shows: the display's logical columns over the logical width, 854 / 640 at 16:9, and 1 at the logical
+ratio, with widescreen off and on the null sink. Where the game culls what lies past a clip x over w of 1, the hook
+draws what lies within the widening, and leaves game code its own result, since many games decide what is simulated
+from the same check. The value changes only at the bound window's `sl_window_frame_begin`, never in the middle of a
+frame.
+
+### The target's layout
+
+`sl_render_get_target_layout` gives the main target's layout as the latest present left it: the logical size, the
+added columns, the whole scale copies are made at, the UI scale, the draw scale and the region drawn at it, and the
+target's size. It is what finds the game's frame in the pixels `sl_render_read_pixels` gives.
+`sl_render_get_target_size` gives the target's size alone.
+
+## Distance and detail
+
+On the console a game's draw distance and detail are fixed by its own code: it culls by distance, picks a level of
+detail and hides the edge with fog. The library does not change these decisions. It has no draw-distance, level of
+detail or distance-fade setting, and no hook for one; a port that wants such an option adds its own `port.*` setting
+where its game makes the decision, and leaves the game's own result to the code that simulates.
+
+What the library gives is the widening for culling hooks ([Culling at the wider edges](#culling-at-the-wider-edges))
+and three texture detail settings for every game, `sonar.video.mipmaps`, `sonar.video.anisotropy` and
+`sonar.video.lod_bias` ([Shaders and textures](video-settings.md#shaders-and-textures)). A port marks nothing for
+them.
+
+## Post-processing and upscaling
+
+The GPU sink runs the main target through a post chain on its way to each window, in this order:
+
+1. **Antialiasing** of the main target at its own resolution: none, SMAA, or SMAA at its ultra preset.
+2. **Upscaling** into the window's letterbox: bilinear, point, sharp bilinear, area, bicubic (Catmull-Rom) or AMD
+   FidelityFX Super Resolution 1 (EASU).
+3. **Sharpening** of the upscaled image: none, or FSR 1's RCAS at a sharpness from 0 to 1.
+
+The 2D layer and the overlay are drawn after the chain. The chain belongs to the sink, so every window shows the main
+target through the same chain. A window bound to the video settings sets it from `sonar.video.antialiasing`,
+`upscale`, `sharpen` and `sharpness`, along with multisampling, supersampling and dynamic resolution
+([Edges and the post chain](video-settings.md#edges-and-the-post-chain)). Without a window, `sl_render_desc.post`
+gives an `sl_post_desc`.
+
+No temporal effect is built: no stage reads a previous image or the motion between frames, and there is no temporal
+antialiasing or temporal upscaler.
+
+## Enhancements
+
+The Liberty tier's effects and lighting work for any game from what its frames already state. Each is a video setting,
+off by default ([Effects and lighting](video-settings.md#effects-and-lighting)), and with each off the frame draws as
+without it. None changes the frames or their hashes.
+
+### Bloom and ambient occlusion
+
+Bloom and ambient occlusion are drawn into the main target once a present, at the effect point: before the first view
+marked `SL_VIEW_2D` that follows a view not marked, or after the last view where there is none. They read the scene
+view, the last view before that point that is not 2D and has a perspective projection, and apply within its pixels; a
+present with no scene view draws neither (`effects_unplaced` in `sl_render_get_stats`). A port whose kit marks its 2D
+views therefore keeps the HUD out of the bloom and the occlusion.
+
+`sl_render_set_effects_tuning` tunes them for the game: bloom's threshold and knee, the strength of each bloom level,
+and the occlusion's radius, strength and fade. Each field of 0 keeps its default.
+
+```c
+sl_effects_tuning t = {SL_SIZE(sl_effects_tuning)};
+t.bloom_threshold = 0.75f;   /* only brighter parts glow */
+t.occlusion_radius = 0.03f;  /* as a share of the scene view's height */
+sl_render_set_effects_tuning(&t);
+```
+
+It applies from the next present, also while a window's settings choose the effects, and returns
+`SL_ERROR_UNSUPPORTED` on the null sink. Main thread.
+
+### Lighting and shadows
+
+Per-pixel lighting sums the game's own lights at each pixel instead of each vertex. Made normals give normals to meshes
+made without them, so per-pixel lighting has something to light by. Added lights make draws that glow, a lamp or a
+fire, light what is around them. Shadows cast real shadows from the key light, the brightest of the frame's distant
+lights, in place of the game's blob shadows. All four need native shaders; on a device without them, the settings are
+unavailable.
+
+Made normals and added lights act when a resource is made: meshes and textures made before the setting is turned on
+have no made normals and give no light.
+
+### Draw classes and rule files
+
+Added lights and shadows need to know what each draw is: the world, a character, the sky, water, an effect, a blob
+shadow or HUD (`sl_draw_class`), and whether it is lit, casts or receives shadows, or gives light (`SL_DRAW_*`). The
+library finds each draw's class while something reads them, in this order:
+
+1. **HUD**, from the hardware's view of the draw: a view flagged `SL_VIEW_2D`, an orthographic projection, or a draw
+   anchored left or right in a stretched view.
+2. **A rule file's rule** for the draw's first texture.
+3. **The kit's** `cls`, where it states one.
+4. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
+   surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
+
+A port that finds a draw classed wrongly writes a rule file rather than code. Rule files are `.txt` files, at any depth,
+in `user:classes/` under a folder named by the game's ID (`sl_init_desc.game_id`), or by its first three characters
+when that folder is missing. Each line names a texture as Dolphin names it, a class, and flags to add or remove:
+
+```ini
+# texture name                    class    flags
+tex1_64x64_6d1e2b3c4d5e6f70_14    effect   +gives_light light=ffc080 reach=400
+tex1_128x32_0a1b2c3d4e5f6071_5    world    -casts_shadows
+```
+
+The classes are `world`, `character`, `sky`, `water`, `effect`, `blob_shadow` and `hud`. The flags are `static`,
+`lit`, `casts_shadows`, `receives_shadows`, `reflective` and `gives_light`, each after `+` or `-`. `light=RRGGBB` sets
+the color of the light a draw gives, and `reach=N` how far it reaches in the world's units. `#` starts a comment. A bad
+line is logged and skipped, and a texture ruled twice keeps its first rule. The overlay's Classes page shows each
+draw's class, why it has it, and its first texture's name, for writing rules
+([Settings and the overlay](settings-and-overlay.md)).
+
+Rules find textures by name, so textures need names: the GX texture cache gives them, and a port that makes textures
+itself calls `sl_texture_set_names` when `sl_texture_get_names_generation` is not 0.
+
+## Texture replacement
+
+Texture packs in Dolphin's format replace the game's textures while `sonar.video.texture_packs` is on. Where the packs
+live and which files they hold is in [Shaders and textures](video-settings.md#shaders-and-textures). A pack's
+replacement is drawn at the texture's logical size, so frames and their hashes do not change, and copies are never
+replaced. The null sink loads replacements but draws nothing.
+
+A texture is replaced by name, the name Dolphin gives it from its size, levels, texel and palette hashes and format:
+
+- **Through the GX texture cache.** A kit that makes its textures with `sl_gx_texture_cache_get` needs nothing more:
+  while a pack is in use, the cache names each texture it makes and looks it up.
+- **By hand.** A port that makes textures itself computes the names, passes them to `sl_texture_pack_find`, and gives
+  the entry it returns as `sl_texture_desc.pack`. `sl_texture_get_pack_generation` is 0 while no pack is in use, so the
+  names need computing only when it is not; when it changes, the port looks up its live textures again and gives each
+  its entry with `sl_texture_set_pack`, which keeps the texture's handle.
+
+```c
+if (sl_texture_get_pack_generation() != 0) {
+    const char* names[1] = {dolphin_name};  /* tex1_WxH[_m]_texels[_palette]_format */
+    td.pack = sl_texture_pack_find(names, 1);
+}
+sl_texture tex = sl_texture_create(&td);  /* made from td.data at once, replaced from a later frame */
+```
+
+Replacements load off the game thread and are handed to the GPU a few at a time, so a texture shows the game's own
+texels for the first frames after it is made.
+
+## Backend support
+
+| | Vulkan | Direct3D 12 | Metal |
+|---|---|---|---|
+| Native material shaders, per-pixel lighting, added lights, shadows | Yes | No | No |
+| The general shader and the other shaders | SPIR-V | DXIL, when the library is built with DXC | MSL |
+| Tested | Yes | No | No |
+
+All three run through SDL_GPU. The native shaders are SPIR-V that the library writes itself, and it has no writer for
+DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back to the general shader
+([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders` and `exact_materials` change
+nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
+driver but tested only on Vulkan. [Building and packaging](building.md) describes the shader build.
+
+The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests; it is outside the
+version promise and described in [Testing a port](testing.md).
+
+## For contributors
+
+The render module's core records and checks frames, the presenter blends them, and the sinks draw them; the GPU sink
+reaches the device only through its GPU layer, which has one implementation, SDL_GPU's. A material compiler lowers each
+classic material to its native shader. [Architecture](architecture.md) describes the source layout.

@@ -80,8 +80,8 @@ typedef struct sl_measure_stats {
    valid, SL_ERROR_OUT_OF_MEMORY. Once open, it turns the shader wait on, then specialized shaders on and GX's exact
    steps off (sl_render_set_shader_wait, sl_render_set_specialized_shaders, sl_render_set_exact_materials), the last
    two's results ignored, so a measured run draws what a player's draws once its shaders are made: it returns once
-   the pipeline list's specialized pipelines are made, and each frame waits for its own. A host measuring the general
-   shader or GX's steps turns its switch after. Main thread, after sl_render_init. */
+   the pipeline list's specialized pipelines are made, and each frame waits for its own. A host measuring GX's steps
+   turns exact materials on after. Main thread, after sl_render_init. */
 SL_DEV_API sl_result sl_measure_open(const sl_measure_desc* desc);
 
 /* The frame submitted last: waits until sl_measure_serve has presented it. After a stop it returns SL_OK at once,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* CodeWarrior's extensions and intrinsics on GCC and Clang, for game code built as a port. sonar::legacy includes
+/** @file
+   CodeWarrior's extensions and intrinsics on GCC and Clang, for game code built as a port. sonar::legacy includes
    this header before each of a port's game units, so the game's code keeps the console compiler's spellings and the
    matching build keeps its own meaning for them.
 
@@ -23,38 +24,55 @@
 
 #include <string.h>
 
-/* |x| in two's complement: INT_MIN gives INT_MIN. */
+/** |x| in two's complement: INT_MIN gives INT_MIN. Any thread. */
 static inline int sl_cw_abs(int x) {
     const unsigned int u = (unsigned int)x;
     return (int)(x < 0 ? 0u - u : u);
 }
 
-/* The number of leading zero bits of x, 0 to 32. */
+/** The number of leading zero bits of x, 0 to 32. Any thread. */
 static inline int sl_cw_cntlzw(unsigned int x) { return x == 0 ? 32 : __builtin_clz(x); }
 
-/* The 16 bits at (const char *)base + offset, any alignment, their bytes reversed from the host's order,
-   zero-extended. */
+/** The 16 bits at (const char *)base + offset, any alignment, their bytes reversed from the host's order,
+    zero-extended. Any thread. */
 static inline int sl_cw_lhbrx(const void* base, int offset) {
     unsigned short value;
     memcpy(&value, (const char*)base + offset, sizeof value);
     return __builtin_bswap16(value);
 }
 
+/** CodeWarrior's `__declspec(spec)`. `__declspec(section "name")` is dropped, since the host places the data, and
+    `__declspec(weak)` becomes `__attribute__((weak))`. Any other spec leaves an undefined name, SL_CW_DECLSPEC_ and
+    the spec, so the build stops with an error that names it. */
 #define __declspec(spec) SL_CW_DECLSPEC_##spec)
+/** What `__declspec(section "name")` expands to: nothing, the section's name passed to SL_CW_IGNORE. */
 #define SL_CW_DECLSPEC_section SL_CW_IGNORE(
+/** What `__declspec(weak)` expands to: `__attribute__((weak))`. */
 #define SL_CW_DECLSPEC_weak __attribute__((weak)) SL_CW_IGNORE(
+/** Expands to nothing: takes what is left of a `__declspec` and its closing parenthesis. */
 #define SL_CW_IGNORE(...)
 
+/** |x| of an int through sl_cw_abs: `__abs(INT_MIN)` is INT_MIN. */
 #define __abs(x) sl_cw_abs(x)
+/** |x| of a double through sl_fp_fabs: the sign bit cleared, NaNs included. */
 #define __fabs(x) sl_fp_fabs(x)
+/** |x| of a float: the sign bit cleared, with the compiler's builtin. */
 #define __fabsf(x) __builtin_fabsf(x)
+/** The console's estimate of 1 / sqrt(x), a double, through sl_fp_frsqrte. */
 #define __frsqrte(x) sl_fp_frsqrte(x)
+/** The console's estimate of 1 / x through sl_fp_fres, as a float. */
 #define __fres(x) ((float)sl_fp_fres(x))
+/** The leading zero bits of a 32-bit value through sl_cw_cntlzw: `__cntlzw(0)` is 32. */
 #define __cntlzw(x) sl_cw_cntlzw(x)
+/** The 16 bits at `base` + `offset`, any alignment, their bytes reversed, through sl_cw_lhbrx. */
 #define __lhbrx(base, offset) sl_cw_lhbrx((base), (offset))
+/** memcpy, as the compiler's builtin. */
 #define __memcpy(d, s, n) __builtin_memcpy((d), (s), (n))
+/** A cache hint: evaluates `base` and `offset` and does nothing else. */
 #define __dcbt(base, offset) ((void)(base), (void)(offset))
+/** A full, sequentially consistent memory fence. */
 #define __sync() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+/** `n` bytes on the caller's stack, freed when the calling function returns, as the compiler's builtin. */
 #define __alloca(n) __builtin_alloca(n)
 
 #endif

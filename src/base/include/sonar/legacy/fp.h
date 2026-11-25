@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The console's floating-point operations that host instructions do not reproduce, for game code built as a port.
-   A port's intrinsics header maps the original compiler's intrinsics to these, so the matching build keeps the
+/** @file
+   The console's floating-point operations that host instructions do not reproduce, for game code built as a port.
+   sonar/legacy/compiler.h maps the original compiler's intrinsics to these, so the matching build keeps the
    intrinsics and the port gets the console's bits, and a port's C fallbacks of assembly call them. Valid C11 and
    C++20. */
 #ifndef SONAR_LEGACY_FP_H
@@ -13,18 +14,18 @@
 
 SL_EXTERN_C_BEGIN
 
-/* The estimate of 1 / sqrt(x) that the frsqrte instruction returns, from the hardware's table: about 12 bits.
-   Zero gives an infinity of its sign, +infinity gives +0, a negative number or -infinity gives the default NaN, and
-   a NaN is returned quiet. Denormals are estimated, not flushed. Any thread. */
+/** The estimate of 1 / sqrt(x) that the frsqrte instruction returns, from the hardware's table: about 12 bits.
+    Zero gives an infinity of its sign, +infinity gives +0, a negative number or -infinity gives the default NaN, and
+    a NaN is returned quiet. Denormals are estimated, not flushed. Any thread. */
 SL_API double sl_fp_frsqrte(double x);
 
-/* The estimate of 1 / x that the fres instruction returns, from the hardware's table: a single-precision value of
-   about 12 bits. Zero gives an infinity of its sign, an infinity gives a zero of its sign, a NaN is returned
-   quiet, a magnitude below 2^-128 gives the largest single of its sign, and one of 2^126 or more gives a zero of
-   its sign. Any thread. */
+/** The estimate of 1 / x that the fres instruction returns, from the hardware's table: a single-precision value of
+    about 12 bits. Zero gives an infinity of its sign, an infinity gives a zero of its sign, a NaN is returned
+    quiet, a magnitude below 2^-128 gives the largest single of its sign, and one of 2^126 or more gives a zero of
+    its sign. Any thread. */
 SL_API double sl_fp_fres(double x);
 
-/* |x| as the fabs instruction computes it: the sign bit cleared, NaNs included. Any thread. */
+/** |x| as the fabs instruction computes it: the sign bit cleared, NaNs included. Any thread. */
 static inline double sl_fp_fabs(double x) {
     unsigned long long bits;
     memcpy(&bits, &x, sizeof bits);
@@ -33,32 +34,41 @@ static inline double sl_fp_fabs(double x) {
     return x;
 }
 
-/* The single-precision arithmetic of the fadds, fsubs, fmuls, fdivs, fmadds, fmsubs, fnmadds and fnmsubs
-   instructions, which the paired-single instructions apply to each lane. Operands are register values: doubles,
-   which may carry more than a single's precision, such as an estimate from sl_fp_frsqrte. The arguments are in the
-   assembly's order, so the fused forms compute a * c + b. As the hardware does, a multiply first rounds c to a
-   25-bit significand, and each result is rounded once to single precision: for single operands, a fused result is
-   fmaf's. A NaN result is the first NaN operand quieted, in the order a, b, c, or else the default NaN; the negated
-   forms leave a NaN's sign. Round to nearest, with FPSCR's non-IEEE bit clear. Any thread. */
+/** @name Single-precision arithmetic */
+/** @{ */
+/** The single-precision arithmetic of the fadds, fsubs, fmuls, fdivs, fmadds, fmsubs, fnmadds and fnmsubs
+    instructions, which the paired-single instructions apply to each lane. Operands are register values: doubles,
+    which may carry more than a single's precision, such as an estimate from sl_fp_frsqrte. The arguments are in the
+    assembly's order: madds computes a * c + b, msubs a * c - b, nmadds -(a * c + b) and nmsubs -(a * c - b). As
+    the hardware does, a multiply first rounds c to a 25-bit significand, and each result is rounded once to single
+    precision: for single operands, a fused result is fmaf's. A NaN result is the first NaN operand quieted, in the
+    order a, b, c, or else the default NaN; the negated forms leave a NaN's sign. A multiply takes c after its 25-bit
+    rounding, as Dolphin does, a NaN too: its payload is rounded, and a NaN whose fraction bits 27 to 51 are all set
+    becomes a zero. Round to nearest, with FPSCR's non-IEEE bit clear. Any thread. */
 SL_API float sl_fp_adds(double a, double b);
 SL_API float sl_fp_subs(double a, double b);
 SL_API float sl_fp_muls(double a, double c);
 SL_API float sl_fp_divs(double a, double b);
-SL_API float sl_fp_madds(double a, double c, double b);  /* a * c + b */
-SL_API float sl_fp_msubs(double a, double c, double b);  /* a * c - b */
-SL_API float sl_fp_nmadds(double a, double c, double b); /* -(a * c + b) */
-SL_API float sl_fp_nmsubs(double a, double c, double b); /* -(a * c - b) */
+SL_API float sl_fp_madds(double a, double c, double b);
+SL_API float sl_fp_msubs(double a, double c, double b);
+SL_API float sl_fp_nmadds(double a, double c, double b);
+SL_API float sl_fp_nmsubs(double a, double c, double b);
+/** @} */
 
-/* The double fused forms of the fmadd, fmsub, fnmadd and fnmsub instructions, in the assembly's order: a * c + b
-   rounded once to double, as fma computes it, with c not rounded first. A NaN result is chosen as the single forms
-   choose it: the first NaN operand quieted, in the order a, b, c, or else the default NaN, and the negated forms
-   leave a NaN's sign. Round to nearest. Any thread. */
-SL_API double sl_fp_madd(double a, double c, double b);  /* a * c + b */
-SL_API double sl_fp_msub(double a, double c, double b);  /* a * c - b */
-SL_API double sl_fp_nmadd(double a, double c, double b); /* -(a * c + b) */
-SL_API double sl_fp_nmsub(double a, double c, double b); /* -(a * c - b) */
+/** @name Double fused arithmetic */
+/** @{ */
+/** The double fused forms of the fmadd, fmsub, fnmadd and fnmsub instructions, in the assembly's order: a * c + b
+    rounded once to double, as fma computes it, with c not rounded first; madd computes a * c + b, msub a * c - b,
+    nmadd -(a * c + b) and nmsub -(a * c - b). A NaN result is chosen as the single forms choose it: the first NaN
+    operand quieted, in the order a, b, c, or else the default NaN, and the negated forms leave a NaN's sign. Round
+    to nearest. Any thread. */
+SL_API double sl_fp_madd(double a, double c, double b);
+SL_API double sl_fp_msub(double a, double c, double b);
+SL_API double sl_fp_nmadd(double a, double c, double b);
+SL_API double sl_fp_nmsub(double a, double c, double b);
+/** @} */
 
-/* A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
+/** A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
 static inline double sl_fp_load_single(uint32_t bits) {
     const uint64_t x = bits;
     const uint64_t exponent = (x >> 23) & 0xff;
@@ -82,8 +92,8 @@ static inline double sl_fp_load_single(uint32_t bits) {
     return d;
 }
 
-/* A register as psq_st stores it as a single: the bits truncated, not rounded, and a value below the singles'
-   normal range stored as a zero of its sign. Any thread. */
+/** A register as psq_st stores it as a single: the bits truncated, not rounded, and a value below the singles'
+    normal range stored as a zero of its sign. Any thread. */
 static inline uint32_t sl_fp_store_single_ftz(double x) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
@@ -93,8 +103,8 @@ static inline uint32_t sl_fp_store_single_ftz(double x) {
     return (uint32_t)((bits >> 32) & 0x80000000u);
 }
 
-/* A register as stfs stores it: the bits truncated, not rounded, and a value in the singles' denormal range stored
-   as a denormal. Any thread. */
+/** A register as stfs stores it: the bits truncated, not rounded, and a value in the singles' denormal range stored
+    as a denormal. Any thread. */
 static inline uint32_t sl_fp_store_single(double x) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
@@ -108,6 +118,8 @@ static inline uint32_t sl_fp_store_single(double x) {
     return (uint32_t)(((bits >> 32) & 0xc0000000u) | ((bits >> 29) & 0x3fffffffu));
 }
 
+/** The body of sl_fp_fctiw (`nearest` nonzero, rounding to nearest even) and sl_fp_fctiwz (`nearest` zero,
+    rounding toward zero); not for callers. Any thread. */
 static inline double sl_fp_detail_fcti(double x, int nearest) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
@@ -136,18 +148,21 @@ static inline double sl_fp_detail_fcti(double x, int nearest) {
     return d;
 }
 
-/* fctiw and fctiwz: x converted to a 32-bit integer, rounded to nearest even (the console's default FPSCR[RN]) or
-   toward zero, and saturated as the hardware does: a NaN or a value below INT32_MIN gives 0x80000000, a value above
-   INT32_MAX 0x7FFFFFFF. The result is the register the instruction writes, the integer in its low word and
-   0xFFF80000 in its high word, as a double, so a fallback keeps it in the register it names. Where the integer is 0
-   and x's sign is set, as for -0.0, the high word is 0xFFF80001, as Dolphin's hardware tests found. The host's
-   rounding mode is not used. Any thread. */
+/** @name Conversion to integer */
+/** @{ */
+/** fctiw and fctiwz: x converted to a 32-bit integer, rounded to nearest even (the console's default FPSCR[RN]) or
+    toward zero, and saturated as the hardware does: a NaN or a value below INT32_MIN gives 0x80000000, a value above
+    INT32_MAX 0x7FFFFFFF. The result is the register the instruction writes, the integer in its low word and
+    0xFFF80000 in its high word, as a double, so a fallback keeps it in the register it names. Where the integer is 0
+    and x's sign is set, as for -0.0, the high word is 0xFFF80001, as Dolphin's hardware tests found. The host's
+    rounding mode is not used. Any thread. */
 static inline double sl_fp_fctiw(double x) { return sl_fp_detail_fcti(x, 1); }
 
 static inline double sl_fp_fctiwz(double x) { return sl_fp_detail_fcti(x, 0); }
+/** @} */
 
-/* stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or
-   fctiwz, the integer. Any thread. */
+/** stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or
+    fctiwz, the integer. Any thread. */
 static inline void sl_fp_stfiwx(void* p, double image) {
     uint64_t bits;
     memcpy(&bits, &image, sizeof bits);
@@ -155,10 +170,10 @@ static inline void sl_fp_stfiwx(void* p, double image) {
     memcpy(p, &low, sizeof low);
 }
 
-/* lfd of a doubleword that a fallback holds as two words, the high one first as the console's memory has it: the
-   double whose bits are hi:lo. MusyX converts an integer to a double so, storing 0x43300000 and the integer with its
-   sign bit flipped to the stack, loading them as one and subtracting 2^52 + 2^31, the same words with 0x80000000.
-   Any thread. */
+/** lfd of a doubleword that a fallback holds as two words, the high one first as the console's memory has it: the
+    double whose bits are hi:lo. MusyX converts an integer to a double so, storing 0x43300000 and the integer with its
+    sign bit flipped to the stack, loading them as one and subtracting 2^52 + 2^31, the same words with 0x80000000.
+    Any thread. */
 static inline double sl_fp_from_words(uint32_t hi, uint32_t lo) {
     const uint64_t bits = (uint64_t)hi << 32 | lo;
     double d;

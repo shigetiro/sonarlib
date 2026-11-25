@@ -1,0 +1,535 @@
+# Porting a game
+
+This page is for the person writing a port: someone who knows a decompiled GameCube game's code, GX, the Dolphin SDK
+and the middleware the game uses, and wants to build that code natively on sonarlib. It covers how a port is laid out
+and built, where the game's code meets the library, how the code and its data move to a 64-bit little-endian host,
+and how a port checks its seams. Read [Getting started](getting-started.md) first.
+
+## Where a port lives
+
+A port is a repository of its own. The decompilation is a git submodule in it, pinned to one commit, and the port
+never edits its files: the decompilation's own build, the matching one, stays as it is. sonarlib's source tree sits
+beside it, as a git submodule or a checkout, and the port's build adds it with `add_subdirectory`. The porting helpers
+(`sl_port.py`, the CMake functions below and the `sonar/dev/` API) are in the source tree and not in the installed
+package, so a port builds sonarlib from source.
+
+| Path | What it holds |
+|---|---|
+| `decomp/` | The decompilation, at its pin |
+| `sonarlib/` | sonarlib's source tree |
+| `port.toml` | The manifest: where the decompilation is and how to configure it, the units the port replaces or leaves out, and the gate |
+| `port.lock` | The pin and each edit's base, which `sl_port.py` writes |
+| `CMakeLists.txt` | The native build |
+| `seam/` | The port's files for the units it replaces whole |
+| `override/` | The functions the port overrides, one a file |
+| `include/` | The headers the port shadows, each at its include path |
+| `adapter/` | The platform glue: start-up, the loop, files and saves |
+| `importer/` | The asset importer, a host program |
+| `tests/` | The port's goldens, replays and other tests |
+| `seam-policy.toml` | The seam audit's policy |
+
+`sl_port.py` reads `port.toml`, `port.lock`, `override/` and `include/`, and finds the decompilation where `port.toml`
+says. The other names are a convention.
+
+### Edits
+
+Every change to the game's code takes one of three sizes:
+
+- **A replaced unit.** `[units] replace` in `port.toml` names it, and the port compiles a file of its own in its
+  place, by convention in `seam/`. This suits a unit that is mostly seam.
+- **An overridden function.** A file in `override/`, `.c` or `.cpp`, holds one function's whole definition after a
+  tag line. The build compiles it inside the original's unit, where the original definition was, through an overlay
+  of the unit's source, so it sees the unit's includes, statics and macros. The tag's address finds the original
+  again however upstream renames, splits or merges its file.
+- **A shadowed header.** A whole copy of a header under `include/`, at its include path, compiled in place of the
+  decompilation's, after a tag line.
+
+```c
+// sonar-override: main 0x80012345 portability
+// sonar-shadow: portability
+```
+
+An override's tag gives the module (the DOL or a REL, by its name in the decompilation's config), the function's
+address (`0x80012345`, or with its section, `.text:0x80012345`) and the edit's kind. `name` and a qualified name after
+the kind find a local function that the source names otherwise than its symbol. A shadowed header's tag gives the kind
+alone. An edit that keeps the match belongs upstream in the decompilation instead, so the port has nothing to carry.
+
+Each edit is of one of five kinds, which `sl_port.py status` counts:
+
+| Kind | For |
+|---|---|
+| `seam` | A call site of the console's API that moves onto sonarlib, such as a GX state block that becomes a material made once |
+| `portability` | 64-bit and byte-order fixes, a C fallback for inline assembly, the console's integer and float results |
+| `interpolation` | An owner hook at the game's draw dispatcher, or a snap at a cut or warp ([What a port supplies](time-and-frames.md#what-a-port-supplies)) |
+| `enhancement` | Something the port adds for the host, with a setting that turns it off |
+| `change` | New or changed game behavior, on or off as the port chooses |
+
+### The manifest
+
+`port.toml` is written by hand. Unknown keys are errors.
+
+```ini
+[port]
+name = "mygame"
+prefix = "MG"
+
+[decomp]
+path = "decomp"
+config = "config/GXXE01/config.yml"
+configure = ["python3", "configure.py"]
+include = ["include", "src"]
+branch = "main"
+
+[units]
+replace = ["main/game/boot"]
+leave_out = ["*/REL/executor"]
+
+[gate]
+command = ["python3", "gate.py"]
+```
+
+| Key | Meaning |
+|---|---|
+| `port.name`, `port.prefix` | The port's name, and the prefix of the CMake variables `sonar_port_read` sets. Required. |
+| `decomp.path`, `decomp.config` | The decompilation's folder, and its decomp-toolkit config from there. Required. |
+| `decomp.configure` | The decompilation's configure command, or a list of commands, which writes its `objdiff.json`. Required. |
+| `decomp.remote`, `decomp.branch` | Where `sl_port.py update` fetches from: `origin` by default, or `.` to follow a branch of the decompilation itself. |
+| `decomp.include` | The decompilation's include roots. |
+| `decomp.resolve_flags` | Extra compiler flags for reading the decompilation's sources when an edit is located. |
+| `decomp.stand_ins` | The decompilation's own stand-ins for the host's headers, such as its `stdio.h`, which no unit the port compiles may reach. |
+| `units.replace`, `units.leave_out` | The units the port replaces with its own files, and those it does not build, by pattern. |
+| `gate.command` | The command that must pass before `update` keeps a new pin. |
+| `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
+
+An entry of `replace`, `leave_out` or `stand_ins` that starts with `!` takes back what an earlier entry took, as in a
+`.gitignore`: the last entry that takes a unit decides. Every pattern must take something.
+
+### sl_port.py
+
+`sl_port.py` is in sonarlib's `tools/port/`. It needs Python 3.11, git and clang's Python bindings. Each command takes
+`--port` and the port's root, the current directory by default:
+
+```sh
+python3 sonarlib/tools/port/sl_port.py --port . status
+```
+
+| Command | What it does |
+|---|---|
+| `configure --out dir` | Runs the decompilation's configure where needed and `check`, then writes the overlays and `sl_port.cmake`. The build runs it. |
+| `check` | Proves the decompilation is at the pin and unmodified, and each edit's base is the lock's. |
+| `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
+| `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. |
+| `new module address kind [file]` | Starts an override: its tag and the original's definition. |
+| `shadow path kind` | Starts a shadowed header: its tag and the original's text. |
+| `show module address` | Prints a function's symbol, unit, source and definition. |
+| `status` | Prints the units' readiness, the units with no source, and the edits by kind. |
+| `headers --out dir compile_commands.json` | Preprocesses each unit the port compiles, and fails on any that reaches a stand-in. |
+| `libm [--nm nm] object...` | Fails when an object calls the host's math library, but for `fma` and `fmaf`. |
+| `sdk [--nm nm] library...` | Lists each SDK function the game calls that no library or object given defines, but `[sdk] later`'s. |
+| `census [--target t] [--nm nm] [--json file] build_dir` | Builds the game's library, `name_game` by default, past failures, and lists the units that fail and each name nothing defines. Linux, GCC or Clang. |
+
+Each command exits 1 with a message at its first failure; `census` exits 0 whatever fails.
+
+### The build
+
+A port's `CMakeLists.txt` adds sonarlib, reads the port with `sonar_port_read`, and compiles the decompilation's units
+with `sonar_decomp_add_units`:
+
+```cmake
+cmake_minimum_required(VERSION 3.25)
+project(mygame_port LANGUAGES C CXX)
+
+add_subdirectory(sonarlib)
+sonar_port_read(PREFIX MG PORT "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_library(mygame_game STATIC seam/boot.cpp)
+sonar_decomp_add_units(mygame_game PREFIX MG ROOT "${MG_DECOMP_ROOT}" UNITS ${MG_PORT_UNITS} DROP_DEFINES MUST_MATCH)
+target_include_directories(mygame_game PRIVATE ${MG_PORT_INCLUDE_DIRS})
+target_link_libraries(mygame_game PRIVATE sonar::legacy sonar::kit_dolphin_sdk sonar::sonar)
+
+add_executable(mygame adapter/main.c)
+target_link_libraries(mygame PRIVATE mygame_game sonar::sonar)
+```
+
+`sonar_port_read(PREFIX p PORT root)` runs `sl_port.py configure` into the build directory and sets, among others,
+`p_DECOMP_ROOT`, `p_PORT_UNITS` (the units the port compiles from the decompilation), `p_PORT_REPLACED`,
+`p_PORT_LEFT_OUT`, `p_PORT_MISSING` (units with no source that the port neither replaces nor leaves out) and
+`p_PORT_INCLUDE_DIRS` (the port's `include/` first, then the decompilation's roots). CMake configures again when the
+decompilation's HEAD moves or a file is added to `override/` or `include/`.
+
+`sonar_decomp_add_units(target PREFIX p ROOT dir UNITS ... [DROP_DEFINES ...])` adds the units' sources, each with the
+original build's plain `char` signedness and macros, and an overridden unit's overlay in place of its source.
+`DROP_DEFINES` leaves out macros that select the matching build. A unit without a source, or in assembly, is an error:
+the port leaves it out or replaces it.
+
+| Target | Who links it |
+|---|---|
+| `sonar::legacy` | The target that holds the game's units, so they compile with the console compiler's spellings and the exact flags ([Types and compiler rules](#types-and-compiler-rules)). GCC and Clang only. |
+| `sonar::kit_dolphin_sdk` | The game's target: it defines the SDK's functions ([The Dolphin SDK kit](#the-dolphin-sdk-kit)). |
+| `sonar::sonar`, or the modules one by one | The seam files and the glue. |
+| `sonar::import` | The importer ([Assets and the importer](#assets-and-the-importer)). |
+
+[The targets](building.md#the-targets) lists every target.
+
+## The three seams
+
+The game's code meets sonarlib at three kinds of seam: kits, game seam files and the port's platform glue. Only the
+port's own files call sonarlib: its seam files, its overrides and its glue. The decompilation's files, compiled as
+they are, call no kit and no `sl_` function, and their calls to the SDK stay as the decompilation has them.
+
+sonarlib is not a GX translation, emulation or interpretation layer. A port replaces the game's rendering at seams,
+and both kinds of rendering seam call the render module, `sonar/render.h`, directly or through a kit
+([Seams, kits and the renderer](rendering.md#seams-kits-and-the-renderer)).
+
+### Kits
+
+Most of a game's console API use sits inside middleware the decompilation holds as source. A kit replaces that
+middleware's hardware-facing functions and leaves its logic alone. The port's seam file substitutes the middleware's
+file, keeps its members and arithmetic, and hands the kit the values GX was handed.
+
+| Kit | What it replaces |
+|---|---|
+| `sonar::kit_emu64` | A game's emu64, the N64-style display list layer: the port's glue calls the kit from emu64's entry points. |
+| `sonar::kit_jsys` | JSystem's J2D quads and lines (`J2DGrafContext`, `J2DOrthoGraph`), `JUTResFont`'s glyphs and `JFWDisplay`'s clear. |
+| `sonar::kit_jaudio` | JAudio's DSP microcode, rendered on the host, and its banks, wave sets and audio ROM, laid out for the host at import. |
+| `sonar::kit_dolphin_os`, `sonar::kit_vi`, `sonar::kit_pad`, `sonar::kit_card` | The SDK's OS, video, pad and memory card libraries, which the Dolphin SDK kit stands on. |
+
+There is no kit for JSystem's J3D, for HSD or for MusyX.
+
+A kit compiles what its middleware draws from (display lists, shapes, model trees) into the render module's models,
+textures and materials once: at import, where the data is in the game's files, or at first use, for the executable's
+own data and for the lists the game builds, found again by content. Each tick it records instances of them. The emu64
+kit works this way: it compiles each display list into a program kept by content, and records each task's draws from
+those programs. JSystem's 2D is the exception: the J2D kit records each quad or line as a view, a frame mesh and a
+draw of its own, and the font kit gathers glyphs into runs, each recorded as one draw.
+
+[Kits and formats](kits-and-formats.md) describes each kit's API.
+
+### Game seam files
+
+A game file that calls GX directly, outside any middleware, is a seam file. The port substitutes a file of its own,
+by a replaced unit or an override, which describes the same drawing to the render module: a GX state block becomes a
+material made once, and the draws use it by handle
+([From GX calls to a combiner](rendering.md#from-gx-calls-to-a-combiner)).
+
+Display lists the game builds while it runs (GD, `GXCallDisplayList`) are data. A kit decodes them with the stateless
+decoder in `formats/gx` and records what they ask for as the render module's own operations: an EFB copy becomes a core
+copy ([Copies](rendering.md#copies)). They are never replayed as console commands. The seam audit lists the files that
+build such lists as the `list` kind. sonarlib defines no GX function: the port supplies the ones its `list` files call.
+
+The SDK's other calls in game files need no edit. `OSReport` writes to the log, the cache operations do nothing, and
+the threads, message queues, alarms, retrace waits and pad reads run on sonarlib's modules through the Dolphin SDK kit.
+
+### Materials
+
+Each GX material, a seam file's or a kit's, becomes a classic material that the GPU sink compiles into native shaders
+of its own. By design a material is never interpreted on the GPU. As built, a general shader still draws a material in
+the cases [How the GPU sink draws it](rendering.md#how-the-gpu-sink-draws-it) lists, among them every material while
+`sonar.video.specialized_shaders` is off. The general shader is an interpreter, which goes against the library's
+design: a temporary fallback, planned for removal together with that setting. A port must not rely on it, and it is
+never an option for weaker hosts.
+
+### Platform glue
+
+The port's glue, by convention in `adapter/`, is its own code around the game:
+
+- It starts the library (`sl_init` with the game's ID), the window system, the renderer and the runtime, and runs the
+  game's main loop on a game thread that waits for each tick
+  ([Game-thread mode](time-and-frames.md#game-thread-mode)).
+- It mounts the package the importer wrote as `game:` ([Assets and the importer](#assets-and-the-importer)).
+- It sets the Dolphin SDK kit up before the game's first SDK call, and gives the kits what they need, such as emu64's
+  memory and static ranges.
+- It records the frame's begin and submit where the game's frame begins and ends, so every kit records into the frame
+  that is open.
+
+[Windows and input](windows-and-input.md), [Files and saves](files-and-saves.md) and [Audio](audio.md) cover the
+platform parts.
+
+### The Dolphin SDK kit
+
+`sonar::kit_dolphin_sdk` defines the SDK's functions once, under their own names with C linkage, on sonarlib's native
+modules. It is thin glue, not hardware emulation: each library maps onto a module.
+
+| SDK library | Stands on |
+|---|---|
+| OS, os_alloc | Core `os`, through `kits/dolphin_os`: threads, message queues, alarms, interrupts and the SDK's heaps |
+| VI | The runtime's retrace clock, through `kits/vi` |
+| PAD, SI | Core `input`, through `kits/pad` |
+| CARD | The save store, through `kits/card` |
+| DVD | The mounted package, `game:` by default |
+| AR, ARQ | Host memory of ARAM's size |
+| AI | Core audio's frames |
+| DSP | A microcode a kit registers with `sl_dolphin_sdk_set_dsp` |
+| MTX | C, in the console's order of operations |
+| EXI, GBA | No device on any channel |
+
+A port links the kit and defines none of these functions, and the game's calls to them stay unchanged. GX is not in
+it. The kit is a static library in every build, the shared one too.
+
+```c
+#include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
+
+sl_dolphin_sdk_desc sdk = {SL_SIZE(sl_dolphin_sdk_desc)}; /* 24 MB main memory, 16 MB ARAM, disc "game:" */
+if (sl_dolphin_sdk_init(&sdk) != SL_OK)
+    return 1;
+```
+
+`sl_dolphin_sdk_init` keeps the desc, once, on the main thread before the game's first SDK call; without it the SDK's
+init functions take the defaults. The SDK's own init functions start what they stand on: `OSInit` creates main
+memory, and `VIInit`, `PADInit` and `CARDInit` start their kits. A port sets the pad kit up through the desc
+(`pad_tick_view`), not with `sl_pad_init` ([The SDK's PAD calls](windows-and-input.md#the-sdks-pad-calls)).
+`sl_dolphin_sdk_shutdown` stops what they started.
+
+Two checks keep the game and the kit in agreement. `sonar/kit/dolphin_sdk/layout_check.h`, included by one C unit of
+the port's tests after the decompilation's SDK headers, asserts at compile time that the game's SDK structures have the
+kit's sizes and field offsets; `SL_DOLPHIN_SDK_CHECK_NO_OS` and its relatives skip a library the headers lack.
+`sl_port.py sdk`, given the kit's library, lists each SDK function the game calls that nothing defines.
+
+The matrix library computes in the console's order, with `fmaf` where the console's paired-single code fused, but takes
+`sinf`, `cosf` and `tanf` from the host's C library and computes reciprocal estimates exactly, so some results can
+differ from the console's in the last place.
+
+## The GX front end
+
+sonarlib's source tree holds a GX front end, `sonar/dev/gx_frontend.h` (target `sonar::gx_frontend`), which reads GX
+command streams, the bytes a game writes to its FIFO, and records native frames from them, draw by draw. It is
+development scaffolding outside the version promise, in sonarlib's build tree only and never installed. sonarlib's
+tests use it as a reference: for Dolphin's FIFO logs, and for differential tests that draw the same frame both ways. It
+is also an aid while a system is brought up.
+
+It is not a way to port a game. A player's build never links it, and a new port does not link it even to boot: a file
+that calls GX becomes a seam on a kit from the port's first build. [Testing a port](testing.md) describes the rest of
+the development API.
+
+## 64-bit and endianness
+
+GameCube code assumes 32-bit pointers, big-endian data loaded in place, and its compiler's type rules. sonarlib
+handles the parts that are the same in every game; the fields that hold pointers and the structures read from files
+are in the game, and the port fixes them with portability edits.
+
+sonarlib is tested on 64-bit little-endian hosts. 32-bit hosts are targets of the build but are not tested, and a
+big-endian host fails at configure.
+
+### Types and compiler rules
+
+| Problem | What sonarlib does |
+|---|---|
+| The decompilations define `s32` and `u32` as `long`, which is 64 bits on Linux and macOS. | `sonar/legacy/types.h` defines the console's typedefs at fixed width, with `s64` and `u64` as `long long`, and takes `size_t` and `uintptr_t` from the host. A port includes it in place of the game's typedefs, through a guard in each header that defines them or a shadowed header. |
+| Plain `char`'s signedness is a per-unit flag of the original build. | `sonar_decomp_add_units` applies each unit's signedness from `objdiff.json`. |
+| CodeWarrior's extensions and intrinsics: `__declspec(section)`, `__declspec(weak)`, `__cntlzw`, `__fres` and their kin | `sonar/legacy/compiler.h`, which `sonar::legacy` includes before each game unit, gives each the console's result on GCC and Clang. `__MWERKS__` is not defined, so code that tests it takes its other branch. |
+| Undefined behavior the original compiler did not exploit: signed overflow, punning through pointers, null checks after a dereference | `sonar::legacy` compiles the game's units with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks`, and makes casts between pointers and narrower integers errors. |
+| Size assertions fail once pointers widen. | The port leaves them out in its shadowed header or override. |
+| A structure that holds pointers has padding on the host that the console's had not. | Code that sets each field leaves the padding as memory held it; a port clears what it compares or saves. |
+
+`sonar::legacy` is for GCC and Clang only; with MSVC it adds nothing.
+
+### Data
+
+| Problem | What the port does |
+|---|---|
+| Big-endian assets read in place | The importer converts them to the host's layout once, at import ([Assets and the importer](#assets-and-the-importer)). |
+| Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). |
+| Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
+| `u32` fields that hold pointers | A portability edit widens them; where the field is in a file, the importer widens the layout. |
+| Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
+| Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
+
+## Inline assembly and paired singles
+
+GameCube code uses PowerPC inline assembly and paired-single math, mostly in matrix libraries, fast copies and
+decoders. Code that keeps a C branch for other compilers takes it, since `__MWERKS__` is not defined. Each other block
+needs a C equivalent, written in the port's tree as an override.
+
+`sonar/legacy/math.h` has the paired-single registers and instructions in C. Each function is one instruction, with
+its operands in the assembly's order and the console's arithmetic, so a fallback reads line for line against the
+assembly it replaces and keeps its register names:
+
+```c
+#include <sonar/legacy/math.h>
+
+/* psq_l f0,0(r3),0,0 / psq_l f1,0(r4),0,0 / ps_add f2,f0,f1 / psq_st f2,0(r5),0,0 */
+static void add_pair(const float* r3, const float* r4, float* r5) {
+    const sl_ps f0 = sl_ps_load(SL_PS_EA(r3, 0));
+    const sl_ps f1 = sl_ps_load(SL_PS_EA(r4, 0));
+    const sl_ps f2 = sl_ps_add(f0, f1);
+    sl_ps_store(SL_PS_EA(r5, 0), f2);
+}
+```
+
+`sl_ps_psq_l` and `sl_ps_psq_st` take a GQR's value and decode its quantization as the hardware does; `sl_ps_load` and
+`sl_ps_store` are the loads and stores through `qr0`. The header also has the merges, the sign operations, the fused
+lane operations, the sums and the estimates, and for integer code `sl_int_rotlw`, `sl_int_rlwinm` and the divides.
+`sonar/legacy/fp.h` has the scalar instructions: `sl_fp_fctiw` and `sl_fp_fctiwz`, saturated as the hardware does, then
+`sl_fp_stfiwx`, the single-precision arithmetic, and the double fused forms. sonarlib holds no copy of the console's
+libraries; a port's fallbacks are its own.
+
+## Floating-point determinism
+
+Gameplay that must match the original to the bit, as replays and physics-driven events do, needs the console's
+floating-point results. Operations on correctly rounded inputs give the same results on both; these are the places
+that differ:
+
+| Source | On the console | In a port |
+|---|---|---|
+| Fused multiply-add | The original compiler fused `a * b + c` in units built with contraction on. | `sonar::legacy` turns contraction off. Where the original fused and the result matters, a portability edit calls `sl_fp_madds` or `sl_fp_madd`; `p_UNIT_name_FP_CONTRACT` says which units fused. |
+| Reciprocal estimates | `fres` and `frsqrte` return the hardware's table estimates. | `__fres` and `__frsqrte` map to `sl_fp_fres` and `sl_fp_frsqrte`, which give the hardware's bits. |
+| Float to integer | `fctiwz` saturates. | `sl_fp_fctiwz` saturates the same way, where an out-of-range cast in C is undefined. |
+| Single-precision multiply | A factor that holds an unrounded double is first rounded to 25 bits. | `sl_fp_muls` and its relatives do the same; the paired-single helpers use them. |
+| Math library | The game links the decompilation's own math library (MSL). | `sonar/legacy/libm.h` renames the C library's math functions to `sl_legacy_` names, so the game's calls reach MSL's code, which the port compiles. `sl_port.py libm` fails on any call into the host's math library but `fma` and `fmaf`. |
+| Denormals | A game may set the FPSCR's non-IEEE bit, which flushes them to zero. | Not reproduced: the helpers assume the bit is clear. |
+
+The math library's own units define `SONAR_LEGACY_LIBM_UNIT`, so MSL's constants and classification macros take the
+place of the host's. The Dolphin SDK kit's matrix library is the exception to the math rule
+([The Dolphin SDK kit](#the-dolphin-sdk-kit)).
+
+## Assets and the importer
+
+A port ships no game data. The player brings their own disc, and the port's importer, a host program, converts its
+files into a package once; the game then reads the package.
+
+`sl-disc` checks and extracts a disc image:
+
+```sh
+sl-disc info game.iso
+sl-disc verify game.iso --id GXXE01 --revision 0 --sha1 sys/main.dol=DIGEST
+sl-disc extract game.iso disc
+```
+
+`verify` accepts several `--id` and `--revision` options and exits 1 when the image does not match. `extract` writes
+`sys/` and `files/`, the layout Dolphin and decomp-toolkit read.
+
+The importer links `sonar::import` (`sonar/import.h`, with the tools only). It begins an import with the disc (an image
+or an extracted directory), the package to write, a cache directory and its own id and version, then adds one entry
+per file of the package: its path, the byte ranges of disc files it reads, a named and versioned recipe, and a convert
+function that writes its bytes. The import's descriptors have no size field.
+
+```c
+#include <sonar/import.h>
+
+static sl_result copy_file(void* user, const void* const* inputs, const size_t* sizes, sl_import_output* out) {
+    (void)user;
+    return sl_import_write(out, inputs[0], sizes[0]);
+}
+
+static int import_game(const char* disc, const char* package) {
+    sl_import_desc desc = {0};
+    desc.source = disc;
+    desc.output = package;
+    desc.cache = "import-cache";
+    desc.importer = "mygame";
+    desc.importer_version = 1;
+    sl_import* imp = NULL;
+    if (sl_import_begin(&desc, &imp) != SL_OK)
+        return 1;
+
+    const sl_import_input input = {"Stage/forest.arc", 0, 0}; /* the whole file, any case */
+    sl_import_entry entry = {0};
+    entry.path = "stage/forest.arc";
+    entry.inputs = &input;
+    entry.input_count = 1;
+    entry.recipe = "copy";
+    entry.recipe_version = 1;
+    entry.convert = copy_file;
+    (void)sl_import_add(imp, &entry); /* finish returns the first failure */
+    return sl_import_finish(imp, NULL) == SL_OK ? 0 : 1;
+}
+```
+
+Each entry's key covers the importer, the recipe and the input bytes, so a later run reuses what an earlier one made
+and converts only what changed. The package is written whole, to a temporary file renamed over the old one, and the
+same inputs give the same bytes in any order. `sl_import_abort` writes nothing.
+
+The glue mounts the package with `SL_MOUNT_PACKAGE`, naming the importer it must come from:
+
+```c
+sl_mount_desc mount_desc = {SL_SIZE(sl_mount_desc)};
+mount_desc.name = "game";
+mount_desc.host_path = package_path;
+mount_desc.flags = SL_MOUNT_PACKAGE;
+mount_desc.importer = "mygame";
+mount_desc.importer_version = 1;
+sl_mount mount;
+const sl_result mounted = sl_fs_mount(&mount_desc, &mount);
+```
+
+A package from another importer or version, a newer format, or a build with other pointer and `long` sizes or byte
+order fails with `SL_ERROR_VERSION_MISMATCH`, so the player imports again. Each entry is checked against its hash when
+it is first opened. The SDK kit's DVD library serves the mount as the disc: the game finds its files at their disc
+paths, and its disk ID in `sys/boot.bin` when the package holds one. [Files and saves](files-and-saves.md) covers
+mounts and [File formats](file-formats.md) the package.
+
+`sl-package list PACKAGE [--provenance]`, `verify PACKAGE` and `extract PACKAGE DIRECTORY` inspect a package: its
+importer and ABI, each entry's hash, size and path, and with `--provenance` the disc and the ranges each entry came
+from.
+
+`sl-card` moves saves between a port's save store and Dolphin's memory card files: `cards`, `files`, `new`, `import`,
+`add`, `export`, `extract` and `remove`, on the store a port names with `--app` and `--org`, `--user-dir` or `--saves`.
+Quit the game first, since a running port holds its cards.
+
+## Modules and the host allocator
+
+A port links the game's relocatable modules (RELs) into its executable and runs each module's set-up where the
+original loaded it: the SDK kit's `OSLink` links nothing and returns `FALSE`.
+
+A port may replace the global `operator new` with its game's. That operator then serves every C++ library in the
+process too, such as a GPU driver's shader compiler. sonarlib opens a host scope on the calling thread around calls
+that may reach such code, every call into the render module among them, and the port's `operator new` sends what a
+thread asks for inside one to the host's allocator: `sl_mem_is_in_host_scope` says whether it is inside one. Glue that
+calls platform code itself can open one with `sl_mem_host_scope_begin` and `sl_mem_host_scope_end` (`sonar/alloc.h`).
+
+## The seam audit
+
+`sl-seam-audit` checks that every file of the port that names a console API is accounted for. It reads the port's
+`compile_commands.json`, scans each translation unit under the root and each source file it includes, and compares
+what it finds with the port's policy:
+
+```sh
+sl-seam-audit --policy seam-policy.toml --commands build/compile_commands.json --root .
+```
+
+```ini
+[category.GX]
+names = "GX"
+headers = "dolphin/gx.h dolphin/gx/"
+
+[file.title_screen]
+path = "decomp/src/game/title.c"
+category = "GX"
+kind = "transitional"
+note = "draws the logo through GX until its seam is written"
+```
+
+A category gives its name prefixes and its headers, blank-separated; a header that ends in `/` takes a folder. A name
+is a prefix followed by an upper-case letter or a digit, and a call is a name followed by `(`. Each file entry gives a
+path from the root (a folder when it ends in `/`, the longest match deciding), its category, its kind and a note.
+Comments and string literals are skipped and nothing is preprocessed. A source file that a unit includes in quotes,
+such as a `.c` or `.inc` file, is scanned as a file of its own; headers are not scanned. Unknown keys are errors.
+
+| Kind | A file that |
+|---|---|
+| `transitional` | Still calls the category's API, until its seam is written; its calls are counted |
+| `list` | Builds display lists that a kit decodes |
+| `reference` | Is built only into a reference program, which a test draws the original through |
+| `types` | Names the category's types or data, or includes its headers, and calls nothing |
+| `unsupported` | Is built but never run |
+| `sdk` | Is one of the SDK's own units |
+| `glue` | Is the port's |
+
+The audit prints `unlisted path:line name` for a file the policy does not list, `called path:line name` for a call in
+a `types` file, and `stale name path` for an entry no file uses, `sdk` and `glue` entries aside. Each category then
+gets one line of counts:
+
+```text
+seam GX transitional 2 calls 14 list 1 reference 0 types 5 unsupported 0 sdk 12 glue 3 unlisted 0 called 0 stale 0 skipped 0
+```
+
+`skipped` counts the units outside the root. The audit exits 0 when nothing is unlisted, called or stale, 1 otherwise,
+and 2 on bad arguments or an input it cannot read.
+
+## Goldens, measured runs and profile-guided builds
+
+A port tests itself with sonarlib's development API, outside the version promise: golden images of its frames
+(`sonar/dev/goldens.h`), measured runs (`sonar/dev/measure.h`), and state dumps and replays.
+[Testing a port](testing.md) describes them. A port's release can be a profile-guided build, trained on runs the port
+adds with `sonar_profile_training` or puts in the training with `sonar_profile_train_with`
+([Profile-guided builds](building.md#profile-guided-builds)).

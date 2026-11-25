@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The console's math library on GCC and Clang, for a port's game units. sonar::legacy includes this header after
+/** @file
+   The console's math library on GCC and Clang, for a port's game units. sonar::legacy includes this header after
    sonar/legacy/compiler.h before each of a port's game units.
 
    The game's calls to the C library's math functions, and the definitions in the decompilation's MSL that the port
@@ -8,7 +9,7 @@
    fold sin(1.0) with its own result, folds none of them. A macro renames them, not an assembler label, which would
    leave the builtin in place.
 
-   - The host's <math.h>, and <cmath> in C++, come first, so the host's declarations keep the host's names. A host
+   - The host's `<math.h>`, and `<cmath>` in C++, come first, so the host's declarations keep the host's names. A host
      header that calls the math library by name, included after this one, takes the renames: game units include none.
    - Each renamed function of the C library has its standard prototype with C linkage, so a game's declaration that
      disagrees fails to compile. Those the console's headers define inline or declare otherwise have none: sqrt,
@@ -35,7 +36,12 @@
 #include <cmath>
 #endif
 
-/* C89's functions, their float forms, and C99's that MSL defines. */
+/** @name C library math renames */
+/** @{ */
+/** C89's functions, their float forms, and C99's that MSL defines. Each name becomes sl_legacy_ and the name: acos is
+    sl_legacy_acos. The game's calls and the port's MSL definitions both take the new name, so a call reaches MSL's
+    code, never the host's math library, and no compiler builtin folds it. sqrt, sqrtf and fmodf are renamed too,
+    though they have no prototype here. */
 #define acos sl_legacy_acos
 #define asin sl_legacy_asin
 #define atan sl_legacy_atan
@@ -86,12 +92,22 @@
 #define nextafterf sl_legacy_nextafterf
 #define scalbn sl_legacy_scalbn
 #define scalbnf sl_legacy_scalbnf
+/** @} */
 
-/* MSL's classification, which glibc also declares. */
+/** @name Classification renames */
+/** @{ */
+/** MSL's classification, which glibc also declares: __fpclassifyf is sl_legacy_fpclassifyf and __fpclassifyd
+    sl_legacy_fpclassifyd, so neither the game's declarations nor MSL's definitions meet glibc's. They have no
+    prototype here, since MSL defines them inline; in the math library's units they are weak, so the link keeps one
+    definition. */
 #define __fpclassifyf sl_legacy_fpclassifyf
 #define __fpclassifyd sl_legacy_fpclassifyd
+/** @} */
 
-/* fdlibm's internals. */
+/** @name fdlibm internals */
+/** @{ */
+/** fdlibm's internals, which MSL's math is built on, renamed as the C library's functions are: __ieee754_pow is
+    sl_legacy___ieee754_pow. They have no prototype here; MSL's own headers declare them. */
 #define __ieee754_acos sl_legacy___ieee754_acos
 #define __ieee754_acosh sl_legacy___ieee754_acosh
 #define __ieee754_asin sl_legacy___ieee754_asin
@@ -124,11 +140,21 @@
 #define __kernel_sin sl_legacy___kernel_sin
 #define __kernel_standard sl_legacy___kernel_standard
 #define __kernel_tan sl_legacy___kernel_tan
+/** @} */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/** @name C89 functions on double */
+/** @{ */
+/** C89's math functions on double, with their standard prototypes and C linkage, so a game's declaration that
+    disagrees fails to compile. Each declares the renamed sl_legacy_ function, which the port's MSL defines, not
+    sonarlib or the host's library: its results, rounding and special values are those of MSL's code, and a call to
+    one the port's MSL does not define fails to link. sqrt has none here, since the SDK declares it on float; in the
+    math library's units MSL's double sqrt is declared weak. MSL's fdlibm.h defines fabs inline with __fabs, which
+    sonar/legacy/compiler.h makes sl_fp_fabs, the sign bit cleared, NaNs included; fabs is weak in the math
+    library's units, so the link keeps one definition. Any thread that MSL's code allows; the rename adds no state. */
 double acos(double x);
 double asin(double x);
 double atan(double x);
@@ -150,6 +176,14 @@ double sin(double x);
 double sinh(double x);
 double tan(double x);
 double tanh(double x);
+/** @} */
+/** @name C89 functions on float */
+/** @{ */
+/** The float forms of C89's math functions, with their standard prototypes and C linkage, so a game's declaration
+    that disagrees fails to compile. Each declares the renamed sl_legacy_ function, which the port's MSL defines:
+    its results, rounding and special values are those of MSL's code, and a call to one the port's MSL does not
+    define fails to link. sqrtf and fmodf have none here, since the SDK defines them inline. Any thread that MSL's
+    code allows; the rename adds no state. */
 float acosf(float x);
 float asinf(float x);
 float atanf(float x);
@@ -170,17 +204,25 @@ float sinf(float x);
 float sinhf(float x);
 float tanf(float x);
 float tanhf(float x);
+/** @} */
+/** @name C99 functions */
+/** @{ */
+/** C99's copysign, nextafter and scalbn, and their float forms, which MSL defines, with their standard prototypes
+    and C linkage. Each declares the renamed sl_legacy_ function, which the port's MSL defines: its results and
+    special values are those of MSL's code, and a call to one the port's MSL does not define fails to link. Any
+    thread that MSL's code allows; the rename adds no state. */
 double copysign(double x, double y);
 float copysignf(float x, float y);
 double nextafter(double x, double y);
 float nextafterf(float x, float y);
 double scalbn(double x, int n);
 float scalbnf(float x, int n);
+/** @} */
 
 #ifdef SONAR_LEGACY_LIBM_UNIT
-/* MSL defines these inline: fabs in fdlibm.h, sqrt in several units, the classification in float.h. Declared here
-   without inline and weak, each unit that defines one emits a weak definition. Clang needs the pragma before the
-   definition. */
+/** MSL defines these inline: fabs in fdlibm.h, sqrt in several units, the classification in float.h. Declared here
+    without inline and weak, each unit that defines one emits a weak definition. Clang needs the pragma before the
+    definition. */
 #pragma weak sl_legacy_fabs
 #pragma weak sl_legacy_sqrt
 #pragma weak sl_legacy_fpclassifyf
@@ -205,7 +247,7 @@ int sl_legacy_fpclassifyd(double x);
 #ifndef __LITTLE_ENDIAN
 #define __LITTLE_ENDIAN 1234
 #endif
-/* MSL's own definitions take their place. */
+/** MSL's own definitions take their place. */
 #undef __P
 #undef NAN
 #undef INFINITY

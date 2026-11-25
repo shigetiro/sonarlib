@@ -95,6 +95,11 @@ The first release, 0.2.0. Earlier development was not released.
   each shared build against it with libabigail. While the version stays, it fails on anything but new functions, new
   enum values and fields appended to structs that may grow. The `abi_baseline` target records a new one.
 - `SL_DEV_API`, which marks the functions of the `sonar/dev/` headers. `libsonar` does not export them.
+- The user guides in `docs/`: getting started, porting a game, a guide for each area of the library, every video
+  setting, the file formats, testing a port, building and packaging, and the architecture for contributors.
+- The `docs` target, where Doxygen 1.10 or newer is installed: the guides and the API reference, read from the public
+  headers, as HTML. The `api_docs` test runs it and fails on any warning, such as a public name without its comment
+  or a link to a page that does not exist.
 
 ### Changed
 
@@ -262,6 +267,10 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_disc_info`, which may gain fields at their end.
 - `sonar_add_symbol_manifest` is in `cmake/SonarDevTools.cmake`, since its tools are development tools, which the
   package does not install. A port that adds sonarlib as a subdirectory has it as before.
+- The public headers' comments are Doxygen comments, and every public name has one: what it does, what its
+  arguments mean, each error it returns and which threads may call it.
+- `sl_window_settings_bind`'s list of the video settings and how the picture follows them is the Video settings
+  guide, `docs/video-settings.md`, and the README's build and packaging details are `docs/building.md`.
 
 ### Removed
 

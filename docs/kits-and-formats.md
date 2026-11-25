@@ -1,0 +1,297 @@
+# Kits and formats
+
+Kits and format modules are the parts of sonarlib that know the console's libraries and data. A kit stands in for one
+of the console's libraries where it meets the hardware, a Dolphin SDK library or a middleware such as JSystem, on
+sonarlib's native modules. A format module reads the console's data: GX's textures, display lists and materials, disc
+images, and memory cards. This page says what each kit and format is for, so you can choose what a port links, and
+gives the rules a port follows when it calls them. [Building and packaging](building.md#the-targets) lists every
+target, and [Porting a game](porting.md) shows where kits fit in a port.
+
+## Where kits fit
+
+A port compiles the game's code for the host and replaces what talked to the hardware at seams. For drawing there are
+two kinds:
+
+- **Kits** replace the hardware-facing functions of the game's middleware. The port's seam file, which substitutes the
+  middleware's source file, keeps the middleware's arithmetic and members and hands the kit what GX was handed.
+- **Seam files** replace the game's own files that call GX directly: the port substitutes files of its own.
+
+Both draw with sonarlib's own renderer, `sonar/render.h`, directly or through a kit
+([Rendering](rendering.md#seams-kits-and-the-renderer)). sonarlib is a native library, not a layer that translates,
+emulates or interprets GX. For a kit, that means:
+
+- **What the middleware draws from is compiled once.** A kit compiles what its middleware draws from, such as emu64's
+  display lists, into the renderer's models, textures and materials once, and each tick records instances of them
+  ([Models and instances](rendering.md#models-and-instances)). Data in the game's files is converted at import, by
+  the port's importer. The executable's own data and the lists the game builds are compiled when first used, and
+  found again by their content. Geometry the game makes anew each tick has nothing to compile, such as J2D's quads or
+  the vertices the game writes into a list it builds: a kit records it as a frame mesh with its draw
+  ([Frame meshes and particles](rendering.md#frame-meshes-and-particles)).
+- **GX lists the game builds are data.** A display list the game builds while it runs, for `GXCallDisplayList`, is
+  decoded by the stateless decoder in the GX format module, and what it asks for is recorded as the renderer's own
+  operation: an EFB copy becomes the renderer's copy ([Copies](rendering.md#copies)). Nothing is replayed as console
+  commands.
+- **Each GX material compiles into shaders of its own.** A kit describes its middleware's TEV stages and pixel state
+  as a classic material, which the GPU sink compiles into native shaders for that material alone
+  ([Classic materials](rendering.md#classic-materials)). By design a material is never interpreted on the GPU. As
+  built, a general shader that runs any material's stages at every pixel still draws a material in some cases
+  ([How the GPU sink draws it](rendering.md#how-the-gpu-sink-draws-it)). It is an interpreter, which goes against the
+  library's design: a temporary fallback, planned for removal, that a port must not rely on.
+
+The Dolphin SDK's other libraries are a different case. Their calls are the same in every game, so one kit,
+`sonar::kit_dolphin_sdk`, defines the SDK's OS, VI, PAD, CARD, DVD, AR, AI and DSP functions, and the rest listed
+below, once, under the SDK's own names with C linkage, on sonarlib's native modules. A port links it and defines none
+of them, and game code that calls them stays as the decompilation has it. The kit is a thin glue for those calls, not
+an emulation of the console's hardware, and GX is not in it ([The Dolphin SDK kit](#the-dolphin-sdk-kit)).
+
+The GX front end under `sonar/dev/` is development scaffolding, a test reference and an aid when bringing a system up:
+no core module, kit or format uses it, a player's build never links it, and a port does not link it even to boot
+([Testing a port](testing.md)).
+
+## Rules for kits
+
+### Kits are called from seams
+
+A port calls kits only from its own files: the seam files it substitutes for the middleware's or the game's, and its
+start-up. The game's code calls no kit and no `sl_` function. It keeps calling the SDK's functions by their own names,
+which the Dolphin SDK kit defines.
+
+The `sl-seam-audit` host tool ([The host tools](building.md#the-host-tools)) checks a port's build against its seam
+policy. The policy names categories, such as GX, by their names' prefixes and their headers, and lists the files
+allowed to use each; the tool scans every translation unit in the compile commands and reports each file that uses a
+category without being listed for it.
+
+### Kits keep the library's names and meanings
+
+A kit keeps the meanings of the library it stands in for, so a seam passes values straight through:
+
+- Each kit function stands for a function of the library, and its comment names it: `sl_vi_init` is `VIInit`, and
+  `sl_pad_read` is `PADRead`.
+- Constants keep the library's values: `SL_VI_TV_PAL` is `VI_PAL`, `SL_PAD_ERR_NO_CONTROLLER` is
+  `PAD_ERR_NO_CONTROLLER`.
+- Results keep the library's codes, values included: the card kit returns the card library's.
+- Structures keep the console's layout: `sl_pad_status` is `PADStatus` field for field, and the dolphin_os kit works
+  on the game's own `OSMessageQueue`, at the game's address.
+
+The Dolphin SDK kit goes one step further and defines the SDK's functions under their own names.
+
+### Lifetimes
+
+A kit that stands in for a library the process has one of starts with `sl_<kit>_init(desc)` and stops with
+`sl_<kit>_shutdown()`: the vi, pad, card and Dolphin SDK kits, and the JAudio kit's DSP renderer. A second init returns
+`SL_ERROR_ALREADY_INITIALIZED` until shutdown, except `sl_pad_init`, which repeats as `PADInit` did. The dolphin_os
+kit has no init: it binds each SDK object to a core os object as the game initializes it, and `sl_dolphin_os_reset`
+forgets every binding for a port that stops core os and starts it again.
+
+A kit for a middleware with objects of its own makes one with `_create` and frees it with `_destroy`:
+`sl_emu64_create` and `sl_jsys_j2d_create`. Both make renderer resources, so they are made after the render module
+starts and destroyed before it stops.
+
+### Dependencies
+
+Kits rest on core, and some on the format modules. Only the Dolphin SDK kit rests on other kits, the SDK library kits
+below, and no kit rests on it.
+
+## Choosing what to link
+
+| The game uses | Link | Main header |
+|---|---|---|
+| The Dolphin SDK's OS, VI, PAD, CARD, DVD, AR, AI, DSP or matrix functions | `sonar::kit_dolphin_sdk`, which brings the dolphin_os, vi, pad and card kits | `sonar/kit/dolphin_sdk/dolphin_sdk.h` |
+| emu64, which draws the N64's display lists through GX | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h` |
+| JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h` |
+| JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
+| GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
+| A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
+| Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
+
+`sonar::sonar` holds every stable module, the kits and formats included, but not the Dolphin SDK kit, which is always
+a static library and is linked beside it:
+
+```cmake
+target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk)
+```
+
+## Kits
+
+| Kit | Target | Headers | Stands in for |
+|---|---|---|---|
+| dolphin_os | `sonar::kit_dolphin_os` | `sonar/kit/dolphin_os/dolphin_os.h` | The SDK's OS objects, on core os |
+| vi | `sonar::kit_vi` | `sonar/kit/vi/vi.h` | The SDK's VI library, on the runtime's retrace clock |
+| pad | `sonar::kit_pad` | `sonar/kit/pad/pad.h` | The SDK's PAD library, on input |
+| card | `sonar::kit_card` | `sonar/kit/card/card.h`, `store.h` | The SDK's CARD library, on the save store |
+| dolphin_sdk | `sonar::kit_dolphin_sdk` | `sonar/kit/dolphin_sdk/dolphin_sdk.h`, `layouts.h`, `layout_check.h` | The SDK's functions under their own names |
+| emu64 | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h`, `gfx.h` | emu64's display-list processor |
+| jsys | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` | JSystem's J2D, `JUTResFont` and `JFWDisplay`'s clear |
+| jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
+
+### The SDK library kits
+
+These four kits put the SDK's libraries on sonarlib's modules. A port reaches them through the Dolphin SDK kit, and
+calls one itself only to set it up in a way the SDK's init cannot, as below.
+
+- **dolphin_os** binds the SDK's message queues, threads, mutexes, conditions and alarms to core os objects, and gives
+  the interrupt state, the time base, main memory and its arena, the sound and progressive modes, and reset. Each
+  object is the game's own struct at the game's address, and the kit declares its layout on the host
+  (`sl_dolphin_os_message_queue` for `OSMessageQueue`). Threads are the exception: the kit keeps a thread's state with
+  its binding and never reads or writes the game's `OSThread`. [Threads, time and memory](threads-and-memory.md)
+  describes core os.
+- **vi** runs the SDK's retrace on the runtime's retrace clock: the retrace count and waits, and the pre- and
+  post-retrace callbacks, which run in interrupt context with os. A frame buffer or black that the game sets is latched
+  at `VIFlush` and takes effect at the next retrace, as on the console. It presents nothing, since frames go through
+  the renderer; the kit reports it for a port's presenter
+  ([The retrace clock](time-and-frames.md#the-retrace-clock)).
+- **pad** reads input's ports 0 to 3 as the SDK's four channels, as `PADStatus` in the SDK's analog mode 3, from the
+  retrace view or the tick view, and drives the motors through input's rumble
+  ([The SDK's PAD calls](windows-and-input.md#the-sdks-pad-calls)).
+- **card** is a virtual memory card in two slots, with the card library's semantics and results. Every change reaches
+  the save store before the call returns, one save per card file in the GCI layout, so exporting a file is a copy.
+  Views let the game read and write its files in the host's layout while the card keeps the console's bytes.
+  `sonar/kit/card/store.h` reads and changes a store's cards outside a running game, for tools such as `sl-card`
+  ([Files and saves](files-and-saves.md)).
+
+The Dolphin SDK kit's `VIInit` and `CARDInit` use the vi and card kits as the port left them when the port started
+them first, so a port that needs card views starts the card kit itself before the game's `CARDInit`. The pad kit is
+set up through `sl_dolphin_sdk_desc.pad_tick_view` instead, since `PADInit` would replace a port's own
+`sl_pad_init`.
+
+### The Dolphin SDK kit
+
+The Dolphin SDK kit, `sonar::kit_dolphin_sdk`, defines the SDK's functions under their own names with C linkage, on
+the kits above and on core. The SDK's names are the SDK's interface, not sonarlib's API: no sonarlib header declares
+them. The game's code declares them through its decompilation's own SDK headers. The kit's only `sl_` API is its
+set-up, in `sonar/kit/dolphin_sdk/dolphin_sdk.h`:
+
+```c
+sl_dolphin_sdk_desc desc = {SL_SIZE(sl_dolphin_sdk_desc)};
+desc.tv_format = SL_VI_TV_NTSC;
+desc.pad_tick_view = 1; /* the game reads its pads once a frame */
+sl_result result = sl_dolphin_sdk_init(&desc); /* once, before the game's OSInit */
+```
+
+| Field | Default (0 or NULL) | What it sets |
+|---|---|---|
+| `main_memory_size` | the console's 24 MB | the main memory `OSInit` creates, 24 to 64 MB |
+| `aram_size` | the console's 16 MB | the ARAM `ARInit` allocates, up to 16 MB |
+| `disc` | `game:` | the mount `DVDInit` lists as the disc, a package or an extracted disc |
+| `tv_format` | NTSC | what `VIInit` starts the vi kit with, `SL_VI_TV_*` |
+| `pad_tick_view` | the retrace view | which input view `PADRead` reads |
+
+The SDK's own init functions start the kits they stand on: `OSInit` creates main memory, and `VIInit`, `PADInit` and
+`CARDInit` start the vi, pad and card kits. `sl_dolphin_sdk_shutdown` stops what they started.
+`sl_dolphin_sdk_set_dsp` registers the DSP microcode that answers the DSP library's mailboxes; with none, the DSP takes
+no task and sends no mail. [Audio](audio.md#the-dolphin-sdk-kit) describes the AI, AR and DSP libraries.
+
+#### What it covers
+
+The kit has one source file per SDK library. Each begins with a comment that says what is real in that library, and
+each function in it follows a comment with the SDK's prototype. In outline:
+
+| Library | What it does |
+|---|---|
+| OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena and the SDK's heaps. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
+| DVD | Real, on the files of the disc's mount |
+| CARD | Real, on the card kit |
+| VI | Real, on the vi kit |
+| PAD | Real, on the pad kit; `PADReset` and `PADRecalibrate` succeed and do nothing |
+| AR, ARQ | Real, on host memory |
+| AI | Real, on core audio's frames |
+| DSP | Real mailboxes and task list, answered by the registered microcode |
+| mtx | Real, in C, computing in the console's order |
+| SI | Probes report the pad kit's controllers; no device answers a transfer |
+| EXI | No device on any channel, as a console without a modem or a broadband adapter |
+| GBA | No Game Boy Advance on any channel |
+| PPC | The processor's synchronization, which has nothing to do on the host |
+
+GX is not in the kit, and neither are SDK libraries outside this table, such as AX. The exact list of functions is the
+library's own: `nm --defined-only` on the kit's static library prints every SDK name it defines, beside its internal
+helpers, which start with `sl_dsdk_`.
+
+#### Checking the layouts
+
+The kit reads and writes some of the SDK's structures the game passes, such as `DVDFileInfo` and `CARDStat`.
+`sonar/kit/dolphin_sdk/layouts.h` declares their host layouts, in the SDK's field order with pointers at the host's
+width. A port checks that its decompilation's SDK headers lay them out the same by including
+`sonar/kit/dolphin_sdk/layout_check.h` in one C unit of its tests, after those headers. A structure laid out otherwise
+fails to build that unit. A port defines `SL_DOLPHIN_SDK_CHECK_NO_OS` and its like for a library its SDK headers lack:
+OS, DVD, CARD, VI, PAD, AR or DSP. sonarlib's own tests do not compile `layout_check.h`.
+
+#### Its own versioning
+
+The Dolphin SDK kit is a static library in every build, the shared one too, so `libsonar` does not hold it and its
+SDK-named functions and `sl_dolphin_sdk_*` take no `SL_API`. The binary interface check covers `libsonar` alone, not
+this kit. Its promise follows the library's version all the same:
+
+- An SDK function added to the kit is a minor change.
+- A layout in `layouts.h` mirrors the console's structure, so changing or removing one is a major change.
+
+Before 1.0, as for the rest of the library, any minor release may change either, and the changelog says so.
+
+### emu64
+
+The emu64 kit, `sonar::kit_emu64`, serves the emu64 layer, which draws the N64's display lists (its `Gfx` commands)
+through GX. The game keeps emu64, and the port's seam file calls the kit from emu64's entry points. The port widens
+`Gfx` so that its second word holds a host pointer (`sonar/kit/emu64/gfx.h`).
+
+- **Static lists compile once.** `sl_emu64_static_range` names the executable's read-only and initialized data, and
+  each list in it compiles once into a program and the renderer's models, which each tick records as instances. A
+  draw whose vertices emu64's `set_position` moves in place is worked out on the CPU instead, as below.
+  `sl_emu64_written` tells the kit the game wrote static data, and the programs that read it compile again.
+- **Lists the game builds** each tick become short programs, kept by their command words and found again by them.
+  Their vertices are read as each tick replays them, and their draws are worked out on the CPU and recorded as frame
+  meshes.
+- **GX lists.** A list emu64 hands `GXCallDisplayList` is decoded as data by the GX format module. Its EFB copies to
+  textures become the renderer's copies; a list that does anything else is refused whole. The kit reads such lists
+  through the port's memory map, `sl_emu64_set_memory`, and refuses all of them until it is set.
+
+`sl_emu64_task` records one of emu64's tasks into a frame. `sl_emu64_forget`, `sl_emu64_snap` and
+`sl_emu64_snap_lights` pass the game's object lifetimes and jumps on to interpolation
+([Ticks, frames and interpolation](time-and-frames.md#identity)), and `sl_emu64_get_stats` counts compiles, holes and
+refusals.
+
+### JSystem
+
+The JSystem kit, `sonar::kit_jsys`, serves three of JSystem's classes. Each port seam file that substitutes one keeps
+its arithmetic and members and hands the kit what GX was handed:
+
+- **J2D** (`sonar/kit/jsys/j2d.h`), for `J2DGrafContext` and `J2DOrthoGraph`: the port, the orthographic projection,
+  and quads and lines. Their vertices are the game's each frame, so each quad or set of lines is recorded as a view
+  of its own and a frame mesh, its vertices transformed on the CPU, in one of two materials of the kit's own. A quad
+  that covers the whole frame, a fade or a clear, is stretched to cover a wider display.
+- **Fonts** (`sonar/kit/jsys/font.h`), for `JUTResFont`: glyphs one after another on one page, in the same colors
+  under the same port, are recorded as one run, a single frame mesh and draw. Each page's texture is made once per
+  content hash, through the GX format module's texture cache.
+- **The display's clear** (`sonar/kit/jsys/display.h`), for `JFWDisplay`: `sl_jsys_display_clear` records the clear
+  of the frame as a view with no draws.
+
+A port makes one J2D object with `sl_jsys_j2d_create` and ends every frame with `sl_jsys_j2d_end_frame`.
+
+### JAudio
+
+The JAudio kit, `sonar::kit_jaudio`, renders the DSP microcode of JAudio's jaudio_NES on the host, and lays JAudio1's
+banks and wave sets and jaudio_NES's audio ROM out again as the host's structures, for the port's importer or its
+loader. [Audio](audio.md#the-jaudio-kit) describes it.
+
+## Formats
+
+The format modules read the console's data. They rest on base, and the GX format on core too, never on a kit, so a
+port's importer and tools use them as kits and seam files do.
+
+| Format | Target | Headers | What it reads |
+|---|---|---|---|
+| GX | `sonar::fmt_gx` | `sonar/fmt/gx/texture.h`, `display_list.h`, `mesh.h`, `material.h`, `copy.h`, `texture_cache.h` | GX's textures, display lists, register state, materials and copies |
+| Disc | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` | GameCube disc images |
+| Card | `sonar::fmt_card` | `sonar/fmt/card/card.h` | Memory card images and their files |
+
+- **GX** decodes textures in every GX encoding, decodes display lists into vertices and register writes, welds decoded
+  draws into indexed meshes, tracks the BP and XF registers a list writes, and turns that state into a classic material
+  and its per-draw values or into a copy. Its texture cache makes the renderer's textures from GX texture data once
+  per content hash. A port's importer uses it on the game's files, and kits and seam files on what the game builds as
+  it runs ([GX data in kits](rendering.md#gx-data-in-kits)).
+- **Disc** reads a GameCube image (GCM, often named `.iso`): its header, system files and file system, through a read
+  callback, so the image can be a host file, a file in the virtual file system or memory. It recognizes Wii images and
+  compressed or container formats, such as RVZ, but cannot read them. `sl-disc` is built on it.
+- **Card** reads and writes whole card images, their directory and block table, and the GCI, GCS and SAV files that
+  carry one card file, so saves move between the save store, Dolphin and the console's save tools. The card kit is
+  built on it, and `sl-card` on the card kit.
+
+[File formats](file-formats.md) describes the files sonarlib itself writes.

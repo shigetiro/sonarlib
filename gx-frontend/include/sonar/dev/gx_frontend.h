@@ -35,8 +35,9 @@
    (sl_render_set_aspect) the clear reaches the display's edges, and the views of the gathered draws stay in the
    middle, their anchors centered.
 
-   Only ports with listed seam files and sonarlib's tests link this library. A front end is used from one thread at a
-   time; it calls the render module, so it takes the render module's game thread role. */
+   A test scaffold and porting aid: sonarlib's tests link this library, a player's build and a port do not, and it is
+   not installed. A front end is used from one thread at a time; it calls the render module, so it takes the render
+   module's game thread role. */
 #ifndef SONAR_DEV_GX_FRONTEND_H
 #define SONAR_DEV_GX_FRONTEND_H
 

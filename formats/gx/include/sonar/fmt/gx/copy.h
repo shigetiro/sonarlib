@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* GX copies of the EFB: turning the copy registers a display list or a FIFO stream writes into the render module's
+/** @file
+   GX copies of the EFB: turning the copy registers a display list or a FIFO stream writes into the render module's
    copy.
 
    GX copies its framebuffer, the EFB, when BP 0x52 is written: to a texture in main memory, or to the XFB a frame
@@ -28,40 +29,45 @@
 
 SL_EXTERN_C_BEGIN
 
+/** What sl_gx_copy_decode finds BP 0x52's last write to be. */
 typedef enum sl_gx_copy_kind {
-    SL_GX_COPY_NONE = 0,    /* nothing to copy: a source past the EFB's sides, a stride of 0, a format GX does not
-                               define, a half copy smaller than 2 x 2, a NULL argument, or an out of a size
-                               the format does not know */
-    SL_GX_COPY_TEXTURE = 1, /* a copy to a texture: the decode's out holds it */
-    SL_GX_COPY_DISPLAY = 2  /* a copy to the XFB, which a frame presents: out untouched */
+    SL_GX_COPY_NONE = 0,    /**< nothing to copy: a source past the EFB's sides, a stride of 0, a format GX does not
+                                 define, a half copy smaller than 2 x 2, a NULL argument, or an out of a size
+                                 the format does not know */
+    SL_GX_COPY_TEXTURE = 1, /**< a copy to a texture: the decode's out holds it */
+    SL_GX_COPY_DISPLAY = 2  /**< a copy to the XFB, which a frame presents: out untouched */
 } sl_gx_copy_kind;
 
-/* A copy to a texture. */
+/** A copy to a texture. */
 typedef struct sl_gx_copy {
-    uint32_t struct_size SL_SIZE_INIT(sl_gx_copy); /* in C: SL_SIZE(sl_gx_copy) */
-    uint32_t address;       /* the texture's GameCube address: BP 0x4B's 24 bits times 32 */
-    uint32_t width, height; /* the texture's: the source's, halved with SL_COPY_FLAG_HALF, rounding down */
-    uint32_t read_format;   /* the sl_gx_texture_format (texture.h) a texture map reads the copy back as, whose
-                               texels decode to what the copy writes: R4 to I4, the single channels to I8, RA4 to IA4,
-                               the two channels to IA8, and RGB565, RGB5A3 and RGBA8 to themselves */
-    uint32_t bytes;         /* the texture's size in that format, as GX lays it out in memory (sl_gx_texture_size) */
-    sl_copy_desc desc;      /* its view and texture zero, for the caller to set; its struct_size the library's */
+    uint32_t struct_size SL_SIZE_INIT(sl_gx_copy); /**< in C: SL_SIZE(sl_gx_copy) */
+    uint32_t address;       /**< the texture's GameCube address: BP 0x4B's 24 bits times 32 */
+    /** The texture's width in texels: the source's, halved with SL_COPY_FLAG_HALF, rounding down. */
+    uint32_t width, height; /**< the texture's height, the same way */
+    uint32_t read_format;   /**< the sl_gx_texture_format (texture.h) a texture map reads the copy back as, whose
+                                 texels decode to what the copy writes: R4 to I4, the single channels to I8, RA4 to IA4,
+                                 the two channels to IA8, and RGB565, RGB5A3 and RGBA8 to themselves */
+    uint32_t bytes;         /**< the texture's size in that format, as GX lays it out in memory (sl_gx_texture_size) */
+    sl_copy_desc desc;      /**< its view and texture zero, for the caller to set; its struct_size the library's */
 } sl_gx_copy;
 
-/* The copy BP 0x52's last write in state runs, against an EFB of efb_width x efb_height pixels. */
+/** The copy BP 0x52's last write in state runs, against an EFB of efb_width x efb_height pixels: SL_GX_COPY_TEXTURE
+    with *out written, SL_GX_COPY_DISPLAY for a copy to the XFB, or SL_GX_COPY_NONE, for the reasons it lists, when
+    there is nothing to copy. *out is written only for SL_GX_COPY_TEXTURE. Any thread. */
 SL_API sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t efb_width, uint32_t efb_height,
                                          sl_gx_copy* out);
 
-/* The color and depth the EFB holds after a clear to color (red, green, blue and alpha) and z (24 bits; the bits
-   above are ignored), at pixel_format's precision as Dolphin's ClearScreen keeps them: 6 bits a channel for
-   RGBA6_Z24, and RGB565's bits and 16 bits of depth for RGB565_Z16, each read back with its top bits repeated below.
-   A format without alpha keeps an alpha of 255, which Dolphin's EFB holds for it and never writes. Depth runs from 0
-   (near) to 1 (far). Either output may be NULL; a NULL color leaves out_color as it is. */
+/** The color and depth the EFB holds after a clear to color (red, green, blue and alpha) and z (24 bits; the bits
+    above are ignored), at pixel_format's precision as Dolphin's ClearScreen keeps them: 6 bits a channel for
+    RGBA6_Z24, and RGB565's bits and 16 bits of depth for RGB565_Z16, each read back with its top bits repeated below.
+    A format without alpha keeps an alpha of 255, which Dolphin's EFB holds for it and never writes. Depth runs from 0
+    (near) to 1 (far). Either output may be NULL; a NULL color leaves out_color as it is. Any thread. */
 SL_API void sl_gx_efb_values(sl_gx_pixel_format pixel_format, const uint8_t color[4], uint32_t z, sl_vec4* out_color,
                              float* out_depth);
 
-/* The color and depth a clear writes, BP 0x4F to 0x51, at the precision of the pixel format (BP 0x43):
-   sl_gx_efb_values for the registers' values. A copy's clear and a frame's use them. Either output may be NULL. */
+/** The color and depth a clear writes, BP 0x4F to 0x51, at the precision of the pixel format (BP 0x43):
+    sl_gx_efb_values for the registers' values. A copy's clear and a frame's use them. Either output may be NULL; a
+    NULL state writes neither. Any thread. */
 SL_API void sl_gx_clear_values(const sl_gx_register_state* state, sl_vec4* color, float* depth);
 
 SL_EXTERN_C_END

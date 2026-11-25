@@ -117,14 +117,17 @@ SL_DEV_API sl_result sl_render_set_samples(uint32_t samples);
    submitted and the next present; off at sl_render_init. Off, a material's combiner, the stages and tests it sets up,
    is drawn by one general shader that reads them for every pixel. On, the sink writes the material's choices as code, a
    vertex and a fragment shader of its own, in the background, one pipeline for each pipeline the material's draws need,
-   and a draw takes them once each of its passes' is made, the general ones until then and when one cannot be made. Both
-   draw the same pixels; the native ones cost the GPU less, the more the larger the target. Nothing is compiled from
+   and a draw takes them once each of its passes' is made, the general ones until then and when one cannot be made.
+   With exact materials on, both draw the same pixels; the native ones cost the GPU less, the more the larger the
+   target. Nothing is compiled from
    source: the library writes each shader's binary itself, in under a millisecond, and the driver compiles it. Off,
    every draw takes the general shader again and the specialized pipelines made stay made. Frames, their hashes and
    sl_render_stats.pipelines and draws do not change, on or off. While on, draw_calls and pipeline_binds may grow: calls
    of two materials that shared a general pipeline take one each, and so are no longer one indirect call.
    pipelines_specialized, pipelines_specializing, pipelines_specialized_warmed, draws_specialized and
-   draws_unspecialized count what this adds. The pipeline list keeps the specialized pipelines beside the general ones:
+   draws_unspecialized count what this adds. The general shader is an interpreter, which goes against the library's
+   design: a temporary fallback, planned for removal together with this call, its setting and its counts, after which
+   a material waits for its own shaders. The pipeline list keeps the specialized pipelines beside the general ones:
    those it names are read at sl_render_init, held while the switch is off and kept in the lists written then, and made
    in the background from the first time it is on, so a later start draws with them from its first frames; with the
    shader wait on, that call, or the present taking a window's setting, returns once they are made. The sink holds

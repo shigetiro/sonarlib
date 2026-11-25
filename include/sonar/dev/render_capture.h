@@ -117,7 +117,7 @@ typedef struct sl_capture_difference {
 
 /* Compares two captures' triangles in order: 1 when every triangle agrees within tolerance, else 0 with the first
    difference in difference, when it is not NULL (zeroed on 1). NULL tolerance: the defaults. Two NULL captures
-   agree; one NULL and one not differ at COUNT. Any thread. */
+   agree; one NULL and one not differ at SL_CAPTURE_COUNTS_DIFFER. Any thread. */
 SL_DEV_API int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
                                   sl_capture_difference* difference);
 

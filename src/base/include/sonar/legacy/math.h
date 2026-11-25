@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The console's paired-single registers and instructions in C, for a port's C fallbacks of paired-single assembly.
+/** @file
+   The console's paired-single registers and instructions in C, for a port's C fallbacks of paired-single assembly.
    Each function is one instruction with its operands in the assembly's order (frD = op(frA, frC, frB)), so a
    fallback reads line for line against the assembly it replaces; the arithmetic is sonar/legacy/fp.h's. A port writes
    its fallbacks in its own tree: sonarlib holds no copy of the console's libraries. Also the integer divides, whose
@@ -14,12 +15,13 @@
 
 SL_EXTERN_C_BEGIN
 
-/* A floating-point register: its two paired-single lanes, of which ps0 is also its scalar value. */
+/** A floating-point register: its two paired-single lanes, of which ps0 is also its scalar value. */
 typedef struct sl_ps {
-    double ps0;
-    double ps1;
+    double ps0; /**< lane 0, also the register's scalar value */
+    double ps1; /**< lane 1 */
 } sl_ps;
 
+/** The register with `ps0` and `ps1` in its lanes. Any thread. */
 static inline sl_ps sl_ps_make(double ps0, double ps1) {
     sl_ps r;
     r.ps0 = ps0;
@@ -27,25 +29,33 @@ static inline sl_ps sl_ps_make(double ps0, double ps1) {
     return r;
 }
 
-/* A register that lfs or a scalar single instruction (fadds, fmuls, fmadds, fres and the others) wrote: the value in
-   both lanes. A double instruction (fmr, frsqrte, fadd) writes ps0 alone. A fallback takes a float argument as a
-   filled register, since only ps0 of it is ever defined. */
+/** A register that lfs or a scalar single instruction (fadds, fmuls, fmadds, fres and the others) wrote: the value in
+    both lanes. A double instruction (fmr, frsqrte, fadd) writes ps0 alone. A fallback takes a float argument as a
+    filled register, since only ps0 of it is ever defined. Any thread. */
 static inline sl_ps sl_ps_fill(double x) { return sl_ps_make(x, x); }
 
-/* lfs and stfs: one single at p. */
+/** lfs: the single at `p` as a register holds it, exactly and with a signaling NaN kept, as sl_fp_load_single
+    loads it. Any thread. */
 static inline double sl_fp_lfs(const float* p) {
     uint32_t bits;
     memcpy(&bits, p, sizeof bits);
     return sl_fp_load_single(bits);
 }
 
+/** stfs: `x` stored at `p` as a single, as sl_fp_store_single stores it: the bits truncated, not rounded, and a value
+    in the singles' denormal range stored as a denormal. Any thread. */
 static inline void sl_fp_stfs(float* p, double x) {
     const uint32_t bits = sl_fp_store_single(x);
     memcpy(p, &bits, sizeof bits);
 }
 
-/* psq_l and psq_st with an unscaled float quantization, as the SDK's qr0 is: w = 0 moves two singles at p, w = 1
-   moves one, and loads 1.0 into ps1. */
+/** @name Float loads and stores */
+/** @{ */
+/** psq_l and psq_st with an unscaled float quantization, as the SDK's qr0 is: w = 0 moves two singles at p, w = 1
+    moves one, and loads 1.0 into ps1. sl_ps_load and sl_ps_store are w = 0, sl_ps_load1 and sl_ps_store1 w = 1. A
+    load reads each single exactly, as sl_fp_load_single does. A store writes each lane as sl_fp_store_single_ftz
+    does: the bits truncated, not rounded, and a value below the singles' normal range stored as a zero of its sign.
+    Any thread. */
 static inline sl_ps sl_ps_load(const float* p) {
     uint32_t bits[2];
     memcpy(bits, p, sizeof bits);
@@ -67,11 +77,10 @@ static inline void sl_ps_store1(float* p, sl_ps v) {
     const uint32_t bits = sl_fp_store_single_ftz(v.ps0);
     memcpy(p, &bits, sizeof bits);
 }
+/** @} */
 
-/* One lane of psq_l and psq_st with an integer quantization, as OSInitFastCast's qr2 to qr5 (u8, u16, s8, s16) are.
-   scale is the GQR's 6-bit scale field as a signed value, -32 to 31. A load gives the integer times 2^-scale as a
-   single. A store gives the register as a single times 2^scale, clamped to [lo, hi] and truncated toward zero, and
-   0 for a NaN, as Dolphin's interpreter stores one on x86. */
+/** 2^scale as a single, for scale from -126 to 127: the quantization's factor. A helper of sl_ps_dequantize and
+    sl_ps_quantize, not for callers. Any thread. */
 static inline float sl_ps_detail_quant_scale(int scale) {
     const uint32_t bits = (uint32_t)(127 + scale) << 23;
     float f;
@@ -79,6 +88,13 @@ static inline float sl_ps_detail_quant_scale(int scale) {
     return f;
 }
 
+/** @name Integer quantization */
+/** @{ */
+/** One lane of psq_l and psq_st with an integer quantization, as OSInitFastCast's qr2 to qr5 (u8, u16, s8, s16) are.
+    scale is the GQR's 6-bit scale field as a signed value, -32 to 31. A load, sl_ps_dequantize, gives the integer
+    `v` times 2^-scale as a single. A store, sl_ps_quantize, gives the register as a single times 2^scale, clamped
+    to [lo, hi] and truncated toward zero, and 0 for a NaN, as Dolphin's interpreter stores one on x86; lo and hi
+    are the type's range, such as 0 and 255 for u8. Any thread. */
 static inline double sl_ps_dequantize(int32_t v, int scale) { return (float)v * sl_ps_detail_quant_scale(-scale); }
 
 static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi) {
@@ -91,10 +107,14 @@ static inline int32_t sl_ps_quantize(double x, int scale, int32_t lo, int32_t hi
         return hi;
     return (int32_t)f;
 }
+/** @} */
 
-/* A GQR's 6-bit scale field as the signed value it holds. */
+/** A GQR's 6-bit scale field, the low 6 bits of `field`, as the signed value it holds. A helper of sl_ps_psq_l and
+    sl_ps_psq_st, not for callers. Any thread. */
 static inline int sl_ps_detail_gqr_scale(uint32_t field) { return (int)((field & 0x3f) ^ 0x20) - 0x20; }
 
+/** One lane's integer at `p`, in the host's byte order, dequantized: type 4 a u8, 5 a u16, 6 an s8 and any other an
+    s16. A helper of sl_ps_psq_l, not for callers. Any thread. */
 static inline double sl_ps_detail_load_int(const unsigned char* p, uint32_t type, int scale) {
     switch (type) {
     case 4: return sl_ps_dequantize(p[0], scale);
@@ -116,6 +136,8 @@ static inline double sl_ps_detail_load_int(const unsigned char* p, uint32_t type
     }
 }
 
+/** One lane, `x`, quantized and stored at `p` in the host's byte order: type 4 a u8, 5 a u16, 6 an s8 and any other
+    an s16, each clamped to its range. A helper of sl_ps_psq_st, not for callers. Any thread. */
 static inline void sl_ps_detail_store_int(unsigned char* p, double x, uint32_t type, int scale) {
     switch (type) {
     case 4: p[0] = (uint8_t)sl_ps_quantize(x, scale, 0, UINT8_MAX); break;
@@ -137,14 +159,16 @@ static inline void sl_ps_detail_store_int(unsigned char* p, double x, uint32_t t
     }
 }
 
-/* psq_l and psq_st with a GQR's value, decoded as the hardware decodes it. A load reads the load half's type (bits
-   16 to 18, counted from the least significant) and scale (bits 24 to 29), a store the store half's (bits 0 to 2
-   and 8 to 13). Type 4 is u8, 5 u16, 6 s8 and 7 s16, through sl_ps_dequantize and sl_ps_quantize with the type's
-   range, so a load multiplies by 2^-scale and a store by 2^scale. Any other type is a float, as sl_ps_load and
-   sl_ps_store move it, the scale unused; 1 to 3 are undefined on the hardware, and floats here as in Dolphin. w = 1
-   moves one value, and a load sets ps1 to 1.0. Integers are read and written in the host's byte order, as the importer
-   leaves the game's data. A fallback keeps a GQR it sets in a local named for it, such as gqr1, and uses sl_ps_load and
-   its relatives for qr0. */
+/** @name Quantized loads and stores */
+/** @{ */
+/** psq_l and psq_st with a GQR's value, decoded as the hardware decodes it. A load reads the load half's type (bits 16
+    to 18, counted from the least significant) and scale (bits 24 to 29), a store the store half's (bits 0 to 2 and 8 to
+    13). Type 4 is u8, 5 u16, 6 s8 and 7 s16, through sl_ps_dequantize and sl_ps_quantize with the type's range, so a
+    load multiplies by 2^-scale and a store by 2^scale. Any other type is a float, as sl_ps_load and sl_ps_store move
+    it, the scale unused; 1 to 3 are undefined on the hardware, and floats here as in Dolphin. w = 1 moves one value,
+    and a load sets ps1 to 1.0. Integers are read and written in the host's byte order, as the importer leaves the
+    game's data. A fallback keeps a GQR it sets in a local named for it, such as gqr1, and uses sl_ps_load and its
+    relatives for qr0. Any thread. */
 static inline sl_ps sl_ps_psq_l(const void* p, int w, uint32_t gqr) {
     const uint32_t type = (gqr >> 16) & 7;
     if (type < 4)
@@ -170,21 +194,28 @@ static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
     if (!w)
         sl_ps_detail_store_int(bytes + ((type & 1) ? 2 : 1), v.ps1, type, scale);
 }
+/** @} */
 
-/* The address d(r) of a load or a store, as a float*. Animal Crossing's vec.c defines it for itself as PS_EA. */
+/** The address d(r) of a load or a store, as a float*. Decompiled code may define the same for itself, as PS_EA. */
 #define SL_PS_EA(r, d) ((float*)((char*)(r) + (d)))
 
-/* The moves, which keep each lane's bits. */
+/** @name Merges */
+/** @{ */
+/** The moves ps_merge00, ps_merge01, ps_merge10 and ps_merge11, which keep each lane's bits: ps0 is the lane of `a`
+    that the name's first digit gives, ps1 the lane of `b` that its second gives. Any thread. */
 static inline sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
 static inline sl_ps sl_ps_merge01(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps1); }
 static inline sl_ps sl_ps_merge10(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps0); }
 static inline sl_ps sl_ps_merge11(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps1); }
+/** @} */
 
-/* ps_sel: c where a >= -0.0, b elsewhere, lane by lane; a NaN in a selects b. */
+/** ps_sel: c where a >= -0.0, b elsewhere, lane by lane; a NaN in a selects b. Any thread. */
 static inline sl_ps sl_ps_sel(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(a.ps0 >= -0.0 ? c.ps0 : b.ps0, a.ps1 >= -0.0 ? c.ps1 : b.ps1);
 }
 
+/** `x` with the bits of `clear` cleared, then those of `flip` flipped. A helper of the sign functions, not for
+    callers. Any thread. */
 static inline double sl_ps_detail_sign_op(double x, uint64_t clear, uint64_t flip) {
     uint64_t bits;
     memcpy(&bits, &x, sizeof bits);
@@ -193,7 +224,10 @@ static inline double sl_ps_detail_sign_op(double x, uint64_t clear, uint64_t fli
     return x;
 }
 
-/* ps_neg, ps_abs and ps_nabs: the sign bits alone, NaNs included. */
+/** @name Sign changes */
+/** @{ */
+/** ps_neg, ps_abs and ps_nabs: the sign bits alone, NaNs included. ps_neg flips each lane's sign bit, ps_abs clears
+    it and ps_nabs sets it. Any thread. */
 static inline sl_ps sl_ps_neg(sl_ps b) {
     return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 0, 1ull << 63), sl_ps_detail_sign_op(b.ps1, 0, 1ull << 63));
 }
@@ -206,8 +240,13 @@ static inline sl_ps sl_ps_nabs(sl_ps b) {
     return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 1ull << 63, 1ull << 63),
                       sl_ps_detail_sign_op(b.ps1, 1ull << 63, 1ull << 63));
 }
+/** @} */
 
-/* The arithmetic, lane by lane. */
+/** @name Arithmetic */
+/** @{ */
+/** The arithmetic, lane by lane: ps_add, ps_sub, ps_mul, ps_div, ps_madd, ps_msub, ps_nmadd and ps_nmsub, each lane
+    as sl_fp_adds, sl_fp_subs, sl_fp_muls, sl_fp_divs, sl_fp_madds, sl_fp_msubs, sl_fp_nmadds and sl_fp_nmsubs
+    compute it, with the operands in the assembly's order. Any thread. */
 static inline sl_ps sl_ps_add(sl_ps a, sl_ps b) {
     return sl_ps_make(sl_fp_adds(a.ps0, b.ps0), sl_fp_adds(a.ps1, b.ps1));
 }
@@ -236,8 +275,12 @@ static inline sl_ps sl_ps_nmadd(sl_ps a, sl_ps c, sl_ps b) {
 static inline sl_ps sl_ps_nmsub(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_nmsubs(a.ps0, c.ps0, b.ps0), sl_fp_nmsubs(a.ps1, c.ps1, b.ps1));
 }
+/** @} */
 
-/* ps_muls0 and ps_muls1, ps_madds0 and ps_madds1: both lanes of a by one lane of c. */
+/** @name Scalar multiplies */
+/** @{ */
+/** ps_muls0 and ps_muls1, ps_madds0 and ps_madds1: both lanes of a by one lane of c, the lane the name's digit
+    gives, as sl_fp_muls computes it; the madds forms add b's lanes as sl_fp_madds does. Any thread. */
 static inline sl_ps sl_ps_muls0(sl_ps a, sl_ps c) {
     return sl_ps_make(sl_fp_muls(a.ps0, c.ps0), sl_fp_muls(a.ps1, c.ps0));
 }
@@ -252,24 +295,36 @@ static inline sl_ps sl_ps_madds0(sl_ps a, sl_ps c, sl_ps b) {
 static inline sl_ps sl_ps_madds1(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_madds(a.ps0, c.ps1, b.ps0), sl_fp_madds(a.ps1, c.ps1, b.ps1));
 }
+/** @} */
 
-/* ps_sum0: a.ps0 + b.ps1 into ps0, and c.ps1 rounded to single into ps1. ps_sum1: c.ps0 rounded into ps0, and the
-   same sum into ps1. */
+/** @name Sums */
+/** @{ */
+/** ps_sum0: a.ps0 + b.ps1 into ps0, and c.ps1 rounded to single into ps1. ps_sum1: c.ps0 rounded into ps0, and the
+    same sum into ps1. The sum is sl_fp_adds's. Any thread. */
 static inline sl_ps sl_ps_sum0(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make(sl_fp_adds(a.ps0, b.ps1), (float)c.ps1); }
 
 static inline sl_ps sl_ps_sum1(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make((float)c.ps0, sl_fp_adds(a.ps0, b.ps1)); }
+/** @} */
 
-/* ps_res and ps_rsqrte: the hardware's estimates in each lane; ps_rsqrte's rounded to single. */
+/** @name Estimates */
+/** @{ */
+/** ps_res and ps_rsqrte: the hardware's estimates in each lane, as sl_fp_fres and sl_fp_frsqrte give them;
+    ps_rsqrte's rounded to single. Any thread. */
 static inline sl_ps sl_ps_res(sl_ps b) { return sl_ps_make(sl_fp_fres(b.ps0), sl_fp_fres(b.ps1)); }
 
 static inline sl_ps sl_ps_rsqrte(sl_ps b) {
     return sl_ps_make((float)sl_fp_frsqrte(b.ps0), (float)sl_fp_frsqrte(b.ps1));
 }
+/** @} */
 
-/* divw and divwu, and the remainders that the console's compilers build from them (divw, mullw, subf), with Gekko's
-   results where C's are undefined and x86's divide traps: a zero divisor, and INT32_MIN / -1. There divwu gives 0,
-   divw gives -1 for a negative dividend and 0 for any other, and a remainder is the dividend less that times the
-   divisor. A port's portability edit puts one of these where game code relies on such a division. */
+/** @name Integer divides */
+/** @{ */
+/** divw and divwu, and the remainders that the console's compilers build from them (divw, mullw, subf), with Gekko's
+    results where C's are undefined and x86's divide traps: a zero divisor, and INT32_MIN / -1. There divwu gives 0,
+    divw gives -1 for a negative dividend and 0 for any other, and a remainder is the dividend less that times the
+    divisor, wrapping modulo 2^32: sl_int_remw(INT32_MIN, -1) is INT32_MAX. sl_int_divwu and sl_int_divw are the
+    divides, sl_int_remwu and sl_int_remw the remainders. A port's portability edit puts one of these where game
+    code relies on such a division. Any thread. */
 static inline uint32_t sl_int_divwu(uint32_t a, uint32_t b) { return b == 0 ? 0 : a / b; }
 
 static inline int32_t sl_int_divw(int32_t a, int32_t b) {
@@ -283,17 +338,18 @@ static inline uint32_t sl_int_remwu(uint32_t a, uint32_t b) { return a - sl_int_
 static inline int32_t sl_int_remw(int32_t a, int32_t b) {
     return (int32_t)((uint32_t)a - (uint32_t)sl_int_divw(a, b) * (uint32_t)b);
 }
+/** @} */
 
-/* rotlw: x rotated left by n bits, n taken modulo 32. */
+/** rotlw: x rotated left by n bits, n taken modulo 32. Any thread. */
 static inline uint32_t sl_int_rotlw(uint32_t x, int n) {
     const unsigned int s = (unsigned int)n & 31;
     return (x << s) | (x >> ((32 - s) & 31));
 }
 
-/* rlwinm: x rotated left by sh and masked to bits mb to me, numbered as the assembly numbers them, bit 0 the most
-   significant. Where mb > me the mask wraps around, from mb to bit 31 and from bit 0 to me. The simplified forms are
-   rlwinm with these operands: slwi x, n is (n, 0, 31 - n), srwi x, n is (32 - n, n, 31), clrlwi x, n is (0, n, 31),
-   clrrwi x, n is (0, 0, 31 - n), and clrlslwi x, b, n is (n, b - n, 31 - n). */
+/** rlwinm: x rotated left by sh and masked to bits mb to me, numbered as the assembly numbers them, bit 0 the most
+    significant. Where mb > me the mask wraps around, from mb to bit 31 and from bit 0 to me. The simplified forms are
+    rlwinm with these operands: slwi x, n is (n, 0, 31 - n), srwi x, n is (32 - n, n, 31), clrlwi x, n is (0, n, 31),
+    clrrwi x, n is (0, 0, 31 - n), and clrlslwi x, b, n is (n, b - n, 31 - n). Any thread. */
 static inline uint32_t sl_int_rlwinm(uint32_t x, int sh, int mb, int me) {
     const uint32_t from_mb = 0xffffffffu >> ((unsigned int)mb & 31);
     const uint32_t to_me = 0xffffffffu << (31 - ((unsigned int)me & 31));

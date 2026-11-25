@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Rendering: resources, frame recording, and the presenter's interpolation between the two latest frames.
+/** @file
+   Rendering: resources, frame recording, and the presenter's interpolation between the two latest frames.
 
    Threads. Two roles share this header. The game thread creates and releases resources and records frames: every
    function from sl_mesh_create to sl_frame_submit. The presenter, on the main thread, calls sl_render_present.

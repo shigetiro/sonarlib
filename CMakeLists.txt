@@ -115,6 +115,7 @@ if(SONAR_BUILD_EXAMPLES OR SONAR_BUILD_TESTS)
 endif()
 # sonar::sonar, and libsonar in a shared build.
 include(SonarLibrary)
+include(SonarDocs)
 
 if(SONAR_INSTALL)
     include(SonarInstall)

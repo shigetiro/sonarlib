@@ -49,9 +49,9 @@ typedef struct sl_input_script_error {
    added or a replay is active; SL_ERROR_OUT_OF_MEMORY, with nothing delivered, when the script could send more
    events than input's queue has free: its device steps times one more than the largest profile's buttons and
    axes. SL_ERROR_NOT_INITIALIZED before sl_input_init. Main thread, before the runtime starts. */
-SL_API sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script_error* error);
+SL_DEV_API sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script_error* error);
 /* Nonzero while a script is loaded. Any thread. */
-SL_API int sl_input_script_is_loaded(void);
+SL_DEV_API int sl_input_script_is_loaded(void);
 
 SL_EXTERN_C_END
 

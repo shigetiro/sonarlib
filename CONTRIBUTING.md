@@ -26,7 +26,8 @@ Before sending a change, make sure that:
 
 - the `dev` preset builds without warnings, `ctest` passes and `check-tests` passes;
 - a change to rendering or the GPU layer passes the `gpu` preset;
-- a change to threading passes the `tsan` preset.
+- a change to threading passes the `tsan` preset;
+- a change to the public headers, the exports or the install passes the `shared` preset.
 
 ## Code style
 
@@ -55,7 +56,12 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
 - **Names.** Functions are `sl_<module>_<verb>`, or `sl_<object>_<verb>` for a module's objects (`sl_texture_create`,
   `sl_frame_draw`). Types are `sl_<name>`, constants and macros are `SL_<NAME>`. A getter that pairs with a setter is
   `sl_<x>_get_<y>`, and a predicate is `sl_<x>_is_<y>`.
-- **Exports.** Every public function is declared with `SL_API`. Nothing else is exported.
+- **Exports.** Every public function and variable is declared with `SL_API` at the start of its line. A `sonar/dev/`
+  header's functions take `SL_DEV_API` instead, and an internal header's take neither. The shared library, `libsonar`,
+  exports the `SL_API` names and nothing else. The Dolphin SDK kit's `sl_dolphin_sdk_*` functions take no marker
+  either, since that kit is a static library in every build. [`abi/libsonar.exports`](abi/libsonar.exports) records
+  the exported names, and the `abi_exports` test (`shared` preset) fails when `libsonar`, the headers and the list
+  disagree: a new function goes on the list in the same change, and taking a name off it breaks the ABI.
 - **Handles.** An object that frames can refer to is a handle, `typedef struct { uint32_t id; } sl_mesh;`. A zero handle
   is invalid, and a stale one is detected in debug builds. A working object the caller owns, which no frame refers to,
   is a pointer to an opaque struct.

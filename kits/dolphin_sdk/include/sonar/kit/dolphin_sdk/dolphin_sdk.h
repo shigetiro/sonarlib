@@ -7,6 +7,9 @@
    code declares them through its decompilation's SDK headers, and checks those headers' layouts against the glue's
    with sonar/kit/dolphin_sdk/layout_check.h. This header is the kit's set-up, the only sl_ API it adds.
 
+   The kit is a static library in every build, the shared one too (cmake/SonarLibrary.cmake), so its functions carry
+   no SL_API.
+
    The SDK's own init functions start the kits they stand on: OSInit creates main memory, VIInit starts the video
    kit, PADInit the pad kit and CARDInit the card kit. sl_dolphin_sdk_shutdown stops what they started. A port sets
    the pad kit up through the desc, not with its own sl_pad_init, which PADInit's would replace. */
@@ -43,12 +46,12 @@ typedef struct sl_dolphin_sdk_dsp {
 /* Keeps the desc for the SDK's init functions; NULL takes every default. Call it once before the game's OSInit.
    SL_ERROR_ALREADY_INITIALIZED when called twice without a shutdown, SL_ERROR_INVALID_ARGUMENT for a size the
    console could not have (main memory under 24 MB or past 64 MB, ARAM past 16 MB). */
-SL_API sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc);
+sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc);
 /* Stops the kits the SDK's init functions started and forgets every SDK object the glue holds. */
-SL_API void sl_dolphin_sdk_shutdown(void);
+void sl_dolphin_sdk_shutdown(void);
 /* The microcode the DSP library runs; NULL takes it away, and the DSP then takes no task and sends no mail. The
    table is copied. */
-SL_API sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
+sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
 
 SL_EXTERN_C_END
 

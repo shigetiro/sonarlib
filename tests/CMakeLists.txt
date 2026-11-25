@@ -498,13 +498,25 @@ if(TARGET sonar_material_ir)
 endif()
 
 if(SONAR_INSTALL)
-    # The installed package, found by a port's build (tests/package, cmake/SonarInstall.cmake).
+    # The installed package, found by a port's build (tests/package, cmake/SonarInstall.cmake). A shared build's has
+    # libsonar, and its pkg-config file builds a program too when pkg-config is found.
+    if(SONAR_BUILD_SHARED)
+        find_program(SONAR_PKG_CONFIG NAMES pkgconf pkg-config DOC "pkg-config, for the package test")
+    endif()
     sl_add_test(package TIER unit COMMAND "${CMAKE_COMMAND}" -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/package "-DGENERATOR=${CMAKE_GENERATOR}"
                 -DC_COMPILER=${CMAKE_C_COMPILER} -DCXX_COMPILER=${CMAKE_CXX_COMPILER} "-DC_FLAGS=${CMAKE_C_FLAGS}"
                 "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
-                -DVERSION=${PROJECT_VERSION} -DBINDIR=${CMAKE_INSTALL_BINDIR}
+                -DVERSION=${PROJECT_VERSION} -DBINDIR=${CMAKE_INSTALL_BINDIR} -DLIBDIR=${CMAKE_INSTALL_LIBDIR}
+                -DSHARED=${SONAR_BUILD_SHARED} -DSOVERSION=${SONAR_SOVERSION} "-DPKG_CONFIG=${SONAR_PKG_CONFIG}"
                 -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_package.cmake")
+endif()
+# libsonar's exports against its headers and abi/libsonar.exports (cmake/scripts/check_exports.cmake). ELF hosts.
+if(TARGET sonar_shared AND UNIX AND NOT APPLE AND CMAKE_NM)
+    list(JOIN SONAR_PUBLIC_HEADER_DIRS "|" header_dirs)
+    sl_add_test(abi_exports TIER unit COMMAND "${CMAKE_COMMAND}" -DNM=${CMAKE_NM} -DLIBRARY=$<TARGET_FILE:sonar_shared>
+                -DLIST=${PROJECT_SOURCE_DIR}/abi/libsonar.exports -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+                "-DHEADER_DIRS=${header_dirs}" -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_exports.cmake")
 endif()
 
 find_package(Git QUIET)

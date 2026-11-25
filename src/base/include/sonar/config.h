@@ -15,9 +15,11 @@
 #define SL_EXTERN_C_END
 #endif
 
-/* sonarlib builds as a static library; a shared build defines SONAR_SHARED, and SONAR_BUILDING when compiling the
-   library. GCC and Clang get the attribute spelling, which a port's game units keep: sonar/legacy/compiler.h
-   redefines __declspec in them. */
+/* Marks a function or variable of the stable API, which the shared library, libsonar, exports. sonarlib builds as
+   static libraries; a shared build (SONAR_BUILD_SHARED) compiles the library with SONAR_SHARED and SONAR_BUILDING
+   defined, and a program that links libsonar defines SONAR_SHARED, which sonar::sonar and the pkg-config file do.
+   GCC and Clang get the attribute spelling, which a port's game units keep: sonar/legacy/compiler.h redefines
+   __declspec in them. */
 #if defined(SONAR_SHARED) && defined(_WIN32)
 #if defined(_MSC_VER) && !defined(__clang__) && defined(SONAR_BUILDING)
 #define SL_API __declspec(dllexport)
@@ -33,6 +35,10 @@
 #else
 #define SL_API
 #endif
+
+/* Marks a function of a sonar/dev/ header: the test, measurement and porting tools' API, which the static libraries
+   hold but libsonar does not export, and which the version promise does not cover. */
+#define SL_DEV_API
 
 /* Marks a declaration deprecated, with the message compilers show where it is used. It goes after SL_API, before the
    return type. A name sonarlib replaces stays, deprecated, for at least one minor release before it is removed. */

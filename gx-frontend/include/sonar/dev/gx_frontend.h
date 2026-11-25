@@ -69,26 +69,26 @@ typedef struct sl_gxf_desc {
 } sl_gxf_desc;
 
 /* A front end with every register 0 and no BP mask, or NULL when out of memory. */
-SL_API sl_gxf* sl_gxf_create(const sl_gxf_desc* desc);
+SL_DEV_API sl_gxf* sl_gxf_create(const sl_gxf_desc* desc);
 /* Releases the meshes, materials and textures it made. NULL is ignored. */
-SL_API void sl_gxf_destroy(sl_gxf* gxf);
+SL_DEV_API void sl_gxf_destroy(sl_gxf* gxf);
 
 /* Replaces the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words, or NULL
    for zeros). Draws gathered so far stay. */
-SL_API void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const sl_gx_vertex_state* vertex,
-                             const uint32_t* xf_memory);
+SL_DEV_API void sl_gxf_set_state(sl_gxf* gxf, const sl_gx_register_state* registers, const sl_gx_vertex_state* vertex,
+                                 const uint32_t* xf_memory);
 /* Gives the GX state: the registers, the vertex state and XF memory (SL_GXF_XF_MEMORY_WORDS words), each where its
    pointer is not NULL. With sl_gxf_set_state, it copies one front end's state into another. Texture memory and the
    draws gathered are not part of it. A NULL gxf leaves the outputs as they are. */
-SL_API void sl_gxf_get_state(const sl_gxf* gxf, sl_gx_register_state* registers, sl_gx_vertex_state* vertex,
-                             uint32_t* xf_memory);
+SL_DEV_API void sl_gxf_get_state(const sl_gxf* gxf, sl_gx_register_state* registers, sl_gx_vertex_state* vertex,
+                                 uint32_t* xf_memory);
 /* The state a FIFO log's recording started from, as Dolphin's FIFO player loads it, texture memory included. */
-SL_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
+SL_DEV_API void sl_gxf_load_dff_state(sl_gxf* gxf, const sl_gx_dff* dff);
 
 /* Texture memory, SL_GXF_TMEM_BYTES of it, or NULL for a NULL front end. It starts zeroed; each preload (BP 0x63)
    and palette load (BP 0x65) copies from memory into it, and loading a FIFO log's state replaces it. Valid until
    destroy. */
-SL_API const uint8_t* sl_gxf_tmem(const sl_gxf* gxf);
+SL_DEV_API const uint8_t* sl_gxf_tmem(const sl_gxf* gxf);
 
 /* Level level of texture map texmap, 0 to 7, as the BP registers set it up, ready for the texture decoders: its
    texels from memory, through the desc's callback or a FIFO log's memory, or from texture memory when preloaded,
@@ -96,20 +96,20 @@ SL_API const uint8_t* sl_gxf_tmem(const sl_gxf* gxf);
    alternates them between its even and odd banks. Of a preloaded RGBA8 texture, whose tiles are split between the
    banks, only the first level is found. 0, with a zeroed out, for a level past the map's, a format the decoders
    do not know, or texels or a palette out of reach. Valid until the next call or the next GX commands. */
-SL_API int sl_gxf_texture(sl_gxf* gxf, uint32_t texmap, uint32_t level, sl_gx_texture* out);
+SL_DEV_API int sl_gxf_texture(sl_gxf* gxf, uint32_t texmap, uint32_t level, sl_gx_texture* out);
 
 /* Decodes size bytes of GX commands, updating the state and gathering their draws. error_offset as for
    sl_gx_dl_decode; SL_GX_DL_TOO_MANY_VERTICES past max_vertices, SL_GX_DL_STOPPED when out of memory or when a
    FIFO stream's CALL_DL names a display list out of memory's reach or that fails to decode. Opcodes GX does not
    define are skipped, as Dolphin skips them. */
-SL_API sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset);
+SL_DEV_API sl_gx_dl_result sl_gxf_commands(sl_gxf* gxf, const void* commands, size_t size, size_t* error_offset);
 
 /* Plays a FIFO log's frame through the front end, as sl_gx_dff_play plays it: each memory update writes to memory
    before the byte it names, and the frame's arrays and called display lists read from memory instead of through
    the desc's callback. error_offset and the results as for sl_gx_dff_play and sl_gxf_commands. Load the log's
    starting state (sl_gxf_load_dff_state) before its first frame. */
-SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_dff_frame* frame,
-                                        sl_gx_dff_memory* memory, size_t* error_offset);
+SL_DEV_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const sl_gx_dff_frame* frame,
+                                            sl_gx_dff_memory* memory, size_t* error_offset);
 
 /* Records the gathered draws into frame and starts gathering the next frame. It first adds the frame's clear, a
    view of its own before the gathered draws' views: the whole display, with no viewport and no scissor,
@@ -121,14 +121,14 @@ SL_API sl_gx_dl_result sl_gxf_dff_frame(sl_gxf* gxf, const sl_gx_dff* dff, const
    is a frame by which textures age.
    SL_ERROR_NOT_FOUND when the render module refused a mesh, material, view, transform or draw: what it took is
    recorded. SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
-SL_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
+SL_DEV_API sl_result sl_gxf_record(sl_gxf* gxf, sl_frame* frame);
 
 /* Records the draws gathered since the last record into frame, after what has been recorded into it so far, as
    sl_gxf_record does, except that no clear is added and the meshes of this frame's earlier records are kept: all
    are released at the next sl_gxf_record. For a front end that shares a frame with other recorders, such as a
    port's kit; call it only after an sl_gxf_record into the same frame. Adds nothing when nothing was gathered.
    SL_ERROR_NOT_FOUND as for sl_gxf_record; SL_ERROR_INVALID_ARGUMENT for a NULL gxf or frame. */
-SL_API sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame);
+SL_DEV_API sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame);
 
 /* The native material a front end draws a GX material's draws of a primitive with: blending, culling (triangles only,
    with front and back swapped: GX's front faces wind clockwise on screen, core's counter-clockwise), the depth test and
@@ -146,8 +146,8 @@ SL_API sl_result sl_gxf_record_more(sl_gxf* gxf, sl_frame* frame);
    points to it, with no alpha cutoff; NULL leaves out->combiner NULL and the cutoff in place. 0, with a zeroed out and
    combiner, when the draws change nothing on screen: no color, alpha or depth written (ZERO and ONE blending writes no
    color, nor alpha without destination alpha), every triangle culled, or a depth test that never passes. */
-SL_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
-                           sl_combiner_desc* combiner);
+SL_DEV_API int sl_gxf_material(const sl_gx_material* material, sl_gx_primitive primitive, sl_material_desc* out,
+                               sl_combiner_desc* combiner);
 
 /* A gathered vertex: its position (in view space when its draw is transformed on the CPU), the colors of lighting
    channels 0 and 1 its stages rasterize, and the texture coordinates its stages read textures at
@@ -160,17 +160,17 @@ typedef struct sl_gxf_vertex {
 
 /* The vertices of the last record, by sl_gxf_record or sl_gxf_record_more, for tests and tools; valid until the
    next record or destroy. A record_more that added nothing leaves them as they were. */
-SL_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);
+SL_DEV_API uint32_t sl_gxf_recorded_vertices(const sl_gxf* gxf, const sl_gxf_vertex** vertices);
 
 /* The native projection for the XF projection registers (XF 0x1020 to 0x1026): GX's depth, from -w at the near
    plane to 0 at the far one, moved to core's 0 to w, and y negated when the viewport is flipped. */
-SL_API sl_mat44 sl_gxf_projection(const sl_gx_register_state* registers);
+SL_DEV_API sl_mat44 sl_gxf_projection(const sl_gx_register_state* registers);
 /* The native viewport for the XF viewport registers and the BP scissor offset, in EFB pixels; a flipped one is
    turned upright, and sl_gxf_projection flips y instead. */
-SL_API sl_viewport sl_gxf_viewport(const sl_gx_register_state* registers);
+SL_DEV_API sl_viewport sl_gxf_viewport(const sl_gx_register_state* registers);
 /* The native scissor for the BP scissor registers and offset. An empty one has width 0, which core reads as no
    scissor: the front end drops the draws it would clip away. */
-SL_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
+SL_DEV_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
 
 /* A vertex's texture coordinate texcoord, 0 to 7, as the XF unit generates it and the rasterizer divides it: 0 to
    1 across the texture. A regular generator's source row times its texture matrix in xf_memory
@@ -179,17 +179,17 @@ SL_API sl_rect sl_gxf_scissor(const sl_gx_register_state* registers);
    gives its source's coordinate without the light's offset, and a color generator its channel's red and green as
    sl_gxf_channel_color lights them with params, or the vertex's color without params or without the channel.
    (0, 0) for a generator past the material's count. */
-SL_API void sl_gxf_texcoord(const sl_gx_material* material, const sl_gx_material_params* params,
-                            const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t texcoord, float out[2]);
+SL_DEV_API void sl_gxf_texcoord(const sl_gx_material* material, const sl_gx_material_params* params,
+                                const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t texcoord, float out[2]);
 
 /* Lighting channel channel's color and alpha, 0 or 1 (COLOR0 and ALPHA0, or COLOR1 and ALPHA1), for a vertex, as
    Dolphin's software renderer lights it: the material color from the vertex's color channel or the material
    register; lit, scaled by the ambient color plus each of the channel's lights in xf_memory (SL_GXF_XF_MEMORY_WORDS
    words), clamped to 0 to 255. Lights are lit in view space: the position through its position matrix, the normal
    through the normal matrix of the same index, normalized. Zeros for a NULL argument or a channel past 1. */
-SL_API void sl_gxf_channel_color(const sl_gx_material* material, const sl_gx_material_params* params,
-                                 const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t channel,
-                                 uint8_t out[4]);
+SL_DEV_API void sl_gxf_channel_color(const sl_gx_material* material, const sl_gx_material_params* params,
+                                     const uint32_t* xf_memory, const sl_gx_vertex* vertex, uint32_t channel,
+                                     uint8_t out[4]);
 
 SL_EXTERN_C_END
 

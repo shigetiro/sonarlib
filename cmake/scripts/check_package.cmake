@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The package test: installs this build of sonarlib into the build tree, then configures, builds and runs
-# tests/package against it with find_package, as a port's build would.
+# tests/package against it with find_package, as a port's build would. For a shared build it also checks that
+# libsonar installed in place of the static libraries and, with pkg-config, builds and runs a program from
+# sonarlib.pc.
 #
 # cmake -DBUILD_DIR=<build> -DCONFIG=<config> -DSOURCE=<tests/package> -DGENERATOR=<generator>
 #       -DC_COMPILER=<cc> -DCXX_COMPILER=<c++> -DC_FLAGS=<flags> -DCXX_FLAGS=<flags> -DLINKER_FLAGS=<flags>
-#       -DVERSION=<sonarlib's version> -DBINDIR=<the install's bin directory, relative>
+#       -DVERSION=<sonarlib's version> -DBINDIR=<the install's bin directory, relative> -DLIBDIR=<its lib directory>
+#       -DSHARED=<ON for a shared build> -DSOVERSION=<libsonar's> -DPKG_CONFIG=<pkg-config, or empty>
 #       -P check_package.cmake
 
 set(root "${BUILD_DIR}/package-test")
@@ -38,9 +41,19 @@ foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
         message(FATAL_ERROR "package test: the installed ${tool} --version gave ${result}:\n${output}")
     endif()
 endforeach()
-# The port builds with the same compilers and sanitizer flags, so it links the installed static libraries.
+# A shared build installs libsonar under its version's name and none of the static libraries it holds.
+if(SHARED)
+    file(GLOB statics "${prefix}/${LIBDIR}/*sonar_core*" "${prefix}/${LIBDIR}/*sonar_kit_vi*")
+    if(statics)
+        message(FATAL_ERROR "package test: a shared build installed static libraries that libsonar holds: ${statics}")
+    endif()
+    if(CMAKE_HOST_UNIX AND NOT CMAKE_HOST_APPLE AND NOT EXISTS "${prefix}/${LIBDIR}/libsonar.so.${SOVERSION}")
+        message(FATAL_ERROR "package test: no ${LIBDIR}/libsonar.so.${SOVERSION} was installed")
+    endif()
+endif()
+# The port builds with the same compilers and sanitizer flags, so it links the installed libraries.
 run("configuring the port" "${CMAKE_COMMAND}" -S "${SOURCE}" -B "${build}" -G "${GENERATOR}"
-    "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${CONFIG}"
+    "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DSONARLIB_EXPECT_SHARED=${SHARED}"
     "-DCMAKE_C_COMPILER=${C_COMPILER}" "-DCMAKE_CXX_COMPILER=${CXX_COMPILER}"
     "-DCMAKE_C_FLAGS=${C_FLAGS}" "-DCMAKE_CXX_FLAGS=${CXX_FLAGS}" "-DCMAKE_EXE_LINKER_FLAGS=${LINKER_FLAGS}")
 run("building the port" "${CMAKE_COMMAND}" --build "${build}" ${config_args})
@@ -50,4 +63,26 @@ if(NOT program)
 endif()
 list(GET program 0 program)
 run("running the port" "${program}")
+
+# pkg-config finds libsonar through the installed sonarlib.pc, and a C program built with only its flags runs.
+if(SHARED AND PKG_CONFIG)
+    set(pc_env "${CMAKE_COMMAND}" -E env "PKG_CONFIG_PATH=${prefix}/${LIBDIR}/pkgconfig" --unset=PKG_CONFIG_LIBDIR
+        --unset=PKG_CONFIG_SYSROOT_DIR)
+    execute_process(COMMAND ${pc_env} "${PKG_CONFIG}" --modversion sonarlib RESULT_VARIABLE result
+                    OUTPUT_VARIABLE pc_version ERROR_VARIABLE pc_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT result EQUAL 0 OR NOT pc_version STREQUAL "${VERSION}")
+        message(FATAL_ERROR "package test: pkg-config's sonarlib is '${pc_version}' (${result}), not ${VERSION}")
+    endif()
+    execute_process(COMMAND ${pc_env} "${PKG_CONFIG}" --cflags --libs sonarlib RESULT_VARIABLE result
+                    OUTPUT_VARIABLE pc_flags ERROR_VARIABLE pc_flags OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "package test: pkg-config gave no flags for sonarlib (${result}):\n${pc_flags}")
+    endif()
+    separate_arguments(pc_flags UNIX_COMMAND "${pc_flags}")
+    separate_arguments(c_flags UNIX_COMMAND "${C_FLAGS} ${LINKER_FLAGS}")
+    set(pc_program "${build}/pkgconfig_test")
+    run("building a program with pkg-config's flags" "${C_COMPILER}" ${c_flags} "${SOURCE}/pkgconfig.c" ${pc_flags}
+        "-Wl,-rpath,${prefix}/${LIBDIR}" -o "${pc_program}")
+    run("running the program built with pkg-config's flags" "${pc_program}")
+endif()
 message(STATUS "package test: found, built and ran against ${prefix}")

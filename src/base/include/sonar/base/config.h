@@ -32,7 +32,7 @@ SL_EXTERN_C_BEGIN
 
 /* Logs a failed assertion and aborts. SL_ASSERT checks programming errors in debug builds; release builds log them
    where they are detected instead. */
-SL_API void sl_assert_failed(const char* expression, const char* file, int line);
+void sl_assert_failed(const char* expression, const char* file, int line);
 
 SL_EXTERN_C_END
 

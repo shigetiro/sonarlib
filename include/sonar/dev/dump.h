@@ -35,17 +35,17 @@ typedef struct sl_dump_desc {
 /* Writes a dump now. The game's state should be quiet: call it from the game's frame thread between ticks, or
    from a thread holding the CPU token (os.h). The dump records the tick in progress. SL_ERROR_UNSUPPORTED where
    the image cannot be read, the file system's errors for the path. Game thread. */
-SL_API sl_result sl_dump_write(const sl_dump_desc* desc);
+SL_DEV_API sl_result sl_dump_write(const sl_dump_desc* desc);
 
 /* Writes a dump at the boundary that begins tick desc->tick, before the boundary's other work (runtime.h), so it
    holds the state the game left at the end of the tick before. The tick thread writes it while it holds the CPU
    token, so no other game thread runs meanwhile. A request for a tick already begun fails with
    SL_ERROR_INVALID_ARGUMENT; SL_ERROR_BUSY when SL_DUMP_MAX_REQUESTS are waiting. A write that fails is logged.
    Requests are forgotten by sl_shutdown. Any thread. */
-SL_API sl_result sl_dump_request(const sl_dump_desc* desc);
+SL_DEV_API sl_result sl_dump_request(const sl_dump_desc* desc);
 
 /* Requests still waiting. Any thread. */
-SL_API uint32_t sl_dump_get_pending(void);
+SL_DEV_API uint32_t sl_dump_get_pending(void);
 
 SL_EXTERN_C_END
 

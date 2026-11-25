@@ -101,55 +101,55 @@ typedef struct sl_emu64_materials sl_emu64_materials;
 
 /* emu64's state as emu64_init leaves it, with every flag dirty, setting up the tiles of textures, which outlive the
    materials. NULL for NULL textures, or when out of memory. */
-SL_API sl_emu64_materials* sl_emu64_materials_create(sl_emu64_textures* textures);
+sl_emu64_materials* sl_emu64_materials_create(sl_emu64_textures* textures);
 /* Releases the materials it made: before the render module stops, whose materials they are. NULL is ignored. */
-SL_API void sl_emu64_materials_destroy(sl_emu64_materials* materials);
+void sl_emu64_materials_destroy(sl_emu64_materials* materials);
 
 /* emu64_init, which the game runs before each display list task: emu64's and GX's state as create leaves them, with
    coordinate generators 0 and 1 reading through no matrix. The materials stay cached. The textures' part is
    sl_emu64_textures_reset: the port calls both. */
-SL_API void sl_emu64_materials_reset(sl_emu64_materials* materials);
+void sl_emu64_materials_reset(sl_emu64_materials* materials);
 
 /* A combine mode, G_SETCOMBINE's, G_SETCOMBINE_NOTEV's or G_SETCOMBINE_TEV's two words, w0 the one with the command
    byte. A command byte other than G_SETCOMBINE_TEV reads as G_SETCOMBINE. Marks it dirty when it changes. */
-SL_API void sl_emu64_set_combine(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);
+void sl_emu64_set_combine(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);
 
 /* Othermode high and low as G_SETOTHERMODE_H, G_SETOTHERMODE_L and G_RDPSETOTHERMODE leave them, and the geometry
    mode as G_GEOMETRYMODE does: the whole word, which emu64 merges from the command's bits. Each marks what it
    changes dirty, as emu64 does. */
-SL_API void sl_emu64_set_othermode_high(sl_emu64_materials* materials, uint32_t othermode_high);
-SL_API void sl_emu64_set_othermode_low(sl_emu64_materials* materials, uint32_t othermode_low);
-SL_API void sl_emu64_set_geometry_mode(sl_emu64_materials* materials, uint32_t geometry_mode);
+void sl_emu64_set_othermode_high(sl_emu64_materials* materials, uint32_t othermode_high);
+void sl_emu64_set_othermode_low(sl_emu64_materials* materials, uint32_t othermode_low);
+void sl_emu64_set_geometry_mode(sl_emu64_materials* materials, uint32_t geometry_mode);
 
 /* G_SETPRIMCOLOR's color, 0xRRGGBBAA, and LOD fraction (prim_level); G_SETENVCOLOR's, G_SETBLENDCOLOR's and
    G_SETFOGCOLOR's colors; G_SETFILLCOLOR's word, whose high 16 bits are an RGBA5551 color; and G_SETTEXEDGEALPHA's
    alpha, 144 until the game sets it. */
-SL_API void sl_emu64_set_prim_color(sl_emu64_materials* materials, uint32_t color, uint8_t lod_fraction);
-SL_API void sl_emu64_set_env_color(sl_emu64_materials* materials, uint32_t color);
-SL_API void sl_emu64_set_blend_color(sl_emu64_materials* materials, uint32_t color);
-SL_API void sl_emu64_set_fog_color(sl_emu64_materials* materials, uint32_t color);
-SL_API void sl_emu64_set_fill_color(sl_emu64_materials* materials, uint32_t fill);
-SL_API void sl_emu64_set_tex_edge_alpha(sl_emu64_materials* materials, uint8_t alpha);
+void sl_emu64_set_prim_color(sl_emu64_materials* materials, uint32_t color, uint8_t lod_fraction);
+void sl_emu64_set_env_color(sl_emu64_materials* materials, uint32_t color);
+void sl_emu64_set_blend_color(sl_emu64_materials* materials, uint32_t color);
+void sl_emu64_set_fog_color(sl_emu64_materials* materials, uint32_t color);
+void sl_emu64_set_fill_color(sl_emu64_materials* materials, uint32_t fill);
+void sl_emu64_set_tex_edge_alpha(sl_emu64_materials* materials, uint8_t alpha);
 
 /* G_TEXTURE's words: on, tile and level in w0, the S and T scales in w1. */
-SL_API void sl_emu64_set_texture(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);
+void sl_emu64_set_texture(sl_emu64_materials* materials, uint32_t w0, uint32_t w1);
 
 /* G_SPECIAL_1's G_SPECIAL_TA_MODE parameter: G_TA_N64 (0) or G_TA_DOLPHIN (1). */
-SL_API void sl_emu64_set_texture_adjust(sl_emu64_materials* materials, uint32_t mode);
+void sl_emu64_set_texture_adjust(sl_emu64_materials* materials, uint32_t mode);
 
 /* G_MOVEMEM's look-at direction: axis 0 for G_MVO_LOOKATX, 1 for G_MVO_LOOKATY. Another axis, or a NULL dir, is
    ignored. */
-SL_API void sl_emu64_set_look_at(sl_emu64_materials* materials, uint32_t axis, const int8_t dir[3]);
+void sl_emu64_set_look_at(sl_emu64_materials* materials, uint32_t axis, const int8_t dir[3]);
 
 /* G_MW_FOG's fog factors: the multiplier and offset. */
-SL_API void sl_emu64_set_fog_factors(sl_emu64_materials* materials, int16_t zmult, int16_t zoffset);
+void sl_emu64_set_fog_factors(sl_emu64_materials* materials, int16_t zmult, int16_t zoffset);
 
 /* A projection G_MTX command loads. NULL is ignored. */
-SL_API void sl_emu64_set_projection(sl_emu64_materials* materials, const sl_emu64_projection* projection);
+void sl_emu64_set_projection(sl_emu64_materials* materials, const sl_emu64_projection* projection);
 
 /* The lights G_MW_NUMLIGHT counts and G_MOVEMEM or G_MW_LIGHTCOL loads: their count, 0 to 7, and the color of the
    light after them, the ambient one, 0xRRGGBBAA. */
-SL_API void sl_emu64_set_lights(sl_emu64_materials* materials, uint32_t count, uint32_t ambient);
+void sl_emu64_set_lights(sl_emu64_materials* materials, uint32_t count, uint32_t ambient);
 
 /* The material and values a draw of kind draw (sl_emu64_draw) draws with: emu64's dirty_check, its texture block
    first, setting up the dirty tiles from G_TEXTURE's tile through its level plus one for triangles and from tile
@@ -157,9 +157,9 @@ SL_API void sl_emu64_set_lights(sl_emu64_materials* materials, uint32_t count, u
    fill_rectangle or draw_rectangle sets before it draws. tile is a texture rectangle's tile, 0 to 7, and is
    otherwise ignored. Returns 1, or 0, with out zeroed, for a draw past TEXTURE_RECTANGLE, a tile past 7 or a NULL
    argument; out's material is the zero handle when the render module refuses it. */
-SL_API int sl_emu64_material(sl_emu64_materials* materials, uint32_t draw, uint32_t tile, sl_emu64_draw_material* out);
+int sl_emu64_material(sl_emu64_materials* materials, uint32_t draw, uint32_t tile, sl_emu64_draw_material* out);
 
 /* Starts a new frame, once per frame emu64 draws: materials no draw has used for 30 frames are released. */
-SL_API void sl_emu64_materials_frame(sl_emu64_materials* materials);
+void sl_emu64_materials_frame(sl_emu64_materials* materials);
 
 SL_EXTERN_C_END

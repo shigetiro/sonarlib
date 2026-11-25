@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# sonarlib's shared library, libsonar, for pkg-config (cmake/SonarInstall.cmake). The Dolphin SDK kit and the legacy
+# compile options are the CMake package's only.
+prefix=@SONAR_PC_PREFIX@
+libdir=@SONAR_PC_LIBDIR@
+includedir=@SONAR_PC_INCLUDEDIR@
+
+Name: sonarlib
+Description: Native runtime library for ports of decompiled GameCube games
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lsonar
+Cflags: -I${includedir} -DSONAR_SHARED

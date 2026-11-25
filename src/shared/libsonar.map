@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* libsonar's exports on ELF hosts (cmake/SonarLibrary.cmake): the names that start sl_, which are the ones its
+   installed headers declare SL_API, as the abi_exports test checks. Everything else stays local, such as the C++
+   standard library's template code. */
+{
+  global: sl_*;
+  local: *;
+};

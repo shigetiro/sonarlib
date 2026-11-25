@@ -82,31 +82,31 @@ typedef struct sl_measure_stats {
    two's results ignored, so a measured run draws what a player's draws once its shaders are made: it returns once
    the pipeline list's specialized pipelines are made, and each frame waits for its own. A host measuring the general
    shader or GX's steps turns its switch after. Main thread, after sl_render_init. */
-SL_API sl_result sl_measure_open(const sl_measure_desc* desc);
+SL_DEV_API sl_result sl_measure_open(const sl_measure_desc* desc);
 
 /* The frame submitted last: waits until sl_measure_serve has presented it. After a stop it returns SL_OK at once,
    timing nothing; after a failed present or wait for the GPU, that error at once, and a frame waiting when the wait
    fails returns its error, unpresented. SL_ERROR_NOT_INITIALIZED while not open.
    Game thread, after each sl_frame_submit measured and before the next; one thread at a time. */
-SL_API sl_result sl_measure_frame(void);
+SL_DEV_API sl_result sl_measure_frame(void);
 
 /* Presents each frame sl_measure_frame hands over, as the present rate says, each present followed by a wait for
    the GPU, until sl_measure_stop: SL_OK then; a frame whose presents have begun has the rest first, timed, their
    waits included. A failed present's or wait's error, after which it measures nothing. SL_ERROR_NOT_INITIALIZED
    while not open. Main thread. */
-SL_API sl_result sl_measure_serve(void);
+SL_DEV_API sl_result sl_measure_serve(void);
 
 /* Stops measuring: sl_measure_serve returns, and a frame waiting for a present not begun returns, untimed. Ignored
    while not open. Any thread. */
-SL_API void sl_measure_stop(void);
+SL_DEV_API void sl_measure_stop(void);
 
 /* The times so far. SL_ERROR_NOT_INITIALIZED while not open, SL_ERROR_INVALID_ARGUMENT for a NULL out. Any thread. */
-SL_API sl_result sl_measure_get_stats(sl_measure_stats* out);
+SL_DEV_API sl_result sl_measure_get_stats(sl_measure_stats* out);
 
 /* Stops measuring, waits for sl_measure_frame calls to return and frees what open allocated, then turns the shader
    wait off and leaves specialized shaders and the exact steps as they are. sl_shutdown does this too, before the
    renderer. Main thread, not while sl_measure_serve runs. */
-SL_API void sl_measure_close(void);
+SL_DEV_API void sl_measure_close(void);
 
 SL_EXTERN_C_END
 

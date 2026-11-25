@@ -467,11 +467,11 @@ constexpr Mat44 transpose(const Mat44& a) {
 }
 
 // Inverts any invertible 4x4. Returns false, leaving `out` unchanged, when the determinant is zero.
-[[nodiscard]] SL_API bool inverse(const Mat44& a, Mat44& out);
+[[nodiscard]] bool inverse(const Mat44& a, Mat44& out);
 
 // Inverts an affine transform through its 3x3 part; handles scale and shear. Returns false, leaving `out`
 // unchanged, when the linear part's determinant is zero.
-[[nodiscard]] SL_API bool inverse_affine(const Mat34& a, Mat34& out);
+[[nodiscard]] bool inverse_affine(const Mat34& a, Mat34& out);
 
 // The inverse of a rotation plus translation (no scale): the transposed rotation and the rotated, negated
 // translation. The cheap inverse for camera and rigid-body matrices.
@@ -532,7 +532,7 @@ inline constexpr float degenerate_axis_sq = 1e-30f;
 // - A zero-length axis keeps scale 0; its rotation axis is rebuilt from the others, so blending still works while
 //   an object is scaled to nothing on one axis or two. Scaled to nothing on all three, it has no orientation, and
 //   its rotation is the identity (oriented).
-SL_API Trs decompose(const Mat34& m);
+Trs decompose(const Mat34& m);
 
 // Whether a decomposed transform has an orientation: not when every axis is scaled to nothing.
 constexpr bool oriented(const Trs& t) {
@@ -549,7 +549,7 @@ constexpr const Quat& blend_rotation(const Trs& a, const Trs& b) { return orient
 // along the shorter arc, which avoids the flattening a per-element matrix lerp shows under large rotations. Each
 // rotation is its blend_rotation.
 // t <= 0 returns a and t >= 1 returns b exactly, so alpha 1 is bit-identical to the uninterpolated frame.
-SL_API Mat34 interpolate(const Mat34& a, const Mat34& b, float t);
+Mat34 interpolate(const Mat34& a, const Mat34& b, float t);
 
 } // namespace sonar
 

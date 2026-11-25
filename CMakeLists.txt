@@ -30,6 +30,17 @@ option(SONAR_BUILD_TESTS "Build sonarlib's tests" ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_BUILD_EXAMPLES "Build the example programs" ${PROJECT_IS_TOP_LEVEL})
 option(SONAR_INSTALL "Install sonarlib as the CMake package sonarlib, for find_package (cmake/SonarInstall.cmake)"
        ${PROJECT_IS_TOP_LEVEL})
+option(SONAR_BUILD_SHARED
+       "Build sonarlib as one shared library, libsonar, exporting only its stable C API; the install then has it in place of the static libraries (cmake/SonarLibrary.cmake)"
+       OFF)
+if(SONAR_BUILD_SHARED)
+    # Everything that goes into libsonar, the third-party libraries too, is position-independent and hides each name
+    # its code does not mark for export.
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+endif()
 option(SONAR_BUILD_TOOLS
        "Build sonarlib's host tools: the package's Tools component and the development tools (tools/CMakeLists.txt)"
        ON)
@@ -102,6 +113,8 @@ endif()
 if(SONAR_BUILD_EXAMPLES OR SONAR_BUILD_TESTS)
     add_subdirectory(examples)
 endif()
+# sonar::sonar, and libsonar in a shared build.
+include(SonarLibrary)
 
 if(SONAR_INSTALL)
     include(SonarInstall)

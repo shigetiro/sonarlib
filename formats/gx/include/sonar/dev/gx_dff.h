@@ -90,24 +90,24 @@ typedef struct sl_gx_dff_update {
 } sl_gx_dff_update;
 
 /* Opens the log in size bytes at data, which must outlive dff. */
-SL_API sl_gx_dff_result sl_gx_dff_open(const void* data, size_t size, sl_gx_dff* dff);
+SL_DEV_API sl_gx_dff_result sl_gx_dff_open(const void* data, size_t size, sl_gx_dff* dff);
 
 /* Register index of a bank, as the recording started; 0 past what the log holds. */
-SL_API uint32_t sl_gx_dff_register(const sl_gx_dff* dff, sl_gx_dff_bank bank, uint32_t index);
+SL_DEV_API uint32_t sl_gx_dff_register(const sl_gx_dff* dff, sl_gx_dff_bank bank, uint32_t index);
 
 /* The vertex state the recording started from, from its CP registers. */
-SL_API void sl_gx_dff_vertex_state(const sl_gx_dff* dff, sl_gx_vertex_state* state);
+SL_DEV_API void sl_gx_dff_vertex_state(const sl_gx_dff* dff, sl_gx_vertex_state* state);
 
 /* The register state the recording started from, loaded as Dolphin's FIFO player loads it: the BP bank written in
    address order, masks included, except the registers that start GPU work (draw done, the PE tokens, the EFB copy,
    TLUT and TMEM preloads and a performance counter), then the XF registers, except the addresses XF does not use. */
-SL_API void sl_gx_dff_register_state(const sl_gx_dff* dff, sl_gx_register_state* state);
+SL_DEV_API void sl_gx_dff_register_state(const sl_gx_dff* dff, sl_gx_register_state* state);
 
-SL_API sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index, sl_gx_dff_frame* frame);
+SL_DEV_API sl_gx_dff_result sl_gx_dff_frame_get(const sl_gx_dff* dff, uint32_t index, sl_gx_dff_frame* frame);
 
 /* A frame's memory update. Updates come in FIFO order. */
-SL_API sl_gx_dff_result sl_gx_dff_update_get(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, uint32_t index,
-                                             sl_gx_dff_update* update);
+SL_DEV_API sl_gx_dff_result sl_gx_dff_update_get(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, uint32_t index,
+                                                 sl_gx_dff_update* update);
 
 /* Main memory as a replay holds it: MEM1, and MEM2 for a Wii log. Each size is a power of two, and addresses wrap
    within it as Dolphin wraps them; sl_gx_dff_memory_size() gives the size for a log's mem1_size or mem2_size. */
@@ -119,23 +119,23 @@ typedef struct sl_gx_dff_memory {
 } sl_gx_dff_memory;
 
 /* The smallest power of two holding size bytes. */
-SL_API size_t sl_gx_dff_memory_size(uint32_t size);
+SL_DEV_API size_t sl_gx_dff_memory_size(uint32_t size);
 
 /* size bytes at a physical address, in MEM2 when bit 28 is set, or NULL when they run past the memory's end. It
    serves sl_gx_dl_callbacks.memory, given the memory as user. */
-SL_API const void* sl_gx_dff_memory_read(void* memory, uint32_t address, size_t size);
+SL_DEV_API const void* sl_gx_dff_memory_read(void* memory, uint32_t address, size_t size);
 
 /* Writes an update's bytes to memory: SL_GX_DFF_BAD_UPDATE when they run past its end. */
-SL_API sl_gx_dff_result sl_gx_dff_memory_write(sl_gx_dff_memory* memory, const sl_gx_dff_update* update);
+SL_DEV_API sl_gx_dff_result sl_gx_dff_memory_write(sl_gx_dff_memory* memory, const sl_gx_dff_update* update);
 
 /* Plays a frame as Dolphin's FIFO player does: its FIFO bytes decode with sl_gx_dl_decode, and each memory update
    writes to memory before the byte it names. A command an update's position splits decodes after the update, once
    all its bytes are there. Arrays read through callbacks->memory, which sl_gx_dff_memory_read can serve. An update
    that is damaged or that memory cannot hold fails with SL_GX_DL_BAD_ADDRESS. error_offset gets the frame offset
    of the command, or the position of the update, that failed. */
-SL_API sl_gx_dl_result sl_gx_dff_play(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, sl_gx_dff_memory* memory,
-                                      sl_gx_vertex_state* state, const sl_gx_dl_callbacks* callbacks,
-                                      sl_gx_vertex* scratch, uint32_t scratch_count, size_t* error_offset);
+SL_DEV_API sl_gx_dl_result sl_gx_dff_play(const sl_gx_dff* dff, const sl_gx_dff_frame* frame, sl_gx_dff_memory* memory,
+                                          sl_gx_vertex_state* state, const sl_gx_dl_callbacks* callbacks,
+                                          sl_gx_vertex* scratch, uint32_t scratch_count, size_t* error_offset);
 
 SL_EXTERN_C_END
 

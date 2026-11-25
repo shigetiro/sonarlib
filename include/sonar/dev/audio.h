@@ -16,7 +16,7 @@ typedef struct sl_audio_mix_stats {
 } sl_audio_mix_stats;
 
 /* Fills *stats, all zero when stopped; does nothing for no stats. Any thread. */
-SL_API void sl_audio_get_mix_stats(sl_audio_mix_stats* stats);
+SL_DEV_API void sl_audio_get_mix_stats(sl_audio_mix_stats* stats);
 
 SL_EXTERN_C_END
 

@@ -49,16 +49,16 @@ typedef struct sl_emu64_textures sl_emu64_textures;
 
 /* emu64's tiles and palettes as emu64_init leaves them: every tile its black texture, 8 x 4 I8 texels of 0x88,
    clamped and linear, and every palette entry 0. NULL when out of memory. */
-SL_API sl_emu64_textures* sl_emu64_textures_create(void);
+sl_emu64_textures* sl_emu64_textures_create(void);
 /* Releases the native textures it made: before the render module stops, whose textures they are. NULL is
    ignored. */
-SL_API void sl_emu64_textures_destroy(sl_emu64_textures* textures);
+void sl_emu64_textures_destroy(sl_emu64_textures* textures);
 
 /* emu64_init's part of the textures: every tile black, as create leaves it, and the tile commands' state zeroed:
    each tile's G_SETTILE, G_SETTILE_DOLPHIN and G_SETTILESIZE, its size, the image, the TMEM map, the dirty tiles and
    the palette addresses G_LOADTLUT compares. The palettes' entries and the converted texels are kept. NULL is
    ignored. */
-SL_API void sl_emu64_textures_reset(sl_emu64_textures* textures);
+void sl_emu64_textures_reset(sl_emu64_textures* textures);
 
 /* One of emu64's tile commands, w0 and w1 its words: G_SETTIMG, G_SETTILE, G_SETTILE_DOLPHIN, G_SETTILESIZE,
    G_LOADBLOCK, G_LOADTILE or G_LOADTLUT, as its handler keeps it. image is the address seg2k0 resolves the
@@ -66,18 +66,17 @@ SL_API void sl_emu64_textures_reset(sl_emu64_textures* textures);
    G_SETTILE, G_SETTILE_DOLPHIN and G_SETTILESIZE mark a tile dirty, for the next draw to set up. G_LOADBLOCK writes
    no TMEM map entry past 128, and G_LOADTLUT loads palettes 16 entries apart while entries remain and the palette is
    below 16. Returns 1, or 0, changing nothing, for any other command byte or NULL textures. */
-SL_API int sl_emu64_tile_command(sl_emu64_textures* textures, uint32_t w0, uintptr_t w1, const void* image);
+int sl_emu64_tile_command(sl_emu64_textures* textures, uint32_t w0, uintptr_t w1, const void* image);
 
 /* dl_G_LOADTLUT's load: count RGB5A3 entries copied into palette palette, 0 to 15. It keeps the first 256, and
    entries past count keep what they held. Returns 1, or 0, changing nothing, for a palette past 15 or NULL entries
    with a count. */
-SL_API int sl_emu64_load_palette(sl_emu64_textures* textures, uint32_t palette, const uint16_t* entries,
-                                 uint32_t count);
+int sl_emu64_load_palette(sl_emu64_textures* textures, uint32_t palette, const uint16_t* entries, uint32_t count);
 
 /* setup_texture_tile's and dirty_check's tile: tile tile, 0 to 7, is tile's texture until its next setup. It
    touches none of the tile commands' state. Returns 1, or 0, changing nothing, for a tile past 7, a NULL desc, a
    side out of range, a format GX has no texels for, a wrap mode past 3 or a CI format's palette past 15. */
-SL_API int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const sl_emu64_tile* desc);
+int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const sl_emu64_tile* desc);
 
 /* Tile tile's texture as a native texture, for the draw's texture binding tile, which emu64's TEV stages read as
    texture map tile: its texels, through a CI format's palette, and its sampler. Returns 1, or 0, with out's texture
@@ -88,11 +87,11 @@ SL_API int sl_emu64_set_tile(sl_emu64_textures* textures, uint32_t tile, const s
    sl_emu64_refresh; others, and all under SL_EMU64_VALIDATE, are hashed at each frame's first bind. In sl_emu64_task,
    during which memory does not change, texels a draw of the task bound, with the same size, format and palette, bind
    that draw's texture without being read again, from a table of 128 the task keeps; not under SL_EMU64_VALIDATE. */
-SL_API int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out);
+int sl_emu64_bind_tile(sl_emu64_textures* textures, uint32_t tile, sl_texture_binding* out);
 
 /* Starts a new frame, once per frame emu64 draws: tiles find their textures again, by the hashes kept for their
    texels or by reading them (sl_emu64_bind_tile), textures nothing has bound for 30 frames are released, and so are
    converted texels no tile has held for 30 frames. */
-SL_API void sl_emu64_textures_frame(sl_emu64_textures* textures);
+void sl_emu64_textures_frame(sl_emu64_textures* textures);
 
 SL_EXTERN_C_END

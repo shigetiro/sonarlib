@@ -42,11 +42,11 @@ typedef struct sl_state_desc {
    returns. Entries cannot be removed; sl_shutdown forgets them. SL_ERROR_INVALID_ARGUMENT for a NULL desc or
    name, a name already added, both `data` and `hash`, or neither; SL_ERROR_OUT_OF_MEMORY; SL_ERROR_NOT_INITIALIZED
    before sl_init. Any thread. */
-SL_API sl_result sl_state_add(const sl_state_desc* desc);
+SL_DEV_API sl_result sl_state_add(const sl_state_desc* desc);
 
 /* Adds `size` bytes to the hash. data may be NULL when size is 0. Inside an entry's function, with the hasher it
    was given. */
-SL_API void sl_state_hash_bytes(sl_state_hasher* hasher, const void* data, size_t size);
+SL_DEV_API void sl_state_hash_bytes(sl_state_hasher* hasher, const void* data, size_t size);
 
 /* Called at each boundary, once anything has been added, with the tick that begins and its hash, on the thread
    running the boundary. No game thread runs meanwhile, so it must not wait for one. It may change the game's
@@ -56,11 +56,11 @@ typedef void (*sl_state_listen_fn)(void* user, uint64_t tick, uint64_t hash);
 /* Sets the listener; NULL clears it. Boundaries that begin after the call returns call the new one; a boundary
    under way meanwhile may still call the one before. sl_shutdown clears it. SL_ERROR_NOT_INITIALIZED before
    sl_init. Any thread. */
-SL_API sl_result sl_state_listen(sl_state_listen_fn fn, void* user);
+SL_DEV_API sl_result sl_state_listen(sl_state_listen_fn fn, void* user);
 
 /* The latest boundary's hash, set before the listener is called, so the listener reads its own. 0 before the
    first boundary and while nothing has been added; sl_shutdown sets it to 0. Any thread. */
-SL_API uint64_t sl_state_get_hash(void);
+SL_DEV_API uint64_t sl_state_get_hash(void);
 
 SL_EXTERN_C_END
 

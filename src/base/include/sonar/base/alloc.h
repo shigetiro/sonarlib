@@ -10,7 +10,7 @@ SL_EXTERN_C_BEGIN
 
 /* Installs the allocator every later sl_mem_alloc uses; NULL restores the system allocator. Call before any
    library object exists (sl_init does). Main thread. */
-SL_API void sl_mem_set_allocator(const sl_allocator* allocator);
+void sl_mem_set_allocator(const sl_allocator* allocator);
 
 SL_EXTERN_C_END
 

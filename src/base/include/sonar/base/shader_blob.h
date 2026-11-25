@@ -64,10 +64,10 @@ typedef struct sl_shader_blob_library {
 } sl_shader_blob_library;
 
 /* The set named name, or NULL. Any thread. */
-SL_API const sl_shader_blob_set* sl_shader_blob_library_find(const sl_shader_blob_library* library, const char* name);
+const sl_shader_blob_set* sl_shader_blob_library_find(const sl_shader_blob_library* library, const char* name);
 
 /* The set's blob in format, or NULL when the build did not produce that format. Any thread. */
-SL_API const sl_shader_blob* sl_shader_blob_set_find(const sl_shader_blob_set* set, sl_shader_blob_format format);
+const sl_shader_blob* sl_shader_blob_set_find(const sl_shader_blob_set* set, sl_shader_blob_format format);
 
 SL_EXTERN_C_END
 

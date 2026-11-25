@@ -9,7 +9,7 @@ SL_EXTERN_C_BEGIN
 
 /* floor(a * b / c), exact through a 128-bit intermediate. Returns UINT64_MAX when the quotient does not fit in 64
    bits, and when c is zero. Any thread. */
-SL_API uint64_t sl_muldiv_u64(uint64_t a, uint64_t b, uint64_t c);
+uint64_t sl_muldiv_u64(uint64_t a, uint64_t b, uint64_t c);
 
 SL_EXTERN_C_END
 

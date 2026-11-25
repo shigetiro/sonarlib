@@ -71,9 +71,9 @@ typedef struct sl_capture {
 /* The capture of the last frame submitted, or NULL: without SL_RENDER_CAPTURE_FRAMES, before the first submit,
    when it was taken already, or when out of memory. The caller owns it. A capture not taken is freed at the
    next submit. Game thread. */
-SL_API sl_capture* sl_capture_take(void);
+SL_DEV_API sl_capture* sl_capture_take(void);
 /* Frees a capture. NULL is ignored. Any thread. */
-SL_API void sl_capture_destroy(sl_capture* capture);
+SL_DEV_API void sl_capture_destroy(sl_capture* capture);
 
 #define SL_CAPTURE_IGNORE_VIEWS 0x1u    /* the target, viewport and scissor of a triangle's view */
 #define SL_CAPTURE_IGNORE_MATERIAL 0x2u /* the material and combiner */
@@ -118,8 +118,8 @@ typedef struct sl_capture_difference {
 /* Compares two captures' triangles in order: 1 when every triangle agrees within tolerance, else 0 with the first
    difference in difference, when it is not NULL (zeroed on 1). NULL tolerance: the defaults. Two NULL captures
    agree; one NULL and one not differ at COUNT. Any thread. */
-SL_API int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
-                              sl_capture_difference* difference);
+SL_DEV_API int sl_capture_compare(const sl_capture* a, const sl_capture* b, const sl_capture_tolerance* tolerance,
+                                  sl_capture_difference* difference);
 
 SL_EXTERN_C_END
 

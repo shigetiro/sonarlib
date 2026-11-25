@@ -19,20 +19,20 @@ typedef struct sl_sha1_state {
 } sl_sha1_state;
 
 /* Starts a new digest. Any thread; one thread at a time per state. */
-SL_API void sl_sha1_reset(sl_sha1_state* state);
+void sl_sha1_reset(sl_sha1_state* state);
 /* Adds `size` bytes. data may be NULL when size is 0. Any thread; one thread at a time per state. */
-SL_API void sl_sha1_update(sl_sha1_state* state, const void* data, size_t size);
+void sl_sha1_update(sl_sha1_state* state, const void* data, size_t size);
 /* The digest of everything added since the last reset. The state is unchanged, so updates may continue. Any
    thread; one thread at a time per state. */
-SL_API void sl_sha1_digest(const sl_sha1_state* state, unsigned char digest[SL_SHA1_SIZE]);
+void sl_sha1_digest(const sl_sha1_state* state, unsigned char digest[SL_SHA1_SIZE]);
 
 /* The digest of `size` bytes. data may be NULL when size is 0. Any thread. */
-SL_API void sl_sha1(const void* data, size_t size, unsigned char digest[SL_SHA1_SIZE]);
+void sl_sha1(const void* data, size_t size, unsigned char digest[SL_SHA1_SIZE]);
 
 /* Writes a digest as 40 lowercase hexadecimal digits and a NUL. Any thread. */
-SL_API void sl_sha1_hex(const unsigned char digest[SL_SHA1_SIZE], char text[2 * SL_SHA1_SIZE + 1]);
+void sl_sha1_hex(const unsigned char digest[SL_SHA1_SIZE], char text[2 * SL_SHA1_SIZE + 1]);
 /* Reads 40 hexadecimal digits of either case, and nothing more; returns 0 when text is not that. Any thread. */
-SL_API int sl_sha1_parse(const char* text, unsigned char digest[SL_SHA1_SIZE]);
+int sl_sha1_parse(const char* text, unsigned char digest[SL_SHA1_SIZE]);
 
 SL_EXTERN_C_END
 

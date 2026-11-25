@@ -24,7 +24,7 @@ SL_EXTERN_C_BEGIN
    them by as it does a draw it refused, while the frame's hash keeps them. Bit 0, unknown, and the bits past
    SL_DRAW_CLASS_HUD are ignored; 0 shows every class. While a class is hidden, classes are wanted. A window's
    sonar.video.hidden_classes, a hidden and transient setting, sets it by names: "hud,blob_shadow". Any thread. */
-SL_API void sl_render_set_hidden_classes(uint32_t mask);
+SL_DEV_API void sl_render_set_hidden_classes(uint32_t mask);
 
 /* Why a transform shows the current frame unblended. */
 typedef enum sl_snap_cause {
@@ -92,13 +92,13 @@ typedef struct sl_resolved_frame {
 /* sl_render_present, and the blended frame it presents into out, when out is not NULL. Where the GPU blends between
    ticks (on a device that takes SPIR-V), filling it blends every transform on the CPU as well, which
    sl_render_present does not. Main thread. */
-SL_API sl_result sl_render_present_resolved(float alpha, sl_resolved_frame* out);
+SL_DEV_API sl_result sl_render_present_resolved(float alpha, sl_resolved_frame* out);
 
 /* The GPU sink's samples a pixel of the main target: the count asked for last, by sl_render_desc.samples,
    sl_render_set_samples or a followed window's sonar.video.msaa, or fewer where the GPU cannot, 1 for none. A
    change shows here from the sl_render_present that made it. SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped, SL_ERROR_INVALID_ARGUMENT for a NULL samples. Any thread. */
-SL_API sl_result sl_render_get_samples(uint32_t* samples);
+SL_DEV_API sl_result sl_render_get_samples(uint32_t* samples);
 /* Sets the GPU sink's samples a pixel of the main target (MSAA), 0 or 1 for one, 2, 4 or 8, as
    sl_render_desc.samples, from the start of the next sl_render_present, as one change with the target's size: the
    target, its clears and every pipeline that draws to it are made again at the count, so that present draws
@@ -112,7 +112,7 @@ SL_API sl_result sl_render_get_samples(uint32_t* samples);
    SL_ERROR_INVALID_ARGUMENT for any other number; otherwise SL_ERROR_BUSY while the target follows a window,
    whose sonar.video.msaa sets the count (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null
    sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_samples(uint32_t samples);
+SL_DEV_API sl_result sl_render_set_samples(uint32_t samples);
 /* Whether the GPU sink draws each combiner material with native shaders of its own, on or off, from the next frame
    submitted and the next present; off at sl_render_init. Off, a material's combiner, the stages and tests it sets up,
    is drawn by one general shader that reads them for every pixel. On, the sink writes the material's choices as code, a
@@ -133,7 +133,7 @@ SL_API sl_result sl_render_set_samples(uint32_t samples);
    SL_ERROR_BUSY while the target follows a window, whose sonar.video.specialized_shaders sets it
    (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped.
    Main thread. */
-SL_API sl_result sl_render_set_specialized_shaders(int on);
+SL_DEV_API sl_result sl_render_set_specialized_shaders(int on);
 /* Whether the specialized shaders compute GX's 8-bit steps exactly, on or off; on at sl_render_init. On, a native
    shader computes each stage's 8-bit result, its wraps, the fog's 8-bit blend and the dither as GX does, and draws the
    general shader's pixels byte for byte: the Exact tier. Off, it draws its material's stages, fog and alpha test in
@@ -146,7 +146,7 @@ SL_API sl_result sl_render_set_specialized_shaders(int on);
    Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_BUSY while the target follows
    a window, whose sonar.video.exact_materials sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the
    null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_exact_materials(int on);
+SL_DEV_API sl_result sl_render_set_exact_materials(int on);
 /* Whether Dolphin's texture packs replace the game's textures, on or off; off at sl_render_init. On, a job finds the
    packs of the game's ID (sl_init_desc.game_id) in user:textures and indexes their files, and once it is done
    sl_texture_get_pack_generation turns nonzero: a texture made with an entry (sl_texture_desc.pack) is drawn with its
@@ -158,7 +158,7 @@ SL_API sl_result sl_render_set_exact_materials(int on);
    Goldens hold packs off while they run but for a display's settings (goldens.h). SL_ERROR_BUSY while the target
    follows a window, whose sonar.video.texture_packs sets it (sl_window_settings_bind, window.h);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_texture_packs(int on);
+SL_DEV_API sl_result sl_render_set_texture_packs(int on);
 /* The textures' detail: each off at sl_render_init, and with each off nothing a frame draws changes. They change what
    is shown, never what is simulated: frames and their hashes do not change. Goldens hold all three off while they run
    but for a display's settings (goldens.h). Each applies from the next sl_render_present, where draws prepared before
@@ -176,17 +176,17 @@ SL_API sl_result sl_render_set_texture_packs(int on);
    one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
    first level alone. A change while a pack is in use changes sl_texture_get_pack_generation, so its replacements load
    again. Off, every texture is drawn as it is again. */
-SL_API sl_result sl_render_set_mipmaps(int on);
+SL_DEV_API sl_result sl_render_set_mipmaps(int on);
 /* Anisotropic filtering: 0 or 1 off, or 2, 4, 8 or 16 samples. On, each sampler a draw uses whose minifying or
    magnifying filter is linear is made with both linear, its level filter linear unless the draw samples a first
    level alone, and the device's anisotropy at that count; one with both filters nearest stays as it is.
    SL_ERROR_INVALID_ARGUMENT for another count. */
-SL_API sl_result sl_render_set_anisotropy(uint32_t samples);
+SL_DEV_API sl_result sl_render_set_anisotropy(uint32_t samples);
 /* A LOD bias in levels, -2 to 2, 0 at sl_render_init, a negative one sharper: added to each texture's own bias
    (sl_sampler_desc.lod_bias) in the shader. A combiner draw whose bias then passes +-2 samples every read by its
    gradients, as one whose own bias passes it. Kept in hundredths of a level, rounded to nearest.
    SL_ERROR_INVALID_ARGUMENT for a bias that is not finite or is past +-2. */
-SL_API sl_result sl_render_set_lod_bias(float levels);
+SL_DEV_API sl_result sl_render_set_lod_bias(float levels);
 /* The effects, of the Liberty tier: each off at sl_render_init, and with both off nothing a frame draws changes. They
    are drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
    comes after one not marked, among the frame's views of the main target the sink draws, or after the last view with no
@@ -207,7 +207,7 @@ typedef enum sl_bloom {
 /* Bloom: the bright parts of the scene, each pixel weighted by smoothstep(threshold - knee, threshold + knee) of
    its largest channel, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer
    side, and added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
-SL_API sl_result sl_render_set_bloom(sl_bloom bloom);
+SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
 /* Ambient occlusion, on or off: ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) from the main
    depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene
    view's height at every depth, blurred across and down by depth, and multiplied into the target's color. Faces
@@ -217,7 +217,7 @@ SL_API sl_result sl_render_set_bloom(sl_bloom bloom);
    darkens a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it
    again, as a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor,
    multisampled, a resolved copy of it draws none, logged once. */
-SL_API sl_result sl_render_set_ambient_occlusion(int on);
+SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
@@ -251,7 +251,7 @@ SL_API sl_result sl_render_set_ambient_occlusion(int on);
    not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
    (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_lighting(uint32_t flags);
+SL_DEV_API sl_result sl_render_set_lighting(uint32_t flags);
 /* sl_render_set_shadows's levels: the cascades and the side of their maps. */
 typedef enum sl_shadows {
     SL_SHADOWS_OFF = 0,
@@ -276,13 +276,13 @@ typedef enum sl_shadows {
    nothing. SL_ERROR_INVALID_ARGUMENT for a level not defined here; SL_ERROR_BUSY while the target follows a window,
    whose sonar.video.shadows sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_shadows(sl_shadows level);
+SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run
    draws then never depends on how fast the background compiles, which a test or a capture needs and a game does
    not. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
-SL_API sl_result sl_render_set_shader_wait(int on);
+SL_DEV_API sl_result sl_render_set_shader_wait(int on);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main
    target is made again at the new size, and so is each copy target the next presents use, with the texels it held
@@ -293,7 +293,7 @@ SL_API sl_result sl_render_set_shader_wait(int on);
    SL_ERROR_BUSY while the target follows a window, whose sonar.video.render_scale and sonar.video.supersampling
    set the scale (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_scale(uint32_t scale);
+SL_DEV_API sl_result sl_render_set_scale(uint32_t scale);
 
 /* Fixes the GPU sink's draw scale, in sixteenths of a logical pixel, from the next sl_render_present: 16 to 256, 1x to
    16x, held at each present to the ceiling, the draw scale that draws the whole target (sl_target_layout), so a render
@@ -304,7 +304,7 @@ SL_API sl_result sl_render_set_scale(uint32_t scale);
    resolution moves it on its own (sl_render_set_dynamic_resolution). SL_ERROR_INVALID_ARGUMENT for 1 to 15 or above
    256; SL_ERROR_BUSY while dynamic resolution is on, by that call or a window's sonar.video.dynamic_resolution;
    SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_draw_scale(uint32_t sixteenths);
+SL_DEV_API sl_result sl_render_set_draw_scale(uint32_t sixteenths);
 
 /* Turns the GPU sink's dynamic resolution on, with a target in nanoseconds, or off with 0, as at sl_render_init, from
    the next sl_render_present. On, a thread of the sink's times each present's GPU work by its fences, and the draw
@@ -316,7 +316,7 @@ SL_API sl_result sl_render_set_draw_scale(uint32_t sixteenths);
    SL_ERROR_INVALID_ARGUMENT for a target past 10 s; SL_ERROR_BUSY while the target follows a window;
    SL_ERROR_UNSUPPORTED on the null sink and on a GPU whose fences cannot be queried beside its submits (none of SDL
    3.4's), SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
+SL_DEV_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
 
 /* Sets the GPU sink's display aspect ratio, width : height, from the start of the next sl_render_present: the main
    target is made again with as many logical columns as that ratio needs at the logical height, added in equal numbers
@@ -328,7 +328,7 @@ SL_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
    target larger than 16384 a side at the render scale; SL_ERROR_BUSY while the target follows a window, whose shape and
    sonar.video.widescreen set the ratio (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
+SL_DEV_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
 
 /* Sets the GPU sink's UI scale, 50 to 100 percent, from the start of the next sl_render_present: how large the
    game's 2D is drawn, 100, the default, being the game's own size. A view of the game's 2D (SL_VIEW_2D) anchored
@@ -342,7 +342,7 @@ SL_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
    SL_ERROR_INVALID_ARGUMENT outside 50 to 100; SL_ERROR_BUSY while the target follows a window, whose
    sonar.video.ui_scale sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_ui_scale(uint32_t percent);
+SL_DEV_API sl_result sl_render_set_ui_scale(uint32_t percent);
 
 /* Sets the GPU sink's post chain, from each window's next present: how the main target is antialiased, then
    scaled into the window's letterbox, then sharpened, before the 2D layer and the overlay draw over it at the window's
@@ -357,7 +357,7 @@ SL_API sl_result sl_render_set_ui_scale(uint32_t percent);
    otherwise SL_ERROR_BUSY while the target follows a window, whose sonar.video.antialiasing, sonar.video.upscale,
    sonar.video.sharpen and sonar.video.sharpness set the chain; SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
-SL_API sl_result sl_render_set_post(const sl_post_desc* post);
+SL_DEV_API sl_result sl_render_set_post(const sl_post_desc* post);
 
 /* Copies the GPU sink's motion vectors, as the latest sl_render_present left them, to out, capacity bytes: for each
    pixel of the main target, two floats, x then y, from the top row down, row_bytes apart (0: width * 8), in
@@ -369,14 +369,14 @@ SL_API sl_result sl_render_set_post(const sl_post_desc* post);
    GPU. SL_ERROR_UNSUPPORTED without SL_RENDER_MOTION_VECTORS or a GPU that draws them, or on the null sink;
    SL_ERROR_INVALID_ARGUMENT for a NULL out, row_bytes below width * 8 or a capacity below the vectors'; SL_ERROR_IO
    when the GPU fails. Main thread. */
-SL_API sl_result sl_render_read_motion(void* out, size_t capacity, uint32_t row_bytes);
+SL_DEV_API sl_result sl_render_read_motion(void* out, size_t capacity, uint32_t row_bytes);
 
 /* Waits until the GPU has finished every present submitted. gpu_ns, when not NULL, receives the time from the latest
    present's submit to the end of the wait, on the host clock (sl_time_now_ns), or 0 before the first present: that
    present's GPU time when nothing else ran on the GPU, as in measured runs (measure.h). It counts in neither
    gpu_waits nor gpu_wait_ns. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped,
    SL_ERROR_IO when the wait fails; gpu_ns is 0 after any error. Main thread. */
-SL_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
+SL_DEV_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
 
 SL_EXTERN_C_END
 

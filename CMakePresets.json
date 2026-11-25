@@ -71,6 +71,12 @@
       }
     },
     {
+      "name": "shared",
+      "displayName": "Debug, sonarlib as the shared library libsonar",
+      "inherits": "dev",
+      "cacheVariables": {"SONAR_BUILD_SHARED": "ON", "SONAR_WARNINGS_AS_ERRORS": "ON"}
+    },
+    {
       "name": "ci-gcc",
       "displayName": "CI: GCC, warnings are errors",
       "inherits": "base",
@@ -114,6 +120,12 @@
     {"name": "gpu", "configurePreset": "gpu"},
     {"name": "corpus", "configurePreset": "corpus"},
     {"name": "dolphin", "configurePreset": "dolphin"},
+    {
+      "name": "shared",
+      "configurePreset": "shared",
+      "targets": ["sonar_shared", "sonar_shared_kit_dolphin_sdk", "sl-schema", "sl-seam-audit", "sl-disc", "sl-card",
+                  "sl-package"]
+    },
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
     {"name": "ci-msvc", "configurePreset": "ci-msvc"}
@@ -126,6 +138,12 @@
     {"name": "asan-gpu", "configurePreset": "asan-gpu", "output": {"outputOnFailure": true}},
     {"name": "gpu", "configurePreset": "gpu", "output": {"outputOnFailure": true}},
     {"name": "corpus", "configurePreset": "corpus", "output": {"outputOnFailure": true}},
-    {"name": "dolphin", "configurePreset": "dolphin", "output": {"outputOnFailure": true}}
+    {"name": "dolphin", "configurePreset": "dolphin", "output": {"outputOnFailure": true}},
+    {
+      "name": "shared",
+      "configurePreset": "shared",
+      "output": {"outputOnFailure": true},
+      "filter": {"include": {"name": "^(package|abi_exports)$"}}
+    }
   ]
 }

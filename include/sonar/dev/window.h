@@ -12,7 +12,7 @@ SL_EXTERN_C_BEGIN
    pixel_width * 4 bytes. Black before the first present, and for presents without a GPU device. Waits for the GPU:
    for tests and goldens. SL_ERROR_UNSUPPORTED for a window that is not virtual, SL_ERROR_INVALID_ARGUMENT for a stale
    window, a null out, row_bytes below pixel_width * 4 or a capacity below the pixels'. Main thread. */
-SL_API sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
+SL_DEV_API sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
 
 SL_EXTERN_C_END
 

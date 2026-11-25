@@ -79,7 +79,8 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-Other presets add sanitizers (`asan`, `tsan`) or more test tiers (`gpu`, `corpus`, `dolphin`).
+Other presets add sanitizers (`asan`, `tsan`) or more test tiers (`gpu`, `corpus`, `dolphin`), and `shared` builds
+the shared library and tests its install.
 
 The main options:
 
@@ -91,6 +92,7 @@ The main options:
 | `SONAR_BUILD_TOOLS` | `ON` | The host tools: the package's `Tools` component and the development tools |
 | `SONAR_BUILD_TESTS`, `SONAR_BUILD_EXAMPLES` | `ON` when top level | Tests and examples |
 | `SONAR_INSTALL` | `ON` when top level | Install rules for the CMake package |
+| `SONAR_BUILD_SHARED` | `OFF` | Build the shared library `libsonar`, which the install then has in place of the static libraries |
 | `SONAR_FETCH_SDL3`, `SONAR_FETCH_RMLUI`, `SONAR_FETCH_FREETYPE`, `SONAR_FETCH_SHADER_TOOLS` | `ON` | Download a dependency the system lacks |
 
 ## Using it
@@ -101,6 +103,18 @@ A port uses sonarlib as an installed CMake package or as a subdirectory, and lin
 find_package(sonarlib REQUIRED)      # or add_subdirectory(sonarlib)
 target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::kit_pad sonar::kit_vi)
 ```
+
+`sonar::sonar` is the whole library at once: base, core, the format modules, the kits other than the Dolphin SDK kit,
+and `sonar::import` when the tools are built.
+
+sonarlib builds as static libraries. With `SONAR_BUILD_SHARED`, it builds one shared library, `libsonar`, and its
+install has that in place of the static libraries, under the same target names, so a port's build does not change.
+`libsonar` exports only the names the installed headers declare `SL_API`, which
+[`abi/libsonar.exports`](abi/libsonar.exports) lists. Its file is versioned `0.<minor>` before 1.0, when each minor
+release may change the ABI, and by the major version from 1.0. The Dolphin SDK kit stays a static library on top of
+it, and the `sonar/dev/` functions are only in the static libraries. A shared install also has a pkg-config file for
+builds without CMake: `pkg-config --cflags --libs sonarlib`. Shared builds are tested on Linux only; Windows and macOS
+shared builds are not tested.
 
 Every header is included as `<sonar/...>`:
 

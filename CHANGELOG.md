@@ -84,9 +84,21 @@ The first release, 0.2.0. Earlier development was not released.
   port's own lines to a crash report, through `sl_crash_info.write`.
 - `sl_render_desc.frames_in_flight` sets how many presents to windows the GPU may be working on at once.
 - `sl_audio_desc.audio_device` plays on a device chosen by name, and `sl_audio_get_device_name` lists them.
+- A shared library: with `SONAR_BUILD_SHARED`, sonarlib builds as one shared library, `libsonar`, versioned
+  `0.<minor>` before 1.0, which exports only the names the installed headers declare `SL_API`. Its install has it in
+  place of the static libraries, under the same target names, the Dolphin SDK kit as a static library on it, and a
+  pkg-config file, `sonarlib.pc`. The `shared` preset builds it. Tested on Linux only.
+- `sonar::sonar`, the whole library as one target, static or shared.
+- `abi/libsonar.exports`, the list of `libsonar`'s exported names, and the `abi_exports` test, which checks it against
+  the library and the headers.
+- `SL_DEV_API`, which marks the functions of the `sonar/dev/` headers. `libsonar` does not export them.
 
 ### Changed
 
+- The `sonar/dev/` headers declare their functions with `SL_DEV_API` instead of `SL_API`, and the internal headers,
+  which are not installed, with neither. `sl_dolphin_sdk_init`, `sl_dolphin_sdk_shutdown` and
+  `sl_dolphin_sdk_set_dsp` no longer carry `SL_API`, since the Dolphin SDK kit is always a static library. Static
+  builds do not change.
 - `SL_GPU_BACKEND_AUTO` and `SL_GPU_BACKEND_GL` say what is built: AUTO is SDL_GPU, and GL is not built yet, so
   `sl_render_init` returns `SL_ERROR_UNSUPPORTED` for it.
 - The README describes the library, its build and its use. The development notes and plans are no longer part of the

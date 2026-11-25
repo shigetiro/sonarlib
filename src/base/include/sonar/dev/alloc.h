@@ -17,10 +17,10 @@ typedef struct sl_alloc_stats {
 } sl_alloc_stats;
 
 /* Process-wide counters. Any thread. */
-SL_API sl_alloc_stats sl_mem_stats(void);
+SL_DEV_API sl_alloc_stats sl_mem_stats(void);
 /* The calling thread's allocation count since its last sl_mem_thread_reset. Any thread. */
-SL_API uint64_t sl_mem_thread_allocations(void);
-SL_API void sl_mem_thread_reset(void);
+SL_DEV_API uint64_t sl_mem_thread_allocations(void);
+SL_DEV_API void sl_mem_thread_reset(void);
 
 SL_EXTERN_C_END
 

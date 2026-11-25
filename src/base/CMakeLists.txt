@@ -34,21 +34,27 @@ sl_target_defaults(sonar_base)
 # legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy/compiler.h
 # and the console's math library's names from sonar/legacy/libm.h, included before each C and C++ source, and the
 # exact-sim flags. GCC and Clang only; on MSVC it is empty.
+# sl_legacy_usage gives a target these as its usage requirements; a shared build gives them to its own sonar::legacy
+# too (cmake/SonarLibrary.cmake).
+function(sl_legacy_usage target)
+    target_compile_features(${target} INTERFACE c_std_11 cxx_std_20)
+    if(NOT MSVC)
+        target_compile_options(${target} INTERFACE
+            "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv;-fno-strict-aliasing;-fno-delete-null-pointer-checks>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
+            "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"
+            "$<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>"
+            "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-devirtualize-speculatively>"
+            # A union whose members are named like the types they hold, as the decompilation writes the SDK's
+            # PPCWGPipe (u8 u8; f32 f32;), is ill-formed with no diagnostic required. CodeWarrior and Clang take it;
+            # GCC rejects it, and since GCC 13 this flag turns that off.
+            "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-changes-meaning>")
+    endif()
+endfunction()
 add_library(sonar_legacy INTERFACE)
 add_library(sonar::legacy ALIAS sonar_legacy)
 target_link_libraries(sonar_legacy INTERFACE sonar::base)
-target_compile_features(sonar_legacy INTERFACE c_std_11 cxx_std_20)
-if(NOT MSVC)
-    target_compile_options(sonar_legacy INTERFACE
-        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv;-fno-strict-aliasing;-fno-delete-null-pointer-checks;-ffp-contract=off>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
-        "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"
-        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>"
-        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-devirtualize-speculatively>"
-        # A union whose members are named like the types they hold, as the decompilation writes the SDK's PPCWGPipe
-        # (u8 u8; f32 f32;), is ill-formed with no diagnostic required. CodeWarrior and Clang take it; GCC rejects
-        # it, and since GCC 13 this flag turns that off.
-        "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-changes-meaning>")
-endif()
+sl_legacy_usage(sonar_legacy)

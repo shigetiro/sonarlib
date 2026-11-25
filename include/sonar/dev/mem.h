@@ -28,7 +28,7 @@ typedef struct sl_mem_directory {
     sl_mem_directory_entry entries[SL_MEM_DIRECTORY_MAX];
 } sl_mem_directory;
 
-SL_API extern sl_mem_directory sl_mem_arena_directory;
+SL_DEV_API extern sl_mem_directory sl_mem_arena_directory;
 
 SL_EXTERN_C_END
 

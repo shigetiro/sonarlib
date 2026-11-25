@@ -13,7 +13,7 @@ SL_EXTERN_C_BEGIN
    before the token passes, then returns holding it. The other threads run until each blocks, so one that spins
    without blocking delays the hold for good. Holds do not nest. Game thread, or any thread that is not a game
    thread. */
-SL_API void sl_os_hold_begin(void);
-SL_API void sl_os_hold_end(void);
+void sl_os_hold_begin(void);
+void sl_os_hold_end(void);
 
 SL_EXTERN_C_END

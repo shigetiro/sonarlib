@@ -74,7 +74,7 @@ typedef struct sl_goldens_rect {
    display takes its window's sonar.video.bloom and ambient_occlusion; and so are the lighting (sl_render_set_lighting)
    and shadows (sl_render_set_shadows), and a run with a display takes its window's sonar.video.pixel_lighting,
    made_normals, added_lights and shadows. Main thread, after sl_render_init. */
-SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
+SL_DEV_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
 
 /* Gives the run a display of width x height pixels: a virtual window (window.h, SL_WINDOW_VIRTUAL), which opens nothing
    on the desktop, made SL_WINDOW_PACING_IMMEDIATE and bound to the video settings (sl_window_settings_bind). Its pacing
@@ -98,7 +98,7 @@ SL_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
    SL_ERROR_INVALID_ARGUMENT for a side of 0 or above 16384, SL_ERROR_UNSUPPORTED when the window system makes no
    window, which it logs, and sl_window_settings_bind's error as it comes, with the window destroyed.
    sl_goldens_close destroys the window. Main thread, after sl_goldens_open, once. */
-SL_API sl_result sl_goldens_display(uint32_t width, uint32_t height);
+SL_DEV_API sl_result sl_goldens_display(uint32_t width, uint32_t height);
 
 /* The frame submitted last, with its keys: appends its line to frames.tsv. When it is the first frame to match one or
    more scenes still to capture, waits until sl_goldens_serve has written them, or until sl_goldens_stop when the
@@ -107,22 +107,22 @@ SL_API sl_result sl_goldens_display(uint32_t width, uint32_t height);
    NULL keys with a count or a NULL name, and the capture's error: SL_ERROR_INVALID_ARGUMENT for a shown that is not
    inside the logical frame, SL_ERROR_IO for a file it cannot write. Game thread, after each sl_frame_submit and
    before the next; one thread at a time. */
-SL_API sl_result sl_goldens_frame(const sl_goldens_key* keys, uint32_t count, const sl_goldens_rect* shown);
+SL_DEV_API sl_result sl_goldens_frame(const sl_goldens_key* keys, uint32_t count, const sl_goldens_rect* shown);
 
 /* Does the captures sl_goldens_frame asks for until every scene is written: SL_OK then, at once when none is left.
    SL_ERROR_NOT_FOUND after sl_goldens_stop with scenes left, which it names in the log; a capture begun is finished
    first. A failed capture's error, after which it captures nothing. SL_ERROR_NOT_INITIALIZED while not open. Main
    thread. */
-SL_API sl_result sl_goldens_serve(void);
+SL_DEV_API sl_result sl_goldens_serve(void);
 
 /* Stops the captures: sl_goldens_serve returns, and a frame waiting for a capture not begun returns. Ignored while
    not open. Any thread. */
-SL_API void sl_goldens_stop(void);
+SL_DEV_API void sl_goldens_stop(void);
 
 /* Stops the captures, waits for sl_goldens_frame calls to return, closes the files and destroys the display's
    window. It turns sl_render_set_shader_wait off, lets go of GX's exact steps and of texture packs, and leaves
    specialized shaders as they are. sl_shutdown does this too. Main thread, not while sl_goldens_serve runs. */
-SL_API void sl_goldens_close(void);
+SL_DEV_API void sl_goldens_close(void);
 
 SL_EXTERN_C_END
 

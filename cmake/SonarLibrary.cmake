@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# sonar::sonar: the whole stable library as one target. It holds base, core, the format modules, the kits other than
+# the Dolphin SDK kit, and sonar::import when the tools are built.
+#
+# A static build makes it an interface target over those static libraries. A shared build (SONAR_BUILD_SHARED) makes
+# it libsonar: one shared library that holds them and the private libraries they link, and exports only the names
+# their installed headers declare SL_API. The install of a shared build has libsonar in place of the static
+# libraries, under the same target names, so a port's build works with either install unchanged
+# (cmake/SonarInstall.cmake). In the build tree the module targets stay static in both, for the tests and tools,
+# which use internals.
+#
+# The Dolphin SDK kit stays a static library in both. It defines the SDK's own names, which a port may define itself
+# and which carry no export marker. A shared build compiles it a second time, against libsonar, for the install.
+# sonar::legacy stays an interface target, with its compile options over sonar::sonar.
+
+# The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public
+# (CONTRIBUTING.md).
+set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/card/include formats/disc/include formats/gx/include
+    kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include kits/jaudio/include
+    kits/jsys/include kits/pad/include kits/vi/include)
+set(SONAR_LIBRARY_MODULES base core fmt_card fmt_disc fmt_gx kit_card kit_dolphin_os kit_emu64 kit_jaudio kit_jsys
+    kit_pad kit_vi)
+if(SONAR_BUILD_TOOLS)
+    list(APPEND SONAR_LIBRARY_MODULES import)
+    list(APPEND SONAR_PUBLIC_HEADER_DIRS tools/import/include)
+endif()
+set(_sl_modules "")
+foreach(module IN LISTS SONAR_LIBRARY_MODULES)
+    list(APPEND _sl_modules sonar_${module})
+endforeach()
+
+if(NOT SONAR_BUILD_SHARED)
+    add_library(sonar_all INTERFACE)
+    add_library(sonar::sonar ALIAS sonar_all)
+    target_link_libraries(sonar_all INTERFACE ${_sl_modules})
+    set_target_properties(sonar_all PROPERTIES EXPORT_NAME sonar)
+    return()
+endif()
+
+# Each object in libsonar defines SL_API as exported (sonar/config.h). Everything is position-independent, with hidden
+# visibility, from the top-level CMakeLists.txt.
+foreach(target IN LISTS _sl_modules ITEMS sonar_platform sonar_gpu sonar_material_ir sonar_shaders)
+    if(TARGET ${target})
+        target_compile_definitions(${target} PRIVATE SONAR_SHARED SONAR_BUILDING)
+    endif()
+endforeach()
+
+# Its version: 0.<minor> before 1.0, when each minor release may break the ABI, and the major after.
+if(sonarlib_VERSION_MAJOR EQUAL 0)
+    set(SONAR_SOVERSION "0.${sonarlib_VERSION_MINOR}")
+else()
+    set(SONAR_SOVERSION "${sonarlib_VERSION_MAJOR}")
+endif()
+
+add_library(sonar_shared SHARED "${PROJECT_SOURCE_DIR}/src/shared/libsonar.cpp")
+add_library(sonar::sonar ALIAS sonar_shared)
+set_target_properties(sonar_shared PROPERTIES OUTPUT_NAME sonar EXPORT_NAME sonar VERSION "${PROJECT_VERSION}"
+    SOVERSION "${SONAR_SOVERSION}")
+# The modules' static libraries go in whole, wherever they appear among each other's dependencies. The private ones
+# they link go in as far as they are used.
+list(JOIN _sl_modules "," _sl_whole)
+target_link_libraries(sonar_shared PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_sl_whole}>")
+set_property(TARGET sonar_shared PROPERTY LINK_LIBRARY_OVERRIDE "WHOLE_ARCHIVE,${_sl_whole}")
+# A program that links it compiles with SL_API importing, and with the modules' public headers.
+target_compile_definitions(sonar_shared INTERFACE SONAR_SHARED)
+foreach(target IN LISTS _sl_modules)
+    target_include_directories(sonar_shared INTERFACE
+        "$<BUILD_INTERFACE:$<TARGET_PROPERTY:${target},INTERFACE_INCLUDE_DIRECTORIES>>")
+endforeach()
+target_include_directories(sonar_shared INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+sl_target_defaults(sonar_shared)
+# On ELF hosts a version script keeps everything but the sl_ names local, such as the C++ standard library's template
+# code, and every symbol must resolve when it links. Hidden visibility does the first on the others, and only Linux
+# has been tested.
+if(UNIX AND NOT APPLE)
+    set(_sl_map "${PROJECT_SOURCE_DIR}/src/shared/libsonar.map")
+    target_link_options(sonar_shared PRIVATE "LINKER:--version-script=${_sl_map}")
+    set_property(TARGET sonar_shared APPEND PROPERTY LINK_DEPENDS "${_sl_map}")
+    # A sanitizer's runtime is the program's, so its names stay undefined here.
+    if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize" AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+        target_link_options(sonar_shared PRIVATE "LINKER:--no-undefined")
+    endif()
+endif()
+
+# The install's per-module targets, each libsonar under the module's name.
+foreach(module IN LISTS SONAR_LIBRARY_MODULES)
+    add_library(sonar_shared_${module} INTERFACE)
+    target_link_libraries(sonar_shared_${module} INTERFACE sonar_shared)
+    set_target_properties(sonar_shared_${module} PROPERTIES EXPORT_NAME ${module})
+endforeach()
+add_library(sonar_shared_legacy INTERFACE)
+target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared)
+sl_legacy_usage(sonar_shared_legacy)
+set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
+
+# The Dolphin SDK kit against libsonar. It reads its sized descs with base's sized-struct helper, which libsonar does
+# not export, so it takes its own copy.
+get_target_property(_sl_sdk_sources sonar_kit_dolphin_sdk SOURCES)
+get_target_property(_sl_sdk_dir sonar_kit_dolphin_sdk SOURCE_DIR)
+list(TRANSFORM _sl_sdk_sources PREPEND "${_sl_sdk_dir}/")
+add_library(sonar_shared_kit_dolphin_sdk STATIC ${_sl_sdk_sources} "${PROJECT_SOURCE_DIR}/src/base/sized.cpp")
+target_include_directories(sonar_shared_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${_sl_sdk_dir}/include>"
+                                                               "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_link_libraries(sonar_shared_kit_dolphin_sdk PUBLIC sonar_shared)
+set_target_properties(sonar_shared_kit_dolphin_sdk PROPERTIES OUTPUT_NAME sonar_kit_dolphin_sdk
+    EXPORT_NAME kit_dolphin_sdk)
+sl_target_defaults(sonar_shared_kit_dolphin_sdk)

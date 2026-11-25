@@ -14,7 +14,7 @@ static int read_zeros(void* user, uint64_t offset, void* buffer, size_t size) {
 }
 
 int sl_test_disc_c(void) {
-    sl_disc_source source = {.read = read_zeros, .user = NULL, .size = 0x10000};
+    sl_disc_source source = {SL_SIZE(sl_disc_source), .read = read_zeros, .user = NULL, .size = 0x10000};
     sl_disc_format format = SL_DISC_FORMAT_GCM;
     sl_disc* disc = NULL;
     if (sl_disc_identify(&source, &format) != SL_DISC_NOT_A_DISC || format != SL_DISC_FORMAT_UNKNOWN)

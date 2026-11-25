@@ -48,6 +48,7 @@ typedef struct sl_jsys_j2d_vertex {
 } sl_jsys_j2d_vertex;
 
 typedef struct sl_jsys_j2d_stats {
+    uint32_t struct_size SL_SIZE_INIT(sl_jsys_j2d_stats); /* in C: SL_SIZE(sl_jsys_j2d_stats) */
     uint64_t draws; /* quads and lines recorded */
     /* quads, lines and glyphs drawn into a port of no area, or before any projection: nothing recorded */
     uint64_t empty;
@@ -58,6 +59,7 @@ typedef struct sl_jsys_j2d_stats {
 } sl_jsys_j2d_stats;
 
 typedef struct sl_jsys_j2d_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_jsys_j2d_desc); /* in C: SL_SIZE(sl_jsys_j2d_desc) */
     /* The logical frame, in pixels: the main target's. */
     uint32_t frame_width;
     uint32_t frame_height;
@@ -65,8 +67,8 @@ typedef struct sl_jsys_j2d_desc {
 } sl_jsys_j2d_desc;
 
 /* Makes the kit's object for desc's frame, its two materials and the font's at desc's output, and the font's page
-   cache. No port is set: draws record nothing until a projection is. NULL for a NULL desc, when the render module is
-   not running, for an unknown output, when core refuses a material, or out of memory. */
+   cache. No port is set: draws record nothing until a projection is. NULL for a NULL or unsized desc, when the render
+   module is not running, for an unknown output, when core refuses a material, or out of memory. */
 SL_API sl_jsys_j2d* sl_jsys_j2d_create(const sl_jsys_j2d_desc* desc);
 /* Releases the materials and the font's pages, and frees the object, before the render module stops. An open run is
    dropped. */
@@ -109,8 +111,9 @@ SL_API sl_result sl_jsys_j2d_flush(sl_jsys_j2d* j2d);
    cache, whose textures nothing has drawn for 30 frames are released. Once per frame, before it is submitted. */
 SL_API void sl_jsys_j2d_end_frame(sl_jsys_j2d* j2d);
 
-/* The counts since create. A NULL out is ignored; a NULL j2d gives zeros. */
-SL_API void sl_jsys_j2d_get_stats(const sl_jsys_j2d* j2d, sl_jsys_j2d_stats* out);
+/* The counts since create into *out. SL_ERROR_INVALID_ARGUMENT for a NULL or unsized out, which is untouched, and for
+   a NULL j2d, which gives zeros. */
+SL_API sl_result sl_jsys_j2d_get_stats(const sl_jsys_j2d* j2d, sl_jsys_j2d_stats* out);
 
 SL_EXTERN_C_END
 

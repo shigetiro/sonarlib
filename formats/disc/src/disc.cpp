@@ -6,6 +6,7 @@
 
 #include <sonar/alloc.h>
 #include <sonar/endian.h>
+#include <sonar/base/sized.h>
 
 #include <cstring>
 #include <new>
@@ -110,7 +111,8 @@ uint64_t dol_size(const unsigned char* header) {
 extern "C" {
 
 sl_disc_result sl_disc_identify(const sl_disc_source* source, sl_disc_format* format) {
-    if (!source || !source->read || !format)
+    sl_disc_source scratch;
+    if (!source || !(source = SL_SIZED_READ(sl_disc_source, source, &scratch)) || !source->read || !format)
         return SL_DISC_INVALID_ARGUMENT;
     unsigned char head[32] = {};
     const size_t size = source->size < sizeof head ? static_cast<size_t>(source->size) : sizeof head;
@@ -141,6 +143,9 @@ sl_disc_result sl_disc_open(const sl_disc_source* source, sl_disc** out) {
     if (!out)
         return SL_DISC_INVALID_ARGUMENT;
     *out = nullptr;
+    sl_disc_source scratch;
+    if (source && !(source = SL_SIZED_READ(sl_disc_source, source, &scratch)))
+        return SL_DISC_INVALID_ARGUMENT;
     sl_disc_format format = SL_DISC_FORMAT_UNKNOWN;
     const sl_disc_result identified = sl_disc_identify(source, &format);
     if (identified != SL_DISC_OK)

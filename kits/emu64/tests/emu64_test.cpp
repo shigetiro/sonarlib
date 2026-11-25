@@ -49,7 +49,7 @@ class Emu {
   public:
     explicit Emu(uint32_t flags = 0) : emu(create(flags)) { REQUIRE(emu != nullptr); }
     static sl_emu64* create(uint32_t flags) {
-        const sl_emu64_desc desc{flags};
+        const sl_emu64_desc desc{.flags = flags};
         return sl_emu64_create(&desc);
     }
     ~Emu() { sl_emu64_destroy(emu); }
@@ -190,8 +190,9 @@ std::vector<uint32_t> bound(const sl_resolved_frame& r) {
 
 sl_emu64_stats stats(const sl_emu64* emu) {
     sl_emu64_stats s;
-    std::memset(&s, 0xFF, sizeof s);
-    sl_emu64_get_stats(emu, &s);
+    std::memset(static_cast<void*>(&s), 0xFF, sizeof s); // every count is written
+    s.struct_size = sizeof s;
+    CHECK_EQ(sl_emu64_get_stats(emu, &s), emu ? SL_OK : SL_ERROR_INVALID_ARGUMENT);
     return s;
 }
 
@@ -1029,10 +1030,13 @@ TEST_CASE("kit emu64: NULL arguments and empty ranges do nothing") {
     sl_emu64_refresh(nullptr);
     sl_emu64_set_clear(nullptr, 0xFF000080u, 0xFFFFFFu);
     sl_emu64_set_memory(nullptr, nullptr, nullptr);
-    sl_emu64_get_stats(nullptr, nullptr);
+    CHECK_EQ(sl_emu64_get_stats(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
     Emu e;
-    sl_emu64_get_stats(e.emu, nullptr);
+    CHECK_EQ(sl_emu64_get_stats(e.emu, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_emu64_stats unsized{};
+    unsized.struct_size = 0;
+    CHECK_EQ(sl_emu64_get_stats(e.emu, &unsized), SL_ERROR_INVALID_ARGUMENT);
     sl_emu64_task(e.emu, nullptr, list.data());
     sl_emu64_task(e.emu, frame, nullptr);
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);

@@ -187,7 +187,7 @@ TEST_CASE("a press and release inside one partition reads as held, then released
 TEST_CASE("with tick_view set, reads follow the tick partition, not later retraces") {
     Rig rig;
     REQUIRE(rig.started);
-    const sl_pad_desc desc{1};
+    const sl_pad_desc desc{.tick_view = 1};
     REQUIRE_EQ(sl_pad_init(&desc), SL_OK);
     const sl_input_device pad = Rig::add(1, 0);
     REQUIRE(Rig::button(pad, 500, SL_INPUT_GAMEPAD_SOUTH, 1));

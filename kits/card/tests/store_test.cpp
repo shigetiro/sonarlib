@@ -652,7 +652,7 @@ TEST_CASE("the store API shows a card as the kit's insert does") {
     REQUIRE_EQ(g.start(), SL_OK);
     for (const char* card : {"card-a", "card-b", "card-c"}) {
         const std::vector<SeenFile> shown = files_of(s.store, card);
-        sl_memcard_card_desc desc{card, 0};
+        sl_memcard_card_desc desc{.name = card, .size_mbits = 0};
         REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
         REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
         size_t next = 0;
@@ -720,7 +720,7 @@ TEST_CASE("a card a slot holds is busy for every change through its store") {
     CHECK(changes(s.store) == done);
 
     // Put in by sl_memcard_insert, which writes the card the store lacks.
-    sl_memcard_card_desc desc{"card-a", 0};
+    sl_memcard_card_desc desc{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     CHECK(changes(s.store) == busy);
     sl_memcard_eject(0);
@@ -742,7 +742,7 @@ TEST_CASE("a store failure part way leaves every save whole") {
     CHECK(s.gci("card-f003") == image.gci(1));
     CHECK(!s.has_save("card-f007"));
     REQUIRE_EQ(g.start(), SL_OK);
-    sl_memcard_card_desc desc{"card", 0};
+    sl_memcard_card_desc desc{.name = "card", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
     uint32_t mbits = 0;

@@ -45,11 +45,12 @@ typedef struct sl_pad_status {
 } sl_pad_status;
 
 typedef struct sl_pad_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_pad_desc); /* in C: SL_SIZE(sl_pad_desc) */
     int32_t tick_view; /* nonzero: SL_INPUT_VIEW_TICK; 0: SL_INPUT_VIEW_RETRACE */
 } sl_pad_desc;
 
-/* PADInit: enables the four channels. NULL desc means every default; a second call replaces the desc. Always
-   SL_OK. Any thread. */
+/* PADInit: enables the four channels. NULL desc means every default; a second call replaces the desc. SL_OK, or
+   SL_ERROR_INVALID_ARGUMENT for a desc of a size the kit does not know. Any thread. */
 SL_API sl_result sl_pad_init(const sl_pad_desc* desc);
 /* Disables the channels. Any thread. */
 SL_API void sl_pad_shutdown(void);

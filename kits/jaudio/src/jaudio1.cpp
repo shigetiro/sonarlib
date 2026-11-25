@@ -2,6 +2,7 @@
 // JAudio1's bank and wave set laid out for the host (jaudio1.h). The console's file is read as the engine reads
 // it, big-endian with 32-bit offsets, by Bank_Test's and Wave_Test's walk; the host's is written field by field.
 #include <sonar/endian.h>
+#include <sonar/base/sized.h>
 #include <sonar/kit/jaudio/jaudio1.h>
 
 #include <algorithm>
@@ -728,9 +729,15 @@ sl_result layout(const sl_jaudio_file_desc* desc, size_t* image_size, bool bank)
 } // namespace
 
 sl_result sl_jaudio_ibnk_layout(const sl_jaudio_file_desc* desc, size_t* image_size) {
+    sl_jaudio_file_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_jaudio_file_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     return layout(desc, image_size, true);
 }
 
 sl_result sl_jaudio_wsys_layout(const sl_jaudio_file_desc* desc, size_t* image_size) {
+    sl_jaudio_file_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_jaudio_file_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     return layout(desc, image_size, false);
 }

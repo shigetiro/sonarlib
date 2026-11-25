@@ -69,7 +69,7 @@ struct Image {
             std::fprintf(stderr, "sl-disc: cannot read %s\n", path);
             return false;
         }
-        const sl_disc_source source{read_host, &host, static_cast<uint64_t>(size)};
+        const sl_disc_source source{.read = read_host, .user = &host, .size = static_cast<uint64_t>(size)};
         sl_disc_format format = SL_DISC_FORMAT_UNKNOWN;
         sl_disc_identify(&source, &format);
         const sl_disc_result result = sl_disc_open(&source, &disc);

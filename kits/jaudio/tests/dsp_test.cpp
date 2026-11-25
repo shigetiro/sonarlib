@@ -25,7 +25,7 @@ struct Dsp {
     Dsp() {
         aram.assign(0x10000, 0);
         mem = aram.data();
-        sl_jaudio_dsp_desc desc{aram.data(), static_cast<uint32_t>(aram.size())};
+        sl_jaudio_dsp_desc desc{.aram = aram.data(), .aram_size = static_cast<uint32_t>(aram.size())};
         ok = sl_jaudio_dsp_init(&desc) == SL_OK;
         std::memset(&voice, 0, sizeof voice);
         voice.enabled = 1;
@@ -36,7 +36,8 @@ struct Dsp {
     Dsp& operator=(const Dsp&) = delete;
 
     bool set_up() {
-        sl_jaudio_dsp_setup setup{&voice, 1, resample, patterns, afc};
+        sl_jaudio_dsp_setup setup{
+            .voices = &voice, .voice_count = 1, .resample_coeffs = resample, .patterns = patterns, .afc_coeffs = afc};
         return sl_jaudio_dsp_set_up(&setup) == SL_OK;
     }
     // Mixes the channel to the left buffer at a steady volume: each sample times volume / 65536.
@@ -66,7 +67,7 @@ struct Dsp {
 int16_t pcm(int i) { return static_cast<int16_t>((i * 4 - 3000) * 4); }
 
 TEST_CASE("jaudio dsp: start and setup") {
-    sl_jaudio_dsp_desc none{nullptr, 0};
+    sl_jaudio_dsp_desc none{.aram = nullptr, .aram_size = 0};
     CHECK_EQ(sl_jaudio_dsp_init(nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_jaudio_dsp_init(&none), SL_ERROR_INVALID_ARGUMENT);
     sl_jaudio_dsp_setup setup{};
@@ -74,7 +75,7 @@ TEST_CASE("jaudio dsp: start and setup") {
 
     Dsp dsp;
     REQUIRE(dsp.ok);
-    sl_jaudio_dsp_desc again{dsp.aram.data(), 16};
+    sl_jaudio_dsp_desc again{.aram = dsp.aram.data(), .aram_size = 16};
     CHECK_EQ(sl_jaudio_dsp_init(&again), SL_ERROR_ALREADY_INITIALIZED);
     CHECK_EQ(sl_jaudio_dsp_set_up(&setup), SL_ERROR_INVALID_ARGUMENT);
     setup.resample_coeffs = dsp.resample;

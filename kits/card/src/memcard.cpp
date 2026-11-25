@@ -9,6 +9,7 @@
 
 #include <sonar/alloc.h>
 #include <sonar/log.h>
+#include <sonar/base/sized.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/kit/card/card.h>
@@ -628,7 +629,8 @@ extern "C" {
 
 sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     Kit& k = kit();
-    if (!desc || !valid_views(*desc))
+    sl_memcard_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_memcard_desc, desc, &scratch)) || !valid_views(*desc))
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_os_is_started())
         return SL_ERROR_NOT_INITIALIZED;
@@ -692,7 +694,9 @@ void sl_memcard_shutdown(void) {
 
 sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
     Kit& k = kit();
-    if (slot >= SL_MEMCARD_SLOTS || !desc || !desc->name || !valid_card_name(desc->name))
+    sl_memcard_card_desc scratch;
+    if (slot >= SL_MEMCARD_SLOTS || !desc || !(desc = SL_SIZED_READ(sl_memcard_card_desc, desc, &scratch)) ||
+        !desc->name || !valid_card_name(desc->name))
         return SL_ERROR_INVALID_ARGUMENT;
     const uint16_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
     if (!valid_mbits(mbits))

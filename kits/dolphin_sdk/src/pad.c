@@ -27,7 +27,7 @@ static int started;
 
 int PADInit(void) {
     if (!started) {
-        sl_pad_desc desc;
+        sl_pad_desc desc = {SL_SIZE(sl_pad_desc)};
         desc.tick_view = sl_dsdk_desc()->pad_tick_view;
         (void)sl_pad_init(&desc);
         started = 1;

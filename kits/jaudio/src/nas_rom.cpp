@@ -2,6 +2,7 @@
 // A Nas_* engine's audio ROM laid out for the host (nas_rom.h). The console's banks are read as the engine reads
 // them, big-endian with 32-bit offsets, by the counts in the bank table; the host's are written field by field.
 #include <sonar/endian.h>
+#include <sonar/base/sized.h>
 #include <sonar/kit/jaudio/nas_rom.h>
 
 #include <algorithm>
@@ -363,10 +364,11 @@ sl_result failed(const sl_jaudio_nas_rom_desc* desc, const std::string& error) {
 } // namespace
 
 sl_result sl_jaudio_nas_rom_layout(const sl_jaudio_nas_rom_desc* desc, size_t* image_size) {
-    if (desc == nullptr || image_size == nullptr || desc->rom == nullptr || desc->data == nullptr ||
-        desc->bank_region >= desc->data_count || (desc->banks == nullptr && desc->bank_count != 0) ||
-        desc->image == nullptr || desc->image_capacity < desc->rom_size ||
-        desc->image_capacity - desc->rom_size < desc->max_growth)
+    sl_jaudio_nas_rom_desc scratch;
+    if (desc == nullptr || !(desc = SL_SIZED_READ(sl_jaudio_nas_rom_desc, desc, &scratch)) || image_size == nullptr ||
+        desc->rom == nullptr || desc->data == nullptr || desc->bank_region >= desc->data_count ||
+        (desc->banks == nullptr && desc->bank_count != 0) || desc->image == nullptr ||
+        desc->image_capacity < desc->rom_size || desc->image_capacity - desc->rom_size < desc->max_growth)
         return SL_ERROR_INVALID_ARGUMENT;
     if (desc->error != nullptr && desc->error_size != 0)
         desc->error[0] = '\0';

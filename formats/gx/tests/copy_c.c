@@ -10,7 +10,7 @@ int sl_test_gx_copy_c(void) {
     sl_gx_register_bp_write(&state, 0x4A077E7Fu); /* 640 x 480 */
     sl_gx_register_bp_write(&state, 0x4D0000A0u);
     sl_gx_register_bp_write(&state, 0x52000040u); /* RGB565 */
-    sl_gx_copy copy;
+    sl_gx_copy copy = {SL_SIZE(sl_gx_copy)};
     if (sl_gx_copy_decode(&state, 640, 480, &copy) != SL_GX_COPY_TEXTURE)
         return 1;
     if (copy.width != 640 || copy.height != 480 || copy.desc.format != SL_COPY_RGB565)

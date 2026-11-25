@@ -105,7 +105,7 @@ struct Boot {
 
     // Inserts and mounts a card, without callbacks.
     bool mount(uint32_t slot = 0, const char* name = "card-a", uint16_t mbits = 0) {
-        sl_memcard_card_desc card{name, mbits};
+        sl_memcard_card_desc card{.name = name, .size_mbits = mbits};
         return sl_memcard_insert(slot, &card) == SL_OK &&
                sl_memcard_mount(slot, record, &detached, nullptr, nullptr) == SL_MEMCARD_READY;
     }
@@ -328,14 +328,14 @@ TEST_CASE("a new card is formatted into the store, probed, mounted and measured"
     CHECK_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_NO_CARD);
     CHECK_EQ(sl_memcard_probe(2, nullptr, nullptr), SL_MEMCARD_FATAL_ERROR);
 
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
     CHECK(boot.has_save("card-a"));
     CHECK_EQ(sl_memcard_insert(0, &card), SL_ERROR_BUSY);
     CHECK_EQ(sl_memcard_insert(1, &card), SL_ERROR_BUSY); // one card, one slot
-    sl_memcard_card_desc bad{"Card A", 0};
+    sl_memcard_card_desc bad{.name = "Card A", .size_mbits = 0};
     CHECK_EQ(sl_memcard_insert(1, &bad), SL_ERROR_INVALID_ARGUMENT);
-    sl_memcard_card_desc odd_size{"card-b", 12};
+    sl_memcard_card_desc odd_size{.name = "card-b", .size_mbits = 12};
     CHECK_EQ(sl_memcard_insert(1, &odd_size), SL_ERROR_INVALID_ARGUMENT);
 
     uint32_t mbits = 0, sector = 0;
@@ -366,7 +366,7 @@ TEST_CASE("a new card is formatted into the store, probed, mounted and measured"
     CHECK_EQ(sl_memcard_get_card(0, nullptr, sizeof name), SL_MEMCARD_FATAL_ERROR);
     CHECK_EQ(sl_memcard_get_card(0, name, 0), SL_MEMCARD_FATAL_ERROR);
 
-    sl_memcard_card_desc big{"card-b", 128};
+    sl_memcard_card_desc big{.name = "card-b", .size_mbits = 128};
     REQUIRE_EQ(sl_memcard_insert(1, &big), SL_OK);
     REQUIRE_EQ(sl_memcard_mount(1, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
     CHECK_EQ(sl_memcard_free_space(1, &bytes, nullptr), SL_MEMCARD_READY);
@@ -450,7 +450,7 @@ TEST_CASE("a file is created, written, read and found again on the card the stor
 TEST_CASE("a call given a callback returns at once and completes at the next dispatch in interrupt context") {
     Boot boot;
     REQUIRE(boot.kit_ok);
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(1, &card), SL_OK);
     CHECK_EQ(sl_memcard_mount(1, nullptr, nullptr, record, &boot.done), SL_MEMCARD_READY);
     CHECK_EQ(off_game_thread([] { return sl_memcard_get_result(1); }), SL_MEMCARD_BUSY);
@@ -729,7 +729,7 @@ TEST_CASE("files are renamed, deleted and given graphics, entries and permission
 TEST_CASE("a busy slot delivers the pending completion on a game thread") {
     Boot boot;
     REQUIRE(boot.kit_ok);
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
 
     // A game polling the result sees the callback run first, in interrupt context, as normal mode ran it.
@@ -776,7 +776,7 @@ TEST_CASE("ejecting a mounted card calls its detach callback after a pending ope
     CHECK(boot.has_save("card-a-f000"));
 
     // An unmounted card ejects without a call.
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
     sl_memcard_eject(0);
     boot.dispatch();
@@ -789,7 +789,7 @@ TEST_CASE("a damaged header save breaks the card until it is formatted; damaged 
     const uint8_t junk[5] = {1, 2, 3, 4, 5};
     boot.put_section("card-a", "card.header", junk, sizeof junk);
     REQUIRE_EQ(sl_memcard_create(0, "x", SL_CARD_BLOCK_SIZE, nullptr, nullptr, nullptr), SL_MEMCARD_NO_CARD);
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
     CHECK_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_BROKEN);
     CHECK_EQ(sl_memcard_check(0, record, &boot.done), SL_MEMCARD_READY);
@@ -861,7 +861,7 @@ TEST_CASE("a change the store refuses leaves the card as it was") {
     CHECK_EQ(sl_memcard_open(0, "save", nullptr), SL_MEMCARD_READY);
 
     sl_memcard_eject(0);
-    sl_memcard_card_desc card{"card-b", 0};
+    sl_memcard_card_desc card{.name = "card-b", .size_mbits = 0};
     CHECK_EQ(sl_memcard_insert(0, &card), SL_ERROR_IO);
     CHECK_EQ(sl_memcard_probe(0, nullptr, nullptr), SL_MEMCARD_NO_CARD);
 }
@@ -1439,11 +1439,11 @@ TEST_CASE("a refused name leaves the slot empty") {
     CHECK_EQ(slots.warnings[2], "slot A: \"card-f001\" is not a card name; the slot is left empty");
 
     // A name ending in "-f" and three digits reads as a file save of the card its start names.
-    const sl_memcard_card_desc file_save{"card-f001", 0};
+    const sl_memcard_card_desc file_save{.name = "card-f001", .size_mbits = 0};
     CHECK_EQ(sl_memcard_insert(1, &file_save), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(slots.card(1), "");
     for (const char* name : {"card-f01", "card-fun", "card-f0001"}) {
-        const sl_memcard_card_desc card{name, 0};
+        const sl_memcard_card_desc card{.name = name, .size_mbits = 0};
         CHECK_EQ(sl_memcard_insert(1, &card), SL_OK);
         CHECK_EQ(slots.card(1), name);
         sl_memcard_eject(1);
@@ -1596,7 +1596,7 @@ TEST_CASE("the kit starts once, after core os") {
     CHECK_EQ(sl_memcard_init(&desc), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_memcard_init(nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_memcard_get_result(0), SL_MEMCARD_FATAL_ERROR);
-    sl_memcard_card_desc card{"card-a", 0};
+    sl_memcard_card_desc card{.name = "card-a", .size_mbits = 0};
     CHECK_EQ(sl_memcard_insert(0, &card), SL_ERROR_NOT_INITIALIZED);
     sl_memcard_shutdown();
     Boot boot;

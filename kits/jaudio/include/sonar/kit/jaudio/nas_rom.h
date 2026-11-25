@@ -107,6 +107,7 @@ typedef struct sl_jaudio_nas_entry {
 } sl_jaudio_nas_entry;
 
 typedef struct sl_jaudio_nas_rom_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_jaudio_nas_rom_desc); /* in C: SL_SIZE(sl_jaudio_nas_rom_desc) */
     const uint8_t* rom; /* the console's audio ROM */
     size_t rom_size;    /* which the data table's regions must end at */
     sl_jaudio_nas_entry* data;

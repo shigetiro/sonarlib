@@ -173,7 +173,7 @@ struct Console {
 
     // Puts a card in the slot and mounts it, the attach callback delivered.
     void mount(int32_t chan, const char* card = "card-a") {
-        const sl_memcard_card_desc desc{card, 0};
+        const sl_memcard_card_desc desc{.name = card, .size_mbits = 0};
         REQUIRE_EQ(sl_memcard_insert(static_cast<uint32_t>(chan), &desc), SL_OK);
         static uint8_t work[40960];
         REQUIRE_EQ(CARDMountAsync(chan, work, on_detach, on_attach), READY);
@@ -218,7 +218,7 @@ TEST_CASE("mount, probe, free blocks and the sector size") {
     Console console("mount");
     CARDInit();
     CHECK_EQ(CARDProbe(0), 0);
-    const sl_memcard_card_desc desc{"card-a", 0};
+    const sl_memcard_card_desc desc{.name = "card-a", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     CHECK_EQ(CARDProbe(0), 1);
     int32_t mbits = 0;
@@ -551,7 +551,7 @@ TEST_CASE("results before init, for a bad channel and with no card") {
 TEST_CASE("the card kit started by the port") {
     Console console("port", true);
     const uint64_t inserted = sl_os_get_ticks();
-    const sl_memcard_card_desc desc{"port-card", 0};
+    const sl_memcard_card_desc desc{.name = "port-card", .size_mbits = 0};
     REQUIRE_EQ(sl_memcard_insert(0, &desc), SL_OK);
     CARDInit();
     CHECK(CARDGetDiskID(0) == DVDGetCurrentDiskID());

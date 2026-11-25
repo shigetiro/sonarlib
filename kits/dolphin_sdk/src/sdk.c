@@ -2,9 +2,13 @@
 /* The kit's set-up (sonar/kit/dolphin_sdk/dolphin_sdk.h). */
 #include "internal.h"
 
+#include <sonar/base/sized.h>
+
 #include <string.h>
 
-static const sl_dolphin_sdk_desc default_desc = {SL_DSDK_MAIN_MEMORY_DEFAULT, SL_DSDK_ARAM_DEFAULT, "game:", 0, 0};
+static const sl_dolphin_sdk_desc default_desc = {SL_SIZE(sl_dolphin_sdk_desc),
+                                                 .main_memory_size = SL_DSDK_MAIN_MEMORY_DEFAULT,
+                                                 .aram_size = SL_DSDK_ARAM_DEFAULT, .disc = "game:"};
 static sl_dolphin_sdk_desc kept;
 static int started;
 static sl_dolphin_sdk_dsp dsp;
@@ -17,6 +21,9 @@ const sl_dolphin_sdk_dsp* sl_dsdk_dsp(void) { return have_dsp ? &dsp : NULL; }
 sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc) {
     if (started)
         return SL_ERROR_ALREADY_INITIALIZED;
+    sl_dolphin_sdk_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_dolphin_sdk_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     sl_dolphin_sdk_desc d = desc ? *desc : default_desc;
     if (d.main_memory_size == 0)
         d.main_memory_size = SL_DSDK_MAIN_MEMORY_DEFAULT;
@@ -50,6 +57,9 @@ void sl_dolphin_sdk_shutdown(void) {
 }
 
 sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode) {
+    sl_dolphin_sdk_dsp scratch;
+    if (microcode && !(microcode = SL_SIZED_READ(sl_dolphin_sdk_dsp, microcode, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     if (microcode) {
         dsp = *microcode;
         have_dsp = 1;

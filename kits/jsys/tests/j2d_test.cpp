@@ -44,7 +44,7 @@ struct Fixture {
     explicit Fixture(uint32_t max_views = 0, uint32_t max_frame_meshes = 0,
                      sl_combiner_output output = SL_COMBINER_OUTPUT_RGBA8)
         : library(max_views, max_frame_meshes) {
-        const sl_jsys_j2d_desc desc{640, 480, output};
+        const sl_jsys_j2d_desc desc{.frame_width = 640, .frame_height = 480, .output = output};
         j2d = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d != nullptr);
         frame = sl_frame_begin();
@@ -70,7 +70,7 @@ struct Fixture {
 
     sl_jsys_j2d_stats stats() const {
         sl_jsys_j2d_stats s{};
-        sl_jsys_j2d_get_stats(j2d, &s);
+        CHECK_EQ(sl_jsys_j2d_get_stats(j2d, &s), SL_OK);
         return s;
     }
 
@@ -499,7 +499,7 @@ TEST_CASE("kit jsys j2d: an unknown output is refused") {
     const int three = 3;
     sl_combiner_output unknown;
     std::memcpy(&unknown, &three, sizeof three);
-    const sl_jsys_j2d_desc desc{640, 480, unknown};
+    const sl_jsys_j2d_desc desc{.frame_width = 640, .frame_height = 480, .output = unknown};
     CHECK(sl_jsys_j2d_create(&desc) == nullptr);
     CHECK(sl_jsys_j2d_create(nullptr) == nullptr);
     CHECK_EQ(problems(), 0u);
@@ -566,9 +566,12 @@ TEST_CASE("kit jsys j2d: NULLs, counts of lines it cannot draw and unknown blend
     // Nothing invalid counts, and the setters ignore a NULL object.
     sl_jsys_j2d_set_bounds(nullptr, 0, 0, 1, 1, 0, 0, 1, 1);
     sl_jsys_j2d_set_ortho(nullptr, 0, 0, 1, 1, -1, 1);
-    sl_jsys_j2d_get_stats(f.j2d, nullptr);
-    sl_jsys_j2d_stats zero{1, 1, 1, 1, 1};
-    sl_jsys_j2d_get_stats(nullptr, &zero);
+    CHECK_EQ(sl_jsys_j2d_get_stats(f.j2d, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_jsys_j2d_stats unsized{};
+    unsized.struct_size = 0;
+    CHECK_EQ(sl_jsys_j2d_get_stats(f.j2d, &unsized), SL_ERROR_INVALID_ARGUMENT);
+    sl_jsys_j2d_stats zero{.draws = 1, .empty = 1, .refused = 1, .glyphs = 1, .runs = 1};
+    CHECK_EQ(sl_jsys_j2d_get_stats(nullptr, &zero), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(zero.draws, 0u);
     CHECK_EQ(zero.empty, 0u);
     CHECK_EQ(zero.refused, 0u);
@@ -590,7 +593,7 @@ TEST_CASE("kit jsys j2d: the object needs the render module") {
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;
     REQUIRE_EQ(sl_init(&init), SL_OK);
-    const sl_jsys_j2d_desc desc{640, 480, SL_COMBINER_OUTPUT_RGBA8};
+    const sl_jsys_j2d_desc desc{.frame_width = 640, .frame_height = 480, .output = SL_COMBINER_OUTPUT_RGBA8};
     CHECK(sl_jsys_j2d_create(&desc) == nullptr);
     sl_jsys_j2d_destroy(nullptr);
     sl_shutdown();

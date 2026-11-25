@@ -219,7 +219,7 @@ TEST_CASE("kit emu64 new: tasks make no call to the global operator new outside 
         calls = 0;
         sl_emu64* emu = nullptr;
         kit([&] {
-            const sl_emu64_desc desc{flags};
+            const sl_emu64_desc desc{.flags = flags};
             emu = sl_emu64_create(&desc);
         });
         REQUIRE(emu != nullptr);

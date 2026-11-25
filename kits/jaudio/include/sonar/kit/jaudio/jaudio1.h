@@ -212,6 +212,7 @@ typedef struct sl_jaudio_wsys_wave_id { /* WaveID_ */
 } sl_jaudio_wsys_wave_id;
 
 typedef struct sl_jaudio_file_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_jaudio_file_desc); /* in C: SL_SIZE(sl_jaudio_file_desc) */
     const uint8_t* data; /* the console's file */
     size_t size;
     /* Where the host image goes; NULL to ask for its size only. */

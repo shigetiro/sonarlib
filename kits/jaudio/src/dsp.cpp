@@ -5,6 +5,7 @@
 // Dolphin's, its 32-bit sums wrapping as Dolphin's do on the hosts it runs on. Where Dolphin would read past a table
 // or ARAM, or spin on a loop with no samples, the kit reads silence instead.
 #include <sonar/log.h>
+#include <sonar/base/sized.h>
 #include <sonar/kit/jaudio/dsp.h>
 
 #include <algorithm>
@@ -495,7 +496,9 @@ void add_voice(sl_jaudio_dsp_voice* block) {
 sl_result sl_jaudio_dsp_init(const sl_jaudio_dsp_desc* desc) {
     if (kit.started)
         return SL_ERROR_ALREADY_INITIALIZED;
-    if (desc == nullptr || desc->aram == nullptr || desc->aram_size == 0)
+    sl_jaudio_dsp_desc scratch;
+    if (desc == nullptr || !(desc = SL_SIZED_READ(sl_jaudio_dsp_desc, desc, &scratch)) || desc->aram == nullptr ||
+        desc->aram_size == 0)
         return SL_ERROR_INVALID_ARGUMENT;
     kit = Kit{};
     kit.aram = desc->aram;
@@ -509,8 +512,10 @@ void sl_jaudio_dsp_shutdown(void) { kit = Kit{}; }
 sl_result sl_jaudio_dsp_set_up(const sl_jaudio_dsp_setup* setup) {
     if (!kit.started)
         return SL_ERROR_NOT_INITIALIZED;
-    if (setup == nullptr || setup->resample_coeffs == nullptr || setup->patterns == nullptr ||
-        setup->afc_coeffs == nullptr || (setup->voices == nullptr && setup->voice_count != 0))
+    sl_jaudio_dsp_setup scratch;
+    if (setup == nullptr || !(setup = SL_SIZED_READ(sl_jaudio_dsp_setup, setup, &scratch)) ||
+        setup->resample_coeffs == nullptr || setup->patterns == nullptr || setup->afc_coeffs == nullptr ||
+        (setup->voices == nullptr && setup->voice_count != 0))
         return SL_ERROR_INVALID_ARGUMENT;
     kit.voices = setup->voices;
     kit.voice_count = setup->voice_count;

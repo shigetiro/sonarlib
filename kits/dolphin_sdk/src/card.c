@@ -171,12 +171,11 @@ static uint64_t name_hash(const char* name) {
 
 void CARDInit(void) {
     const sl_dolphin_sdk_dvd_disk_id* const id = DVDGetCurrentDiskID();
-    sl_memcard_desc desc;
+    sl_memcard_desc desc = {SL_SIZE(sl_memcard_desc)};
     sl_result result;
     int chan;
     if (initialized)
         return;
-    memset(&desc, 0, sizeof desc);
     memcpy(game_code, id->game_name, sizeof game_code);
     memcpy(maker_code, id->company, sizeof maker_code);
     memcpy(desc.game_code, game_code, sizeof desc.game_code);

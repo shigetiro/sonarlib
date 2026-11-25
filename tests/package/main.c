@@ -44,7 +44,7 @@ int main(void) {
                  sl_get_version() != SL_VERSION || strcmp(sl_get_version_string(), SL_VERSION_STRING) != 0;
     if (failed)
         fprintf(stderr, "package test: the headers, the package and the library name different versions\n");
-    sl_disc_source empty = {0};
+    sl_disc_source empty = {SL_SIZE(sl_disc_source)};
     empty.read = read_nothing;
     sl_disc_format format;
     failed = failed || sl_disc_identify(&empty, &format) != SL_DISC_NOT_A_DISC;
@@ -55,17 +55,18 @@ int main(void) {
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
     sl_emu64* emu = sl_emu64_create(NULL);
-    sl_emu64_stats emu_stats;
+    sl_emu64_stats emu_stats = {SL_SIZE(sl_emu64_stats)};
     failed = failed || emu == NULL;
     if (emu != NULL) {
-        sl_emu64_get_stats(emu, &emu_stats);
-        failed = failed || emu_stats.compiles != 0 || emu_stats.programs != 0;
+        failed = failed || sl_emu64_get_stats(emu, &emu_stats) != SL_OK || emu_stats.compiles != 0 ||
+                 emu_stats.programs != 0;
         sl_emu64_destroy(emu);
     }
     int16_t left[SL_JAUDIO_DSP_FRAME_SAMPLES] = {1}, right[SL_JAUDIO_DSP_FRAME_SAMPLES];
     sl_jaudio_dsp_render(left, right, 0x1000);
     failed = failed || left[0] != 0;
-    const sl_jsys_j2d_desc j2d_desc = {640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER};
+    const sl_jsys_j2d_desc j2d_desc = {SL_SIZE(sl_jsys_j2d_desc), .frame_width = 640, .frame_height = 480,
+                                       .output = SL_COMBINER_OUTPUT_RGBA6_DITHER};
     sl_jsys_j2d* j2d = sl_jsys_j2d_create(&j2d_desc);
     sl_frame* frame = sl_frame_begin();
     static const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
@@ -75,14 +76,14 @@ int main(void) {
     const sl_gx_texture page = {SL_GX_TF_I4, 8, 8, texels, sizeof texels, NULL, SL_GX_TL_IA8, 0};
     static const sl_jsys_glyph_vertex glyph[4] = {{0}};
     static const uint8_t black[4] = {0};
-    sl_jsys_j2d_stats j2d_stats;
+    sl_jsys_j2d_stats j2d_stats = {SL_SIZE(sl_jsys_j2d_stats)};
     failed = failed || j2d == NULL || frame == NULL ||
              sl_jsys_display_clear(frame, SL_GX_PF_RGBA6_Z24, black, 0xFFFFFFu) != SL_OK ||
              sl_jsys_j2d_quad(j2d, frame, &identity, corners, SL_JSYS_J2D_OPAQUE) != SL_OK ||
              sl_jsys_font_glyph(j2d, frame, &identity, &page, glyph) != SL_OK || sl_jsys_j2d_flush(j2d) != SL_OK;
     sl_jsys_j2d_end_frame(j2d);
-    sl_jsys_j2d_get_stats(j2d, &j2d_stats);
-    failed = failed || j2d_stats.empty != 2 || j2d_stats.glyphs != 0 || sl_frame_submit(frame) != SL_OK;
+    failed = failed || sl_jsys_j2d_get_stats(j2d, &j2d_stats) != SL_OK || j2d_stats.empty != 2 ||
+             j2d_stats.glyphs != 0 || sl_frame_submit(frame) != SL_OK;
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;

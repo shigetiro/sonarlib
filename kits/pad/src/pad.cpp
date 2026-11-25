@@ -2,6 +2,7 @@
 // The Dolphin SDK's pad library on input. Reads go to input's GameCube profile in the view the desc chose; the motor
 // goes to input's rumble. The state is in atomics, so every call but the read is safe on any thread.
 #include <sonar/kit/pad/pad.h>
+#include <sonar/base/sized.h>
 
 #include <atomic>
 #include <cstdint>
@@ -41,6 +42,9 @@ sl_result send(uint32_t channel, uint32_t command) {
 } // namespace
 
 sl_result sl_pad_init(const sl_pad_desc* desc) {
+    sl_pad_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_pad_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     State& s = state();
     s.tick_view.store(desc && desc->tick_view != 0, std::memory_order_relaxed);
     s.enabled.store(true, std::memory_order_release);

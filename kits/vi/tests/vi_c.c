@@ -7,7 +7,7 @@ int sl_test_vi_c(void);
 static void on_retrace(uint32_t count) { (void)count; }
 
 int sl_test_vi_c(void) {
-    sl_vi_desc desc = {.tv_format = SL_VI_TV_PAL};
+    sl_vi_desc desc = {SL_SIZE(sl_vi_desc), .tv_format = SL_VI_TV_PAL};
     if (sl_vi_init(&desc) != SL_ERROR_NOT_INITIALIZED)
         return 1;
     if (sl_vi_set_post_retrace_callback(on_retrace) != NULL)

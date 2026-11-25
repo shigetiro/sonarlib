@@ -12,7 +12,8 @@ void sl_test_jsys_j2d_unknown_blend(sl_jsys_j2d* j2d, sl_frame* frame, const sl_
 sl_result sl_test_jsys_display_clear_unknown_format(sl_frame* frame, const uint8_t color[4]);
 
 int sl_test_jsys_j2d_c(void) {
-    const sl_jsys_j2d_desc desc = {640, 480, SL_COMBINER_OUTPUT_RGBA6_DITHER};
+    const sl_jsys_j2d_desc desc = {SL_SIZE(sl_jsys_j2d_desc), .frame_width = 640, .frame_height = 480,
+                                   .output = SL_COMBINER_OUTPUT_RGBA6_DITHER};
     if (sl_jsys_j2d_create(&desc) != NULL)
         return 1;
     sl_jsys_j2d_vertex corners[4] = {{0.0f, 0.0f, 0.0f, {0, 0, 0, 255}}};
@@ -32,8 +33,12 @@ int sl_test_jsys_j2d_c(void) {
     const uint8_t black[4] = {0, 0, 0, 0}, white[4] = {255, 255, 255, 255};
     sl_jsys_font_colors(NULL, black, white);
     sl_jsys_j2d_end_frame(NULL);
-    sl_jsys_j2d_stats stats = {1, 1, 1, 1, 1};
-    sl_jsys_j2d_get_stats(NULL, &stats);
+    sl_jsys_j2d_stats stats = {
+        SL_SIZE(sl_jsys_j2d_stats), .draws = 1, .empty = 1, .refused = 1, .glyphs = 1, .runs = 1};
+    sl_jsys_j2d_stats unsized = {0};
+    if (sl_jsys_j2d_get_stats(NULL, &stats) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_jsys_j2d_get_stats(NULL, &unsized) != SL_ERROR_INVALID_ARGUMENT)
+        return 6;
     sl_jsys_j2d_destroy(NULL);
     if (stats.draws != 0 || stats.empty != 0 || stats.refused != 0 || stats.glyphs != 0 || stats.runs != 0)
         return 6;

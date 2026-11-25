@@ -109,6 +109,7 @@ typedef struct sl_jaudio_dsp_voice {
 } sl_jaudio_dsp_voice;
 
 typedef struct sl_jaudio_dsp_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_jaudio_dsp_desc); /* in C: SL_SIZE(sl_jaudio_dsp_desc) */
     /* The console's audio RAM as the port holds it, and its size. Samples outside it read as silence. */
     const uint8_t* aram;
     uint32_t aram_size;
@@ -123,6 +124,7 @@ SL_API void sl_jaudio_dsp_shutdown(void);
    microcode read them, which a port unpacks from the game's words. The blocks stay the game's and are read at each
    frame; the tables are copied. */
 typedef struct sl_jaudio_dsp_setup {
+    uint32_t struct_size SL_SIZE_INIT(sl_jaudio_dsp_setup); /* in C: SL_SIZE(sl_jaudio_dsp_setup) */
     sl_jaudio_dsp_voice* voices;
     uint32_t voice_count;
     const int16_t* resample_coeffs; /* 256: 64 sets of 4 taps, by the fraction's top 6 bits */

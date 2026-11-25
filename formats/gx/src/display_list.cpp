@@ -4,6 +4,7 @@
 #include <sonar/fmt/gx/display_list.h>
 
 #include <sonar/endian.h>
+#include <sonar/base/sized.h>
 
 #include <bit>
 #include <cstring>
@@ -372,7 +373,9 @@ sl_gx_dl_result sl_gx_dl_decode(const void* list, size_t size, sl_gx_vertex_stat
                                 size_t* error_offset) {
     size_t failed = 0;
     sl_gx_dl_result result = SL_GX_DL_INVALID_ARGUMENT;
-    if (state && (list || size == 0) && (scratch || scratch_count == 0)) {
+    sl_gx_dl_callbacks scratch_callbacks;
+    const bool sized = !callbacks || (callbacks = SL_SIZED_READ(sl_gx_dl_callbacks, callbacks, &scratch_callbacks));
+    if (sized && state && (list || size == 0) && (scratch || scratch_count == 0)) {
         Cursor in(static_cast<const uint8_t*>(list), size);
         result = Decoder(*state, callbacks, scratch, scratch_count).run(in, failed);
     }

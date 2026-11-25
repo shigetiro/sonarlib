@@ -4,6 +4,7 @@
 #include "j2d.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -177,8 +178,9 @@ sl_result sl_jsys_j2d::record(sl_frame* frame, const sl_view_desc& d, const Vert
 }
 
 sl_jsys_j2d* sl_jsys_j2d_create(const sl_jsys_j2d_desc* desc) {
-    if (!desc || !sl_render_is_initialized() || desc->output < SL_COMBINER_OUTPUT_RGBA8 ||
-        desc->output > SL_COMBINER_OUTPUT_RGBA6_DITHER)
+    sl_jsys_j2d_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_jsys_j2d_desc, desc, &scratch)) || !sl_render_is_initialized() ||
+        desc->output < SL_COMBINER_OUTPUT_RGBA8 || desc->output > SL_COMBINER_OUTPUT_RGBA6_DITHER)
         return nullptr;
     const sl_combiner_output output = desc->output;
     sl_jsys_j2d* j2d = sonar::mem_new<sl_jsys_j2d>();
@@ -286,8 +288,10 @@ sl_result sl_jsys_j2d_lines(sl_jsys_j2d* j2d, sl_frame* frame, const sl_mat34* p
     return j2d->record(frame, j2d->view(false), j2d->lines.begin(), n, SL_PRIMITIVE_LINES, blend);
 }
 
-void sl_jsys_j2d_get_stats(const sl_jsys_j2d* j2d, sl_jsys_j2d_stats* out) {
-    if (!out)
-        return;
-    *out = j2d ? j2d->stats : sl_jsys_j2d_stats{};
+sl_result sl_jsys_j2d_get_stats(const sl_jsys_j2d* j2d, sl_jsys_j2d_stats* out) {
+    if (!out || !SL_SIZED_CHECK(sl_jsys_j2d_stats, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_jsys_j2d_stats stats = j2d ? j2d->stats : sl_jsys_j2d_stats{};
+    SL_SIZED_WRITE(sl_jsys_j2d_stats, out, stats);
+    return j2d ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }

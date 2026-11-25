@@ -15,8 +15,8 @@ static void copy_view(void* user, const sl_card_dir_entry* entry, const void* fr
 int sl_test_card_memcard_c(void) {
     /* A desc with one view, filled from C: the kit is started, so init refuses it as started, after its checks. */
     static const sl_memcard_view view = {.prefix = "save", .to_host = copy_view, .to_console = copy_view};
-    sl_memcard_desc desc = {
-        .game_code = {'G', 'A', 'F', 'E'}, .maker_code = {'0', '1'}, .views = &view, .view_count = 1};
+    sl_memcard_desc desc = {SL_SIZE(sl_memcard_desc), .game_code = {'G', 'A', 'F', 'E'}, .maker_code = {'0', '1'},
+                            .views = &view, .view_count = 1};
     if (sl_memcard_init(&desc) != SL_ERROR_ALREADY_INITIALIZED)
         return 4;
     desc.view_count = SL_MEMCARD_MAX_VIEWS + 1;

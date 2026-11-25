@@ -39,8 +39,7 @@ std::vector<uint8_t> file_blocks(uint16_t blocks, uint8_t seed) {
 
 std::vector<uint8_t> formatted(uint16_t mbits) {
     std::vector<uint8_t> card(size_t{mbits} * SL_CARD_MBIT_BYTES);
-    sl_card_format_desc desc;
-    std::memset(&desc, 0, sizeof desc);
+    sl_card_format_desc desc{};
     desc.size_mbits = mbits;
     desc.device_id = 0;
     for (size_t i = 0; i < sizeof desc.serial; ++i)
@@ -398,8 +397,7 @@ TEST_CASE("a formatted card opens empty, with every size's block count") {
         CHECK_EQ(image.block_table, 4u);
     }
 
-    sl_card_format_desc desc;
-    std::memset(&desc, 0, sizeof desc);
+    sl_card_format_desc desc{};
     std::vector<uint8_t> card(16 * SL_CARD_MBIT_BYTES);
     CHECK(sl_card_image_format(card.data(), card.size(), &desc) == SL_CARD_OK); // 0 means 16 Mbit
     CHECK(sl_card_image_format(card.data(), card.size() - 1, &desc) == SL_CARD_TRUNCATED);

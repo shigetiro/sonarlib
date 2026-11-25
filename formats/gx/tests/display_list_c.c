@@ -14,7 +14,7 @@ int sl_test_gx_display_list_c(void) {
     /* Positions direct, XY u8, in vertex format 0. */
     const unsigned char list[] = {0x08, 0x50, 0x00, 0x00, 0x02, 0x00, 0x90, 0x00, 0x03, 1, 2, 3, 4, 5, 6};
     sl_gx_vertex_state state = {0};
-    sl_gx_dl_callbacks callbacks = {0};
+    sl_gx_dl_callbacks callbacks = {SL_SIZE(sl_gx_dl_callbacks)};
     uint32_t vertices = 0;
     callbacks.user = &vertices;
     callbacks.draw = count_draws;

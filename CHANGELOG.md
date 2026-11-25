@@ -40,7 +40,11 @@ The first release, 0.2.0. Earlier development was not released.
   - audio: `sl_audio_desc`, `sl_voice_source`, `sl_voice_params`, `sl_voice_state` and `sl_audio_effect_desc`;
   - render: `sl_render_desc`, `sl_post_desc`, `sl_effects_tuning`, `sl_mesh_desc`, `sl_material_desc`,
     `sl_texture_desc`, `sl_view_desc`, `sl_draw_desc`, `sl_light_desc`, `sl_model_desc`, `sl_instance_desc`,
-    `sl_copy_desc`, `sl_render_stats` and `sl_target_layout`.
+    `sl_copy_desc`, `sl_render_stats` and `sl_target_layout`;
+  - kits: `sl_memcard_desc`, `sl_memcard_card_desc`, `sl_dolphin_sdk_desc`, `sl_dolphin_sdk_dsp`, `sl_emu64_desc`,
+    `sl_emu64_stats`, `sl_jaudio_dsp_desc`, `sl_jaudio_dsp_setup`, `sl_jaudio_file_desc`, `sl_jaudio_nas_rom_desc`,
+    `sl_jsys_j2d_desc`, `sl_jsys_j2d_stats`, `sl_pad_desc` and `sl_vi_desc`;
+  - formats: `sl_card_format_desc`, `sl_disc_source`, `sl_gx_dl_callbacks` and `sl_gx_copy`.
 
 ### Changed
 
@@ -82,6 +86,13 @@ The first release, 0.2.0. Earlier development was not released.
   `max_models` moved up beside the other resource limits.
 - `sl_render_get_stats` returns `sl_result`: `SL_ERROR_NOT_INITIALIZED` while the render module is stopped, with the
   counters zeroed as before, and `SL_ERROR_INVALID_ARGUMENT` for a NULL output or one without its `struct_size`.
+- `sl_emu64_get_stats` and `sl_jsys_j2d_get_stats` return `sl_result`: `SL_ERROR_INVALID_ARGUMENT` for a NULL
+  object, with the counters zeroed as before, and for a NULL output or one without its `struct_size`, which is left
+  as it was.
+- `sl_pad_init` fails with `SL_ERROR_INVALID_ARGUMENT` for a desc without its `struct_size`. The format and kit
+  functions that report their own results refuse an unsized struct with theirs: `SL_CARD_INVALID_ARGUMENT`,
+  `SL_DISC_INVALID_ARGUMENT`, `SL_GX_DL_INVALID_ARGUMENT`, and `SL_GX_COPY_NONE` from `sl_gx_copy_decode`, whose
+  output must carry its `struct_size`.
 - `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
   blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
 - `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.

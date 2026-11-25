@@ -7,6 +7,7 @@
 #include <sonar/fmt/card/card.h>
 
 #include <sonar/endian.h>
+#include <sonar/base/sized.h>
 
 #include <cstring>
 #include <initializer_list>
@@ -435,7 +436,8 @@ sl_card_result sl_card_image_read_file(const sl_card_image* image, uint32_t slot
 }
 
 sl_card_result sl_card_image_format(void* data, size_t size, const sl_card_format_desc* desc) {
-    if (!data || !desc)
+    sl_card_format_desc scratch;
+    if (!data || !desc || !(desc = SL_SIZED_READ(sl_card_format_desc, desc, &scratch)))
         return SL_CARD_INVALID_ARGUMENT;
     const uint32_t mbits = desc->size_mbits == 0 ? 16 : desc->size_mbits;
     if (!valid_mbits(mbits))

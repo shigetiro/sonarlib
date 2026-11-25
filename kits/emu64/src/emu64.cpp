@@ -10,6 +10,7 @@
 #include "texture.h"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
 
@@ -79,6 +80,9 @@ struct sl_emu64 {
 };
 
 sl_emu64* sl_emu64_create(const sl_emu64_desc* desc) {
+    sl_emu64_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_emu64_desc, desc, &scratch)))
+        return nullptr;
     const uint32_t flags = desc ? desc->flags : 0;
     sl_emu64* emu = sonar::mem_new<sl_emu64>(flags);
     if (!emu)
@@ -212,16 +216,17 @@ void sl_emu64_refresh(sl_emu64* emu) {
     }
 }
 
-void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out) {
-    if (!out)
-        return;
-    if (!emu) {
-        *out = sl_emu64_stats{};
-        return;
+sl_result sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out) {
+    if (!out || !SL_SIZED_CHECK(sl_emu64_stats, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_emu64_stats stats{};
+    if (emu) {
+        stats = emu->stats;
+        stats.compiles = emu->cache.compiled();
+        stats.recompiles = emu->cache.recompiled();
+        stats.list_holes = emu->cache.transients();
+        stats.programs = static_cast<uint32_t>(emu->cache.size());
     }
-    *out = emu->stats;
-    out->compiles = emu->cache.compiled();
-    out->recompiles = emu->cache.recompiled();
-    out->list_holes = emu->cache.transients();
-    out->programs = static_cast<uint32_t>(emu->cache.size());
+    SL_SIZED_WRITE(sl_emu64_stats, out, stats);
+    return emu ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }

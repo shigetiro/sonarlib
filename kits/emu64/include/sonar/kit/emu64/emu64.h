@@ -46,6 +46,7 @@ SL_API uint64_t sl_emu64_part(uint64_t owner, uint32_t part);
 #define SL_EMU64_VALIDATE 0x1u
 
 typedef struct sl_emu64_stats {
+    uint32_t struct_size SL_SIZE_INIT(sl_emu64_stats); /* in C: SL_SIZE(sl_emu64_stats) */
     uint64_t compiles;   /* lists compiled, again included; a transient list kept with the same commands is not */
     uint64_t recompiles; /* of those, after a write or a changed hash */
     uint64_t vertex_holes, list_holes; /* replayed: G_VTX read at replay, and transient lists, kept or compiled */
@@ -62,11 +63,12 @@ typedef struct sl_emu64_stats {
 } sl_emu64_stats;
 
 typedef struct sl_emu64_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_emu64_desc); /* in C: SL_SIZE(sl_emu64_desc) */
     uint32_t flags; /* SL_EMU64_VALIDATE */
 } sl_emu64_desc;
 
 /* Its own materials and textures objects, as emu64_init leaves them. NULL desc means every default. NULL when out of
-   memory. */
+   memory, or for a desc of a size the kit does not know. */
 SL_API sl_emu64* sl_emu64_create(const sl_emu64_desc* desc);
 SL_API void sl_emu64_destroy(sl_emu64* emu);
 /* Lists and vertices in [begin, end) are static: the executable's read-only and initialized
@@ -99,7 +101,9 @@ SL_API void sl_emu64_set_memory(sl_emu64* emu, const void* (*memory)(void* user,
                                 void* user);
 /* emu64_refresh: every program hashes its ranges again at its next use, and all static texels at their next bind. */
 SL_API void sl_emu64_refresh(sl_emu64* emu);
-SL_API void sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
+/* The counts since create into *out. SL_ERROR_INVALID_ARGUMENT for a NULL or unsized out, which is untouched, and for
+   a NULL emu, which gives zeros. */
+SL_API sl_result sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out);
 /* The game's lights changed which light is where: every light the next task records snaps (SL_XFORM_SNAP), as lights
    are matched by their place in a draw's list. For a light added to the game's list or taken out of it. */
 SL_API void sl_emu64_snap_lights(sl_emu64* emu);

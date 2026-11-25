@@ -39,7 +39,8 @@ typedef enum sl_disc_result {
     SL_DISC_NOT_FOUND = 5,   /* no entry has that path */
     SL_DISC_READ_FAILED = 6, /* the source's read failed */
     SL_DISC_OUT_OF_MEMORY = 7,
-    SL_DISC_INVALID_ARGUMENT = 8, /* includes a buffer too small, and asking a directory for file data */
+    SL_DISC_INVALID_ARGUMENT = 8, /* includes a buffer too small, a source of a size the reader does not know, and
+                                     asking a directory for file data */
     SL_DISC_RESULT_COUNT = 9
 } sl_disc_result;
 
@@ -48,6 +49,7 @@ typedef enum sl_disc_result {
 typedef int (*sl_disc_read_fn)(void* user, uint64_t offset, void* buffer, size_t size);
 
 typedef struct sl_disc_source {
+    uint32_t struct_size SL_SIZE_INIT(sl_disc_source); /* in C: SL_SIZE(sl_disc_source) */
     sl_disc_read_fn read;
     void* user;
     uint64_t size; /* the image's size in bytes */

@@ -90,12 +90,13 @@ typedef enum sl_gx_dl_result {
     SL_GX_DL_BAD_FORMAT = 4,        /* an attribute's format is one GX does not define */
     SL_GX_DL_BAD_ADDRESS = 5,       /* the memory callback refused an array element */
     SL_GX_DL_TOO_MANY_VERTICES = 6, /* a draw has more vertices than the scratch holds */
-    SL_GX_DL_INVALID_ARGUMENT = 7
+    SL_GX_DL_INVALID_ARGUMENT = 7   /* includes callbacks of a size the format does not know */
 } sl_gx_dl_result;
 
 /* What a list does besides drawing, and where its arrays are. Callbacks may be NULL, except memory when a list
    reads an array. Any callback returning nonzero stops the decode with SL_GX_DL_STOPPED. */
 typedef struct sl_gx_dl_callbacks {
+    uint32_t struct_size SL_SIZE_INIT(sl_gx_dl_callbacks); /* in C: SL_SIZE(sl_gx_dl_callbacks) */
     void* user;
     /* size bytes at GameCube address, or NULL when they are out of reach. */
     const void* (*memory)(void* user, uint32_t address, size_t size);

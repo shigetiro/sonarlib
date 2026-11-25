@@ -31,7 +31,9 @@ int read_memory(void* user, uint64_t offset, void* buffer, size_t size) {
     return 1;
 }
 
-sl_disc_source source_of(Memory& memory) { return sl_disc_source{read_memory, &memory, memory.image->size()}; }
+sl_disc_source source_of(Memory& memory) {
+    return sl_disc_source{.read = read_memory, .user = &memory, .size = memory.image->size()};
+}
 
 sl_disc_result open_image(const std::vector<unsigned char>& image) {
     Memory memory{&image};

@@ -3,6 +3,7 @@
 #include <sonar/fmt/gx/copy.h>
 
 #include <sonar/fmt/gx/texture.h>
+#include <sonar/base/sized.h>
 
 #include <algorithm>
 
@@ -34,7 +35,7 @@ int read_format(uint32_t format) {
 
 sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t efb_width, uint32_t efb_height,
                                   sl_gx_copy* out) {
-    if (!state || !out)
+    if (!state || !out || !SL_SIZED_CHECK(sl_gx_copy, out))
         return SL_GX_COPY_NONE;
     const sl_gx_register_state& r = *state;
     const uint32_t trigger = r.bp[0x52];
@@ -77,13 +78,15 @@ sl_gx_copy_kind sl_gx_copy_decode(const sl_gx_register_state* state, uint32_t ef
         sl_gx_clear_values(state, &d.clear_color, &d.clear_depth);
     }
 
-    out->address = (r.bp[0x4B] & 0xFFFFFFu) << 5;
-    out->width = half ? width / 2 : width;
-    out->height = half ? height / 2 : height;
-    out->read_format = static_cast<uint32_t>(read);
-    out->bytes =
-        static_cast<uint32_t>(sl_gx_texture_size(static_cast<sl_gx_texture_format>(read), out->width, out->height));
-    out->desc = d;
+    sl_gx_copy copy{};
+    copy.address = (r.bp[0x4B] & 0xFFFFFFu) << 5;
+    copy.width = half ? width / 2 : width;
+    copy.height = half ? height / 2 : height;
+    copy.read_format = static_cast<uint32_t>(read);
+    copy.bytes =
+        static_cast<uint32_t>(sl_gx_texture_size(static_cast<sl_gx_texture_format>(read), copy.width, copy.height));
+    copy.desc = d;
+    SL_SIZED_WRITE(sl_gx_copy, out, copy);
     return SL_GX_COPY_TEXTURE;
 }
 

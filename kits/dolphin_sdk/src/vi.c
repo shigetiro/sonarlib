@@ -49,7 +49,7 @@ static int interlaced;
 static int init_failed_logged;
 
 void VIInit(void) {
-    sl_vi_desc desc;
+    sl_vi_desc desc = {SL_SIZE(sl_vi_desc)};
     sl_result result;
     desc.tv_format = sl_dsdk_desc()->tv_format;
     result = sl_vi_init(&desc);

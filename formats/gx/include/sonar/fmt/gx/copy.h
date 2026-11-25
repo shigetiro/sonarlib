@@ -30,20 +30,22 @@ SL_EXTERN_C_BEGIN
 
 typedef enum sl_gx_copy_kind {
     SL_GX_COPY_NONE = 0,    /* nothing to copy: a source past the EFB's sides, a stride of 0, a format GX does not
-                               define, a half copy smaller than 2 x 2, or a NULL argument */
+                               define, a half copy smaller than 2 x 2, a NULL argument, or an out of a size
+                               the format does not know */
     SL_GX_COPY_TEXTURE = 1, /* a copy to a texture: the decode's out holds it */
     SL_GX_COPY_DISPLAY = 2  /* a copy to the XFB, which a frame presents: out untouched */
 } sl_gx_copy_kind;
 
 /* A copy to a texture. */
 typedef struct sl_gx_copy {
+    uint32_t struct_size SL_SIZE_INIT(sl_gx_copy); /* in C: SL_SIZE(sl_gx_copy) */
     uint32_t address;       /* the texture's GameCube address: BP 0x4B's 24 bits times 32 */
     uint32_t width, height; /* the texture's: the source's, halved with SL_COPY_FLAG_HALF, rounding down */
     uint32_t read_format;   /* the sl_gx_texture_format (texture.h) a texture map reads the copy back as, whose
                                texels decode to what the copy writes: R4 to I4, the single channels to I8, RA4 to IA4,
                                the two channels to IA8, and RGB565, RGB5A3 and RGBA8 to themselves */
     uint32_t bytes;         /* the texture's size in that format, as GX lays it out in memory (sl_gx_texture_size) */
-    sl_copy_desc desc;      /* its view and texture zero, for the caller to set */
+    sl_copy_desc desc;      /* its view and texture zero, for the caller to set; its struct_size the library's */
 } sl_gx_copy;
 
 /* The copy BP 0x52's last write in state runs, against an EFB of efb_width x efb_height pixels. */

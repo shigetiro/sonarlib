@@ -88,7 +88,7 @@ TEST_CASE("the kit starts once the runtime runs, once, and again after shutdown,
 
     Runtime rt;
     REQUIRE(rt.running);
-    sl_vi_desc bad{6};
+    sl_vi_desc bad{.tv_format = 6};
     CHECK_EQ(sl_vi_init(&bad), SL_ERROR_INVALID_ARGUMENT);
     REQUIRE_EQ(sl_vi_init(nullptr), SL_OK);
     CHECK_EQ(sl_vi_init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
@@ -226,7 +226,7 @@ TEST_CASE("the TV format is the desc's, folded as VIGetTvFormat folds it; DTV fo
     const uint32_t expected[] = {SL_VI_TV_NTSC, SL_VI_TV_PAL, SL_VI_TV_MPAL,
                                  SL_VI_TV_NTSC, SL_VI_TV_PAL, SL_VI_TV_EURGB60};
     for (uint32_t format = 0; format <= SL_VI_TV_EURGB60; ++format) {
-        sl_vi_desc desc{format};
+        sl_vi_desc desc{.tv_format = format};
         REQUIRE_EQ(sl_vi_init(&desc), SL_OK);
         CHECK_EQ(sl_vi_tv_format(), expected[format]);
         sl_vi_shutdown();

@@ -5,6 +5,7 @@
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/kit/vi/vi.h>
+#include <sonar/base/sized.h>
 
 #include <atomic>
 #include <cstdint>
@@ -72,6 +73,9 @@ sl_result sl_vi_init(const sl_vi_desc* desc) {
     State& s = state();
     if (s.started.load(std::memory_order_acquire))
         return SL_ERROR_ALREADY_INITIALIZED;
+    sl_vi_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_vi_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t tv_format = desc ? desc->tv_format : SL_VI_TV_NTSC;
     if (tv_format > SL_VI_TV_EURGB60)
         return SL_ERROR_INVALID_ARGUMENT;

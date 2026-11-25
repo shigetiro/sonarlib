@@ -74,7 +74,7 @@ struct Glyph {
 class Text {
   public:
     explicit Text(sl_combiner_output output) : page_(make_page()) {
-        const sl_jsys_j2d_desc desc{size, size, output};
+        const sl_jsys_j2d_desc desc{.frame_width = size, .frame_height = size, .output = output};
         j2d_ = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d_ != nullptr);
         sl_jsys_j2d_set_bounds(j2d_, 0.0f, 0.0f, float{size}, float{size}, 0, 0, size, size);
@@ -120,7 +120,7 @@ class Text {
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         sl_jsys_j2d_stats stats{};
-        sl_jsys_j2d_get_stats(j2d_, &stats);
+        CHECK_EQ(sl_jsys_j2d_get_stats(j2d_, &stats), SL_OK);
         CHECK_EQ(stats.refused, 0u);
         CHECK_EQ(stats.empty, 0u);
         pixels_.assign(size_t{size} * size * 4, 0);

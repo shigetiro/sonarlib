@@ -28,7 +28,7 @@ int sl_test_card_store_c(sl_save_store store) {
     if (sl_memcard_store_valid_name("c-card") != 1 || sl_memcard_store_valid_name("C card") != 0)
         return 1;
 
-    sl_card_format_desc format = {.size_mbits = 4};
+    sl_card_format_desc format = {SL_SIZE(sl_card_format_desc), .size_mbits = 4};
     sl_memcard_store_new_serial("c-card", 0, format.serial);
     if (sl_memcard_store_create(store, "c-card", &format, 0) != SL_MEMCARD_READY)
         return 2;

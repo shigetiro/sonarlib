@@ -319,8 +319,10 @@ TEST_CASE("gx copy: the source at the EFB's sides, and nothing to copy") {
 
     // A copy to the XFB leaves out as it was.
     std::memset(static_cast<void*>(&c), 0xCD, sizeof c);
+    c.struct_size = sizeof c;
     sl_gx_copy untouched;
     std::memset(static_cast<void*>(&untouched), 0xCD, sizeof untouched);
+    untouched.struct_size = sizeof untouched;
     CHECK_EQ(decode_with({bp(0x52, 0x010043 | 1u << 14)}, c), SL_GX_COPY_DISPLAY);
     CHECK(std::memcmp(&c, &untouched, sizeof c) == 0);
 

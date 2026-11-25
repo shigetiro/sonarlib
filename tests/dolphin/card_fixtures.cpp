@@ -183,8 +183,8 @@ bool run_kit(const std::string& folder) {
     std::memcpy(desc.game_code, game, 4);
     std::memcpy(desc.maker_code, maker, 2);
     const bool kit_ok = store_ok && sl_memcard_init(&desc) == SL_OK;
-    const sl_memcard_card_desc card_a{"card-a", 0};
-    const sl_memcard_card_desc card_b{"card-b", 0};
+    const sl_memcard_card_desc card_a{.name = "card-a", .size_mbits = 0};
+    const sl_memcard_card_desc card_b{.name = "card-b", .size_mbits = 0};
     const bool done = kit_ok && sl_memcard_insert(0, &card_a) == SL_OK && sl_memcard_insert(1, &card_b) == SL_OK &&
                       ready(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), "mount") &&
                       ready(sl_memcard_mount(1, nullptr, nullptr, nullptr, nullptr), "mount") && game_writes();

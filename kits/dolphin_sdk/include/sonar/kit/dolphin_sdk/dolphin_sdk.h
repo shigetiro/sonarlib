@@ -18,6 +18,7 @@
 SL_EXTERN_C_BEGIN
 
 typedef struct sl_dolphin_sdk_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_dolphin_sdk_desc); /* in C: SL_SIZE(sl_dolphin_sdk_desc) */
     uint32_t main_memory_size; /* 0: the console's 24 MB */
     uint32_t aram_size;        /* 0: the console's 16 MB */
     const char* disc;          /* the disc package's mount, as sl_fs paths begin, such as "game:"; NULL: "game:" */
@@ -29,6 +30,7 @@ typedef struct sl_dolphin_sdk_desc {
    the game adds and the mail the game sends, and polls it for mail back. Every callback runs on the thread of the SDK
    call that caused it. */
 typedef struct sl_dolphin_sdk_dsp {
+    uint32_t struct_size SL_SIZE_INIT(sl_dolphin_sdk_dsp); /* in C: SL_SIZE(sl_dolphin_sdk_dsp) */
     void* user;
     /* DSPAddTask: the task's microcode, as its iram_mmem_addr and iram_length, and its DRAM init. */
     void (*add_task)(void* user, const void* iram, uint32_t iram_length, const void* dram, uint32_t dram_length);

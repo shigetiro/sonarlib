@@ -38,6 +38,7 @@ typedef struct sl_vi_pan {
 } sl_vi_pan;
 
 typedef struct sl_vi_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_vi_desc); /* in C: SL_SIZE(sl_vi_desc) */
     uint32_t tv_format; /* SL_VI_TV_*: the disc's region, as the port knows it */
 } sl_vi_desc;
 

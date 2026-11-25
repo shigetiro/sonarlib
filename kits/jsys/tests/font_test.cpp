@@ -52,7 +52,7 @@ class Library {
 struct Fixture {
     explicit Fixture(const Limits& limits = Limits{}, sl_combiner_output output = SL_COMBINER_OUTPUT_RGBA8)
         : library(limits) {
-        const sl_jsys_j2d_desc desc{640, 480, output};
+        const sl_jsys_j2d_desc desc{.frame_width = 640, .frame_height = 480, .output = output};
         j2d = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d != nullptr);
         frame = sl_frame_begin();
@@ -73,7 +73,7 @@ struct Fixture {
 
     sl_jsys_j2d_stats stats() const {
         sl_jsys_j2d_stats s{};
-        sl_jsys_j2d_get_stats(j2d, &s);
+        CHECK_EQ(sl_jsys_j2d_get_stats(j2d, &s), SL_OK);
         return s;
     }
 
@@ -717,7 +717,7 @@ TEST_CASE("kit jsys font: a port of no area, or before any ortho, draws nothing 
     CHECK_EQ(s.refused, 0u);
     // Before any ortho, on an object of its own.
     {
-        const sl_jsys_j2d_desc desc{640, 480, SL_COMBINER_OUTPUT_RGBA8};
+        const sl_jsys_j2d_desc desc{.frame_width = 640, .frame_height = 480, .output = SL_COMBINER_OUTPUT_RGBA8};
         sl_jsys_j2d* j2d = sl_jsys_j2d_create(&desc);
         REQUIRE(j2d != nullptr);
         sl_frame* frame = sl_frame_begin();
@@ -727,7 +727,7 @@ TEST_CASE("kit jsys font: a port of no area, or before any ortho, draws nothing 
         CHECK_EQ(sl_jsys_font_glyph(j2d, frame, &m, &p, g.v), SL_OK);
         sl_jsys_j2d_end_frame(j2d);
         sl_jsys_j2d_stats before{};
-        sl_jsys_j2d_get_stats(j2d, &before);
+        CHECK_EQ(sl_jsys_j2d_get_stats(j2d, &before), SL_OK);
         CHECK_EQ(before.empty, 1u);
         CHECK_EQ(before.runs, 0u);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);

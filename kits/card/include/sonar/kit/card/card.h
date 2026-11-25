@@ -105,6 +105,7 @@ typedef struct sl_memcard_view {
 } sl_memcard_view;
 
 typedef struct sl_memcard_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_memcard_desc); /* in C: SL_SIZE(sl_memcard_desc) */
     /* Where cards persist; an id of 0 keeps them in memory only, lost at shutdown or eject. */
     sl_save_store store;
     /* The running game, as its disc header names it: the owner of the files it creates and finds by name. */
@@ -131,6 +132,7 @@ SL_API void sl_memcard_shutdown(void);
 #define SL_MEMCARD_CARD_NAME_MAX_LEN 59u
 
 typedef struct sl_memcard_card_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_memcard_card_desc); /* in C: SL_SIZE(sl_memcard_card_desc) */
     /* The card's save name in the store: 1 to SL_MEMCARD_CARD_NAME_MAX_LEN characters of a-z, 0-9, '_' and '-', not
        ending in "-f" and three digits, which name a card's file saves. */
     const char* name;

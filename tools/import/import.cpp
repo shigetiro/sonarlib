@@ -166,7 +166,7 @@ sl_result sl_import::open_source(const char* source) {
         uint64_t size = 0;
         if (image.open_read(source) != SL_OK || image.size(&size) != SL_OK)
             return SL_ERROR_IO;
-        const sl_disc_source disc_source{read_host, &image, size};
+        const sl_disc_source disc_source{.read = read_host, .user = &image, .size = size};
         if (sl_disc_open(&disc_source, &disc) != SL_DISC_OK)
             return SL_ERROR_IO;
         const sl_disc_info* info = sl_disc_get_info(disc);
@@ -180,7 +180,7 @@ sl_result sl_import::open_source(const char* source) {
     if (fs::host_read_file((root + "/sys/boot.bin").c_str(), boot) != SL_OK)
         return SL_ERROR_IO;
     MemorySource memory{boot.data(), boot.size()};
-    const sl_disc_source boot_source{read_memory, &memory, boot.size()};
+    const sl_disc_source boot_source{.read = read_memory, .user = &memory, .size = boot.size()};
     sl_disc_format format = SL_DISC_FORMAT_UNKNOWN;
     if (sl_disc_identify(&boot_source, &format) != SL_DISC_OK || format != SL_DISC_FORMAT_GCM)
         return SL_ERROR_IO;

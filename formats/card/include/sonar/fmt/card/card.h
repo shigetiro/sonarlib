@@ -52,16 +52,16 @@ SL_EXTERN_C_BEGIN
 
 typedef enum sl_card_result {
     SL_CARD_OK = 0,
-    SL_CARD_INVALID_ARGUMENT = 1,
-    SL_CARD_TRUNCATED = 2,       /* the data is shorter than its header says, or than a card of its size */
-    SL_CARD_BAD_HEADER = 3,      /* the card header's checksum fails, or its size is not a card's */
-    SL_CARD_BAD_DIRECTORY = 4,   /* neither directory copy's checksum holds */
-    SL_CARD_BAD_BLOCK_TABLE = 5, /* neither block table copy's checksum holds */
-    SL_CARD_BAD_FILE = 6,        /* an entry's blocks are not a chain of its length within the card */
-    SL_CARD_NOT_FOUND = 7,       /* no file in that directory slot */
-    SL_CARD_EXISTS = 8,          /* a file of that game, maker and name is on the card */
-    SL_CARD_NO_ENTRY = 9,        /* all 127 directory slots are in use */
-    SL_CARD_NO_SPACE = 10,       /* not enough free blocks */
+    SL_CARD_INVALID_ARGUMENT = 1, /* includes a desc of a size the format does not know */
+    SL_CARD_TRUNCATED = 2,        /* the data is shorter than its header says, or than a card of its size */
+    SL_CARD_BAD_HEADER = 3,       /* the card header's checksum fails, or its size is not a card's */
+    SL_CARD_BAD_DIRECTORY = 4,    /* neither directory copy's checksum holds */
+    SL_CARD_BAD_BLOCK_TABLE = 5,  /* neither block table copy's checksum holds */
+    SL_CARD_BAD_FILE = 6,         /* an entry's blocks are not a chain of its length within the card */
+    SL_CARD_NOT_FOUND = 7,        /* no file in that directory slot */
+    SL_CARD_EXISTS = 8,           /* a file of that game, maker and name is on the card */
+    SL_CARD_NO_ENTRY = 9,         /* all 127 directory slots are in use */
+    SL_CARD_NO_SPACE = 10,        /* not enough free blocks */
     SL_CARD_RESULT_COUNT = 11
 } sl_card_result;
 
@@ -191,6 +191,7 @@ SL_API sl_card_result sl_card_image_entry(const sl_card_image* image, uint32_t s
 SL_API sl_card_result sl_card_image_read_file(const sl_card_image* image, uint32_t slot, void* buffer, size_t capacity);
 
 typedef struct sl_card_format_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_card_format_desc); /* in C: SL_SIZE(sl_card_format_desc) */
     uint16_t size_mbits; /* 4, 8, 16, 32, 64 or 128; 0 means 16, the 251-block card */
     uint16_t encoding;   /* 0 ANSI, 1 Shift JIS */
     uint16_t device_id;

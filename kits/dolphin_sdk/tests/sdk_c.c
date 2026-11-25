@@ -6,7 +6,7 @@
 int sl_test_dolphin_sdk_c(void);
 
 int sl_test_dolphin_sdk_c(void) {
-    sl_dolphin_sdk_desc desc = {.main_memory_size = 1u << 20};
+    sl_dolphin_sdk_desc desc = {SL_SIZE(sl_dolphin_sdk_desc), .main_memory_size = 1u << 20};
     if (sl_dolphin_sdk_init(&desc) != SL_ERROR_INVALID_ARGUMENT)
         return 1;
     if (sl_dolphin_sdk_init(NULL) != SL_OK)

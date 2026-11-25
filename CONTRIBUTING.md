@@ -61,6 +61,13 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   is a pointer to an opaque struct.
 - **Descriptors.** Creation takes a descriptor struct, filled with designated initializers. A zeroed field means the
   documented default.
+- **Lifetimes.** An object is made by `_create` and freed by `_destroy`, or by `_release` where frames may still refer
+  to it (meshes, materials, textures, models), which frees it once none can; a file, disc or card image read through an
+  object opens with `_open` and frees with `_close`, and a loaded save and a polled read are freed by `sl_save_release`
+  and `sl_fs_read_release`. A kit that stands in for one of the console's libraries, of which a process has one, starts
+  with `sl_<kit>_init(desc)` and stops with `sl_<kit>_shutdown()`. A NULL desc takes every default, unless a field has
+  none (the card kit's game codes, the DSP kit's ARAM); a second init returns `SL_ERROR_ALREADY_INITIALIZED` until
+  shutdown, except `sl_pad_init`, which repeats as PADInit did; and a shutdown while stopped does nothing.
 - **Sized structs.** A struct that may gain fields starts with `uint32_t struct_size SL_SIZE_INIT(T)`. A C caller sets
   it with `SL_SIZE(T)` in its initializer, `sl_window_desc desc = {SL_SIZE(sl_window_desc), .width = 640};`, and in
   C++ it starts at the struct's size. Fields are only ever added at the end, and only where they grow the struct on

@@ -216,7 +216,8 @@ typedef struct sl_voice_ramp {
     float delta;
 } sl_voice_ramp;
 
-/* A voice's sends, in the order of sl_voice_params.sends. */
+/* A voice's sends, in the order of sl_voice_params.sends. The DSP's nine buses: SL_VOICE_SEND_COUNT is fixed, and
+   sizes the sends arrays below. */
 typedef enum sl_voice_send {
     SL_VOICE_SEND_MAIN_L = 0,
     SL_VOICE_SEND_MAIN_R,

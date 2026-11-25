@@ -10,4 +10,8 @@ sl_target_defaults(sonar_fmt_card)
 
 if(SONAR_BUILD_TESTS)
     sl_add_test(fmt_card TIER unit SOURCES tests/format_test.cpp tests/format_c.c LIBRARIES sonar::fmt_card)
+    if(TARGET fmt_card)
+        # The format's tests read the opened image's fields through its own header.
+        target_include_directories(fmt_card PRIVATE src)
+    endif()
 endif()

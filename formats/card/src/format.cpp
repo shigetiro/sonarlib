@@ -4,13 +4,15 @@
 // (https://github.com/dolphin-emu/dolphin, tag 2609, commit f84df020, GPL-2.0-or-later, copyright 2020 Dolphin
 // Emulator Project): ReadSavefile and its GCI, GCS and SAV readers in
 // Source/Core/Core/HW/GCMemcard/GCMemcardUtils.cpp.
-#include <sonar/fmt/card/card.h>
+#include "image.hpp"
 
+#include <sonar/alloc.h>
 #include <sonar/endian.h>
 #include <sonar/base/sized.h>
 
 #include <cstring>
 #include <initializer_list>
+#include <new>
 #include <utility>
 
 namespace {
@@ -343,7 +345,8 @@ sl_card_result sl_card_savefile_read(const void* data, size_t size, sl_card_dir_
     return SL_CARD_OK;
 }
 
-sl_card_result sl_card_image_open(const void* data, size_t size, sl_card_image* image) {
+// Opens an image into the caller's storage: the reader's own calls keep theirs on the stack.
+static sl_card_result open_image(const void* data, size_t size, sl_card_image* image) {
     if (!data || !image)
         return SL_CARD_INVALID_ARGUMENT;
     const auto* d = static_cast<const uint8_t*>(data);
@@ -406,6 +409,27 @@ sl_card_result sl_card_image_open(const void* data, size_t size, sl_card_image* 
     *image = img;
     return SL_CARD_OK;
 }
+
+sl_card_result sl_card_image_open(const void* data, size_t size, sl_card_image** image) {
+    if (!image)
+        return SL_CARD_INVALID_ARGUMENT;
+    *image = nullptr;
+    sl_card_image opened;
+    if (const sl_card_result r = open_image(data, size, &opened); r != SL_CARD_OK)
+        return r;
+    void* memory = sl_mem_alloc(sizeof(sl_card_image), alignof(sl_card_image));
+    if (!memory)
+        return SL_CARD_OUT_OF_MEMORY;
+    *image = new (memory) sl_card_image(opened);
+    return SL_CARD_OK;
+}
+
+void sl_card_image_close(sl_card_image* image) {
+    if (image)
+        sl_mem_free(image, sizeof(sl_card_image), alignof(sl_card_image));
+}
+
+const sl_card_image_info* sl_card_image_get_info(const sl_card_image* image) { return image ? &image->info : nullptr; }
 
 sl_card_result sl_card_image_entry(const sl_card_image* image, uint32_t slot, sl_card_dir_entry* entry) {
     if (!image || !entry || slot >= SL_CARD_MAX_FILES)
@@ -473,7 +497,7 @@ sl_card_result sl_card_image_add_file(void* data, size_t size, const sl_card_dir
     if (!data || !entry || !blocks || sl_card_dir_entry_is_free(entry) || entry->block_count == 0)
         return SL_CARD_INVALID_ARGUMENT;
     sl_card_image image;
-    sl_card_result r = sl_card_image_open(data, size, &image);
+    sl_card_result r = open_image(data, size, &image);
     if (r != SL_CARD_OK)
         return r;
     uint32_t free_slot = SL_CARD_MAX_FILES;
@@ -501,7 +525,7 @@ sl_card_result sl_card_image_add_file_at(void* data, size_t size, const sl_card_
         slot >= SL_CARD_MAX_FILES)
         return SL_CARD_INVALID_ARGUMENT;
     sl_card_image image;
-    sl_card_result r = sl_card_image_open(data, size, &image);
+    sl_card_result r = open_image(data, size, &image);
     if (r != SL_CARD_OK)
         return r;
     for (uint32_t s = 0; s < SL_CARD_MAX_FILES; ++s) {
@@ -546,7 +570,7 @@ sl_card_result sl_card_image_remove_file(void* data, size_t size, uint32_t slot)
     if (!data || slot >= SL_CARD_MAX_FILES)
         return SL_CARD_INVALID_ARGUMENT;
     sl_card_image image;
-    sl_card_result r = sl_card_image_open(data, size, &image);
+    sl_card_result r = open_image(data, size, &image);
     if (r != SL_CARD_OK)
         return r;
     sl_card_dir_entry e;
@@ -580,7 +604,7 @@ const char* sl_card_result_string(sl_card_result result) {
     case SL_CARD_EXISTS: return "the card already has a file of that name for that game";
     case SL_CARD_NO_ENTRY: return "the card has no free directory entry";
     case SL_CARD_NO_SPACE: return "the card has too few free blocks";
-    case SL_CARD_RESULT_COUNT: break;
+    case SL_CARD_OUT_OF_MEMORY: return "out of memory";
     }
     return "unknown result";
 }

@@ -62,7 +62,7 @@ typedef enum sl_card_result {
     SL_CARD_EXISTS = 8,           /* a file of that game, maker and name is on the card */
     SL_CARD_NO_ENTRY = 9,         /* all 127 directory slots are in use */
     SL_CARD_NO_SPACE = 10,        /* not enough free blocks */
-    SL_CARD_RESULT_COUNT = 11
+    SL_CARD_OUT_OF_MEMORY = 11
 } sl_card_result;
 
 /* ---- Directory entries ---- */
@@ -170,19 +170,18 @@ typedef struct sl_card_image_info {
     uint16_t file_count;
 } sl_card_image_info;
 
-/* A card image opened in the caller's memory. The fields are the reader's; they point into the image, which must
-   stay unchanged and alive while it is used. */
-typedef struct sl_card_image {
-    const uint8_t* data;
-    size_t size;
-    uint32_t directory;   /* the current directory copy's block: 1 or 2 */
-    uint32_t block_table; /* the current block table copy's block: 3 or 4 */
-    sl_card_image_info info;
-} sl_card_image;
+/* A card image opened in the caller's memory, which must stay unchanged and alive until sl_card_image_close. */
+typedef struct sl_card_image sl_card_image;
 
 /* Opens a card image: checks its header, picks the current directory and block table, and follows every file's
-   chain of blocks. SL_CARD_TRUNCATED when `size` is less than the header's card size; bytes past it are ignored. */
-SL_API sl_card_result sl_card_image_open(const void* data, size_t size, sl_card_image* image);
+   chain of blocks. SL_CARD_TRUNCATED when `size` is less than the header's card size; bytes past it are ignored.
+   *image is NULL on failure. */
+SL_API sl_card_result sl_card_image_open(const void* data, size_t size, sl_card_image** image);
+/* Closes an opened image; NULL is ignored. */
+SL_API void sl_card_image_close(sl_card_image* image);
+
+/* What the image's header and current block table say, valid until sl_card_image_close; NULL for a NULL image. */
+SL_API const sl_card_image_info* sl_card_image_get_info(const sl_card_image* image);
 
 /* The entry in a directory slot, 0 to 126. SL_CARD_NOT_FOUND for a free slot. */
 SL_API sl_card_result sl_card_image_entry(const sl_card_image* image, uint32_t slot, sl_card_dir_entry* entry);

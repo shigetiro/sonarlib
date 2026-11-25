@@ -18,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -491,20 +492,22 @@ TEST_CASE("an image imports with its slots and entries, and exports to the same 
     // 30 to 44.
     const std::vector<uint8_t> exported = export_of(s.store, "card");
     REQUIRE_EQ(exported.size(), size_t{4} * SL_CARD_MBIT_BYTES);
-    sl_card_image opened;
-    REQUIRE_EQ(sl_card_image_open(exported.data(), exported.size(), &opened), SL_CARD_OK);
-    CHECK_EQ(opened.info.free_blocks, 59 - 40);
-    CHECK_EQ(opened.info.file_count, 3);
-    CHECK_EQ(opened.info.device_id, 7);
+    sl_card_image* raw = nullptr;
+    REQUIRE_EQ(sl_card_image_open(exported.data(), exported.size(), &raw), SL_CARD_OK);
+    const std::unique_ptr<sl_card_image, decltype(&sl_card_image_close)> opened(raw, &sl_card_image_close);
+    const sl_card_image_info* opened_info = sl_card_image_get_info(opened.get());
+    CHECK_EQ(opened_info->free_blocks, 59 - 40);
+    CHECK_EQ(opened_info->file_count, 3);
+    CHECK_EQ(opened_info->device_id, 7);
     const uint16_t first_blocks[3] = {5, 10, 30};
     for (int i = 0; i < 3; ++i) {
         sl_card_dir_entry entry;
-        REQUIRE_EQ(sl_card_image_entry(&opened, image.slots[i], &entry), SL_CARD_OK);
+        REQUIRE_EQ(sl_card_image_entry(opened.get(), image.slots[i], &entry), SL_CARD_OK);
         sl_card_dir_entry expected = image.entries[i];
         expected.first_block = first_blocks[i];
         CHECK(same_entry(entry, expected));
         std::vector<uint8_t> blocks(image.data[i].size());
-        REQUIRE_EQ(sl_card_image_read_file(&opened, image.slots[i], blocks.data(), blocks.size()), SL_CARD_OK);
+        REQUIRE_EQ(sl_card_image_read_file(opened.get(), image.slots[i], blocks.data(), blocks.size()), SL_CARD_OK);
         CHECK(blocks == image.data[i]);
     }
     size_t size = 0;
@@ -632,10 +635,12 @@ TEST_CASE("the store API shows a card as the kit's insert does") {
                SL_MEMCARD_READY);
     CHECK_EQ(size, exported.size());
     CHECK(g.warnings == logged);
-    sl_card_image opened;
-    REQUIRE_EQ(sl_card_image_open(exported.data(), exported.size(), &opened), SL_CARD_OK);
-    CHECK_EQ(opened.info.file_count, 1);
-    CHECK_EQ(opened.info.free_blocks, 250);
+    sl_card_image* raw = nullptr;
+    REQUIRE_EQ(sl_card_image_open(exported.data(), exported.size(), &raw), SL_CARD_OK);
+    const std::unique_ptr<sl_card_image, decltype(&sl_card_image_close)> opened(raw, &sl_card_image_close);
+    const sl_card_image_info* opened_info = sl_card_image_get_info(opened.get());
+    CHECK_EQ(opened_info->file_count, 1);
+    CHECK_EQ(opened_info->free_blocks, 250);
     // Left in the store.
     for (const char* name : {"card-a-f001", "card-a-f002", "card-a-f003", "card-a-f127", "card-a-fx"})
         CHECK(s.has_save(name));

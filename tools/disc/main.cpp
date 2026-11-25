@@ -32,9 +32,6 @@ void usage() {
                stderr);
 }
 
-constexpr const char* system_names[SL_DISC_SYSTEM_COUNT] = {"boot.bin", "bi2.bin", "apploader.img", "main.dol",
-                                                            "fst.bin"};
-
 struct HostFile {
     std::FILE* file = nullptr;
     ~HostFile() {
@@ -106,13 +103,9 @@ bool read_range(const sl_disc* disc, uint64_t offset, uint64_t size, std::vector
 
 // The image range a verify or extract path names: a system area under sys/, or a file.
 bool locate(const sl_disc* disc, const std::string& path, sl_disc_range& range) {
-    const sl_disc_info* info = sl_disc_get_info(disc);
-    for (int i = 0; i < SL_DISC_SYSTEM_COUNT; ++i) {
-        if (path == std::string("sys/") + system_names[i]) {
-            range = info->system[i];
+    for (int i = 0; sl_disc_get_system(disc, static_cast<sl_disc_system>(i), &range) == SL_DISC_OK; ++i)
+        if (path == std::string("sys/") + sl_disc_system_name(static_cast<sl_disc_system>(i)))
             return true;
-        }
-    }
     uint32_t index = 0;
     sl_disc_entry entry;
     if (sl_disc_find(disc, path.c_str(), &index) != SL_DISC_OK ||
@@ -129,9 +122,10 @@ int info(const char* path) {
     const sl_disc_info* info = sl_disc_get_info(image.disc);
     std::printf("id         %s\nrevision   %u\ndisc       %u\nname       %s\n", info->id, info->revision,
                 info->disc_number + 1u, info->name);
-    for (int i = 0; i < SL_DISC_SYSTEM_COUNT; ++i)
-        std::printf("sys/%-14s 0x%09" PRIx64 " %10" PRIu64 " bytes\n", system_names[i], info->system[i].offset,
-                    info->system[i].size);
+    sl_disc_range range;
+    for (int i = 0; sl_disc_get_system(image.disc, static_cast<sl_disc_system>(i), &range) == SL_DISC_OK; ++i)
+        std::printf("sys/%-14s 0x%09" PRIx64 " %10" PRIu64 " bytes\n",
+                    sl_disc_system_name(static_cast<sl_disc_system>(i)), range.offset, range.size);
     char name[1024];
     for (uint32_t i = 1; i < info->entry_count; ++i) {
         sl_disc_entry entry;
@@ -258,8 +252,9 @@ int extract(const char* path, const char* directory) {
         return 2;
     }
     std::vector<unsigned char> buffer;
-    for (int i = 0; i < SL_DISC_SYSTEM_COUNT; ++i)
-        if (!write_range(image.disc, info->system[i], root / "sys" / system_names[i], buffer))
+    sl_disc_range range;
+    for (int i = 0; sl_disc_get_system(image.disc, static_cast<sl_disc_system>(i), &range) == SL_DISC_OK; ++i)
+        if (!write_range(image.disc, range, root / "sys" / sl_disc_system_name(static_cast<sl_disc_system>(i)), buffer))
             return 2;
     char name[1024];
     for (uint32_t i = 1; i < info->entry_count; ++i) {

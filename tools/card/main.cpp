@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -410,14 +411,15 @@ bool read_folder(const char* card, const std::string& folder, std::vector<InputF
 // Reads a card image's files, its bytes read from `path`, into `out`. Refused, said on stderr, when the image does
 // not open or a file does not read.
 bool read_image(const char* card, const char* path, const sonar::ByteBuffer& bytes, std::vector<InputFile>& out) {
-    sl_card_image image;
-    sl_card_result r = sl_card_image_open(bytes.data(), bytes.size(), &image);
+    sl_card_image* raw = nullptr;
+    sl_card_result r = sl_card_image_open(bytes.data(), bytes.size(), &raw);
+    const std::unique_ptr<sl_card_image, decltype(&sl_card_image_close)> image(raw, &sl_card_image_close);
     for (uint32_t slot = 0; r == SL_CARD_OK && slot < SL_CARD_MAX_FILES; ++slot) {
         InputFile f;
-        if (sl_card_image_entry(&image, slot, &f.entry) != SL_CARD_OK)
+        if (sl_card_image_entry(image.get(), slot, &f.entry) != SL_CARD_OK)
             continue;
         std::vector<uint8_t> blocks(size_t{f.entry.block_count} * SL_CARD_BLOCK_SIZE);
-        r = sl_card_image_read_file(&image, slot, blocks.data(), blocks.size());
+        r = sl_card_image_read_file(image.get(), slot, blocks.data(), blocks.size());
         f.from = std::string(path) + " slot " + std::to_string(slot);
         f.gci = make_gci(f.entry, blocks.data());
         out.push_back(std::move(f));

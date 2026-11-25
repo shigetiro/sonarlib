@@ -49,8 +49,8 @@ int main(void) {
     sl_disc_format format;
     failed = failed || sl_disc_identify(&empty, &format) != SL_DISC_NOT_A_DISC;
     static const unsigned char short_card[SL_CARD_BLOCK_SIZE] = {0};
-    sl_card_image card;
-    failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED;
+    sl_card_image* card = NULL;
+    failed = failed || sl_card_image_open(short_card, sizeof short_card, &card) != SL_CARD_TRUNCATED || card != NULL;
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */

@@ -94,12 +94,22 @@ TEST_CASE("the header gives the game's ID, revision, name and system areas") {
     CHECK_EQ(info->revision, 2);
     CHECK_EQ(std::string(info->name), std::string("Sonar Test Disc"));
     CHECK_EQ(info->entry_count, 6u);
-    const sl_disc_range want[SL_DISC_SYSTEM_COUNT] = {
-        {0, 0x440}, {0x440, 0x2000}, {0x2440, 0x140}, {0x3000, 0x380}, {fst_at, 6 * 12 + 48}};
-    for (int i = 0; i < SL_DISC_SYSTEM_COUNT; ++i) {
-        CHECK_EQ(info->system[i].offset, want[i].offset);
-        CHECK_EQ(info->system[i].size, want[i].size);
+    const sl_disc_range want[] = {{0, 0x440}, {0x440, 0x2000}, {0x2440, 0x140}, {0x3000, 0x380}, {fst_at, 6 * 12 + 48}};
+    const char* const names[] = {"boot.bin", "bi2.bin", "apploader.img", "main.dol", "fst.bin"};
+    for (int i = 0; i < 5; ++i) {
+        const auto area = static_cast<sl_disc_system>(i);
+        sl_disc_range range{};
+        REQUIRE_EQ(sl_disc_get_system(disc, area, &range), SL_DISC_OK);
+        CHECK_EQ(range.offset, want[i].offset);
+        CHECK_EQ(range.size, want[i].size);
+        CHECK_EQ(std::string(sl_disc_system_name(area)), names[i]);
     }
+    // The areas end after fst.bin.
+    sl_disc_range past{};
+    CHECK_EQ(sl_disc_get_system(disc, static_cast<sl_disc_system>(5), &past), SL_DISC_NOT_FOUND);
+    CHECK(sl_disc_system_name(static_cast<sl_disc_system>(5)) == nullptr);
+    CHECK_EQ(sl_disc_get_system(nullptr, SL_DISC_BOOT, &past), SL_DISC_INVALID_ARGUMENT);
+    CHECK_EQ(sl_disc_get_system(disc, SL_DISC_BOOT, nullptr), SL_DISC_INVALID_ARGUMENT);
     unsigned char boot[6];
     REQUIRE_EQ(sl_disc_read(disc, 0, boot, sizeof boot), SL_DISC_OK);
     CHECK(std::memcmp(boot, "SLTE01", 6) == 0);
@@ -263,7 +273,7 @@ TEST_CASE("a damaged image is refused without leaking") {
 }
 
 TEST_CASE("every result has a description") {
-    for (int r = 0; r < SL_DISC_RESULT_COUNT; ++r)
+    for (int r = SL_DISC_OK; r <= SL_DISC_INVALID_ARGUMENT; ++r)
         CHECK(std::strcmp(sl_disc_result_string(static_cast<sl_disc_result>(r)), "unknown result") != 0);
 }
 

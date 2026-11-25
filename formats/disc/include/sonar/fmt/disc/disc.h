@@ -39,9 +39,8 @@ typedef enum sl_disc_result {
     SL_DISC_NOT_FOUND = 5,   /* no entry has that path */
     SL_DISC_READ_FAILED = 6, /* the source's read failed */
     SL_DISC_OUT_OF_MEMORY = 7,
-    SL_DISC_INVALID_ARGUMENT = 8, /* includes a buffer too small, a source of a size the reader does not know, and
-                                     asking a directory for file data */
-    SL_DISC_RESULT_COUNT = 9
+    SL_DISC_INVALID_ARGUMENT = 8 /* includes a buffer too small, a source of a size the reader does not know, and
+                                    asking a directory for file data */
 } sl_disc_result;
 
 /* Reads `size` bytes at `offset` into `buffer`; returns nonzero when it read all of them. Called only for ranges
@@ -68,14 +67,14 @@ typedef enum sl_disc_format {
     SL_DISC_FORMAT_TGC = 8
 } sl_disc_format;
 
-/* The system areas, in disc order. */
+/* The system areas, in disc order. A later version may add areas after these: sl_disc_get_system ends at the first
+   area it does not know. */
 typedef enum sl_disc_system {
     SL_DISC_BOOT = 0,      /* boot.bin, the disc header */
     SL_DISC_BI2 = 1,       /* bi2.bin, the disc header information */
     SL_DISC_APPLOADER = 2, /* apploader.img: header, code and trailer */
     SL_DISC_DOL = 3,       /* main.dol, to the end of its last section */
-    SL_DISC_FST = 4,       /* fst.bin, the file system table as the header sizes it */
-    SL_DISC_SYSTEM_COUNT = 5
+    SL_DISC_FST = 4        /* fst.bin, the file system table as the header sizes it */
 } sl_disc_system;
 
 typedef struct sl_disc_range {
@@ -83,7 +82,7 @@ typedef struct sl_disc_range {
     uint64_t size;
 } sl_disc_range;
 
-/* What the disc header says. */
+/* What the disc header says. The disc owns it, and it may gain fields at its end. */
 typedef struct sl_disc_info {
     char id[7];          /* game code and maker code, such as "GAFE01"; NUL-terminated */
     uint8_t disc_number; /* 0 for the first disc */
@@ -91,7 +90,6 @@ typedef struct sl_disc_info {
     uint8_t audio_streaming;
     uint8_t stream_buffer_size;
     char name[993]; /* the game's name, NUL-terminated, as the header's 0x3E0 bytes hold it */
-    sl_disc_range system[SL_DISC_SYSTEM_COUNT];
     uint32_t entry_count; /* entries in the file system table, the root included */
 } sl_disc_info;
 
@@ -118,7 +116,15 @@ SL_API sl_disc_result sl_disc_open(const sl_disc_source* source, sl_disc** disc)
 /* Closes a disc; NULL is ignored. */
 SL_API void sl_disc_close(sl_disc* disc);
 
+/* The disc's header information, valid until sl_disc_close; NULL for a NULL disc. */
 SL_API const sl_disc_info* sl_disc_get_info(const sl_disc* disc);
+
+/* A system area's range in the image, into *range. SL_DISC_NOT_FOUND for an area after the last the reader knows, so
+   a loop from SL_DISC_BOOT ends there, and SL_DISC_INVALID_ARGUMENT for a NULL disc or range. */
+SL_API sl_disc_result sl_disc_get_system(const sl_disc* disc, sl_disc_system area, sl_disc_range* range);
+/* A system area's file name in the sys/ folder Dolphin and decomp-toolkit extract to, such as "boot.bin"; NULL for an
+   area the reader does not know. */
+SL_API const char* sl_disc_system_name(sl_disc_system area);
 
 SL_API sl_disc_result sl_disc_entry_get(const sl_disc* disc, uint32_t index, sl_disc_entry* entry);
 

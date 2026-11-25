@@ -50,6 +50,7 @@ typedef enum sl_log_level {
     SL_LOG_OFF = 7
 } sl_log_level;
 
+/* A record the library owns, given to sinks by const pointer: it may gain fields at its end. */
 typedef struct sl_log_record {
     sl_log_level level;
     const char* module;  /* "render", "os", "kit.jsys", a port's own name */

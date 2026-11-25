@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 
 #if !defined(SL_PLATFORM_WINDOWS)
@@ -181,23 +182,25 @@ TEST_CASE("each command's output, on a card made through the store API") {
     CHECK_EQ(r.out, head + "wrote " + image_path + "\n");
     const std::string image = read_host_file(image_path);
     REQUIRE_EQ(image.size(), size_t{4} * SL_CARD_MBIT_BYTES);
-    sl_card_image opened;
-    REQUIRE_EQ(sl_card_image_open(image.data(), image.size(), &opened), SL_CARD_OK);
-    CHECK_EQ(opened.info.file_count, 2u);
-    CHECK_EQ(opened.info.free_blocks, 56u);
+    sl_card_image* raw = nullptr;
+    REQUIRE_EQ(sl_card_image_open(image.data(), image.size(), &raw), SL_CARD_OK);
+    const std::unique_ptr<sl_card_image, decltype(&sl_card_image_close)> opened(raw, &sl_card_image_close);
+    const sl_card_image_info* opened_info = sl_card_image_get_info(opened.get());
+    CHECK_EQ(opened_info->file_count, 2u);
+    CHECK_EQ(opened_info->free_blocks, 56u);
     const sl_card_dir_entry expected[] = {town_entry(), other_entry()};
     const std::string bytes[] = {gci(expected[0], 0x11), gci(expected[1], 0x22)};
     const uint16_t first_blocks[] = {5, 7};
     for (uint32_t slot = 0; slot < 2; ++slot) {
         sl_card_dir_entry e;
-        REQUIRE_EQ(sl_card_image_entry(&opened, slot, &e), SL_CARD_OK);
+        REQUIRE_EQ(sl_card_image_entry(opened.get(), slot, &e), SL_CARD_OK);
         CHECK_EQ(e.first_block, first_blocks[slot]);
         e.first_block = 0;
         uint8_t encoded[SL_CARD_DIR_ENTRY_SIZE];
         sl_card_dir_entry_encode(&e, encoded);
         CHECK(std::memcmp(encoded, bytes[slot].data(), sizeof encoded) == 0);
         std::string blocks(bytes[slot].size() - SL_CARD_GCI_HEADER_SIZE, '\0');
-        REQUIRE_EQ(sl_card_image_read_file(&opened, slot, blocks.data(), blocks.size()), SL_CARD_OK);
+        REQUIRE_EQ(sl_card_image_read_file(opened.get(), slot, blocks.data(), blocks.size()), SL_CARD_OK);
         CHECK(blocks == bytes[slot].substr(SL_CARD_GCI_HEADER_SIZE));
     }
 

@@ -2,6 +2,7 @@
 #include <sonar/endian.h>
 #include <sonar/fmt/card/card.h>
 
+#include "image.hpp"
 #include "sl_test.hpp"
 
 #include <cstring>
@@ -13,6 +14,21 @@ extern "C" int sl_test_card_format_c(void);
 namespace {
 
 constexpr size_t block_size = SL_CARD_BLOCK_SIZE;
+
+// An opened image, closed when it goes out of scope or is opened again. The tests read its fields through image.hpp.
+struct Opened {
+    sl_card_image* image = nullptr;
+    Opened() = default;
+    Opened(const Opened&) = delete;
+    Opened& operator=(const Opened&) = delete;
+    ~Opened() { sl_card_image_close(image); }
+    sl_card_result open(const void* data, size_t size) {
+        sl_card_image_close(image);
+        return sl_card_image_open(data, size, &image);
+    }
+    const sl_card_image* operator->() const { return image; }
+    operator const sl_card_image*() const { return image; }
+};
 
 sl_card_dir_entry make_entry(const char* game, const char* maker, const char* name, uint16_t blocks) {
     sl_card_dir_entry e;
@@ -351,23 +367,23 @@ TEST_CASE("a file goes onto a card at the slot given") {
     REQUIRE(sl_card_image_add_file_at(card.data(), card.size(), &b, b_data.data(), 2) == SL_CARD_OK);
 
     // Blocks as sl_card_image_add_file allocates them: 5 to 7, then 8 and 9.
-    sl_card_image image;
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.info.file_count, 2u);
-    CHECK_EQ(image.info.free_blocks, 54u);
+    Opened image;
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->info.file_count, 2u);
+    CHECK_EQ(image->info.free_blocks, 54u);
     sl_card_dir_entry e;
-    REQUIRE(sl_card_image_entry(&image, 5, &e) == SL_CARD_OK);
+    REQUIRE(sl_card_image_entry(image, 5, &e) == SL_CARD_OK);
     CHECK(sl_card_dir_entry_same_file(&e, &a));
     CHECK_EQ(e.first_block, 5u);
-    REQUIRE(sl_card_image_entry(&image, 2, &e) == SL_CARD_OK);
+    REQUIRE(sl_card_image_entry(image, 2, &e) == SL_CARD_OK);
     CHECK(sl_card_dir_entry_same_file(&e, &b));
     CHECK_EQ(e.first_block, 8u);
     for (uint32_t slot : {0u, 1u, 3u, 4u, 6u})
-        CHECK(sl_card_image_entry(&image, slot, &e) == SL_CARD_NOT_FOUND);
+        CHECK(sl_card_image_entry(image, slot, &e) == SL_CARD_NOT_FOUND);
     std::vector<uint8_t> read(3 * block_size);
-    REQUIRE(sl_card_image_read_file(&image, 5, read.data(), read.size()) == SL_CARD_OK);
+    REQUIRE(sl_card_image_read_file(image, 5, read.data(), read.size()) == SL_CARD_OK);
     CHECK(read == a_data);
-    REQUIRE(sl_card_image_read_file(&image, 2, read.data(), 2 * block_size) == SL_CARD_OK);
+    REQUIRE(sl_card_image_read_file(image, 2, read.data(), 2 * block_size) == SL_CARD_OK);
     CHECK(std::memcmp(read.data(), b_data.data(), b_data.size()) == 0);
 
     // A taken slot, the same file at a free one, and a slot past the directory.
@@ -375,8 +391,8 @@ TEST_CASE("a file goes onto a card at the slot given") {
     CHECK(sl_card_image_add_file_at(card.data(), card.size(), &c, b_data.data(), 5) == SL_CARD_EXISTS);
     CHECK(sl_card_image_add_file_at(card.data(), card.size(), &a, a_data.data(), 0) == SL_CARD_EXISTS);
     CHECK(sl_card_image_add_file_at(card.data(), card.size(), &c, b_data.data(), 127) == SL_CARD_INVALID_ARGUMENT);
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.info.file_count, 2u);
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->info.file_count, 2u);
 }
 
 TEST_CASE("a formatted card opens empty, with every size's block count") {
@@ -385,16 +401,16 @@ TEST_CASE("a formatted card opens empty, with every size's block count") {
     } sizes[] = {{4, 59}, {8, 123}, {16, 251}, {32, 507}, {64, 1019}, {128, 2043}};
     for (const auto& size : sizes) {
         std::vector<uint8_t> card = formatted(size.mbits);
-        sl_card_image image;
-        REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-        CHECK_EQ(image.info.size_mbits, size.mbits);
-        CHECK_EQ(image.info.blocks, size.blocks);
-        CHECK_EQ(image.info.free_blocks, size.blocks);
-        CHECK_EQ(image.info.file_count, 0u);
-        CHECK_EQ(image.info.serial[31], 31);
+        Opened image;
+        REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+        CHECK_EQ(image->info.size_mbits, size.mbits);
+        CHECK_EQ(image->info.blocks, size.blocks);
+        CHECK_EQ(image->info.free_blocks, size.blocks);
+        CHECK_EQ(image->info.file_count, 0u);
+        CHECK_EQ(image->info.serial[31], 31);
         // The card library's format: the backups carry counter 1, so they are current.
-        CHECK_EQ(image.directory, 2u);
-        CHECK_EQ(image.block_table, 4u);
+        CHECK_EQ(image->directory, 2u);
+        CHECK_EQ(image->block_table, 4u);
     }
 
     sl_card_format_desc desc{};
@@ -408,28 +424,28 @@ TEST_CASE("a formatted card opens empty, with every size's block count") {
 
 TEST_CASE("a card image's damage is found") {
     std::vector<uint8_t> card = formatted(4);
-    sl_card_image image;
-    CHECK(sl_card_image_open(card.data(), card.size() - 1, &image) == SL_CARD_TRUNCATED);
-    CHECK(sl_card_image_open(card.data(), 4 * block_size, &image) == SL_CARD_TRUNCATED);
+    Opened image;
+    CHECK(image.open(card.data(), card.size() - 1) == SL_CARD_TRUNCATED);
+    CHECK(image.open(card.data(), 4 * block_size) == SL_CARD_TRUNCATED);
 
     std::vector<uint8_t> bad = card;
     bad[0x22 + 1] ^= 1; // the size, without fixing the sum
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_HEADER);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_HEADER);
 
     // One directory copy damaged: the other serves. Both: the card is unreadable.
     bad = card;
     bad[2 * block_size + 5] ^= 1;
-    REQUIRE(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.directory, 1u);
+    REQUIRE(image.open(bad.data(), bad.size()) == SL_CARD_OK);
+    CHECK_EQ(image->directory, 1u);
     bad[1 * block_size + 5] ^= 1;
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_DIRECTORY);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_DIRECTORY);
 
     bad = card;
     bad[4 * block_size + 100] ^= 1;
-    REQUIRE(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.block_table, 3u);
+    REQUIRE(image.open(bad.data(), bad.size()) == SL_CARD_OK);
+    CHECK_EQ(image->block_table, 3u);
     bad[3 * block_size + 100] ^= 1;
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_BLOCK_TABLE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_BLOCK_TABLE);
 }
 
 TEST_CASE("files go onto a card and come back") {
@@ -440,28 +456,28 @@ TEST_CASE("files go onto a card and come back") {
     REQUIRE(sl_card_image_add_file(card.data(), card.size(), &town, town_data.data(), &slot) == SL_CARD_OK);
     CHECK_EQ(slot, 0u);
 
-    sl_card_image image;
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
+    Opened image;
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
     // The older copies took the change, one counter past the copies they replaced.
-    CHECK_EQ(image.directory, 1u);
-    CHECK_EQ(image.block_table, 3u);
+    CHECK_EQ(image->directory, 1u);
+    CHECK_EQ(image->block_table, 3u);
     CHECK_EQ(be16(card, 1 * block_size + 0x1ffa), 2u);
     CHECK_EQ(be16(card, 3 * block_size + 4), 2u);
-    CHECK_EQ(image.info.free_blocks, 56u);
-    CHECK_EQ(image.info.file_count, 1u);
+    CHECK_EQ(image->info.free_blocks, 56u);
+    CHECK_EQ(image->info.file_count, 1u);
     CHECK_EQ(be16(card, 3 * block_size + 8), 7u); // the last block allocated
 
     sl_card_dir_entry e;
-    REQUIRE(sl_card_image_entry(&image, 0, &e) == SL_CARD_OK);
+    REQUIRE(sl_card_image_entry(image, 0, &e) == SL_CARD_OK);
     CHECK(sl_card_dir_entry_same_file(&e, &town));
     CHECK_EQ(e.first_block, 5u);
     CHECK_EQ(e.time, town.time);
-    CHECK(sl_card_image_entry(&image, 1, &e) == SL_CARD_NOT_FOUND);
-    CHECK(sl_card_image_entry(&image, SL_CARD_MAX_FILES, &e) == SL_CARD_INVALID_ARGUMENT);
+    CHECK(sl_card_image_entry(image, 1, &e) == SL_CARD_NOT_FOUND);
+    CHECK(sl_card_image_entry(image, SL_CARD_MAX_FILES, &e) == SL_CARD_INVALID_ARGUMENT);
 
     std::vector<uint8_t> read(3 * block_size);
-    CHECK(sl_card_image_read_file(&image, 0, read.data(), read.size() - 1) == SL_CARD_INVALID_ARGUMENT);
-    REQUIRE(sl_card_image_read_file(&image, 0, read.data(), read.size()) == SL_CARD_OK);
+    CHECK(sl_card_image_read_file(image, 0, read.data(), read.size() - 1) == SL_CARD_INVALID_ARGUMENT);
+    REQUIRE(sl_card_image_read_file(image, 0, read.data(), read.size()) == SL_CARD_OK);
     CHECK(read == town_data);
 
     // The same file again, and a second file after the first.
@@ -470,24 +486,24 @@ TEST_CASE("files go onto a card and come back") {
     const std::vector<uint8_t> other_data = file_blocks(2, 9);
     REQUIRE(sl_card_image_add_file(card.data(), card.size(), &other, other_data.data(), &slot) == SL_CARD_OK);
     CHECK_EQ(slot, 1u);
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.directory, 2u);
-    REQUIRE(sl_card_image_entry(&image, 1, &e) == SL_CARD_OK);
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->directory, 2u);
+    REQUIRE(sl_card_image_entry(image, 1, &e) == SL_CARD_OK);
     CHECK_EQ(e.first_block, 8u);
 
     // Removing the first frees its blocks and slot; the next file still goes after the last block allocated.
     REQUIRE(sl_card_image_remove_file(card.data(), card.size(), 0) == SL_CARD_OK);
     CHECK(sl_card_image_remove_file(card.data(), card.size(), 0) == SL_CARD_NOT_FOUND);
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.info.free_blocks, 57u);
-    CHECK_EQ(image.info.file_count, 1u);
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->info.free_blocks, 57u);
+    CHECK_EQ(image->info.file_count, 1u);
     const sl_card_dir_entry third = make_entry("GAFE", "01", "third", 1);
     REQUIRE(sl_card_image_add_file(card.data(), card.size(), &third, other_data.data(), &slot) == SL_CARD_OK);
     CHECK_EQ(slot, 0u);
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    REQUIRE(sl_card_image_entry(&image, 0, &e) == SL_CARD_OK);
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    REQUIRE(sl_card_image_entry(image, 0, &e) == SL_CARD_OK);
     CHECK_EQ(e.first_block, 10u);
-    REQUIRE(sl_card_image_read_file(&image, 1, read.data(), read.size()) == SL_CARD_OK);
+    REQUIRE(sl_card_image_read_file(image, 1, read.data(), read.size()) == SL_CARD_OK);
     CHECK(std::memcmp(read.data(), other_data.data(), other_data.size()) == 0);
 }
 
@@ -508,14 +524,14 @@ TEST_CASE("allocation wraps past the card's end and fills its gaps") {
     a = make_entry("GAFE", "01", "a2", 20);
     REQUIRE(sl_card_image_add_file(card.data(), card.size(), &a, data.data() + block_size, &slot) == SL_CARD_OK);
 
-    sl_card_image image;
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.info.free_blocks, 0u);
+    Opened image;
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->info.free_blocks, 0u);
     sl_card_dir_entry e;
-    REQUIRE(sl_card_image_entry(&image, 0, &e) == SL_CARD_OK);
+    REQUIRE(sl_card_image_entry(image, 0, &e) == SL_CARD_OK);
     CHECK_EQ(e.first_block, 5u);
     std::vector<uint8_t> read(20 * block_size);
-    REQUIRE(sl_card_image_read_file(&image, 0, read.data(), read.size()) == SL_CARD_OK);
+    REQUIRE(sl_card_image_read_file(image, 0, read.data(), read.size()) == SL_CARD_OK);
     CHECK(std::memcmp(read.data(), data.data() + block_size, read.size()) == 0);
 }
 
@@ -531,10 +547,10 @@ TEST_CASE("a card's directory holds 127 files") {
     }
     const sl_card_dir_entry extra = make_entry("GAFE", "01", "extra", 1);
     CHECK(sl_card_image_add_file(card.data(), card.size(), &extra, data.data(), &slot) == SL_CARD_NO_ENTRY);
-    sl_card_image image;
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.info.file_count, 127u);
-    CHECK_EQ(image.info.free_blocks, 251u - 127u);
+    Opened image;
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->info.file_count, 127u);
+    CHECK_EQ(image->info.free_blocks, 251u - 127u);
 }
 
 TEST_CASE("a file whose chain is broken is damage") {
@@ -542,33 +558,33 @@ TEST_CASE("a file whose chain is broken is damage") {
     const sl_card_dir_entry e = make_entry("GAFE", "01", "f", 2);
     const std::vector<uint8_t> data = file_blocks(2, 0);
     REQUIRE(sl_card_image_add_file(card.data(), card.size(), &e, data.data(), nullptr) == SL_CARD_OK);
-    sl_card_image image;
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    const uint32_t table = image.block_table;
+    Opened image;
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    const uint32_t table = image->block_table;
     const size_t link5 = table * block_size + 2 * 5;
 
     std::vector<uint8_t> bad = card;
     sl_store_be16(bad.data() + link5, 0xffff); // ends after one block of two
     reseal_table(bad, table);
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_FILE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_FILE);
     sl_store_be16(bad.data() + link5, 5); // loops onto itself
     reseal_table(bad, table);
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_FILE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_FILE);
     sl_store_be16(bad.data() + link5, 3); // into the system area
     reseal_table(bad, table);
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_FILE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_FILE);
     sl_store_be16(bad.data() + link5, 64); // past the card's end
     reseal_table(bad, table);
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_FILE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_FILE);
     sl_store_be16(bad.data() + link5, 6);
     sl_store_be16(bad.data() + link5 + 2, 7); // runs on past its length
     reseal_table(bad, table);
-    CHECK(sl_card_image_open(bad.data(), bad.size(), &image) == SL_CARD_BAD_FILE);
+    CHECK(image.open(bad.data(), bad.size()) == SL_CARD_BAD_FILE);
 }
 
 TEST_CASE("the newer copy is the one whose signed counter is greater") {
     std::vector<uint8_t> card = formatted(4);
-    sl_card_image image;
+    Opened image;
     // Counters 0x7FFF and 0x8000: the console reads 0x8000 as -32768, so the 0x7FFF copy is current.
     sl_store_be16(card.data() + 1 * block_size + 0x1ffa, 0x7fff);
     sl_store_be16(card.data() + 2 * block_size + 0x1ffa, 0x8000);
@@ -579,8 +595,8 @@ TEST_CASE("the newer copy is the one whose signed counter is greater") {
         sl_store_be16(dir + 0x1ffc, sum);
         sl_store_be16(dir + 0x1ffe, inverse);
     }
-    REQUIRE(sl_card_image_open(card.data(), card.size(), &image) == SL_CARD_OK);
-    CHECK_EQ(image.directory, 1u);
+    REQUIRE(image.open(card.data(), card.size()) == SL_CARD_OK);
+    CHECK_EQ(image->directory, 1u);
 }
 
 TEST_CASE("card arguments are checked") {
@@ -596,9 +612,10 @@ TEST_CASE("card arguments are checked") {
 }
 
 TEST_CASE("card results have descriptions") {
-    for (int r = 0; r < SL_CARD_RESULT_COUNT; ++r)
+    for (int r = SL_CARD_OK; r <= SL_CARD_OUT_OF_MEMORY; ++r)
         CHECK(std::strcmp(sl_card_result_string(static_cast<sl_card_result>(r)), "unknown result") != 0);
-    CHECK(std::strcmp(sl_card_result_string(SL_CARD_RESULT_COUNT), "unknown result") == 0);
+    CHECK(std::strcmp(sl_card_result_string(static_cast<sl_card_result>(SL_CARD_OUT_OF_MEMORY + 1)),
+                      "unknown result") == 0);
 }
 
-TEST_CASE("card/format.h compiles as C") { CHECK_EQ(sl_test_card_format_c(), 0); }
+TEST_CASE("fmt/card/card.h compiles as C") { CHECK_EQ(sl_test_card_format_c(), 0); }

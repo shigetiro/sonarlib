@@ -63,10 +63,19 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   documented default.
 - **Sized structs.** A struct that may gain fields starts with `uint32_t struct_size SL_SIZE_INIT(T)`. A C caller sets
   it with `SL_SIZE(T)` in its initializer, `sl_window_desc desc = {SL_SIZE(sl_window_desc), .width = 640};`, and in
-  C++ it starts at the struct's size. Fields are only ever added at the end. The library reads a struct from an older caller over zeros, so the new fields take their
-  defaults, and writes only as much of an output struct as the caller's size holds. It refuses a struct_size it does
-  not know with `SL_ERROR_INVALID_ARGUMENT` and a log that names the type. A struct without the field is frozen, such
-  as a handle, a vector or an array element, and says so; a growable struct embedded in another is a pointer.
+  C++ it starts at the struct's size. Fields are only ever added at the end, and only where they grow the struct on
+  32-bit and 64-bit builds alike, so that each size names one version. The library reads a struct from an older
+  caller over zeros, so the new fields take their defaults, and writes only as much of an output struct as the
+  caller's size holds. It refuses a struct_size it does not know with `SL_ERROR_INVALID_ARGUMENT` and a log that names
+  the type. A growable struct embedded in another is a pointer.
+- **Frozen structs.** A struct without `struct_size` keeps its layout until the next major version: handles, vectors,
+  array elements, mirrors of the console's registers and file formats, and small results. One exception: a struct the
+  library owns and gives out by const pointer, such as `sl_log_record` and `sl_disc_info`, may gain fields at its end,
+  so a caller reads it where it is and does not copy it by value.
+- **Enums** are int-sized: `sonar/result.h` stops a build that packs them smaller, as `-fshort-enums` does. An enum
+  that may gain values has no count or maximum value, and a caller that walks its values asks the library where they
+  end, as with `sl_disc_get_system`. A count stays only where the console fixes it, such as the DSP's nine buses
+  (`SL_VOICE_SEND_COUNT`) or GX's vertex attributes, and then it may size arrays in the API.
 - **Errors.** A function returns `sl_result` or a handle. Nothing throws across the API. A programming error asserts in
   debug builds and logs in release builds.
 - **Threads.** Each function's comment says which threads may call it: any thread, the game thread or the main thread.

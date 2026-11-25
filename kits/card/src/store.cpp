@@ -8,6 +8,7 @@
 #include <sonar/kit/card/store.h>
 
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -111,10 +112,10 @@ sl_memcard_result write_whole(sl_save_store store, const char* card, const Card&
 
 // Reads every file of an opened image into `card`: SL_MEMCARD_BROKEN, logged, for a file that cannot be read or a
 // second file of one name.
-sl_memcard_result read_image_files(const char* name, const sl_card_image& image, Card& card) {
+sl_memcard_result read_image_files(const char* name, const sl_card_image* image, Card& card) {
     for (uint32_t slot = 0; slot < SL_CARD_MAX_FILES; ++slot) {
         sl_card_dir_entry entry;
-        if (sl_card_image_entry(&image, slot, &entry) != SL_CARD_OK)
+        if (sl_card_image_entry(image, slot, &entry) != SL_CARD_OK)
             continue;
         sl_card_result r = SL_CARD_OK;
         for (uint32_t other = 0; other < slot; ++other)
@@ -125,7 +126,7 @@ sl_memcard_result read_image_files(const char* name, const sl_card_image& image,
         if (r == SL_CARD_OK && !f.gci.resize(SL_CARD_GCI_HEADER_SIZE + length))
             return SL_MEMCARD_FATAL_ERROR;
         if (r == SL_CARD_OK)
-            r = sl_card_image_read_file(&image, slot, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, length);
+            r = sl_card_image_read_file(image, slot, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, length);
         if (r != SL_CARD_OK) {
             SL_WARN(log_module, "%s: the image is damaged: %s", name, sl_card_result_string(r));
             return SL_MEMCARD_BROKEN;
@@ -298,20 +299,25 @@ sl_memcard_result sl_memcard_store_import_image(sl_save_store store, const char*
                                                 uint32_t flags) {
     if (!valid_card(store, card) || !image || !valid_flags(flags))
         return SL_MEMCARD_FATAL_ERROR;
-    sl_card_image opened;
-    if (const sl_card_result r = sl_card_image_open(image, size, &opened); r != SL_CARD_OK) {
-        SL_WARN(log_module, "%s: the image is damaged: %s", card, sl_card_result_string(r));
+    sl_card_image* raw = nullptr;
+    const sl_card_result opened_result = sl_card_image_open(image, size, &raw);
+    const std::unique_ptr<sl_card_image, decltype(&sl_card_image_close)> opened(raw, &sl_card_image_close);
+    if (opened_result == SL_CARD_OUT_OF_MEMORY)
+        return SL_MEMCARD_FATAL_ERROR;
+    if (opened_result != SL_CARD_OK) {
+        SL_WARN(log_module, "%s: the image is damaged: %s", card, sl_card_result_string(opened_result));
         return SL_MEMCARD_BROKEN;
     }
     HeldCard held;
     if (!held.card)
         return SL_MEMCARD_FATAL_ERROR;
+    const sl_card_image_info& info = *sl_card_image_get_info(opened.get());
     sonar::card::Header& header = held.card->header;
-    std::memcpy(header.serial, opened.info.serial, sizeof header.serial);
-    header.device_id = opened.info.device_id;
-    header.size_mbits = opened.info.size_mbits;
-    header.encoding = opened.info.encoding;
-    if (const sl_memcard_result r = read_image_files(card, opened, *held.card); r != SL_MEMCARD_READY)
+    std::memcpy(header.serial, info.serial, sizeof header.serial);
+    header.device_id = info.device_id;
+    header.size_mbits = info.size_mbits;
+    header.encoding = info.encoding;
+    if (const sl_memcard_result r = read_image_files(card, opened.get(), *held.card); r != SL_MEMCARD_READY)
         return r;
     const std::unique_lock<std::mutex> lock = sonar::card::memcard_lock();
     bool exists = false;

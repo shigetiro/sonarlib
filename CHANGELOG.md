@@ -45,6 +45,9 @@ The first release, 0.2.0. Earlier development was not released.
     `sl_emu64_stats`, `sl_jaudio_dsp_desc`, `sl_jaudio_dsp_setup`, `sl_jaudio_file_desc`, `sl_jaudio_nas_rom_desc`,
     `sl_jsys_j2d_desc`, `sl_jsys_j2d_stats`, `sl_pad_desc` and `sl_vi_desc`;
   - formats: `sl_card_format_desc`, `sl_disc_source`, `sl_gx_dl_callbacks` and `sl_gx_copy`.
+- A check in `sonar/result.h` that stops a build whose enums are not int-sized, as `-fshort-enums` makes them.
+- `sl_disc_get_system` and `sl_disc_system_name`: a system area's range on the disc, and its file name.
+- `SL_CARD_OUT_OF_MEMORY`, from `sl_card_image_open` when the image's state cannot be allocated.
 
 ### Changed
 
@@ -190,6 +193,16 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_pad_status`'s layout moved into the kit's tests, so it no longer needs C11's `static_assert` from includers.
 - On Windows, a shared build marks exports with `__attribute__((dllexport))` under GCC and Clang, so game units that
   include `sonar/legacy/compiler.h`, which redefines `__declspec`, still import correctly.
+- `sl_card_image` is opaque, like `sl_disc`: `sl_card_image_open(data, size, &image)` takes an `sl_card_image**`,
+  allocates the opened image and sets it to NULL on failure, `sl_card_image_close` frees it, and
+  `sl_card_image_get_info` returns its `sl_card_image_info`. Callers keep a pointer, read `image.info.x` as
+  `sl_card_image_get_info(image)->x`, pass `image` where they passed `&image`, and close it.
+- `sl_disc_info` no longer holds the system areas, and it may gain fields at its end: callers read it through the
+  pointer the disc gives and do not copy it. `info->system[area]` becomes `sl_disc_get_system(disc, area, &range)`,
+  which returns `SL_DISC_NOT_FOUND` after the last area the library knows.
+- `sonar/config.h` states the rule for structs without `struct_size` once: they keep their layout until the next
+  major version, apart from structs the library owns and gives out by const pointer, `sl_log_record` and
+  `sl_disc_info`, which may gain fields at their end.
 
 ### Removed
 
@@ -227,3 +240,5 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and
   `sl_input_port_set_rumble_strength`, with `sl_input_stick_settings` and `sl_input_trigger_settings`. The rumble
   strength is set through `sl_input_settings_bind`.
+- `SL_CARD_RESULT_COUNT`, `SL_DISC_RESULT_COUNT` and `SL_DISC_SYSTEM_COUNT`, which a later version's values would
+  have changed. A loop over the system areas calls `sl_disc_get_system` until it returns `SL_DISC_NOT_FOUND`.

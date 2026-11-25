@@ -41,9 +41,13 @@ bool same_name(const char* name, const char* component, size_t length) {
 
 } // namespace
 
+// The system areas sl_disc_system names, SL_DISC_BOOT to SL_DISC_FST.
+constexpr uint32_t system_count = 5;
+
 struct sl_disc {
     sl_disc_source source;
     sl_disc_info info;
+    sl_disc_range system[system_count];
     unsigned char* table; // the FST's bytes, then a uint32_t parent per entry
     size_t table_bytes;
     size_t fst_size;
@@ -164,29 +168,29 @@ sl_disc_result sl_disc_open(const sl_disc_source* source, sl_disc** out) {
         return SL_DISC_NOT_A_DISC;
 
     sl_disc_info info = {};
+    sl_disc_range system[system_count] = {};
     std::memcpy(info.id, boot, 6);
     info.disc_number = boot[6];
     info.revision = boot[7];
     info.audio_streaming = boot[8];
     info.stream_buffer_size = boot[9];
     std::memcpy(info.name, boot + 0x20, 0x3e0);
-    info.system[SL_DISC_BOOT] = {0, boot_size};
-    info.system[SL_DISC_BI2] = {bi2_offset, bi2_size};
-    info.system[SL_DISC_APPLOADER] = {apploader_offset, uint64_t{apploader_header_size} +
-                                                            sl_load_be32(apploader + 0x14) +
-                                                            sl_load_be32(apploader + 0x18)};
+    system[SL_DISC_BOOT] = {0, boot_size};
+    system[SL_DISC_BI2] = {bi2_offset, bi2_size};
+    system[SL_DISC_APPLOADER] = {apploader_offset, uint64_t{apploader_header_size} + sl_load_be32(apploader + 0x14) +
+                                                       sl_load_be32(apploader + 0x18)};
     const uint64_t dol_offset = sl_load_be32(boot + 0x420);
     const uint64_t fst_offset = sl_load_be32(boot + 0x424);
     const uint64_t fst_size = sl_load_be32(boot + 0x428);
-    if (!within(info.system[SL_DISC_APPLOADER].offset, info.system[SL_DISC_APPLOADER].size, source->size) ||
+    if (!within(system[SL_DISC_APPLOADER].offset, system[SL_DISC_APPLOADER].size, source->size) ||
         !within(dol_offset, dol_header_size, source->size) || !within(fst_offset, fst_size, source->size))
         return SL_DISC_TRUNCATED;
     unsigned char dol[dol_header_size];
     if (!read_source(*source, dol_offset, dol, sizeof dol))
         return SL_DISC_READ_FAILED;
-    info.system[SL_DISC_DOL] = {dol_offset, dol_size(dol)};
-    info.system[SL_DISC_FST] = {fst_offset, fst_size};
-    if (!within(dol_offset, info.system[SL_DISC_DOL].size, source->size))
+    system[SL_DISC_DOL] = {dol_offset, dol_size(dol)};
+    system[SL_DISC_FST] = {fst_offset, fst_size};
+    if (!within(dol_offset, system[SL_DISC_DOL].size, source->size))
         return SL_DISC_TRUNCATED;
 
     // The root holds the entry count; the names follow the entries.
@@ -213,6 +217,7 @@ sl_disc_result sl_disc_open(const sl_disc_source* source, sl_disc** out) {
     auto* disc = new (memory) sl_disc{};
     disc->source = *source;
     disc->info = info;
+    std::memcpy(disc->system, system, sizeof system);
     disc->table = table;
     disc->table_bytes = table_bytes;
     disc->fst_size = static_cast<size_t>(fst_size);
@@ -239,6 +244,26 @@ void sl_disc_close(sl_disc* disc) {
 }
 
 const sl_disc_info* sl_disc_get_info(const sl_disc* disc) { return disc ? &disc->info : nullptr; }
+
+sl_disc_result sl_disc_get_system(const sl_disc* disc, sl_disc_system area, sl_disc_range* range) {
+    if (!disc || !range)
+        return SL_DISC_INVALID_ARGUMENT;
+    if (static_cast<uint32_t>(area) >= system_count)
+        return SL_DISC_NOT_FOUND;
+    *range = disc->system[area];
+    return SL_DISC_OK;
+}
+
+const char* sl_disc_system_name(sl_disc_system area) {
+    switch (area) {
+    case SL_DISC_BOOT: return "boot.bin";
+    case SL_DISC_BI2: return "bi2.bin";
+    case SL_DISC_APPLOADER: return "apploader.img";
+    case SL_DISC_DOL: return "main.dol";
+    case SL_DISC_FST: return "fst.bin";
+    }
+    return nullptr;
+}
 
 sl_disc_result sl_disc_entry_get(const sl_disc* disc, uint32_t index, sl_disc_entry* entry) {
     if (!disc || !entry || index >= disc->info.entry_count)
@@ -349,7 +374,6 @@ const char* sl_disc_result_string(sl_disc_result result) {
     case SL_DISC_READ_FAILED: return "reading the image failed";
     case SL_DISC_OUT_OF_MEMORY: return "out of memory";
     case SL_DISC_INVALID_ARGUMENT: return "invalid argument";
-    case SL_DISC_RESULT_COUNT: break;
     }
     return "unknown result";
 }

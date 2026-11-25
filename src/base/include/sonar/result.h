@@ -21,6 +21,14 @@ typedef enum sl_result {
     SL_ERROR_VERSION_MISMATCH = -9
 } sl_result;
 
+/* The API's enums are int-sized, so a struct field of enum type has one layout. A build that packs enums smaller,
+   as -fshort-enums does, has another ABI and stops here. */
+#ifdef __cplusplus
+static_assert(sizeof(sl_result) == sizeof(int), "sonarlib needs int-sized enums: build without -fshort-enums");
+#else
+_Static_assert(sizeof(sl_result) == sizeof(int), "sonarlib needs int-sized enums: build without -fshort-enums");
+#endif
+
 SL_EXTERN_C_END
 
 #endif

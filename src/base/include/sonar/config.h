@@ -60,9 +60,15 @@
 
 /* Sized structs. A sized struct's first field is uint32_t struct_size, the caller's sizeof the struct, so the
    library can add fields at its end and still read, or fill, the struct of a caller built against older headers.
-   Every descriptor the caller fills and every struct the library fills in the caller's storage is sized, unless its
-   comment says it is frozen. A function given a struct_size it does not know fails with SL_ERROR_INVALID_ARGUMENT,
-   or the failure it documents, and logs the struct's name: 0, or a size from newer headers than the library's.
+   A field is added only at the end, and only where it grows the struct's size on 32-bit and 64-bit targets alike,
+   so that each size names one version. A function given a struct_size it does not know fails with
+   SL_ERROR_INVALID_ARGUMENT, or the failure it documents, and logs the struct's name: 0, or a size from newer
+   headers than the library's.
+
+   A struct without struct_size is frozen: its layout stays until the next major version. Handles, vectors, array
+   elements, mirrors of the console's registers and file formats, and small results such as sl_disc_entry are
+   frozen. A struct the library owns and gives out by const pointer, such as sl_log_record and sl_disc_info, may
+   gain fields at its end; callers read it where it is and do not copy it by value.
 
    In C, SL_SIZE sets it in the initializer:
 

@@ -1,8 +1,8 @@
 # sonarlib
 
-sonarlib is a native runtime library for PC ports of decompiled GameCube games. A port compiles the decompilation's
-game code natively for a 64-bit little-endian host, and replaces the console SDK and middleware at a small number of
-seam files. Through those seams the game uses sonarlib for graphics, windows and displays, audio, input, files and
+sonarlib is a native runtime library for ports of decompiled GameCube games. A port compiles the decompilation's game
+code natively for a little-endian host, 32-bit or 64-bit, and replaces the console SDK and middleware at a small number
+of seam files. Through those seams the game uses sonarlib for graphics, windows and displays, audio, input, files and
 saves, threads and time.
 
 The library keeps the behavior a game can observe: what it computes, what it reads back, and when its waits and
@@ -28,8 +28,8 @@ also makes the port cheaper to run on weaker hosts.
 
 ## Status
 
-sonarlib is in early development, at version 0.x. It is developed and tested on Linux. Windows and macOS are targets
-of the build but are not tested yet.
+sonarlib is in early development, at version 0.x. It is developed and tested on 64-bit Linux. Windows, macOS and
+32-bit hosts are targets of the build but are not tested yet.
 
 Until 1.0, any minor release may change the API and the ABI; the [changelog](CHANGELOG.md) lists each change. From
 1.0 on, sonarlib follows [semantic versioning](https://semver.org) for both.

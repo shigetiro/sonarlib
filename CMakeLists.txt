@@ -1,9 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 project(sonarlib VERSION 0.1.0 LANGUAGES C CXX)
 
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(WARNING "sonarlib targets 64-bit hosts; a 32-bit build only serves a port on its way to 64-bit.")
-endif()
 include(TestBigEndian)
 test_big_endian(SONAR_HOST_BIG_ENDIAN)
 if(SONAR_HOST_BIG_ENDIAN)

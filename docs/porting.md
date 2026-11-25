@@ -44,6 +44,10 @@ Every change to the game's code takes one of three sizes:
 - **A shadowed header.** A whole copy of a header under `include/`, at its include path, compiled in place of the
   decompilation's, after a tag line.
 
+A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
+directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64`, the only
+pass so far, types the game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)).
+
 ```c
 // sonar-override: main 0x80012345 portability
 // sonar-shadow: portability
@@ -84,6 +88,10 @@ branch = "main"
 replace = ["main/game/boot"]
 leave_out = ["*/REL/executor"]
 
+[rewrite.host64]
+unsigned = "uaddr"
+signed = "saddr"
+
 [gate]
 command = ["python3", "gate.py"]
 ```
@@ -98,6 +106,8 @@ command = ["python3", "gate.py"]
 | `decomp.resolve_flags` | Extra compiler flags for reading the decompilation's sources when an edit is located. |
 | `decomp.stand_ins` | The decompilation's own stand-ins for the host's headers, such as its `stdio.h`, which no unit the port compiles may reach. |
 | `units.replace`, `units.leave_out` | The units the port replaces with its own files, and those it does not build, by pattern. |
+| `rewrite.host64.unsigned`, `rewrite.host64.signed` | The names of the address types the `host64` pass spells, `uaddr` and `saddr` by default. The port declares them. |
+| `rewrite.host64.keep` | The decompilation's files, by pattern from its root, that `host64` reports and does not edit. |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -115,7 +125,8 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 
 | Command | What it does |
 |---|---|
-| `configure --out dir` | Runs the decompilation's configure where needed and `check`, then writes the overlays and `sl_port.cmake`. The build runs it. |
+| `configure --out dir [--rewrite pass]...` | Runs the decompilation's configure where needed and `check`, then writes the overlays and `sl_port.cmake`. With passes, it checks that libclang loads and leaves the overlays to `rewrite`. The build runs it. |
+| `rewrite --out dir --pass pass... [--jobs n] [--check] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. The build runs it without `--check`. |
 | `check` | Proves the decompilation is at the pin and unmodified, and each edit's base is the lock's. |
 | `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
 | `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. |
@@ -151,16 +162,23 @@ add_executable(mygame adapter/main.c)
 target_link_libraries(mygame PRIVATE mygame_game sonar::sonar)
 ```
 
-`sonar_port_read(PREFIX p PORT root)` runs `sl_port.py configure` into the build directory and sets, among others,
-`p_DECOMP_ROOT`, `p_PORT_UNITS` (the units the port compiles from the decompilation), `p_PORT_REPLACED`,
-`p_PORT_LEFT_OUT`, `p_PORT_MISSING` (units with no source that the port neither replaces nor leaves out) and
-`p_PORT_INCLUDE_DIRS` (the port's `include/` first, then the decompilation's roots). CMake configures again when the
-decompilation's HEAD moves or a file is added to `override/` or `include/`.
+`sonar_port_read(PREFIX p PORT root [REWRITE pass...])` runs `sl_port.py configure` into the build directory and
+sets, among others, `p_DECOMP_ROOT`, `p_PORT_UNITS` (the units the port compiles from the decompilation),
+`p_PORT_REPLACED`, `p_PORT_LEFT_OUT`, `p_PORT_MISSING` (units with no source that the port neither replaces nor leaves
+out) and `p_PORT_INCLUDE_DIRS` (the port's `include/` first, then the decompilation's roots). CMake configures again
+when the decompilation's HEAD moves or a file is added to `override/` or `include/`.
+
+With `REWRITE`, every unit the port compiles compiles from its file in the build directory's overlay tree, which the
+target `p_rewrite` writes before any unit compiles, by running `sl_port.py rewrite` with those passes. The step reads
+`compile_commands.json`, so `sonar_port_read` turns `CMAKE_EXPORT_COMPILE_COMMANDS` on for the targets made after it.
+A build after an edit compiles only the units the edit reaches. The passes need libclang's Python bindings, and
+configure fails at once, saying what is missing, when they cannot be loaded.
 
 `sonar_decomp_add_units(target PREFIX p ROOT dir UNITS ... [DROP_DEFINES ...])` adds the units' sources, each with the
-original build's plain `char` signedness and macros, and an overridden unit's overlay in place of its source.
-`DROP_DEFINES` leaves out macros that select the matching build. A unit without a source, or in assembly, is an error:
-the port leaves it out or replaces it.
+original build's plain `char` signedness and macros, and an overridden unit's overlay in place of its source. C units
+compile as `gnu17` on GCC and Clang: decompiled C is older than C23, which made `f()` mean `f(void)`. With rewrite
+passes, the target depends on `p_rewrite`. `DROP_DEFINES` leaves out macros that select the matching build. A unit
+without a source, or in assembly, is an error: the port leaves it out or replaces it.
 
 | Target | Who links it |
 |---|---|
@@ -304,8 +322,9 @@ the development API.
 ## 64-bit and endianness
 
 GameCube code assumes 32-bit pointers, big-endian data loaded in place, and its compiler's type rules. sonarlib
-handles the parts that are the same in every game; the fields that hold pointers and the structures read from files
-are in the game, and the port fixes them with portability edits.
+handles the parts that are the same in every game. The integers that hold addresses are in the game, and the
+`host64` rewrite pass types them for the host; the structures read from files are in the game too, and the port fixes
+them with portability edits.
 
 sonarlib is tested on 64-bit little-endian hosts. 32-bit hosts are targets of the build but are not tested, and a
 big-endian host fails at configure.
@@ -316,6 +335,7 @@ big-endian host fails at configure.
 |---|---|
 | The decompilations define `s32` and `u32` as `long`, which is 64 bits on Linux and macOS. | `sonar/legacy/types.h` defines the console's typedefs at fixed width, with `s64` and `u64` as `long long`, and takes `size_t` and `uintptr_t` from the host. A port includes it in place of the game's typedefs, through a guard in each header that defines them or a shadowed header. |
 | Plain `char`'s signedness is a per-unit flag of the original build. | `sonar_decomp_add_units` applies each unit's signedness from `objdiff.json`. |
+| Decompiled C is older than C23, which made `f()` mean `f(void)` and is the default of newer compilers. | `sonar_decomp_add_units` compiles C units as `gnu17` on GCC and Clang. |
 | CodeWarrior's extensions and intrinsics: `__declspec(section)`, `__declspec(weak)`, `__cntlzw`, `__fres` and their kin | `sonar/legacy/compiler.h`, which `sonar::legacy` includes before each game unit, gives each the console's result on GCC and Clang. `__MWERKS__` is not defined, so code that tests it takes its other branch. |
 | Undefined behavior the original compiler did not exploit: signed overflow, punning through pointers, null checks after a dereference | `sonar::legacy` compiles the game's units with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks`, and makes casts between pointers and narrower integers errors. |
 | Size assertions fail once pointers widen. | The port leaves them out in its shadowed header or override. |
@@ -330,9 +350,58 @@ big-endian host fails at configure.
 | Big-endian assets read in place | The importer converts them to the host's layout once, at import ([Assets and the importer](#assets-and-the-importer)). |
 | Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). |
 | Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
-| `u32` fields that hold pointers | A portability edit widens them; where the field is in a file, the importer widens the layout. |
+| `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout, and a read by a raw offset takes a portability edit. |
 | Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
+
+### The host64 pass
+
+A matching decompilation keeps addresses in 32-bit integers, because the original did, and its authors add more as
+they match. On a host whose pointers are wider, `host64` types each integer that holds an address as the port's
+address type, so no address is cut short, and it does so again at every build, so it keeps up with upstream without
+an edit to carry. On a 32-bit target it finds nothing and edits nothing.
+
+- **Every declaration of an address slot is retyped**, in the headers and the definition alike: a variable, a field,
+  a function's parameter or result, an array's element or a pointer's pointee whose integer holds an address becomes
+  `uaddr`, or `saddr` where it was signed. A slot holds an address when a pointer cast to an integer reaches it or an
+  integer it holds is cast to a pointer, and that spreads through assignments, calls and returns, and through a
+  virtual function's overrides.
+- **A cast of a pointer to a 32-bit integer** becomes a cast to the address type. Where the value goes into storage
+  outside the decompilation, such as an SDK function's parameter or a variadic argument, it narrows explicitly:
+  `(u32)(uaddr)p`.
+- **A cast to a pointer of an integer that holds no address** is spelled through the address type, `(T *)(uaddr)e`,
+  and the report lists it as an address from 32 bits.
+
+The port declares `uaddr` and `saddr`, as `uintptr_t` and `intptr_t`, in a header the units read, such as its shadow
+of the game's types header; `[rewrite.host64]` names them otherwise. Where a unit has not seen the name before an
+edit, the pass spells the compiler's `__UINTPTR_TYPE__` or `__INTPTR_TYPE__` there. MSVC has no such names, and the
+pass is for GCC and Clang.
+
+It edits only the decompilation's files. These it reports and leaves: a site in a macro's expansion, in a template,
+in an override or another of the port's files, or in a file `keep` names; a field in a union, and a bit-field; a
+pointee slot joined to storage outside the decompilation; and an address read out of bytes that are not an integer's,
+such as `*(u32 *)(buf + 8)`, which the port fixes with the data's layout. Its report, `sl_port/rewrite/host64.txt` in
+the build directory, lists each with its file and line, along with the names declared beside an address slot in one
+declaration (`u32 a, b;`), which are widened with it.
+
+A port makes it an option, on for a 64-bit host and off for a 32-bit one:
+
+```cmake
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(mg_host64_default ON)
+else()
+    set(mg_host64_default OFF)
+endif()
+option(MG_HOST64 "Type the game's address integers for a 64-bit host" ${mg_host64_default})
+set(MG_REWRITE "")
+if(MG_HOST64)
+    list(APPEND MG_REWRITE host64)
+endif()
+sonar_port_read(PREFIX MG PORT "${CMAKE_CURRENT_SOURCE_DIR}" REWRITE ${MG_REWRITE})
+```
+
+A port's gate can run `sl_port.py rewrite --out build/sl_port --pass host64 --check build/compile_commands.json`,
+which fails if a unit, as it compiles, still converts an address through a 32-bit integer.
 
 ## Inline assembly and paired singles
 

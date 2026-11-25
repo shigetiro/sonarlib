@@ -203,12 +203,15 @@ The tools run on the build machine, so a cross build takes them from a host inst
 
 A port that builds sonarlib as a subdirectory also has these, which the package does not install:
 
-- `sonar_port_read(PREFIX prefix PORT root)` reads a port laid out as [Porting a game](porting.md) describes: it runs
-  `sl_port.py configure`, writes the port's overlays and reads the decompilation's units. It needs Python 3.11.
+- `sonar_port_read(PREFIX prefix PORT root [REWRITE pass...])` reads a port laid out as [Porting a game](porting.md)
+  describes: it runs `sl_port.py configure`, writes the port's overlays and reads the decompilation's units. It needs
+  Python 3.11. With `REWRITE`, a build step runs the port's rewrite passes, such as `host64`, before any unit compiles,
+  which needs libclang's Python bindings.
 - `sonar_decomp_read_units(PREFIX prefix OBJDIFF objdiff.json)` reads a decompilation's units, their sources and the
   flags of the original build that change what the code means, from the `objdiff.json` of a decomp-toolkit project.
 - `sonar_decomp_add_units(target PREFIX prefix ROOT root [UNITS ...] [DROP_DEFINES ...])` adds those units' sources to
-  a target, each with its own flags, and an overlay in place of a unit's source where the port has one.
+  a target, each with its own flags and C units as `gnu17`, and an overlay in place of a unit's source where the port
+  has one.
 - `sonar_add_shaders(target SOURCES ...)` compiles a port's own HLSL shaders as the library's are compiled.
 - `sonar_profile_training(name [PREPARE ...] COMMAND ...)` adds a training run to a profile-guided build, and
   `sonar_profile_train_with(tests...)` puts tests already added into the training.

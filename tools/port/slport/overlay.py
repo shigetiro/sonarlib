@@ -57,6 +57,27 @@ def replacement(data, begin, end, include, original):
 class Plan:
     overlays: dict = field(default_factory=dict)  # original's absolute path: its overlay's
     texts: dict = field(default_factory=dict)  # overlay's absolute path: its bytes
+    # original's absolute path: (the length of the lines put before its text, [(begin, end, bytes)] its edits in order)
+    maps: dict = field(default_factory=dict)
+    overlaid: set = field(default_factory=set)  # the originals whose includers name their overlay
+
+
+def original_offset(map_, offset):
+    """The original's offset of an overlay's, by the overlay's map; None for an offset in an edit's new text or in
+    the lines before the text."""
+    prefix, edits = map_
+    at = offset - prefix
+    if at < 0:
+        return None
+    delta = 0
+    for begin, end, new in edits:
+        start = begin + delta
+        if at < start:
+            break
+        if at < start + len(new):
+            return None
+        delta += len(new) - (end - begin)
+    return at - delta
 
 
 def scan_files(manifest, decomp):
@@ -77,12 +98,16 @@ def scan_files(manifest, decomp):
     return sorted(files)
 
 
-def plan(manifest, decomp, lock, out):
-    """The overlays for the lock's overrides and shadowed headers, read from the decompilation's working tree."""
+def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
+    """The overlays for the lock's overrides and shadowed headers, read from the decompilation's working tree, in
+    out/folder. extra holds a rewrite pass's edits, {original's absolute path: [(begin, end, bytes)]}, made in its
+    overlay beside the overrides'; each of units, the absolute paths of sources, gets a file in the folder whatever it
+    holds."""
+    extra = extra or {}
     result = Plan()
-    if not lock["overrides"] and not lock["headers"]:
+    if not lock["overrides"] and not lock["headers"] and not extra and not units:
         return result
-    tree = os.path.join(out, "tree")
+    tree = os.path.join(out, folder)
 
     def overlay_of(path):
         return os.path.join(tree, os.path.relpath(path, decomp.root))
@@ -101,6 +126,10 @@ def plan(manifest, decomp, lock, out):
                         f"make the edit in the shadow")
         by_source.setdefault(source, []).append(entry)
         redirect[source] = overlay_of(source)
+    for path in extra:
+        if path in shadowed:
+            raise Error(f"a rewrite pass edits {decomp.relative(path)}, which include/ shadows")
+        redirect[path] = overlay_of(path)
 
     includes = {}
     includers = {}
@@ -118,7 +147,7 @@ def plan(manifest, decomp, lock, out):
             for _, _, target in found:
                 includers.setdefault(target, set()).add(path)
 
-    overlaid = set(by_source)
+    overlaid = set(by_source) | set(extra)
     queue = list(redirect)
     while queue:
         target = queue.pop()
@@ -128,7 +157,8 @@ def plan(manifest, decomp, lock, out):
                 redirect[path] = overlay_of(path)
                 queue.append(path)
 
-    for path in sorted(overlaid):
+    result.overlaid = set(overlaid)
+    for path in sorted(overlaid | set(units)):
         if path in includes:
             data, found = includes[path]
         else:
@@ -139,26 +169,31 @@ def plan(manifest, decomp, lock, out):
         for entry in by_source.get(path, ()):
             edits.append(replacement(data, entry["begin"], entry["end"], os.path.join(manifest.root, entry["file"]),
                                      path))
+        replaced = list(edits)
+        edits += extra.get(path, ())
         for start, end, target in found:
-            if any(begin <= start < stop for begin, stop, _ in edits):
+            if any(begin <= start < stop for begin, stop, _ in replaced):
                 continue
             edits.append((start, end, b'"' + _path_bytes(redirect.get(target, target)) + b'"'))
-        edits.sort(key=lambda edit: edit[0], reverse=True)
-        text = data
-        last = len(data) + 1
+        edits.sort(key=lambda edit: (edit[0], edit[1]))
+        pieces = []
+        last = 0
         for begin, end, new in edits:
-            if end > last:
-                raise Error(f"two edits overlap in {decomp.relative(path)}")
-            text = text[:begin] + new + text[end:]
-            last = begin
+            if begin < last:
+                raise Error(f"two edits overlap in {decomp.relative(path)} at byte {begin}")
+            pieces += [data[last:begin], new]
+            last = end
+        pieces.append(data[last:])
+        head = b'#line 1 "' + _path_bytes(path) + b'"\n'
         result.overlays[path] = overlay_of(path)
-        result.texts[overlay_of(path)] = b'#line 1 "' + _path_bytes(path) + b'"\n' + text
+        result.texts[overlay_of(path)] = head + b"".join(pieces)
+        result.maps[path] = (len(head), edits)
     return result
 
 
-def write(plan_, out):
+def write(plan_, out, folder="tree"):
     """Writes each overlay whose text changed and removes those no longer planned."""
-    tree = os.path.join(out, "tree")
+    tree = os.path.join(out, folder)
     for path, text in plan_.texts.items():
         write_if_changed(path, text)
     for directory, folders, names in os.walk(tree, topdown=False):
@@ -198,7 +233,7 @@ def unit_sets(manifest, decomp):
     return sets
 
 
-def cmake_text(manifest, decomp, lock, plan_, sets, out):
+def cmake_text(manifest, decomp, lock, plan_, sets, out, passes=()):
     prefix = manifest.prefix
     bracket = decomp_units.bracket
 
@@ -227,9 +262,18 @@ def cmake_text(manifest, decomp, lock, plan_, sets, out):
         f"set({prefix}_PORT_INCLUDE_DIRS {paths(include_dirs)})",
         f"set({prefix}_PORT_DEPENDS {paths(depends)})",
     ]
+    # With rewrite passes, the step's outputs: each pass's report first, which its depfile names, then every unit's
+    # file in tree/.
+    outputs = [os.path.join(out, "rewrite", f"{name}.txt") for name in passes]
     for unit in decomp.units:
         if unit.compiles and ";" not in unit.name:
             overlay = plan_.overlays.get(decomp.path(unit.source))
             if overlay:
                 lines.append(f"set({prefix}_UNIT_{unit.name}_OVERLAY {paths([overlay])})")
+                if passes:
+                    outputs.append(overlay)
+    lines.append(f"set({prefix}_REWRITE_PASSES {names(passes)})")
+    lines.append(f"set({prefix}_REWRITE_OUTPUTS {paths(outputs)})")
+    depfile = [os.path.join(out, "rewrite", "rewrite.d")] if passes else []
+    lines.append(f"set({prefix}_REWRITE_DEPFILE {paths(depfile)})")
     return "\n".join(lines) + "\n", include_dirs

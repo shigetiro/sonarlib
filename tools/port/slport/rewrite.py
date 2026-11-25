@@ -1,0 +1,759 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Rewrite passes (D54): edits a port's build makes to the decompilation's text, in the overlay tree, by what
+libclang's parse of each unit says. A pass walks each parse into facts and solves the facts of every unit into edits;
+this file parses, caches the facts, and writes the tree with every edit.
+
+The parse reads each unit as configure's overlays without passes would compile it, from <out>/base. A file's facts
+are kept in a bucket, by its path and the unit's flags: a header many units read is walked once. A unit is parsed
+again when a file it read changes; a bucket is walked again when a file its walker read changes.
+"""
+
+import ctypes
+import hashlib
+import json
+import marshal
+import multiprocessing
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+
+from . import host64, overlay
+from .decomp import Error, clang_arguments
+from .manifest import write_if_changed
+
+PASSES = {host64.NAME: host64}
+FRAMEWORK = 1
+# CXTranslationUnit_KeepGoing: a missing header does not end the parse.
+_KEEP_GOING = 0x200
+_SOURCES = ("rewrite.py", "host64.py", "decomp.py")
+
+
+def check_passes(names):
+    for name in names:
+        if name not in PASSES:
+            raise Error(f"no rewrite pass {name}; the passes are {', '.join(sorted(PASSES))}")
+
+
+# libclang
+
+
+_loaded = None
+
+
+def load():
+    """clang.cindex, with the few functions this file calls that it does not wrap, and libclang's resource
+    directory; an Error naming what is missing when they do not load."""
+    global _loaded
+    if _loaded is not None:
+        return _loaded
+    try:
+        import clang.cindex as ci
+        ci.Index.create()
+        lib = ci.conf.lib
+    except Exception as error:  # an ImportError, or libclang's own failure to load
+        raise Error(f"rewrite passes need clang's Python bindings (clang.cindex) and libclang: {error}")
+    location = [ci.SourceLocation, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint),
+                ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+    for name in ("clang_getFileLocation", "clang_getSpellingLocation"):
+        function = getattr(lib, name)
+        function.argtypes = location
+        function.restype = None
+    lib.clang_getOverriddenCursors.argtypes = [ci.Cursor, ctypes.POINTER(ctypes.POINTER(ci.Cursor)),
+                                               ctypes.POINTER(ctypes.c_uint)]
+    lib.clang_getOverriddenCursors.restype = None
+    lib.clang_disposeOverriddenCursors.argtypes = [ctypes.POINTER(ci.Cursor)]
+    lib.clang_disposeOverriddenCursors.restype = None
+    lib.clang_getTranslationUnitTargetInfo.argtypes = [ctypes.c_void_p]
+    lib.clang_getTranslationUnitTargetInfo.restype = ctypes.c_void_p
+    lib.clang_TargetInfo_getPointerWidth.argtypes = [ctypes.c_void_p]
+    lib.clang_TargetInfo_getPointerWidth.restype = ctypes.c_int
+    lib.clang_TargetInfo_dispose.argtypes = [ctypes.c_void_p]
+    lib.clang_TargetInfo_dispose.restype = None
+    version = lib.clang_getClangVersion()
+    version = version if isinstance(version, str) else ci._CXString.from_result(version)
+    _loaded = (ci, version, _resource_dir(version))
+    return _loaded
+
+
+def _resource_dir(version):
+    """The resource directory of the libclang this process loaded: <its directory>/clang/<major>, else what
+    `clang -print-resource-dir` says."""
+    major = re.search(r"(\d+)\.\d+", version)
+    try:
+        with open("/proc/self/maps") as maps:
+            libraries = {line.split()[-1] for line in maps if "libclang" in line and "/" in line}
+    except OSError:
+        libraries = set()
+    for library in sorted(libraries):
+        if major:
+            candidate = os.path.join(os.path.dirname(library), "clang", major.group(1))
+            if os.path.isdir(os.path.join(candidate, "include")):
+                return candidate
+    try:
+        found = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        found = ""
+    if found and os.path.isdir(found):
+        return found
+    raise Error(f"rewrite passes need libclang's resource directory, which {version} does not show; install clang")
+
+
+def remove_outputs(out):
+    """What the step wrote, when configure turns passes off: the base view, the reports and the depfile. The cache
+    stays, for when they are turned on again."""
+    import shutil
+    shutil.rmtree(os.path.join(out, "base"), ignore_errors=True)
+    work = os.path.join(out, "rewrite")
+    if os.path.isdir(work):
+        for name in os.listdir(work):
+            if name.endswith(".txt") or name == "rewrite.d":
+                os.remove(os.path.join(work, name))
+
+
+# The commands
+
+
+@dataclass
+class Job:
+    key: str  # the unit's key: its file, arguments and the version
+    file: str  # what the parse reads
+    source: str  # the original source, absolute
+    args: list
+    language: str  # 'c' or 'c++'
+    flags: str  # the digest of the arguments without the file, which a bucket's key takes
+
+
+def _language(args, file):
+    if "-x" in args:
+        found = args[args.index("-x") + 1] if args.index("-x") + 1 < len(args) else ""
+        return "c++" if "++" in found else "c"
+    if "++" in os.path.basename(args[0]):
+        return "c++"
+    return "c++" if os.path.splitext(file)[1] in (".cpp", ".cp", ".cc", ".cxx", ".C", ".c++") else "c"
+
+
+def _digest(*parts):
+    hasher = hashlib.sha256()
+    for part in parts:
+        hasher.update(part if isinstance(part, bytes) else str(part).encode())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def read_commands(path, tree, decomp, base, version, resource, check_flags, mapped=True):
+    """A Job for each command in compile_commands.json whose file is in tree/: with mapped, its file and include
+    directories as the base view's. Unmapped, for --check, a command whose file is the decompilation's own is one too,
+    as a build without passes compiles it."""
+    try:
+        with open(path) as file:
+            entries = json.load(file)
+    except (OSError, ValueError) as error:
+        raise Error(f"cannot read {path}: {error}")
+    base_dir = os.path.join(os.path.dirname(tree), "base")
+    jobs = {}
+    for entry in entries:
+        directory = entry.get("directory", "")
+        file = os.path.normpath(os.path.join(directory, entry.get("file", "")))
+        if file.startswith(tree + os.sep):
+            rel = os.path.relpath(file, tree)
+        elif not mapped and file.startswith(decomp.root + os.sep):
+            rel = os.path.relpath(file, decomp.root)
+        else:
+            continue
+        args = entry.get("arguments") or shlex.split(entry.get("command", ""))
+        if not args:
+            continue
+        language = _language(args, file)
+        source = decomp.path(rel)
+        rest = clang_arguments(directory, args, file, ())
+        if mapped:
+            rest = [_map_path(arg, tree, base_dir) for arg in rest]
+            target = os.path.join(base_dir, rel) if source in base.overlays else source
+        else:
+            target = file
+        parse = (["-Wno-unknown-warning-option", "-resource-dir", resource] + rest +
+                 ["-Wno-error", "-ferror-limit=0", "-x", language] +
+                 (["-fms-extensions"] if language == "c++" else list(_OLD_C)) + list(check_flags))
+        flags = _digest(json.dumps(parse))
+        key = _digest(target, flags, version)
+        jobs.setdefault(key, Job(key, target, source, parse, language, flags))
+    return sorted(jobs.values(), key=lambda job: job.file)
+
+
+# What C compilers of the originals' time accepted and clang now rejects by default: the parse keeps them warnings,
+# since the tree they leave is whole, and a pass may be the edit that makes them compile. A check's flags come after.
+_OLD_C = ("-Wno-error=int-conversion", "-Wno-error=incompatible-function-pointer-types",
+          "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int")
+
+
+def _map_path(arg, tree, base):
+    for prefix in ("-I", "-isystem", "-iquote", ""):
+        if arg.startswith(prefix + tree) and (len(arg) == len(prefix + tree) or arg[len(prefix + tree)] == os.sep):
+            return prefix + base + arg[len(prefix + tree):]
+    return arg
+
+
+# The parse, in a worker
+
+
+class Unit:
+    """What one parse found: the files it read, the buckets it holds facts in, the buckets it walked, its
+    diagnostics."""
+
+    def __init__(self, key):
+        self.key = key
+        self.reads = []
+        self.buckets = []
+        self.walked = {}  # bucket key: (its file, {pass: facts})
+        self.diagnostics = []  # (file, line, option, text)
+        self.errors = 0
+        self.first_error = ""
+
+
+class Worker:
+    """A process's libclang and what it has read; the context a pass's walk asks for places and buckets."""
+
+    def __init__(self, env):
+        self.ci, _, _ = load()
+        self.lib = self.ci.conf.lib
+        self.index = self.ci.Index.create()
+        self.env = env
+        self.roots = env["roots"]
+        self.maps = env["maps"]
+        self.valid = env["valid"]
+        self.version = env["version"]
+        self.done = set()
+        self.names = {}
+        self.kinds = {}
+        self.texts = {}
+        self.unit = None
+        self.current = {}
+        self.flags = ""
+        self.pass_name = ""
+        self.config = None
+        self.pointer_width = 0
+        self.language = "c"
+        self.inclusions = []
+
+    # places
+
+    def file_location(self, location):
+        file, offset = ctypes.c_void_p(), ctypes.c_uint()
+        self.lib.clang_getFileLocation(location, ctypes.byref(file), None, None, ctypes.byref(offset))
+        return file.value, offset.value
+
+    def spelling_location(self, location):
+        file, offset = ctypes.c_void_p(), ctypes.c_uint()
+        self.lib.clang_getSpellingLocation(location, ctypes.byref(file), None, None, ctypes.byref(offset))
+        return file.value, offset.value
+
+    def name(self, file):
+        found = self.names.get(file)
+        if found is None:
+            pointer = ctypes.cast(ctypes.c_void_p(file), self.ci.c_object_p)
+            found = os.path.normpath(self.ci.File(pointer).name)
+            self.names[file] = found
+        return found
+
+    def data(self, path):
+        found = self.texts.get(path)
+        if found is None:
+            try:
+                with open(path, "rb") as file:
+                    found = file.read()
+            except OSError:
+                found = b""
+            self.texts[path] = found
+        return found
+
+    def classify(self, path):
+        """(kind, original's path, map or None): kind 'base', 'decomp', 'port' or 'other'."""
+        found = self.kinds.get(path)
+        if found is None:
+            found = ("other", path, None)
+            for root, kind in self.roots:
+                if path.startswith(root + os.sep):
+                    if kind == "base":
+                        original = os.path.join(self.env["decomp"], os.path.relpath(path, root))
+                        found = ("decomp", original, self.maps.get(original))
+                    else:
+                        found = (kind, path, None)
+                    break
+            self.kinds[path] = found
+        return found
+
+    def origin(self, path, offset):
+        """(kind, original, offset) of a place in a file the parse read; None in a line an overlay put there."""
+        kind, original, map_ = self.classify(path)
+        if map_ is not None:
+            offset = overlay.original_offset(map_, offset)
+            if offset is None:
+                return None
+        return kind, original, offset
+
+    def origin_path(self, path):
+        kind, original, _ = self.classify(os.path.normpath(path))
+        return None if kind == "other" else original
+
+    def relative(self, original):
+        return os.path.relpath(original, self.env["relative_to"])
+
+    def bucket(self, path):
+        """The list a walk adds the facts of the declarations in a file to; None where they are known or not
+        wanted."""
+        path = os.path.normpath(path)
+        if path not in self.current:
+            kind = self.classify(path)[0]
+            facts = None
+            if kind != "other":
+                key = _digest(path, self.flags, self.version)
+                self.unit.buckets.append(key)
+                if key not in self.valid and key not in self.done:
+                    self.done.add(key)
+                    facts = {name: [] for name in self.env["passes"]}
+                    self.unit.walked[key] = (path, facts)
+            self.current[path] = facts
+        facts = self.current[path]
+        return None if facts is None else facts[self.pass_name]
+
+    def overridden(self, cursor):
+        """The USRs of the methods cursor overrides."""
+        found = ctypes.POINTER(self.ci.Cursor)()
+        count = ctypes.c_uint()
+        self.lib.clang_getOverriddenCursors(cursor, ctypes.byref(found), ctypes.byref(count))
+        usrs = [found[i].get_usr() for i in range(count.value)]
+        if count.value:
+            self.lib.clang_disposeOverriddenCursors(found)
+        return usrs
+
+    # a unit
+
+    def _inclusions(self, tu):
+        """[(including file, location of the directive, included file)] of a unit.
+
+        cindex's get_includes keeps each location as a view into memory libclang frees when its
+        callback returns, so this copies the location inside the callback.
+        """
+        ci = self.ci
+        found = []
+
+        def visit(included, stack, depth, _):
+            if depth > 0:
+                location = ci.SourceLocation.from_buffer_copy(stack.contents)
+                file, _ = self.file_location(location)
+                if file:
+                    included = ctypes.cast(included, ctypes.c_void_p).value
+                    found.append((self.name(file), location, self.name(included)))
+
+        self.lib.clang_getInclusions(tu, ci.translation_unit_includes_callback(visit), None)
+        return found
+
+    def parse(self, job):
+        ci = self.ci
+        unit = Unit(job.key)
+        self.unit = unit
+        self.current = {}
+        self.flags = job.flags
+        self.language = job.language
+        try:
+            tu = self.index.parse(job.file, job.args, options=_KEEP_GOING)
+        except ci.TranslationUnitLoadError as error:
+            raise Error(f"libclang cannot parse {job.file}: {error}")
+        info = self.lib.clang_getTranslationUnitTargetInfo(tu.obj)
+        self.pointer_width = self.lib.clang_TargetInfo_getPointerWidth(info)
+        self.lib.clang_TargetInfo_dispose(info)
+        self.inclusions = self._inclusions(tu)
+        reads = {os.path.normpath(job.file)}
+        for _, _, included in self.inclusions:
+            reads.add(included)
+        unit.reads = sorted(reads)
+        for name in self.env["passes"]:
+            self.pass_name = name
+            self.config = self.env["configs"][name]
+            PASSES[name].Walk(self).run(tu)
+        for path in unit.reads:
+            self.bucket(path)
+        unit.buckets = sorted(set(unit.buckets))
+        checked = self.env["checked"]
+        for diagnostic in tu.diagnostics:
+            if diagnostic.severity < ci.Diagnostic.Warning:
+                continue
+            location = diagnostic.location
+            path = os.path.normpath(location.file.name) if location.file else ""
+            if diagnostic.severity >= ci.Diagnostic.Error:
+                unit.errors += 1
+                if not unit.first_error:
+                    unit.first_error = f"{path}:{location.line}: {diagnostic.spelling}"
+            if not checked or not path or self.classify(path)[0] == "other":
+                continue
+            option = diagnostic.option.replace("-Werror=", "-W")
+            if option in checked or (self.language == "c++" and diagnostic.severity >= ci.Diagnostic.Error and
+                                     "smaller" in diagnostic.spelling and "pointer" in diagnostic.spelling):
+                unit.diagnostics.append((path, location.line, option, diagnostic.spelling))
+        del tu
+        self.unit = None
+        return unit
+
+
+_worker = None
+
+
+def _start(env):
+    global _worker
+    _worker = Worker(env)
+
+
+def _parse(job):
+    try:
+        return _worker.parse(job)
+    except Error:
+        raise
+    except Exception as error:  # a fault in a pass's walk: name the unit
+        raise Error(f"rewrite: {job.file}: {type(error).__name__}: {error}") from error
+
+
+def parse_all(jobs, env, count):
+    """The Unit of each job, by count workers."""
+    if not jobs:
+        return []
+    if count <= 1 or len(jobs) == 1:
+        _start(env)
+        return [_parse(job) for job in jobs]
+    context = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(max_workers=min(count, len(jobs)), mp_context=context, initializer=_start,
+                             initargs=(env,)) as pool:
+        ordered = sorted(jobs, key=lambda job: -_size(job.file))
+        return list(pool.map(_parse, ordered, chunksize=1))
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+# The cache
+
+
+class Cache:
+    """The units' and buckets' facts in sqlite, and each file's digest by its size and time."""
+
+    def __init__(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.db = sqlite3.connect(path)
+        self.db.executescript(
+            "PRAGMA journal_mode=WAL;"
+            "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER, sha TEXT);"
+            "CREATE TABLE IF NOT EXISTS units(key TEXT PRIMARY KEY, reads TEXT, data BLOB);"
+            "CREATE TABLE IF NOT EXISTS reads(key TEXT PRIMARY KEY, data BLOB);"
+            "CREATE TABLE IF NOT EXISTS buckets(key TEXT PRIMARY KEY, reads TEXT, main TEXT, data BLOB);")
+        self.stats = {row[0]: row[1:] for row in self.db.execute("SELECT path, mtime, size, sha FROM files")}
+        self.changed = {}
+        self.read_sets = {}
+
+    def sha(self, path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return ""
+        known = self.stats.get(path)
+        if known and known[0] == stat.st_mtime_ns and known[1] == stat.st_size:
+            return known[2]
+        with open(path, "rb") as file:
+            digest = hashlib.sha256(file.read()).hexdigest()
+        self.stats[path] = (stat.st_mtime_ns, stat.st_size, digest)
+        self.changed[path] = self.stats[path]
+        return digest
+
+    def read_set(self, key):
+        found = self.read_sets.get(key)
+        if found is None:
+            row = self.db.execute("SELECT data FROM reads WHERE key = ?", (key,)).fetchone()
+            found = marshal.loads(row[0]) if row else {}
+            self.read_sets[key] = found
+        return found
+
+    def current(self, reads, skip=None):
+        """Every file of a read set holds what it held, but skip."""
+        return all(path == skip or self.sha(path) == sha for path, sha in reads.items())
+
+    def put_reads(self, paths):
+        reads = {path: self.sha(path) for path in paths}
+        key = _digest(json.dumps(sorted(reads.items())))
+        if key not in self.read_sets:
+            self.read_sets[key] = reads
+            self.db.execute("INSERT OR REPLACE INTO reads VALUES (?, ?)", (key, marshal.dumps(reads)))
+        return key
+
+    def units(self, keys):
+        found = {}
+        for key in keys:
+            row = self.db.execute("SELECT reads, data FROM units WHERE key = ?", (key,)).fetchone()
+            if row:
+                found[key] = (row[0], marshal.loads(row[1]))
+        return found
+
+    def save(self):
+        self.db.executemany("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
+                            [(path,) + value for path, value in self.changed.items()])
+        self.changed = {}
+        self.db.commit()
+
+
+# The step
+
+
+@dataclass
+class Report:
+    parsed: int = 0
+    units: int = 0
+    errors: list = field(default_factory=list)  # (unit, its first error)
+    results: dict = field(default_factory=dict)  # pass: its solve's Result
+    diagnostics: list = field(default_factory=list)
+
+
+def run(port, out, passes, commands, jobs=None, check=False):
+    """The rewrite step: the tree with every pass's edits, its reports and its depfile; with check, what would fail
+    the check, writing nothing but the cache."""
+    check_passes(passes)
+    ci, clang_version, resource = load()
+    manifest, decomp, lock = port.manifest, port.decomp, port.lock
+    configs = {name: PASSES[name].config(manifest.rewrite.get(name)) for name in passes}
+    out = os.path.abspath(out)
+    tree = os.path.join(out, "tree")
+    base_dir = os.path.join(out, "base")
+    work = os.path.join(out, "rewrite")
+    sets = overlay.unit_sets(manifest, decomp)
+    sources = [decomp.path(unit.source) for unit in decomp.units if unit.name in set(sets.units)]
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    own = b"".join(open(os.path.join(here, name), "rb").read() for name in _SOURCES)
+    version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(configs, sort_keys=True),
+                      "check" if check else "build",
+                      json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])))
+    if check:
+        base = overlay.Plan()
+        roots = [(tree, "decomp"), (decomp.root, "decomp"), (manifest.root, "port")]
+        checked = set()
+        flags = []
+        for name in passes:
+            checked.update(PASSES[name].CHECKED)
+            flags += PASSES[name].CHECK_FLAGS
+    else:
+        base = overlay.plan(manifest, decomp, lock, out, folder="base")
+        overlay.write(base, out, folder="base")
+        roots = [(base_dir, "base"), (decomp.root, "decomp"), (manifest.root, "port")]
+        checked = set()
+        flags = []
+    all_jobs = read_commands(commands, tree, decomp, base, version, resource, flags, mapped=not check)
+
+    cache = Cache(os.path.join(work, "cache", "check.sqlite" if check else "build.sqlite"))
+    known = cache.units([job.key for job in all_jobs])
+    records = {}
+    stale = []
+    for job in all_jobs:
+        found = known.get(job.key)
+        if found and cache.current(cache.read_set(found[0])):
+            records[job.key] = found
+        else:
+            stale.append(job)
+    valid = set()
+    rows = cache.db.execute("SELECT key, reads, main FROM buckets").fetchall()
+    for key, reads, main in rows:
+        if cache.current(cache.read_set(reads), skip=main):
+            valid.add(key)
+
+    env = {"roots": roots, "maps": base.maps, "valid": valid, "version": version, "passes": list(passes),
+           "configs": configs, "decomp": decomp.root, "relative_to": tree if check else decomp.root,
+           "checked": checked}
+    count = jobs or min(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1,
+                        8)
+    report = Report(units=len(all_jobs))
+
+    by_file = {job.key: os.path.normpath(job.file) for job in all_jobs}
+
+    def take(units):
+        for unit in units:
+            reads = cache.put_reads(unit.reads)
+            data = (unit.buckets, unit.diagnostics, unit.errors, unit.first_error, unit.reads)
+            cache.db.execute("INSERT OR REPLACE INTO units VALUES (?, ?, ?)",
+                             (unit.key, reads, marshal.dumps(data)))
+            records[unit.key] = (reads, data)
+            main = by_file[unit.key]
+            for key, (path, facts) in unit.walked.items():
+                if key in valid:
+                    continue
+                valid.add(key)
+                cache.db.execute("INSERT OR REPLACE INTO buckets VALUES (?, ?, ?, ?)",
+                                 (key, reads, "" if path == main else main, marshal.dumps(facts)))
+
+    take(parse_all(stale, env, count))
+    report.parsed = len(stale)
+    # A bucket that a unit holds facts in and no parse walked: its walker read a file that changed, and no longer
+    # reads it. One unit of those that hold it walks it again.
+    missing = {}
+    for key, (_, data) in records.items():
+        for bucket in data[0]:
+            if bucket not in valid:
+                missing.setdefault(bucket, key)
+    if missing:
+        again = sorted({job.key: job for job in all_jobs if job.key in set(missing.values())}.values(),
+                       key=lambda job: job.file)
+        env["valid"] = set(valid)
+        for unit in parse_all(again, env, count):
+            for key, (path, facts) in unit.walked.items():
+                if key in valid:
+                    continue
+                valid.add(key)
+                main = by_file[unit.key]
+                cache.db.execute("INSERT OR REPLACE INTO buckets VALUES (?, ?, ?, ?)",
+                                 (key, records[unit.key][0], "" if path == main else main, marshal.dumps(facts)))
+        report.parsed += len(again)
+
+    # The facts of every bucket a unit holds; then the rows nothing holds go.
+    held = sorted({bucket for _, data in records.values() for bucket in data[0]})
+    facts = {name: [] for name in passes}
+    for key in held:
+        row = cache.db.execute("SELECT data FROM buckets WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            raise Error(f"rewrite: the cache lost a bucket; remove {os.path.join(work, 'cache')} and build again")
+        for name, found in marshal.loads(row[0]).items():
+            if name in facts:
+                facts[name].extend(found)
+    _prune(cache, set(records), set(held))
+    cache.save()
+
+    for key, (_, data) in sorted(records.items(), key=lambda item: item[0]):
+        if data[2]:
+            report.errors.append(data[3])
+        for diagnostic in data[1]:
+            report.diagnostics.append(diagnostic)
+    report.diagnostics = sorted(set(report.diagnostics))
+    edits = {}
+    for name in passes:
+        result = PASSES[name].solve(facts[name], configs[name])
+        report.results[name] = result
+        for path, found in result.edits.items():
+            edits.setdefault(path, []).extend(found)
+    if check:
+        return report
+
+    reads_of = {}
+    for job in all_jobs:
+        if job.key in records:
+            reads_of.setdefault(job.source, set()).update(records[job.key][1][4])
+    for path in list(edits):
+        if not path.startswith(decomp.root + os.sep):
+            del edits[path]
+    plan = overlay.plan(manifest, decomp, lock, out, folder="tree", extra=edits, units=sources)
+    shas = {}
+
+    def text_sha(original):
+        if original not in shas:
+            shas[original] = _digest(plan.texts[plan.overlays[original]])
+        return shas[original]
+
+    for source in sources:
+        parts = []
+        for path in sorted(reads_of.get(source, ())):
+            original = _original(path, base_dir, decomp.root)
+            if original != source and original in plan.overlays:
+                parts.append((decomp.relative(original), text_sha(original)))
+        head = b"// sonar-rewrite " + _digest(json.dumps(parts))[:16].encode() + b"\n"
+        overlay_path = plan.overlays[source]
+        plan.texts[overlay_path] = head + plan.texts[overlay_path]
+    overlay.write(plan, out, folder="tree")
+
+    os.makedirs(work, exist_ok=True)
+    for name in passes:
+        write_if_changed(os.path.join(work, f"{name}.txt"), _report_text(name, report, decomp, manifest).encode())
+    depends = set()
+    for _, data in records.values():
+        for path in data[4]:
+            depends.add(_original(path, base_dir, decomp.root))
+    target = os.path.join(work, f"{passes[0]}.txt")
+    write_if_changed(os.path.join(work, "rewrite.d"),
+                     (_escape(target) + ":" + "".join(" \\\n  " + _escape(path) for path in sorted(depends)) +
+                      "\n").encode())
+    return report
+
+
+def _original(path, base_dir, decomp_root):
+    if path.startswith(base_dir + os.sep):
+        return os.path.join(decomp_root, os.path.relpath(path, base_dir))
+    return path
+
+
+def _escape(path):
+    return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
+
+
+def _prune(cache, units, buckets):
+    db = cache.db
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS keep(key TEXT PRIMARY KEY)")
+    db.execute("DELETE FROM keep")
+    db.executemany("INSERT OR IGNORE INTO keep VALUES (?)", [(key,) for key in units])
+    db.execute("DELETE FROM units WHERE key NOT IN (SELECT key FROM keep)")
+    db.execute("DELETE FROM keep")
+    db.executemany("INSERT OR IGNORE INTO keep VALUES (?)", [(key,) for key in buckets])
+    db.execute("DELETE FROM buckets WHERE key NOT IN (SELECT key FROM keep)")
+    db.execute("DELETE FROM reads WHERE key NOT IN (SELECT reads FROM units UNION SELECT reads FROM buckets)")
+
+
+class _Lines:
+    def __init__(self):
+        self.starts = {}
+
+    def line(self, path, offset):
+        starts = self.starts.get(path)
+        if starts is None:
+            try:
+                with open(path, "rb") as file:
+                    data = file.read()
+            except OSError:
+                data = b""
+            starts = [0] + [m.end() for m in re.finditer(b"\n", data)]
+            self.starts[path] = starts
+        import bisect
+        return bisect.bisect_right(starts, offset)
+
+
+def _place(lines, path, offset, decomp, manifest):
+    if path.startswith(decomp.root + os.sep):
+        shown = decomp.relative(path)
+    elif path.startswith(manifest.root + os.sep):
+        shown = os.path.relpath(path, manifest.root)
+    else:
+        shown = path
+    return f"{shown}:{lines.line(path, offset)}"
+
+
+def place_list(result, decomp, manifest):
+    """The result's lists, its SECTIONS, with each place as 'file:line'."""
+    lines = _Lines()
+    return {name: sorted({(_place(lines, entry[0], entry[1], decomp, manifest),) + tuple(entry[2:])
+                          for entry in getattr(result, name)})
+            for name, _ in result.SECTIONS}
+
+
+def _report_text(name, report, decomp, manifest):
+    result = report.results[name]
+    places = place_list(result, decomp, manifest)
+    out = [f"# sl_port.py rewrite --pass {name}: what the pass edited, and what it left.", ""]
+    out.append(f"units: {report.units}, parsed this time: {report.parsed}")
+    if report.errors:
+        out.append(f"units libclang parsed with errors: {len(report.errors)}")
+        out += [f"  {error}" for error in report.errors]
+    out += ["", "edits:"]
+    out += [f"  {kind}: {count}" for kind, count in sorted(result.counts.items())] or ["  none"]
+    for key, title in result.SECTIONS:
+        entries = places[key]
+        out += ["", f"{title}: {len(entries)}"]
+        out += ["  " + ": ".join(str(part) for part in entry) for entry in entries]
+    return "\n".join(out) + "\n"

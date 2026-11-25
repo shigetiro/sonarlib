@@ -407,6 +407,9 @@ class Overlay(unittest.TestCase):
                 "port.toml", "port.lock", "override/calc_value.c", "override/game_Value_value.cpp",
                 "override/helper.c", "include/game/bonus.h")),
             "FX_UNIT_fixture/main/calc_OVERLAY": f"{tree}/src/main/calc.c",
+            "FX_REWRITE_PASSES": "",
+            "FX_REWRITE_OUTPUTS": "",
+            "FX_REWRITE_DEPFILE": "",
         })
 
     def test_unchanged_kept_and_stale_removed(self):
@@ -493,6 +496,16 @@ class Check(unittest.TestCase):
                 "port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["*/REL/executor", "!fixture/main/calc"]'),
             "units.leave_out's pattern '!r_two/REL/executor' takes no unit": lambda ws: ws.edit(
                 "port.toml", 'leave_out = ["*/REL/executor"]', 'leave_out = ["!r_two/REL/executor", "*/REL/executor"]'),
+            "port.toml: rewrite must be a table of passes' tables": lambda ws: ws.edit(
+                "port.toml", "[port]\n", 'rewrite = "host64"\n\n[port]\n'),
+            "port.toml: rewrite.host64 must be a table": lambda ws: ws.edit(
+                "port.toml", "[port]\n", "rewrite = { host64 = 1 }\n\n[port]\n"),
+            "port.toml: unknown rewrite pass [rewrite.host32]": lambda ws: ws.edit(
+                "port.toml", "[gate]\n", "[rewrite.host32]\n\n[gate]\n"),
+            "port.toml: unknown key rewrite.host64.unsinged": lambda ws: ws.edit(
+                "port.toml", "[gate]\n", '[rewrite.host64]\nunsinged = "uaddr"\n\n[gate]\n'),
+            "port.toml: rewrite.host64.unsigned must be a string": lambda ws: ws.edit(
+                "port.toml", "[gate]\n", "[rewrite.host64]\nunsigned = 1\n\n[gate]\n"),
         }
         self.assertTrue(entry)
         for text, change in cases.items():
@@ -1060,6 +1073,230 @@ class Update(unittest.TestCase):
             self.assertEqual(read(os.path.join(linked, "sys", "main.dol")), b"its own")
 
 
+# fixture/host64: units that keep addresses in 32-bit integers, as a 32-bit original does, added to the fixture with an
+# override of one of their functions, for the host64 rewrite pass.
+HOST64 = os.path.join(FIXTURE, "host64")
+HOST64_SPLITS = ("\nmain/addr.c:\n\t.text       start:0x80003700 end:0x80003800\n"
+                 "\nmain/addr_use.c:\n\t.text       start:0x80003800 end:0x80003900\n"
+                 "\nmain/addr_cls.cpp:\n\t.text       start:0x80003900 end:0x80003A00\n"
+                 "\nmain/addr_raw.c:\n\t.text       start:0x80003A00 end:0x80003A40\n")
+HOST64_SYMBOLS = "addr_override = .text:0x800037C0; // type:function size:0x40 scope:global\n"
+HOST64_TABLE = '\n[rewrite.host64]\nunsigned = "uaddr"\nsigned = "saddr"\n'
+# The program that runs the units: each function gives back 1 when every slot carried an address above 4 GiB whole.
+HOST64_MAIN = """#include <stdint.h>
+#include <stdio.h>
+
+int addr_run(void *p);
+int addr_class(void *p);
+void *addr_raw(void *p);
+
+int main(void)
+{
+    char local[16];
+    void *p = local + 1;
+    if ((uintptr_t)p <= 0xFFFFFFFFu) {
+        printf("low\\n");
+        return 2;
+    }
+    printf("addr %d %d %d\\n", addr_run(p), addr_class(p), addr_raw(p) == p);
+    return 0;
+}
+"""
+CHECK_ERRORS = ("-Werror=int-to-pointer-cast", "-Werror=pointer-to-int-cast", "-Werror=int-conversion")
+
+
+def host64_workspace(case):
+    """A workspace whose decompilation has fixture/host64's units, and its port their override and [rewrite.host64]."""
+    ws = workspace(case)
+    files = {}
+    for directory, _, names in os.walk(HOST64):
+        for name in names:
+            relative = os.path.relpath(os.path.join(directory, name), HOST64)
+            if not relative.startswith("override"):
+                files[relative] = read(os.path.join(HOST64, relative)).decode()
+    for name, extra in (("splits.txt", HOST64_SPLITS), ("symbols.txt", HOST64_SYMBOLS)):
+        relative = f"config/GFXE01/{name}"
+        files[relative] = read(os.path.join(ws.origin, relative)).decode() + extra
+    ws.commit("host64", files=files)
+    git(ws.decomp, "fetch", "-q", "origin")
+    git(ws.decomp, "checkout", "-q", "origin/main")
+    write(ws.path("override/addr_override.c"), read(os.path.join(HOST64, "override", "addr_override.c")))
+    write(ws.path("port.toml"), read(ws.path("port.toml")) + HOST64_TABLE.encode())
+    ws.ok(case, "lock", "--repin")
+    return ws
+
+
+def compile_commands(ws, out, extra=()):
+    """compile_commands.json, as CMake writes it, for each unit the port compiles: from its file in out's tree/ where
+    sl_port.cmake points it there, from the decompilation's otherwise. Returns its path and its entries."""
+    variables = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())
+    includes = [f"-I{d}" for d in variables["FX_PORT_INCLUDE_DIRS"].split(";")]
+    objdiff = json.loads(read(os.path.join(ws.decomp, "objdiff.json")))
+    sources = {unit["name"]: os.path.join(ws.decomp, unit["metadata"]["source_path"])
+               for unit in objdiff["units"] if unit.get("metadata", {}).get("source_path")}
+    entries = []
+    for name in variables["FX_PORT_UNITS"].split(";"):
+        source = variables.get(f"FX_UNIT_{name}_OVERLAY") or sources[name]
+        cxx = source.endswith(".cpp")
+        entries.append({"directory": ws.root, "file": source,
+                        "arguments": ["c++" if cxx else "cc", *extra, *([] if cxx else ["-std=gnu17"]), *includes,
+                                      "-DFIXTURE=1", "-c", source, "-o", source + ".o"]})
+    path = os.path.join(ws.root, "compile_commands.json")
+    write(path, json.dumps(entries, indent=2))
+    return path, entries
+
+
+def host_compiler(cxx):
+    """The host's C or C++ compiler, GCC's or Clang's form, or None."""
+    found = os.environ.get("SL_TEST_CXX_COMPILER" if cxx else "SL_TEST_C_COMPILER") or \
+        shutil.which("c++" if cxx else "cc")
+    if not found or os.path.basename(found).lower() in ("cl", "cl.exe"):
+        return None
+    return found
+
+
+class Host64(unittest.TestCase):
+    """The host64 rewrite pass: sl_port.py configure --rewrite host64, then sl_port.py rewrite."""
+
+    def prepared(self, extra=()):
+        ws = host64_workspace(self)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "host64")
+        commands, entries = compile_commands(ws, out, extra)
+        return ws, out, commands, entries
+
+    def rewrite(self, ws, out, commands, *args):
+        return ws.ok(self, "rewrite", "--out", out, "--pass", "host64", *args, commands)
+
+    def test_edits_compile_and_run(self):
+        ws, out, commands, entries = self.prepared()
+        self.rewrite(ws, out, commands)
+        tree = os.path.join(out, "tree")
+        header = read(os.path.join(tree, "include/game/addr.h")).decode()
+        for line in ("    uaddr addr;\n", "    u32 size;\n", "    s32 delta;\n", "    uaddr table[2];\n",
+                     "extern uaddr addr_last;\n", "uaddr addr_of(void *p);\n", "void *addr_back(uaddr a);\n",
+                     "void *addr_offset(Slot *slot, int n);\n", "u32 addr_span(char *begin, char *end);\n",
+                     "u32 addr_macro(void *p);\n"):
+            self.assertIn(line, header)
+        addr = read(os.path.join(tree, "src/main/addr.c")).decode()
+        for text in ("\nuaddr addr_last;\n", "    addr_last = (uaddr)p;\n", "    slot->size = 4;\n",
+                     "    return (void *)(slot->addr + n);\n", "    return (uaddr)end - (uaddr)begin;\n",
+                     "    uaddr *view = (uaddr *)slots;\n", "    uaddr x = (uaddr)(p);\n",
+                     "    char *q = (void *)(x);\n", "#define TO_U32(p) ((u32)(p))\n",
+                     "    return TO_U32((uaddr)p);\n", '    return printf("%x\\n", (u32)(uaddr)p) > 0;\n',
+                     "    saddr s = (saddr)p;\n", "override/addr_override.c\"\n"):
+            self.assertIn(text, addr)
+        classes = read(os.path.join(tree, "src/main/addr_cls.cpp")).decode()
+        for text in ("    virtual void hold(uaddr v);\n", "    uaddr get() const { return m_held; }\n",
+                     "    uaddr m_held;\n", "    void hold(uaddr v);\n", "void Holder::hold(uaddr v)\n",
+                     "void Twice::hold(uaddr v)\n", "    uaddr a = (uaddr)p, b = 2;\n", "    holder.hold((uaddr)p);\n"):
+            self.assertIn(text, classes)
+        raw = read(os.path.join(tree, "src/main/addr_raw.c")).decode()
+        self.assertIn("__UINTPTR_TYPE__ addr_raw_of(void *p)\n", raw)
+        self.assertIn("    return (__UINTPTR_TYPE__)p;\n", raw)
+        use = read(os.path.join(tree, "src/main/addr_use.c")).decode()
+        self.assertTrue(use.startswith("// sonar-rewrite "), use[:80])
+        self.assertIn("    uaddr a = addr_of(p);\n", use)
+        # A unit it does not edit is the original, after its head.
+        calc = read(os.path.join(tree, "src/main/calc.c")).decode()
+        self.assertIn("int calc_add(int a, int b)\n", calc)
+        report = read(os.path.join(out, "rewrite", "host64.txt")).decode()
+        self.assertNotIn("units libclang parsed with errors", report)
+        self.assertIn("pointer casts narrowed into a narrow slot: 2\n", report)
+        self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")
+        self.assertRegex(report, r"src/main/addr\.c:\d+: an SDK's, a variadic or an unknown callee's argument")
+        self.assertIn("names declared beside an address slot, widened with it: 1\n  src/main/addr_cls.cpp:30: b\n",
+                      report)
+        # Built by the host's compilers with 64-bit casts as errors, every slot carries an address above 4 GiB
+        # through and back.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cc or not cxx or sys.maxsize <= 2 ** 32 or sys.platform == "win32":
+            return
+        objects = []
+        for entry in entries:
+            source = entry["file"]
+            compiler, args = (cxx, []) if source.endswith(".cpp") else (cc, list(CHECK_ERRORS))
+            result = subprocess.run([compiler, *args, *entry["arguments"][1:]], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+            objects.append(source + ".o")
+        main = os.path.join(ws.root, "main.c")
+        write(main, HOST64_MAIN)
+        subprocess.run([cc, "-c", main, "-o", main + ".o"], check=True)
+        program = os.path.join(ws.root, "host64_run")
+        result = subprocess.run([cxx, "-o", program, main + ".o", *objects], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # addr_print's %x prints the low 32 bits first, as the original does.
+        self.assertRegex(subprocess.run([program], capture_output=True, text=True).stdout,
+                         r"\A[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
+
+    def test_macro_and_override_reported(self):
+        ws, out, commands, _ = self.prepared()
+        ws.edit("override/addr_override.c", "    return p;", "    return (void *)(u32)p;")
+        self.rewrite(ws, out, commands)
+        report = read(os.path.join(out, "rewrite", "host64.txt")).decode()
+        self.assertRegex(report, r"override/addr_override\.c:6: a pointer cast to an integer, in the port's own files")
+        self.assertRegex(report, r"override/addr_override\.c:6: an integer cast to a pointer, in the port's own files")
+        self.assertEqual(read(ws.path("override/addr_override.c")).decode().count("(u32)p"), 1)
+
+    def test_cache(self):
+        ws, out, commands, entries = self.prepared()
+        units = len(entries)
+        self.assertIn(f"parsed {units} of {units} units", self.rewrite(ws, out, commands).stdout)
+        tree = os.path.join(out, "tree")
+        before = {name: os.stat(os.path.join(tree, name)).st_mtime_ns
+                  for name in ("src/main/addr.c", "src/main/calc.c", "include/game/addr.h")}
+        self.assertIn(f"parsed 0 of {units} units", self.rewrite(ws, out, commands).stdout)
+        for name, mtime in before.items():
+            self.assertEqual(os.stat(os.path.join(tree, name)).st_mtime_ns, mtime, name)
+        # An edit to a header parses again only the units that read it: addr.c and addr_use.c read addr.h.
+        ws.edit("decomp/include/game/addr.h", "int addr_run(void *p);\n", "int addr_run(void *p);\nint addr_new;\n")
+        self.assertIn(f"parsed 2 of {units} units", self.rewrite(ws, out, commands).stdout)
+        self.assertIn("int addr_new;\n", read(os.path.join(tree, "include/game/addr.h")).decode())
+        self.assertEqual(os.stat(os.path.join(tree, "src/main/calc.c")).st_mtime_ns, before["src/main/calc.c"])
+
+    def test_pass_off_writes_the_overlays_as_before(self):
+        ws = host64_workspace(self)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        tree = os.path.join(out, "tree")
+
+        def files():
+            return {os.path.relpath(os.path.join(d, n), tree): read(os.path.join(d, n))
+                    for d, _, names in os.walk(tree) for n in names}
+
+        first, cmake = files(), read(os.path.join(out, "sl_port.cmake"))
+        self.assertIn("src/main/addr.c", first)
+        self.assertNotIn("src/main/addr_use.c", first)
+        ws.ok(self, "configure", "--out", out, "--rewrite", "host64")
+        commands, _ = compile_commands(ws, out)
+        self.rewrite(ws, out, commands)
+        self.assertGreater(len(files()), 1)
+        ws.ok(self, "configure", "--out", out)
+        self.assertEqual(files(), first)
+        self.assertEqual(read(os.path.join(out, "sl_port.cmake")), cmake)
+        self.assertFalse(os.path.exists(os.path.join(out, "rewrite", "host64.txt")))
+        self.assertFalse(os.path.exists(os.path.join(out, "base")))
+
+    def test_32_bit_target_finds_nothing(self):
+        ws, out, commands, _ = self.prepared(("--target=i686-linux-gnu",))
+        result = self.rewrite(ws, out, commands)
+        self.assertIn("sl_port: rewrite host64: 0 edits in 0 files, 0 sites left", result.stdout)
+
+    def test_check(self):
+        ws, out, commands, _ = self.prepared()
+        self.rewrite(ws, out, commands)
+        result = self.rewrite(ws, out, commands, "--check")
+        self.assertIn("sl_port: rewrite --check passed", result.stdout)
+        # Without the pass, the units compile from the decompilation's files, and the check fails on them.
+        ws.ok(self, "configure", "--out", out)
+        commands, _ = compile_commands(ws, out)
+        result = ws.sl("rewrite", "--out", out, "--pass", "host64", "--check", commands)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("rewrite --check failed", result.stderr)
+        self.assertRegex(result.stdout, r"src/main/addr\.c:\d+: host64 would edit: 'uaddr'")
+        self.assertRegex(result.stdout, r"src/main/addr\.c:\d+: .*\[-Wint-conversion\]")
+
+
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")
 class Build(unittest.TestCase):
     def run_ok(self, *args):
@@ -1094,6 +1331,34 @@ class Build(unittest.TestCase):
         ws.edit("override/calc_value.c", "helper(20)", "helper(30)")
         run(os.environ["SL_TEST_CMAKE"], "--build", build, "--config", "Debug")
         self.assertEqual(run(program), "calc_value 232\nactor_total 1212\nobj_value 7\n")
+
+    def test_rewrite_in_the_build(self):
+        # The fixture with fixture/host64's units, its pass switched by an option as a port does: built, every slot
+        # carries an address above 4 GiB; a second build does nothing; an edit to one unit compiles that unit alone.
+        if os.environ.get("SL_TEST_GENERATOR", "Ninja") != "Ninja" or sys.maxsize <= 2 ** 32 or \
+                sys.platform == "win32":
+            self.skipTest("the pass's build is checked with Ninja on 64-bit hosts")
+        ws = host64_workspace(self)
+        ws.edit("CMakeLists.txt", 'sonar_port_read(PREFIX FX PORT "${CMAKE_CURRENT_SOURCE_DIR}")',
+                'option(FX_HOST64 "Rewrite address slots to the host\'s width" ON)\nset(passes "")\n'
+                'if(FX_HOST64)\n    list(APPEND passes host64)\nendif()\n'
+                'sonar_port_read(PREFIX FX PORT "${CMAKE_CURRENT_SOURCE_DIR}" REWRITE ${passes})')
+        ws.edit("seam/boot.cpp", "int obj_value();\n",
+                'int obj_value();\nextern "C" int addr_run(void *p);\nextern "C" int addr_class(void *p);\n'
+                'extern "C" void *addr_raw(void *p);\n')
+        ws.edit("seam/boot.cpp", "    return 0;\n",
+                "    char local[16];\n    void *p = local + 1;\n"
+                '    std::printf("addr %d %d %d\\n", addr_run(p), addr_class(p), addr_raw(p) == p);\n'
+                "    return 0;\n")
+        build = self.configure(ws)
+        cmake = os.environ["SL_TEST_CMAKE"]
+        self.run_ok(cmake, "--build", build)
+        self.assertRegex(self.run_ok(os.path.join(build, "fixture_port")),
+                         r"\Acalc_value 222\nactor_total 1212\nobj_value 7\n[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
+        self.assertIn("ninja: no work to do", self.run_ok(cmake, "--build", build))
+        ws.edit("decomp/src/main/addr_use.c", "addr_load(", "addr_load( ")
+        compiled = re.findall(r"Building \S+ object (\S+)", self.run_ok(cmake, "--build", build))
+        self.assertEqual([os.path.basename(name) for name in compiled], ["addr_use.c.o"], compiled)
 
     def test_census(self):
         # calc.c fails with two errors, from its override, so calc_value, which the seam calls, is missing too;

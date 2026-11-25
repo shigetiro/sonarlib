@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A port built from a decompilation it never edits.
 
-  configure --out <dir>      the decompilation's configure where needed, check, then the overlays and sl_port.cmake
+  configure --out <dir> [--rewrite <pass>]...
+                             the decompilation's configure where needed, check, then the overlays and sl_port.cmake;
+                             with passes, the rewrite step writes the overlays
+  rewrite --out <dir> --pass <pass>... [--jobs <n>] [--check] <compile_commands.json>
+                             the build's step: each unit's overlay with every pass's edits, from libclang's parse;
+                             with --check, fail if a pass would edit or a diagnostic it removes is left
   check                      the pin, the decompilation untouched, and each edit against the lock
   lock [--repin]             locate each edit at the decompilation's HEAD and write port.lock
   update [<commit-ish>] [--dry-run] [--resolved <dir>]
@@ -38,7 +43,7 @@ import sys
 sys.dont_write_bytecode = True  # nothing written into sonarlib's tree, a port's submodule
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from slport import cwnames, overlay  # noqa: E402
+from slport import cwnames, overlay, rewrite  # noqa: E402
 from slport.census import census  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
@@ -57,16 +62,67 @@ READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers", "s
 
 
 def command_configure(port, args):
+    passes = args.rewrite or []
+    rewrite.check_passes(passes)
+    if passes:
+        rewrite.load()
     run_configure(port.manifest, port.decomp.root)
     check(port)
     out = os.path.abspath(args.out)
-    plan = overlay.plan(port.manifest, port.decomp, port.lock, out)
-    overlay.write(plan, out)
     sets = overlay.unit_sets(port.manifest, port.decomp)
-    text, include_dirs = overlay.cmake_text(port.manifest, port.decomp, port.lock, plan, sets, out)
+    if passes:
+        # The rewrite step writes every unit's file in tree/ as the build runs.
+        plan = overlay.Plan()
+        units = set(sets.units)
+        for unit in port.decomp.units:
+            if unit.name in units:
+                source = port.decomp.path(unit.source)
+                plan.overlays[source] = os.path.join(out, "tree", unit.source)
+    else:
+        plan = overlay.plan(port.manifest, port.decomp, port.lock, out)
+        overlay.write(plan, out)
+        rewrite.remove_outputs(out)
+    text, include_dirs = overlay.cmake_text(port.manifest, port.decomp, port.lock, plan, sets, out, passes)
     for root in port.manifest.include:
         os.makedirs(os.path.join(out, "tree", root), exist_ok=True)
     write_if_changed(os.path.join(out, "sl_port.cmake"), text.encode())
+
+
+def command_rewrite(port, args):
+    passes = list(dict.fromkeys(args.passes))
+    report = rewrite.run(port, args.out, passes, os.path.abspath(args.commands), args.jobs, args.check)
+    for name in passes:
+        result = report.results[name]
+        edits = sum(len(found) for found in result.edits.values())
+        files = sum(1 for found in result.edits.values() if found)
+        if args.check:
+            print(f"sl_port: rewrite --check {name}: {edits} edit{'' if edits == 1 else 's'} left in {files} "
+                  f"file{'' if files == 1 else 's'}, {len(result.left)} site{'' if len(result.left) == 1 else 's'} "
+                  f"reported")
+        else:
+            print(f"sl_port: rewrite {name}: {edits} edit{'' if edits == 1 else 's'} in {files} "
+                  f"file{'' if files == 1 else 's'}, {len(result.left)} site{'' if len(result.left) == 1 else 's'} "
+                  f"left; parsed {report.parsed} of {report.units} units")
+    if not args.check:
+        return
+    failures = []
+    for name in passes:
+        result = report.results[name]
+        lines = rewrite._Lines()
+        for path, found in sorted(result.edits.items()):
+            for begin, end, text in found:
+                failures.append(f"{rewrite._place(lines, path, begin, port.decomp, port.manifest)}: {name} would "
+                                f"edit: {text.decode(errors='replace')!r}")
+    for path, line, option, text in report.diagnostics:
+        failures.append(f"{path}:{line}: {text} [{option}]")
+    for failure in failures[:200]:
+        print(failure)
+    if len(failures) > 200:
+        print(f"... and {len(failures) - 200} more")
+    if failures:
+        raise Error(f"rewrite --check failed: {len(failures)} edit{'' if len(failures) == 1 else 's'} or "
+                    f"diagnostic{'' if len(failures) == 1 else 's'} left")
+    print("sl_port: rewrite --check passed")
 
 
 def command_check(port, args):
@@ -224,6 +280,13 @@ def main(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("configure")
     sub.add_argument("--out", required=True)
+    sub.add_argument("--rewrite", action="append", metavar="pass")
+    sub = commands.add_parser("rewrite")
+    sub.add_argument("--out", required=True)
+    sub.add_argument("--pass", dest="passes", action="append", required=True, metavar="pass")
+    sub.add_argument("--jobs", type=int, help="the parses at once (default: the host's processors, up to 8)")
+    sub.add_argument("--check", action="store_true")
+    sub.add_argument("commands", metavar="compile_commands.json")
     commands.add_parser("check")
     sub = commands.add_parser("lock")
     sub.add_argument("--repin", action="store_true")
@@ -259,8 +322,8 @@ def main(argv):
     sub.add_argument("--nm", help="nm (default: the build's CMAKE_NM)")
     sub.add_argument("--json", metavar="file", help="write the census as JSON")
     sub.add_argument("build", metavar="build_dir")
-    for name in ("configure", "check", "lock", "update", "new", "shadow", "show", "status", "headers", "libm", "sdk",
-                 "census"):
+    for name in ("configure", "rewrite", "check", "lock", "update", "new", "shadow", "show", "status", "headers",
+                 "libm", "sdk", "census"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:

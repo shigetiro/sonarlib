@@ -7,6 +7,21 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+### Added
+
+- Rewrite passes: `sl_port.py rewrite` writes every unit's file of a port's build with the overrides, the shadows and
+  each chosen pass's edits, reusing what it parsed before, and reports what each pass left. `sonar_port_read` takes
+  `REWRITE pass...` and adds the build step that runs it, the target `prefix_rewrite`. `--check` fails where a pass
+  would still edit. The passes need libclang's Python bindings.
+- The `host64` pass: on a host whose pointers are wider than 32 bits, it types each integer of the decompilation that
+  holds an address as the port's address type, so a port needs no edit for it and can leave the pass out for a 32-bit
+  target. `[rewrite.host64]` in `port.toml` names the address types and the files it leaves.
+
+### Changed
+
+- `sonar_decomp_add_units` compiles a decompilation's C units as `gnu17` on GCC and Clang, since newer compilers
+  default to C23, where `f()` means `f(void)`.
+
 ## [0.2.0] - 2026-11-25
 
 The first release, 0.2.0. Earlier development was not released.

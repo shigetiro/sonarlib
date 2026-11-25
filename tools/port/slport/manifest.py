@@ -21,6 +21,8 @@ _SCHEMA = {
     "gate": {"command": [str]},
     "sdk": {"units": [str], "later": [str]},
 }
+# [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
+_REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]}}
 _REQUIRED = {"port": ("name", "prefix"), "decomp": ("path", "config", "configure")}
 
 
@@ -42,6 +44,7 @@ class Manifest:
     gate: list = field(default_factory=list)
     sdk_units: list = field(default_factory=list)  # the SDK's units, by pattern, for sl_port.py sdk
     sdk_later: list = field(default_factory=list)  # the SDK's units whose functions the port defines later
+    rewrite: dict = field(default_factory=dict)  # a rewrite pass's name: its table in [rewrite]
 
     @property
     def decomp(self):
@@ -83,6 +86,24 @@ def load_manifest(root):
     except tomllib.TOMLDecodeError as error:
         raise Error(f"port.toml: {error}")
     values = {}
+    rewrite = {}
+    tables = data.pop("rewrite", {})
+    if not isinstance(tables, dict):
+        raise Error("port.toml: rewrite must be a table of passes' tables")
+    for name, entries in tables.items():
+        if name not in _REWRITE:
+            raise Error(f"port.toml: unknown rewrite pass [rewrite.{name}]")
+        if not isinstance(entries, dict):
+            raise Error(f"port.toml: rewrite.{name} must be a table")
+        for key, value in entries.items():
+            kind = _REWRITE[name].get(key)
+            if kind is None:
+                raise Error(f"port.toml: unknown key rewrite.{name}.{key}")
+            if kind is str and not isinstance(value, str):
+                raise Error(f"port.toml: rewrite.{name}.{key} must be a string")
+            if kind is not str:
+                value = _strings(value, f"rewrite.{name}.{key}")
+        rewrite[name] = dict(entries)
     for table, entries in data.items():
         if table not in _SCHEMA:
             raise Error(f"port.toml: unknown table [{table}]")
@@ -125,6 +146,7 @@ def load_manifest(root):
         gate=values.get("gate.command", []),
         sdk_units=values.get("sdk.units", []),
         sdk_later=values.get("sdk.later", []),
+        rewrite=rewrite,
     )
 
 

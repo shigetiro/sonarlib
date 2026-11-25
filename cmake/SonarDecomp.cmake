@@ -49,7 +49,8 @@ endfunction()
 # sonar_decomp_add_units(<target> PREFIX <prefix> ROOT <decomp root> UNITS <name>... [DROP_DEFINES <macro>...])
 #
 # Adds the units' sources to a target, read by sonar_decomp_read_units, each with its char signedness and its macros,
-# and without CMake's scan for C++20 modules, which decompiled code has none of.
+# and without CMake's scan for C++20 modules, which decompiled code has none of. C units compile as gnu17 on GCC and
+# Clang: decompiled C is older than C23, which made f() mean f(void).
 # A unit with <prefix>_UNIT_<name>_OVERLAY, which sonar_port_read sets, compiles that file in place of its source.
 # DROP_DEFINES leaves out macros that select the matching build, such as MUST_MATCH. Host contraction stays off whatever
 # the original did, so FP_CONTRACT is not applied. Units without a source, and assembly units, are an error: a port
@@ -100,10 +101,13 @@ function(sonar_decomp_add_units target)
             endif()
         endforeach()
         set(options "")
+        if(${key}_LANGUAGE STREQUAL "C" AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            list(APPEND options -std=gnu17)
+        endif()
         if(${key}_CHAR STREQUAL "SIGNED")
-            set(options ${signed_char})
+            list(APPEND options ${signed_char})
         elseif(${key}_CHAR STREQUAL "UNSIGNED")
-            set(options ${unsigned_char})
+            list(APPEND options ${unsigned_char})
         endif()
         foreach(macro IN LISTS undefines)
             list(APPEND options "-U${macro}")
@@ -116,4 +120,8 @@ function(sonar_decomp_add_units target)
         list(APPEND sources "${source}")
     endforeach()
     target_sources(${target} PRIVATE ${sources})
+    # A port's rewrite passes (SonarPort.cmake) write the units' files before any compiles.
+    if(TARGET ${arg_PREFIX}_rewrite)
+        add_dependencies(${target} ${arg_PREFIX}_rewrite)
+    endif()
 endfunction()

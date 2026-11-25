@@ -25,7 +25,7 @@ static void effect(void* user, float* const* channels, uint32_t channel_count, u
 }
 
 int sl_test_audio_c(void) {
-    sl_init_desc init = {.app_name = "audio-c", .flags = SL_INIT_NO_LOG_FILE};
+    sl_init_desc init = {SL_SIZE(sl_init_desc), .app_name = "audio-c", .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&init) != SL_OK)
         return 1;
     /* Values C can store in the enums, but C++ cannot. */

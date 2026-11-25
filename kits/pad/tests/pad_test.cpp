@@ -34,9 +34,10 @@ struct Rig {
     Rig() {
         sl_init_desc init{};
         init.log_level = SL_LOG_OFF;
+        backend.rumble = Rumble::record;
+        backend.user = &rumble;
         sl_input_desc desc{};
-        desc.backend.rumble = Rumble::record;
-        desc.backend.user = &rumble;
+        desc.backend = &backend;
         started = sl_init(&init) == SL_OK && sl_input_init(&desc) == SL_OK;
     }
     ~Rig() {
@@ -66,6 +67,7 @@ struct Rig {
     }
 
     Rumble rumble;
+    sl_input_backend backend{};
     bool started = false;
 };
 

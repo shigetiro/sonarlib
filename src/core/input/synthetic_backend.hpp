@@ -37,7 +37,7 @@ class SyntheticBackend {
     };
 
     // The backend to put in sl_input_desc; this object must outlive the module.
-    sl_input_backend backend();
+    const sl_input_backend* backend();
 
     // Script building, in time order. False when out of memory or the slot is out of range.
     [[nodiscard]] bool add(uint64_t time, uint32_t slot, sl_input_device_kind kind, uint32_t caps = 0,
@@ -79,6 +79,7 @@ class SyntheticBackend {
     sl_input_device devices_[max_slots] = {};
     RumbleCall calls_[max_rumble_calls] = {};
     uint32_t call_count_ = 0;
+    sl_input_backend backend_ = {};
 };
 
 } // namespace sonar::input

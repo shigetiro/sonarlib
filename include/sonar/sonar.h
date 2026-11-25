@@ -18,6 +18,7 @@ SL_EXTERN_C_BEGIN
 
 /* A zeroed field means its documented default. */
 typedef struct sl_init_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_init_desc); /* in C: SL_SIZE(sl_init_desc) */
     /* The allocator for every library allocation; NULL uses the system allocator. */
     const sl_allocator* allocator;
     /* Shown in logs and used for the user directory; NULL means "sonarlib". */

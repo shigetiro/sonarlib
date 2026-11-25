@@ -14,6 +14,7 @@
 
 #include <sonar/fs.h>
 #include <sonar/base/alloc.h>
+#include <sonar/base/sized.h>
 #include <sonar/dev/goldens.h>
 #include <sonar/dev/measure.h>
 #include <sonar/os.h>
@@ -55,8 +56,10 @@ sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version) {
         return SL_ERROR_VERSION_MISMATCH;
     }
     const sl_init_desc defaults{};
+    sl_init_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_init_desc, desc, &scratch) : &defaults;
     if (!desc)
-        desc = &defaults;
+        return SL_ERROR_INVALID_ARGUMENT;
     bool expected = false;
     if (!initialized.compare_exchange_strong(expected, true))
         return SL_ERROR_ALREADY_INITIALIZED;

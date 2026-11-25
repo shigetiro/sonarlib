@@ -42,7 +42,8 @@ sl_result Input::init(const sl_input_desc* desc) {
         return SL_ERROR_OUT_OF_MEMORY;
 
     port_count_ = port_count;
-    backend_ = d.backend;
+    if (d.backend)
+        backend_ = *d.backend;
     keyboard_port_ = static_cast<uint8_t>(d.keyboard_port);
     uint8_t profiles[SL_INPUT_MAX_PORTS] = {};
     for (uint32_t p = 0; p < port_count; ++p) {

@@ -32,7 +32,7 @@ static int read_nothing(void* user, uint64_t offset, void* buffer, size_t size) 
 }
 
 int main(void) {
-    sl_init_desc init = {0};
+    sl_init_desc init = {SL_SIZE(sl_init_desc)};
     init.app_name = "package-test";
     init.log_level = SL_LOG_ERROR;
     init.flags = SL_INIT_NO_LOG_FILE;

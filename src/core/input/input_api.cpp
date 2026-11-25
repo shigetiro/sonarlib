@@ -18,6 +18,7 @@
 
 #include <sonar/dev/input_script.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 
@@ -416,10 +417,19 @@ sl_result sl_input_init(const sl_input_desc* desc) {
     std::lock_guard lock(s.lifetime);
     if (s.instance.load())
         return SL_ERROR_ALREADY_INITIALIZED;
+    sl_input_desc scratch;
+    const sl_input_desc defaults{};
+    desc = desc ? SL_SIZED_READ(sl_input_desc, desc, &scratch) : &defaults;
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_input_desc d = *desc;
     // No rumble backend named: the window system's gamepads.
-    sl_input_desc d = desc ? *desc : sl_input_desc{};
-    if (!d.backend.rumble)
-        d.backend = window_input_backend();
+    sl_input_backend backend_scratch;
+    if (d.backend && !(d.backend = SL_SIZED_READ(sl_input_backend, d.backend, &backend_scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_input_backend window_backend = window_input_backend();
+    if (!d.backend || !d.backend->rumble)
+        d.backend = &window_backend;
     Input* input = mem_new<Input>();
     if (!input)
         return SL_ERROR_OUT_OF_MEMORY;
@@ -444,7 +454,10 @@ int sl_input_is_initialized(void) {
 
 sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t time_ns) {
     Use input;
-    return input ? input->device_add(desc, time_ns) : sl_input_device{0};
+    sl_input_device_desc scratch;
+    if (!input || !desc || !(desc = SL_SIZED_READ(sl_input_device_desc, desc, &scratch)))
+        return sl_input_device{0};
+    return input->device_add(desc, time_ns);
 }
 
 sl_result sl_input_device_remove(sl_input_device device, uint64_t time_ns) {
@@ -567,6 +580,9 @@ sl_result sl_input_record_start(const sl_input_record_desc* desc) {
     Use input;
     if (!input)
         return SL_ERROR_NOT_INITIALIZED;
+    sl_input_record_desc scratch;
+    if (desc)
+        desc = SL_SIZED_READ(sl_input_record_desc, desc, &scratch);
     if (!desc || !desc->write || (desc->port_data_size != 0 && !desc->port_data))
         return SL_ERROR_INVALID_ARGUMENT;
     ByteBuffer block;
@@ -587,36 +603,39 @@ sl_input_record_state sl_input_record_get_state(void) {
 }
 
 sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out) {
-    if (!out)
+    if (!out || !SL_SIZED_CHECK(sl_input_replay_info, out))
         return SL_ERROR_INVALID_ARGUMENT;
-    *out = sl_input_replay_info{};
+    sl_input_replay_info value{};
     input::RecordHead head;
-    if (const sl_result result = input::read_head(data, size, head); result != SL_OK)
+    if (const sl_result result = input::read_head(data, size, head); result != SL_OK) {
+        SL_SIZED_WRITE(sl_input_replay_info, out, value);
         return result;
+    }
     const input::RecordStart& start = head.start;
-    out->version = head.version;
-    out->port_count = head.port_count;
+    value.version = head.version;
+    value.port_count = head.port_count;
     if (start.has_program) {
-        out->has_program = 1;
-        out->library_version = start.library_version;
-        copy_name(out->app, start.app);
-        copy_name(out->port_version, start.port_version);
-        copy_name(out->package_version, start.package_version);
-        std::memcpy(out->build_id, start.build_id.data(), start.build_id.size());
-        out->build_id_size = static_cast<uint32_t>(start.build_id.size());
+        value.has_program = 1;
+        value.library_version = start.library_version;
+        copy_name(value.app, start.app);
+        copy_name(value.port_version, start.port_version);
+        copy_name(value.package_version, start.package_version);
+        std::memcpy(value.build_id, start.build_id.data(), start.build_id.size());
+        value.build_id_size = static_cast<uint32_t>(start.build_id.size());
     }
     if (start.has_calendar) {
-        out->has_calendar = 1;
-        out->calendar = start.calendar;
+        value.has_calendar = 1;
+        value.calendar = start.calendar;
     }
     if (start.has_port) {
-        out->port_data = start.port.data();
-        out->port_data_size = start.port.size();
+        value.port_data = start.port.data();
+        value.port_data_size = start.port.size();
     }
     if (start.has_saves) {
-        out->has_saves = 1;
-        out->save_count = static_cast<uint32_t>(start.save_count);
+        value.has_saves = 1;
+        value.save_count = static_cast<uint32_t>(start.save_count);
     }
+    SL_SIZED_WRITE(sl_input_replay_info, out, value);
     return SL_OK;
 }
 

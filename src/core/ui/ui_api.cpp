@@ -9,6 +9,7 @@
 #include "ui/ui.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
 
 #include <atomic>
 #include <mutex>
@@ -166,6 +167,10 @@ sl_result sl_ui_init(const sl_ui_desc* desc) {
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
     const sl_ui_desc defaults{};
+    sl_ui_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_desc, desc, &scratch) : &defaults;
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
     State& s = state();
     std::lock_guard lock(s.lifetime);
     if (s.instance.load())
@@ -173,7 +178,7 @@ sl_result sl_ui_init(const sl_ui_desc* desc) {
     Overlay* overlay = mem_new<Overlay>();
     if (!overlay)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = overlay->init(desc ? *desc : defaults);
+    const sl_result result = overlay->init(*desc);
     if (result != SL_OK) {
         mem_delete(overlay);
         return result;
@@ -221,6 +226,8 @@ sl_result sl_ui_frame(const sl_ui_frame_desc* desc) {
     Use u;
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_frame_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_frame_desc, desc, &scratch) : nullptr;
     if (!desc)
         return SL_ERROR_INVALID_ARGUMENT;
     sl_ui_frame_desc d = *desc;
@@ -252,6 +259,8 @@ sl_result sl_ui_add_page(const sl_ui_page_desc* desc, sl_ui_page* out) {
     Use u;
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_page_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_page_desc, desc, &scratch) : nullptr;
     return desc ? u->add_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
 }
 
@@ -302,13 +311,20 @@ sl_result sl_ui_set_stylesheet(const char* rcss) {
 
 sl_result sl_ui_open(const sl_ui_open_desc* desc) {
     Use u;
-    return u ? u->open(desc) : SL_ERROR_NOT_INITIALIZED;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_open_desc scratch;
+    if (desc && !(desc = SL_SIZED_READ(sl_ui_open_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return u->open(desc);
 }
 
 sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* out) {
     Use u;
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_markup_page_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_markup_page_desc, desc, &scratch) : nullptr;
     return desc ? u->add_markup_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
 }
 

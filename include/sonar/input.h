@@ -366,6 +366,7 @@ typedef enum sl_input_key {
 #define SL_INPUT_DEVICE_CAN_RUMBLE 0x1u
 
 typedef struct sl_input_device_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_device_desc); /* in C: SL_SIZE(sl_input_device_desc) */
     sl_input_device_kind kind; /* required */
     uint32_t caps;             /* SL_INPUT_DEVICE_* */
     uint64_t backend_id;       /* the backend's own id for the device, handed back to it in callbacks */
@@ -392,6 +393,7 @@ typedef struct sl_input_event {
 
 /* What the module asks of the backend. Called on the main thread, from sl_input_update and sl_input_shutdown. */
 typedef struct sl_input_backend {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_backend); /* in C: SL_SIZE(sl_input_backend) */
     /* Sets a rumbling device's motor: intensity 0 stops it, 1 is full strength. hard_stop is nonzero when the
        game asked for a hard stop (the motor brakes) rather than a stop (it coasts). NULL: the window system's
        gamepads (window.h), and nowhere while it is stopped. */
@@ -401,11 +403,12 @@ typedef struct sl_input_backend {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_input_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_desc); /* in C: SL_SIZE(sl_input_desc) */
     uint32_t port_count;      /* 1 to SL_INPUT_MAX_PORTS; 0: 4 */
     sl_input_profile profile; /* every port's profile; 0: GameCube */
     uint32_t event_capacity;  /* profile events in flight from the main side to the game side; 0: 4096 */
     uint32_t keyboard_port;   /* the port keyboards and mice join; 0: port 0; SL_INPUT_PORT_NONE: none */
-    sl_input_backend backend;
+    const sl_input_backend* backend; /* copied by sl_input_init; NULL: the window system's gamepads */
 } sl_input_desc;
 
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
@@ -520,6 +523,7 @@ SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command)
    The format is SLIR version 2 (src/core/input/replay.hpp); `sl-replay show` prints a recording. */
 
 typedef struct sl_input_record_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_record_desc); /* in C: SL_SIZE(sl_input_record_desc) */
     /* Receives the recording's bytes in order; returns nonzero on success. Called on the game side, and from the
        runtime's tick boundary, which holds input's lock: it must not call input. Required. */
     int (*write)(void* user, const void* data, size_t size);
@@ -558,6 +562,7 @@ SL_API sl_input_record_state sl_input_record_get_state(void);
 
 /* What a recording says about its start, from its bytes alone. */
 typedef struct sl_input_replay_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_replay_info); /* in C: SL_SIZE(sl_input_replay_info) */
     uint32_t version;
     uint32_t port_count;
     int32_t has_program;                 /* the fields to build_id_size are zero without */

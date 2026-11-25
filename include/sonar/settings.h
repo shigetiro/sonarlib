@@ -84,6 +84,7 @@ typedef enum sl_setting_cost {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_setting_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_setting_desc); /* in C: SL_SIZE(sl_setting_desc) */
     const char* key;      /* required */
     sl_setting_type type; /* required */
     sl_setting_apply apply;
@@ -137,6 +138,7 @@ SL_API sl_setting sl_settings_at(uint32_t index);
 
 /* A registered setting's descriptor as registered, and the state of its value. */
 typedef struct sl_setting_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_setting_info); /* in C: SL_SIZE(sl_setting_info) */
     /* Valid until sl_shutdown. label and help are "" when the descriptor gave none. */
     const char* key;
     const char* label;

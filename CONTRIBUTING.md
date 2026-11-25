@@ -61,6 +61,12 @@ The public API is C, in `include/sonar/` and each module's `include/sonar/` dire
   is a pointer to an opaque struct.
 - **Descriptors.** Creation takes a descriptor struct, filled with designated initializers. A zeroed field means the
   documented default.
+- **Sized structs.** A struct that may gain fields starts with `uint32_t struct_size SL_SIZE_INIT(T)`. A C caller sets
+  it with `SL_SIZE(T)` in its initializer, `sl_window_desc desc = {SL_SIZE(sl_window_desc), .width = 640};`, and in
+  C++ it starts at the struct's size. Fields are only ever added at the end. The library reads a struct from an older caller over zeros, so the new fields take their
+  defaults, and writes only as much of an output struct as the caller's size holds. It refuses a struct_size it does
+  not know with `SL_ERROR_INVALID_ARGUMENT` and a log that names the type. A struct without the field is frozen, such
+  as a handle, a vector or an array element, and says so; a growable struct embedded in another is a pointer.
 - **Errors.** A function returns `sl_result` or a handle. Nothing throws across the API. A programming error asserts in
   debug builds and logs in release builds.
 - **Threads.** Each function's comment says which threads may call it: any thread, the game thread or the main thread.

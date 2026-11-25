@@ -251,7 +251,8 @@ class Builder {
         view.reset(port_count_, profiles);
         if (!writer_.init())
             return fail("out of memory");
-        writer_.start({&append, &out_.bytes, nullptr, 0, {}}, port_count_, view, view, 0);
+        writer_.start({.write = &append, .user = &out_.bytes, .port_data = nullptr, .port_data_size = 0, .saves = {}},
+                      port_count_, view, view, 0);
         return true;
     }
 

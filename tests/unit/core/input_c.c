@@ -5,14 +5,14 @@
 int sl_test_input_c(void);
 
 int sl_test_input_c(void) {
-    sl_input_desc desc = {.port_count = 2, .keyboard_port = SL_INPUT_PORT_NONE};
+    sl_input_desc desc = {SL_SIZE(sl_input_desc), .port_count = 2, .keyboard_port = SL_INPUT_PORT_NONE};
     if (sl_input_init(&desc) != SL_ERROR_NOT_INITIALIZED || sl_input_is_initialized())
         return 4;
-    sl_init_desc init = {.app_name = "input-c", .log_level = SL_LOG_WARN};
+    sl_init_desc init = {SL_SIZE(sl_init_desc), .app_name = "input-c", .log_level = SL_LOG_WARN};
     if (sl_init(&init) != SL_OK)
         return 1;
     /* An unknown profile: a value C can store in the enum, but C++ cannot. */
-    sl_input_desc unknown = {.profile = (sl_input_profile)77};
+    sl_input_desc unknown = {SL_SIZE(sl_input_desc), .profile = (sl_input_profile)77};
     if (sl_input_init(&unknown) != SL_ERROR_INVALID_ARGUMENT || sl_input_is_initialized()) {
         sl_shutdown();
         return 3;
@@ -21,7 +21,7 @@ int sl_test_input_c(void) {
         sl_shutdown();
         return 1;
     }
-    sl_input_device_desc device_desc = {.kind = SL_INPUT_DEVICE_GAMEPAD, .backend_id = 7, .persistent_id = 7};
+    sl_input_device_desc device_desc = {SL_SIZE(sl_input_device_desc), .kind = SL_INPUT_DEVICE_GAMEPAD, .backend_id = 7, .persistent_id = 7};
     sl_input_device pad = sl_input_device_add(&device_desc, 0);
     sl_input_event press = {
         .time_ns = 5, .type = SL_INPUT_EVENT_GAMEPAD_BUTTON, .code = SL_INPUT_GAMEPAD_SOUTH, .value = 1};

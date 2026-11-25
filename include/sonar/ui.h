@@ -59,6 +59,7 @@ typedef struct sl_ui_page {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_ui_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_desc); /* in C: SL_SIZE(sl_ui_desc) */
     uint32_t toggle_key; /* USB HID usage; 0 means SL_UI_DEFAULT_TOGGLE_KEY */
     uint32_t flags;      /* SL_UI_* */
 } sl_ui_desc;
@@ -82,6 +83,7 @@ SL_API int sl_ui_is_visible(void);
 
 /* A zeroed field means its documented default. */
 typedef struct sl_ui_frame_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_frame_desc); /* in C: SL_SIZE(sl_ui_frame_desc) */
     float delta_seconds; /* since the last sl_ui_frame; 0 or less means 1/60 */
     /* The viewport, in the units mouse positions use: the window's screen coordinates. 0 means the window's size
        (sl_window_info.width and height), and is an error without a window. */
@@ -151,6 +153,7 @@ typedef struct sl_ui_item {
 } sl_ui_item;
 
 typedef struct sl_ui_page_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_page_desc); /* in C: SL_SIZE(sl_ui_page_desc) */
     const char* title; /* required: the page's name on the rail, at most SL_UI_TITLE_SIZE - 1 bytes */
     const sl_ui_item* items;
     uint32_t item_count; /* at most SL_UI_MAX_PAGE_ITEMS */
@@ -229,6 +232,7 @@ SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
 
 /* A zeroed field means its documented default. */
 typedef struct sl_ui_open_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_open_desc); /* in C: SL_SIZE(sl_ui_open_desc) */
     sl_ui_page page;         /* the page shown first; zero: the first listed, or the page shown last */
     uint32_t flags;          /* SL_UI_OPEN_* */
     const sl_ui_page* pages; /* COMPACT: the pages, in this order; NULL: the port's own, in the rail's order */
@@ -247,6 +251,7 @@ SL_API sl_result sl_ui_open(const sl_ui_open_desc* desc);
 typedef struct sl_ui_writer sl_ui_writer;
 
 typedef struct sl_ui_markup_page_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_markup_page_desc);   /* in C: SL_SIZE(sl_ui_markup_page_desc) */
     const char* title;                                           /* required, at most SL_UI_TITLE_SIZE - 1 bytes */
     const char* lede;                                            /* the line under the title; NULL: none */
     void (*write)(void* user, sl_ui_writer* writer);             /* required */

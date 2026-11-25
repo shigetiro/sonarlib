@@ -10,6 +10,7 @@
 #include <gpu/types.hpp>
 #include <platform/platform.hpp>
 
+#include <sonar/base/sized.h>
 #include <sonar/dev/input_script.h>
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
@@ -850,23 +851,24 @@ uint32_t WindowSystem::display_list(sl_display* out, uint32_t capacity) const {
 }
 
 sl_result WindowSystem::display_info(sl_display display, sl_display_info* out) const {
-    if (!out)
+    if (!out || !SL_SIZED_CHECK(sl_display_info, out))
         return SL_ERROR_INVALID_ARGUMENT;
     platform::DisplayInfo info;
     if (!platform::display_info(display.id, &info))
         return SL_ERROR_NOT_FOUND;
-    *out = sl_display_info{};
-    static_assert(sizeof(out->name) == sizeof(info.name));
-    std::memcpy(out->name, info.name, sizeof(out->name));
-    out->x = info.x;
-    out->y = info.y;
-    out->width = info.width;
-    out->height = info.height;
-    out->pixel_width = info.pixel_width;
-    out->pixel_height = info.pixel_height;
-    out->refresh_rate = info.refresh;
-    out->content_scale = info.content_scale;
-    out->vrr = static_cast<sl_display_vrr>(info.vrr);
+    sl_display_info value{};
+    static_assert(sizeof(value.name) == sizeof(info.name));
+    std::memcpy(value.name, info.name, sizeof(value.name));
+    value.x = info.x;
+    value.y = info.y;
+    value.width = info.width;
+    value.height = info.height;
+    value.pixel_width = info.pixel_width;
+    value.pixel_height = info.pixel_height;
+    value.refresh_rate = info.refresh;
+    value.content_scale = info.content_scale;
+    value.vrr = static_cast<sl_display_vrr>(info.vrr);
+    SL_SIZED_WRITE(sl_display_info, out, value);
     return SL_OK;
 }
 
@@ -1001,7 +1003,7 @@ void WindowSystem::fullscreen_taken(sl_window_mode mode) {
 
 sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     const Window* w = windows_.get(window);
-    if (!w || !out)
+    if (!w || !out || !SL_SIZED_CHECK(sl_window_info, out))
         return SL_ERROR_INVALID_ARGUMENT;
     platform::WindowState state{};
     if (w->is_virtual) {
@@ -1013,22 +1015,23 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     } else if (!platform::window_state(w->id, &state)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    *out = sl_window_info{};
-    out->width = state.width;
-    out->height = state.height;
-    out->pixel_width = state.pixel_width;
-    out->pixel_height = state.pixel_height;
-    out->pixel_density = state.pixel_density;
-    out->mode = from_platform(state.mode);
-    out->display = sl_display{w->display};
-    out->refresh_rate = w->refresh;
-    out->vrr = w->vrr;
-    out->pacing = w->pacing;
-    out->frame_limit = w->pacer.plan().limit;
-    out->focused = state.focused ? 1 : 0;
-    out->minimized = state.minimized ? 1 : 0;
-    out->close_requested = w->close_requested ? 1 : 0;
-    out->present_wait = w->swap == Pacer::swap_fifo ? 1 : 0;
+    sl_window_info value{};
+    value.width = state.width;
+    value.height = state.height;
+    value.pixel_width = state.pixel_width;
+    value.pixel_height = state.pixel_height;
+    value.pixel_density = state.pixel_density;
+    value.mode = from_platform(state.mode);
+    value.display = sl_display{w->display};
+    value.refresh_rate = w->refresh;
+    value.vrr = w->vrr;
+    value.pacing = w->pacing;
+    value.frame_limit = w->pacer.plan().limit;
+    value.focused = state.focused ? 1 : 0;
+    value.minimized = state.minimized ? 1 : 0;
+    value.close_requested = w->close_requested ? 1 : 0;
+    value.present_wait = w->swap == Pacer::swap_fifo ? 1 : 0;
+    SL_SIZED_WRITE(sl_window_info, out, value);
     return SL_OK;
 }
 

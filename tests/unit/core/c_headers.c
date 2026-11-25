@@ -21,19 +21,21 @@ int sl_test_c_headers(void);
 SL_DEPRECATED("not for use") int sl_test_deprecated(void);
 
 int sl_test_c_headers(void) {
-    sl_init_desc desc = {
-        .app_name = "c-test", .log_level = SL_LOG_WARN, .port_version = "1.0", .flags = SL_INIT_NO_LOG_FILE};
+    sl_init_desc desc = {SL_SIZE(sl_init_desc), .app_name = "c-test", .log_level = SL_LOG_WARN, .port_version = "1.0",
+                         .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&desc) != SL_OK)
         return 1;
     unsigned char bytes[4];
     sl_store_be32(bytes, 0x01020304u);
     sl_setting missing = sl_settings_find("sonar.none.such");
     const sl_setting_cost cost = sl_settings_get_cost(missing, 0);
-    sl_setting_desc look = {.unit = "%", .zero_label = "Off", .gpu_cost = SL_SETTING_COST_LIGHT};
+    sl_setting_desc look = {SL_SIZE(sl_setting_desc), .unit = "%", .zero_label = "Off",
+                            .gpu_cost = SL_SETTING_COST_LIGHT};
     sl_log_flush();
     size_t length = 0;
     const int no_file = sl_log_file_path(NULL, 0, &length) == SL_ERROR_NOT_FOUND;
-    sl_window_desc window = {.title = "c-test", .pacing = SL_WINDOW_PACING_LIMITER, .frame_limit = {60, 1}};
+    sl_window_desc window = {SL_SIZE(sl_window_desc), .title = "c-test", .pacing = SL_WINDOW_PACING_LIMITER,
+                             .frame_limit = {60, 1}};
     sl_goldens_key key = {.name = "frame", .value = 1};
     sl_goldens_rect shown = {.x = 0, .y = 0, .width = 640, .height = 480};
     int ok = missing.id == 0 && cost == SL_SETTING_COST_UNKNOWN && sl_settings_get_unit(missing) == NULL &&

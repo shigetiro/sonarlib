@@ -16,6 +16,7 @@
 #include "runtime/settings.hpp"
 #include "runtime/window.hpp"
 
+#include <sonar/base/sized.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
@@ -240,7 +241,12 @@ void stop_driver(State& s) {
 }
 
 sl_tick_info to_info(const Runtime::Tick& tick) {
-    return {tick.index, tick.sim_ns, tick.elapsed_ns, tick.wall_ns, tick.rate, tick.dropped};
+    return {.index = tick.index,
+            .sim_time_ns = tick.sim_ns,
+            .elapsed_ns = tick.elapsed_ns,
+            .deadline_ns = tick.wall_ns,
+            .rate = tick.rate,
+            .dropped = tick.dropped};
 }
 
 bool open_os_objects(State& s) {
@@ -427,8 +433,10 @@ extern "C" {
 
 sl_result sl_runtime_start(const sl_runtime_desc* desc) {
     const sl_runtime_desc defaults{};
+    sl_runtime_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_runtime_desc, desc, &scratch) : &defaults;
     if (!desc)
-        desc = &defaults;
+        return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_is_initialized())
         return SL_ERROR_NOT_INITIALIZED;
     State& s = state();
@@ -500,10 +508,14 @@ uint64_t sl_runtime_time_ns(void) { return state().runtime.running() ? state().r
 sl_result sl_tick_wait(sl_tick_info* info) {
     if (in_interrupt() || t_in_loop)
         return SL_ERROR_UNSUPPORTED;
+    if (info && !SL_SIZED_CHECK(sl_tick_info, info))
+        return SL_ERROR_INVALID_ARGUMENT;
     Runtime::Tick tick;
     const sl_result result = state().runtime.wait_tick(&tick);
-    if (result == SL_OK && info)
-        *info = to_info(tick);
+    if (result == SL_OK && info) {
+        const sl_tick_info value = to_info(tick);
+        SL_SIZED_WRITE(sl_tick_info, info, value);
+    }
     return result;
 }
 
@@ -579,6 +591,9 @@ sl_result sl_runtime_run(const sl_loop_desc* desc) {
     State& s = state();
     if (!s.runtime.running())
         return SL_ERROR_NOT_INITIALIZED;
+    sl_loop_desc scratch;
+    if (desc)
+        desc = SL_SIZED_READ(sl_loop_desc, desc, &scratch);
     if (!desc || !desc->tick)
         return SL_ERROR_INVALID_ARGUMENT;
     if (desc->present && !desc->uncapped && !(desc->present_rate.num == 0 && desc->present_rate.den == 0) &&
@@ -589,7 +604,7 @@ sl_result sl_runtime_run(const sl_loop_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     // A window paces on the host clock, and it is the only pacing the loop has.
     if (desc->window.id) {
-        sl_window_info info;
+        sl_window_info info{};
         if (!desc->present || desc->uncapped || desc->present_rate.num || desc->present_rate.den || s.deterministic ||
             sl_window_get_info(desc->window, &info) != SL_OK)
             return SL_ERROR_INVALID_ARGUMENT;

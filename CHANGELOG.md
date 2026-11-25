@@ -23,6 +23,14 @@ The first release, 0.2.0. Earlier development was not released.
   the keypad and the modifiers, where only the keys of the default bindings were named. Device scripts take each
   key by its name, such as `f1` or `kp-enter`, and `SL_UI_DEFAULT_TOGGLE_KEY` is `SL_INPUT_KEY_F1`.
 - The installed package installs the Dolphin SDK kit's headers and `sonar/version.h`.
+- `SL_SIZE(T)` and a `struct_size` field first in each struct that may grow, so later versions can add fields without
+  breaking callers built against older headers. The library refuses a struct whose `struct_size` it does not know with
+  `SL_ERROR_INVALID_ARGUMENT`. C callers add `SL_SIZE(T)` first in every initializer of these structs, including
+  outputs: `sl_window_info info = {SL_SIZE(sl_window_info)};`. A struct zeroed with `memset` or `{0}` is refused. In
+  C++ the field starts at the struct's size, so `T x{}` and designated initializers need no change. The sized structs so far
+  are `sl_init_desc`, `sl_runtime_desc`, `sl_tick_info`, `sl_loop_desc`, `sl_window_init_desc`, `sl_window_desc`,
+  `sl_window_info`, `sl_display_info`, `sl_setting_desc`, `sl_setting_info`, the `sl_ui_*_desc` structs,
+  `sl_input_desc`, `sl_input_backend`, `sl_input_device_desc`, `sl_input_record_desc` and `sl_input_replay_info`.
 
 ### Changed
 
@@ -51,6 +59,9 @@ The first release, 0.2.0. Earlier development was not released.
     `sonar/dev/gx_dff.h`.
 - `sonar/render.h` is split into `sonar/render/device.h`, `combiner.h`, `resources.h`, `frame.h` and `present.h`, and
   includes them all. It no longer includes `sonar/sonar.h`: a caller that uses `sl_init` includes it.
+- `sl_input_desc.backend` is a pointer, `const sl_input_backend*`, copied by `sl_input_init`; NULL still means the
+  window system's gamepads. `desc.backend.rumble = f` becomes a `sl_input_backend` of the caller's with
+  `desc.backend = &backend`.
 - `sl_render_present` takes the alpha alone: `sl_render_present(alpha, NULL)` becomes `sl_render_present(alpha)`. The
   blended frame it resolves is the development call `sl_render_present_resolved` (`sonar/dev/render.h`).
 - `sl_frame_label` moved from `sonar/dev/render_capture.h` to `sonar/render/frame.h`.

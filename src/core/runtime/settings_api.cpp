@@ -5,6 +5,7 @@
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/config.h>
+#include <sonar/base/sized.h>
 #include <sonar/fs.h>
 
 #include <atomic>
@@ -270,6 +271,9 @@ extern "C" {
 sl_result sl_settings_register(const sl_setting_desc* desc, sl_setting* out) {
     if (out)
         *out = {};
+    sl_setting_desc scratch;
+    if (desc)
+        desc = SL_SIZED_READ(sl_setting_desc, desc, &scratch);
     if (!desc || !out)
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sl_is_initialized())
@@ -305,14 +309,18 @@ sl_setting sl_settings_at(uint32_t index) {
 }
 
 sl_result sl_settings_get_info(sl_setting setting, sl_setting_info* info) {
-    if (info)
-        *info = {};
-    if (!info)
+    if (!info || !SL_SIZED_CHECK(sl_setting_info, info))
         return SL_ERROR_INVALID_ARGUMENT;
-    if (!sl_is_initialized())
-        return SL_ERROR_NOT_INITIALIZED;
-    std::lock_guard lock(state().mutex);
-    return state().settings.info(setting.id, *info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+    sl_setting_info value{};
+    sl_result result = SL_ERROR_NOT_INITIALIZED;
+    if (sl_is_initialized()) {
+        std::lock_guard lock(state().mutex);
+        result = state().settings.info(setting.id, value) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (result != SL_OK)
+        value = {};
+    SL_SIZED_WRITE(sl_setting_info, info, value);
+    return result;
 }
 
 const char* sl_settings_get_choice_name(sl_setting setting, uint32_t index) {

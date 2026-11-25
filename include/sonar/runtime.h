@@ -67,6 +67,7 @@ typedef enum sl_tick_mode {
 } sl_tick_mode;
 
 typedef struct sl_runtime_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_runtime_desc); /* in C: SL_SIZE(sl_runtime_desc) */
     /* Ticks per second; zero means the video rate. */
     sl_rate tick_rate;
     /* Retraces per second; zero means 60000/1001 (NTSC). sl_rate{50, 1} for PAL. */
@@ -81,6 +82,7 @@ typedef struct sl_runtime_desc {
 } sl_runtime_desc;
 
 typedef struct sl_tick_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_tick_info); /* in C: SL_SIZE(sl_tick_info) */
     uint64_t index;       /* counting from 0 */
     uint64_t sim_time_ns; /* the tick's start in simulation time, which excludes paused and dropped time */
     uint64_t elapsed_ns;  /* simulation time since the previous tick's start; 0 for tick 0 */
@@ -156,6 +158,7 @@ SL_API uint64_t sl_tick_next_deadline_ns(void);
 /* ---- Callback mode ------------------------------------------------------------------------------------------- */
 
 typedef struct sl_loop_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_loop_desc); /* in C: SL_SIZE(sl_loop_desc) */
     /* One tick of simulation; info is the tick just begun, its boundary's work done. Required. */
     void (*tick)(void* user, const sl_tick_info* info);
     /* One image at present_ns, between the previous and current tick at alpha. NULL: nothing is presented. */

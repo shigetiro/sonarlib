@@ -3,6 +3,7 @@
 // pointer holds the instance.
 #include "runtime/window.hpp"
 
+#include <sonar/base/sized.h>
 #include <sonar/dev/window.h>
 #include <sonar/base/memory.hpp>
 
@@ -33,7 +34,7 @@ void window_shutdown() {
     mem_delete(windows);
 }
 
-sl_input_backend window_input_backend() { return {rumble, nullptr}; }
+sl_input_backend window_input_backend() { return {.rumble = rumble, .user = nullptr}; }
 
 } // namespace sonar
 
@@ -48,10 +49,15 @@ sl_result sl_window_init(const sl_window_init_desc* desc) {
         return SL_ERROR_NOT_INITIALIZED;
     if (g_windows)
         return SL_ERROR_ALREADY_INITIALIZED;
+    sl_window_init_desc scratch;
+    const sl_window_init_desc defaults{};
+    desc = desc ? SL_SIZED_READ(sl_window_init_desc, desc, &scratch) : &defaults;
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
     WindowSystem* windows = mem_new<WindowSystem>();
     if (!windows)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = windows->init(desc ? *desc : sl_window_init_desc{});
+    const sl_result result = windows->init(*desc);
     if (result != SL_OK) {
         mem_delete(windows);
         return result;
@@ -77,7 +83,12 @@ sl_result sl_display_get_info(sl_display display, sl_display_info* out) {
 // ---- Windows --------------------------------------------------------------------------------------------------------
 
 sl_window sl_window_create(const sl_window_desc* desc) {
-    return g_windows ? g_windows->create(desc ? *desc : sl_window_desc{}) : sl_window{0};
+    if (!g_windows)
+        return sl_window{0};
+    sl_window_desc scratch;
+    const sl_window_desc defaults{};
+    desc = desc ? SL_SIZED_READ(sl_window_desc, desc, &scratch) : &defaults;
+    return desc ? g_windows->create(*desc) : sl_window{0};
 }
 
 void sl_window_destroy(sl_window window) {

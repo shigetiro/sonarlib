@@ -14,7 +14,8 @@ int sl_test_render_c(void);
 int sl_test_render_c(void) {
     if (sl_render_init(NULL) != SL_ERROR_NOT_INITIALIZED || sl_render_is_initialized())
         return 4;
-    sl_init_desc init = {.app_name = "render-c", .log_level = SL_LOG_WARN, .flags = SL_INIT_NO_LOG_FILE};
+    sl_init_desc init = {SL_SIZE(sl_init_desc), .app_name = "render-c", .log_level = SL_LOG_WARN,
+                         .flags = SL_INIT_NO_LOG_FILE};
     if (sl_init(&init) != SL_OK)
         return 1;
     /* A sink C can store in the enum, but C++ cannot. */

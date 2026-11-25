@@ -243,7 +243,8 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     s.connected = 1;
     CHECK_EQ(sl_input_read(0, SL_INPUT_VIEW_TICK, &s), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(s.connected, uint8_t{0});
-    const sl_input_device_desc gamepad{SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 77, 0};
+    const sl_input_device_desc gamepad{
+        .kind = SL_INPUT_DEVICE_GAMEPAD, .caps = SL_INPUT_DEVICE_CAN_RUMBLE, .backend_id = 77, .persistent_id = 0};
     CHECK_EQ(sl_input_device_add(&gamepad, 0).id, 0u);
     CHECK_EQ(sl_input_device_get_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
     CHECK_EQ(sl_input_port_count(), 0u);
@@ -381,7 +382,8 @@ TEST_CASE("shutdown waits for calls on other threads") {
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
-    const sl_input_device_desc keyboard{SL_INPUT_DEVICE_KEYBOARD, 0, 1, 0};
+    const sl_input_device_desc keyboard{
+        .kind = SL_INPUT_DEVICE_KEYBOARD, .caps = 0, .backend_id = 1, .persistent_id = 0};
     const sl_input_device kb = sl_input_device_add(&keyboard, 0);
     REQUIRE(kb.id != 0);
     std::atomic<uint64_t> reads{0};
@@ -637,7 +639,8 @@ TEST_CASE("a script refuses what it can't place") {
     sl_shutdown();
     REQUIRE_EQ(sl_init(&init), SL_OK);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
-    const sl_input_device_desc pad_desc{SL_INPUT_DEVICE_GAMEPAD, 0, 1, 0};
+    const sl_input_device_desc pad_desc{
+        .kind = SL_INPUT_DEVICE_GAMEPAD, .caps = 0, .backend_id = 1, .persistent_id = 0};
     const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
     REQUIRE(pad.id != 0);
     CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_BUSY);
@@ -1125,7 +1128,9 @@ struct Sink {
                 return 0;
         return 1;
     }
-    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0, {}}; }
+    sl_input_record_desc desc() {
+        return {.write = &Sink::write, .user = this, .port_data = nullptr, .port_data_size = 0, .saves = {}};
+    }
 };
 
 } // namespace
@@ -1724,17 +1729,18 @@ TEST_CASE("steady state does not allocate") {
     const sl_input_device kb = rig.add(0, SL_INPUT_DEVICE_KEYBOARD);
     static uint8_t buffer[1 << 16];
     static size_t used = 0;
-    const sl_input_record_desc record{[](void*, const void* data, size_t size) {
-                                          if (used + size > sizeof buffer)
-                                              return 0;
-                                          std::memcpy(buffer + used, data, size);
-                                          used += size;
-                                          return 1;
-                                      },
-                                      nullptr,
-                                      nullptr,
-                                      0,
-                                      {}};
+    const sl_input_record_desc record{.write =
+                                          [](void*, const void* data, size_t size) {
+                                              if (used + size > sizeof buffer)
+                                                  return 0;
+                                              std::memcpy(buffer + used, data, size);
+                                              used += size;
+                                              return 1;
+                                          },
+                                      .user = nullptr,
+                                      .port_data = nullptr,
+                                      .port_data_size = 0,
+                                      .saves = {}};
     sl_mem_thread_reset();
     REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
     for (uint64_t i = 0; i < 2000; ++i) {

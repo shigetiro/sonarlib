@@ -40,7 +40,9 @@ struct Sink {
         self->bytes.insert(self->bytes.end(), p, p + size);
         return 1;
     }
-    sl_input_record_desc desc() { return {&Sink::write, this, nullptr, 0, {}}; }
+    sl_input_record_desc desc() {
+        return {.write = &Sink::write, .user = this, .port_data = nullptr, .port_data_size = 0, .saves = {}};
+    }
 };
 
 // The library with input and one TICK setting of the test's, port.test.speed, from 1.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The macros every sonarlib header uses: C linkage, exports, deprecation, printf checks and alignment. Valid
-   C11 and C++20. */
+/* The macros every sonarlib header uses: C linkage, exports, deprecation, printf checks, alignment and sized
+   structs. Valid C11 and C++20. */
 #ifndef SONAR_CONFIG_H
 #define SONAR_CONFIG_H
 
@@ -56,6 +56,25 @@
 #define SL_ALIGNAS(n) alignas(n)
 #else
 #define SL_ALIGNAS(n) _Alignas(n)
+#endif
+
+/* Sized structs. A sized struct's first field is uint32_t struct_size, the caller's sizeof the struct, so the
+   library can add fields at its end and still read, or fill, the struct of a caller built against older headers.
+   Every descriptor the caller fills and every struct the library fills in the caller's storage is sized, unless its
+   comment says it is frozen. A function given a struct_size it does not know fails with SL_ERROR_INVALID_ARGUMENT,
+   or the failure it documents, and logs the struct's name: 0, or a size from newer headers than the library's.
+
+   In C, SL_SIZE sets it in the initializer:
+
+       sl_window_desc desc = {SL_SIZE(sl_window_desc), .title = "Game"};
+
+   In C++ the field starts at its struct's size, so sl_window_desc desc{} or {.title = "Game"} is complete. A
+   positional {0} would set it to 0. */
+#define SL_SIZE(T) .struct_size = (uint32_t)sizeof(T)
+#ifdef __cplusplus
+#define SL_SIZE_INIT(T) = static_cast<uint32_t>(sizeof(T))
+#else
+#define SL_SIZE_INIT(T)
 #endif
 
 #endif

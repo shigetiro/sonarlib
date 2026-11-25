@@ -255,7 +255,8 @@ static void pump(void* user, uint64_t now_ns) {
     run_context* c = (run_context*)user;
     if (!c->options->replay) {
         if (!c->pad.id) {
-            const sl_input_device_desc desc = {SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 1, 0};
+            const sl_input_device_desc desc = {SL_SIZE(sl_input_device_desc), .kind = SL_INPUT_DEVICE_GAMEPAD,
+                                               .caps = SL_INPUT_DEVICE_CAN_RUMBLE, .backend_id = 1};
             c->pad = sl_input_device_add(&desc, c->base_ns);
         }
         for (uint64_t at = event_time(c, c->next_event); at <= now_ns; at = event_time(c, ++c->next_event)) {
@@ -342,8 +343,7 @@ static sl_result start_dump(const tick30_options* options) {
 }
 
 static sl_result start(const tick30_options* options, run_context* c) {
-    sl_init_desc init;
-    memset(&init, 0, sizeof init);
+    sl_init_desc init = {SL_SIZE(sl_init_desc)};
     init.app_name = "tick30";
     init.log_level = SL_LOG_WARN;
     sl_result result = sl_init(&init);
@@ -353,8 +353,7 @@ static sl_result start(const tick30_options* options, run_context* c) {
         return result;
     if ((result = start_render(&c->quad, &c->flat)) != SL_OK)
         return result;
-    sl_runtime_desc rd;
-    memset(&rd, 0, sizeof rd);
+    sl_runtime_desc rd = {SL_SIZE(sl_runtime_desc)};
     rd.tick_rate = c->tick_rate;
     rd.deterministic = options->deterministic;
     if ((result = sl_runtime_start(&rd)) != SL_OK)
@@ -363,7 +362,7 @@ static sl_result start(const tick30_options* options, run_context* c) {
     if ((result = sl_retrace_add_callback(on_retrace, c)) != SL_OK)
         return result;
     if (options->record) {
-        sl_input_record_desc record = {write_recording, c->result, NULL, 0, {0}};
+        sl_input_record_desc record = {SL_SIZE(sl_input_record_desc), .write = write_recording, .user = c->result};
         if ((result = sl_input_record_start(&record)) != SL_OK)
             return result;
     }
@@ -394,8 +393,7 @@ sl_result tick30_run(const tick30_options* options, tick30_result* result) {
     sl_result status = start(options, c);
     if (status == SL_OK) {
         result->frame_hashes[0] = record_frame(c->quad, c->flat); /* the first image's previous frame */
-        sl_loop_desc loop;
-        memset(&loop, 0, sizeof loop);
+        sl_loop_desc loop = {SL_SIZE(sl_loop_desc)};
         loop.tick = tick;
         loop.present = present;
         loop.pump = pump;

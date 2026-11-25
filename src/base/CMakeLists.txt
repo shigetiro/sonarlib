@@ -13,6 +13,7 @@ add_library(sonar_base STATIC
     rate.cpp
     sha1.cpp
     shader_blob.cpp
+    sized.cpp
     time.cpp
 )
 add_library(sonar::base ALIAS sonar_base)

@@ -34,6 +34,7 @@ sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp unit
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_jobs TIER unit SOURCES unit/base/jobs_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_time TIER unit SOURCES unit/base/time_test.cpp LIBRARIES sonar::base)
+sl_add_test(base_sized TIER unit SOURCES unit/base/sized_test.cpp LIBRARIES sonar::base)
 if(SONAR_PROFILE STREQUAL "GENERATE" AND NOT APPLE)
     # A profile-generating build's run that ends by a quick exit writes its counts.
     add_executable(base_profile_exit_probe unit/base/profile_exit_probe.c)

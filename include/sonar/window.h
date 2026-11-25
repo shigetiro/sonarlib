@@ -63,6 +63,7 @@ typedef struct sl_display {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_window_init_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_window_init_desc); /* in C: SL_SIZE(sl_window_init_desc) */
     /* The platform's video driver by name, such as "x11", "wayland", "windows" or "cocoa", or "dummy" and
        "offscreen" for no output at all (tests); it overrides the SDL_VIDEO_DRIVER environment variable. NULL: the
        environment's choice, else the platform's default. */
@@ -89,6 +90,7 @@ typedef enum sl_display_vrr {
 } sl_display_vrr;
 
 typedef struct sl_display_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_display_info); /* in C: SL_SIZE(sl_display_info) */
     char name[SL_DISPLAY_NAME_SIZE]; /* UTF-8, cut to fit */
     int32_t x, y;                    /* the display's desktop area, in screen coordinates */
     uint32_t width, height;
@@ -135,6 +137,7 @@ typedef enum sl_window_pacing {
 
 /* A zeroed field means its documented default. */
 typedef struct sl_window_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_window_desc); /* in C: SL_SIZE(sl_window_desc) */
     const char* title;       /* UTF-8; NULL: "sonarlib" */
     uint32_t width;          /* the windowed size, in screen coordinates; 0: 1280 by 960 */
     uint32_t height;         /* 0: 960 when width is 0, else width * 3 / 4 */
@@ -170,6 +173,7 @@ SL_API sl_result sl_window_set_size(sl_window window, uint32_t width, uint32_t h
 /* A virtual window's info is its desc's: its size in pixels at a pixel density of 1, windowed, display 0, its
    refresh rate, VRR off, focused, never minimized. */
 typedef struct sl_window_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_window_info); /* in C: SL_SIZE(sl_window_info) */
     uint32_t width, height;             /* the window's size in screen coordinates */
     uint32_t pixel_width, pixel_height; /* the drawable size in pixels: what rendering uses */
     float pixel_density;                /* pixels per screen coordinate */

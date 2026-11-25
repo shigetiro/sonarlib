@@ -3,11 +3,9 @@
 
 namespace sonar::input {
 
-sl_input_backend SyntheticBackend::backend() {
-    sl_input_backend b{};
-    b.rumble = &SyntheticBackend::on_rumble;
-    b.user = this;
-    return b;
+const sl_input_backend* SyntheticBackend::backend() {
+    backend_ = {.rumble = &SyntheticBackend::on_rumble, .user = this};
+    return &backend_;
 }
 
 bool SyntheticBackend::add(uint64_t time, uint32_t slot, sl_input_device_kind kind, uint32_t caps,

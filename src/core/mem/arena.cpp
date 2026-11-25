@@ -7,6 +7,7 @@
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/log.h>
 #include <sonar/mem.h>
+#include <sonar/dev/mem.h>
 
 #include <cstdio>
 #include <cstring>

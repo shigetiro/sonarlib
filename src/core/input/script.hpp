@@ -21,6 +21,7 @@
 
 #include <sonar/base/vector.hpp>
 #include <sonar/input.h>
+#include <sonar/dev/input_script.h>
 
 #include <cstdint>
 #include <string_view>

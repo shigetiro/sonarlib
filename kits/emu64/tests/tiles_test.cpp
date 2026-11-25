@@ -5,6 +5,7 @@
 // content with their hash on the tile, and emu64_init's reset. Each expected value is worked by hand from emu64.c in
 // the Animal Crossing decompilation: source bytes count up from 0, so an expected group of four bytes names the source
 // offset it is read from.
+#include <sonar/dev/alloc.h>
 #include <sonar/kit/emu64/texture.h>
 #include <sonar/sonar.h>
 

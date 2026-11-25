@@ -5,6 +5,7 @@
 #include "platform/platform.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/dev/audio.h>
 #include <sonar/time.h>
 #include <sonar/settings.h>
 

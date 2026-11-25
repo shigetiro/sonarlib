@@ -17,6 +17,7 @@
 #include <sonar/render.h>
 #include <sonar/settings.h>
 #include <sonar/window.h>
+#include <sonar/dev/window.h>
 
 #include <condition_variable>
 #include <cstdint>

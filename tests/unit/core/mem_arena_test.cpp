@@ -2,6 +2,7 @@
 // Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, and scale
 // factors.
 #include <sonar/mem.h>
+#include <sonar/dev/mem.h>
 
 #include "sl_test.hpp"
 

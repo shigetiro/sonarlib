@@ -5,6 +5,7 @@
 #include "os_test_util.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/dev/alloc.h>
 
 #include <atomic>
 #include <chrono>

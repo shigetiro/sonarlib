@@ -3,6 +3,7 @@
 // pointer holds the instance.
 #include "runtime/window.hpp"
 
+#include <sonar/dev/window.h>
 #include <sonar/base/memory.hpp>
 
 namespace sonar {

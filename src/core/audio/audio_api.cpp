@@ -9,6 +9,7 @@
 #include "os/host_thread.hpp"
 #include "platform/platform.hpp"
 
+#include <sonar/dev/audio.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/memory.hpp>
 

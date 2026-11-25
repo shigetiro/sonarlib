@@ -7,6 +7,7 @@
 
 #include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/dev/input_script.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>

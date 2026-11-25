@@ -45,8 +45,8 @@ typedef struct sl_mem_arena_info {
     const char* name;
 } sl_mem_arena_info;
 
-/* The one large block the game's own heap code runs inside. Arenas are listed in sl_mem_arena_directory, so a
-   state dump finds them. Any thread. */
+/* The one large block the game's own heap code runs inside. Arenas are listed in sl_mem_arena_directory
+   (sonar/dev/mem.h), so a state dump finds them. Any thread. */
 SL_API sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc);
 /* Frees the arena; its heaps go with it. Any thread. */
 SL_API void sl_mem_arena_destroy(sl_mem_arena arena);
@@ -108,29 +108,6 @@ SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
    in address order, the first max ranges written to out and the count returned; 0 where the host gives no
    way to read them. On ELF, each non-executable loaded segment's part past its file size. Any thread. */
 SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);
-
-/* Where state dumps find the game's arenas: a tool looks this symbol up in the build's symbol
-   table and reads the table it points to. Changed only under the arenas' lock. */
-#define SL_MEM_DIRECTORY_MAGIC 0x534c4152u /* "SLAR" */
-#define SL_MEM_DIRECTORY_MAX 8
-
-typedef struct sl_mem_directory_entry {
-    void* base;
-    uint64_t size;
-    uint32_t kind; /* sl_mem_arena_kind */
-    uint32_t id;   /* the sl_mem_arena handle, 0 for an empty entry */
-    char name[32];
-} sl_mem_directory_entry;
-
-typedef struct sl_mem_directory {
-    uint32_t magic;
-    uint32_t version; /* 1 */
-    uint32_t count;   /* entries in use, at the front */
-    uint32_t reserved;
-    sl_mem_directory_entry entries[SL_MEM_DIRECTORY_MAX];
-} sl_mem_directory;
-
-SL_API extern sl_mem_directory sl_mem_arena_directory;
 
 SL_EXTERN_C_END
 

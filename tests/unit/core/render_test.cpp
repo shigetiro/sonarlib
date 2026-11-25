@@ -10,6 +10,7 @@
 #include "render/texture_convert.hpp"
 #include "render/texture_levels.hpp"
 
+#include <sonar/dev/alloc.h>
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/base/math.hpp>

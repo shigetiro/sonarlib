@@ -11,11 +11,13 @@
 
 #include <sonar/dev/render.h>
 #include <sonar/input.h>
+#include <sonar/dev/input_script.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
 #include <sonar/window.h>
+#include <sonar/dev/window.h>
 
 #include <sonar/log.h>
 #include <sonar/time.h>

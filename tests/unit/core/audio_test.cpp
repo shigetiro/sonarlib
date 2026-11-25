@@ -8,6 +8,7 @@
 #include "audio/resampler.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/dev/audio.h>
 #include <sonar/hash.h>
 #include <sonar/time.h>
 

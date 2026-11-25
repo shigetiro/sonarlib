@@ -7,6 +7,7 @@
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
+#include <sonar/dev/window.h>
 
 #if SONAR_SCENES_NATIVE
 #include "render/gpu_sink.hpp"

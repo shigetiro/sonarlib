@@ -47,6 +47,7 @@
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/input.h>
+#include <sonar/dev/input_script.h>
 
 #include <atomic>
 #include <cstddef>
@@ -263,7 +264,7 @@ void input_boundary_after();
 void input_runtime_stopped();
 // Whether a script's close step was made since the last call, for the window's pump: once each.
 bool input_take_script_close();
-// sl_input_script_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
+// sl_input_script_is_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
 bool input_script_rate(sl_rate& rate);
 
 } // namespace sonar

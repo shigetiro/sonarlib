@@ -4,6 +4,7 @@
 // make none, and that host scopes, which a port's replacement asks, nest per thread. It is its own executable because
 // the replacement is process-wide.
 #include <sonar/alloc.h>
+#include <sonar/dev/alloc.h>
 
 #include "sl_test.hpp"
 

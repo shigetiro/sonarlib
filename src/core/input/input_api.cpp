@@ -16,6 +16,7 @@
 #include "runtime/settings.hpp"
 #include "runtime/window.hpp"
 
+#include <sonar/dev/input_script.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -758,7 +759,7 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
     return result;
 }
 
-int sl_input_script_loaded(void) {
+int sl_input_script_is_loaded(void) {
     Use input;
     return input && input->script_loaded() ? 1 : 0;
 }

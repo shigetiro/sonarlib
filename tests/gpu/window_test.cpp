@@ -24,6 +24,7 @@
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
 #include <sonar/window.h>
+#include <sonar/dev/window.h>
 #if SONAR_TEST_UI
 #include <sonar/ui.h>
 

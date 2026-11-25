@@ -73,6 +73,12 @@ The first release, 0.2.0. Earlier development was not released.
   `sl_render_read_motion`, `sl_render_wait_gpu`, `sl_resolved_frame` with its causes, and the flags
   `SL_RENDER_MOTION_VECTORS` and `SL_RENDER_CAPTURE_FRAMES`. A port sets what they set through a window's
   `sonar.video.*` settings (`sl_window_settings_bind`, `sonar/window.h`).
+- Moved to headers under `sonar/dev/`, outside the stable API: `sl_window_read_pixels` to `sonar/dev/window.h`; the
+  device scripts, `sl_input_script_load` with `sl_input_script_desc` and `sl_input_script_error`, to
+  `sonar/dev/input_script.h`, where `sl_input_script_loaded` is now `sl_input_script_is_loaded`;
+  `sl_audio_get_mix_stats` and `sl_audio_mix_stats` to `sonar/dev/audio.h`; the allocation counters, `sl_mem_stats`,
+  `sl_mem_thread_allocations`, `sl_mem_thread_reset` and `sl_alloc_stats`, to `sonar/dev/alloc.h`; and the arena
+  directory a state dump reads, `sl_mem_arena_directory` with its types and macros, to `sonar/dev/mem.h`.
 - `sl_ui_frame_desc.resolved`. The overlay reads the snap counts from the render module's latest present.
 - Seven input functions that nothing called or tested: `sl_input_device_set_port`, `sl_input_port_set_profile`,
   `sl_input_port_set_stick`, `sl_input_port_stick`, `sl_input_port_set_trigger`, `sl_input_port_trigger` and

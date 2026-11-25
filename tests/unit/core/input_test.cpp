@@ -7,9 +7,11 @@
 #include "os/retrace_clock.hpp"
 #include "runtime/tick_clock.hpp"
 
+#include <sonar/dev/alloc.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/dev/input_script.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
 
@@ -529,7 +531,7 @@ TEST_CASE("a script's steps land in their retraces' partitions") {
         const sl_input_script_desc script{partition_script, sizeof partition_script - 1, {}};
         sl_input_script_error error{};
         REQUIRE_EQ(sl_input_script_load(&script, &error), SL_OK);
-        CHECK_EQ(sl_input_script_loaded(), 1);
+        CHECK_EQ(sl_input_script_is_loaded(), 1);
         // Delivered at once, but nothing before its partition.
         CHECK_EQ(sl_input_port_device_count(0), 0u);
 
@@ -548,9 +550,9 @@ TEST_CASE("a script's steps land in their retraces' partitions") {
             ticks.take(SL_INPUT_VIEW_TICK);
         }
         sl_runtime_stop();
-        CHECK_EQ(sl_input_script_loaded(), 1); // until input stops
+        CHECK_EQ(sl_input_script_is_loaded(), 1); // until input stops
         sl_shutdown();
-        CHECK_EQ(sl_input_script_loaded(), 0);
+        CHECK_EQ(sl_input_script_is_loaded(), 0);
 
         // A retrace's step lands in that retrace's partition, and in the tick whose partition takes the retrace:
         // tick r at a retrace a tick, the next whole tick at two.
@@ -565,7 +567,7 @@ TEST_CASE("a script refuses what it can't place") {
         return sl_input_script_load(&script, error);
     };
     CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_NOT_INITIALIZED);
-    CHECK_EQ(sl_input_script_loaded(), 0);
+    CHECK_EQ(sl_input_script_is_loaded(), 0);
     sl_init_desc init{};
     init.log_level = SL_LOG_ERROR;
     REQUIRE_EQ(sl_init(&init), SL_OK);
@@ -618,7 +620,7 @@ TEST_CASE("a script refuses what it can't place") {
     const sl_input_script_desc no_text{nullptr, 3, {}};
     CHECK_EQ(sl_input_script_load(&no_text, nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_input_script_load(nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_input_script_loaded(), 0);
+    CHECK_EQ(sl_input_script_is_loaded(), 0);
 
     // More device steps than the queue can take, at the largest profile's events each: nothing is delivered, so a
     // script that fits loads after it.
@@ -626,9 +628,9 @@ TEST_CASE("a script refuses what it can't place") {
     for (int i = 0; i < 8; ++i)
         many += std::to_string(i) + " 0 " + (i == 0 ? "add gamepad" : i % 2 ? "press south" : "release south") + "\n";
     CHECK_EQ(load(many.c_str()), SL_ERROR_OUT_OF_MEMORY);
-    CHECK_EQ(sl_input_script_loaded(), 0);
+    CHECK_EQ(sl_input_script_is_loaded(), 0);
     CHECK_EQ(load("0 0 add gamepad\n"), SL_OK);
-    CHECK_EQ(sl_input_script_loaded(), 1);
+    CHECK_EQ(sl_input_script_is_loaded(), 1);
 
     // One script; none while a device is added, a replay plays or the runtime runs.
     CHECK_EQ(load("0 1 add gamepad\n"), SL_ERROR_BUSY);
@@ -1629,12 +1631,12 @@ TEST_CASE("a script's close") {
     CHECK_EQ(sl_input_script_load(&bad, &error), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(error.line, 2u);
     CHECK(error.message && std::strcmp(error.message, "close takes nothing after it") == 0);
-    CHECK_EQ(sl_input_script_loaded(), 0);
+    CHECK_EQ(sl_input_script_is_loaded(), 0);
     // Not a device step: a script of a close alone loads.
     const char script[] = "4 close\n";
     const sl_input_script_desc good{script, sizeof script - 1, {}};
     CHECK_EQ(sl_input_script_load(&good, &error), SL_OK);
-    CHECK_EQ(sl_input_script_loaded(), 1);
+    CHECK_EQ(sl_input_script_is_loaded(), 1);
 }
 
 // ---- Overflow, threads and allocation -------------------------------------------------------------------------

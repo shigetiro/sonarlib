@@ -10,6 +10,7 @@
 #include <gpu/types.hpp>
 #include <platform/platform.hpp>
 
+#include <sonar/dev/input_script.h>
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
 #include <sonar/time.h>
@@ -1106,7 +1107,7 @@ bool WindowSystem::Held::record(const sl_input_event& event) {
 
 void WindowSystem::attach(Device& d, uint64_t time_ns) {
     // A device script's devices are the only ones (input.h): the host's take no port.
-    if (sl_input_script_loaded()) {
+    if (sl_input_script_is_loaded()) {
         d.input = sl_input_device{0};
         return;
     }

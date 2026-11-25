@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <sonar/alloc.h>
+#include <sonar/dev/alloc.h>
 #include <sonar/base/arena.hpp>
 
 #include "sl_test.hpp"

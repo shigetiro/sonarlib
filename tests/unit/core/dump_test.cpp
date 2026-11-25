@@ -14,6 +14,7 @@
 #include <sonar/dev/dump.h>
 #include <sonar/fs.h>
 #include <sonar/mem.h>
+#include <sonar/dev/mem.h>
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 

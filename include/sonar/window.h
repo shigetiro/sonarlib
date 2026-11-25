@@ -117,9 +117,10 @@ typedef enum sl_window_mode {
 #define SL_WINDOW_NO_HIGH_DPI 0x1u /* render at the logical size on high-DPI displays, scaled up by the platform */
 #define SL_WINDOW_FIXED_SIZE 0x2u  /* the player cannot resize the window */
 /* A virtual display: no platform window, only an image of width x height pixels that each present draws and
-   sl_window_read_pixels reads back, for tests and goldens. It opens nothing on the desktop, whatever the video driver.
-   Its sides are at most 16384 pixels. Mode, display and the other flags are ignored; the display's refresh rate is
-   refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at that rate. */
+   sl_window_read_pixels (sonar/dev/window.h) reads back, for tests and goldens. It opens nothing on the desktop,
+   whatever the video driver. Its sides are at most 16384 pixels. Mode, display and the other flags are ignored; the
+   display's refresh rate is refresh_rate. It presents immediately, so VSync and Mailbox pace with the limiter at that
+   rate. */
 #define SL_WINDOW_VIRTUAL 0x4u
 
 /* How each presented frame is paced. */
@@ -188,8 +189,8 @@ typedef struct sl_window_info {
 SL_API sl_result sl_window_get_info(sl_window window, sl_window_info* out);
 
 /* Nonzero once the platform asked the application to quit: the last window closed, a signal, the OS's quit
-   command, or a device script's close step (input.h), from the first pump after its tick's boundary. Main
-   thread. */
+   command, or a device script's close step (sonar/dev/input_script.h), from the first pump after its tick's boundary.
+   Main thread. */
 SL_API int sl_window_quit_requested(void);
 
 /* Drains the platform's events: updates windows and displays, reports devices to input, hands their events to
@@ -263,13 +264,6 @@ typedef struct sl_frame_record {
     float alpha;          /* as given to sl_window_present */
     uint32_t reserved;
 } sl_frame_record;
-
-/* Reads the image a virtual window showed at its latest present into out, capacity bytes: pixel_height rows of
-   pixel_width RGBA8 pixels, top row first, row_bytes apart (0: pixel_width * 4), in (pixel_height - 1) * row_bytes +
-   pixel_width * 4 bytes. Black before the first present, and for presents without a GPU device. Waits for the GPU:
-   for tests and goldens. SL_ERROR_UNSUPPORTED for a window that is not virtual, SL_ERROR_INVALID_ARGUMENT for a stale
-   window, a null out, row_bytes below pixel_width * 4 or a capacity below the pixels'. Main thread. */
-SL_API sl_result sl_window_read_pixels(sl_window window, void* out, size_t capacity, uint32_t row_bytes);
 
 /* Writes the window's latest records, up to `capacity` and at most SL_WINDOW_FRAME_RECORDS, oldest first, and
    returns how many it wrote. Main thread. */

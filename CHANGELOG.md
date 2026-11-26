@@ -19,6 +19,11 @@ change is listed with what callers have to do.
   line; any other `.ctors` form and any `.dtors` entry fail the configure, but in a unit the port does not compile.
 - `sl_port.py census` lists the compiled units the console's `.ctors` table ran that have no host initializer, and,
   as a warning, those with a host initializer the console had not.
+- The `layout` rewrite pass, which names the fields and records a decompilation reads at the console's raw offsets
+  and sizes: an offset at a field's start becomes `__builtin_offsetof`, an index into a record becomes the field's
+  offset over the element's size, and an allocator's size of whole records becomes `sizeof`. It lays records out as
+  CodeWarrior did, and reports the offsets it leaves. `[rewrite.layout] allocators` in port.toml names the game's own
+  allocators. `sonar_decomp_add_units` adds `-Wno-invalid-offsetof` to C++ units when a port runs it.
 
 ### Fixed
 

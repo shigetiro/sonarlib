@@ -112,6 +112,12 @@ function(sonar_decomp_add_units target)
         foreach(macro IN LISTS undefines)
             list(APPEND options "-U${macro}")
         endforeach()
+        # The layout pass (SonarPort.cmake) names fields by __builtin_offsetof in classes that are not standard-layout,
+        # which GCC and Clang lay out as their ABIs say and warn of. A class with a virtual base is not one it names.
+        if(${key}_LANGUAGE STREQUAL "CXX" AND "layout" IN_LIST ${arg_PREFIX}_REWRITE_PASSES
+           AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            list(APPEND options -Wno-invalid-offsetof)
+        endif()
         set_source_files_properties("${source}" TARGET_DIRECTORY ${target} PROPERTIES
             LANGUAGE ${${key}_LANGUAGE}
             COMPILE_DEFINITIONS "${defines}"

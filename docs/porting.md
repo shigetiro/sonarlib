@@ -45,8 +45,9 @@ Every change to the game's code takes one of three sizes:
   decompilation's, after a tag line.
 
 A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
-directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64`, the only
-pass so far, types the game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)).
+directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64` types the
+game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)), and `layout` names the fields and
+records the game reads at the console's raw offsets and sizes ([The layout pass](#the-layout-pass)).
 
 ```c
 // sonar-override: main 0x80012345 portability
@@ -92,6 +93,9 @@ leave_out = ["*/REL/executor"]
 unsigned = "uaddr"
 signed = "saddr"
 
+[rewrite.layout]
+allocators = ["game_alloc"]
+
 [gate]
 command = ["python3", "gate.py"]
 ```
@@ -108,6 +112,7 @@ command = ["python3", "gate.py"]
 | `units.replace`, `units.leave_out` | The units the port replaces with its own files, and those it does not build, by pattern. |
 | `rewrite.host64.unsigned`, `rewrite.host64.signed` | The names of the address types the `host64` pass spells, `uaddr` and `saddr` by default. The port declares them. |
 | `rewrite.host64.keep` | The decompilation's files, by pattern from its root, that `host64` reports and does not edit. |
+| `rewrite.layout.allocators` | The game's own allocators, beside C++'s and CodeWarrior's, whose size the `layout` pass names by `sizeof` ([The layout pass](#the-layout-pass)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -350,7 +355,8 @@ big-endian host fails at configure.
 | Big-endian assets read in place | The importer converts them to the host's layout once, at import ([Assets and the importer](#assets-and-the-importer)). |
 | Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). |
 | Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
-| `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout, and a read by a raw offset takes a portability edit. |
+| `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout. |
+| Reads and writes of a record at a raw offset, `*(u32 *)((u8 *)p + 0x10)`, and allocations of its console size | The `layout` pass names the field or the record ([The layout pass](#the-layout-pass)); what it cannot name takes a portability edit. |
 | Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
 
@@ -407,6 +413,51 @@ sonar_port_read(PREFIX MG PORT "${CMAKE_CURRENT_SOURCE_DIR}" REWRITE ${MG_REWRIT
 
 A port's gate can run `sl_port.py rewrite --out build/sl_port --pass host64 --check build/compile_commands.json`,
 which fails if a unit, as it compiles, still converts an address through a 32-bit integer.
+
+### The layout pass
+
+A decompilation reaches into records by the console's offsets where its authors have not yet named the field, as in
+`*(u32 *)((u8 *)this + 0x10)`, and allocates them by the console's sizes, as in `operator new(0x24)`. Once `host64`
+widens a field, or a pointer sits in the record, the host's offsets and sizes differ from the console's, and such code
+reads the wrong field or allocates too little. `layout` lays out each record the way CodeWarrior did, finds the field
+at the offset, and names it, at every build, so it keeps up with upstream.
+
+- **An offset at a field's start** becomes `__builtin_offsetof(T, designator)`, where `T` is the record the pointer
+  points to and the designator may go through nested records and array elements: `(u8 *)p + 0x20` becomes
+  `(u8 *)p + (__builtin_offsetof(Actor, pos[2]))`.
+- **An index into a record cast to an array of elements** becomes the field's offset over the element's size:
+  `((u32 *)&holder)[3]` becomes `((u32 *)&holder)[(__builtin_offsetof(Holder, pairs[1].b) / 4)]`.
+- **A size given to an allocator** that is a whole number of the record's console size becomes `sizeof(T)`, or
+  `(n * sizeof(T))` for an allocator of one argument. The allocators are `operator new`, `operator new[]`,
+  CodeWarrior's `__construct_new_array`, `malloc`, `calloc` and `realloc`, and those the port names in
+  `[rewrite.layout] allocators`.
+
+The console's layout is CodeWarrior's: the bases in order, each at its whole size, and an empty base at none; the
+vtable pointer is the first base's when that base has one, and otherwise sits where, among its fields, the class
+declares its first virtual function; pointers and `long` are 4 bytes, `long double` 8, an enum 4 and a pointer to a
+member function 12. Checked against Phantasy Star Online's decompilation, every one of its 1,396 classes whose
+constructors store a vtable gets the offset they store it at, and every one of its 1,546 size assertions holds.
+
+These it reports and leaves: an offset inside a scalar field, at the vtable pointer, in padding, at or beyond the
+record's end, or in a bit-field; an offset spelled by a macro or met in a template; a sum of integers with no record;
+a record with a virtual base, or one it cannot lay out; and a record's size given to a function not known to allocate.
+An offset inside a field most often means the decompilation has a function on the wrong class, and one beyond the
+record that the record is declared short; both are for the decompilation to fix. The report,
+`sl_port/rewrite/layout.txt`, lists each with its file and line, and the records with a vtable pointer at the offset
+the pass placed it.
+
+`__builtin_offsetof` of a class that is not standard-layout makes GCC and Clang warn `-Winvalid-offsetof`; the class
+has no virtual base, so the offset is the one their ABIs give, and `sonar_decomp_add_units` adds
+`-Wno-invalid-offsetof` to C++ units when the port runs the pass. MSVC has no `__builtin_offsetof`, and the pass is
+for GCC and Clang, like `host64`. A port makes it an option, and runs it on every host, since a pointer widened by
+`host64` and the host's own alignment both move fields:
+
+```cmake
+option(MG_LAYOUT "Name the fields the game reads at the console's raw offsets" ON)
+if(MG_LAYOUT)
+    list(APPEND MG_REWRITE layout)
+endif()
+```
 
 ## Inline assembly and paired singles
 

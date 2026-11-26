@@ -1201,25 +1201,33 @@ int main(void)
 CHECK_ERRORS = ("-Werror=int-to-pointer-cast", "-Werror=pointer-to-int-cast", "-Werror=int-conversion")
 
 
-def host64_workspace(case):
-    """A workspace whose decompilation has fixture/host64's units, and its port their override and [rewrite.host64]."""
+def fixture_workspace(case, fixture, splits, table, symbols=""):
+    """A workspace whose decompilation has a fixture's units, at main/ with splits' ranges, and its port the fixture's
+    overrides and a rewrite pass's table."""
     ws = workspace(case)
     files = {}
-    for directory, _, names in os.walk(HOST64):
+    for directory, _, names in os.walk(fixture):
         for name in names:
-            relative = os.path.relpath(os.path.join(directory, name), HOST64)
+            relative = os.path.relpath(os.path.join(directory, name), fixture)
             if not relative.startswith("override"):
-                files[relative] = read(os.path.join(HOST64, relative)).decode()
-    for name, extra in (("splits.txt", HOST64_SPLITS), ("symbols.txt", HOST64_SYMBOLS)):
+                files[relative] = read(os.path.join(fixture, relative)).decode()
+    for name, extra in (("splits.txt", splits), ("symbols.txt", symbols)):
         relative = f"config/GFXE01/{name}"
         files[relative] = read(os.path.join(ws.origin, relative)).decode() + extra
-    ws.commit("host64", files=files)
+    ws.commit(os.path.basename(fixture), files=files)
     git(ws.decomp, "fetch", "-q", "origin")
     git(ws.decomp, "checkout", "-q", "origin/main")
-    write(ws.path("override/addr_override.c"), read(os.path.join(HOST64, "override", "addr_override.c")))
-    write(ws.path("port.toml"), read(ws.path("port.toml")) + HOST64_TABLE.encode())
+    overrides = os.path.join(fixture, "override")
+    for name in os.listdir(overrides) if os.path.isdir(overrides) else ():
+        write(ws.path(f"override/{name}"), read(os.path.join(overrides, name)))
+    write(ws.path("port.toml"), read(ws.path("port.toml")) + table.encode())
     ws.ok(case, "lock", "--repin")
     return ws
+
+
+def host64_workspace(case):
+    """A workspace whose decompilation has fixture/host64's units, and its port their override and [rewrite.host64]."""
+    return fixture_workspace(case, HOST64, HOST64_SPLITS, HOST64_TABLE, HOST64_SYMBOLS)
 
 
 def compile_commands(ws, out, extra=()):
@@ -1450,6 +1458,88 @@ class Host64(unittest.TestCase):
             rewrite.run(Port(ws.port), out, ["host64"], commands, jobs=1)
         self.assertEqual(files(), clean)
         self.assertEqual(read(os.path.join(out, "rewrite", "host64.txt")), report)
+
+
+# The layout pass's fixture: one C++ unit reading classes at the console's raw offsets, and its program.
+LAYOUT = os.path.join(FIXTURE, "layout")
+LAYOUT_SPLITS = "\nmain/lay.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
+LAYOUT_TABLE = '\n[rewrite.layout]\nallocators = ["lay_alloc"]\n'
+LAYOUT_MAIN = """#include <stdio.h>
+
+int lay_run(void);
+
+int main(void)
+{
+    printf("layout %d\\n", lay_run());
+    return 0;
+}
+"""
+
+
+class Layout(unittest.TestCase):
+    """The layout rewrite pass: the console's raw offsets and sizes named by the fields and records of its layout."""
+
+    def prepared(self):
+        ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, entries = compile_commands(ws, out)
+        return ws, out, commands, entries
+
+    def test_edits_compile_and_run(self):
+        ws, out, commands, entries = self.prepared()
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite layout: 9 edits in 1 file, 8 sites left", result.stdout)
+        lay = read(os.path.join(out, "tree", "src/main/lay.cpp")).decode()
+        # A base's field through the derived class, a field after the console's vtable pointer, an element of an
+        # array, a field of an array's element by an index of the unit's own size, and a field after a vtable pointer
+        # the console puts first.
+        for text in ("    *(u16 *)((u8 *)&leaf + (__builtin_offsetof(LayLeaf, m_flags))) = 5;\n",
+                     "    *(u32 *)((u8 *)&leaf + (__builtin_offsetof(LayLeaf, count))) = 7;\n",
+                     "    *(LayBase **)((char *)&leaf + (__builtin_offsetof(LayLeaf, link))) = &leaf;\n",
+                     "    ((u8 *)&leaf)[(__builtin_offsetof(LayLeaf, bytes[1]))] = 9;\n",
+                     "    *(float *)((u8 *)&leaf + (__builtin_offsetof(LayLeaf, pos[2]))) = 2.5f;\n",
+                     "    ((u32 *)&holder)[(__builtin_offsetof(LayHolder, pairs[1].b) / 4)] = 11;\n",
+                     "    *(u32 *)((u8 *)&front + (__builtin_offsetof(LayFront, a))) = 13;\n",
+                     "    LayLeaf *made = (LayLeaf *)::operator new(sizeof(LayLeaf));\n",
+                     "    LayPair *pairs = (LayPair *)lay_alloc((2 * sizeof(LayPair)));\n",
+                     "    LayPair *other = (LayPair *)lay_other(0x8);\n",
+                     "    return *(u32 *)((u8 *)p + 0xC) + (u32)n;\n", "    sum += *((u8 *)leaf + LAY_AT);\n"):
+            self.assertIn(text, lay)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        for reason in ("LayLeaf + 0x2: inside m_name, at 0x2", "LayLeaf + 0x8: the vtable pointer",
+                       "LayLeaf + 0x24: the record's end", "LayLeaf + 0x30: beyond the record",
+                       "LayBits + 0x1: a bit-field", "LayLeaf + 0xc: in a macro", "LayLeaf + 0xc: in a template",
+                       "LayOpaque + 0x4: an incomplete record"):
+            self.assertRegex(report, r"src/main/lay\.cpp:\d+: " + re.escape(reason) + "\n")
+        self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayPair: 0x8: lay_other\n")
+        self.assertRegex(report, r"include/game/lay\.h:\d+: LayBase: vptr 0x8: size 0xc\n")
+        self.assertRegex(report, r"include/game/lay\.h:\d+: LayLeaf: vptr 0x8: size 0x24\n")
+        self.assertRegex(report, r"include/game/lay\.h:\d+: LayFront: vptr 0x0: size 0x8\n")
+        # Built by the host's compiler, each store at the console's offset lands in the field it names.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cc or not cxx or sys.platform == "win32":
+            return
+        entry = next(entry for entry in entries if entry["file"].endswith("/src/main/lay.cpp"))
+        source = entry["file"]
+        result = subprocess.run([cxx, "-Werror", "-Wno-invalid-offsetof", *entry["arguments"][1:]],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+        main = os.path.join(ws.root, "main.c")
+        write(main, LAYOUT_MAIN)
+        subprocess.run([cc, "-c", main, "-o", main + ".o"], check=True)
+        program = os.path.join(ws.root, "layout_run")
+        result = subprocess.run([cxx, "-o", program, main + ".o", source + ".o"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "layout 1\n")
+
+    def test_unknown_key_refused(self):
+        ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE)
+        ws.edit("port.toml", "allocators = ", "allocator = ")
+        ws.fails(self, "port.toml: unknown key rewrite.layout.allocator", "check")
+        ws.edit("port.toml", "allocator = ", "allocators = ")
+        ws.edit("port.toml", '["lay_alloc"]', '"lay_alloc"')
+        ws.fails(self, "port.toml: rewrite.layout.allocators", "check")
 
 
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")

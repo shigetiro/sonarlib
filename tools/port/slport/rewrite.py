@@ -22,15 +22,15 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-from . import host64, overlay
+from . import host64, layout, overlay
 from .decomp import Error, clang_arguments
 from .manifest import write_if_changed
 
-PASSES = {host64.NAME: host64}
+PASSES = {host64.NAME: host64, layout.NAME: layout}
 FRAMEWORK = 1
 # CXTranslationUnit_KeepGoing: a missing header does not end the parse.
 _KEEP_GOING = 0x200
-_SOURCES = ("rewrite.py", "host64.py", "decomp.py")
+_SOURCES = ("rewrite.py", "host64.py", "layout.py", "decomp.py")
 
 
 def check_passes(names):

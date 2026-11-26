@@ -22,7 +22,7 @@ _SCHEMA = {
     "sdk": {"units": [str], "later": [str]},
 }
 # [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
-_REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]}}
+_REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]}, "layout": {"allocators": [str]}}
 _REQUIRED = {"port": ("name", "prefix"), "decomp": ("path", "config", "configure")}
 
 

@@ -1399,7 +1399,8 @@ class Build(unittest.TestCase):
 
     def test_rewrite_in_the_build(self):
         # The fixture with fixture/host64's units, its pass switched by an option as a port does: built, every slot
-        # carries an address above 4 GiB; a second build does nothing; an edit to one unit compiles that unit alone.
+        # carries an address above 4 GiB; a second build does nothing, with a unit that reads the host's C++ library,
+        # whose headers libclang may name through a symbolic link; an edit to one unit compiles that unit alone.
         if os.environ.get("SL_TEST_GENERATOR", "Ninja") != "Ninja" or sys.maxsize <= 2 ** 32 or \
                 sys.platform == "win32":
             self.skipTest("the pass's build is checked with Ninja on 64-bit hosts")
@@ -1418,6 +1419,10 @@ class Build(unittest.TestCase):
         build = self.configure(ws)
         cmake = os.environ["SL_TEST_CMAKE"]
         self.run_ok(cmake, "--build", build)
+        with open(os.path.join(build, "sl_port", "rewrite", "rewrite.d"), encoding="utf-8") as file:
+            reads = [line.strip(" \\\n") for line in file.read().split(":", 1)[1].splitlines()]
+        self.assertIn("cstdio", [os.path.basename(path) for path in reads])
+        self.assertEqual([path for path in reads if path and not os.path.exists(path)], [])
         self.assertRegex(self.run_ok(os.path.join(build, "fixture_port")),
                          r"\Acalc_value 222\nactor_total 1212\nobj_value 7\n[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1\n"
                          r"\Z")

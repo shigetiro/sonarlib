@@ -137,6 +137,17 @@ def _language(args, file):
     return "c++" if os.path.splitext(file)[1] in (".cpp", ".cp", ".cc", ".cxx", ".C", ".c++") else "c"
 
 
+def _file_path(name):
+    """A file's path as libclang names it, with its . and .. taken out. libclang can name a library's headers through
+    a .. after a symbolic link, as /../lib64/gcc/<target>/16/../../../../include/c++/16/cstdio, where /lib64 links to
+    /usr/lib: only the file system resolves that, and taking the .. out by the text names a file that is not there."""
+    path = os.path.normpath(name)
+    if os.pardir in name.split(os.sep) and os.path.exists(name) and \
+            not (os.path.exists(path) and os.path.samefile(path, name)):
+        return os.path.realpath(name)
+    return path
+
+
 def _digest(*parts):
     hasher = hashlib.sha256()
     for part in parts:
@@ -258,7 +269,7 @@ class Worker:
         found = self.names.get(file)
         if found is None:
             pointer = ctypes.cast(ctypes.c_void_p(file), self.ci.c_object_p)
-            found = os.path.normpath(self.ci.File(pointer).name)
+            found = _file_path(self.ci.File(pointer).name)
             self.names[file] = found
         return found
 
@@ -387,7 +398,7 @@ class Worker:
             if diagnostic.severity < ci.Diagnostic.Warning:
                 continue
             location = diagnostic.location
-            path = os.path.normpath(location.file.name) if location.file else ""
+            path = _file_path(location.file.name) if location.file else ""
             if diagnostic.severity >= ci.Diagnostic.Error:
                 unit.errors += 1
                 if not unit.first_error:

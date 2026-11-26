@@ -1,6 +1,6 @@
 #include "game/types.h"
 
-extern "C" int printf(const char *format, ...);
+#include <cstdio>
 
 class Holder {
 public:

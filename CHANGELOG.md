@@ -7,6 +7,12 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+### Fixed
+
+- A port's rewrite step ran again on every build after a reconfigure. libclang can name the host C++ library's headers
+  through a `..` after a symbolic link, and the step's dependency file named them by the text with the `..` taken out,
+  files that are not there. It now names each by the file system's path.
+
 ## [0.3.1] - 2026-11-25
 
 ### Fixed

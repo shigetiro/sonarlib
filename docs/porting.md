@@ -482,17 +482,20 @@ A unit registers a static initializer as CodeWarrior did, with a pointer to its 
 __declspec(section ".ctors") static void *const __sinit_TItem_cpp_ref = (void *)__sinit_TItem_cpp;
 ```
 
-`sonar/legacy/compiler.h` drops the section, so the overlay rewrites each such declaration in the units and headers
-the port compiles. It removes the `__declspec` and writes `SL_CW_CTOR(name)` after the semicolon, on the same line, so
-no line moves. `SL_CW_CTOR` defines a constructor function that calls through the pointer. The host runs these before
-`main`, in link order, and in each unit before the initializers its own compiler emits, as the console's `.ctors`
-table ran. A `.ctors` declaration of another form, or any `.dtors` entry, fails the configure and names its file and
-line; such an entry is the port's to handle in an override or a seam.
+`sonar/legacy/compiler.h` drops the section, so the overlay rewrites each such declaration, `static` or `extern`, in
+the headers and in the units the port compiles; a unit it leaves out or replaces is not read. It removes the
+`__declspec` and writes `SL_CW_CTOR(name)` after the semicolon, on the same line, so no line moves. `SL_CW_CTOR`
+defines a constructor function that calls through the pointer. The host runs these before `main`, in link order, and
+in each unit before the initializers its own compiler emits, as the console's `.ctors` table ran. A `.ctors`
+declaration of another form, or any `.dtors` entry, fails the configure and names its file and line; such an entry is
+the port's to handle in an override or a seam.
 
 `sl_port.py census` compares the initializers. It reads the units the console's `.ctors` table ran from the
-decompilation's splits, and lists each compiled unit with no host initializer as `uninitialized`. A unit with a host
-initializer that the console had not is listed as `host-initialized`, a warning only, since the host's compiler may
-compute at start a value that CodeWarrior folded.
+decompilation's splits, and lists each compiled unit with no host initializer as `uninitialized`. Such a unit is
+either an entry the host never runs or a unit whose initializer the host's compiler folds into its data, such as a
+table of pointers to members or a copy of a constant table, which CodeWarrior built at start; the port checks each
+against the console's initializer. A unit with a host initializer that the console had not is listed as
+`host-initialized`, a warning only, since the host's compiler may compute at start a value that CodeWarrior folded.
 
 ## Assets and the importer
 

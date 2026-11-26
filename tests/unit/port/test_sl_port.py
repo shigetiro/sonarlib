@@ -440,8 +440,9 @@ class Overlay(unittest.TestCase):
 
 
     def test_ctors_entries(self):
-        # A `.ctors` entry loses its section and gains SL_CW_CTOR on its own line; one in a comment stays; a `.dtors`
-        # entry or a `.ctors` one of another form stops the configure at its line.
+        # A `.ctors` entry, static or extern, loses its section and gains SL_CW_CTOR on its own line; one in a comment
+        # stays; a `.dtors` entry or a `.ctors` one of another form stops the configure at its line, but in a unit
+        # the port leaves out.
         ws = workspace(self)
         out = os.path.join(ws.root, "out")
         repin(self, ws, "B", [("src/main/actor.cpp", "int actor_total()\n",
@@ -463,10 +464,24 @@ class Overlay(unittest.TestCase):
 
         repin(self, ws, "C", [("src/main/actor.cpp", "static void *const actor_init_ref",
                                "extern void *const actor_init_ref")])
+        ws.ok(self, "configure", "--out", out)
+        self.assertIn("extern void *const actor_init_ref = (void *)actor_init; SL_CW_CTOR(actor_init_ref)\n",
+                      read(os.path.join(out, "tree", "src", "main", "actor.cpp")).decode())
+
+        repin(self, ws, "D", [("src/main/actor.cpp", "extern void *const actor_init_ref = (void *)actor_init;",
+                               "static void (*const actor_init_ref)() = actor_init;")])
         ws.fails(self, "src/main/actor.cpp:62: a .ctors entry the overlay cannot rewrite", "configure", "--out", out)
-        repin(self, ws, "D", [("src/main/actor.cpp", '__declspec(section ".ctors") extern',
-                               '__declspec(section ".dtors") static')])
+        repin(self, ws, "E", [("src/main/actor.cpp", '__declspec(section ".ctors") static void (*const',
+                               '__declspec(section ".dtors") static void (*const')])
         ws.fails(self, "src/main/actor.cpp:62: a .dtors entry", "configure", "--out", out)
+        # The units the port leaves out are not compiled, so their entries are not read.
+        repin(self, ws, "F", [("src/main/actor.cpp", '__declspec(section ".dtors") static void (*const',
+                               "static void (*const"),
+                              ("src/REL/executor.c", "void _prolog(void)\n",
+                               '__declspec(section ".dtors") extern void (*const fini)(void) = _epilog;\n'
+                               "void _prolog(void)\n")])
+        ws.ok(self, "configure", "--out", out)
+        self.assertFalse(os.path.exists(os.path.join(out, "tree", "src", "REL", "executor.c")))
 
 
 class Check(unittest.TestCase):

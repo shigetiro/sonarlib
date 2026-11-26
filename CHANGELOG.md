@@ -15,8 +15,8 @@ change is listed with what callers have to do.
   destructor chain runs when the port calls `sl_legacy_run_global_destructors()`. The library stays static in a
   shared build and is installed as `sonar::legacy_runtime`.
 - `SL_CW_CTOR(name)` in `sonar/legacy/compiler.h`, which runs a `.ctors` entry's function before `main`. A port's
-  overlay rewrites each `__declspec(section ".ctors") [static] void *const name = ...;` to use it, on the same line;
-  any other `.ctors` form and any `.dtors` entry fail the configure.
+  overlay rewrites each `__declspec(section ".ctors") [static|extern] void *const name = ...;` to use it, on the same
+  line; any other `.ctors` form and any `.dtors` entry fail the configure, but in a unit the port does not compile.
 - `sl_port.py census` lists the compiled units the console's `.ctors` table ran that have no host initializer, and,
   as a warning, those with a host initializer the console had not.
 

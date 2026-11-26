@@ -1093,6 +1093,7 @@ HOST64_MAIN = """#include <stdint.h>
 
 int addr_run(void *p);
 int addr_class(void *p);
+int addr_class_text(void *p);
 void *addr_raw(void *p);
 
 int main(void)
@@ -1103,7 +1104,7 @@ int main(void)
         printf("low\\n");
         return 2;
     }
-    printf("addr %d %d %d\\n", addr_run(p), addr_class(p), addr_raw(p) == p);
+    printf("addr %d %d %d %d\\n", addr_run(p), addr_class(p), addr_class_text(p), addr_raw(p) == p);
     return 0;
 }
 """
@@ -1197,6 +1198,8 @@ class Host64(unittest.TestCase):
                      "    uaddr m_held;\n", "    void hold(uaddr v);\n", "void Holder::hold(uaddr v)\n",
                      "void Twice::hold(uaddr v)\n", "    uaddr a = (uaddr)p, b = 2;\n", "    holder.hold((uaddr)p);\n",
                      "    class_key = (u32)(uaddr &)q;\n", "    uaddr back = (uaddr &)q;\n",
+                     "static void class_append(saddr text, int mode)\n",
+                     "    class_append((saddr)(class_text(p)), static_cast<int>(0));\n",
                      '    return printf("%x\\n", (u32)(uaddr)p) > 0;\n'):
             self.assertIn(text, classes)
         # A header that relies on its unit for the types header has the name where each unit that reads it declared
@@ -1257,7 +1260,7 @@ class Host64(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         # addr_print's and addr_class_print's %x print the low 32 bits first, as the original does.
         self.assertRegex(subprocess.run([program], capture_output=True, text=True).stdout,
-                         r"\A[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
+                         r"\A[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1 1\n\Z")
 
     def test_macro_and_override_reported(self):
         ws, out, commands, _ = self.prepared()

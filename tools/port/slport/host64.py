@@ -309,14 +309,22 @@ class Walk:
             return "no type name to edit"
         if base.kind in self.ints and base.get_canonical().kind == base.kind:
             start_file, start, start_ok = self.at(cursor.extent.start)
+            operand = self.operand(cursor) if cursor.kind in self.casts else None
             if cursor.spelling:
                 end_file, end, end_ok = self.at(cursor.location)
+            elif operand is not None:
+                end_file, end, end_ok = self.at(operand.extent.start)
             else:
                 end_file, end, end_ok = self.at(cursor.extent.end)
             if start_file is None or start_file != end_file or not (start_ok and end_ok) or end < start:
                 return "in a macro"
             data = self.ctx.data(start_file)
             region = data[start:end]
+            if operand is not None:
+                # A cast's type name ends at its closing parenthesis, or its angle bracket for a named cast.
+                close = region.rfind(b")" if cursor.kind == self.K.CSTYLE_CAST_EXPR else b">")
+                if close >= 0:
+                    region = region[:close]
             runs = list(_BUILTIN_RUN.finditer(region))
             if not runs:
                 return "no type name to edit"

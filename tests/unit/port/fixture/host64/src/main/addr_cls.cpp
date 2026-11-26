@@ -56,3 +56,22 @@ extern "C" int addr_class_ref(void *p)
     u32 back = (u32 &)q;
     return (void *)back == p;
 }
+
+static uaddr class_line;
+
+static saddr class_text(void *p)
+{
+    return (saddr)p;
+}
+
+/* An address narrowed by a keyword's cast on its way to a parameter written in keywords: both widen. */
+static void class_append(int text, int mode)
+{
+    class_line = text + mode;
+}
+
+extern "C" int addr_class_text(void *p)
+{
+    class_append((int)(class_text(p)), static_cast<int>(0));
+    return (void *)class_line == p;
+}

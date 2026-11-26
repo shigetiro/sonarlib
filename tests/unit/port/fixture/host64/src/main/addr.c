@@ -1,3 +1,6 @@
+/* The types header before the header that includes it too: as the pass parses this unit first, that header's
+ * facts hold no inclusion of it, and addr_use.c, which reads only that header, has the type's name all the same. */
+#include "game/types.h"
 #include "game/addr.h"
 
 int printf(const char *format, ...);

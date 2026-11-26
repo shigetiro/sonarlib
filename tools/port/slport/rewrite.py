@@ -253,6 +253,8 @@ class Worker:
         return file.value, offset.value
 
     def name(self, file):
+        """A file's path by libclang's handle of it, which holds only while its unit lives: libclang gives a later
+        unit's files the handles of a unit it has freed, so parse starts each unit with none kept."""
         found = self.names.get(file)
         if found is None:
             pointer = ctypes.cast(ctypes.c_void_p(file), self.ci.c_object_p)
@@ -358,6 +360,7 @@ class Worker:
         unit = Unit(job.key)
         self.unit = unit
         self.current = {}
+        self.names = {}
         self.flags = job.flags
         self.language = job.language
         try:

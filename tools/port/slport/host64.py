@@ -12,6 +12,7 @@ type's integer, ('R', slot) a slot's read, ('A', values) a sum, a mask, a join o
 right) a difference.
 """
 
+import os
 import re
 from fnmatch import fnmatchcase
 
@@ -22,10 +23,11 @@ BUILTIN = {False: "__UINTPTR_TYPE__", True: "__INTPTR_TYPE__"}
 # What --check counts: libclang's options for the conversions the pass removes. C++'s cast of a pointer to a smaller
 # integer is an error but under -fms-extensions, where it is -Wpointer-to-int-cast or -Wvoid-pointer-to-int-cast.
 CHECKED = ("-Wint-to-pointer-cast", "-Wpointer-to-int-cast", "-Wvoid-pointer-to-int-cast", "-Wint-conversion",
-           "-Wincompatible-pointer-types", "-Wincompatible-pointer-types-discards-qualifiers")
+           "-Wincompatible-pointer-types")
 CHECK_FLAGS = ["-Wint-to-pointer-cast", "-Wpointer-to-int-cast", "-Wvoid-pointer-to-int-cast", "-Wint-conversion",
                "-Wincompatible-pointer-types"]
 
+_BUILTIN_NAME = re.compile(rb"\b__U?INTPTR_TYPE__\b")
 _BUILTIN_RUN = re.compile(rb"(?:\b(?:unsigned|signed|int|long|short)\b\s*)+")
 _TAIL = re.compile(rb"(?:\s|\*|&|\(|\b(?:const|volatile|restrict|__restrict|__restrict__)\b|"
                    rb"\b[A-Za-z_]\w*\s*::|::|/\*.*?\*/|//[^\n]*\n)*", re.S)
@@ -35,6 +37,28 @@ def config(table):
     out = dict(DEFAULTS)
     out.update(table or {})
     return out
+
+
+class _Cursors:
+    """Values by cursor in one unit. libclang's hash of a cursor is 32 bits, which two cursors may share, so each is
+    found by libclang's own comparison."""
+
+    def __init__(self):
+        self.by_hash = {}
+
+    def get(self, cursor):
+        for other, value in self.by_hash.get(cursor.hash, ()):
+            if other == cursor:
+                return value
+        return None
+
+    def put(self, cursor, value):
+        entries = self.by_hash.setdefault(cursor.hash, [])
+        for i, (other, _) in enumerate(entries):
+            if other == cursor:
+                entries[i] = (other, value)
+                return
+        entries.append((cursor, value))
 
 
 class Walk:
@@ -64,6 +88,8 @@ class Walk:
         self.compound = {B.AddAssign, B.SubAssign, B.OrAssign, B.AndAssign, B.XorAssign}
         conf = ctx.config
         self.names = {conf["unsigned"], conf["signed"], "uintptr_t", "intptr_t"}
+        self.spelled = (conf["unsigned"], conf["signed"])
+        self.declared = {}
         self.keep = list(conf["keep"])
         self.width = ctx.pointer_width
         self.cxx = ctx.language == "c++"
@@ -71,8 +97,8 @@ class Walk:
         self.tmpl = False
         self.fn = None
         self.fn_type = None
-        self.callees = set()
-        self.params = {}
+        self.callees = _Cursors()
+        self.params = _Cursors()
 
     # types
 
@@ -200,7 +226,7 @@ class Walk:
         k = declaration.kind
         K = self.K
         if k == K.PARM_DECL:
-            found = self.params.get(declaration.hash)
+            found = self.params.get(declaration)
             if found is not None:
                 return found
             parent = declaration.semantic_parent
@@ -209,7 +235,7 @@ class Walk:
             for i, argument in enumerate(parent.get_arguments()):
                 if argument == declaration:
                     key = ("P", parent.get_usr(), i)
-                    self.params[declaration.hash] = key
+                    self.params.put(declaration, key)
                     return key
             return None
         if k == K.VAR_DECL and declaration.linkage == self.ci.LinkageKind.NO_LINKAGE:
@@ -305,17 +331,40 @@ class Walk:
         if self.width <= 32:
             return
         self.top(tu.cursor)
-        self.includes()
+        self.visibility(tu.spelling)
 
-    def includes(self):
+    def visibility(self, main):
+        """From where in each file it reads the unit has declared each name the pass spells: VIS (file, name, offset)
+        in each file that leads to its declaration, from that declaration or from the directive that includes the
+        file it is in; HID (file, name) in each other file the unit reads before it; and nothing in a file it reads
+        after it. Its main file's facts, as every unit has its own: libclang names a file's inclusion only where a
+        unit first includes it, so the inclusions in a header's own facts miss each one an earlier header made."""
+        facts = self.ctx.bucket(main)
+        if facts is None:
+            return
+        main = os.path.normpath(main)
+        first = {}
         for source, location, included in self.ctx.inclusions:
-            facts = self.ctx.bucket(source)
-            if facts is None:
-                continue
-            place = self.point(location)
-            target = self.ctx.origin_path(included)
-            if place is not None and target is not None:
-                facts.append(("INC", place[1], place[2], target))
+            known = first.get(included)
+            if known is None or location < known[1]:
+                first[included] = (source, location)
+        files = [(file, self.ctx.origin_path(file)) for file in sorted(set(first) | {main})]
+        for name in self.spelled:
+            declared = self.declared.get(name)
+            chain = {}
+            if declared is not None:
+                file, location = self.at(declared)[0], declared
+                while file is not None and file not in chain:
+                    chain[file] = location
+                    file, location = first.get(file, (None, None))
+            for file, original in files:
+                if original is None:
+                    continue
+                if file in chain:
+                    place = self.point(chain[file])
+                    facts.append(("HID", original, name) if place is None else ("VIS", original, name, place[2]))
+                elif declared is None or (file != main and not declared < first[file][1]):
+                    facts.append(("HID", original, name))
 
     def top(self, cursor):
         K = self.K
@@ -324,6 +373,9 @@ class Walk:
             if k in (K.NAMESPACE, K.LINKAGE_SPEC, K.UNEXPOSED_DECL):
                 self.top(child)
                 continue
+            if k in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL) and child.spelling in self.spelled and \
+                    child.spelling not in self.declared and self.is_address(child.type):
+                self.declared[child.spelling] = child.location
             file, _, _ = self.at(child.location)
             if file is None:
                 continue
@@ -350,10 +402,6 @@ class Walk:
             self.record(cursor, in_union or k == K.UNION_DECL)
             self.tmpl = saved
         elif k in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL):
-            if cursor.spelling in self.names and self.is_address(cursor.type):
-                place = self.point(cursor.location)
-                if place is not None:
-                    self.add("TD", cursor.spelling, place[1], place[2])
             for child in cursor.get_children():
                 if child.kind in self.records and child.is_definition():
                     self.declaration(child)
@@ -380,7 +428,7 @@ class Walk:
             self.declare(cursor, ("R", usr, 0), "ret", cursor.result_type)
         arguments = list(cursor.get_arguments())
         for i, argument in enumerate(arguments):
-            self.params[argument.hash] = ("P", usr, i)
+            self.params.put(argument, ("P", usr, i))
             self.declare(argument, ("P", usr, i), "param", argument.type)
         if cursor.kind == K.CXX_METHOD:
             for overridden in self.ctx.overridden(cursor):
@@ -447,7 +495,7 @@ class Walk:
             self.add("F", key + (depth,), self.value(e))
             return
         if c.kind == T.POINTER:
-            et = e.type.get_canonical()
+            et = self.source_type(e)
             if et.kind == T.POINTER:
                 self.join(key, depth + 1, c.get_pointee().get_canonical(), self.pv(e),
                           et.get_pointee().get_canonical())
@@ -456,6 +504,21 @@ class Walk:
                 source = (found[0], found[1] + 1) if found else None
                 self.join(key, depth + 1, c.get_pointee().get_canonical(), source,
                           et.element_type.get_canonical())
+
+    def source_type(self, e):
+        """The canonical type of e's pointer under the implicit conversions over it: C converts a pointer to another
+        pointer type without a cast, and the storage it points at keeps its own type."""
+        K = self.K
+        T = self.T
+        while e.kind in (K.PAREN_EXPR, K.UNEXPOSED_EXPR):
+            child = self.only_child(e)
+            if child is None or not child.kind.is_expression():
+                break
+            ct = child.type.get_canonical()
+            if ct.kind != T.POINTER and ct.kind not in self.arrays:
+                break
+            e = child
+        return e.type.get_canonical()
 
     def join(self, key, depth, dt, source, st):
         """The storage (key, depth) of type dt and source's storage of type st are one: the same integers, or an
@@ -656,17 +719,35 @@ class Walk:
         return False
 
     def is_address_cast(self, e):
-        """e, under parentheses, is an explicit cast to an address type."""
+        """e, under parentheses, is an explicit cast to an address type. C++ gives an integer cast's conversion as an
+        implicit one under it, between integers."""
         K = self.K
         while e is not None and e.kind in (K.PAREN_EXPR, K.UNEXPOSED_EXPR):
-            if e.kind == K.UNEXPOSED_EXPR and e.type.get_canonical().spelling != \
-                    (self.only_child(e).type.get_canonical().spelling if self.only_child(e) else ""):
+            child = self.only_child(e)
+            if e.kind == K.UNEXPOSED_EXPR and child is not None and \
+                    e.type.get_canonical().spelling != child.type.get_canonical().spelling and \
+                    (e.type.get_canonical().kind not in self.ints or child.type.get_canonical().kind not in self.ints):
                 return False
-            e = self.only_child(e)
+            e = child
         if e is None or e.kind not in self.casts:
             return False
         t = e.type
         return self.is_address(t) or self.spelled_builtin(e)
+
+    def declared_builtin(self, declaration):
+        """A declaration of an integer of the pointer's width that spells __UINTPTR_TYPE__ or __INTPTR_TYPE__, as
+        the pass does where the address type's name is not declared: its type names an address type."""
+        if declaration is None:
+            return False
+        t = declaration.result_type if declaration.kind in self.functions else declaration.type
+        c = t.get_canonical()
+        if c.kind not in self.ints or c.get_size() * 8 != self.width:
+            return False
+        start_file, start, _ = self.at(declaration.extent.start)
+        end_file, end, _ = self.at(declaration.location)
+        if start_file is None or start_file != end_file or end < start:
+            return False
+        return _BUILTIN_NAME.search(self.ctx.data(start_file)[start:end]) is not None
 
     def spelled_builtin(self, e):
         file, offset, spelled = self.at(e.extent.start)
@@ -722,14 +803,15 @@ class Walk:
             if self.narrow(t):
                 found = self.loc(e)
                 return ("R", found[0] + (found[1],)) if found else None
-            if self.is_address(e.type):
+            if self.is_address(e.type) or (k != K.UNARY_OPERATOR and self.declared_builtin(e.referenced)):
                 return ("W",)
             return None
         if k == K.CALL_EXPR:
             callee = e.referenced
             if callee is not None and callee.kind in self.functions and self.narrow(t):
                 return ("R", ("R", callee.get_usr(), 0, 0))
-            if self.is_address(e.type):
+            if self.is_address(e.type) or (callee is not None and callee.kind in self.functions and
+                                           self.declared_builtin(callee)):
                 return ("W",)
             return None
         if k == K.BINARY_OPERATOR:
@@ -793,7 +875,7 @@ class Walk:
             elif k == K.DECL_REF_EXPR:
                 declaration = e.referenced
                 if declaration is not None and declaration.kind in self.functions and \
-                        e.hash not in self.callees:
+                        self.callees.get(e) is None:
                     self.add("T", declaration.get_usr())
             elif k in self.casts:
                 self.cast(e)
@@ -811,7 +893,7 @@ class Walk:
                     break
                 callee = inner
             if callee.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR):
-                self.callees.add(callee.hash)
+                self.callees.put(callee, True)
         if self.tmpl:
             return
         function = e.referenced
@@ -1059,8 +1141,8 @@ def solve(facts, conf):
     pointer_sites = []
     integer_sites = []
     left = []
-    typedefs = {}
-    includes = {}
+    hidden = set()
+    visible = {}
     for fact in facts:
         kind = fact[0]
         if kind == "D":
@@ -1084,10 +1166,11 @@ def solve(facts, conf):
             integer_sites.append(fact[:4] + (canon_value(fact[4]),) + fact[5:])
         elif kind == "X":
             left.append(fact[1:])
-        elif kind == "TD":
-            typedefs.setdefault(fact[1], set()).add((fact[2], fact[3]))
-        elif kind == "INC":
-            includes.setdefault(fact[1], set()).add((fact[2], fact[3]))
+        elif kind == "HID":
+            hidden.add((fact[1], fact[2]))
+        elif kind == "VIS":
+            known = visible.get((fact[1], fact[2]))
+            visible[(fact[1], fact[2])] = fact[3] if known is None else max(known, fact[3])
 
     # A pointer cast that stays narrow (to a small type, or in a macro's text) gives a narrow value.
     stuck = {f[1] for f in pointer_sites if f[3] or f[7] or f[6] is None or (f[2] and f[5] is None)}
@@ -1212,33 +1295,12 @@ def solve(facts, conf):
                         if record[1] == path and record[2] == begin:
                             beside.append((path, begin, record[4]))
 
-    # The type names, where each is declared before the edit.
-    closure = {}
-
-    def reaches(path, name, seen):
-        key = (path, name)
-        if key in closure:
-            return closure[key]
-        if path in seen:
-            return False
-        seen.add(path)
-        found = any(file == path for file, _ in typedefs.get(name, ()))
-        if not found:
-            for _, target in includes.get(path, ()):
-                if reaches(target, name, seen):
-                    found = True
-                    break
-        closure[key] = found
-        return found
-
     def spell(name, signed, path, offset):
-        for file, at in typedefs.get(name, ()):
-            if file == path and at < offset:
-                return name
-        for at, target in includes.get(path, ()):
-            if at < offset and reaches(target, name, set()):
-                return name
-        return BUILTIN[signed]
+        """The type's name where each unit that reads the file has declared it before offset there, else the
+        compiler's."""
+        if (path, name) in hidden or visible.get((path, name), -1) >= offset:
+            return BUILTIN[signed]
+        return name
 
     result = Result()
     result.beside = beside

@@ -15,6 +15,8 @@ int addr_run(void *p)
     ok &= addr_implicit(p) == p;
     ok &= addr_signed(p) == p;
     ok &= addr_override(p) == p;
+    ok &= addr_box(p) == p;
     ok &= addr_print(p);
+    ok &= addr_class_print(p);
     return ok;
 }

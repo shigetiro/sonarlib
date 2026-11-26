@@ -28,6 +28,8 @@ u32 addr_macro(void *p);
 int addr_print(void *p);
 void *addr_signed(void *p);
 void *addr_override(void *p);
+void *addr_box(void *p);
+int addr_class_print(void *p);
 int addr_run(void *p);
 
 #ifdef __cplusplus

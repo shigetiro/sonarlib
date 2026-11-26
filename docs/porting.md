@@ -373,9 +373,10 @@ an edit to carry. On a 32-bit target it finds nothing and edits nothing.
   and the report lists it as an address from 32 bits.
 
 The port declares `uaddr` and `saddr`, as `uintptr_t` and `intptr_t`, in a header the units read, such as its shadow
-of the game's types header; `[rewrite.host64]` names them otherwise. Where a unit has not seen the name before an
-edit, the pass spells the compiler's `__UINTPTR_TYPE__` or `__INTPTR_TYPE__` there. MSVC has no such names, and the
-pass is for GCC and Clang.
+of the game's types header; `[rewrite.host64]` names them otherwise. An edit spells the name where every unit the
+pass parses that reads the file has declared it by then, and the compiler's `__UINTPTR_TYPE__` or `__INTPTR_TYPE__`
+elsewhere. Another of the port's files that includes an edited header declares the name first. MSVC has no such
+names, and the pass is for GCC and Clang.
 
 It edits only the decompilation's files. These it reports and leaves: a site in a macro's expansion, in a template,
 in an override or another of the port's files, or in a file `keep` names; a field in a union, and a bit-field; a

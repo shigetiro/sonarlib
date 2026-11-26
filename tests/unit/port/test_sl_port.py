@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,7 +34,9 @@ sys.path.insert(0, os.path.join(SONARLIB, "tools", "port"))
 from slport import cwnames  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error  # noqa: E402
+from slport import rewrite  # noqa: E402
 from slport.locate import locate  # noqa: E402
+from slport.port import Port  # noqa: E402
 from slport.update import link_disc  # noqa: E402
 
 # Commits made the same way on every machine, whatever the user's git configuration.
@@ -1079,7 +1082,8 @@ HOST64 = os.path.join(FIXTURE, "host64")
 HOST64_SPLITS = ("\nmain/addr.c:\n\t.text       start:0x80003700 end:0x80003800\n"
                  "\nmain/addr_use.c:\n\t.text       start:0x80003800 end:0x80003900\n"
                  "\nmain/addr_cls.cpp:\n\t.text       start:0x80003900 end:0x80003A00\n"
-                 "\nmain/addr_raw.c:\n\t.text       start:0x80003A00 end:0x80003A40\n")
+                 "\nmain/addr_raw.c:\n\t.text       start:0x80003A00 end:0x80003A40\n"
+                 "\nmain/addr_box.c:\n\t.text       start:0x80003A40 end:0x80003A80\n")
 HOST64_SYMBOLS = "addr_override = .text:0x800037C0; // type:function size:0x40 scope:global\n"
 HOST64_TABLE = '\n[rewrite.host64]\nunsigned = "uaddr"\nsigned = "saddr"\n'
 # The program that runs the units: each function gives back 1 when every slot carried an address above 4 GiB whole.
@@ -1170,7 +1174,8 @@ class Host64(unittest.TestCase):
 
     def test_edits_compile_and_run(self):
         ws, out, commands, entries = self.prepared()
-        self.rewrite(ws, out, commands)
+        # One parse at a time, in the units' order: addr.c's parse records addr.h's facts.
+        self.rewrite(ws, out, commands, "--jobs", "1")
         tree = os.path.join(out, "tree")
         header = read(os.path.join(tree, "include/game/addr.h")).decode()
         for line in ("    uaddr addr;\n", "    u32 size;\n", "    s32 delta;\n", "    uaddr table[2];\n",
@@ -1189,8 +1194,20 @@ class Host64(unittest.TestCase):
         classes = read(os.path.join(tree, "src/main/addr_cls.cpp")).decode()
         for text in ("    virtual void hold(uaddr v);\n", "    uaddr get() const { return m_held; }\n",
                      "    uaddr m_held;\n", "    void hold(uaddr v);\n", "void Holder::hold(uaddr v)\n",
-                     "void Twice::hold(uaddr v)\n", "    uaddr a = (uaddr)p, b = 2;\n", "    holder.hold((uaddr)p);\n"):
+                     "void Twice::hold(uaddr v)\n", "    uaddr a = (uaddr)p, b = 2;\n", "    holder.hold((uaddr)p);\n",
+                     '    return printf("%x\\n", (u32)(uaddr)p) > 0;\n'):
             self.assertIn(text, classes)
+        # A header that relies on its unit for the types header has the name where each unit that reads it declared
+        # it first, and the compiler's name where one did not. Through C's conversion of a pointer to another, the
+        # pointer takes the type of the field it points at.
+        self.assertIn("    uaddr held;\n    uaddr base;\n", read(os.path.join(tree, "include/game/addr_box.h")).decode())
+        self.assertIn("    __UINTPTR_TYPE__ mark;\n", read(os.path.join(tree, "include/game/addr_early.h")).decode())
+        box = read(os.path.join(tree, "src/main/addr_box.c")).decode()
+        for text in ("    uaddr *w = &box.held;\n", "    s32 d;\n", "    box.base = (uaddr)p;\n",
+                     "    early.mark = addr_box_mark(p);\n", "    d = box.held - early.mark;\n",
+                     "static __UINTPTR_TYPE__ addr_box_mark(void *p)\n{\n    return (__UINTPTR_TYPE__)p;\n}\n",
+                     "    return (void *)(*w + d) == (void *)box.base ? (void *)*w : 0;\n"):
+            self.assertIn(text, box)
         raw = read(os.path.join(tree, "src/main/addr_raw.c")).decode()
         self.assertIn("__UINTPTR_TYPE__ addr_raw_of(void *p)\n", raw)
         self.assertIn("    return (__UINTPTR_TYPE__)p;\n", raw)
@@ -1201,11 +1218,13 @@ class Host64(unittest.TestCase):
         calc = read(os.path.join(tree, "src/main/calc.c")).decode()
         self.assertIn("int calc_add(int a, int b)\n", calc)
         report = read(os.path.join(out, "rewrite", "host64.txt")).decode()
-        self.assertNotIn("units libclang parsed with errors", report)
-        self.assertIn("pointer casts narrowed into a narrow slot: 2\n", report)
+        # The one unit with an error before the pass has the conversion the pass removes.
+        self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: incompatible "
+                                 r"pointer types initializing 'u32 \*'")
+        self.assertIn("pointer casts narrowed into a narrow slot: 3\n", report)
         self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")
         self.assertRegex(report, r"src/main/addr\.c:\d+: an SDK's, a variadic or an unknown callee's argument")
-        self.assertIn("names declared beside an address slot, widened with it: 1\n  src/main/addr_cls.cpp:30: b\n",
+        self.assertIn("names declared beside an address slot, widened with it: 1\n  src/main/addr_cls.cpp:32: b\n",
                       report)
         # Built by the host's compilers with 64-bit casts as errors, every slot carries an address above 4 GiB
         # through and back.
@@ -1225,9 +1244,9 @@ class Host64(unittest.TestCase):
         program = os.path.join(ws.root, "host64_run")
         result = subprocess.run([cxx, "-o", program, main + ".o", *objects], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        # addr_print's %x prints the low 32 bits first, as the original does.
+        # addr_print's and addr_class_print's %x print the low 32 bits first, as the original does.
         self.assertRegex(subprocess.run([program], capture_output=True, text=True).stdout,
-                         r"\A[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
+                         r"\A[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
 
     def test_macro_and_override_reported(self):
         ws, out, commands, _ = self.prepared()
@@ -1295,6 +1314,38 @@ class Host64(unittest.TestCase):
         self.assertIn("rewrite --check failed", result.stderr)
         self.assertRegex(result.stdout, r"src/main/addr\.c:\d+: host64 would edit: 'uaddr'")
         self.assertRegex(result.stdout, r"src/main/addr\.c:\d+: .*\[-Wint-conversion\]")
+
+    def test_a_parse_keeps_no_file_names(self):
+        # libclang gives a later unit's files the handles of a unit it has freed, so a file's name kept from one
+        # parse would put the next unit's declarations in another file. Handed names that are all wrong before each
+        # parse, the walk finds the same edits and report.
+        ws, out, commands, _ = self.prepared()
+        self.rewrite(ws, out, commands, "--jobs", "1")
+        tree = os.path.join(out, "tree")
+
+        def files():
+            return {os.path.relpath(os.path.join(d, n), tree): read(os.path.join(d, n))
+                    for d, _, names in os.walk(tree) for n in names}
+
+        clean, report = files(), read(os.path.join(out, "rewrite", "host64.txt"))
+        shutil.rmtree(os.path.join(out, "rewrite", "cache"))
+        shutil.rmtree(tree)
+        stale_name = os.path.join(ws.port, "src", "main", "calc.c")
+
+        class Stale(dict):
+            def get(self, key, default=None):
+                return stale_name
+
+        parse = rewrite.Worker.parse
+
+        def stale(worker, job):
+            worker.names = Stale()
+            return parse(worker, job)
+
+        with mock.patch.object(rewrite.Worker, "parse", stale):
+            rewrite.run(Port(ws.port), out, ["host64"], commands, jobs=1)
+        self.assertEqual(files(), clean)
+        self.assertEqual(read(os.path.join(out, "rewrite", "host64.txt")), report)
 
 
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")

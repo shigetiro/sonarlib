@@ -1,5 +1,7 @@
 #include "game/types.h"
 
+extern "C" int printf(const char *format, ...);
+
 class Holder {
 public:
     virtual ~Holder() {}
@@ -37,4 +39,9 @@ extern "C" int addr_class(void *p)
     Holder &holder = twice;
     holder.hold((u32)p);
     return (void *)(holder.get() - 1) == p && (void *)pair_first(p) == p;
+}
+
+extern "C" int addr_class_print(void *p)
+{
+    return printf("%x\n", (u32)p) > 0;
 }

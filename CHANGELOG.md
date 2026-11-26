@@ -7,6 +7,15 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-25
+
+### Fixed
+
+- The `host64` pass respells a cast written with type keywords, `(int)p` or `static_cast<unsigned int>(p)`, by its
+  type name alone. Before, it took the cast's operand as part of the type and left the cast, and every slot joined to
+  it, as narrow integers. In Project OSP, 39 more slots are typed as addresses, and the sites it leaves fall from 73
+  to 46.
+
 ## [0.3.0] - 2026-11-25
 
 ### Added

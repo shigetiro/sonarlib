@@ -7,6 +7,8 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-25
+
 ### Added
 
 - Rewrite passes: `sl_port.py rewrite` writes every unit's file of a port's build with the overrides, the shadows and

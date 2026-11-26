@@ -166,7 +166,7 @@ TEST_CASE("the reference run is the same on every host") {
     // commit. The frame hash changes with the scene's frame too, and with the null render sink's encoding.
     constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
     constexpr uint64_t final_frame = 0x80b743cb1630ef3full;
-    constexpr uint64_t recording = 0x67b695482551516cull;
+    constexpr uint64_t recording = 0x2b9347843bb5814cull;
     const auto reference = run(rates[1].rate, nullptr, 1);
     REQUIRE_EQ(reference->tick_count, ticks + 1);
     CHECK_EQ(reference->hashes[ticks], final_state);

@@ -181,6 +181,14 @@ def workspace(case, locked=True, cleanup=None):
     return ws
 
 
+def repin(case, ws, message, edits):
+    """Commits edits (path, old, new) to the decompilation's origin and pins the port to that commit."""
+    ws.commit(message, edits=edits)
+    git(ws.decomp, "fetch", "-q", "origin")
+    git(ws.decomp, "checkout", "-q", "origin/main")
+    ws.ok(case, "lock", "--repin")
+
+
 def configured_decomp(cls):
     """A workspace, for a test class, whose decompilation has run its configure, and a Decomp of it."""
     ws = workspace(cls, locked=False, cleanup=cls.addClassCleanup)
@@ -429,6 +437,36 @@ class Overlay(unittest.TestCase):
         ws.ok(self, "configure", "--out", out)
         self.assertFalse(os.path.exists(os.path.join(out, "tree", "include", "game")))
         self.assertTrue(os.path.exists(overlay))
+
+
+    def test_ctors_entries(self):
+        # A `.ctors` entry loses its section and gains SL_CW_CTOR on its own line; one in a comment stays; a `.dtors`
+        # entry or a `.ctors` one of another form stops the configure at its line.
+        ws = workspace(self)
+        out = os.path.join(ws.root, "out")
+        repin(self, ws, "B", [("src/main/actor.cpp", "int actor_total()\n",
+                               "static void actor_init()\n{\n}\n\n"
+                               "// __declspec(section \".ctors\") is how CodeWarrior's units register one.\n"
+                               "__declspec(section \".ctors\") static void *const actor_init_ref = "
+                               "(void *)actor_init;\n\nint actor_total()\n")])
+        ws.ok(self, "configure", "--out", out)
+        actor = f"{ws.decomp}/src/main/actor.cpp"
+        original = read(actor).decode()
+        overlay = read(os.path.join(out, "tree", "src", "main", "actor.cpp")).decode()
+        self.assertEqual(overlay, f'#line 1 "{actor}"\n' + original.replace(
+            '__declspec(section ".ctors") static void *const actor_init_ref = (void *)actor_init;',
+            "static void *const actor_init_ref = (void *)actor_init; SL_CW_CTOR(actor_init_ref)").replace(
+            '#include "actor_local.h"', f'#include "{ws.decomp}/src/main/actor_local.h"'))
+        self.assertEqual(overlay.count("\n"), original.count("\n") + 1)
+        variables = cmake_variables(read(f"{out}/sl_port.cmake").decode())
+        self.assertEqual(variables["FX_UNIT_fixture/main/actor_OVERLAY"], f"{out}/tree/src/main/actor.cpp")
+
+        repin(self, ws, "C", [("src/main/actor.cpp", "static void *const actor_init_ref",
+                               "extern void *const actor_init_ref")])
+        ws.fails(self, "src/main/actor.cpp:62: a .ctors entry the overlay cannot rewrite", "configure", "--out", out)
+        repin(self, ws, "D", [("src/main/actor.cpp", '__declspec(section ".ctors") extern',
+                               '__declspec(section ".dtors") static')])
+        ws.fails(self, "src/main/actor.cpp:62: a .dtors entry", "configure", "--out", out)
 
 
 class Check(unittest.TestCase):
@@ -1452,16 +1490,29 @@ class Build(unittest.TestCase):
         ws.edit("override/game_Value_value.cpp", "+ 1000;", "+ 1000 + census_missing();")
         ws.edit("seam/boot.cpp", "int main()\n{\n",
                 'extern "C" int census_missing(void);\n\nint main()\n{\n    census_missing();\n')
+        # The console ran actor.cpp's initializer, which the host has none of; r_obj.cpp has one on the host only, and
+        # the seam's is not the decompilation's.
+        repin(self, ws, "B", [
+            ("config/GFXE01/splits.txt", "\t.text       start:0x80003200 end:0x80003600\n",
+             "\t.text       start:0x80003200 end:0x80003600\n\t.ctors      start:0x80005000 end:0x80005004\n"),
+            ("src/r_obj/r_obj.cpp", "int obj_value()\n",
+             "static int obj_seed()\n{\n    return 3;\n}\n\nint obj_seeded = obj_seed();\n\nint obj_value()\n")])
+        ws.edit("seam/boot.cpp", "int main()\n", "static int boot_seed = std::printf(\"\");\n\nint main()\n")
         out = os.path.join(ws.root, "census.json")
         result = ws.ok(self, "census", "--target", "fixture_port", "--json", out, build)
-        self.assertEqual(result.stdout, "compiling 3\nfailing 1\nmissing 2\nfailed sl_port/tree/src/main/calc.c 2\n"
-                                        "missing census_missing 2\nmissing calc_value 1\n")
+        self.assertEqual(result.stdout, "compiling 3\nfailing 1\nmissing 2\nuninitialized 1\nhost-initialized 1\n"
+                                        "failed sl_port/tree/src/main/calc.c 2\n"
+                                        "missing census_missing 2\nmissing calc_value 1\n"
+                                        "uninitialized decomp/src/main/actor.cpp\n"
+                                        "host-initialized decomp/src/r_obj/r_obj.cpp\n")
         with open(out, encoding="utf-8") as file:
             self.assertEqual(json.load(file), {
                 "target": "fixture_port",
                 "compiling": ["decomp/src/main/actor.cpp", "decomp/src/r_obj/r_obj.cpp", "seam/boot.cpp"],
                 "failing": [["sl_port/tree/src/main/calc.c", 2]],
-                "missing": [["census_missing", 2], ["calc_value", 1]]})
+                "missing": [["census_missing", 2], ["calc_value", 1]],
+                "uninitialized": ["decomp/src/main/actor.cpp"],
+                "host_initialized": ["decomp/src/r_obj/r_obj.cpp"]})
         ws.fails(self, "the build of fixture_game failed", "census", build)
         ws.fails(self, "no CMakeCache.txt", "census", "--target", "fixture_port", ws.root)
 

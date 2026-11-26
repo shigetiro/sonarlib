@@ -25,6 +25,34 @@ def _path_bytes(path):
     return text.encode()
 
 
+_CW_SECTION = re.compile(rb'__declspec[ \t]*\([ \t]*section[ \t]*"\.([cd]tors)"[ \t]*\)[ \t]*')
+_CTORS_ENTRY = re.compile(rb'(?:static\s+)?void\s*\*\s*const\s+([A-Za-z_]\w*)\s*=[^;{}]*;')
+
+
+def ctors_edits(path, data, relative):
+    """[(begin, end, bytes)]: for each declaration data places in CodeWarrior's `.ctors`, of the form
+    `[static] void *const name = ...;`, the edits that drop its `__declspec(section ".ctors")` and write
+    ` SL_CW_CTOR(name)` after its semicolon, on the same line. A `.ctors` declaration of another form, or any
+    `.dtors` one, is an Error naming relative(path) and its line. A match in a line comment is left alone."""
+    edits = []
+    for match in _CW_SECTION.finditer(data):
+        line_start = data.rfind(b"\n", 0, match.start()) + 1
+        before = data[line_start:match.start()]
+        if b"//" in before or before.lstrip().startswith((b"*", b"/*")):
+            continue
+        line = data.count(b"\n", 0, match.start()) + 1
+        where = f"{relative(path)}:{line}"
+        if match.group(1) == b"dtors":
+            raise Error(f"{where}: a .dtors entry, which the host has no table to run; give the port a seam for it")
+        entry = _CTORS_ENTRY.match(data, match.end())
+        if before.strip() or entry is None or b"\n" in data[match.start():entry.end()]:
+            raise Error(f"{where}: a .ctors entry the overlay cannot rewrite; it rewrites "
+                        f"`__declspec(section \".ctors\") [static] void *const name = ...;` on one line")
+        edits.append((match.start(), match.end(), b""))
+        edits.append((entry.end(), entry.end(), b" SL_CW_CTOR(" + entry.group(1) + b")"))
+    return edits
+
+
 def own_includes(path, data):
     """[(start, end, target)] for each quoted #include in data that resolves in path's own directory: the quoted
     name's span, quotes included, and the absolute path it resolves to."""
@@ -99,14 +127,12 @@ def scan_files(manifest, decomp):
 
 
 def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
-    """The overlays for the lock's overrides and shadowed headers, read from the decompilation's working tree, in
-    out/folder. extra holds a rewrite pass's edits, {original's absolute path: [(begin, end, bytes)]}, made in its
-    overlay beside the overrides'; each of units, the absolute paths of sources, gets a file in the folder whatever it
-    holds."""
-    extra = extra or {}
+    """The overlays for the lock's overrides, shadowed headers and `.ctors` entries (ctors_edits), read from the
+    decompilation's working tree, in out/folder. extra holds a rewrite pass's edits, {original's absolute path:
+    [(begin, end, bytes)]}, made in its overlay beside the overrides'; each of units, the absolute paths of sources,
+    gets a file in the folder whatever it holds."""
+    extra = dict(extra or {})
     result = Plan()
-    if not lock["overrides"] and not lock["headers"] and not extra and not units:
-        return result
     tree = os.path.join(out, folder)
 
     def overlay_of(path):
@@ -126,11 +152,6 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
                         f"make the edit in the shadow")
         by_source.setdefault(source, []).append(entry)
         redirect[source] = overlay_of(source)
-    for path in extra:
-        if path in shadowed:
-            raise Error(f"a rewrite pass edits {decomp.relative(path)}, which include/ shadows")
-        redirect[path] = overlay_of(path)
-
     includes = {}
     includers = {}
     for path in scan_files(manifest, decomp):
@@ -139,6 +160,10 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
                 data = file.read()
         except OSError:
             continue
+        if path not in shadowed and b"__declspec" in data and b"tors" in data:
+            found = ctors_edits(path, data, decomp.relative)
+            if found:
+                extra[path] = list(extra.get(path, ())) + found
         if b"include" not in data:
             continue
         found = own_includes(path, data)
@@ -146,6 +171,12 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
             includes[path] = (data, found)
             for _, _, target in found:
                 includers.setdefault(target, set()).add(path)
+    if not lock["overrides"] and not lock["headers"] and not extra and not units:
+        return result
+    for path in extra:
+        if path in shadowed:
+            raise Error(f"a rewrite pass edits {decomp.relative(path)}, which include/ shadows")
+        redirect[path] = overlay_of(path)
 
     overlaid = set(by_source) | set(extra)
     queue = list(redirect)

@@ -25,9 +25,10 @@
   sdk [--nm <nm>] <library>...
                              each SDK function the game calls that no library or object defines, but [sdk] later's
   census [--target <target>] [--nm <nm>] [--json <file>] <build dir>
-                             build the game's library going on past failures: the units that compile and fail, and
-                             each name its objects use that nothing defines; <port name>_game by default. Linux's ELF
-                             objects by GCC or Clang only
+                             build the game's library going on past failures: the units that compile and fail,
+                             each name its objects use that nothing defines, the units whose console static
+                             initializer has no host one and, a warning, those with a host initializer the console
+                             had not; <port name>_game by default. Linux's ELF objects by GCC or Clang only
 
 Every command takes --port <dir>, the port's root, by default the current directory. Each exits 1 with a message on
 stderr at its first failure, headers with every unit's, and sdk after it prints each missing function; census
@@ -258,15 +259,22 @@ def command_sdk(port, args):
 
 
 def command_census(args):
-    target = args.target or Port(args.port).manifest.name + "_game"
-    found = census(args.build, target, args.nm)
+    port = Port(args.port)
+    target = args.target or port.manifest.name + "_game"
+    found = census(args.build, target, args.nm, port.decomp)
     print(f"compiling {len(found['compiling'])}")
     print(f"failing {len(found['failing'])}")
     print(f"missing {len(found['missing'])}")
+    print(f"uninitialized {len(found['uninitialized'])}")
+    print(f"host-initialized {len(found['host_initialized'])}")
     for unit, errors in found["failing"]:
         print(f"failed {unit} {errors}")
     for name, uses in found["missing"]:
         print(f"missing {name} {uses}")
+    for unit in found["uninitialized"]:
+        print(f"uninitialized {unit}")
+    for unit in found["host_initialized"]:
+        print(f"host-initialized {unit}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as file:
             json.dump(found, file, indent=1)

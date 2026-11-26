@@ -137,7 +137,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `headers --out dir compile_commands.json` | Preprocesses each unit the port compiles, and fails on any that reaches a stand-in. |
 | `libm [--nm nm] object...` | Fails when an object calls the host's math library, but for `fma` and `fmaf`. |
 | `sdk [--nm nm] library...` | Lists each SDK function the game calls that no library or object given defines, but `[sdk] later`'s. |
-| `census [--target t] [--nm nm] [--json file] build_dir` | Builds the game's library, `name_game` by default, past failures, and lists the units that fail and each name nothing defines. Linux, GCC or Clang. |
+| `census [--target t] [--nm nm] [--json file] build_dir` | Builds the game's library, `name_game` by default, past failures, and lists the units that fail, each name nothing defines, and the units whose static initializers differ from the console's. Linux, GCC or Clang. |
 
 Each command exits 1 with a message at its first failure; `census` exits 0 whatever fails.
 
@@ -336,7 +336,7 @@ big-endian host fails at configure.
 | The decompilations define `s32` and `u32` as `long`, which is 64 bits on Linux and macOS. | `sonar/legacy/types.h` defines the console's typedefs at fixed width, with `s64` and `u64` as `long long`, and takes `size_t` and `uintptr_t` from the host. A port includes it in place of the game's typedefs, through a guard in each header that defines them or a shadowed header. |
 | Plain `char`'s signedness is a per-unit flag of the original build. | `sonar_decomp_add_units` applies each unit's signedness from `objdiff.json`. |
 | Decompiled C is older than C23, which made `f()` mean `f(void)` and is the default of newer compilers. | `sonar_decomp_add_units` compiles C units as `gnu17` on GCC and Clang. |
-| CodeWarrior's extensions and intrinsics: `__declspec(section)`, `__declspec(weak)`, `__cntlzw`, `__fres` and their kin | `sonar/legacy/compiler.h`, which `sonar::legacy` includes before each game unit, gives each the console's result on GCC and Clang. `__MWERKS__` is not defined, so code that tests it takes its other branch. |
+| CodeWarrior's extensions and intrinsics: `__declspec(section)`, `__declspec(weak)`, `__cntlzw`, `__fres` and their kin | `sonar/legacy/compiler.h`, which `sonar::legacy` includes before each game unit, gives each the console's result on GCC and Clang. `__MWERKS__` is not defined, so code that tests it takes its other branch. A `.ctors` entry is rewritten by the overlay ([CodeWarrior's runtime and static initializers](#codewarriors-runtime-and-static-initializers)). |
 | Undefined behavior the original compiler did not exploit: signed overflow, punning through pointers, null checks after a dereference | `sonar::legacy` compiles the game's units with `-fwrapv -fno-strict-aliasing -fno-delete-null-pointer-checks`, and makes casts between pointers and narrower integers errors. |
 | Size assertions fail once pointers widen. | The port leaves them out in its shadowed header or override. |
 | A structure that holds pointers has padding on the host that the console's had not. | Code that sets each field leaves the padding as memory held it; a port clears what it compares or saves. |
@@ -455,6 +455,44 @@ that differ:
 The math library's own units define `SONAR_LEGACY_LIBM_UNIT`, so MSL's constants and classification macros take the
 place of the host's. The Dolphin SDK kit's matrix library is the exception to the math rule
 ([The Dolphin SDK kit](#the-dolphin-sdk-kit)).
+
+## CodeWarrior's runtime and static initializers
+
+CodeWarrior's compiler called helpers from its runtime by name, and a decompilation calls them by hand: array
+construction and destruction, the global destructor chain, a float conversion and a byte copy. `sonar::legacy` links
+`sonar_legacy_runtime`, which defines them for the host with C linkage, so a port's game units reach them under the
+names they already declare. They are the compiler's runtime, not sonarlib's API: they are not exported from a shared
+`libsonar`, and the library stays static in every build. `sonar/legacy/runtime.h` declares them for a port's seams.
+
+| Name | What it does on the host |
+|---|---|
+| `__construct_array`, `__destroy_arr` | Construct `n` elements first to last with `ctor(p, 1)` and destroy them last to first with `dtor(p, -1)`. A constructor that throws leaves the elements before it destroyed. |
+| `__construct_new_array`, `__destroy_new_array` | The same, after the console's 16-byte header that holds the element size and count. The block is freed with the global `operator delete[]`, so a game that replaces it reaches its own. |
+| `__register_global_object` | Adds an object and its destructor to a chain of the library's own. The game's 12-byte link storage is never written. The chain runs, last registered first, only when the port calls `sl_legacy_run_global_destructors()`, since a GameCube game's `main` never returns. |
+| `__cvt_fp2unsigned` | The console's conversion to an unsigned 32-bit integer: 0 below 0 and for a NaN, `0xFFFFFFFF` from 2³² up. |
+| `__copy` | Copies bytes forward, one at a time, as an overlapping copy depends on. |
+
+Sizes and counts are 32-bit, as the game passes them, and the float conversion takes a float, as the game declares
+it. CodeWarrior's other helpers, such as `__div2i`, `__ptmf_*` and its exception tables, are added when a port calls
+one.
+
+A unit registers a static initializer as CodeWarrior did, with a pointer to its function in the `.ctors` section:
+
+```c
+__declspec(section ".ctors") static void *const __sinit_TItem_cpp_ref = (void *)__sinit_TItem_cpp;
+```
+
+`sonar/legacy/compiler.h` drops the section, so the overlay rewrites each such declaration in the units and headers
+the port compiles. It removes the `__declspec` and writes `SL_CW_CTOR(name)` after the semicolon, on the same line, so
+no line moves. `SL_CW_CTOR` defines a constructor function that calls through the pointer. The host runs these before
+`main`, in link order, and in each unit before the initializers its own compiler emits, as the console's `.ctors`
+table ran. A `.ctors` declaration of another form, or any `.dtors` entry, fails the configure and names its file and
+line; such an entry is the port's to handle in an override or a seam.
+
+`sl_port.py census` compares the initializers. It reads the units the console's `.ctors` table ran from the
+decompilation's splits, and lists each compiled unit with no host initializer as `uninitialized`. A unit with a host
+initializer that the console had not is listed as `host-initialized`, a warning only, since the host's compiler may
+compute at start a value that CodeWarrior folded.
 
 ## Assets and the importer
 

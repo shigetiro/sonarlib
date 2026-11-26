@@ -98,7 +98,8 @@ target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::k
 | `sonar::kit_dolphin_os`, `sonar::kit_vi`, `sonar::kit_pad`, `sonar::kit_card` | The Dolphin SDK's OS, video, pad and memory card libraries, as native kits. |
 | `sonar::kit_dolphin_sdk` | The SDK's functions under their own names. Always a static library. |
 | `sonar::kit_jsys`, `sonar::kit_jaudio`, `sonar::kit_emu64` | Middleware: JSystem's J2D, fonts and display; JAudio; a game's emu64 display list layer. |
-| `sonar::legacy` | What a port's game units compile with: the console compiler's extensions and intrinsics, the console math library's names, and the flags that keep the simulation exact. GCC and Clang only. |
+| `sonar::legacy` | What a port's game units compile with: the console compiler's extensions and intrinsics, the console math library's names, the flags that keep the simulation exact, and the compiler's runtime helpers. GCC and Clang only. |
+| `sonar::legacy_runtime` | CodeWarrior's runtime helpers under their own names, which `sonar::legacy` links. Always a static library. |
 | `sonar::import` | The generic half of a port's asset importer (`sonar/import.h`). With the tools only. |
 
 [Kits and formats](kits-and-formats.md) describes the kits and formats, and [Porting a game](porting.md) when a port
@@ -113,7 +114,7 @@ Every header is included as `sonar/...`:
 | `sonar/sonar.h` and one header per area | The core and base: `sonar/sonar.h` starts and stops the library; `sonar/runtime.h`, `sonar/window.h`, `sonar/render.h` (its parts in `sonar/render/`), `sonar/audio.h`, `sonar/input.h`, `sonar/fs.h`, `sonar/save.h`, `sonar/os.h`, `sonar/mem.h`, `sonar/settings.h`, `sonar/ui.h`, `sonar/log.h` and the rest each cover one area. |
 | `sonar/fmt/...` | The format modules: `sonar/fmt/gx/`, `sonar/fmt/disc/`, `sonar/fmt/card/`. |
 | `sonar/kit/...` | The kits, such as `sonar/kit/pad/pad.h` and `sonar/kit/dolphin_os/dolphin_os.h`. |
-| `sonar/legacy/...` | The console compiler's types, intrinsics and math library, which `sonar::legacy` includes before each of a port's game units. |
+| `sonar/legacy/...` | The console compiler's types, intrinsics and math library, which `sonar::legacy` includes before each of a port's game units, and its runtime helpers (`sonar/legacy/runtime.h`). |
 | `sonar/dev/...` | The development API of the test, measurement and porting tools: the render module's development controls, golden images, measurements, state hashes and dumps, render captures, Dolphin's FIFO logs and the GX front end. Not installed, and outside the version promise; see [Testing a port](testing.md). |
 
 The headers under `sonar/base/` are the library's internal helpers, and are not installed either.
@@ -153,8 +154,8 @@ A port's build that does not use CMake finds the shared install with pkg-config:
 cc -o my_port main.c $(pkg-config --cflags --libs sonarlib)
 ```
 
-The pkg-config file covers `libsonar` alone: the Dolphin SDK kit and `sonar::legacy`'s compile options are the CMake
-package's only.
+The pkg-config file covers `libsonar` alone: the Dolphin SDK kit, CodeWarrior's runtime and `sonar::legacy`'s compile
+options are the CMake package's only.
 
 ### The binary interface check
 

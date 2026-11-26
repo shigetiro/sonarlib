@@ -12,7 +12,8 @@
 # The Dolphin SDK kit stays a static library in both. It defines the SDK's own names, which are the SDK's interface, not
 # sonarlib's API, and carry no export marker. A shared build compiles it a second time, against libsonar, for the
 # install.
-# sonar::legacy stays an interface target, with its compile options over sonar::sonar.
+# sonar::legacy stays an interface target, with its compile options over sonar::sonar and CodeWarrior's runtime, a
+# static library in both builds.
 
 # The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public
 # (CONTRIBUTING.md).
@@ -90,7 +91,7 @@ foreach(module IN LISTS SONAR_LIBRARY_MODULES)
     set_target_properties(sonar_shared_${module} PROPERTIES EXPORT_NAME ${module})
 endforeach()
 add_library(sonar_shared_legacy INTERFACE)
-target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared)
+target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared sonar_legacy_runtime)
 sl_legacy_usage(sonar_shared_legacy)
 set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
 

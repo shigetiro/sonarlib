@@ -7,6 +7,19 @@ change is listed with what callers have to do.
 
 ## [Unreleased]
 
+### Added
+
+- `sonar_legacy_runtime`, CodeWarrior's runtime helpers for the host, which `sonar::legacy` links:
+  `__construct_array`, `__construct_new_array`, `__destroy_arr`, `__destroy_new_array`, `__register_global_object`,
+  `__cvt_fp2unsigned` and `__copy`, with C linkage and 32-bit sizes, declared in `sonar/legacy/runtime.h`. The global
+  destructor chain runs when the port calls `sl_legacy_run_global_destructors()`. The library stays static in a
+  shared build and is installed as `sonar::legacy_runtime`.
+- `SL_CW_CTOR(name)` in `sonar/legacy/compiler.h`, which runs a `.ctors` entry's function before `main`. A port's
+  overlay rewrites each `__declspec(section ".ctors") [static] void *const name = ...;` to use it, on the same line;
+  any other `.ctors` form and any `.dtors` entry fail the configure.
+- `sl_port.py census` lists the compiled units the console's `.ctors` table ran that have no host initializer, and,
+  as a warning, those with a host initializer the console had not.
+
 ### Fixed
 
 - A port's rewrite step ran again on every build after a reconfigure. libclang can name the host C++ library's headers

@@ -8,7 +8,8 @@
 # built-in shaders, basis_universal's transcoder and, with the overlay, RmlUi) install too, without headers, and the
 # package finds SDL3 the way this build did. SDL built from source installs beside sonarlib (cmake/SonarSdl3.cmake).
 # A shared build (SONAR_BUILD_SHARED) installs libsonar, which holds those, under the same target names, the Dolphin
-# SDK kit as a static library on it, and a pkg-config file, sonarlib.pc (cmake/SonarLibrary.cmake).
+# SDK kit as a static library on it, CodeWarrior's runtime (sonar_legacy_runtime) as a static library, and a
+# pkg-config file, sonarlib.pc (cmake/SonarLibrary.cmake).
 # With the tools built (SONAR_BUILD_TOOLS), the package's Tools component has the host tools a port's build and its
 # players run, as sonar::sl-schema, sonar::sl-seam-audit, sonar::sl-disc, sonar::sl-card and sonar::sl-package, and
 # cmake/SonarTools.cmake's functions, which run them; sonar::import, which a port's importer links, installs with them.
@@ -17,11 +18,12 @@
 include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
-set(_sl_install_targets sonar_all sonar_base sonar_legacy sonar_platform sonar_gpu sonar_core sonar_fmt_card
+set(_sl_install_targets sonar_all sonar_base sonar_legacy sonar_legacy_runtime sonar_platform sonar_gpu sonar_core sonar_fmt_card
     sonar_fmt_disc sonar_fmt_gx sonar_kit_card sonar_kit_dolphin_os sonar_kit_dolphin_sdk sonar_kit_emu64
     sonar_kit_jaudio sonar_kit_jsys sonar_kit_pad sonar_kit_vi sonar_basisu)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
+set_target_properties(sonar_legacy_runtime PROPERTIES EXPORT_NAME legacy_runtime)
 set_target_properties(sonar_platform PROPERTIES EXPORT_NAME platform)
 set_target_properties(sonar_gpu PROPERTIES EXPORT_NAME gpu)
 set_target_properties(sonar_core PROPERTIES EXPORT_NAME core)
@@ -70,7 +72,7 @@ if(SONAR_BUILD_TOOLS)
 endif()
 if(SONAR_BUILD_SHARED)
     # libsonar in place of the static libraries.
-    set(_sl_install_targets sonar_shared sonar_shared_legacy sonar_shared_kit_dolphin_sdk)
+    set(_sl_install_targets sonar_shared sonar_shared_legacy sonar_legacy_runtime sonar_shared_kit_dolphin_sdk)
     foreach(module IN LISTS SONAR_LIBRARY_MODULES)
         list(APPEND _sl_install_targets sonar_shared_${module})
     endforeach()

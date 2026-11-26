@@ -3,15 +3,18 @@
 the units that compile and fail, with each failing unit's error count, from the build's log; and each name the
 objects use that nothing defines, by nm. A name is defined by the game's objects, the other objects and archives in
 the build directory (the port's other libraries and sonarlib's), or the host's C and C++ libraries as its compiler
-finds them. Weak symbols count as defined, and a weak reference is no use. Linux's ELF objects, by GCC or Clang."""
+finds them. Weak symbols count as defined, and a weak reference is no use. And the static initializers: the units
+whose objects the console's `.ctors` table ran, by the decompilation's splits, against the objects that have a host
+initializer. Linux's ELF objects, by GCC or Clang."""
 
 import collections
 import os
 import re
+import struct
 import subprocess
 import sys
 
-from .decomp import Error
+from .decomp import Error, unit_of
 
 _GENERATORS = {"Ninja": ["-k", "0"], "Unix Makefiles": ["-k"]}
 _COMPILERS = ("GNU", "Clang")
@@ -28,6 +31,8 @@ _SCRIPT_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _SCRIPT_SKIP = re.compile(r"\b(?:OUTPUT_FORMAT|OUTPUT_ARCH|SEARCH_DIR|TARGET)\s*\([^)]*\)")
 _ARCHIVES = (b"!<arch>\n", b"!<thin>\n")
 _CONFIGURE = ("build.ninja", "cmake_check_build_system")  # CMake's configure again, failing
+# The sections a host's object runs its initializers from, alone or with a priority's suffix.
+_INITIALIZERS = re.compile(rb"^\.(?:init_array|ctors)(?:\.\d+)?$")
 
 
 def _cache(build):
@@ -256,9 +261,77 @@ def _build_files(build_dir, target):
     return objects, shared
 
 
-def census(build_dir, target, nm=None):
+def has_initializer(path):
+    """Whether the ELF object at path has a non-empty .init_array or .ctors section."""
+    with open(path, "rb") as file:
+        data = file.read()
+    if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+        raise Error(f"{path} is not an ELF object: census reads Linux's objects by GCC or Clang")
+    order = "<" if data[5] == 1 else ">"
+    try:
+        if data[4] == 2:
+            shoff, = struct.unpack_from(order + "Q", data, 0x28)
+            shentsize, shnum, shstrndx = struct.unpack_from(order + "HHH", data, 0x3A)
+            header, name_at, size_at, offset_at = order + "I4xQQQQ", 0, 4, 3
+        else:
+            shoff, = struct.unpack_from(order + "I", data, 0x20)
+            shentsize, shnum, shstrndx = struct.unpack_from(order + "HHH", data, 0x2E)
+            header, name_at, size_at, offset_at = order + "I4xIIII", 0, 4, 3
+        sections = [struct.unpack_from(header, data, shoff + index * shentsize) for index in range(shnum)]
+        names = sections[shstrndx][offset_at] if shnum else 0
+        for section in sections:
+            if section[size_at] == 0:
+                continue
+            start = names + section[name_at]
+            name = data[start:data.index(b"\0", start)]
+            if _INITIALIZERS.match(name):
+                return True
+    except (struct.error, IndexError, ValueError):
+        raise Error(f"{path}: its ELF section headers cannot be read") from None
+    return False
+
+
+def console_initialized(decomp):
+    """The sources, from the decompilation's root, of the units with an entry in the console's `.ctors` table, by
+    each module's splits."""
+    sources = set()
+    for name in decomp.modules:
+        for path, sections in decomp.splits(name):
+            start, end = sections.get(".ctors", (0, 0))
+            if end <= start:
+                continue
+            try:
+                unit = unit_of(decomp.units, name, path)
+            except Error:
+                continue
+            if unit.source:
+                sources.add(unit.source.replace("\\", "/"))
+    return sources
+
+
+def initializers(build_dir, outputs, decomp, target):
+    """(uninitialized, host_initialized): the compiled units of the decompilation's whose console `.ctors` entry has
+    no host initializer, and those with a host initializer and no console entry, by census unit name."""
+    sources = {unit.source.replace("\\", "/") for unit in decomp.units if unit.source}
+    console = console_initialized(decomp)
+    uninitialized, host = [], []
+    for output in outputs:
+        unit = unit_name(target, output)
+        source = next((s for s in sources if unit == s or unit.endswith("/" + s)), None)
+        if source is None:
+            continue
+        initialized = has_initializer(os.path.join(build_dir, output))
+        if source in console and not initialized:
+            uninitialized.append(unit)
+        elif initialized and source not in console:
+            host.append(unit)
+    return sorted(uninitialized), sorted(host)
+
+
+def census(build_dir, target, nm=None, decomp=None):
     """The census of the target in the build directory: {"target", "compiling": [unit], "failing": [[unit, errors]],
-    "missing": [[name, uses]]}, the failing by name and the missing the most used first."""
+    "missing": [[name, uses]]}, the failing by name and the missing the most used first; with the decompilation,
+    also "uninitialized" and "host_initialized", [unit] by initializers."""
     if not sys.platform.startswith("linux"):
         raise Error(f"census reads ELF objects by GCC or Clang on Linux; this host is {sys.platform}")
     build_dir = os.path.abspath(build_dir)
@@ -293,9 +366,12 @@ def census(build_dir, target, nm=None):
     uses = collections.Counter()
     for entries in game.values():
         uses.update({name for name, kind in entries if kind == "U" and name not in defined})
-    return {
+    found = {
         "target": target,
         "compiling": sorted(unit_name(target, output) for output in compiled),
         "failing": sorted([unit_name(target, output), errors] for output, errors in failing.items()),
         "missing": sorted(([name, count] for name, count in uses.items()), key=lambda item: (-item[1], item[0])),
     }
+    if decomp is not None:
+        found["uninitialized"], found["host_initialized"] = initializers(build_dir, compiled, decomp, target)
+    return found

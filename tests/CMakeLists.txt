@@ -29,6 +29,9 @@ if(NOT MSVC)
                 unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c LIBRARIES sonar::legacy)
     set_source_files_properties(unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c
                                 PROPERTIES COMPILE_DEFINITIONS SONAR_LEGACY_LIBM_UNIT)
+    # And CodeWarrior's runtime helpers, which sonar::legacy links.
+    sl_add_test(base_legacy_runtime TIER unit SOURCES unit/base/legacy_runtime_test.cpp unit/base/legacy_runtime_c.c
+                LIBRARIES sonar::legacy)
 endif()
 sl_add_test(base_containers TIER unit SOURCES unit/base/containers_test.cpp unit/base/string_test.cpp LIBRARIES sonar::base)
 sl_add_test(base_arena TIER unit SOURCES unit/base/arena_test.cpp LIBRARIES sonar::base)

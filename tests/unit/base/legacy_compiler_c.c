@@ -43,3 +43,16 @@ int sl_test_legacy_compiler_c(void) {
         return 7;
     return 0;
 }
+
+/* A static initializer as CodeWarrior's units register theirs, with the SL_CW_CTOR a port's overlay adds; compiler.h
+   drops the section. The C++ file's runs first, as it is linked first. */
+extern int sl_test_cw_ctor_log[4];
+extern int sl_test_cw_ctor_count;
+
+static void sl_test_cw_init_c(void) { sl_test_cw_ctor_log[sl_test_cw_ctor_count++] = 2; }
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+__declspec(section ".ctors") static void* const sl_test_cw_ctor_c = (void*)sl_test_cw_init_c;
+SL_CW_CTOR(sl_test_cw_ctor_c)
+#pragma GCC diagnostic pop

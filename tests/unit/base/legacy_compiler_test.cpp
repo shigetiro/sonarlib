@@ -13,6 +13,11 @@
 
 extern "C" int sl_test_legacy_compiler_c(void);
 extern "C" int sl_test_cw_weak_call(void);
+// The order SL_CW_CTOR's functions ran in, 1 for this file's and 2 for the C file's.
+extern "C" int sl_test_cw_ctor_log[4];
+extern "C" int sl_test_cw_ctor_count;
+int sl_test_cw_ctor_log[4];
+int sl_test_cw_ctor_count;
 
 // Strong, so it replaces the C file's weak definition.
 extern "C" int sl_test_cw_weak(void) { return 2; }
@@ -21,6 +26,16 @@ namespace {
 
 __declspec(section ".data") int cw_data = 7;
 __declspec(section ".sdata2") const float cw_sdata2 = 1.5f;
+
+// A static initializer as CodeWarrior's units register theirs, with the SL_CW_CTOR a port's overlay adds. Its function
+// runs before the C file's, as this file is linked first, and before this file's own dynamic initializers.
+void cw_init_cpp() { sl_test_cw_ctor_log[sl_test_cw_ctor_count++] = 1; }
+
+__declspec(section ".ctors") static void* const cw_ctor_cpp = (void*)cw_init_cpp;
+SL_CW_CTOR(cw_ctor_cpp)
+
+// Dynamic initialization: the host's compiler emits it, after the unit's SL_CW_CTOR function.
+const int cw_count_at_dynamic_init = sl_test_cw_ctor_count + (sl_test_cw_ctor_log[0] == 1 ? 0 : 100);
 
 uint64_t bits_of(double x) { return std::bit_cast<uint64_t>(x); }
 
@@ -112,3 +127,10 @@ TEST_CASE("a union's members may be named like the types they hold") {
 TEST_CASE("a __declspec(weak) definition gives way to a strong one") { CHECK_EQ(sl_test_cw_weak_call(), 2); }
 
 TEST_CASE("the intrinsics compile as C, with the same results") { CHECK_EQ(sl_test_legacy_compiler_c(), 0); }
+
+TEST_CASE("SL_CW_CTOR runs each unit's initializer before main, in link order, before the unit's own") {
+    CHECK_EQ(sl_test_cw_ctor_count, 2);
+    CHECK_EQ(sl_test_cw_ctor_log[0], 1);
+    CHECK_EQ(sl_test_cw_ctor_log[1], 2);
+    CHECK_EQ(cw_count_at_dynamic_init, 1);
+}

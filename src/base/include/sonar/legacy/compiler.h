@@ -5,7 +5,8 @@
    matching build keeps its own meaning for them.
 
    - __declspec(section "...") is dropped, since the host places the data; __declspec(weak) is the host's weak; any
-     other __declspec is a compile error that names it.
+     other __declspec is a compile error that names it. A port's overlay takes the section off each `.ctors` entry
+     and adds SL_CW_CTOR, so the static initializers still run.
    - __fabs, __frsqrte and __fres give the console's bits through sonar/legacy/fp.h.
    - The integer intrinsics give the console's results: __abs(INT_MIN) is INT_MIN and __cntlzw(0) is 32.
    - __lhbrx keeps what the code that uses it means, a swap of a value's bytes. Code that uses it to read data in the
@@ -51,6 +52,18 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 #define SL_CW_DECLSPEC_weak __attribute__((weak)) SL_CW_IGNORE(
 /** Expands to nothing: takes what is left of a `__declspec` and its closing parenthesis. */
 #define SL_CW_IGNORE(...)
+
+/** Runs the function that `name`, a `void *const` the console's `.ctors` table held, points to, before `main`, as
+    the console's runtime ran each entry of that table. A port's overlay writes it after each declaration CodeWarrior
+    placed in `.ctors` (`sl_port.py`). It defines a constructor function, which the host runs in link order, in a
+    unit before the initializers the host's compiler emits for that unit. The pointer is copied to a function pointer,
+    as ISO C and C++ convert between the two only conditionally. */
+#define SL_CW_CTOR(name)                                                                                               \
+    __attribute__((constructor)) static void sl_cw_ctor_##name(void) {                                                 \
+        void (*sl_cw_function)(void);                                                                                  \
+        __builtin_memcpy(&sl_cw_function, &(name), sizeof sl_cw_function);                                             \
+        sl_cw_function();                                                                                              \
+    }
 
 /** |x| of an int through sl_cw_abs: `__abs(INT_MIN)` is INT_MIN. */
 #define __abs(x) sl_cw_abs(x)

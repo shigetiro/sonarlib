@@ -19,5 +19,7 @@ void *addr_box(void *p)
     box.base = (u32)p;
     early.mark = addr_box_mark(p);
     d = box.held - early.mark;
+    if ((void *)early.mark != p)
+        return 0;
     return (void *)(*w + d) == (void *)box.base ? (void *)*w : 0;
 }

@@ -1083,7 +1083,8 @@ HOST64_SPLITS = ("\nmain/addr.c:\n\t.text       start:0x80003700 end:0x80003800\
                  "\nmain/addr_use.c:\n\t.text       start:0x80003800 end:0x80003900\n"
                  "\nmain/addr_cls.cpp:\n\t.text       start:0x80003900 end:0x80003A00\n"
                  "\nmain/addr_raw.c:\n\t.text       start:0x80003A00 end:0x80003A40\n"
-                 "\nmain/addr_box.c:\n\t.text       start:0x80003A40 end:0x80003A80\n")
+                 "\nmain/addr_box.c:\n\t.text       start:0x80003A40 end:0x80003A80\n"
+                 "\nmain/addr_id.c:\n\t.text       start:0x80003A80 end:0x80003AC0\n")
 HOST64_SYMBOLS = "addr_override = .text:0x800037C0; // type:function size:0x40 scope:global\n"
 HOST64_TABLE = '\n[rewrite.host64]\nunsigned = "uaddr"\nsigned = "saddr"\n'
 # The program that runs the units: each function gives back 1 when every slot carried an address above 4 GiB whole.
@@ -1208,6 +1209,14 @@ class Host64(unittest.TestCase):
                      "static __UINTPTR_TYPE__ addr_box_mark(void *p)\n{\n    return (__UINTPTR_TYPE__)p;\n}\n",
                      "    return (void *)(*w + d) == (void *)box.base ? (void *)*w : 0;\n"):
             self.assertIn(text, box)
+        # A slot widens only where an address reaches it and something uses it as one: an id from an address
+        # type's getter, an id carried in a pointer and a pointer's low bits kept as a key stay 32 bits; a slot
+        # stored into an address type's integer widens.
+        ids = read(os.path.join(tree, "src/main/addr_id.c")).decode()
+        for text in ("\nu32 addr_id_keep;\n", "\nu32 addr_id_seen;\n", "\nuaddr addr_id_held;\n",
+                     "void *addr_id_wrap(u32 id)\n", "u32 addr_id_unwrap(void *p)\n",
+                     "    addr_id_seen = (u32)(uaddr)p;\n", "    addr_id_held = (uaddr)p;\n"):
+            self.assertIn(text, ids)
         raw = read(os.path.join(tree, "src/main/addr_raw.c")).decode()
         self.assertIn("__UINTPTR_TYPE__ addr_raw_of(void *p)\n", raw)
         self.assertIn("    return (__UINTPTR_TYPE__)p;\n", raw)
@@ -1221,7 +1230,8 @@ class Host64(unittest.TestCase):
         # The one unit with an error before the pass has the conversion the pass removes.
         self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: incompatible "
                                  r"pointer types initializing 'u32 \*'")
-        self.assertIn("pointer casts narrowed into a narrow slot: 3\n", report)
+        self.assertIn("pointer casts narrowed into a narrow slot: 4\n", report)
+        self.assertRegex(report, r"src/main/addr_id\.c:\d+: a slot never used as an address")
         self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")
         self.assertRegex(report, r"src/main/addr\.c:\d+: an SDK's, a variadic or an unknown callee's argument")
         self.assertIn("names declared beside an address slot, widened with it: 1\n  src/main/addr_cls.cpp:32: b\n",
@@ -1405,7 +1415,8 @@ class Build(unittest.TestCase):
         cmake = os.environ["SL_TEST_CMAKE"]
         self.run_ok(cmake, "--build", build)
         self.assertRegex(self.run_ok(os.path.join(build, "fixture_port")),
-                         r"\Acalc_value 222\nactor_total 1212\nobj_value 7\n[0-9a-f]{1,8}\naddr 1 1 1\n\Z")
+                         r"\Acalc_value 222\nactor_total 1212\nobj_value 7\n[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1\n"
+                         r"\Z")
         self.assertIn("ninja: no work to do", self.run_ok(cmake, "--build", build))
         ws.edit("decomp/src/main/addr_use.c", "addr_load(", "addr_load( ")
         compiled = re.findall(r"Building \S+ object (\S+)", self.run_ok(cmake, "--build", build))

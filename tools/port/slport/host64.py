@@ -10,6 +10,11 @@ a global or a field by its USR, 'L' a local by its file and offset, 'P' a functi
 declaration to the integer. Values: None, ('P', site) a pointer cast to an integer, ('W',) a read of an address
 type's integer, ('R', slot) a slot's read, ('A', values) a sum, a mask, a join or a conditional of them, ('S', left,
 right) a difference.
+
+A slot widens when an address reaches it and something uses it as one. Reached: a seed, a flow of a pointer cast or
+an address type's read, and an integer cast to a pointer whose value carries no reached slot. Used: a seed, a value
+stored into an integer as wide as a pointer (fact N), and the terms of an integer cast to a pointer; a use carries back
+through flows to the slots the value came from, but not through a slot the pass cannot retype.
 """
 
 import os
@@ -19,6 +24,9 @@ from fnmatch import fnmatchcase
 NAME = "host64"
 VERSION = 1
 DEFAULTS = {"unsigned": "uaddr", "signed": "saddr", "keep": []}
+# The slot reasons that hide some of a class's uses from the walk: such a class may be used as an address.
+UNSEEN = ("declared outside the decompilation", "its function is defined outside the decompilation",
+          "defined outside the decompilation", "in a union", "a raw read", "a raw offset's read")
 BUILTIN = {False: "__UINTPTR_TYPE__", True: "__INTPTR_TYPE__"}
 # What --check counts: libclang's options for the conversions the pass removes. C++'s cast of a pointer to a smaller
 # integer is an error but under -fms-extensions, where it is -Wpointer-to-int-cast or -Wvoid-pointer-to-int-cast.
@@ -479,7 +487,7 @@ class Walk:
 
     def flow(self, key, depth, t, e):
         """A value of e stored into the storage (key, depth) of type t."""
-        if key is None or self.tmpl:
+        if self.tmpl or self.sink(t, e) or key is None:
             return
         K = self.K
         T = self.T
@@ -504,6 +512,17 @@ class Walk:
                 source = (found[0], found[1] + 1) if found else None
                 self.join(key, depth + 1, c.get_pointee().get_canonical(), source,
                           et.element_type.get_canonical())
+
+    def sink(self, t, e):
+        """A value of e stored into an integer of the pointer's width, which can hold an address: N, a use of the
+        value as one. True when t is such an integer."""
+        c = t.get_canonical()
+        if c.kind not in self.ints or c.get_size() * 8 < self.width:
+            return False
+        v = self.value(e)
+        if v is not None and v != ("W",):
+            self.add("N", v)
+        return True
 
     def source_type(self, e):
         """The canonical type of e's pointer under the implicit conversions over it: C converts a pointer to another
@@ -865,11 +884,13 @@ class Walk:
                 op = e.binary_operator
                 if op == self.B.Assign or op in self.compound:
                     found = self.loc(children[0])
-                    if found is not None:
-                        if op == self.B.Assign:
-                            self.flow(found[0], found[1], children[0].type, children[1])
-                        elif self.narrow(children[0].type.get_canonical()) and not self.tmpl:
-                            self.add("F", found[0] + (found[1],), self.value(children[1]))
+                    if op == self.B.Assign:
+                        self.flow(found[0] if found else None, found[1] if found else 0, children[0].type,
+                                  children[1])
+                    elif self.tmpl or self.sink(children[0].type, children[1]):
+                        pass
+                    elif found is not None and self.narrow(children[0].type.get_canonical()):
+                        self.add("F", found[0] + (found[1],), self.value(children[1]))
             elif k == K.CALL_EXPR:
                 self.call(e, children)
             elif k == K.DECL_REF_EXPR:
@@ -1136,6 +1157,7 @@ def solve(facts, conf):
     defined = set()
     taken = set()
     flows = []
+    sinks = []
     joins = []
     seeds = []
     pointer_sites = []
@@ -1152,6 +1174,8 @@ def solve(facts, conf):
                 spans.setdefault((fact[3], fact[4], fact[5]), set()).add(slot)
         elif kind == "F":
             flows.append((canon(fact[1]), canon_value(fact[2])))
+        elif kind == "N":
+            sinks.append(canon_value(fact[1]))
         elif kind == "J":
             joins.append((canon(fact[1]), canon(fact[2])))
         elif kind == "Q":
@@ -1218,20 +1242,114 @@ def solve(facts, conf):
                 reasons[root] = reason
             return reasons[root]
 
-        address = set()
-        wanted = {}
+        def unseen(root):
+            """Some of the class's uses are outside what the walk reads: an SDK's or another library's storage, or a
+            union's, which its other members read."""
+            return class_reason(root) in UNSEEN
 
-        def mark(slot, why):
+        # An address reaches a class: a pointer cast to an integer, a read of an address type's integer, or a narrow
+        # view of wide storage flows into it, or an integer cast to a pointer reads it. A blocked class records why it
+        # was wanted and passes nothing on.
+        reached = {}
+        blocked = {}
+
+        def reach(slot, why):
             if slot is None:
                 return False
             root = classes.find(slot)
-            if root in address:
+            if root in reached or root in blocked:
                 return False
             if class_reason(root):
-                wanted.setdefault(root, why)
+                blocked[root] = why
                 return False
-            address.add(root)
+            reached[root] = why
             return True
+
+        def carries(v):
+            if v is None:
+                return False
+            kind = v[0]
+            if kind == "P":
+                return v[1] not in stuck
+            if kind == "W":
+                return True
+            if kind == "R":
+                return classes.find(v[1]) in reached
+            if kind == "A":
+                return any(carries(x) for x in v[1])
+            if kind == "S":
+                return carries(v[1]) and not carries(v[2])
+            return False
+
+        def roots(v):
+            if v is None:
+                return []
+            if v[0] == "R":
+                return [v[1]]
+            if v[0] == "A":
+                return [r for x in v[1] for r in roots(x)]
+            if v[0] == "S":
+                return roots(v[1])
+            return []
+
+        def spread():
+            changed = True
+            while changed:
+                changed = False
+                for dest, v in flows:
+                    if dest is not None and carries(v) and reach(dest, "given an address"):
+                        changed = True
+
+        for slot in seeds:
+            reach(slot, "an address's storage")
+        spread()
+        # An integer cast to a pointer holds an address that may come by a way the walk does not see (a raw write,
+        # another declaration of the name): when no term of it is reached, every term is.
+        for site in sorted(integer_sites, key=lambda f: f[1]):
+            if not carries(site[4]):
+                for slot in roots(site[4]):
+                    reach(slot, "read as an address")
+        spread()
+
+        # A class is used as an address: an integer cast to a pointer reads it, it flows into an integer of the
+        # pointer's width or into a class used so, it is a narrow view of wide storage, or some of its uses are
+        # unseen. Of an integer cast to a pointer that is a sum, the terms an address reaches are the address and
+        # the others its offsets.
+        used = set()
+        work = []
+
+        def use(slot):
+            root = classes.find(slot)
+            if root not in used:
+                used.add(root)
+                work.append(root)
+
+        for slot in seeds:
+            use(slot)
+        for v in sinks:
+            for slot in roots(v):
+                use(slot)
+        for site in integer_sites:
+            terms = roots(site[4])
+            live = [slot for slot in terms if classes.find(slot) in reached or classes.find(slot) in blocked]
+            for slot in live or terms:
+                use(slot)
+        for root in list(reached) + list(blocked):
+            if unseen(root):
+                use(root)
+        into = {}
+        for dest, v in flows:
+            if dest is not None:
+                into.setdefault(classes.find(dest), []).extend(roots(v))
+        while work:
+            root = work.pop()
+            # A slot the pass cannot retype holds 32 bits whatever flows into it: widening its sources gains nothing.
+            if not class_reason(root):
+                for slot in into.get(root, ()):
+                    use(slot)
+
+        address = {root for root in reached if root in used}
+        wanted = {root: why for root, why in blocked.items() if root in used}
 
         def is_address(v):
             if v is None:
@@ -1249,43 +1367,14 @@ def solve(facts, conf):
                 return is_address(v[1]) and not is_address(v[2])
             return False
 
-        def roots(v):
-            if v is None:
-                return []
-            if v[0] == "R":
-                return [v[1]]
-            if v[0] == "A":
-                return [r for x in v[1] for r in roots(x)]
-            if v[0] == "S":
-                return roots(v[1])
-            return []
+        return classes, members, address, wanted, class_reason, is_address, reached
 
-        def propagate():
-            changed = True
-            while changed:
-                changed = False
-                for dest, v in flows:
-                    if dest is not None and is_address(v) and mark(dest, "given an address"):
-                        changed = True
-
-        for slot in seeds:
-            mark(slot, "an address's storage")
-        propagate()
-        # An integer read as an address: when one of a sum's terms is already an address, the others are offsets
-        # and stay as they are; otherwise every term it could come from is one.
-        for site in sorted(integer_sites, key=lambda f: f[1]):
-            if not is_address(site[4]):
-                for slot in roots(site[4]):
-                    mark(slot, "read as an address")
-        propagate()
-        return classes, members, address, wanted, class_reason, is_address
-
-    classes, members, address, wanted, class_reason, is_address = addresses(True)
+    classes, members, address, wanted, class_reason, is_address, reached = addresses(True)
     # The names a shared specifier widens that are not addresses by themselves.
     shared = [(span, slots) for span, slots in spans.items() if len(slots) > 1]
     beside = []
     if shared:
-        alone_classes, _, alone_address, _, _, _ = addresses(False)
+        alone_classes, _, alone_address, _, _, _, _ = addresses(False)
         for (path, begin, _), slots in sorted(shared):
             if classes.find(min(slots)) not in address:
                 continue
@@ -1329,8 +1418,12 @@ def solve(facts, conf):
     narrowing = {}
     for dest, v in flows:
         if v is not None and v[0] == "P" and v[1] not in stuck and (dest is None or classes.find(dest) not in address):
-            narrowing[v[1]] = "an SDK's, a variadic or an unknown callee's argument" if dest is None else \
-                "a slot it cannot retype"
+            if dest is None:
+                narrowing[v[1]] = "an SDK's, a variadic or an unknown callee's argument"
+            elif classes.find(dest) in wanted:
+                narrowing[v[1]] = "a slot it cannot retype"
+            else:
+                narrowing.setdefault(v[1], "a slot never used as an address")
     for fact in sorted(pointer_sites, key=lambda f: (f[1], f[8])):
         _, where, explicit, small, signed, type_span, operand_span, reason, line = fact
         if reason or operand_span is None:

@@ -1196,6 +1196,7 @@ class Host64(unittest.TestCase):
         for text in ("    virtual void hold(uaddr v);\n", "    uaddr get() const { return m_held; }\n",
                      "    uaddr m_held;\n", "    void hold(uaddr v);\n", "void Holder::hold(uaddr v)\n",
                      "void Twice::hold(uaddr v)\n", "    uaddr a = (uaddr)p, b = 2;\n", "    holder.hold((uaddr)p);\n",
+                     "    class_key = (u32)(uaddr &)q;\n", "    uaddr back = (uaddr &)q;\n",
                      '    return printf("%x\\n", (u32)(uaddr)p) > 0;\n'):
             self.assertIn(text, classes)
         # A header that relies on its unit for the types header has the name where each unit that reads it declared
@@ -1230,7 +1231,7 @@ class Host64(unittest.TestCase):
         # The one unit with an error before the pass has the conversion the pass removes.
         self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: incompatible "
                                  r"pointer types initializing 'u32 \*'")
-        self.assertIn("pointer casts narrowed into a narrow slot: 4\n", report)
+        self.assertIn("pointer casts narrowed into a narrow slot: 5\n", report)
         self.assertRegex(report, r"src/main/addr_id\.c:\d+: a slot never used as an address")
         self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")
         self.assertRegex(report, r"src/main/addr\.c:\d+: an SDK's, a variadic or an unknown callee's argument")

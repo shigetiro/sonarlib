@@ -45,3 +45,14 @@ extern "C" int addr_class_print(void *p)
 {
     return printf("%x\n", (u32)p) > 0;
 }
+
+static u32 class_key;
+
+/* A pointer's storage read through a reference: as a key it stays 32 bits, as an address it widens. */
+extern "C" int addr_class_ref(void *p)
+{
+    void *q = p;
+    class_key = (u32 &)q;
+    u32 back = (u32 &)q;
+    return (void *)back == p;
+}

@@ -1036,9 +1036,21 @@ class Walk:
                                                             else None):
             type_span = None
         line = self.point(e.extent.start)
+        ref = self.reference_cast(e, operand) if explicit and self.cxx else None
         self.add("P", where, explicit, small, signed, type_span[1:] if type_span else None,
                  operand_span[1:] if not reason else None, reason,
-                 (line[1], line[2]) if line else where)
+                 (line[1], line[2]) if line else where, ref)
+
+    def reference_cast(self, e, operand):
+        """Of a cast to a reference, (u32 &)p, which reads the pointer's own storage: (original, offset) where the
+        cast begins, or None where that is not in the original's text, and its integer type's spelling. None for a
+        cast of the value."""
+        file, start, spelled = self.at(e.extent.start)
+        op_file, op_start, _ = self.at(operand.extent.start)
+        if file is None or op_file != file or op_start < start or b"&" not in self.ctx.data(file)[start:op_start]:
+            return None
+        begin = self.origin(file, start) if spelled else None
+        return (begin[1:] if begin else None, e.type.spelling.rstrip(" &"))
 
     def integer_site(self, e, operand, where, explicit):
         """A narrow integer converted to a pointer."""
@@ -1425,15 +1437,26 @@ def solve(facts, conf):
             else:
                 narrowing.setdefault(v[1], "a slot never used as an address")
     for fact in sorted(pointer_sites, key=lambda f: (f[1], f[8])):
-        _, where, explicit, small, signed, type_span, operand_span, reason, line = fact
+        _, where, explicit, small, signed, type_span, operand_span, reason, line, ref = fact
         if reason or operand_span is None:
             result.left.append((line[0], line[1], f"a pointer cast to an integer, {reason or 'in a macro'}"))
+            continue
+        # A cast to a reference reads the pointer's storage: it widens with the type it spells, and narrows from it.
+        if ref is not None and (small or type_span is None or ref[0] is None or ref[0][0] != type_span[0]):
+            result.left.append((line[0], line[1], "a pointer's storage read as a smaller integer" if small else
+                                "a cast to a reference it cannot respell"))
             continue
         path, begin, end = operand_span
         narrow = small or where in narrowing
         if not explicit:
             edit(path, begin, begin, f"({name_of(False, path, begin)})(", "implicit conversions made explicit")
             edit(path, end, end, ")", "implicit conversions made explicit")
+            continue
+        if ref is not None and narrow:
+            t_path, t_begin, t_end = type_span
+            edit(t_path, ref[0][1], ref[0][1], f"({ref[1]})", "pointer casts narrowed explicitly")
+            edit(t_path, t_begin, t_end, name_of(signed, t_path, t_begin), "pointer casts respelled")
+            result.narrowed.append((line[0], line[1], narrowing.get(where, "a cast it cannot respell")))
             continue
         if narrow or type_span is None:
             edit(path, begin, begin, f"({name_of(False, path, begin)})", "pointer casts narrowed explicitly")

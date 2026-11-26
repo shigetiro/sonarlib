@@ -22,6 +22,10 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- `sl_port.py update` lost merges resolved in its own `.sl_port/update` folder when the gate then failed. It now puts
+  them back there. Its conflict message names that folder after `--resolved`.
+- `sl_port.py update` without a commit moved the pin back when port.toml's branch was behind it, as when the pin is
+  on a branch not yet merged, taking the decompilation's newer work away. It now refuses and asks for a commit.
 - A port's rewrite step ran again on every build after a reconfigure. libclang can name the host C++ library's headers
   through a `..` after a symbolic link, and the step's dependency file named them by the text with the `..` taken out,
   files that are not there. It now names each by the file system's path.

@@ -117,6 +117,27 @@ def read_resolved(folder):
     return taken
 
 
+def keep_resolved(state, resolved, manifest):
+    """Writes the resolved merges an update took back into its state folder, since the update emptied that folder and
+    one that fails restores everything: --resolved names the folder again. A file the update wrote there, the gate's
+    log, stays. Returns the sentence that says so, or an empty string when the update took none."""
+    if not resolved:
+        return ""
+    os.makedirs(state, exist_ok=True)
+    for name, data in resolved.items():
+        path = os.path.join(state, name)
+        if not os.path.exists(path):
+            with open(path, "wb") as handle:
+                handle.write(data)
+    where = os.path.relpath(state, manifest.root)
+    return f"; the resolved merges are back in {where}, for --resolved {where}"
+
+
+def is_ancestor(root, commit, of):
+    """Whether commit is an ancestor of the commit of."""
+    return dc.git(root, "merge-base", "--is-ancestor", commit, of, check=False).returncode == 0
+
+
 def _resolved(resolved, file):
     name = os.path.basename(file)
     data = resolved.get(name)
@@ -276,6 +297,9 @@ def move(port, ref, dry_run, resolved):
     if new == old:
         print(f"sl_port: the pin is already at {new[:12]}")
         return
+    if ref is None and is_ancestor(decomp.root, new, old):
+        raise Error(f"the pin {old[:12]} is ahead of {manifest.branch} at {new[:12]}, which would take the "
+                    f"decompilation's newer work away; nothing changed; name the commit to move to")
     folder = tempfile.mkdtemp(prefix="sl_port-update-")
     tree = os.path.join(folder, "decomp")
     try:
@@ -298,8 +322,9 @@ def move(port, ref, dry_run, resolved):
                 handle.write(data)
         names = ", ".join(sorted(result.conflicts))
         count = len(result.conflicts)
+        where = os.path.relpath(state, manifest.root)
         raise Error(f"{count} {'merge conflicts' if count == 1 else 'merges conflict'}, nothing changed: {names}; "
-                    f"resolve them in {os.path.relpath(state, manifest.root)} and run update again with --resolved")
+                    f"resolve them in {where} and run update again with --resolved {where}")
     if dry_run:
         print("sl_port: --dry-run: nothing changed")
         return
@@ -341,7 +366,7 @@ def move(port, ref, dry_run, resolved):
         check(port)
     except (Error, OSError) as error:
         restore()
-        raise Error(f"moving the pin failed, everything restored: {error}")
+        raise Error(f"moving the pin failed, everything restored: {error}{keep_resolved(state, resolved, manifest)}")
     if manifest.gate:
         os.makedirs(state, exist_ok=True)
         log = os.path.join(state, "gate.log")
@@ -350,5 +375,5 @@ def move(port, ref, dry_run, resolved):
         if gate.returncode != 0:
             restore()
             raise Error(f"the gate failed with {gate.returncode}, everything restored; its output is in "
-                        f"{os.path.relpath(log, manifest.root)}")
+                        f"{os.path.relpath(log, manifest.root)}{keep_resolved(state, resolved, manifest)}")
     print(f"sl_port: the pin is at {new[:12]}; the gate passed; commit the port's changes and the submodule")

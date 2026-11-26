@@ -129,7 +129,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `rewrite --out dir --pass pass... [--jobs n] [--check] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. The build runs it without `--check`. |
 | `check` | Proves the decompilation is at the pin and unmodified, and each edit's base is the lock's. |
 | `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
-| `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. |
+| `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. Conflicts go to `.sl_port/update`, which `--resolved` then names; a failed gate puts the resolved merges back there. Without a commit it refuses to move the pin back, when the branch is behind it. |
 | `new module address kind [file]` | Starts an override: its tag and the original's definition. |
 | `shadow path kind` | Starts a shadowed header: its tag and the original's text. |
 | `show module address` | Prints a function's symbol, unit, source and definition. |

@@ -1014,7 +1014,8 @@ class Update(unittest.TestCase):
         # Resolved where the conflicts' message says, in the update's state folder, which the update empties.
         ws = workspace(self)
         b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;")])
-        ws.fails(self, "1 merge conflicts, nothing changed: calc_value.c; resolve them in .sl_port/update", "update")
+        ws.fails(self, "1 merge conflicts, nothing changed: calc_value.c; resolve them in .sl_port/update and run "
+                 "update again with --resolved .sl_port/update", "update")
         text = TAG_CALC_VALUE + "int calc_value(void)\n{\n    return helper(20) + BONUS_VALUE + 0;\n}\n"
         write(ws.path(".sl_port/update/calc_value.c"), text)
         out = self.update(ws, "--resolved", ws.path(".sl_port/update")).stdout
@@ -1035,6 +1036,42 @@ class Update(unittest.TestCase):
         self.assertEqual((snapshot(ws.port), ws.head(), read(ws.path("port.lock"))), (before, a, lock))
         self.assertIn(b"gate_fails is here", read(ws.path(".sl_port/update/gate.log")))
         ws.ok(self, "check")
+
+    def test_gate_fails_keeps_resolved(self):
+        # The resolved merges an update took from its state folder go back there when the gate fails, which the next
+        # --resolved reads again; the gate's new log stays.
+        ws = workspace(self)
+        a = ws.head()
+        b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10) + BONUS_VALUE + 0;")])
+        ws.fails(self, "1 merge conflicts", "update")
+        text = TAG_CALC_VALUE + "int calc_value(void)\n{\n    return helper(20) + BONUS_VALUE + 0;\n}\n"
+        write(ws.path(".sl_port/update/calc_value.c"), text)
+        write(ws.path("gate_fails"), "")
+        before = snapshot(ws.port)
+        state = ws.path(".sl_port/update")
+        ws.fails(self, "everything restored; its output is in .sl_port/update/gate.log; the resolved merges are back "
+                 "in .sl_port/update, for --resolved .sl_port/update", "update", "--resolved", state)
+        self.assertEqual((snapshot(ws.port), ws.head()), (before, a))
+        self.assertEqual(read(ws.path(".sl_port/update/calc_value.c")).decode(), text)
+        self.assertIn(b"gate_fails is here", read(ws.path(".sl_port/update/gate.log")))
+        os.remove(ws.path("gate_fails"))
+        self.assertIn("  resolved  override/calc_value.c\n", self.update(ws, "--resolved", state).stdout)
+        self.passed(ws, b)
+
+    def test_pin_ahead_of_branch(self):
+        # The branch port.toml follows behind the pin, as when the pin is on a branch not yet merged: update alone
+        # refuses to take the newer work away, a named commit still moves there.
+        ws = workspace(self)
+        a = ws.head()
+        b = ws.commit("B", edits=[("src/main/calc.c", "a + b", "b + a")])
+        self.update(ws, b[:12])
+        git(ws.origin, "reset", "-q", "--hard", a)
+        before = snapshot(ws.port)
+        ws.fails(self, f"the pin {b[:12]} is ahead of main at {a[:12]}, which would take the decompilation's newer "
+                 "work away; nothing changed; name the commit to move to", "update")
+        self.assertEqual((snapshot(ws.port), ws.head()), (before, b))
+        self.update(ws, a[:12])
+        self.passed(ws, a)
 
     def test_shadowed_header_merged(self):
         ws = workspace(self)

@@ -1549,7 +1549,9 @@ class Build(unittest.TestCase):
              "\t.text       start:0x80003200 end:0x80003600\n\t.ctors      start:0x80005000 end:0x80005004\n"),
             ("src/r_obj/r_obj.cpp", "int obj_value()\n",
              "static int obj_seed()\n{\n    return 3;\n}\n\nint obj_seeded = obj_seed();\n\nint obj_value()\n")])
-        ws.edit("seam/boot.cpp", "int main()\n", "static int boot_seed = std::printf(\"\");\n\nint main()\n")
+        # A static object with a destructor uses __dso_handle, which the start files define, not a library.
+        ws.edit("seam/boot.cpp", "int main()\n", "static int boot_seed = std::printf(\"\");\n\nstruct boot_end {\n"
+                "    ~boot_end() { std::printf(\"\"); }\n} static boot_ender;\n\nint main()\n")
         out = os.path.join(ws.root, "census.json")
         result = ws.ok(self, "census", "--target", "fixture_port", "--json", out, build)
         self.assertEqual(result.stdout, "compiling 3\nfailing 1\nmissing 2\nuninitialized 1\nhost-initialized 1\n"

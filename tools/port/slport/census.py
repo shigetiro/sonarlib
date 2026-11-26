@@ -2,8 +2,8 @@
 """A port's census: its game library built from a build directory, going on past failures;
 the units that compile and fail, with each failing unit's error count, from the build's log; and each name the
 objects use that nothing defines, by nm. A name is defined by the game's objects, the other objects and archives in
-the build directory (the port's other libraries and sonarlib's), or the host's C and C++ libraries as its compiler
-finds them. Weak symbols count as defined, and a weak reference is no use. And the static initializers: the units
+the build directory (the port's other libraries and sonarlib's), the host's C and C++ libraries as its compiler
+finds them, or the host's linker and C runtime start files, such as `__dso_handle`. Weak symbols count as defined, and a weak reference is no use. And the static initializers: the units
 whose objects the console's `.ctors` table ran, by the decompilation's splits, against the objects that have a host
 initializer. Linux's ELF objects, by GCC or Clang."""
 
@@ -20,6 +20,11 @@ _GENERATORS = {"Ninja": ["-k", "0"], "Unix Makefiles": ["-k"]}
 _COMPILERS = ("GNU", "Clang")
 # The host's libraries a GCC or Clang program links, as its compiler finds them; those it does not find are skipped.
 _HOST = ("libc.so", "libm.so", "libstdc++.so", "libc++.so", "libc++abi.so", "libgcc_s.so")
+# The names a host's linker and its C runtime's start files define in every program, which no library does.
+_LINKED = frozenset((
+    "_GLOBAL_OFFSET_TABLE_", "_DYNAMIC", "__dso_handle", "__ehdr_start", "__executable_start", "__bss_start", "_edata",
+    "_end", "_etext", "__init_array_start", "__init_array_end", "__fini_array_start", "__fini_array_end",
+    "__preinit_array_start", "__preinit_array_end", "__GNU_EH_FRAME_HDR", "__TMC_END__"))
 _ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _ERROR = re.compile(r"^(?:\S[^:]*:\d+:(?:\d+:)? |[^\s:]+: )?(?:fatal )?error: ")
 _NINJA_FAILED = re.compile(r"^FAILED: (?:\[code=\d+\] )?(.*?)\s*$")
@@ -363,6 +368,7 @@ def census(build_dir, target, nm=None, decomp=None):
     host_shared, host_static = host_libraries(compiler)
     defined |= _defined(_symbols(nm, others_shared + host_shared, dynamic=True, defined_only=True))
     defined |= _defined(_symbols(nm, host_static, defined_only=True))
+    defined |= _LINKED
     uses = collections.Counter()
     for entries in game.values():
         uses.update({name for name, kind in entries if kind == "U" and name not in defined})

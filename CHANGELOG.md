@@ -26,6 +26,8 @@ change is listed with what callers have to do.
   them back there. Its conflict message names that folder after `--resolved`.
 - `sl_port.py update` without a commit moved the pin back when port.toml's branch was behind it, as when the pin is
   on a branch not yet merged, taking the decompilation's newer work away. It now refuses and asks for a commit.
+- `sl_port.py census` listed names that the host's linker and start files define, such as `__dso_handle` and
+  `_GLOBAL_OFFSET_TABLE_`, as missing. It now counts them as defined.
 - A port's rewrite step ran again on every build after a reconfigure. libclang can name the host C++ library's headers
   through a `..` after a symbolic link, and the step's dependency file named them by the text with the `..` taken out,
   files that are not there. It now names each by the file system's path.

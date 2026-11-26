@@ -12,6 +12,8 @@ change is listed with what callers have to do.
 - A port's rewrite step ran again on every build after a reconfigure. libclang can name the host C++ library's headers
   through a `..` after a symbolic link, and the step's dependency file named them by the text with the `..` taken out,
   files that are not there. It now names each by the file system's path.
+- A port's rewrite step ran again on every build after a configure, which writes `compile_commands.json` again with
+  the same text. The step now reads a copy that changes only when that text does.
 
 ## [0.3.1] - 2026-11-25
 

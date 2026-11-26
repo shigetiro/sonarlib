@@ -45,7 +45,14 @@ function(_sonar_port_rewrite prefix root out)
     foreach(pass IN LISTS ${prefix}_REWRITE_PASSES)
         list(APPEND passes --pass ${pass})
     endforeach()
-    set(commands "${CMAKE_BINARY_DIR}/compile_commands.json")
+    # CMake writes compile_commands.json again at each configure, its text the same, so the step reads a copy that
+    # changes only with it: a port that configures before each build does not run its passes again for nothing.
+    set(commands "${out}/rewrite/compile_commands.json")
+    add_custom_command(OUTPUT "${commands}"
+                       COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/compile_commands.json"
+                               "${commands}"
+                       DEPENDS "${CMAKE_BINARY_DIR}/compile_commands.json"
+                       VERBATIM)
     list(JOIN ${prefix}_REWRITE_PASSES ", " names)
     add_custom_command(OUTPUT ${${prefix}_REWRITE_OUTPUTS}
                        COMMAND "${Python3_EXECUTABLE}" "${tools}/sl_port.py" rewrite --port "${root}" --out "${out}"

@@ -1400,7 +1400,9 @@ class Build(unittest.TestCase):
     def test_rewrite_in_the_build(self):
         # The fixture with fixture/host64's units, its pass switched by an option as a port does: built, every slot
         # carries an address above 4 GiB; a second build does nothing, with a unit that reads the host's C++ library,
-        # whose headers libclang may name through a symbolic link; an edit to one unit compiles that unit alone.
+        # whose headers libclang may name through a symbolic link; after a configure, which writes the same
+        # compile_commands.json again, a build neither runs the pass nor compiles; an edit to one unit compiles that
+        # unit alone.
         if os.environ.get("SL_TEST_GENERATOR", "Ninja") != "Ninja" or sys.maxsize <= 2 ** 32 or \
                 sys.platform == "win32":
             self.skipTest("the pass's build is checked with Ninja on 64-bit hosts")
@@ -1427,6 +1429,10 @@ class Build(unittest.TestCase):
                          r"\Acalc_value 222\nactor_total 1212\nobj_value 7\n[0-9a-f]{1,8}\n[0-9a-f]{1,8}\naddr 1 1 1\n"
                          r"\Z")
         self.assertIn("ninja: no work to do", self.run_ok(cmake, "--build", build))
+        self.configure(ws)
+        again = self.run_ok(cmake, "--build", build)
+        self.assertNotIn("sl_port: rewrite", again)
+        self.assertNotIn("Building", again)
         ws.edit("decomp/src/main/addr_use.c", "addr_load(", "addr_load( ")
         compiled = re.findall(r"Building \S+ object (\S+)", self.run_ok(cmake, "--build", build))
         self.assertEqual([os.path.basename(name) for name in compiled], ["addr_use.c.o"], compiled)

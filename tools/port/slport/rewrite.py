@@ -104,14 +104,14 @@ def _resource_dir(version):
 
 
 def remove_outputs(out):
-    """What the step wrote, when configure turns passes off: the base view, the reports and the depfile. The cache
-    stays, for when they are turned on again."""
+    """What the step wrote, when configure turns passes off: the base view, the reports, the depfile and the build's
+    copy of compile_commands.json. The cache stays, for when they are turned on again."""
     import shutil
     shutil.rmtree(os.path.join(out, "base"), ignore_errors=True)
     work = os.path.join(out, "rewrite")
     if os.path.isdir(work):
         for name in os.listdir(work):
-            if name.endswith(".txt") or name == "rewrite.d":
+            if name.endswith(".txt") or name in ("rewrite.d", "compile_commands.json"):
                 os.remove(os.path.join(work, name))
 
 

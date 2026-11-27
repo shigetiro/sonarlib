@@ -5,6 +5,7 @@ add_subdirectory(dolphin_os)
 add_subdirectory(emu64)
 add_subdirectory(jaudio)
 add_subdirectory(jsys)
+add_subdirectory(musyx)
 add_subdirectory(pad)
 add_subdirectory(vi)
 # Last: it rests on the SDK kits above.

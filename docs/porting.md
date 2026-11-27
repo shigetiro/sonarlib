@@ -189,6 +189,7 @@ without a source, or in assembly, is an error: the port leaves it out or replace
 |---|---|
 | `sonar::legacy` | The target that holds the game's units, so they compile with the console compiler's spellings and the exact flags ([Types and compiler rules](#types-and-compiler-rules)). GCC and Clang only. |
 | `sonar::kit_dolphin_sdk` | The game's target: it defines the SDK's functions ([The Dolphin SDK kit](#the-dolphin-sdk-kit)). |
+| `sonar::kit_musyx` | The game's target, when the game links MusyX: it defines MusyX's hardware layer ([MusyX](kits-and-formats.md#musyx)). |
 | `sonar::sonar`, or the modules one by one | The seam files and the glue. |
 | `sonar::import` | The importer ([Assets and the importer](#assets-and-the-importer)). |
 
@@ -215,9 +216,10 @@ file, keeps its members and arithmetic, and hands the kit the values GX was hand
 | `sonar::kit_emu64` | A game's emu64, the N64-style display list layer: the port's glue calls the kit from emu64's entry points. |
 | `sonar::kit_jsys` | JSystem's J2D quads and lines (`J2DGrafContext`, `J2DOrthoGraph`), `JUTResFont`'s glyphs and `JFWDisplay`'s clear. |
 | `sonar::kit_jaudio` | JAudio's DSP microcode, rendered on the host, and its banks, wave sets and audio ROM, laid out for the host at import. |
+| `sonar::kit_musyx` | MusyX's hardware layer, `hardware.c`, `hw_dspctrl.c`, `hw_aramdma.c`, `hw_dolphin.c`, `hw_volconv.c` and `dsp_import.c`, which the port leaves out of its build: the kit defines their functions under MusyX's names. |
 | `sonar::kit_dolphin_os`, `sonar::kit_vi`, `sonar::kit_pad`, `sonar::kit_card` | The SDK's OS, video, pad and memory card libraries, which the Dolphin SDK kit stands on. |
 
-There is no kit for JSystem's J3D, for HSD or for MusyX.
+There is no kit for JSystem's J3D or for HSD.
 
 A kit compiles what its middleware draws from (display lists, shapes, model trees) into the render module's models,
 textures and materials once: at import, where the data is in the game's files, or at first use, for the executable's

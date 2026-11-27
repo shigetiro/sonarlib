@@ -17,8 +17,8 @@ decompilation has them. What it did through the hardware, it does through this m
 | Mixes on the CPU and plays the result through the audio interface | Its stream plays through a fill voice (`SL_VOICE_FORMAT_FILL`); the Dolphin SDK kit's AI library does this |
 | Runs a DSP microcode of its own | A kit renders the microcode on the host, and its output plays through the audio interface as above |
 
-There is no kit for the SDK's AX library or for MusyX: a port whose game uses them maps their voices onto `sl_voice`
-in its own seam files.
+The MusyX kit drives voices in the first way for a game that links MusyX ([The MusyX kit](#the-musyx-kit)). There is
+no kit for the SDK's AX library: a port whose game uses it maps its voices onto `sl_voice` in its own seam files.
 
 The mix is time-based. It runs in audio frames of its own, 160 samples at 32 kHz (5 ms) by default, and the display
 rate, the game's tick rate and interpolation never change it
@@ -368,3 +368,35 @@ The JAudio kit, `sonar::kit_jaudio`, serves JAudio's engines:
 The kit does not register itself with the Dolphin SDK kit; a port's seam that wraps the renderer in an
 `sl_dolphin_sdk_dsp` does. sonarlib's tests run the renderer and the SDK kit's DSP library each on its own, not
 together.
+
+### The MusyX kit
+
+The MusyX kit, `sonar::kit_musyx` ([Kits and formats](kits-and-formats.md#musyx)), is MusyX's hardware layer on this
+module. The game's MusyX keeps its synthesizer and its voice allocation and calls the layer by its own names; the kit
+gives what the layer gave the DSP to core voices and buses:
+
+- **The frame.** The game's `hwInit` starts audio when the port has not: 160-sample frames, the Exact tier, the device
+  sink, or the null sink in deterministic mode, and alarm pacing with os or manual pacing without it. Each frame, in
+  the frame callback's context, the kit runs MusyX's passes as the layer's interrupt did and gives core the changes
+  they made. A port that starts audio itself starts it with 160-sample frames and calls `sl_musyx_frame` from its own
+  frame callback. With smaller frames the changes MusyX makes past a frame's end are refused, and with larger ones its
+  passes run less often than its timing expects.
+- **Voices.** One core voice for each of the layer's. A change MusyX makes at one of the frame's five milliseconds goes
+  to core at that millisecond's first sample, with `sl_voice_set_params_at`, `sl_voice_start_at` and
+  `sl_voice_stop_at`. The envelope's and the sends' ramps run in the kit, in the DSP's integer steps, and each change
+  gives core the values they have reached. At each frame's start the kit reads back each voice's state, the place, the
+  loop count, the decoder's context and each bus's last sample, where MusyX read the DSP's.
+- **Studios and modes.** The first active master studio is heard. A standard studio plays in
+  `SL_AUDIO_MODE_SURROUND`, and a Pro Logic II studio in `SL_AUDIO_MODE_SURROUND_REARS`; the kit sets the mode as the
+  heard studio changes, so the port leaves it to the kit. MusyX's depop fades start the heard studio's buses with
+  `sl_audio_set_bus_start`.
+- **Aux.** The heard studio's aux callbacks are the buses' effects. The kit converts each frame of the bus to the
+  DSP's 32-bit units, runs the callback on the left, right and surround lines, and converts the result back. A
+  callback runs only on 160-sample frames: under the Liberty tier, or with frames of another size, it does not run,
+  its bus returns nothing, and `sl_musyx_stats.aux_skipped` counts the frame.
+- **ARAM.** Samples, stream buffers and the layer's zero buffer are in the ARAM the kit is given, which the Dolphin SDK
+  kit's can be, so that one memory holds MusyX's and the game's.
+
+The kit does not play the interaural delay, MusyX's HRTF path, a studio other than the heard one, or a studio's
+inputs. `sl_musyx_get_stats` counts the voices that asked for the delay, the voices of unheard studios and the inputs
+added.

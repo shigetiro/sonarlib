@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # sonar::sonar: the whole stable library as one target. It holds base, core, the format modules, the kits other than
-# the Dolphin SDK kit, and sonar::import when the tools are built.
+# the Dolphin SDK and MusyX kits, and sonar::import when the tools are built.
 #
 # A static build makes it an interface target over those static libraries. A shared build (SONAR_BUILD_SHARED) makes
 # it libsonar: one shared library that holds them and the private libraries they link, and exports only the names
@@ -9,9 +9,9 @@
 # (cmake/SonarInstall.cmake). In the build tree the module targets stay static in both, for the tests and tools,
 # which use internals.
 #
-# The Dolphin SDK kit stays a static library in both. It defines the SDK's own names, which are the SDK's interface, not
-# sonarlib's API, and carry no export marker. A shared build compiles it a second time, against libsonar, for the
-# install.
+# The Dolphin SDK and MusyX kits stay static libraries in both. They define the SDK's and MusyX's own names, which are
+# those libraries' interfaces, not sonarlib's API, and carry no export marker. A shared build compiles them a second
+# time, against libsonar, for the install.
 # sonar::legacy stays an interface target, with its compile options over sonar::sonar and CodeWarrior's runtime, a
 # static library in both builds.
 
@@ -19,7 +19,7 @@
 # (CONTRIBUTING.md).
 set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/card/include formats/disc/include formats/gx/include
     kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include kits/jaudio/include
-    kits/jsys/include kits/pad/include kits/vi/include)
+    kits/jsys/include kits/musyx/include kits/pad/include kits/vi/include)
 set(SONAR_LIBRARY_MODULES base core fmt_card fmt_disc fmt_gx kit_card kit_dolphin_os kit_emu64 kit_jaudio kit_jsys
     kit_pad kit_vi)
 if(SONAR_BUILD_TOOLS)
@@ -95,18 +95,19 @@ target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared sonar_legacy_ru
 sl_legacy_usage(sonar_shared_legacy)
 set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
 
-# The Dolphin SDK kit against libsonar. It reads its sized descs with base's sized-struct helper, which libsonar does
-# not export, so it takes its own copy.
-get_target_property(_sl_sdk_sources sonar_kit_dolphin_sdk SOURCES)
-get_target_property(_sl_sdk_dir sonar_kit_dolphin_sdk SOURCE_DIR)
-list(TRANSFORM _sl_sdk_sources PREPEND "${_sl_sdk_dir}/")
-add_library(sonar_shared_kit_dolphin_sdk STATIC ${_sl_sdk_sources} "${PROJECT_SOURCE_DIR}/src/base/sized.cpp")
-target_include_directories(sonar_shared_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${_sl_sdk_dir}/include>"
-                                                               "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_link_libraries(sonar_shared_kit_dolphin_sdk PUBLIC sonar_shared)
-set_target_properties(sonar_shared_kit_dolphin_sdk PROPERTIES OUTPUT_NAME sonar_kit_dolphin_sdk
-    EXPORT_NAME kit_dolphin_sdk)
-sl_target_defaults(sonar_shared_kit_dolphin_sdk)
+# The Dolphin SDK and MusyX kits against libsonar. They read their sized descs with base's sized-struct helper, which
+# libsonar does not export, so each takes its own copy.
+foreach(kit IN ITEMS dolphin_sdk musyx)
+    get_target_property(_sl_kit_sources sonar_kit_${kit} SOURCES)
+    get_target_property(_sl_kit_dir sonar_kit_${kit} SOURCE_DIR)
+    list(TRANSFORM _sl_kit_sources PREPEND "${_sl_kit_dir}/")
+    add_library(sonar_shared_kit_${kit} STATIC ${_sl_kit_sources} "${PROJECT_SOURCE_DIR}/src/base/sized.cpp")
+    target_include_directories(sonar_shared_kit_${kit} PUBLIC "$<BUILD_INTERFACE:${_sl_kit_dir}/include>"
+                                                              "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    target_link_libraries(sonar_shared_kit_${kit} PUBLIC sonar_shared)
+    set_target_properties(sonar_shared_kit_${kit} PROPERTIES OUTPUT_NAME sonar_kit_${kit} EXPORT_NAME kit_${kit})
+    sl_target_defaults(sonar_shared_kit_${kit})
+endforeach()
 
 # libsonar's interface baseline for this platform, in abi/, which the abi_check test compares each build against
 # (cmake/scripts/check_abi.py). Recording one, with the abi_baseline target, needs libabigail's abidw, Python 3 and an

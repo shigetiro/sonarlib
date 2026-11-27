@@ -12,7 +12,7 @@ From the top down, each layer calls only the layers below it:
 | Layer | Directory | Targets | What it is |
 |---|---|---|---|
 | Port | the port's own repository | the port's | The game's decompiled code compiled natively, its seam files, its loop and its importer |
-| Kits | `kits/` | `sonar::kit_card`, `sonar::kit_dolphin_os`, `sonar::kit_dolphin_sdk`, `sonar::kit_emu64`, `sonar::kit_jaudio`, `sonar::kit_jsys`, `sonar::kit_pad`, `sonar::kit_vi` | The hardware-facing side of the SDK's libraries and of middleware, on core |
+| Kits | `kits/` | `sonar::kit_card`, `sonar::kit_dolphin_os`, `sonar::kit_dolphin_sdk`, `sonar::kit_emu64`, `sonar::kit_jaudio`, `sonar::kit_jsys`, `sonar::kit_musyx`, `sonar::kit_pad`, `sonar::kit_vi` | The hardware-facing side of the SDK's libraries and of middleware, on core |
 | Formats | `formats/` | `sonar::fmt_card`, `sonar::fmt_disc`, `sonar::fmt_gx` | The console's data: GX's textures, display lists and materials, disc images, memory cards |
 | Core | `include/sonar/`, `src/core/` | `sonar::core` | The native API that games and kits call |
 | Backends | `src/platform/`, `src/gpu/`, `src/material_ir/` | `sonar_platform`, `sonar_gpu`, `sonar_material_ir` | The SDL3 platform, the GPU layer on SDL_GPU, and the material IR with its SPIR-V writer; private to core |
@@ -106,6 +106,9 @@ the decompilation wrote it:
 - `jsys` records JSystem's J2D, `JUTResFont`'s glyphs and `JFWDisplay`'s clear as core's views and frame meshes.
 - `jaudio` renders on the host the DSP microcode that JAudio's `jaudio_NES` drove, and lays out JAudio1's banks and
   wave sets and the sequenced engine's audio ROM as host structures.
+- `musyx` is MusyX's hardware layer under MusyX's names with C linkage: it gives the voices, studios, aux callbacks
+  and ARAM transfers the layer gave the DSP to core's voices, buses and memory, with no command list and no
+  microcode. Like `dolphin_sdk`, it is a static library in every build.
 
 [Kits and formats](kits-and-formats.md) describes each from a port's side.
 

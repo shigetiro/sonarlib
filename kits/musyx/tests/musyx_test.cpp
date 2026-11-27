@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The MusyX layer under its MusyX names, with a fake rest of MusyX (musyx_game.c): the kit's set-up and its limits,
+// hwInit's start of core audio and the frame's passes in interrupt context, the ARAM's zero buffer and samples, a
+// PCM16 voice that plays, loops, reports its position and ends with its message, the aux callbacks on their three
+// buffers, studio inputs and unheard studios counted, a port's own audio, and hwInit's failure as the original's.
+#include <sonar/audio.h>
+#include <sonar/dev/audio.h>
+#include <sonar/kit/musyx/layouts.h>
+#include <sonar/kit/musyx/musyx.h>
+#include <sonar/os.h>
+#include <sonar/runtime.h>
+
+#include "os/hold.h"
+
+#include "musyx_game.h"
+#include "sl_test.hpp"
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+extern "C" int sl_test_musyx_c(void);
+
+namespace {
+
+constexpr uint32_t kFrame = 160;
+constexpr uint32_t kConsoleRate = 32029;
+// The ARAM address of the first sample stored: the zero buffer's 1280 bytes after the default base.
+constexpr uint32_t kFirstSample = 0x4000 + 1280;
+
+// The library for one case, with the fake rest of MusyX cleared; the kit's shutdown at its end.
+struct Library {
+    Library() {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_OFF;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        started = sl_init(&init) == SL_OK;
+        sl_test_musyx_game_reset();
+    }
+    ~Library() {
+        sl_musyx_shutdown();
+        sl_shutdown();
+    }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+    bool started = false;
+};
+
+// Core os in deterministic mode on a clock the case moves, from time base 0, and the case's thread a game thread.
+// hwInit then paces core audio by os alarms, into the null sink.
+struct Os {
+    Os() {
+        sl_os_desc desc{};
+        sl_os_calendar start{};
+        desc.deterministic = 1;
+        desc.time_fn = [](void* user) { return static_cast<std::atomic<uint64_t>*>(user)->load(); };
+        desc.time_user = &ns;
+        start.year = 2000;
+        start.month = 1;
+        start.day = 1;
+        desc.start_calendar = &start;
+        started = sl_os_start(&desc) == SL_OK;
+        sl_os_thread_desc thread{};
+        thread.name = "test-main";
+        attached = started && sl_os_thread_attach(&thread, &self) == SL_OK;
+    }
+    ~Os() {
+        sl_musyx_shutdown();
+        if (attached)
+            sl_os_thread_exit(nullptr);
+        sl_os_stop();
+    }
+    Os(const Os&) = delete;
+    Os& operator=(const Os&) = delete;
+
+    // Runs `n` more audio frames of the audio hwInit started at time 0: frame k ends at
+    // floor(k * 160 * hz / 32029) ticks.
+    void frames(uint64_t n) {
+        done += n;
+        sl_os_hold_begin();
+        ns.store(sl_os_ticks_to_ns(done * kFrame * sl_os_time_base_hz() / kConsoleRate));
+        sl_os_irq_dispatch();
+        sl_os_hold_end();
+    }
+
+    std::atomic<uint64_t> ns{0};
+    sl_os_thread self{};
+    uint64_t done = 0;
+    bool started = false;
+    bool attached = false;
+};
+
+sl_musyx_stats stats() {
+    sl_musyx_stats s{};
+    sl_musyx_get_stats(&s);
+    return s;
+}
+
+uint64_t loud_frames() {
+    sl_audio_mix_stats s{};
+    sl_audio_get_mix_stats(&s);
+    return s.loud_frames;
+}
+
+// `n` samples of `value` as the console's PCM16, big-endian.
+std::vector<uint8_t> pcm16(uint32_t n, int16_t value) {
+    std::vector<uint8_t> bytes(n * 2u);
+    for (uint32_t i = 0; i < n; ++i) {
+        bytes[2 * i] = static_cast<uint8_t>(static_cast<uint16_t>(value) >> 8);
+        bytes[2 * i + 1] = static_cast<uint8_t>(value);
+    }
+    return bytes;
+}
+
+// Stores a PCM16 sample as MusyX's sample manager does, and returns its ARAM address.
+uint32_t save_pcm16(const std::vector<uint8_t>& bytes) {
+    sl_musyx_sample_header header{};
+    header.length = (2u << 24) | static_cast<uint32_t>(bytes.size() / 2);
+    sl_musyx_sample_header* p = &header;
+    uintptr_t data = reinterpret_cast<uintptr_t>(bytes.data());
+    hwSaveSample(&p, &data);
+    return static_cast<uint32_t>(data);
+}
+
+// Starts voice `v` on the PCM16 sample at `addr` as synth does: the default envelope, polyphase source, no ITD, at
+// pitch 1.0, at `vol` and `auxa` from the center front, on `studio`.
+void start_pcm16(int32_t v, uint32_t addr, uint32_t length, bool loop, int32_t user, float vol, float auxa,
+                 uint8_t studio = 0) {
+    sl_musyx_sample_info info{};
+    info.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
+    info.length = length;
+    info.loop = 0;
+    info.loop_length = loop ? length : 0;
+    info.comp_type = 2;
+    hwInitSamplePlayback(v, 7, &info, 1, 100, user, 1, 1);
+    hwStart(v, studio);
+    hwSetVolume(v, 0, vol, 0x400000, 0, auxa, 0.0f);
+    hwSetPitch(v, 0x1000);
+}
+
+// A constant 8000 through the full envelope and the center's 0.7079 on left and right, in core's units.
+const double kCenter = 8000.0 / 32768.0 * (32767.0 / 32768.0) * (23195.0 / 32768.0);
+
+} // namespace
+
+TEST_CASE("musyx.h and layouts.h compile as C") { CHECK_EQ(sl_test_musyx_c(), 0); }
+
+TEST_CASE("init takes the ARAM's size and base within their limits, once until shutdown") {
+    Library library;
+    REQUIRE(library.started);
+    std::vector<uint8_t> aram(64u << 10);
+    sl_musyx_desc desc{};
+
+    desc.struct_size = 4;
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc = sl_musyx_desc{};
+    desc.aram_size = SL_MUSYX_ARAM_MAX + 1;
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc = sl_musyx_desc{};
+    desc.aram = aram.data();
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.aram_size = static_cast<uint32_t>(aram.size());
+    desc.aram_base = 0x4010;
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.aram_base = 0x20000;
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    // The zero buffer's 1280 bytes must fit after the base.
+    desc.aram_base = desc.aram_size - 1024;
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.aram_base = desc.aram_size - 1280;
+    CHECK_EQ(sl_musyx_init(&desc), SL_OK);
+    CHECK_EQ(sl_musyx_init(&desc), SL_ERROR_ALREADY_INITIALIZED);
+    CHECK_EQ(sl_musyx_init(nullptr), SL_ERROR_ALREADY_INITIALIZED);
+    sl_musyx_shutdown();
+    sl_musyx_shutdown();
+
+    // Its own ARAM, the console's 16 MiB or a size the port gives.
+    CHECK_EQ(sl_musyx_init(nullptr), SL_OK);
+    sl_musyx_shutdown();
+    desc = sl_musyx_desc{};
+    desc.aram_size = 1u << 20;
+    CHECK_EQ(sl_musyx_init(&desc), SL_OK);
+
+    CHECK_EQ(sl_musyx_get_stats(nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_musyx_stats s{};
+    s.struct_size = 4;
+    CHECK_EQ(sl_musyx_get_stats(&s), SL_ERROR_INVALID_ARGUMENT);
+    s = sl_musyx_stats{};
+    s.frames = 99;
+    CHECK_EQ(sl_musyx_get_stats(&s), SL_OK);
+    CHECK_EQ(s.struct_size, sizeof(sl_musyx_stats));
+    CHECK_EQ(s.frames, 0u);
+}
+
+TEST_CASE("hwInit starts core audio; each frame runs MusyX's passes in interrupt context while sndActive is set") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+
+    uint32_t frq = 0;
+    CHECK_EQ(sl_audio_is_initialized(), 0);
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    CHECK_EQ(frq, 32000u);
+    CHECK_EQ(synthInfo.num_samples, 0x20u);
+    REQUIRE_EQ(sl_audio_is_initialized(), 1);
+    CHECK_EQ(hwFrq2Pitch(32000), 0x1000u);
+    CHECK_EQ(hwFrq2Pitch(16000), 0x800u);
+
+    // Interrupts are enabled again once hwInit succeeds.
+    const int was = sl_os_irq_disable();
+    CHECK_EQ(was, 0);
+    sl_os_irq_restore(was);
+
+    os.frames(2);
+    CHECK_EQ(sl_audio_frame_count(), 2u);
+    CHECK_EQ(sl_test_musyx_game.seq, 0);
+    CHECK_EQ(stats().frames, 0u);
+
+    sndActive = 1;
+    os.frames(3);
+    CHECK_EQ(sl_audio_frame_count(), 5u);
+    CHECK_EQ(stats().frames, 3u);
+    // Five milliseconds of sequencer and synthesizer a frame, at the offsets 0 to 4, then the rest once.
+    CHECK_EQ(sl_test_musyx_game.seq, 15);
+    CHECK_EQ(sl_test_musyx_game.synth, 15);
+    CHECK_EQ(sl_test_musyx_game.delta, 0x100u);
+    CHECK_EQ(sl_test_musyx_game.offsets, 0x1F);
+    CHECK_EQ(sl_test_musyx_game.s3d, 3);
+    CHECK_EQ(sl_test_musyx_game.stream, 3);
+    CHECK_EQ(sl_test_musyx_game.stream_loops, 3);
+    CHECK_EQ(sl_test_musyx_game.vs, 3);
+    CHECK_EQ(sl_test_musyx_game.outside_interrupt, 0);
+    CHECK_EQ(hwGetTimeOffset(), 0u);
+
+    // Shutdown stops the audio hwInit started, and the frame no longer runs.
+    sl_musyx_shutdown();
+    CHECK_EQ(sl_audio_is_initialized(), 0);
+    sl_musyx_frame();
+    CHECK_EQ(sl_test_musyx_game.seq, 15);
+}
+
+TEST_CASE("a failed hwInit returns -1 and leaves interrupts disabled, as the original did") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+
+    // Less heap than the audio interface's buffers.
+    sl_test_musyx_game.heap_limit = 0x800;
+    uint32_t frq = 0;
+    CHECK_EQ(hwInit(&frq, 16, 2, 0), -1);
+    CHECK_EQ(sl_audio_is_initialized(), 0);
+    // Bug 10, kept: the level stays at 1, interrupts disabled.
+    CHECK(sl_os_irq_enable() != 0);
+
+    // Room for the buffers but not the voices.
+    sl_test_musyx_game_reset();
+    sl_test_musyx_game.heap_limit = 0x2000;
+    CHECK_EQ(hwInit(&frq, 16, 2, 0), -1);
+    CHECK_EQ(sl_audio_is_initialized(), 0);
+    CHECK(sl_os_irq_enable() != 0);
+
+    sl_test_musyx_game_reset();
+    CHECK_EQ(hwInit(&frq, 16, 2, 0), 0);
+    CHECK_EQ(sl_audio_is_initialized(), 1);
+    const int was = sl_os_irq_disable();
+    CHECK_EQ(was, 0);
+    sl_os_irq_restore(was);
+}
+
+TEST_CASE("a PCM16 voice plays from ARAM after the zero buffer, loops, and reports where it is") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+
+    std::vector<uint8_t> aram(1u << 20, 0xAA);
+    sl_musyx_desc desc{};
+    desc.aram = aram.data();
+    desc.aram_size = static_cast<uint32_t>(aram.size());
+    REQUIRE_EQ(sl_musyx_init(&desc), SL_OK);
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+
+    // The zero buffer at the SDK's base, and nothing else touched.
+    hwInitSampleMem(0, static_cast<uint32_t>(aram.size()));
+    CHECK_EQ(aram[0x4000 - 1], 0xAA);
+    bool zeros = true;
+    for (uint32_t i = 0x4000; i < kFirstSample; ++i)
+        zeros = zeros && aram[i] == 0;
+    CHECK(zeros);
+    CHECK_EQ(aram[kFirstSample], 0xAA);
+
+    // A sample's bytes, and zeros to the next 32.
+    const uint32_t n = 4001;
+    const std::vector<uint8_t> sample = pcm16(n, 8000);
+    const uint32_t addr = save_pcm16(sample);
+    CHECK_EQ(addr, kFirstSample);
+    CHECK(std::memcmp(&aram[addr], sample.data(), sample.size()) == 0);
+    bool padded = true;
+    for (uint32_t i = addr + n * 2; i < addr + 8032; ++i)
+        padded = padded && aram[i] == 0;
+    CHECK(padded);
+    CHECK_EQ(aram[addr + 8032], 0xAA);
+    CHECK_EQ(save_pcm16(pcm16(16, 1)), addr + 8032);
+
+    sndActive = 1;
+    start_pcm16(0, addr, n, true, 0, 1.0f, 0.0f);
+    CHECK(hwIsActive(0) != 0u);
+    CHECK_EQ(hwGetPos(0), 0u);
+    os.frames(5);
+    CHECK(hwIsActive(0) != 0u);
+    CHECK(loud_frames() > 0u);
+    // The position the DSP last wrote back, at the start of the fifth frame: four frames played.
+    CHECK_EQ(hwGetPos(0), 4 * kFrame);
+
+    // Looping: still playing well past the sample's end.
+    os.frames(40);
+    CHECK(hwIsActive(0) != 0u);
+    CHECK(hwGetPos(0) < n);
+    const sl_musyx_stats s = stats();
+    CHECK_EQ(s.voice_errors, 0u);
+    CHECK_EQ(s.transfer_errors, 0u);
+    CHECK_EQ(s.unheard_voices, 0u);
+
+    // Off: silent once the depop fade has run.
+    hwOff(0);
+    CHECK_EQ(hwIsActive(0), 0u);
+    os.frames(2);
+    const uint64_t loud = loud_frames();
+    os.frames(3);
+    CHECK_EQ(loud_frames(), loud);
+}
+
+namespace {
+
+struct Messages {
+    int count = 0;
+    uint32_t mesg = 0xFFFFFFFFu;
+    uint32_t data = 0;
+    int outside_interrupt = 0;
+};
+Messages g_messages;
+
+uint32_t on_message(uint32_t mesg, uint32_t data) {
+    ++g_messages.count;
+    g_messages.mesg = mesg;
+    g_messages.data = data;
+    if (!sl_os_is_irq_active())
+        ++g_messages.outside_interrupt;
+    return 0;
+}
+
+} // namespace
+
+TEST_CASE("a voice that does not loop ends at its length with message 0 and its user value") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+    g_messages = Messages{};
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    hwSetMesgCallback(on_message);
+    const uint32_t addr = save_pcm16(pcm16(2 * kFrame, 8000));
+
+    sndActive = 1;
+    start_pcm16(3, addr, 2 * kFrame, false, 0x55, 1.0f, 0.0f);
+    // Started in the first frame, at 160 samples a frame by synth's count: still playing when the third begins.
+    os.frames(2);
+    CHECK(hwIsActive(3) != 0u);
+    CHECK_EQ(g_messages.count, 0);
+    os.frames(1);
+    CHECK_EQ(hwIsActive(3), 0u);
+    CHECK_EQ(g_messages.count, 1);
+    CHECK_EQ(g_messages.mesg, 0u);
+    CHECK_EQ(g_messages.data, 0x55u);
+    CHECK_EQ(g_messages.outside_interrupt, 0);
+    os.frames(3);
+    CHECK_EQ(g_messages.count, 1);
+
+    // An envelope that ends ends the voice with message 0 too, twice: bug 2, kept.
+    start_pcm16(4, addr, 2 * kFrame, true, 0x66, 1.0f, 0.0f);
+    os.frames(2);
+    CHECK(hwIsActive(4) != 0u);
+    sl_test_musyx_game.envelope_done = 1;
+    os.frames(1);
+    CHECK_EQ(hwIsActive(4), 0u);
+    CHECK_EQ(g_messages.count, 3);
+    CHECK_EQ(g_messages.mesg, 0u);
+    CHECK_EQ(g_messages.data, 0x66u);
+    os.frames(2);
+    CHECK_EQ(g_messages.count, 3);
+}
+
+namespace {
+
+struct AuxSeen {
+    int calls = 0;
+    int other_reasons = 0;
+    void* user = nullptr;
+    int32_t* lefts[8] = {};
+    int32_t peak_left = 0;
+    int32_t peak_right = 0;
+    int32_t peak_surround = 0;
+    int32_t low_left = 0;
+    int outside_interrupt = 0;
+    bool pass = false;
+};
+AuxSeen g_aux;
+
+int32_t peak(const int32_t* line) {
+    int32_t m = 0;
+    for (uint32_t i = 0; i < kFrame; ++i)
+        m = std::abs(line[i]) > m ? std::abs(line[i]) : m;
+    return m;
+}
+
+void on_aux(uint8_t reason, sl_musyx_aux_info* info, void* user) {
+    if (reason != 0)
+        ++g_aux.other_reasons;
+    if (!sl_os_is_irq_active())
+        ++g_aux.outside_interrupt;
+    g_aux.user = user;
+    if (g_aux.calls < 8)
+        g_aux.lefts[g_aux.calls] = info->data.buffer_update.left;
+    ++g_aux.calls;
+    int32_t* const lines[3] = {info->data.buffer_update.left, info->data.buffer_update.right,
+                               info->data.buffer_update.surround};
+    const int32_t l = peak(lines[0]);
+    g_aux.peak_left = l > g_aux.peak_left ? l : g_aux.peak_left;
+    g_aux.peak_right = peak(lines[1]) > g_aux.peak_right ? peak(lines[1]) : g_aux.peak_right;
+    g_aux.peak_surround = peak(lines[2]) > g_aux.peak_surround ? peak(lines[2]) : g_aux.peak_surround;
+    // The steady part: the last sample of each frame once the voice plays.
+    if (l != 0)
+        g_aux.low_left =
+            g_aux.low_left == 0 || lines[0][kFrame - 1] < g_aux.low_left ? lines[0][kFrame - 1] : g_aux.low_left;
+    if (!g_aux.pass) {
+        for (int32_t* line : lines)
+            std::memset(line, 0, kFrame * sizeof(int32_t));
+    }
+}
+
+} // namespace
+
+TEST_CASE("the heard studio's aux A callback gets the frame before's sends in the DSP's units, on three buffers") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+    g_aux = AuxSeen{};
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    const uint32_t addr = save_pcm16(pcm16(4000, 8000));
+    hwSetAUXProcessingCallbacks(0, on_aux, &g_aux, nullptr, nullptr);
+
+    // Sent to aux A alone.
+    sndActive = 1;
+    start_pcm16(0, addr, 4000, true, 0, 0.0f, 1.0f);
+    os.frames(7);
+    CHECK(g_aux.calls >= 5);
+    CHECK_EQ(g_aux.other_reasons, 0);
+    CHECK_EQ(g_aux.outside_interrupt, 0);
+    CHECK_EQ(g_aux.user, &g_aux);
+    // 8000 at 0.7079: about 5663 in the DSP's units.
+    const int32_t expected = static_cast<int32_t>(std::lround(kCenter * 32768.0));
+    CHECK(g_aux.peak_left >= expected - 60);
+    CHECK(g_aux.peak_left <= expected + 60);
+    CHECK(g_aux.low_left >= expected - 60);
+    CHECK_EQ(g_aux.peak_right, g_aux.peak_left);
+    CHECK_EQ(g_aux.peak_surround, 0);
+    // salAuxFrame's three buffers in turn.
+    CHECK(g_aux.lefts[0] != g_aux.lefts[1]);
+    CHECK(g_aux.lefts[1] != g_aux.lefts[2]);
+    CHECK(g_aux.lefts[0] != g_aux.lefts[2]);
+    CHECK_EQ(g_aux.lefts[3], g_aux.lefts[0]);
+    CHECK_EQ(g_aux.lefts[4], g_aux.lefts[1]);
+    // The callback cleared what it got, and the voice sends nothing to the main buses.
+    CHECK_EQ(loud_frames(), 0u);
+
+    // What it leaves is mixed into the main buses.
+    g_aux.pass = true;
+    os.frames(4);
+    CHECK(loud_frames() > 0u);
+    CHECK_EQ(stats().aux_skipped, 0u);
+
+    // With sndActive clear the layer ran no frame, so the callback is skipped and counted, once a frame.
+    sndActive = 0;
+    const int before_skip = g_aux.calls;
+    os.frames(2);
+    CHECK_EQ(g_aux.calls, before_skip);
+    CHECK_EQ(stats().aux_skipped, 2u);
+    sndActive = 1;
+
+    // Without a callback the bus is dropped, as on the console.
+    hwSetAUXProcessingCallbacks(0, nullptr, nullptr, nullptr, nullptr);
+    os.frames(4);
+    const uint64_t loud = loud_frames();
+    const int calls = g_aux.calls;
+    os.frames(4);
+    CHECK_EQ(loud_frames(), loud);
+    CHECK_EQ(g_aux.calls, calls);
+    CHECK_EQ(stats().aux_skipped, 2u);
+}
+
+TEST_CASE("studio inputs and voices on a studio core does not play are counted, and those voices are silent") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    const uint32_t addr = save_pcm16(pcm16(4000, 8000));
+
+    hwActivateStudio(1, 0, SL_MUSYX_STUDIO_TYPE_STD);
+    sl_musyx_studio_input input{};
+    input.vol = 127;
+    input.src_studio = 1;
+    hwAddInput(0, &input);
+    CHECK_EQ(stats().lost_inputs, 1u);
+
+    sndActive = 1;
+    start_pcm16(0, addr, 4000, true, 0, 1.0f, 0.0f, 1);
+    os.frames(3);
+    CHECK(hwIsActive(0) != 0u);
+    CHECK_EQ(stats().unheard_voices, 3u);
+    CHECK_EQ(loud_frames(), 0u);
+
+    hwRemoveInput(0, &input);
+    hwDeactivateStudio(1);
+    CHECK_EQ(stats().lost_inputs, 1u);
+}
+
+namespace {
+
+struct Captured {
+    std::vector<float> left;
+    std::vector<float> right;
+    uint32_t channels = 0;
+    uint32_t rate = 0;
+};
+Captured g_captured;
+
+void on_capture(void* user, const float* samples, uint32_t frames, uint32_t channels, uint32_t rate) {
+    (void)user;
+    g_captured.channels = channels;
+    g_captured.rate = rate;
+    for (uint32_t i = 0; i < frames && channels >= 2; ++i) {
+        g_captured.left.push_back(samples[i * channels]);
+        g_captured.right.push_back(samples[i * channels + 1]);
+    }
+}
+
+} // namespace
+
+TEST_CASE("with audio the port started, hwInit uses it; the voice's level comes out, and shutdown leaves it running") {
+    Library library;
+    REQUIRE(library.started);
+    g_captured = Captured{};
+
+    sl_audio_desc audio{};
+    audio.sink = SL_AUDIO_SINK_NULL;
+    audio.pacing = SL_AUDIO_PACE_MANUAL;
+    audio.console_rate = kConsoleRate;
+    audio.frame_samples = kFrame;
+    audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+    audio.capture_fn = on_capture;
+    REQUIRE_EQ(sl_audio_init(&audio), SL_OK);
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    const uint32_t addr = save_pcm16(pcm16(4000, 8000));
+    sndActive = 1;
+    start_pcm16(0, addr, 4000, true, 0, 1.0f, 0.0f);
+    REQUIRE_EQ(sl_audio_step(6), SL_OK);
+    CHECK_EQ(stats().frames, 6u);
+    CHECK_EQ(g_captured.rate, kConsoleRate);
+    REQUIRE_EQ(g_captured.left.size(), 6u * kFrame);
+
+    // From the third frame on, the steady level on left and right.
+    float low = 1.0f;
+    float high = 0.0f;
+    for (size_t i = 2 * kFrame; i < g_captured.left.size(); ++i) {
+        low = std::fmin(low, std::fmin(g_captured.left[i], g_captured.right[i]));
+        high = std::fmax(high, std::fmax(g_captured.left[i], g_captured.right[i]));
+    }
+    CHECK(low >= static_cast<float>(kCenter * 0.99));
+    CHECK(high <= static_cast<float>(kCenter * 1.01));
+
+    sl_musyx_shutdown();
+    CHECK_EQ(sl_audio_is_initialized(), 1);
+    CHECK_EQ(sl_audio_step(1), SL_OK);
+    sl_audio_shutdown();
+}

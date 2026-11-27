@@ -19,7 +19,8 @@ its own logic. What it did through the console's hardware, it does through sonar
 - **The SDK's other libraries.** The Dolphin SDK kit, `sonar::kit_dolphin_sdk`, is the glue that defines the SDK's OS,
   video, pad, memory card, disc and audio functions once, under their own names, on sonarlib's modules; it defines no
   GX function. A port links it and writes none of that glue itself, and the game keeps calling these functions as the
-  decompilation has it.
+  decompilation has it. The MusyX kit, `sonar::kit_musyx`, does the same for MusyX's hardware layer, for a game whose
+  sound is MusyX.
 - **The rest.** The port's own glue starts the library, runs the game's ticks and mounts the game's data, which the
   port's importer converts from the player's own disc.
 

@@ -54,7 +54,8 @@ no core module, kit or format uses it, a player's build never links it, and a po
 
 A port calls kits only from its own files: the seam files it substitutes for the middleware's or the game's, and its
 start-up. The game's code calls no kit and no `sl_` function. It keeps calling the SDK's functions by their own names,
-which the Dolphin SDK kit defines.
+which the Dolphin SDK kit defines, and its MusyX keeps calling the MusyX hardware layer's, which the MusyX kit
+defines.
 
 The `sl-seam-audit` host tool ([The host tools](building.md#the-host-tools)) checks a port's build against its seam
 policy. The policy names categories, such as GX, by their names' prefixes and their headers, and lists the files
@@ -73,15 +74,17 @@ A kit keeps the meanings of the library it stands in for, so a seam passes value
 - Structures keep the console's layout: `sl_pad_status` is `PADStatus` field for field, and the dolphin_os kit works
   on the game's own `OSMessageQueue`, at the game's address.
 
-The Dolphin SDK kit goes one step further and defines the SDK's functions under their own names.
+The Dolphin SDK and MusyX kits go one step further and define their library's functions under the library's own
+names.
 
 ### Lifetimes
 
 A kit that stands in for a library the process has one of starts with `sl_<kit>_init(desc)` and stops with
-`sl_<kit>_shutdown()`: the vi, pad, card and Dolphin SDK kits, and the JAudio kit's DSP renderer. A second init returns
-`SL_ERROR_ALREADY_INITIALIZED` until shutdown, except `sl_pad_init`, which repeats as `PADInit` did. The dolphin_os
-kit has no init: it binds each SDK object to a core os object as the game initializes it, and `sl_dolphin_os_reset`
-forgets every binding for a port that stops core os and starts it again.
+`sl_<kit>_shutdown()`: the vi, pad, card, Dolphin SDK and MusyX kits, and the JAudio kit's DSP renderer. A second init
+returns `SL_ERROR_ALREADY_INITIALIZED` until shutdown, except `sl_pad_init`, which repeats as `PADInit` did. The MusyX
+kit's init is optional, since the game's `hwInit` sets it up with every default. The dolphin_os kit has no init: it
+binds each SDK object to a core os object as the game initializes it, and `sl_dolphin_os_reset` forgets every binding
+for a port that stops core os and starts it again.
 
 A kit for a middleware with objects of its own makes one with `_create` and frees it with `_destroy`:
 `sl_emu64_create` and `sl_jsys_j2d_create`. Both make renderer resources, so they are made after the render module
@@ -100,15 +103,16 @@ below, and no kit rests on it.
 | emu64, which draws the N64's display lists through GX | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h` |
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
+| MusyX, whose hardware layer the kit replaces | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h` |
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
 
-`sonar::sonar` holds every stable module, the kits and formats included, but not the Dolphin SDK kit, which is always
-a static library and is linked beside it:
+`sonar::sonar` holds every stable module, the kits and formats included, but not the Dolphin SDK and MusyX kits,
+which are always static libraries and are linked beside it:
 
 ```cmake
-target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk)
+target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar::kit_musyx)
 ```
 
 ## Kits
@@ -123,6 +127,7 @@ target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk)
 | emu64 | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h`, `gfx.h` | emu64's display-list processor |
 | jsys | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` | JSystem's J2D, `JUTResFont` and `JFWDisplay`'s clear |
 | jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
+| musyx | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` | MusyX's hardware layer under its own names, on core audio |
 
 ### The SDK library kits
 
@@ -272,6 +277,86 @@ A port makes one J2D object with `sl_jsys_j2d_create` and ends every frame with 
 The JAudio kit, `sonar::kit_jaudio`, renders the DSP microcode of JAudio's jaudio_NES on the host, and lays JAudio1's
 banks and wave sets and jaudio_NES's audio ROM out again as the host's structures, for the port's importer or its
 loader. [Audio](audio.md#the-jaudio-kit) describes it.
+
+### MusyX
+
+The MusyX kit, `sonar::kit_musyx`, is MusyX's hardware layer: the functions the rest of MusyX calls to drive the DSP,
+under MusyX's names with C linkage, on core's voices, buses and ARAM. No command list is built and no microcode runs.
+The rest of MusyX, its synthesizer, sequencer, streams, 3D sound and effects, is the game's, compiled as its
+decompilation has it. A port leaves the layer's own units out of its build, `hardware.c`, `hw_dspctrl.c`,
+`hw_aramdma.c`, `hw_dolphin.c`, `hw_volconv.c` and `dsp_import.c` in MusyX's names, and links the kit. As with the
+Dolphin SDK kit, MusyX's names are MusyX's interface, declared by the port's MusyX headers and not by sonarlib's, and
+the kit is a static library in every build, the shared one too, whose functions carry no `SL_API`.
+`sonar/kit/musyx/musyx.h` lists the names it defines and the ones it needs from the rest of MusyX.
+
+Setting it up is optional. The game's `sndInit` calls `hwInit`, which sets the kit up with every default and starts
+core audio if the port has not ([Audio](audio.md#the-musyx-kit)). A port whose game allocates ARAM through the Dolphin
+SDK kit gives the kit that ARAM, so MusyX's region and the game's are one memory, as on the console:
+
+```c
+sl_musyx_desc desc = {SL_SIZE(sl_musyx_desc)};
+sl_dolphin_sdk_get_aram(&desc.aram, &desc.aram_size);
+sl_result result = sl_musyx_init(&desc); /* before the game's sndInit */
+```
+
+| Field | Default (0 or NULL) | What it sets |
+|---|---|---|
+| `aram` | the kit's own, zeroed | the ARAM the layer's addresses index from 0 |
+| `aram_size` | the console's 16 MB, with the kit's own ARAM | its bytes, at most 16 MB |
+| `aram_base` | 0x4000, the first address the SDK lets a game allocate | where MusyX's ARAM starts, which `ARGetBaseAddress` gave the layer: a multiple of 32, with the layer's 1280-byte zero buffer there |
+
+`sl_musyx_shutdown` stops what `hwInit` started. `sl_musyx_get_stats` counts what the kit does not play: voices on a
+studio that is not heard, studio inputs, the interaural delay, the voices the DSP's cycle budget dropped, aux callbacks
+skipped, and the voice changes and ARAM transfers it refused.
+
+MusyX passes addresses in its `uaddr`, which must be an integer a host pointer fits in: the port declares it as
+`uintptr_t`, as it declares the host64 pass's address type ([The host64 pass](porting.md#the-host64-pass)).
+`sonar/kit/musyx/layout_check.h` checks the rest of the port's MusyX declarations as the Dolphin SDK kit's does
+([Checking the layouts](#checking-the-layouts)): one unit of the port includes it after the port's MusyX headers, with
+`SL_MUSYX_CHECK_NO_INTERFACE`, `SL_MUSYX_CHECK_NO_LAYER` or `SL_MUSYX_CHECK_NO_SYNTH` defined for a group of records
+those headers lack.
+
+#### The original layer's bugs
+
+The kit keeps the layer's behavior, its bugs included, where a game could hear or see a difference. It changes a bug
+only where the original read or wrote memory it did not own or left a value undefined. Each one is also noted in the
+kit's source, at the code. A port that wants one fixed asks for it here, so that every game on the kit gets the same
+layer.
+
+| # | Where, in MusyX's names | The original | The kit |
+|---|---|---|---|
+| 1 | `aramFreeStreamBuffer` | Its sweep of the free list never moves past an entry it keeps, so freeing a buffer after a kept one drops the kept ones from the list, and their ARAM is not handed out again. | Kept |
+| 2 | `salBuildCommandList` | A voice whose envelope ends in the loop over the frame's milliseconds gets message 0 there and again after the loop. | Kept |
+| 3 | `salBuildCommandList` | A new voice of compression type 1, 2 or 3 sets no loop type and keeps its block's last one. A type 1 voice in a block that last played a stream or a virtual sample loops as a stream does: its loop's decoder context comes from the loop's own header, and its loops are counted. | Kept |
+| 4 | `salBuildCommandList` | A voice that does not loop ends one sample, or one ADPCM nibble, past its last. | Kept |
+| 5 | `CalcBusDPL2` | The rears' pan mixes an entry of the Pro Logic II table with the next entry of the stereo table. | Kept |
+| 6 | `hwGetPos`, `salBuildCommandList` | A sample of an unknown compression type gets a position, and an address and base, that were never set. | 0 |
+| 7 | `salInitDspCtrl` | It does not check two of its allocations, the parameter blocks and the patch lists, and leaks what it took when it fails. | It checks them and fails; the leak is kept, since MusyX never frees that memory |
+| 8 | `aramStoreData` | It uploads in chunks through a callback that no MusyX call sets, so that path never runs. | Left out |
+| 9 | `SortVoices` | It sorts a studio's voices in a list of 64, which more voices on one studio overflow. | A list of 256, more than the layer's voices |
+| 10 | `hwInit` | A failure returns -1 with interrupts left disabled. | Kept |
+| 11 | `aramAllocateStreamBuffer` | Its room test wraps for a buffer larger than the room below the stream buffers, so it hands that buffer out over the samples. | Kept |
+| 12 | `aramAllocateStreamBuffer` | With no free buffer of the exact size, it unlinks the best fit through the free list's last entry, not the one before the fit: a fit that is the last entry stays on the free list with the used list behind it, and any other makes the free list a loop. | Kept |
+| 13 | `salCalcVolume`, `hwSetVolume` | A NaN volume indexes the volume table at 0xFFFFFFFF, a pan or surround pan past 0xBF0000 reads past the pan table, and a pan past 0x7FFFFF reads past the interaural delay's table. MusyX's synthesizer makes none of them. | Each reads the table's last entry; a NaN volume gives a NaN level whatever entry it reads |
+| 14 | `aramStoreData` | It transfers a sample's length rounded up to 32 bytes, reading up to 31 bytes past the sample. | It copies the sample's bytes and zeros the rest of the block |
+| 15 | `aramStoreData` | It never checks the room left, so samples can run into the stream buffers or past the ARAM. | Kept; a transfer past the ARAM is not copied, and is counted and logged |
+| 16 | `salBuildCommandList` | When the frame's voices overrun the DSP's cycle budget, it sends message 1 to each voice it drops, a voice it had just ended with message 0 included. | Kept |
+
+What the kit does differently from the console, apart from bugs:
+
+- The frame runs in interrupt context with interrupts disabled throughout. On the console the layer ran it with
+  interrupts enabled, so an ARAM transfer's callback raised during it ran during it; here it runs after it.
+- The first active master studio is heard. Another studio's voices run, play their envelopes and report to the
+  synthesizer, but are silent, and its aux callbacks do not run. Studio inputs are not mixed.
+- The interaural delay and MusyX's HRTF path are not played; a voice that asks for the delay keeps its pan's
+  narrowing.
+- Which of a voice's sends the DSP mixed is read from its block's mixer control as `HandleDepopVoice` reads it, since
+  the microcode is not in the decompilation. In a Pro Logic II studio aux A's surround is mixed under the rears' bit,
+  which aux B's left and right also set.
+- A voice that does not loop ends when the layer's own position, which it keeps on the CPU from the pitch, passes the
+  sample's length, at the start of a frame. Core stops the voice where its data ends, as the DSP did, so between the
+  two it is silent and still active.
+- `hwInit` reports 32000 Hz, as the layer did; the mix runs at the console's 32029 Hz.
 
 ## Formats
 

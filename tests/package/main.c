@@ -21,6 +21,7 @@
 #include <sonar/kit/jsys/display.h>
 #include <sonar/kit/jsys/font.h>
 #include <sonar/kit/jsys/j2d.h>
+#include <sonar/kit/musyx/musyx.h>
 #include <sonar/kit/pad/pad.h>
 #include <sonar/sonar.h>
 #include <sonar/version.h>
@@ -73,6 +74,9 @@ int main(void) {
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
+    /* The MusyX kit's header; its functions need a game's MusyX to link. */
+    const sl_musyx_desc musyx_desc = {SL_SIZE(sl_musyx_desc)};
+    failed = failed || musyx_desc.aram_base != 0 || SL_MUSYX_ARAM_MAX != 16u * 1024u * 1024u;
     sl_emu64* emu = sl_emu64_create(NULL);
     sl_emu64_stats emu_stats = {SL_SIZE(sl_emu64_stats)};
     failed = failed || emu == NULL;

@@ -13,6 +13,12 @@ int sl_test_ninja_c(void) {
     sl_ninja_node node = {.flags = SL_NINJA_EVAL_UNIT_POS | SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL};
     sl_mat34 m;
     float s = 0.0f, c = 0.0f;
+    static const unsigned char empty_model[8] = {0}; /* no vertex list, no polygon list */
+    sl_ninja_buffer model_buffer = {empty_model, sizeof empty_model, 0x200};
+    sl_ninja_source model_source = {SL_SIZE(sl_ninja_source), .memory = sl_ninja_buffer_memory, .user = &model_buffer};
+    sl_ninja_model* model = NULL;
+    sl_ninja_model_counts counts = {SL_SIZE(sl_ninja_model_counts)};
+    const sl_ninja_model_node* nodes = NULL;
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -21,5 +27,16 @@ int sl_test_ninja_c(void) {
     if (m.m[0][0] != 1.0f || m.m[1][1] != 1.0f || m.m[2][2] != 1.0f || m.m[0][3] != 0.0f)
         return 3;
     sl_ninja_sin_cos(0x4000, &s, &c);
-    return s == 1.0f ? 0 : 4;
+    if (s != 1.0f)
+        return 4;
+    if (sl_ninja_compile_chunk(&model_source, 0x200, SL_NINJA_COMPILE_MODEL, &model) != SL_OK || !model)
+        return 5;
+    if (sl_ninja_model_get_counts(model, &counts) != SL_OK || counts.nodes != 1 || counts.sections != 0 ||
+        sl_ninja_model_nodes(model, &nodes) != 1 || !nodes || nodes[0].model != 0x200 ||
+        sl_ninja_pose(model, NULL, NULL, &m, 1) != 1 || sl_ninja_model_key(model) == 0) {
+        sl_ninja_model_release(model);
+        return 6;
+    }
+    sl_ninja_model_release(model);
+    return 0;
 }

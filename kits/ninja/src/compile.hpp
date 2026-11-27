@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A compiled chunk model: what the console's draw of an object tree reads (draw_chunk_vertices_cached,
+// dispatch_chunk_vertex_list, dispatch_chunk_polygon_list), kept as data, and the core mesh and model its sections
+// make. The vertex cache's entries are values: each write to a slot makes a new one, a weighted add chaining onto
+// what the slot held, so a strip read takes the value the slot held at that moment.
+#pragma once
+
+#include <sonar/base/vector.hpp>
+#include <sonar/kit/ninja/ninja.h>
+
+#include <cstdint>
+
+namespace sonar::ninja {
+
+constexpr uint32_t node_limit = 0x10000;      // nodes in one tree
+constexpr uint32_t chunk_limit = 1u << 20;    // chunks in one list, and draw chunks in one polygon list's run
+constexpr uint32_t cp_entries = 126;          // the console's cache chunk table
+constexpr uint32_t cp_slots = 256;            // what a cache chunk's 8-bit index reaches
+constexpr uint32_t dp_depth_limit = 64;       // draw chunks inside draw chunks
+constexpr uint32_t section_joint_limit = 256; // UINT8X4 joints
+constexpr uint32_t none = 0xFFFFFFFFu;
+
+// How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
+enum class Layout : uint8_t { correct, p, q };
+
+// A vertex chunk's type, which picks the record and its arithmetic.
+enum class Kind : uint8_t { colour = 0x23, pos_normal = 0x29, pos_normal_colour = 0x2A, weighted = 0x2C };
+
+// One write to a slot.
+struct Term {
+    uint32_t node = 0;
+    uint32_t prev = none; // the term before it in its value's chain
+    float weight = 1.0f;  // a weighted record's s16 / 256; 1 for the others
+    float position[3] = {};
+    float normal[3] = {};
+    Kind kind = Kind::pos_normal;
+    Layout layout = Layout::correct;
+    bool add = false; // a weighted record whose status is not 0: it adds to the slot
+};
+
+// What a slot holds after a write: its chain of terms, last first. Value 0 is a slot never written.
+struct Value {
+    uint32_t last = none;
+    uint32_t count = 0;
+    uint32_t slot = 0;
+    bool unwritten_base = false; // the chain's first term added to a slot never written
+};
+
+// The path a strip chunk takes through the console's draw.
+enum class Path : uint8_t {
+    plain,          // 0x40: positions and normals (draw_strip_list_pos_nrm)
+    plain_env,      // 0x40 with the environment flag: texture coordinates from the normals (draw_strip_pos_normal)
+    textured,       // 0x41 and 0x42: positions, normals and coordinates (draw_chunk_textured_strips)
+    color_textured, // 0x41 and 0x42 after a colour list: positions, colours and coordinates
+                    // (draw_chunk_color_tex_strips)
+    env_uv,         // 0x41 and 0x42 with the environment flag: entry + 2's position and normal (draw_triangle_strips)
+    ignored,        // another type: nothing drawn, its state kept
+};
+
+constexpr bool path_has_uv(Path p) { return p == Path::textured || p == Path::color_textured; }
+
+// Strip bits: what the lists set before the strip, and what the lighting the draw last set leaves.
+constexpr uint32_t strip_blend_set = 0x1;      // a blend or material chunk of this tree set the blend bits
+constexpr uint32_t strip_material_set = 0x2;   // a material chunk of this tree gave the diffuse colour
+constexpr uint32_t strip_material_chunk = 0x4; // a material chunk of this tree was read
+constexpr uint32_t strip_has_vc = 0x8;         // the node's vertex list had a colour chunk
+constexpr uint32_t strip_lit = 0x10;           // the lighting the draw last set is on
+constexpr uint32_t strip_material_vtx = 0x20;  // the lighting the draw last set takes the material from the vertex
+constexpr uint32_t strip_first = 0x40;         // the tree's first strip: every state changes
+constexpr uint32_t strip_blend_dirty = 0x80;   // a blend or material chunk came since the last strip
+constexpr uint32_t strip_cpu = 0x100;          // a section bit: summed by the CPU
+constexpr uint32_t strip_no_normal = 0x200;    // a section bit: no normals drawn
+// The bits a section's strips share.
+constexpr uint32_t section_state_bits = strip_blend_set | strip_material_set | strip_material_chunk | strip_has_vc |
+                                        strip_lit | strip_material_vtx | strip_cpu | strip_no_normal;
+
+struct Read {
+    uint32_t value = 0;
+    uint32_t colour = 0;       // the slot's colour word, 0xFFFFFFFF where it had none
+    uint32_t colour_value = 0; // which colour write it was, 0 for none
+    float s = 0.0f, t = 0.0f;
+};
+
+struct Run {
+    uint32_t first_read = 0;
+    uint32_t count = 0;
+};
+
+struct Strip {
+    uint32_t node = 0;
+    uint16_t wire = 0; // the header as stored
+    Path path = Path::ignored;
+    uint16_t blend = 0;                             // the last blend bits, header & 0x3F00
+    uint8_t material[4] = {0xFF, 0xFF, 0xFF, 0xFF}; // the diffuse colour, RGBA
+    int32_t texture = -1;                           // the last texture chunk's index, -1 for none
+    uint8_t wrap_s = 1, wrap_t = 1;                 // sl_gx_wrap
+    uint32_t bits = 0;
+    uint32_t first_run = 0, run_count = 0;
+    int32_t section = -1;
+};
+
+// Where a vertex is drawn from.
+enum class Place : uint8_t {
+    node, // one node's matrix, the record's own position and normal
+    rest, // up to four nodes' rest joints: the rest pose's position and normal
+    view, // the view joint: eye space, a slot never written or a CPU section's sum
+    cpu,  // summed by the CPU each draw
+};
+
+struct Vertex {
+    uint32_t value = 0;
+    uint8_t colour[4] = {0xFF, 0xFF, 0xFF, 0xFF}; // RGBA
+    float uv[2] = {};
+    Place place = Place::node;
+    float position[3] = {};
+    float normal[3] = {};
+    uint32_t joints[4] = {}; // the model's joints
+    float weights[4] = {};
+    uint32_t joint_count = 0;
+    uint8_t local_joints[4] = {}; // the same joints in the section's map
+};
+
+struct Section {
+    uint32_t node = 0;
+    Path path = Path::plain;
+    uint16_t wire = 0;
+    uint16_t blend = 0;
+    uint8_t material[4] = {};
+    int32_t texture = -1;
+    uint8_t wrap_s = 1, wrap_t = 1;
+    uint32_t bits = 0;
+    uint32_t first_strip = 0, strip_count = 0;
+    uint32_t first_vertex = 0, vertex_count = 0;
+    uint32_t first_index = 0, index_count = 0; // indices into the section's own vertices
+    uint32_t first_joint = 0, joint_count = 0; // into joint_maps: the model's joints the section's vertices name
+    uint32_t mesh_first = 0;                   // the first index in the mesh; a CPU section's degenerate triangle
+};
+
+// The console's __cvt_fp2unsigned: a float to an unsigned word, as fctiwz and its fix-ups leave it.
+uint32_t cvt_fp2unsigned(float value);
+
+// Writes the matrix a write reads when the console's matrix is c.
+void layout_matrix(const sl_mat34& c, Layout layout, sl_mat34& out);
+
+// The value's position and normal as the console's cache holds them when node i's matrix is matrices[i]: its terms
+// in order, from 0 for a slot never written. False for a value past the model's.
+bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3],
+              float normal[3]);
+
+} // namespace sonar::ninja
+
+struct sl_ninja_model {
+    uint32_t flags = 0;
+    uint64_t key = 0;
+    sl_ninja_model_counts counts{};
+    sonar::Vector<sl_ninja_model_node> nodes;
+    sonar::Vector<sl_mat34> rest;         // each node's rest matrix, sl_ninja_pose's from the identity
+    sonar::Vector<uint32_t> rest_joints;  // the nodes that have a rest joint: joint nodes.size() + i
+    sonar::Vector<sl_mat34> rest_inverse; // their rest matrices' inverses
+    uint32_t joint_count = 0;             // the core model's: nodes, rest joints, then the view joint
+    uint32_t view_joint = sonar::ninja::none;
+    sonar::Vector<sonar::ninja::Term> terms;
+    sonar::Vector<sonar::ninja::Value> values;
+    sonar::Vector<sonar::ninja::Strip> strips;
+    sonar::Vector<sonar::ninja::Run> runs;   // emptied once the sections are made
+    sonar::Vector<sonar::ninja::Read> reads; // emptied once the sections are made
+    sonar::Vector<sonar::ninja::Section> sections;
+    sonar::Vector<sonar::ninja::Vertex> vertices;
+    sonar::Vector<uint32_t> indices;
+    sonar::Vector<uint32_t> joint_maps;
+    uint32_t vertex_size = 0; // the mesh's stride: 40 without weights, 56 with
+    sl_mesh mesh{};
+    sl_model model{};
+
+    sl_ninja_model() = default;
+    sl_ninja_model(const sl_ninja_model&) = delete;
+    sl_ninja_model& operator=(const sl_ninja_model&) = delete;
+    ~sl_ninja_model();
+};

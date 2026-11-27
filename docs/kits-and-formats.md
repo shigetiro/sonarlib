@@ -188,6 +188,17 @@ no task and sends no mail. `sl_dolphin_sdk_get_aram` hands out ARAM's host memor
 index from 0, so a kit for audio middleware plays from the memory the game's `ARAlloc` and ARQ requests use.
 [Audio](audio.md#the-dolphin-sdk-kit) describes the AI, AR and DSP libraries.
 
+The console's boot left a few of the SDK's globals in low memory, at fixed addresses where the SDK's headers declare
+them: `__OSPhysicalMemSize`, `__OSSimulatedMemSize`, `__OSBusClock` and `__OSCoreClock`, which `OS_BUS_CLOCK` and the
+SDK's tick conversions such as `OSTicksToMilliseconds` read. A host cannot place data at an address, so a port's
+headers declare them `extern`, or weak where the headers define them in every unit, and the kit defines them. They hold
+the console's values, 24 MB, 162 MHz and 486 MHz, until `OSInit`, which sets the bus clock to four times core os's time
+base, the core clock to three times the bus clock as on the console, and both sizes to the main memory's. The other
+globals the SDK kept there, its threads, the TV mode and the device code, are the kit's own and are not defined: a
+game that reads one through its address reads what the port's headers give it. Game code that reads low memory
+through a literal address, such as `*(u32 *)0x800000F8`, reads the host's address, not the kit's: its decompilation
+spells it through the SDK's name instead.
+
 #### What it covers
 
 The kit has one source file per SDK library. Each begins with a comment that says what is real in that library, and
@@ -195,7 +206,7 @@ each function in it follows a comment with the SDK's prototype. In outline:
 
 | Library | What it does |
 |---|---|
-| OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena and the SDK's heaps. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
+| OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena, the SDK's heaps and its clocks and memory sizes in low memory. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
 | DVD | Real, on the files of the disc's mount |
 | CARD | Real, on the card kit |
 | VI | Real, on the vi kit |

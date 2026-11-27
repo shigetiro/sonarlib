@@ -64,6 +64,17 @@ uint32_t OSGetSoundMode(void);
 void OSSetSoundMode(uint32_t mode);
 int OSLink(void* module, void* bss);
 int OSUnlink(void* module);
+
+// A port's headers declare the SDK's low-memory globals weak in every unit, as Project OSP's do, or extern; the
+// kit's definitions are the ones linked.
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((weak)) uint32_t __OSPhysicalMemSize;
+__attribute__((weak)) uint32_t __OSBusClock;
+#endif
+extern uint32_t __OSPhysicalMemSize;
+extern uint32_t __OSSimulatedMemSize;
+extern uint32_t __OSBusClock;
+extern uint32_t __OSCoreClock;
 }
 
 namespace {
@@ -251,6 +262,49 @@ TEST_CASE("OSInit creates main memory and sets the arena past low memory") {
     PPCSync();
     OSReport("os test: OSReport %d", 1);
     OSReport(" writes whole lines\n");
+}
+
+TEST_CASE("OSInit sets the SDK's clocks and memory sizes in low memory from the time base and main memory") {
+    // The console's values before OSInit, for code that reads them first.
+    CHECK_EQ(__OSBusClock, 162000000u);
+    CHECK_EQ(__OSCoreClock, 486000000u);
+    CHECK_EQ(__OSPhysicalMemSize, 24u << 20);
+    CHECK_EQ(__OSSimulatedMemSize, 24u << 20);
+    {
+        Boot boot;
+        REQUIRE(boot.sdk);
+        CHECK_EQ(__OSBusClock / 4u, sl_os_time_base_hz());
+        CHECK_EQ(__OSBusClock, 162000000u);
+        CHECK_EQ(__OSCoreClock, 486000000u);
+        CHECK_EQ(__OSPhysicalMemSize, sl_dolphin_os_memory_size());
+        CHECK_EQ(__OSSimulatedMemSize, sl_dolphin_os_memory_size());
+    }
+    CHECK_EQ(__OSBusClock, 162000000u);
+
+    // A Wii's time base and a development kit's 48 MB.
+    sl_os_desc os{};
+    os.time_base_hz = 60750000;
+    REQUIRE(sl_os_start(&os) == SL_OK);
+    sl_os_thread_desc thread{};
+    thread.name = "test-main";
+    sl_os_thread self{};
+    REQUIRE(sl_os_thread_attach(&thread, &self) == SL_OK);
+    sl_dolphin_sdk_desc sdk{};
+    sdk.main_memory_size = 48u << 20;
+    REQUIRE(sl_dolphin_sdk_init(&sdk) == SL_OK);
+    OSInit();
+    CHECK_EQ(__OSBusClock, 243000000u);
+    CHECK_EQ(__OSCoreClock, 729000000u);
+    CHECK_EQ(__OSPhysicalMemSize, 48u << 20);
+    CHECK_EQ(__OSSimulatedMemSize, 48u << 20);
+    sl_dolphin_sdk_shutdown();
+    sl_os_thread_exit(nullptr);
+    sl_os_stop();
+    sl_dolphin_os_reset();
+    // A shutdown puts the console's values back.
+    CHECK_EQ(__OSBusClock, 162000000u);
+    CHECK_EQ(__OSCoreClock, 486000000u);
+    CHECK_EQ(__OSPhysicalMemSize, 24u << 20);
 }
 
 TEST_CASE("the time base runs at the bus clock over four and converts to the SDK's calendar") {

@@ -36,6 +36,10 @@ change is listed with what callers have to do.
   bus in the next frame at a ramp: the two halves of a middleware's depop fade.
 - `sl_dolphin_sdk_get_aram` in `kits/dolphin_sdk`, ARAM's host memory, which AR's and ARQ's addresses index, for a
   kit that plays from it.
+- `kits/dolphin_sdk` defines the SDK's globals in low memory that a host has values for, `__OSPhysicalMemSize`,
+  `__OSSimulatedMemSize`, `__OSBusClock` and `__OSCoreClock`, so `OS_BUS_CLOCK` and the SDK's tick conversions read
+  the time base's clocks, not a port's zero. `OSInit` sets them from the time base and main memory; until then they
+  hold the console's values. A port's headers declare them `extern`, or weak.
 - `kits/musyx`, MusyX's hardware layer on core audio: the functions the rest of MusyX calls to drive the DSP, under
   MusyX's names with C linkage, as the static library `sonar::kit_musyx`. A port leaves the layer's six units out and
   links it. `sl_musyx_init` optionally gives it the ARAM to play from, and the byte order of the game's 16-bit PCM

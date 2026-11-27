@@ -3,12 +3,12 @@
    size, which sets the arena past low memory, and binds the calling game thread as the SDK's default thread at the main
    priority. Message queues, mutexes, alarms, thread queues and interrupts are the kit's, on the game's own structures,
    whose layouts are the kit's. Threads are the kit's too, and the glue keeps in the game's OSThread the fields game
-   code reads. The time base is the kit's, the bus clock over four. The caches and the locked cache have nothing to do
-   on the host. Contexts hold no registers: the glue keeps the last one set per thread, and a thread's own is the first
-   field of its OSThread. The sound and progressive modes are the kit's, on core os's settings. OSResetSystem runs the
-   reset functions in their priority order, as the SDK did, then the kit's reset; the reset button reads released.
-   OSLink links no module and returns FALSE. OSReport writes whole lines to the log, and OSPanic logs and stops the
-   program. */
+   code reads. The time base is the kit's, the bus clock over four, and the SDK's clocks and memory sizes in low
+   memory are defined here under their names. The caches and the locked cache have nothing to do on the host. Contexts
+   hold no registers: the glue keeps the last one set per thread, and a thread's own is the first field of its OSThread.
+   The sound and progressive modes are the kit's, on core os's settings. OSResetSystem runs the reset functions in their
+   priority order, as the SDK did, then the kit's reset; the reset button reads released. OSLink links no module and
+   returns FALSE. OSReport writes whole lines to the log, and OSPanic logs and stops the program. */
 #include "internal.h"
 
 #include <sonar/log.h>
@@ -35,6 +35,12 @@ void DCStoreRangeNoSync(void* addr, uint32_t size);
 void ICInvalidateRange(void* addr, uint32_t size);
 /* void LCEnable(void) */
 void LCEnable(void);
+
+/* u32 __OSPhysicalMemSize, __OSSimulatedMemSize, __OSBusClock, __OSCoreClock: the SDK's globals in low memory */
+extern uint32_t __OSPhysicalMemSize;
+extern uint32_t __OSSimulatedMemSize;
+extern uint32_t __OSBusClock;
+extern uint32_t __OSCoreClock;
 
 /* OSTick OSGetTick(void) */
 uint32_t OSGetTick(void);
@@ -199,6 +205,29 @@ void ICInvalidateRange(void* addr, uint32_t size) {
     (void)size;
 }
 void LCEnable(void) {}
+
+/* ---- Low memory: the console's boot left these at fixed addresses (OS_BASE_CACHED | 0x28, 0xF0, 0xF8 and 0xFC),
+   where the SDK's headers declare them. Game code reads them, and so do OS_BUS_CLOCK and the SDK's tick conversions.
+   A host cannot place data at an address, so a port's headers declare them extern or weak, and these are the
+   definitions the program links. They hold the console's values until OSInit, which sets the clocks from the time
+   base, the bus clock four times it and the core clock three times the bus clock as on the console, and the
+   memory sizes to the main memory's; a shutdown puts the console's values back. The threads, the TV mode and the
+   device code the SDK also kept there are the kit's own, and are not defined here. */
+
+#define CONSOLE_BUS_CLOCK 162000000u
+#define CORE_CLOCK_RATIO 3u
+
+uint32_t __OSPhysicalMemSize = SL_DSDK_MAIN_MEMORY_DEFAULT;
+uint32_t __OSSimulatedMemSize = SL_DSDK_MAIN_MEMORY_DEFAULT;
+uint32_t __OSBusClock = CONSOLE_BUS_CLOCK;
+uint32_t __OSCoreClock = CONSOLE_BUS_CLOCK * CORE_CLOCK_RATIO;
+
+static void set_low_memory(uint32_t bus_clock, uint32_t memory_size) {
+    __OSBusClock = bus_clock;
+    __OSCoreClock = bus_clock * CORE_CLOCK_RATIO;
+    __OSPhysicalMemSize = memory_size;
+    __OSSimulatedMemSize = memory_size;
+}
 
 /* ---- Time base */
 
@@ -482,6 +511,7 @@ void OSInit(void) {
         sl_log_flush();
         abort();
     }
+    set_low_memory(sl_dolphin_os_bus_clock(), sl_dolphin_os_memory_size());
     memset(&os.boot_thread, 0, sizeof os.boot_thread);
     if (!sl_dolphin_os_thread_bind_current(&os.boot_thread, OS_MAIN_PRIORITY)) {
         SL_ERROR("os", "OSInit: the calling thread is not a game thread and cannot be the SDK's default thread");
@@ -587,4 +617,5 @@ void sl_dsdk_os_shutdown(void) {
     if (os.made_memory)
         sl_dolphin_os_memory_destroy();
     memset(&os, 0, sizeof os);
+    set_low_memory(CONSOLE_BUS_CLOCK, SL_DSDK_MAIN_MEMORY_DEFAULT);
 }

@@ -4,9 +4,8 @@
 // set_chunk_blend_depth_mode, end_chunk_draw) is followed strip by strip from the compile's record of each strip and
 // the desc, and each section takes the state its first strip draws with: its lighting, combiner, blend, depth and
 // alpha test, through one material per distinct state. Joints take the console's eye-space matrices to core's world.
-#include "compile.hpp"
+#include "draw.hpp"
 
-#include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/sized.h>
 #include <sonar/fmt/gx/material.h>
@@ -28,76 +27,8 @@ constexpr uint32_t env_flag = 0x40;           // a strip's flags: texture coordi
 constexpr uint32_t il_flag = 0x01;            // a strip's flags: no lighting (IL)
 constexpr uint32_t textured_frame_xforms = 2; // the environment matrices: the GPU sections', the CPU sections'
 
-// What a section draws with: the material's key.
-struct Key {
-    uint8_t textured = 0;     // MODULATE with texture 0, not PASSCLR
-    uint8_t env = 0;          // coordinates from the normals
-    uint8_t lit = 0;          // COLOR0's lighting
-    uint8_t material_vtx = 0; // the material colour from the vertex
-    uint8_t lights = 0;       // the lit channel's lights
-    uint8_t blend = 0;        // GX_BM_BLEND, not GX_BM_NONE
-    uint8_t src = 0, dst = 0; // GX's blend factors, with blend
-    uint8_t early = 0;        // GXSetZCompLoc(GX_TRUE)
-    uint8_t write = 0;        // depth writes
-    uint8_t reference = 0;    // the alpha test's
-    uint8_t cull = 0;         // sl_cull
-    uint8_t fog = 0;          // sl_fog
-    uint8_t fog_range = 0;
-    uint8_t reserved[2] = {};
-    bool operator==(const Key&) const = default;
-};
-static_assert(sizeof(Key) == 16);
-
-struct Entry {
-    sl_material material{};
-    uint32_t frame = 0; // the draw's frame it was last found in the cache
-};
-
-// What the strips leave a section to draw with.
-struct State {
-    Key key;
-    uint8_t material[4] = {}; // the channel's material register, RGBA
-    int32_t texture = -1;
-    uint8_t wrap_s = 1, wrap_t = 1;
-    bool skip = false;    // the pass leaves it out
-    bool changed = false; // the masks give its strips another path or lighting than the compile's
-};
-
-// The frame mesh vertex of a CPU section.
-struct CpuVertex {
-    float position[3];
-    float normal[3];
-    uint8_t colour[4];
-    float uv[2];
-};
-static_assert(sizeof(CpuVertex) == 36);
-
-// The material colour a material chunk sets in the shadow pass.
-constexpr uint8_t shadow_material[4] = {0, 0, 0, 0x7F};
-const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
 // setup_model_draw_state's texture matrix 4: s = 0.5 - x / 2 and t = 0.5 - y / 2.
 const sl_mat34 environment = {{{-0.5f, 0, 0, 0.5f}, {0, -0.5f, 0, 0.5f}, {0, 0, 0, 1}}};
-
-// a * b, both affine.
-sl_mat34 multiply(const sl_mat34& a, const sl_mat34& b) {
-    sl_mat34 r;
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 4; ++j)
-            r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
-        r.m[i][3] += a.m[i][3];
-    }
-    return r;
-}
-
-// convert_color_f32_to_u8: a paired-single store of scale 8, v * 256 saturated to 0 to 255 and truncated.
-uint8_t quantize(float v) {
-    v *= 256.0f;
-    if (!(v > 0.0f))
-        return 0;
-    if (v >= 255.0f)
-        return 255;
-    return static_cast<uint8_t>(v);
-}
 
 // The register submit_chunk_material_color sets from a chunk's colour c, outside the shadow pass.
 void material_register(const sl_ninja_chunk_desc& d, const uint8_t c[4], uint8_t out[4]) {
@@ -111,11 +42,6 @@ void material_register(const sl_ninja_chunk_desc& d, const uint8_t c[4], uint8_t
     }
 }
 
-uint8_t core_cull(uint8_t gx) {
-    // GX's front faces are clockwise as the compile's triangles wind; core's back faces are.
-    return gx == SL_GX_CULL_FRONT ? SL_CULL_BACK : gx == SL_GX_CULL_BACK ? SL_CULL_FRONT : SL_CULL_NONE;
-}
-
 // The path a strip's masked flags give it, as dispatch_chunk_polygon_list picks it from the unmasked type.
 Path masked_path(Path compiled, int32_t flags, bool has_vc) {
     const bool env = (flags & env_flag) != 0;
@@ -125,6 +51,8 @@ Path masked_path(Path compiled, int32_t flags, bool has_vc) {
         return compiled;
     return env ? Path::env_uv : has_vc ? Path::color_textured : Path::textured;
 }
+
+} // namespace
 
 // The combiner and material a key draws with: GXInit's state where Ginja sets none.
 void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
@@ -174,16 +102,6 @@ void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
     const uint8_t source = k.material_vtx ? SL_CHANNEL_FROM_VERTEX : SL_CHANNEL_FROM_REGISTER;
     c.lighting[0] = {k.lit, source, SL_CHANNEL_FROM_REGISTER, k.lights, SL_DIFFUSE_CLAMP, SL_ATTENUATION_NONE};
     c.lighting[2] = {0, source, SL_CHANNEL_FROM_REGISTER, 0, SL_DIFFUSE_CLAMP, SL_ATTENUATION_NONE};
-
-    // GX's blend factors: the source's 2 and 3 read the target's colour, the destination's the fragment's.
-    static constexpr uint8_t src[8] = {SL_BLEND_FACTOR_ZERO,      SL_BLEND_FACTOR_ONE,
-                                       SL_BLEND_FACTOR_DST_COLOR, SL_BLEND_FACTOR_INV_DST_COLOR,
-                                       SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA,
-                                       SL_BLEND_FACTOR_DST_ALPHA, SL_BLEND_FACTOR_INV_DST_ALPHA};
-    static constexpr uint8_t dst[8] = {SL_BLEND_FACTOR_ZERO,      SL_BLEND_FACTOR_ONE,
-                                       SL_BLEND_FACTOR_SRC_COLOR, SL_BLEND_FACTOR_INV_SRC_COLOR,
-                                       SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA,
-                                       SL_BLEND_FACTOR_DST_ALPHA, SL_BLEND_FACTOR_INV_DST_ALPHA};
     m = sl_material_desc{};
     m.struct_size = sizeof m;
     m.cull = static_cast<sl_cull>(k.cull);
@@ -193,12 +111,14 @@ void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
     m.depth_compare = SL_DEPTH_LEQUAL;
     if (k.blend) {
         m.blend = SL_BLEND_CUSTOM;
-        m.blend_equation = {src[k.src & 7], dst[k.dst & 7], SL_BLEND_OP_ADD,
-                            src[k.src & 7], dst[k.dst & 7], SL_BLEND_OP_ADD};
+        m.blend_equation = {source_factor[k.src & 7], destination_factor[k.dst & 7], SL_BLEND_OP_ADD,
+                            source_factor[k.src & 7], destination_factor[k.dst & 7], SL_BLEND_OP_ADD};
     } else {
         m.blend = SL_BLEND_OPAQUE;
     }
 }
+
+namespace {
 
 bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
     const uint32_t fog_function = d.fog & 7u;
@@ -210,49 +130,6 @@ bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
 
 } // namespace
 } // namespace sonar::ninja
-
-struct sl_ninja_draw {
-    sl_material_cache* cache = nullptr;
-    uint32_t frame = 1;
-    sonar::HashMap<sonar::ninja::Key, sonar::ninja::Entry> memo;
-    sonar::Vector<sonar::ninja::State> states;
-    sonar::Vector<sl_material> materials;
-    sonar::Vector<sl_xform> joints;
-    sonar::Vector<sl_instance_section> sections;
-    sonar::Vector<sl_combiner_params> params;
-    sonar::Vector<sl_texture_binding> bindings;
-    sonar::Vector<sonar::ninja::CpuVertex> vertices;
-    sonar::Vector<uint16_t> narrow;
-    sonar::Vector<uint32_t> wide;
-    sonar::Vector<uint32_t> chain;
-
-    sl_ninja_draw() = default;
-    sl_ninja_draw(const sl_ninja_draw&) = delete;
-    sl_ninja_draw& operator=(const sl_ninja_draw&) = delete;
-    ~sl_ninja_draw() { sl_material_cache_destroy(cache); }
-
-    // The material for a key: found in the cache once a frame, so that the cache keeps it.
-    sl_material material(const sonar::ninja::Key& key) {
-        sonar::ninja::Entry* e = memo.find(key);
-        if (e && e->frame == frame)
-            return e->material;
-        sl_combiner_desc combiner;
-        sl_material_desc desc;
-        sonar::ninja::describe(key, combiner, desc);
-        const sl_material m = sl_material_cache_get(cache, &desc);
-        if (m.id == 0)
-            return m;
-        if (!e) {
-            const auto added = memo.try_emplace(key, sonar::ninja::Entry{});
-            if (!added.value)
-                return sl_material{};
-            e = added.value;
-        }
-        e->material = m;
-        e->frame = frame;
-        return m;
-    }
-};
 
 namespace {
 
@@ -390,8 +267,6 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* stat
     end.wrap_t = e.texture >= 0 ? e.wrap_t : d.start.wrap_t;
 }
 
-uint64_t make_id(uint64_t owner, uint32_t ordinal) { return owner ? sl_id_make(owner, ordinal) : 0; }
-
 } // namespace
 
 sl_ninja_draw* sl_ninja_draw_create(void) {
@@ -418,6 +293,8 @@ void sl_ninja_draw_advance(sl_ninja_draw* draw) {
     sl_material_cache_advance(draw->cache);
     if (draw->memo.size() > 4096) // keys the draws no longer meet
         draw->memo.clear();
+    if (draw->ginja_memo.size() > 4096)
+        draw->ginja_memo.clear();
 }
 
 sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
@@ -427,7 +304,7 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         return SL_ERROR_INVALID_ARGUMENT;
     sl_ninja_chunk_desc scratch;
     if (!(desc = SL_SIZED_READ(sl_ninja_chunk_desc, desc, &scratch)) ||
-        (result && !SL_SIZED_CHECK(sl_ninja_chunk_result, result)) || !valid(*model, *desc))
+        (result && !SL_SIZED_CHECK(sl_ninja_chunk_result, result)) || model->ginja || !valid(*model, *desc))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_chunk_desc& d = *desc;
     sl_mat34 inverse = identity;

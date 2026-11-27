@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A compiled chunk model: what the console's draw of an object tree reads (draw_chunk_vertices_cached,
+// A compiled model. A chunk model: what the console's draw of an object tree reads (draw_chunk_vertices_cached,
 // dispatch_chunk_vertex_list, dispatch_chunk_polygon_list), kept as data, and the core mesh and model its sections
 // make. The vertex cache's entries are values: each write to a slot makes a new one, a weighted add chaining onto
-// what the slot held, so a strip read takes the value the slot held at that moment.
+// what the slot held, so a strip read takes the value the slot held at that moment. A Ginja model keeps its nodes
+// here and the rest in its Ginja (ginja.hpp).
 #pragma once
 
 #include <sonar/base/vector.hpp>
@@ -158,6 +159,11 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 // The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
 bool invert(const sl_mat34& a, sl_mat34& out);
 
+// A compiled Ginja model's records, meshes and core model (ginja.hpp), which a Ginja compile hangs on its model.
+struct Ginja;
+// Releases it and its core resources; NULL is ignored.
+void destroy_ginja(Ginja* ginja);
+
 } // namespace sonar::ninja
 
 struct sl_ninja_model {
@@ -183,6 +189,7 @@ struct sl_ninja_model {
     uint32_t vertex_size = 0; // the mesh's stride: 40 without weights, 56 with
     sl_mesh mesh{};
     sl_model model{};
+    sonar::ninja::Ginja* ginja = nullptr; // a Ginja compile's, which uses none of the chunk fields but nodes
 
     sl_ninja_model() = default;
     sl_ninja_model(const sl_ninja_model&) = delete;

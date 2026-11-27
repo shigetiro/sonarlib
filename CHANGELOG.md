@@ -59,8 +59,12 @@ change is listed with what callers have to do.
   model of what a tree's chunk models draw, each vertex in the space of the node that wrote it or blended from up to
   four nodes' rest poses, with the CPU summing what core's skinning cannot; and the chunk draw
   (`sl_ninja_draw_chunk`), which records a compiled model as one core instance with materials built from the strips'
-  flags and chunks as Ginja's draw sets them. Ginja's own model format is not read yet. Tested on models built to the
-  console's layout, not yet on a game's; see [Kits and formats](docs/kits-and-formats.md#ninja).
+  flags and chunks as Ginja's draw sets them; and Ginja's own models: the Ginja compile (`sl_ninja_compile_ginja`),
+  which decodes each record's display list once with the GX format module's decoder under the vertex state its
+  parameters set, and the Ginja draw (`sl_ninja_draw_ginja`), which records each record's lighting channels, TEV
+  stages, texture generators, textures, blend, depth and alpha test as its parameters and Ginja's list masks set
+  them, logic ops as Dolphin approximates them. Tested on models built to the console's layout, not yet on a game's;
+  see [Kits and formats](docs/kits-and-formats.md#ninja).
 - The `kits_no_gx` test, on ELF hosts: no kit's library names a GX function or the GX front end's.
 
 ### Changed

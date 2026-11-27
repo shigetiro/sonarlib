@@ -189,11 +189,14 @@ inline void polygons_end(Image& im) {
     im.align();
 }
 
+// A model compiled by sl_ninja_compile_chunk, or by compile.
 struct Compiled {
     sl_ninja_model* model = nullptr;
     sl_result result = SL_OK;
-    Compiled(const sl_ninja_source* source, uint32_t address, uint32_t flags) {
-        result = sl_ninja_compile_chunk(source, address, flags, &model);
+    Compiled(const sl_ninja_source* source, uint32_t address, uint32_t flags,
+             sl_result (*compile)(const sl_ninja_source*, uint32_t, uint32_t,
+                                  sl_ninja_model**) = sl_ninja_compile_chunk) {
+        result = compile(source, address, flags, &model);
     }
     ~Compiled() { sl_ninja_model_release(model); }
     sl_ninja_model_counts counts() const {

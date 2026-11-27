@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the chunk draw (draw.cpp) and the Ginja draw (ginja_draw.cpp) share: the draw object, with its material
+// cache, the materials it found this frame and the buffers a draw reuses, and the helpers both read.
+#pragma once
+
+#include "compile.hpp"
+
+#include <sonar/base/hash_map.hpp>
+#include <sonar/base/vector.hpp>
+#include <sonar/fmt/gx/material.h>
+#include <sonar/kit/ninja/ninja.h>
+
+#include <cstdint>
+
+namespace sonar::ninja {
+
+// What a chunk section draws with: the material's key.
+struct Key {
+    uint8_t textured = 0;     // MODULATE with texture 0, not PASSCLR
+    uint8_t env = 0;          // coordinates from the normals
+    uint8_t lit = 0;          // COLOR0's lighting
+    uint8_t material_vtx = 0; // the material colour from the vertex
+    uint8_t lights = 0;       // the lit channel's lights
+    uint8_t blend = 0;        // GX_BM_BLEND, not GX_BM_NONE
+    uint8_t src = 0, dst = 0; // GX's blend factors, with blend
+    uint8_t early = 0;        // GXSetZCompLoc(GX_TRUE)
+    uint8_t write = 0;        // depth writes
+    uint8_t reference = 0;    // the alpha test's
+    uint8_t cull = 0;         // sl_cull
+    uint8_t fog = 0;          // sl_fog
+    uint8_t fog_range = 0;
+    uint8_t reserved[2] = {};
+    bool operator==(const Key&) const = default;
+};
+static_assert(sizeof(Key) == 16);
+
+// What a Ginja record draws with: the material's key, its combiner and material as fields, each 0 where unused.
+struct GinjaKey {
+    uint8_t stage_count = 0;    // 1 to 15
+    uint8_t texgen_count = 0;   // 0 to 8
+    uint8_t channel_count = 0;  // 0 to 2
+    uint8_t lights = 0;         // the lit channels' lights
+    uint8_t stages[16][4] = {}; // per stage: its binding or SL_COMBINER_NO_TEXTURE, coordinates, sl_channel, MODULATE
+    uint8_t texgens[8][5] = {}; // per generator: sl_texgen_type, source, projected, abc1, light
+    uint8_t lit = 0;            // both channels' lighting, as one kind 2 word sets them
+    uint8_t ambient_source = 0; // sl_channel_source
+    uint8_t material_source = 0;
+    uint8_t blend = 0;         // sl_blend
+    uint8_t equation[6] = {};  // sl_blend_equation's, with SL_BLEND_CUSTOM
+    uint8_t write = 0;         // sl_combiner_write
+    uint8_t flags = 0;         // SL_MATERIAL_*
+    uint8_t depth_compare = 0; // sl_depth_compare
+    uint8_t early = 0;         // the combiner's early_depth
+    uint8_t alpha_test = 0;    // and the four fields after it, the combiner's
+    uint8_t alpha_comp[2] = {};
+    uint8_t alpha_ref[2] = {};
+    uint8_t alpha_op = 0;
+    uint8_t fog = 0; // sl_fog
+    uint8_t fog_range = 0;
+    uint8_t cull = 0; // sl_cull
+    uint8_t reserved = 0;
+    bool operator==(const GinjaKey&) const = default;
+};
+static_assert(sizeof(GinjaKey) == 132);
+
+struct Entry {
+    sl_material material{};
+    uint32_t frame = 0; // the draw's frame it was last found in the cache
+};
+
+// What the strips leave a chunk section to draw with.
+struct State {
+    Key key;
+    uint8_t material[4] = {}; // the channel's material register, RGBA
+    int32_t texture = -1;
+    uint8_t wrap_s = 1, wrap_t = 1;
+    bool skip = false;    // the pass leaves it out
+    bool changed = false; // the masks give its strips another path or lighting than the compile's
+};
+
+// The frame mesh vertex of a CPU section.
+struct CpuVertex {
+    float position[3];
+    float normal[3];
+    uint8_t colour[4];
+    float uv[2];
+};
+static_assert(sizeof(CpuVertex) == 36);
+
+// A Ginja generator's texture matrix (GinjaVisitDraw::matrices): the identity, texture matrix k as 1 + k, or the
+// node's environment matrix.
+constexpr uint8_t matrix_identity = 0;
+constexpr uint8_t matrix_environment = 11;
+
+// What a Ginja record's draw takes, per visit: its material, values, textures and texture matrices.
+struct GinjaVisitDraw {
+    GinjaKey key;
+    sl_material material{};
+    sl_combiner_params params{};
+    sl_texture_binding bindings[SL_DRAW_MAX_TEXTURES] = {};
+    sl_xform texture_xforms[SL_COMBINER_MAX_TEXGENS] = {};
+    uint8_t matrices[SL_COMBINER_MAX_TEXGENS] = {}; // per generator: matrix_identity, 1 + k or matrix_environment
+    uint8_t binding_count = 0;
+    uint8_t texture_xform_count = 0;
+    uint8_t lights = 0; // the section takes the draw's lights
+    uint8_t drawn = 0;  // its sections are drawn
+};
+
+// The material colour a material parameter or chunk sets in the shadow pass.
+inline constexpr uint8_t shadow_material[4] = {0, 0, 0, 0x7F};
+inline const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+
+// GX's blend factors as core's: a source's 2 and 3 read the target's colour, a destination's the fragment's.
+inline constexpr uint8_t source_factor[8] = {
+    SL_BLEND_FACTOR_ZERO,      SL_BLEND_FACTOR_ONE,           SL_BLEND_FACTOR_DST_COLOR, SL_BLEND_FACTOR_INV_DST_COLOR,
+    SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_FACTOR_DST_ALPHA, SL_BLEND_FACTOR_INV_DST_ALPHA};
+inline constexpr uint8_t destination_factor[8] = {
+    SL_BLEND_FACTOR_ZERO,      SL_BLEND_FACTOR_ONE,           SL_BLEND_FACTOR_SRC_COLOR, SL_BLEND_FACTOR_INV_SRC_COLOR,
+    SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_FACTOR_DST_ALPHA, SL_BLEND_FACTOR_INV_DST_ALPHA};
+
+// a * b, both affine.
+inline sl_mat34 multiply(const sl_mat34& a, const sl_mat34& b) {
+    sl_mat34 r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 4; ++j)
+            r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
+        r.m[i][3] += a.m[i][3];
+    }
+    return r;
+}
+
+// convert_color_f32_to_u8: a paired-single store of scale 8, v * 256 saturated to 0 to 255 and truncated.
+inline uint8_t quantize(float v) {
+    v *= 256.0f;
+    if (!(v > 0.0f))
+        return 0;
+    if (v >= 255.0f)
+        return 255;
+    return static_cast<uint8_t>(v);
+}
+
+// GX's front faces are clockwise as the compiles' triangles wind; core's back faces are.
+inline uint8_t core_cull(uint8_t gx) {
+    return gx == SL_GX_CULL_FRONT ? SL_CULL_BACK : gx == SL_GX_CULL_BACK ? SL_CULL_FRONT : SL_CULL_NONE;
+}
+
+inline uint64_t make_id(uint64_t owner, uint32_t ordinal) { return owner ? sl_id_make(owner, ordinal) : 0; }
+
+// The combiner and material each key draws with; c is what m.combiner points at.
+void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m);
+void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m);
+
+} // namespace sonar::ninja
+
+struct sl_ninja_draw {
+    sl_material_cache* cache = nullptr;
+    uint32_t frame = 1;
+    sonar::HashMap<sonar::ninja::Key, sonar::ninja::Entry> memo;
+    sonar::HashMap<sonar::ninja::GinjaKey, sonar::ninja::Entry> ginja_memo;
+    sonar::Vector<sonar::ninja::State> states;
+    sonar::Vector<sl_material> materials;
+    sonar::Vector<sl_xform> joints;
+    sonar::Vector<sl_instance_section> sections;
+    sonar::Vector<sl_combiner_params> params;
+    sonar::Vector<sl_texture_binding> bindings;
+    sonar::Vector<sonar::ninja::CpuVertex> vertices;
+    sonar::Vector<uint16_t> narrow;
+    sonar::Vector<uint32_t> wide;
+    sonar::Vector<uint32_t> chain;
+    sonar::Vector<sonar::ninja::GinjaVisitDraw> visits; // the Ginja draw's, per visit of its run
+    sonar::Vector<sl_xform> environments;               // the Ginja draw's, per node: texture matrix 4
+    sonar::Vector<uint8_t> node_marks;                  // the Ginja draw's, per node: node_normal, node_environment
+
+    sl_ninja_draw() = default;
+    sl_ninja_draw(const sl_ninja_draw&) = delete;
+    sl_ninja_draw& operator=(const sl_ninja_draw&) = delete;
+    ~sl_ninja_draw() { sl_material_cache_destroy(cache); }
+
+    // The material for a key: found in the cache once a frame, so that the cache keeps it.
+    sl_material material(const sonar::ninja::Key& key) { return find(memo, key); }
+    sl_material material(const sonar::ninja::GinjaKey& key) { return find(ginja_memo, key); }
+
+  private:
+    template <class K>
+    sl_material find(sonar::HashMap<K, sonar::ninja::Entry>& memo_of, const K& key) {
+        sonar::ninja::Entry* e = memo_of.find(key);
+        if (e && e->frame == frame)
+            return e->material;
+        sl_combiner_desc combiner;
+        sl_material_desc desc;
+        sonar::ninja::describe(key, combiner, desc);
+        const sl_material m = sl_material_cache_get(cache, &desc);
+        if (m.id == 0)
+            return m;
+        if (!e) {
+            const auto added = memo_of.try_emplace(key, sonar::ninja::Entry{});
+            if (!added.value)
+                return sl_material{};
+            e = added.value;
+        }
+        e->material = m;
+        e->frame = frame;
+        return m;
+    }
+};

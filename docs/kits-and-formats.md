@@ -104,7 +104,7 @@ below, and no kit rests on it.
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
 | MusyX, whose hardware layer the kit replaces | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h` |
-| Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees and chunk models | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
+| Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees, chunk models and Ginja models | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
@@ -129,7 +129,7 @@ target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar:
 | jsys | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` | JSystem's J2D, `JUTResFont` and `JFWDisplay`'s clear |
 | jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
 | musyx | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` | MusyX's hardware layer under its own names, on core audio |
-| ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, and chunk models compiled and drawn on core |
+| ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, and chunk and Ginja models compiled and drawn on core |
 
 ### The SDK library kits
 
@@ -382,7 +382,7 @@ What the kit does differently from the console, apart from bugs:
 ### Ninja
 
 The Ninja kit, `sonar::kit_ninja`, serves Sega's Ninja library and Ginja, its GameCube port, for any game that carries
-them. It reads their data from the console's bytes and draws their chunk models on core. It makes no GX call and links
+them. It reads their data from the console's bytes and draws their chunk models and Ginja models on core. It makes no GX call and links
 no GX front end: what Ninja and Ginja set on GX is read as data. The game keeps its own Ninja and Ginja code above the
 draw, and the port's seam files hand the kit what Ginja handed GX.
 
@@ -410,6 +410,19 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   test follow the strips' flags and the chunks before them as Ginja's draw sets them. The result gives the state the
   draw leaves, for the next draw's start, and counts the sections the pass left out and those drawn otherwise than
   the console would.
+- **The Ginja compile.** `sl_ninja_compile_ginja` reads a tree's Ginja models, or one with `SL_NINJA_COMPILE_MODEL`:
+  each a list of vertex arrays and two lists of draw records, a record being a display list and the parameters Ginja
+  applies before it. It follows each draw the console runs (both lists, the secondary alone, the shadow pass) once,
+  the parameters kept from one model to the next as Ginja's cache keeps them, and decodes each display list once
+  with the GX format module's decoder under the vertex state they set. Display lists and vertex arrays are read
+  big-endian, as GX reads them. Its counts say which records read state no record set before them, which parameters
+  the console's handlers would misread, and which draw commands it left out.
+- **The Ginja draw.** `sl_ninja_draw_ginja` records a compiled Ginja model as one core instance. Each record's
+  lighting channels, TEV stages (PASSCLR or MODULATE), texture generators and their matrices, textures, blend,
+  depth and alpha test come from its parameters, the records before it, the desc's start state, list mask and
+  render flags, as `apply_ginja_material_params` and `draw_ginja_model_lists` set them. Logic ops core has no write
+  for are drawn with a blend close to them, as Dolphin draws them, and counted (`logic_blends`). The result gives the
+  cache and GX state the draw leaves.
 
 What the kit draws otherwise than the console, and counts:
 
@@ -418,9 +431,11 @@ What the kit draws otherwise than the console, and counts:
 - A section whose strips' masked flags ask for another path than the compile took, the environment flag among them,
   is drawn with the compile's path (`path_changes`).
 - A section whose texture is not in the list, or has a zero handle, is not drawn (`missing_textures`).
+- A Ginja record whose vertex or material state no record before it set: the vertex state draws nothing
+  (`unset_vertex_state`), and the material state is GXInit's (`unset_material_state`), where the console reads what
+  an earlier draw left.
 
-Ginja's own model format is not read yet. The compile and the draw have been tested on models built to the console's
-layout, not yet on a game's.
+The compiles and draws have been tested on models built to the console's layout, not yet on a game's.
 
 ## Formats
 

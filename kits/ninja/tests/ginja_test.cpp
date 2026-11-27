@@ -1,0 +1,991 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// kits/ninja's Ginja compile and draw on the null sink, read back through frame captures: Ginja models built in the
+// console's layout (big-endian parameters, records, vertex arrays and 32-byte display lists), compiled with
+// sl_ninja_compile_ginja and drawn with sl_ninja_draw_ginja. Each expected value is worked by hand from
+// apply_ginja_material_params, draw_ginja_model_lists and their handlers as the kit's header states them: positions
+// through each node's matrix, the lists each mask draws, the blend, depth and alpha test, logic ops, the render flags,
+// texture generators and matrices, a motion walk's normals, the shadow pass, missing textures, what the compile
+// counts, and the refusals.
+#include <sonar/fmt/gx/display_list.h>
+#include <sonar/kit/ninja/ninja.h>
+
+#include "chunk_lists.hpp"
+#include "compile.hpp"
+#include "frames.hpp"
+#include "ginja.hpp"
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+
+using namespace sonar::ninja;
+using namespace ninja_test;
+
+namespace {
+
+// Parameter kinds, as ginja_parameter_handlers numbers them.
+constexpr uint32_t k_format = 0, k_descriptor = 1, k_counts = 2, k_blend = 4, k_material = 5, k_texture = 8,
+                   k_stage = 9, k_texgen = 10;
+
+// Format words (attribute << 16 | count << 12 | type << 8): Ginja's attribute 1 is POS, 2 NRM, 3 CLR0 and 5 TEX0;
+// count and type index ginja_vertex_component_counts and ginja_vertex_component_types.
+constexpr uint32_t pos_f32 = 0x11400;    // XYZ of F32
+constexpr uint32_t nrm_f32 = 0x20400;    // XYZ of F32
+constexpr uint32_t clr0_rgba8 = 0x31A00; // RGBA8
+constexpr uint32_t tex0_f32 = 0x51400;   // ST of F32
+// Descriptor bits: each attribute's GXAttrType, POS at bit 2, NRM 4, CLR0 6 and TEX0 10.
+constexpr uint32_t direct_pos = 0x4, index8_pos = 0x8, direct_nrm = 0x10, direct_clr0 = 0x40, direct_tex0 = 0x400;
+// Stage words (stage << 12 | coordinates << 8 | map << 4 | channel), 8 naming none and channel 4 COLOR0A0.
+constexpr uint32_t pass_colour = 0x884; // stage 0: PASSCLR
+constexpr uint32_t modulate = 0x004;    // stage 0: MODULATE of map 0 at coordinates 0
+// Generator words (coordinate << 16 | function << 12 | source << 4 | matrix): GX_TG_MTX2x4 of GX_TG_TEX0 through
+// GX_IDENTITY.
+constexpr uint32_t texcoord0 = 0x104A;
+constexpr uint32_t texture0 = 0x50000; // texture 0 on map 0, both wraps REPEAT
+
+struct GinjaParam {
+    uint32_t kind, value;
+};
+struct Params {
+    uint32_t address = 0, count = 0;
+};
+struct List {
+    uint32_t address = 0, size = 0;
+};
+struct Rec {
+    Params params;
+    List list;
+};
+
+// Parameters in the console's layout: the kind's byte, then the word at 4.
+Params params(Image& im, std::initializer_list<GinjaParam> ps) {
+    im.align();
+    const Params p{im.at(), static_cast<uint32_t>(ps.size())};
+    for (const GinjaParam& q : ps) {
+        im.b.push_back(static_cast<uint8_t>(q.kind));
+        im.b.insert(im.b.end(), 3, 0);
+        im.u32(q.value);
+    }
+    return p;
+}
+
+void pad32(Image& im) {
+    while (im.at() % 32)
+        im.b.push_back(0);
+}
+
+// A vertex of a display list, each attribute written when the command has it.
+struct GV {
+    float p[3];
+    float n[3] = {};
+    uint8_t c[4] = {};
+    float t[2] = {};
+};
+constexpr uint32_t with_normal = 1, with_colour = 2, with_texcoord = 4;
+
+// One draw command of vertex format 0 with direct attributes: positions, then those attributes names.
+void command(Image& im, uint32_t primitive, uint32_t attributes, std::initializer_list<GV> vs) {
+    im.b.push_back(static_cast<uint8_t>(primitive));
+    im.u16(static_cast<uint32_t>(vs.size()));
+    for (const GV& v : vs) {
+        for (const float f : v.p)
+            im.f32(f);
+        if (attributes & with_normal)
+            for (const float f : v.n)
+                im.f32(f);
+        if (attributes & with_colour)
+            im.b.insert(im.b.end(), v.c, v.c + 4);
+        if (attributes & with_texcoord)
+            for (const float f : v.t)
+                im.f32(f);
+    }
+}
+
+// A display list at a 32-byte boundary, padded with NOPs to a multiple of 32 bytes.
+template <class Body>
+List display_list(Image& im, Body&& body) {
+    pad32(im);
+    const uint32_t a = im.at();
+    body(im);
+    pad32(im);
+    return {a, im.at() - a};
+}
+
+List triangles(Image& im, uint32_t attributes, std::initializer_list<GV> vs) {
+    return display_list(im, [&](Image& i) { command(i, SL_GX_TRIANGLES, attributes, vs); });
+}
+
+// The triangle the tests draw most, with positions alone.
+List plain_triangle(Image& im) { return triangles(im, 0, {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}}); }
+
+uint32_t records(Image& im, std::initializer_list<Rec> rs) {
+    if (rs.size() == 0)
+        return 0;
+    im.align();
+    const uint32_t a = im.at();
+    for (const Rec& r : rs) {
+        im.u32(r.params.address);
+        im.u32(r.params.count);
+        im.u32(r.list.address);
+        im.u32(r.list.size);
+    }
+    return a;
+}
+
+// A Ginja model: its vertex arrays, then its primary and secondary records and their counts.
+uint32_t ginja_model(Image& im, std::initializer_list<Rec> primary, std::initializer_list<Rec> secondary = {},
+                     uint32_t arrays = 0) {
+    const uint32_t p = records(im, primary), s = records(im, secondary);
+    im.align();
+    const uint32_t m = im.at();
+    im.u32(arrays);
+    im.u32(0);
+    im.u32(p);
+    im.u32(s);
+    im.u16(static_cast<uint32_t>(primary.size()));
+    im.u16(static_cast<uint32_t>(secondary.size()));
+    return m;
+}
+
+// A vertex array list: (attribute, stride, data) entries ended by attribute 0xFF.
+struct ArrayEntry {
+    uint32_t attribute, stride, data;
+};
+uint32_t arrays(Image& im, std::initializer_list<ArrayEntry> es) {
+    im.align();
+    const uint32_t a = im.at();
+    for (const ArrayEntry& e : es) {
+        im.b.push_back(static_cast<uint8_t>(e.attribute));
+        im.b.push_back(static_cast<uint8_t>(e.stride));
+        im.b.insert(im.b.end(), 6, 0);
+        im.u32(e.data);
+        im.u32(0);
+    }
+    im.b.push_back(0xFF);
+    im.b.insert(im.b.end(), 15, 0);
+    return a;
+}
+
+// The parameters of an unlit, untextured record of positions alone, PASSCLR of the material register, and those
+// after them.
+Params unlit(Image& im, std::initializer_list<GinjaParam> more = {}, uint32_t material = 0x804020FFu) {
+    std::vector<GinjaParam> ps = {{k_descriptor, direct_pos},
+                                  {k_format, pos_f32},
+                                  {k_counts, 0x10101},
+                                  {k_stage, pass_colour},
+                                  {k_material, material}};
+    ps.insert(ps.end(), more.begin(), more.end());
+    im.align();
+    const Params p{im.at(), static_cast<uint32_t>(ps.size())};
+    for (const GinjaParam& q : ps) {
+        im.b.push_back(static_cast<uint8_t>(q.kind));
+        im.b.insert(im.b.end(), 3, 0);
+        im.u32(q.value);
+    }
+    return p;
+}
+
+// The parameters of a textured record: positions and coordinates 0, one unlit channel, one generator of coordinates
+// 0 and one MODULATE stage, the texture word and stage word given, and those after them.
+Params textured(Image& im, uint32_t texture, uint32_t stage, std::initializer_list<GinjaParam> more = {}) {
+    std::vector<GinjaParam> ps = {{k_descriptor, direct_pos | direct_tex0},
+                                  {k_format, pos_f32},
+                                  {k_format, tex0_f32},
+                                  {k_counts, 0x10111},
+                                  {k_texture, texture},
+                                  {k_stage, stage},
+                                  {k_texgen, texcoord0}};
+    ps.insert(ps.end(), more.begin(), more.end());
+    im.align();
+    const Params p{im.at(), static_cast<uint32_t>(ps.size())};
+    for (const GinjaParam& q : ps) {
+        im.b.push_back(static_cast<uint8_t>(q.kind));
+        im.b.insert(im.b.end(), 3, 0);
+        im.u32(q.value);
+    }
+    return p;
+}
+
+List textured_triangle(Image& im) {
+    return triangles(im, with_texcoord,
+                     {{{0, 0, 0}, {}, {}, {0, 0}}, {{1, 0, 0}, {}, {}, {1, 0}}, {{0, 1, 0}, {}, {}, {0, 1}}});
+}
+
+// A desc for one draw of model's primary records: matrices for its nodes, ambient colours of 128, alpha reference
+// 0x30, GXInit's start state, the textures given.
+sl_ninja_ginja_desc ginja_desc(const sl_ninja_model* model, const sl_mat34* matrices,
+                               const sl_ninja_draw_texture* textures = nullptr, uint32_t texture_count = 0) {
+    sl_ninja_ginja_desc d{};
+    d.matrices = matrices;
+    d.matrix_count = static_cast<uint32_t>(model->nodes.size());
+    d.textures = textures;
+    d.texture_count = texture_count;
+    for (auto& a : d.ambient) {
+        a[0] = a[1] = a[2] = 128;
+        a[3] = 255;
+    }
+    d.alpha_reference = 0x30;
+    d.lists = SL_NINJA_LISTS_PRIMARY;
+    sl_ninja_ginja_state_default(&d.start);
+    return d;
+}
+
+// Draw i's triangles hold the points through m, each vertex one of them, every point met.
+void check_points(const GinjaFrame& f, uint32_t i, const sl_mat34& m, std::initializer_list<GV> points) {
+    const auto list = f.triangles(i);
+    REQUIRE(!list.empty());
+    for (const GV& p : points) {
+        float expect[3];
+        transform(m, p.p, expect);
+        bool met = false;
+        for (const sl_capture_triangle* t : list)
+            for (uint32_t k = 0; k < 3; ++k)
+                met = met || (std::fabs(t->v[k].clip[0] - expect[0]) < 1e-5f &&
+                              std::fabs(t->v[k].clip[1] - expect[1]) < 1e-5f &&
+                              std::fabs(t->v[k].clip[2] - expect[2]) < 1e-5f);
+        CHECK(met);
+    }
+    for (const sl_capture_triangle* t : list) {
+        for (uint32_t k = 0; k < 3; ++k) {
+            bool known = false;
+            for (const GV& p : points) {
+                float expect[3];
+                transform(m, p.p, expect);
+                known = known || (std::fabs(t->v[k].clip[0] - expect[0]) < 1e-5f &&
+                                  std::fabs(t->v[k].clip[1] - expect[1]) < 1e-5f &&
+                                  std::fabs(t->v[k].clip[2] - expect[2]) < 1e-5f);
+            }
+            CHECK(known);
+            CHECK_EQ(t->v[k].clip[3], 1.0f);
+        }
+    }
+}
+
+void check_blend(const sl_capture_draw& x, uint8_t src, uint8_t dst, uint8_t op) {
+    CHECK_EQ(x.material.blend, SL_BLEND_CUSTOM);
+    CHECK_EQ(x.material.blend_equation.color_src, src);
+    CHECK_EQ(x.material.blend_equation.color_dst, dst);
+    CHECK_EQ(x.material.blend_equation.color_op, op);
+}
+
+void check_alpha_test(const sl_capture_draw& x, uint8_t reference) {
+    const sl_combiner_desc& cd = x.combiner;
+    CHECK_EQ(cd.alpha_test, 1u);
+    CHECK_EQ(cd.alpha_comp[0], SL_ALPHA_COMPARE_GREATER);
+    CHECK_EQ(cd.alpha_ref[0], reference);
+    CHECK_EQ(cd.alpha_comp[1], SL_ALPHA_COMPARE_ALWAYS);
+    CHECK_EQ(cd.alpha_op, SL_AOP_AND);
+}
+
+// A light far up the y axis, 64 bright, added to the desc as light 0.
+struct AddLight {
+    sl_light* light;
+    void operator()(sl_frame* frame, sl_ninja_ginja_desc& d) const {
+        const sl_mat34 at = translate(0, 1000, 0);
+        sl_light_desc ld{};
+        ld.xform = sl_xform_set(frame, 0, &at, 0);
+        ld.color[0] = ld.color[1] = ld.color[2] = 64;
+        ld.color[3] = 255;
+        ld.angle_attenuation[0] = 1.0f;
+        ld.distance_attenuation[0] = 1.0f;
+        *light = sl_frame_light(frame, &ld);
+        REQUIRE(light->id != 0);
+        d.lights = light;
+        d.light_count = 1;
+    }
+};
+
+} // namespace
+
+TEST_CASE("kit ninja: a Ginja record draws its list with the channels, stage and material its parameters set") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = ginja_model(im, {{unlit(im), plain_triangle(im)}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    REQUIRE(c.model->ginja);
+    CHECK(c.model->ginja->model.id != 0);
+    const sl_ninja_model_counts n = c.counts();
+    CHECK_EQ(n.nodes, 1u);
+    CHECK_EQ(n.records, 1u);
+    CHECK_EQ(n.sections, 1u);
+    CHECK_EQ(n.triangles, 1u);
+    CHECK_EQ(n.vertices, 3u);
+    CHECK_EQ(n.bad_parameters, 0u);
+    CHECK_EQ(n.unset_vertex_state, 0u);
+    CHECK_EQ(n.unset_material_state, 0u);
+    CHECK_EQ(n.dropped_draws, 0u);
+
+    const sl_mat34 matrices[1] = {translate(1, 2, 3)};
+    const sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+    GinjaFrame f(draw.get(), c.model, d);
+    REQUIRE_EQ(f.result, SL_OK);
+    REQUIRE_EQ(f.draws(), 1u);
+    check_points(f, 0, matrices[0], {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}});
+    // Untextured and unblended: opaque, tested LESS and written, late; the alpha test as GXInit left it, off.
+    const sl_capture_draw& x = f.draw(0);
+    CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+    CHECK_EQ(x.material.flags, 0u);
+    CHECK_EQ(x.material.depth_compare, SL_DEPTH_LESS);
+    CHECK_EQ(x.material.cull, SL_CULL_NONE);
+    const sl_combiner_desc& cd = x.combiner;
+    CHECK_EQ(cd.stage_count, 1u);
+    CHECK_EQ(cd.stages[0].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(cd.stages[0].color.d, SL_CC_RASC);
+    CHECK_EQ(cd.stages[0].alpha.d, SL_CA_RASA);
+    CHECK_EQ(cd.stages[0].channel, SL_COLOR0A0);
+    CHECK_EQ(cd.alpha_test, 0u);
+    CHECK_EQ(cd.early_depth, 0u);
+    CHECK_EQ(cd.write, SL_COMBINER_WRITE_VALUE);
+    CHECK_EQ(x.texture_count, 0u);
+    check_colour(f.vertex(0), 128, 64, 32, 255);
+
+    CHECK_EQ(f.out.sections, 1u);
+    CHECK_EQ(f.out.passed_over, 0u);
+    CHECK_EQ(f.out.missing_textures, 0u);
+    CHECK_EQ(f.out.logic_blends, 0u);
+    CHECK_EQ(f.out.extra_stages, 0u);
+    // The cache as the parameters left it; GX's mode as end_ginja_model_draw resets it after a model draw.
+    const sl_ninja_ginja_state& e = f.out.end;
+    CHECK_EQ(e.material[0], 128);
+    CHECK_EQ(e.material[1], 64);
+    CHECK_EQ(e.material[2], 32);
+    CHECK_EQ(e.material[3], 255);
+    CHECK_EQ(e.texture, -1);
+    CHECK_EQ(e.textured, 0u);
+    CHECK_EQ(e.blend, 0u);
+    CHECK_EQ(e.blend_mode, SL_GX_BM_NONE);
+    CHECK_EQ(e.depth_test, 1u);
+    CHECK_EQ(e.depth_compare, SL_GX_LESS);
+    CHECK_EQ(e.depth_write, 1u);
+    CHECK_EQ(e.early_depth, 1u);
+    CHECK_EQ(e.alpha_compare[0], SL_GX_GREATER);
+    CHECK_EQ(e.alpha_reference[0], 0u);
+    CHECK_EQ(e.alpha_compare[1], SL_GX_ALWAYS);
+    CHECK_EQ(e.alpha_op, SL_GX_AOP_AND);
+}
+
+TEST_CASE("kit ninja: a Ginja tree draws each node's model through its matrix, the parameters kept between models") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    set_model(im, root, ginja_model(im, {{unlit(im), plain_triangle(im)}}));
+    // The child's positions are indexed in its array; its one parameter is the descriptor, the rest the root's.
+    im.align();
+    const uint32_t positions = im.at();
+    for (const float f : {0.0f, 0.0f, 5.0f, 1.0f, 0.0f, 5.0f, 0.0f, 1.0f, 5.0f})
+        im.f32(f);
+    const uint32_t a = arrays(im, {{1, 12, positions}});
+    const List indexed = display_list(im, [](Image& i) {
+        i.b.push_back(SL_GX_TRIANGLES);
+        i.u16(3);
+        i.b.insert(i.b.end(), {0, 1, 2});
+    });
+    set_model(im, child, ginja_model(im, {{params(im, {{k_descriptor, index8_pos}}), indexed}}, {}, a));
+    set_child(im, root, child);
+    Compiled c(b.src(), root, 0, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model_counts n = c.counts();
+    CHECK_EQ(n.nodes, 2u);
+    CHECK_EQ(n.records, 2u);
+    CHECK_EQ(n.sections, 2u);
+    CHECK_EQ(n.triangles, 2u);
+    CHECK_EQ(n.bad_parameters, 0u);
+    CHECK_EQ(n.unset_vertex_state, 0u);
+    CHECK_EQ(n.unset_material_state, 0u);
+
+    // The view turns and moves the world; the matrices are eye space, so the clip positions are the matrices'.
+    sl_mat34 view = rotate_y90;
+    view.m[0][3] = -1.0f;
+    view.m[2][3] = 5.0f;
+    const sl_mat34 matrices[2] = {translate(2, 3, 4), rotate_z90};
+    sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+    d.view = &view;
+    d.id = 9;
+    GinjaFrame f(draw.get(), c.model, d);
+    REQUIRE_EQ(f.result, SL_OK);
+    REQUIRE_EQ(f.draws(), 2u);
+    check_points(f, 0, matrices[0], {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}});
+    check_points(f, 1, matrices[1], {{{0, 0, 5}}, {{1, 0, 5}}, {{0, 1, 5}}});
+    check_colour(f.vertex(1), 128, 64, 32, 255);
+    CHECK_EQ(f.out.sections, 2u);
+}
+
+TEST_CASE("kit ninja: Ginja's list masks draw the primary records, then the secondary records the mode leaves them") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // Model 1: a textured primary record, and a secondary record blending SRCALPHA onto ONE.
+    const List tri = textured_triangle(im);
+    const Rec primary{textured(im, texture0, modulate), tri};
+    const uint32_t m1 = ginja_model(im, {primary}, {{textured(im, texture0, modulate, {{k_blend, 0x6100}}), tri}});
+    // Model 2: its secondary record blends SRCALPHA onto INVSRCALPHA, which a CMPR texture with alpha draws opaque
+    // in the primary mask.
+    const uint32_t m2 = ginja_model(im, {primary}, {{textured(im, texture0, modulate, {{k_blend, 0x6500}}), tri}});
+    Compiled c1(b.src(), m1, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled c2(b.src(), m2, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c1.result, SL_OK);
+    REQUIRE_EQ(c2.result, SL_OK);
+    CHECK_EQ(c1.counts().records, 2u);
+    CHECK_EQ(c1.counts().sections, 2u);
+    const sl_mat34 matrices[1] = {identity};
+    Texture rgba;
+    Texture cmpr(SL_GX_TF_CMPR, SL_NINJA_TEXTURE_ALPHA);
+
+    // The primary record, with no blend parameter: GX_BM_BLEND of SRCALPHA and INVSRCALPHA, written LEQUAL, no
+    // alpha test; its texture sampled as Ginja binds it.
+    const auto check_primary = [](const sl_capture_draw& x, const sl_ninja_draw_texture& t) {
+        check_blend(x, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_OP_ADD);
+        CHECK_EQ(x.material.flags, 0u);
+        CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+        CHECK_EQ(x.combiner.alpha_test, 0u);
+        CHECK_EQ(x.combiner.early_depth, 0u);
+        CHECK_EQ(x.combiner.stage_count, 1u);
+        CHECK_EQ(x.combiner.stages[0].texture, 0u);
+        CHECK_EQ(x.combiner.stages[0].texcoord, 0u);
+        CHECK_EQ(x.combiner.stages[0].color.b, SL_CC_TEXC);
+        CHECK_EQ(x.combiner.stages[0].color.c, SL_CC_RASC);
+        REQUIRE_EQ(x.texture_count, 1u);
+        sl_sampler_desc expect{};
+        sl_ninja_sampler(&t.info, SL_GX_REPEAT, SL_GX_REPEAT, &expect);
+        CHECK_EQ(x.samplers[0].wrap_u, expect.wrap_u);
+        CHECK_EQ(x.samplers[0].wrap_v, expect.wrap_v);
+        CHECK_EQ(x.samplers[0].min_filter, expect.min_filter);
+        CHECK_EQ(x.samplers[0].mag_filter, expect.mag_filter);
+    };
+    // The secondary record of model 1: blended without depth writes, alpha above 0.
+    const auto check_secondary = [](const sl_capture_draw& x) {
+        check_blend(x, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD);
+        CHECK_EQ(x.material.flags, SL_MATERIAL_NO_DEPTH_WRITE);
+        CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+        check_alpha_test(x, 0);
+    };
+
+    struct Row {
+        const sl_ninja_model* model;
+        const Texture* texture;
+        uint32_t lists, flags;
+        uint32_t draws, passed_over;
+    };
+    const Row rows[] = {
+        {c1.model, &rgba, SL_NINJA_LISTS_PRIMARY, 0, 1, 1},   // the secondary record left to the blended pass
+        {c1.model, &rgba, 3, 0, 2, 0},                        // both lists: every record
+        {c1.model, &rgba, SL_NINJA_LISTS_SECONDARY, 0, 1, 0}, // the blended pass
+        {c1.model, &rgba, 3, SL_NINJA_DRAW_BLEND_DEPTH, 2, 0},
+        {c1.model, &rgba, 3, SL_NINJA_DRAW_ALPHA, 2, 0},
+        {c2.model, &cmpr, SL_NINJA_LISTS_PRIMARY, 0, 2, 0},   // the CMPR record drawn opaque
+        {c2.model, &cmpr, SL_NINJA_LISTS_SECONDARY, 0, 0, 1}, // and left out of the blended pass
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(r.model, matrices, &r.texture->entry, 1);
+        d.lists = r.lists;
+        d.flags = r.flags;
+        GinjaFrame f(draw.get(), r.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), r.draws);
+        CHECK_EQ(f.out.sections, r.draws);
+        CHECK_EQ(f.out.passed_over, r.passed_over);
+        const sl_ninja_ginja_state& e = f.out.end;
+        CHECK_EQ(e.textured, 1u);
+        CHECK_EQ(e.texture, 0);
+        if (r.model == c1.model && r.lists == SL_NINJA_LISTS_PRIMARY) {
+            check_primary(f.draw(0), r.texture->entry);
+            CHECK_EQ(e.blend, 0x6100u); // the skipped record's parameters still ran
+        } else if (r.model == c1.model && r.lists == SL_NINJA_LISTS_SECONDARY) {
+            check_secondary(f.draw(0));
+        } else if (r.model == c1.model && r.flags == 0) {
+            check_primary(f.draw(0), r.texture->entry);
+            check_secondary(f.draw(1));
+            CHECK_EQ(e.blend_mode, SL_GX_BM_BLEND);
+            CHECK_EQ(e.blend_destination, SL_GX_BL_ONE);
+            CHECK_EQ(e.depth_compare, SL_GX_LESS); // end_ginja_model_draw's
+            CHECK_EQ(e.early_depth, 1u);
+        } else if (r.flags == SL_NINJA_DRAW_BLEND_DEPTH) {
+            // The blended record writes depth and tests alpha against the desc's reference.
+            check_blend(f.draw(1), SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD);
+            CHECK_EQ(f.draw(1).material.flags, 0u);
+            check_alpha_test(f.draw(1), 0x30);
+        } else if (r.flags == SL_NINJA_DRAW_ALPHA) {
+            // The primary record's blend alone, the depth and alpha test as the start left them. The mode skips the
+            // secondary record before its blend is set, and both lists draw it anyway, with the primary's blend. No
+            // reset at the end.
+            for (uint32_t i = 0; i < 2; ++i) {
+                const sl_capture_draw& x = f.draw(i);
+                CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+                CHECK_EQ(x.material.flags, 0u);
+                CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+                CHECK_EQ(x.combiner.alpha_test, 0u);
+            }
+            CHECK_EQ(e.blend, 0x6100u);
+            CHECK_EQ(e.depth_compare, SL_GX_LEQUAL);
+            CHECK_EQ(e.alpha_compare[0], SL_GX_ALWAYS);
+        } else if (r.model == c2.model && r.draws == 2) {
+            const sl_capture_draw& x = f.draw(1);
+            CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+            CHECK_EQ(x.material.flags, 0u);
+            CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+            check_alpha_test(x, 0x30);
+            CHECK_EQ(x.combiner.early_depth, 0u);
+        }
+    }
+}
+
+TEST_CASE("kit ninja: Ginja's logic ops draw as Dolphin draws them without logic ops, subtraction as subtraction") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const List tri = plain_triangle(im);
+    const uint32_t m = ginja_model(im, {{unlit(im, {{k_blend, 0x8001}}), tri},    // AND
+                                        {params(im, {{k_blend, 0x800C}}), tri},   // INVCOPY
+                                        {params(im, {{k_blend, 0x8005}}), tri},   // NOOP
+                                        {params(im, {{k_blend, 0xC000}}), tri}}); // SUBTRACT
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    CHECK_EQ(c.counts().sections, 4u);
+    const sl_mat34 matrices[1] = {identity};
+    GinjaFrame f(draw.get(), c.model, ginja_desc(c.model, matrices));
+    REQUIRE_EQ(f.result, SL_OK);
+    // NOOP changes nothing and writes no depth: left out, and not counted.
+    REQUIRE_EQ(f.draws(), 3u);
+    CHECK_EQ(f.out.sections, 3u);
+    CHECK_EQ(f.out.passed_over, 0u);
+    CHECK_EQ(f.out.logic_blends, 1u);
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK_EQ(f.draw(i).material.flags, SL_MATERIAL_NO_DEPTH_WRITE);
+        CHECK_EQ(f.draw(i).material.depth_compare, SL_DEPTH_LEQUAL);
+    }
+    check_blend(f.draw(0), SL_BLEND_FACTOR_DST_COLOR, SL_BLEND_FACTOR_ZERO, SL_BLEND_OP_ADD);
+    CHECK_EQ(f.draw(0).combiner.write, SL_COMBINER_WRITE_VALUE);
+    CHECK_EQ(f.draw(1).material.blend, SL_BLEND_OPAQUE);
+    CHECK_EQ(f.draw(1).combiner.write, SL_COMBINER_WRITE_INVERTED);
+    check_blend(f.draw(2), SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_SUBTRACT);
+    CHECK_EQ(f.out.end.blend, 0xC000u);
+    CHECK_EQ(f.out.end.blend_mode, SL_GX_BM_SUBTRACT);
+}
+
+TEST_CASE("kit ninja: the render flags set the depth, the material colour and the blend of Ginja's records") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = ginja_model(im, {{unlit(im, {{k_blend, 0}}, 0x40404040u), plain_triangle(im)}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    struct Row {
+        uint32_t flags;
+        float colour[4];
+        uint8_t r, g, b_, a;
+    };
+    const Row rows[] = {
+        {0, {}, 64, 64, 64, 64},
+        {SL_NINJA_DRAW_DEPTH_ALWAYS, {}, 64, 64, 64, 64},
+        {SL_NINJA_DRAW_MATERIAL_COLOR, {0.5f, 0.25f, 1.0f, 1.0f}, 128, 64, 255, 255},
+        {SL_NINJA_DRAW_MATERIAL_ADD, {0.25f, 0.25f, 0.25f, 0.25f}, 128, 128, 128, 128},
+        {SL_NINJA_DRAW_BLEND_OVERRIDE, {}, 64, 64, 64, 64},
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.flags = r.flags;
+        for (int i = 0; i < 4; ++i)
+            d.material_color[i] = r.colour[i];
+        d.blend_override = 0x6100;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_capture_draw& x = f.draw(0);
+        check_colour(f.vertex(0), r.r, r.g, r.b_, r.a);
+        CHECK_EQ(f.out.end.material[0], r.r);
+        if (r.flags == SL_NINJA_DRAW_DEPTH_ALWAYS) {
+            // Over what is drawn, without depth writes; the blend as the start left it.
+            CHECK_EQ(x.material.flags, SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE);
+            CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+        } else if (r.flags == SL_NINJA_DRAW_BLEND_OVERRIDE) {
+            // The blend parameter reads as the override, untextured records blending without depth writes.
+            check_blend(x, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD);
+            CHECK_EQ(x.material.flags, SL_MATERIAL_NO_DEPTH_WRITE);
+            CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+            CHECK_EQ(f.out.end.blend, 0x6100u);
+        } else {
+            CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+            CHECK_EQ(x.material.flags, 0u);
+            CHECK_EQ(x.material.depth_compare, SL_DEPTH_LESS);
+            CHECK_EQ(f.out.end.blend, 0u);
+        }
+    }
+}
+
+TEST_CASE("kit ninja: Ginja's texture generators take their matrices, matrix 4 the node's environment matrix") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // Two generators: coordinates 0 through matrix 0, and the normal through matrix 4; two stages sampling map 0.
+    const Params p = params(im, {{k_descriptor, direct_pos | direct_nrm | direct_tex0},
+                                 {k_format, pos_f32},
+                                 {k_format, nrm_f32},
+                                 {k_format, tex0_f32},
+                                 {k_counts, 0x20121},
+                                 {k_texture, texture0},
+                                 {k_stage, modulate},
+                                 {k_stage, 0x1104},
+                                 {k_texgen, 0x1040},
+                                 {k_texgen, 0x11014}});
+    const List list = triangles(im, with_normal | with_texcoord,
+                                {{{0, 0, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}},
+                                 {{1, 0, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}},
+                                 {{0, 1, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}}});
+    const uint32_t m = ginja_model(im, {{p, list}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    CHECK_EQ(c.counts().unset_material_state, 0u);
+    const sl_mat34 matrices[1] = {rotate_z90};
+    const sl_mat34 texture_matrices[5] = {scale(2, 3, 1), identity, identity, identity, translate(0.25f, 0, 0)};
+    Texture rgba;
+    struct Row {
+        uint32_t flags;
+        float s, t; // generator 1's
+    };
+    const Row rows[] = {
+        {SL_NINJA_DRAW_ENVIRONMENT, 0.5f, 0.0f}, // the node's: 0.5 - x / 2, 0.5 - y / 2 of the eye-space normal
+        {0, 1.25f, 0.0f},                        // the game's matrix 4
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, &rgba.entry, 1);
+        d.flags = r.flags;
+        d.texture_matrices = texture_matrices;
+        d.texture_matrix_count = 5;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_capture_draw& x = f.draw(0);
+        CHECK_EQ(x.combiner.stage_count, 2u);
+        CHECK_EQ(x.combiner.stages[1].texture, 0u);
+        CHECK_EQ(x.combiner.stages[1].texcoord, 1u);
+        CHECK_EQ(x.combiner.stages[1].color.c, SL_CC_CPREV);
+        CHECK_EQ(x.texture_count, 1u);
+        for (const sl_capture_triangle* t : f.triangles(0)) {
+            for (uint32_t k = 0; k < 3; ++k) {
+                CHECK_NEAR(t->v[k].texcoord[0][0], 0.5f, 1e-6f);
+                CHECK_NEAR(t->v[k].texcoord[0][1], 1.5f, 1e-6f);
+                CHECK_NEAR(t->v[k].texcoord[1][0], r.s, 1e-6f);
+                CHECK_NEAR(t->v[k].texcoord[1][1], r.t, 1e-6f);
+            }
+        }
+    }
+}
+
+TEST_CASE("kit ninja: a Ginja motion walk's normals take the inverse transpose of each node's matrix") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const Params p = params(im, {{k_descriptor, direct_pos | direct_nrm},
+                                 {k_format, pos_f32},
+                                 {k_format, nrm_f32},
+                                 {k_counts, 0x10001}, // lit
+                                 {k_stage, pass_colour}});
+    const List list =
+        triangles(im, with_normal, {{{0, 0, 0}, {1, 1, 0}}, {{1, 0, 0}, {1, 1, 0}}, {{0, 1, 0}, {1, 1, 0}}});
+    const uint32_t root = object(im, 0x7);
+    set_model(im, root, ginja_model(im, {{p, list}}));
+    Compiled walk(b.src(), root, 0, sl_ninja_compile_ginja);
+    Compiled motion(b.src(), root, SL_NINJA_COMPILE_MOTION, sl_ninja_compile_ginja);
+    REQUIRE_EQ(walk.result, SL_OK);
+    REQUIRE_EQ(motion.result, SL_OK);
+    const sl_mat34 matrices[1] = {scale(2, 1, 1)};
+    sl_light light{};
+    struct Row {
+        const sl_ninja_model* model;
+        float x, y; // the unit normal's
+    };
+    const float r5 = 1.0f / std::sqrt(5.0f);
+    const Row rows[] = {
+        {walk.model, 2 * r5, r5},   // the static walk's: the matrix itself, as Ginja leaves GX's normal matrix
+        {motion.model, r5, 2 * r5}, // (0.5, 1, 0)
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(r.model, matrices);
+        d.light_mask = 1;
+        GinjaFrame f(draw.get(), r.model, d, AddLight{&light});
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        // Lit: the ambient 128 and the light above add to the white material.
+        CHECK(f.vertex(0).color[0][0] > 140);
+        for (const sl_capture_triangle* t : f.triangles(0)) {
+            for (uint32_t k = 0; k < 3; ++k) {
+                CHECK_NEAR(t->v[k].normal[0], r.x, 1e-5f);
+                CHECK_NEAR(t->v[k].normal[1], r.y, 1e-5f);
+                CHECK_NEAR(t->v[k].normal[2], 0.0f, 1e-5f);
+            }
+        }
+    }
+}
+
+TEST_CASE("kit ninja: Ginja's shadow pass draws the primary records in its material colour, without fog") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // Unlit, the material colour from the vertex: 10, 20, 30, 40.
+    const Params p = params(im, {{k_descriptor, direct_pos | direct_clr0},
+                                 {k_format, pos_f32},
+                                 {k_format, clr0_rgba8},
+                                 {k_counts, 0x10901},
+                                 {k_stage, pass_colour},
+                                 {k_material, 0x804020FF}});
+    const List list = triangles(
+        im, with_colour,
+        {{{0, 0, 0}, {}, {10, 20, 30, 40}}, {{1, 0, 0}, {}, {10, 20, 30, 40}}, {{0, 1, 0}, {}, {10, 20, 30, 40}}});
+    const uint32_t m = ginja_model(im, {{p, list}}, {{p, list}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+
+    sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+    d.fog = SL_FOG_LINEAR;
+    {
+        // The primary mask draws the unblended secondary record too.
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 2u);
+        for (uint32_t i = 0; i < 2; ++i) {
+            CHECK_EQ(f.draw(i).combiner.fog, SL_FOG_LINEAR);
+            check_colour(f.vertex(i), 10, 20, 30, 40);
+        }
+    }
+    d.ginja_flags = SL_NINJA_GINJA_SHADOW;
+    d.lists = 3;
+    {
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u); // the primary record alone
+        const sl_capture_draw& x = f.draw(0);
+        CHECK_EQ(x.combiner.fog, SL_FOG_NONE);
+        CHECK_EQ(x.material.blend, SL_BLEND_OPAQUE);
+        CHECK_EQ(x.material.depth_compare, SL_DEPTH_LEQUAL);
+        CHECK_EQ(x.material.flags, 0u);
+        check_colour(f.vertex(0), 0, 0, 0, 0x7F);
+        CHECK_EQ(f.out.end.material[3], 0x7F);
+    }
+    d.lists = SL_NINJA_LISTS_SECONDARY;
+    {
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.draws(), 0u);
+        CHECK_EQ(f.out.sections, 0u);
+    }
+    // A depth test that passes nothing: passed over.
+    d.lists = SL_NINJA_LISTS_PRIMARY;
+    d.start.depth_compare = SL_GX_NEVER;
+    {
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.draws(), 0u);
+        CHECK_EQ(f.out.passed_over, 1u);
+    }
+}
+
+TEST_CASE("kit ninja: a Ginja record whose stages sample a map with no texture is not drawn") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const List tri = textured_triangle(im);
+    const uint32_t map1 = ginja_model(im, {{textured(im, texture0, 0x0014), tri}});    // samples map 1
+    const uint32_t index5 = ginja_model(im, {{textured(im, 0x50005, modulate), tri}}); // texture 5 on map 0
+    const uint32_t map7 = ginja_model(im, {{textured(im, texture0, 0x0074), tri}});    // map 7: none GX has
+    Compiled c1(b.src(), map1, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled c5(b.src(), index5, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled c7(b.src(), map7, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c1.result, SL_OK);
+    REQUIRE_EQ(c5.result, SL_OK);
+    REQUIRE_EQ(c7.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    Texture rgba;
+    sl_ninja_draw_texture zero{};
+    zero.info = rgba.entry.info;
+    struct Row {
+        const sl_ninja_model* model;
+        const sl_ninja_draw_texture* texture;
+        uint8_t start_map;
+        uint32_t draws;
+    };
+    const Row rows[] = {
+        {c1.model, &rgba.entry, 0, 0}, // map 1: no parameter bound it, and the start's texture is on map 0
+        {c1.model, &rgba.entry, 1, 1}, // the start's texture is on map 1
+        {c1.model, &zero, 1, 0},       // a zero handle
+        {c5.model, &rgba.entry, 0, 0}, // past the list
+        {c7.model, &rgba.entry, 0, 0},
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(r.model, matrices, r.texture, 1);
+        d.start.texture = 0;
+        d.start.texture_map = r.start_map;
+        GinjaFrame f(draw.get(), r.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), r.draws);
+        CHECK_EQ(f.out.sections, r.draws);
+        CHECK_EQ(f.out.missing_textures, 1u - r.draws);
+        if (r.draws)
+            CHECK_EQ(f.draw(0).texture_count, 1u);
+    }
+}
+
+TEST_CASE("kit ninja: the Ginja compile counts what it leaves out and what the console would misread") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const List tri = plain_triangle(im);
+    const List lines = display_list(im, [](Image& i) { command(i, SL_GX_LINES, 0, {{{0, 0, 0}}, {{1, 0, 0}}}); });
+    // Arrays of attribute 0 and 13, which GXSetArray would write past the arrays' registers.
+    const uint32_t a = arrays(im, {{0, 12, 0x20000}, {13, 12, 0x20000}});
+    const uint32_t m =
+        ginja_model(im,
+                    {
+                        // No descriptor yet: nothing drawn.
+                        {params(im, {{k_format, pos_f32}, {k_counts, 0x10101}, {k_stage, pass_colour}}), tri},
+                        // The descriptor, then kinds 3 and 11, a format of attribute 14, a stage of channel 9 and a
+                        // generator of coordinate 8: each misread; and a list of lines.
+                        {params(im, {{k_descriptor, direct_pos},
+                                     {3, 1},
+                                     {11, 1},
+                                     {k_format, 0xE1400},
+                                     {k_stage, 0x889},
+                                     {k_texgen, 0x8104A}}),
+                         lines},
+                        // Two stages, the second never set: drawn as GXInit's.
+                        {params(im, {{k_counts, 0x20101}}), tri},
+                        // Three channels: not drawn.
+                        {params(im, {{k_counts, 0x10103}}), tri},
+                    },
+                    {}, a);
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model_counts n = c.counts();
+    CHECK_EQ(n.records, 4u);
+    CHECK_EQ(n.bad_parameters, 8u); // 2 arrays, 5 parameters and 1 counts word
+    CHECK_EQ(n.unset_vertex_state, 1u);
+    CHECK_EQ(n.unset_material_state, 1u);
+    CHECK_EQ(n.dropped_draws, 1u);
+    CHECK_EQ(n.sections, 2u);
+
+    const sl_mat34 matrices[1] = {identity};
+    GinjaFrame f(draw.get(), c.model, ginja_desc(c.model, matrices));
+    REQUIRE_EQ(f.result, SL_OK);
+    REQUIRE_EQ(f.draws(), 1u);
+    const sl_combiner_desc& cd = f.draw(0).combiner;
+    CHECK_EQ(cd.stage_count, 2u);
+    CHECK_EQ(cd.stages[1].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(cd.stages[1].channel, SL_COLOR0A0);
+    CHECK_EQ(cd.stages[1].color.d, SL_CC_CPREV);
+    CHECK_EQ(f.out.sections, 1u);
+}
+
+TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a model with no core model") {
+    Built b;
+    Image& im = b.image;
+    const uint32_t square = square_model(im, 0x01);
+    const uint32_t m = ginja_model(im, {{unlit(im), plain_triangle(im)}});
+    im.align();
+    const uint32_t empty = im.at();
+    im.b.insert(im.b.end(), 0x14, 0);
+    // Compiled before the render module starts: no core model.
+    Compiled early(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(early.result, SL_OK);
+
+    Library lib;
+    Draw draw;
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled ce(b.src(), empty, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled chunk(b.src(), square, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    REQUIRE_EQ(ce.result, SL_OK);
+    REQUIRE_EQ(chunk.result, SL_OK);
+    CHECK_EQ(ce.counts().sections, 0u);
+    const sl_mat34 matrices[2] = {identity, identity};
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    sl_view_desc vd{};
+    vd.camera.view = identity;
+    vd.camera.projection = sonar::Mat44{};
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    const sl_view view = sl_frame_view(f, &vd);
+    const sl_ninja_ginja_desc good = ginja_desc(c.model, matrices);
+    sl_ninja_ginja_result out{};
+    CHECK_EQ(sl_ninja_draw_ginja(nullptr, f, view, c.model, &good, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), nullptr, view, c.model, &good, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, nullptr, &good, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, c.model, nullptr, &out), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_ginja_result small{};
+    small.struct_size = 8;
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, c.model, &good, &small), SL_ERROR_INVALID_ARGUMENT);
+    // Each compile's model in the other's draw.
+    const sl_ninja_ginja_desc chunk_in_ginja = ginja_desc(chunk.model, matrices);
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, chunk.model, &chunk_in_ginja, &out), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_chunk_desc ginja_in_chunk{};
+    ginja_in_chunk.matrices = matrices;
+    ginja_in_chunk.matrix_count = 1;
+    sl_ninja_chunk_result chunk_out{};
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), f, view, c.model, &ginja_in_chunk, &chunk_out), SL_ERROR_INVALID_ARGUMENT);
+    using Change = void (*)(sl_ninja_ginja_desc&);
+    const Change changes[] = {
+        [](sl_ninja_ginja_desc& d) { d.struct_size = 8; },
+        [](sl_ninja_ginja_desc& d) { d.matrices = nullptr; },
+        [](sl_ninja_ginja_desc& d) { d.matrix_count = 2; },
+        [](sl_ninja_ginja_desc& d) { d.texture_matrices = &identity, d.texture_matrix_count = 11; },
+        [](sl_ninja_ginja_desc& d) { d.texture_matrix_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.light_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.lights = nine_lights, d.light_count = 9; },
+        [](sl_ninja_ginja_desc& d) { d.texture_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.cull = 4; },
+        [](sl_ninja_ginja_desc& d) { d.fog = 1; },
+        [](sl_ninja_ginja_desc& d) { d.fog = 3; },
+        [](sl_ninja_ginja_desc& d) { d.fog = 16; },
+        [](sl_ninja_ginja_desc& d) { d.fog_range = 2; },
+        [](sl_ninja_ginja_desc& d) { d.lists = 4; },
+        [](sl_ninja_ginja_desc& d) { d.flags = 0x2; },
+        [](sl_ninja_ginja_desc& d) { d.ginja_flags = 0x1; },
+        [](sl_ninja_ginja_desc& d) { d.start.texture_map = 4; },
+        [](sl_ninja_ginja_desc& d) { d.start.blend_mode = 4; },
+        [](sl_ninja_ginja_desc& d) { d.start.texture = -2; },
+        [](sl_ninja_ginja_desc& d) { d.start.depth_compare = 8; },
+        [](sl_ninja_ginja_desc& d) { d.view = &singular; },
+    };
+    for (const Change change : changes) {
+        sl_ninja_ginja_desc d = good;
+        change(d);
+        CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, c.model, &d, &out), SL_ERROR_INVALID_ARGUMENT);
+    }
+    // No core model.
+    const sl_ninja_ginja_desc early_desc = ginja_desc(early.model, matrices);
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, early.model, &early_desc, &out), SL_ERROR_NOT_INITIALIZED);
+    // No sections: nothing recorded, the state the draw leaves.
+    sl_ninja_ginja_desc empty_desc = ginja_desc(ce.model, matrices);
+    empty_desc.start.material[0] = 0x10;
+    out = sl_ninja_ginja_result{};
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, ce.model, &empty_desc, &out), SL_OK);
+    CHECK_EQ(out.sections, 0u);
+    CHECK_EQ(out.end.material[0], 0x10);
+    CHECK_EQ(out.end.depth_compare, SL_GX_LESS);
+    // A NULL result is fine.
+    CHECK_EQ(sl_ninja_draw_ginja(draw.get(), f, view, c.model, &good, nullptr), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture);
+    CHECK_EQ(capture->draw_count, 1u); // the last draw alone
+    sl_capture_destroy(capture);
+
+    // A NULL state is ignored.
+    sl_ninja_ginja_state_default(nullptr);
+}

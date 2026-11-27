@@ -29,6 +29,14 @@
    the materials it makes (sl_ninja_draw), so it allocates; it has been tested on models built to the console's
    layout, not on a game's.
 
+   The Ginja compile and draw. sl_ninja_compile_ginja reads a tree's Ginja models, each the console's own display
+   lists with the vertex arrays and parameters Ginja sets before them, and makes one core model of what they draw:
+   each list decoded once by formats/gx's decoder under the vertex state its parameters set, its triangles welded in
+   the space of its node. sl_ninja_draw_ginja records a compiled model in a core frame as Ginja's draw runs it: each
+   record's lighting channels, TEV stages, texture generators, textures, blend, depth and alpha test as its parameters
+   and the desc set them, built as core materials. Both have been tested on models built to the console's layout,
+   not on a game's.
+
    Every function is pure and thread-safe, and never allocates, unless it says otherwise. */
 #ifndef SONAR_KIT_NINJA_NINJA_H
 #define SONAR_KIT_NINJA_NINJA_H
@@ -296,6 +304,33 @@ typedef struct sl_ninja_model_counts {
     /** Objects, models, lists and strips that could not be read whole, or that loop: what they would have added is
         left out, and the console would have read past them or not ended. */
     uint32_t unreadable;
+    /** Reads of address 0 the console's static walk makes, as it has no check: a 0 model of a node not hidden
+        (SL_NINJA_EVAL_HIDE), and a 0 child of a node not broken off (SL_NINJA_EVAL_BREAK). The motion walks skip
+        both, as the kit does in every walk. */
+    uint32_t null_reads;
+    /** Ginja's compile (sl_ninja_compile_ginja), 0 for a chunk compile: the draw records of the tree's models, each a
+        display list and the parameters set before it. */
+    uint32_t records;
+    /** Parameters and vertex arrays the console's handlers would misread, past the ends of their tables or with a
+        handler of NULL: skipped. A record whose channel, generator or stage count GX cannot take is left undrawn. */
+    uint32_t bad_parameters;
+    /** Records whose display list reads vertex state no model of the tree set before it: the descriptor, a format
+        field of an attribute it reads, an indexed attribute's array, or a vertex format other than 0. They draw
+        nothing, where the console reads what an earlier draw left. */
+    uint32_t unset_vertex_state;
+    /** Material state a record's draw reads that no record of the tree set before it, where the console reads what
+        an earlier draw left: a TEV stage the kit draws as passing its color on, a texture generator GXInit's (texture
+        coordinate n through the identity), and the lighting channels, without which the record draws nothing. */
+    uint32_t unset_material_state;
+    /** Draw commands left out: lines and points, those without positions, and those with matrix indices, which read
+        matrices Ginja's draw does not load. */
+    uint32_t dropped_draws;
+    /** Draw commands whose second color or texture coordinates 1 to 7 are left out: Ginja's descriptor sets neither. */
+    uint32_t dropped_attributes;
+    /** Display lists that write GX state themselves: what they write to the vertex state is kept for the lists after
+        them in the same draw, as if every record before them were drawn, where the console does not run the list of
+        a record its blend and depth mode skips. */
+    uint32_t list_writes;
 } sl_ninja_model_counts;
 
 /** Compiles the chunk models of the tree whose root NJS_OBJECT is at address, read through source, into a model at
@@ -304,14 +339,15 @@ typedef struct sl_ninja_model_counts {
     that any node before it wrote. The compile follows the console's draw (draw_chunk_vertices_cached,
     dispatch_chunk_vertex_list, dispatch_chunk_polygon_list) in its order: the lists run as each node is visited,
     before its children; a HIDE node's lists do not run. A 0 child or model is none, where the console's static walk
-    reads address 0, as it has no check. A strip's entry becomes a vertex in the space of the one node that wrote it,
-    or of up to four nodes' rest poses blended by their weights, as core's skinning draws it, or is summed by the CPU
-    each draw where neither gives the console's sum. The model is pure data until it is released, and owns one core
-    mesh and model when core's render module is running and it has a section to draw.
+    reads address 0, as it has no check (sl_ninja_model_counts.null_reads). A strip's entry becomes a vertex in the
+    space of the one node that wrote it, or of up to four nodes' rest poses blended by their weights, as core's
+    skinning draws it, or is summed by the CPU each draw where neither gives the console's sum. The model is pure
+    data until it is released, and owns one core mesh and model when core's render module is running and it has a
+    section to draw.
 
     SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL out, a NULL source or one of a size the kit does not know, address 0, or
     flags other than SL_NINJA_COMPILE_*; SL_ERROR_NOT_FOUND when the root's bytes cannot be read;
-   SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
+    SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
 SL_API sl_result sl_ninja_compile_chunk(const sl_ninja_source* source, uint32_t address, uint32_t flags,
                                         sl_ninja_model** out);
 
@@ -342,8 +378,8 @@ SL_API uint32_t sl_ninja_pose(const sl_ninja_model* model, const sl_ninja_node* 
 
 /* ---- The chunk draw --------------------------------------------------------------------------------------------- */
 
-/** What draws compiled chunk models into core's frames: a material cache, and what a draw reuses. One per thread that
-    records frames. */
+/** What draws compiled chunk and Ginja models into core's frames: a material cache, and what a draw reuses. One per
+    thread that records frames. */
 typedef struct sl_ninja_draw sl_ninja_draw;
 
 /** Creates a draw; NULL when out of memory. Allocates. Game thread. */
@@ -373,6 +409,9 @@ SL_API void sl_ninja_draw_advance(sl_ninja_draw* draw);
 #define SL_NINJA_DRAW_NO_DEPTH_WRITE 0x400u /**< no strip writes depth */
 /** Each strip's flags are its header's through and_mask and or_mask: its lighting, blending and path. */
 #define SL_NINJA_DRAW_MASK 0x800u
+/** Ginja's draw only: every blend parameter reads as blend_override (set_color_blend_mode's word), and an
+    SL_NINJA_DRAW_ALPHA draw's secondary records set their depth and alpha test from the material color. */
+#define SL_NINJA_DRAW_BLEND_OVERRIDE 0x8000u
 /** The game adds TEV stages and texture generators to textured strips: the kit draws them without, and counts them. */
 #define SL_NINJA_DRAW_EXTRA_STAGES 0x80000u
 /** The environment matrix is the draw's own: s = 0.5 - x / 2 and t = 0.5 - y / 2 of the normal in eye space. Without
@@ -382,6 +421,9 @@ SL_API void sl_ninja_draw_advance(sl_ninja_draw* draw);
 #define SL_NINJA_DRAW_ALPHA_REFERENCE_ZERO 0x200000u
 /** A CMPR texture keeps depth writes on only with SL_NINJA_TEXTURE_ALPHA. */
 #define SL_NINJA_DRAW_CMPR_ALPHA_FLAG 0x400000u
+/** Ginja's draw only: every record draws over what is drawn, without writing depth, its blend and alpha test left as
+    the draw before it set them. */
+#define SL_NINJA_DRAW_DEPTH_ALWAYS 0x800000u
 /** Outside the shadow pass, every blended strip writes depth and tests alpha against alpha_reference. */
 #define SL_NINJA_DRAW_BLEND_DEPTH 0x1000000u
 
@@ -480,6 +522,173 @@ typedef struct sl_ninja_chunk_result {
     meshes; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
                                      const sl_ninja_chunk_desc* desc, sl_ninja_chunk_result* result);
+
+/* ---- The Ginja compile and draw --------------------------------------------------------------------------------- */
+
+/** Compiles the Ginja models of the tree whose root NJS_OBJECT is at address, read through source, into a model at
+    *out; with SL_NINJA_COMPILE_MODEL, the one Ginja model at address. A Ginja model, 0x14 bytes, points at its vertex
+    arrays, a list ended by attribute 0xFF, and at two lists of draw records, the primary and the secondary: each
+    record a display list and the parameters Ginja applies before it (apply_ginja_material_params), from the vertex
+    formats and descriptor to the lighting channels, blend word, material colour, textures, TEV orders and texture
+    generators. The tree is walked as sl_ninja_compile_chunk walks it. Each of the console's draws that runs other
+    records (both lists or the primary, the secondary alone, the shadow pass's primary) is followed once: its
+    parameters kept from one model to the next, as Ginja's cache keeps them through a draw, and each record's display
+    list decoded once under the vertex state they and the model's arrays set. Its triangles are welded in the space of
+    the node, with positions, normals (binormals and tangents with them), color 0 and texture coordinates 0, the
+    attributes Ginja's descriptor sets. The model, records and parameters are read in the source's byte order, the
+    display lists and vertex arrays big-endian, as GX reads them. A format word sets its fields as the retail SDK's
+    SETVAT does, a fraction wider than its field spilling into the fields above it. The model is pure data until it
+    is released, and owns a core mesh for each set of attributes its lists draw with, and one core model, when core's
+    render module is running and it has a section to draw. Its counts, those of the draw that runs both lists, say
+    what it left out.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL out, a NULL source or one of a size the kit does not know, address 0, or
+    flags other than SL_NINJA_COMPILE_*; SL_ERROR_NOT_FOUND when the root's bytes cannot be read;
+    SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
+SL_API sl_result sl_ninja_compile_ginja(const sl_ninja_source* source, uint32_t address, uint32_t flags,
+                                        sl_ninja_model** out);
+
+/** sl_ninja_ginja_desc.lists, Ginja's list mask (set_ginja_draw_list_mask): the primary records, and the secondary
+    records the blend and depth mode does not leave to the blended pass; under SL_NINJA_GINJA_SHADOW, the primary
+    records alone. */
+#define SL_NINJA_LISTS_PRIMARY 0x1u
+/** The secondary records, but for those of a CMPR texture with SL_NINJA_TEXTURE_ALPHA that blend by its alpha, which
+    the primary mask draws; under SL_NINJA_GINJA_SHADOW, none. With both bits, every record of both lists. */
+#define SL_NINJA_LISTS_SECONDARY 0x2u
+
+/** What the console's GX state and Ginja's cache hold where a Ginja draw begins and ends: what a record reads that
+    no record before it in the draw set. */
+typedef struct sl_ninja_ginja_state {
+    uint8_t material[4];        /**< COLOR0A0's material colour register, RGBA */
+    int32_t texture;            /**< the cache's texture: its index in the list, -1 for none */
+    uint8_t texture_map;        /**< the texture map it is bound to, 0 to 3 */
+    uint8_t wrap_s;             /**< its s wrap, sl_gx_wrap */
+    uint8_t wrap_t;             /**< its t wrap, sl_gx_wrap */
+    uint8_t textured;           /**< the cache's texture generator count, which picks the blend and depth mode */
+    uint16_t blend;             /**< the cache's blend word: mode, factors and logic op, as set_color_blend_mode */
+    uint8_t blend_mode;         /**< GX's blend mode, sl_gx_blend_mode */
+    uint8_t blend_source;       /**< its source factor, sl_gx_blend_factor */
+    uint8_t blend_destination;  /**< its destination factor, sl_gx_blend_factor */
+    uint8_t logic_op;           /**< its logic op, sl_gx_logic_op */
+    uint8_t depth_test;         /**< 1: depth tested */
+    uint8_t depth_compare;      /**< the depth test's compare, sl_gx_compare */
+    uint8_t depth_write;        /**< 1: depth written */
+    uint8_t early_depth;        /**< 1: depth tested before texturing, GXSetZCompLoc(GX_TRUE) */
+    uint8_t alpha_compare[2];   /**< the alpha test's compares, sl_gx_compare */
+    uint8_t alpha_reference[2]; /**< their references */
+    uint8_t alpha_op;           /**< how they combine, sl_gx_alpha_op */
+    uint8_t reserved;           /**< 0 */
+} sl_ninja_ginja_state;
+
+/** Writes GXInit's state into out: blend NONE of SRCALPHA and INVSRCALPHA with CLEAR, depth tested LEQUAL, written
+    and early, the alpha test ALWAYS and ALWAYS, a white material colour, no texture (map 0, both wraps REPEAT) and a
+    blend word and generator count of 0, as Ginja's cache starts. NULL is ignored. */
+SL_API void sl_ninja_ginja_state_default(sl_ninja_ginja_state* out);
+
+/** One draw of a compiled Ginja model. */
+typedef struct sl_ninja_ginja_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_ginja_desc); /**< in C: SL_SIZE(sl_ninja_ginja_desc) */
+    /** One matrix per model node, in its order: the console's, eye space from the node's, as sl_ninja_pose makes
+        them with the view as root. */
+    const sl_mat34* matrices;
+    uint32_t matrix_count; /**< the model's nodes */
+    /** The core view's view matrix, world to eye space, for core's transforms in world space; NULL is the identity,
+        for a view whose world is eye space. */
+    const sl_mat34* view;
+    /** GX's texture matrices 0 to texture_matrix_count - 1, which texture generators name, as the game loaded them;
+        those past the count are the identity. With SL_NINJA_DRAW_ENVIRONMENT, matrix 4 of a static walk's or an
+        SL_NINJA_COMPILE_MODEL model's draw is each node's own, as Ginja loads it. */
+    const sl_mat34* texture_matrices;
+    uint32_t texture_matrix_count;         /**< at most 10 */
+    const sl_ninja_draw_texture* textures; /**< the list texture parameters index */
+    uint32_t texture_count;                /**< entries in textures */
+    /** GX's lights 0 to light_count - 1, a zero handle for one not set; at most 8 (SL_COMBINER_MAX_LIGHTS). */
+    const sl_light* lights;
+    uint32_t light_count;    /**< entries in lights */
+    uint32_t light_mask;     /**< the lights lit channels take: bit n for light n */
+    uint8_t ambient[2][4];   /**< the two lighting channels' ambient colours, RGBA */
+    uint8_t material1[4];    /**< COLOR1A1's material colour register, which no parameter sets */
+    float material_color[4]; /**< red, green, blue and alpha: what SL_NINJA_DRAW_MATERIAL_* set or add, 1 being 256 */
+    uint8_t alpha_reference; /**< the reference records test alpha with where Ginja's mode reads it */
+    uint8_t cull;            /**< sl_gx_cull, as GX numbers it; SL_GX_CULL_ALL draws nothing */
+    uint8_t fog;             /**< sl_fog, outside the shadow pass */
+    uint8_t fog_range;       /**< 1: the fog's range adjustment */
+    /** The fog's values (sl_combiner_params), the rest ignored; NULL: zeros. */
+    const sl_combiner_params* params;
+    uint32_t lists; /**< SL_NINJA_LISTS_*; 0 draws nothing */
+    /** SL_NINJA_DRAW_* that Ginja's draw reads: ALPHA, MATERIAL_COLOR, MATERIAL_ADD, NO_DEPTH_WRITE, BLEND_OVERRIDE,
+        EXTRA_STAGES, ENVIRONMENT, DEPTH_ALWAYS and BLEND_DEPTH, as sl_ninja_draw_ginja reads them. */
+    uint32_t flags;
+    uint32_t ginja_flags;       /**< SL_NINJA_GINJA_* */
+    uint16_t blend_override;    /**< the blend word of SL_NINJA_DRAW_BLEND_OVERRIDE; the console boots with 0x250F */
+    uint16_t reserved;          /**< 0 */
+    sl_ninja_ginja_state start; /**< the state the draw begins with */
+    /** The draw's identity, which its instance takes and its transforms are made from (sl_id_make); 0, as for
+        sl_frame_instance. */
+    uint64_t id;
+} sl_ninja_ginja_desc;
+
+/** What a Ginja draw did. */
+typedef struct sl_ninja_ginja_result {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_ginja_result); /**< in C: SL_SIZE(sl_ninja_ginja_result) */
+    uint32_t sections;                                        /**< sections drawn */
+    /** Sections the lists' blend and depth mode left out, as Ginja skips a record's display list, those whose depth
+        test passes nothing (SL_GX_NEVER), and every section under a cull of SL_GX_CULL_ALL. A section that would
+        change nothing, keeping the target's colour without writing depth, is left out and not counted. */
+    uint32_t passed_over;
+    /** Sections not drawn: a texture map their stages sample has no texture in the list, or a zero handle. */
+    uint32_t missing_textures;
+    /** Sections drawn under SL_NINJA_DRAW_EXTRA_STAGES, without the stages and generators the game adds there. */
+    uint32_t extra_stages;
+    /** Sections drawn with a blend close to a logic op core has no exact write for, as Dolphin draws logic ops on
+        hosts without them: AND, REVAND, INVAND, XOR, OR, NOR, EQUIV, REVOR, INVOR or NAND. CLEAR, COPY, INVCOPY, SET
+        and INV are drawn exactly, and NOOP as no colour write. */
+    uint32_t logic_blends;
+    sl_ninja_ginja_state end; /**< the state the draw leaves */
+} sl_ninja_ginja_result;
+
+/** Records one draw of model, a compiled Ginja model, in view as one core instance, as Ginja's draw draws it
+    (draw_ginja_object, draw_ginja_motion or draw_ginja_model, after the model's compile flags; draw_ginja_model_lists,
+    apply_ginja_material_params): each node joint's matrix is the view's inverse times the node's, and a motion
+    walk's normals take the inverse transpose of the node's matrix, as Ginja loads them. Each record's sections draw
+    with its lighting channels, TEV stages (PASSCLR or MODULATE of the rasterized color, with the stage's texture),
+    texture generators, textures, blend, depth and alpha test, as its parameters, the records before it, desc.start
+    and the flags set them, through materials the draw keeps:
+
+    - SL_NINJA_DRAW_BLEND_OVERRIDE: every blend parameter reads as blend_override;
+    - SL_NINJA_DRAW_MATERIAL_COLOR and SL_NINJA_DRAW_MATERIAL_ADD: the material colour parameter, and the alpha of
+      a blended record of SL_NINJA_DRAW_ALPHA with SL_NINJA_DRAW_BLEND_OVERRIDE;
+    - SL_NINJA_DRAW_NO_DEPTH_WRITE: textured records draw without depth writes, tested LEQUAL;
+    - SL_NINJA_DRAW_DEPTH_ALWAYS: every record draws over what is drawn, without writing depth, its blend and alpha
+      test as the state before it left them;
+    - SL_NINJA_DRAW_BLEND_DEPTH: outside the shadow pass, blended textured records write depth and test alpha
+      against alpha_reference;
+    - SL_NINJA_DRAW_ENVIRONMENT: texture matrix 4 of a static walk's or a single model's node is the inverse
+      transpose of its matrix, scaled by -0.5 and moved by 0.5 in s and t;
+    - SL_NINJA_DRAW_EXTRA_STAGES: the game's own stages and generators, which the kit leaves out and counts.
+
+    Every record of the lists runs its parameters; a record whose display list Ginja skips draws nothing. A texture
+    parameter binds its texture to its map, sampled as Ginja binds it (sl_ninja_sampler), and a map no parameter of
+    the draw bound is desc.start's texture when its map is that one. Fog is off in the shadow pass, where both
+    lighting channels are unlit, from the registers. With both list bits, a record the mode skips is drawn anyway, in
+    the blend and depth the records before it left, as Ginja draws both lists. A motion walk's or a single model's
+    draw without SL_NINJA_DRAW_ALPHA ends as end_ginja_model_draw resets GX: depth tested LESS, written and early, the
+    alpha test GREATER than 0; a static walk's ends as its last record left it, as the console's does. A node matrix
+    with no inverse gives a motion walk zero normals, and an environment matrix that maps every normal to (0.5, 0.5).
+    The draw has been tested on models built to the console's layout, not on a game's.
+
+    A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
+
+    SL_OK, with result written when it is not NULL; SL_ERROR_INVALID_ARGUMENT for a NULL draw, frame, model or desc, a
+    model a chunk compile made, a desc or result of a size the kit does not know, matrix_count other than the model's
+    nodes, NULL matrices, NULL texture_matrices with a count or more than 10, NULL lights with a light_count, more
+    than 8 lights, textures NULL with a count, lists, flags or ginja_flags bits the kit does not know, a cull past
+    SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a start state with a value past its GX field, or
+    a view with no inverse; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model,
+    as when it was compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's
+    transforms; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
+SL_API sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
+                                     const sl_ninja_ginja_desc* desc, sl_ninja_ginja_result* result);
 
 SL_EXTERN_C_END
 

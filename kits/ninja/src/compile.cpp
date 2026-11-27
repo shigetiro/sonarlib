@@ -5,6 +5,7 @@
 // order. Then each entry a strip reads becomes a vertex of a core mesh in its writers' space, or is left to the CPU.
 #include "compile.hpp"
 #include "read.hpp"
+#include "walk.hpp"
 
 #include <sonar/base/hash.hpp>
 #include <sonar/base/hash_map.hpp>
@@ -211,85 +212,17 @@ sl_result Compiler::run(uint32_t address) {
 }
 
 sl_result Compiler::single(uint32_t address) {
-    if (!read_.bytes(address, 8))
-        return SL_ERROR_NOT_FOUND;
-    sl_ninja_model_node n{};
-    n.node.flags = SL_NINJA_EVAL_UNIT_POS | SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL;
-    n.node.scale[0] = n.node.scale[1] = n.node.scale[2] = 1.0f;
-    n.node.quaternion[3] = 1.0f;
-    n.model = address;
-    n.parent = -1;
-    if (!m_.nodes.push_back(n))
-        return SL_ERROR_OUT_OF_MEMORY;
-    mix(n.node.flags);
-    run_model(0, address);
-    return SL_OK;
+    const sl_result r = single_node(source_, address, 8, m_);
+    if (r == SL_OK)
+        run_model(0, address);
+    return r;
 }
 
 sl_result Compiler::walk(uint32_t root) {
-    struct Pending {
-        uint32_t address;
-        int32_t parent;
-    };
-    const bool motion = (m_.flags & SL_NINJA_COMPILE_MOTION) != 0;
-    Vector<Pending> stack;
-    Vector<int32_t> path;                // the visited node's ancestors, root first
-    HashMap<uint32_t, uint32_t> on_path; // addresses on path, with their counts
-    HashMap<uint64_t, uint8_t> seen;     // (parent + 1, address) pairs visited: a sibling list that loops
-    if (!stack.push_back(Pending{root, -1}))
-        return SL_ERROR_OUT_OF_MEMORY;
-    while (!stack.empty() && !failed_) {
-        const Pending at = stack.back();
-        stack.pop_back();
-        while (!path.empty() && path.back() != at.parent) {
-            if (uint32_t* count = on_path.find(m_.nodes[static_cast<size_t>(path.back())].address))
-                --*count;
-            path.pop_back();
-        }
-        const uint32_t* ancestors = on_path.find(at.address);
-        const uint64_t pair = static_cast<uint64_t>(static_cast<uint32_t>(at.parent + 1)) << 32 | at.address;
-        if ((ancestors && *ancestors > 0) || m_.nodes.size() >= node_limit) {
-            ++m_.counts.unreadable;
-            continue;
-        }
-        const auto visit = seen.try_emplace(pair, uint8_t{1});
-        if (!visit.value)
-            return SL_ERROR_OUT_OF_MEMORY;
-        if (!visit.inserted) {
-            ++m_.counts.unreadable;
-            continue;
-        }
-        sl_ninja_object object{};
-        if (sl_ninja_read_object(&source_, at.address, &object) != SL_OK) {
-            if (m_.nodes.empty())
-                return SL_ERROR_NOT_FOUND;
-            ++m_.counts.unreadable;
-            continue;
-        }
-        const auto index = static_cast<int32_t>(m_.nodes.size());
-        sl_ninja_model_node n{};
-        n.node = object.node;
-        n.address = at.address;
-        n.model = object.model;
-        n.parent = at.parent;
-        if (!m_.nodes.push_back(n) || !path.push_back(index))
-            return SL_ERROR_OUT_OF_MEMORY;
-        const auto count = on_path.try_emplace(at.address, 0u);
-        if (!count.value)
-            return SL_ERROR_OUT_OF_MEMORY;
-        ++*count.value;
-        mix(n.node.flags);
-        mix(static_cast<uint32_t>(n.parent));
-
-        if (object.model && !(object.node.flags & SL_NINJA_EVAL_HIDE))
-            run_model(static_cast<uint32_t>(index), object.model);
-        if (object.sibling && !stack.push_back(Pending{object.sibling, at.parent}))
-            return SL_ERROR_OUT_OF_MEMORY;
-        if (object.child && (motion || !(object.node.flags & SL_NINJA_EVAL_BREAK)) &&
-            !stack.push_back(Pending{object.child, index}))
-            return SL_ERROR_OUT_OF_MEMORY;
-    }
-    return SL_OK;
+    return walk_tree(source_, root, m_, [this](uint32_t index, uint32_t model) {
+        run_model(index, model);
+        return !failed_;
+    });
 }
 
 // draw_chunk_vertices_cached: the vertex list, then the polygon list, each when its pointer is not 0.
@@ -1259,6 +1192,7 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 } // namespace sonar::ninja
 
 sl_ninja_model::~sl_ninja_model() {
+    sonar::ninja::destroy_ginja(ginja);
     sl_model_release(model);
     sl_mesh_release(mesh);
 }

@@ -22,6 +22,8 @@ int sl_test_ninja_c(void) {
     sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc), .matrices = &m, .matrix_count = 1};
     sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
     sl_view view = {0};
+    sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc), .matrices = &m, .matrix_count = 1};
+    sl_ninja_ginja_result ginja_result = {SL_SIZE(sl_ninja_ginja_result)};
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -45,6 +47,12 @@ int sl_test_ninja_c(void) {
     if (sl_ninja_draw_chunk(NULL, NULL, view, model, &desc, &result) != SL_ERROR_INVALID_ARGUMENT) {
         sl_ninja_model_release(model);
         return 7;
+    }
+    sl_ninja_ginja_state_default(&ginja.start);
+    if (ginja.start.texture != -1 || ginja.start.depth_compare != SL_GX_LEQUAL || ginja.start.material[0] != 255 ||
+        sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT) {
+        sl_ninja_model_release(model);
+        return 8;
     }
     sl_ninja_model_release(model);
     return 0;

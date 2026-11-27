@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Middleware kits: each replaces a middleware library's hardware-facing backend with core calls.
+add_subdirectory(avetcp)
 add_subdirectory(card)
 add_subdirectory(dolphin_os)
 add_subdirectory(emu64)

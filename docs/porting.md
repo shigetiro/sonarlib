@@ -289,7 +289,8 @@ modules. It is thin glue, not hardware emulation: each library maps onto a modul
 | AI | Core audio's frames |
 | DSP | A microcode a kit registers with `sl_dolphin_sdk_set_dsp` |
 | MTX | C, in the console's order of operations |
-| EXI, GBA | No device on any channel |
+| EXI | No device answers; `EXIGetType` gives the types the port sets with `sl_dolphin_sdk_set_exi_type` |
+| GBA | No device on any channel |
 
 A port links the kit and defines none of these functions, and the game's calls to them stay unchanged. GX is not in
 it. The kit is a static library in every build, the shared one too.

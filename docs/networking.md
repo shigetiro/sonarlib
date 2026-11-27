@@ -5,7 +5,8 @@ port seldom calls it itself. A kit that stands in for a console's network stack,
 calls it from the stack's seams, so the game's own protocol code runs as the decompilation wrote it and its packets go
 out through the host's sockets. Read it when you write such a kit, or bind the network's setting in a port.
 
-The API is in `sonar/net.h`; the header gives each function's full contract.
+The API is in `sonar/net.h`; the header gives each function's full contract. The AVE-TCP kit is such a kit, for the
+TCP/IP stack GameCube games linked for the broadband adapter ([AVE-TCP](kits-and-formats.md#ave-tcp)).
 
 ## Starting the network
 

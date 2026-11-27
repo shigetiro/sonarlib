@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # sonar::sonar: the whole stable library as one target. It holds base, core, the format modules, the kits other than
-# the Dolphin SDK and MusyX kits, and sonar::import when the tools are built.
+# the AVE-TCP, Dolphin SDK and MusyX kits, and sonar::import when the tools are built.
 #
 # A static build makes it an interface target over those static libraries. A shared build (SONAR_BUILD_SHARED) makes
 # it libsonar: one shared library that holds them and the private libraries they link, and exports only the names
@@ -9,17 +9,17 @@
 # (cmake/SonarInstall.cmake). In the build tree the module targets stay static in both, for the tests and tools,
 # which use internals.
 #
-# The Dolphin SDK and MusyX kits stay static libraries in both. They define the SDK's and MusyX's own names, which are
-# those libraries' interfaces, not sonarlib's API, and carry no export marker. A shared build compiles them a second
-# time, against libsonar, for the install.
+# The AVE-TCP, Dolphin SDK and MusyX kits stay static libraries in both. They define AVE-TCP's, the SDK's and MusyX's
+# own names, which are those libraries' interfaces, not sonarlib's API, and carry no export marker. A shared build
+# compiles them a second time, against libsonar, for the install.
 # sonar::legacy stays an interface target, with its compile options over sonar::sonar and CodeWarrior's runtime, a
 # static library in both builds.
 
 # The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public
 # (CONTRIBUTING.md).
 set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/card/include formats/disc/include formats/gx/include
-    kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include kits/jaudio/include
-    kits/jsys/include kits/musyx/include kits/ninja/include kits/pad/include kits/vi/include)
+    kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
+    kits/jaudio/include kits/jsys/include kits/musyx/include kits/ninja/include kits/pad/include kits/vi/include)
 set(SONAR_LIBRARY_MODULES base core fmt_card fmt_disc fmt_gx kit_card kit_dolphin_os kit_emu64 kit_jaudio kit_jsys
     kit_ninja kit_pad kit_vi)
 if(SONAR_BUILD_TOOLS)
@@ -95,9 +95,9 @@ target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared sonar_legacy_ru
 sl_legacy_usage(sonar_shared_legacy)
 set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
 
-# The Dolphin SDK and MusyX kits against libsonar. They read their sized descs with base's sized-struct helper, which
-# libsonar does not export, so each takes its own copy.
-foreach(kit IN ITEMS dolphin_sdk musyx)
+# The AVE-TCP, Dolphin SDK and MusyX kits against libsonar. They read their sized descs with base's sized-struct
+# helper, which libsonar does not export, so each takes its own copy.
+foreach(kit IN ITEMS avetcp dolphin_sdk musyx)
     get_target_property(_sl_kit_sources sonar_kit_${kit} SOURCES)
     get_target_property(_sl_kit_dir sonar_kit_${kit} SOURCE_DIR)
     list(TRANSFORM _sl_kit_sources PREPEND "${_sl_kit_dir}/")

@@ -12,7 +12,7 @@ From the top down, each layer calls only the layers below it:
 | Layer | Directory | Targets | What it is |
 |---|---|---|---|
 | Port | the port's own repository | the port's | The game's decompiled code compiled natively, its seam files, its loop and its importer |
-| Kits | `kits/` | `sonar::kit_card`, `sonar::kit_dolphin_os`, `sonar::kit_dolphin_sdk`, `sonar::kit_emu64`, `sonar::kit_jaudio`, `sonar::kit_jsys`, `sonar::kit_musyx`, `sonar::kit_ninja`, `sonar::kit_pad`, `sonar::kit_vi` | The hardware-facing side of the SDK's libraries and of middleware, on core |
+| Kits | `kits/` | `sonar::kit_avetcp`, `sonar::kit_card`, `sonar::kit_dolphin_os`, `sonar::kit_dolphin_sdk`, `sonar::kit_emu64`, `sonar::kit_jaudio`, `sonar::kit_jsys`, `sonar::kit_musyx`, `sonar::kit_ninja`, `sonar::kit_pad`, `sonar::kit_vi` | The hardware-facing side of the SDK's libraries and of middleware, on core |
 | Formats | `formats/` | `sonar::fmt_card`, `sonar::fmt_disc`, `sonar::fmt_gx` | The console's data: GX's textures, display lists and materials, disc images, memory cards |
 | Core | `include/sonar/`, `src/core/` | `sonar::core` | The native API that games and kits call |
 | Backends | `src/platform/`, `src/gpu/`, `src/material_ir/` | `sonar_platform`, `sonar_gpu`, `sonar_material_ir` | The SDL3 platform, the GPU layer on SDL_GPU, and the material IR with its SPIR-V writer; private to core |
@@ -54,7 +54,7 @@ change to a `CMakeLists.txt` that adds a link must keep to them.
 5. A format module depends on `base`. `fmt_gx` also links core, for the texture cache's native textures and the copies'
    descriptions.
 6. A kit depends on core and on the format modules it declares: `emu64`, `jsys` and `ninja` on `fmt_gx`, `card` on
-   `fmt_card` and privately on `fmt_gx`. Kits do not depend on each other, except `dolphin_sdk`, which rests on
+   `fmt_card` and privately on `fmt_gx`; `avetcp` on core alone. Kits do not depend on each other, except `dolphin_sdk`, which rests on
    `dolphin_os`, `vi`, `pad` and `card`; no kit depends on it. The sources of kits and formats use core only through
    its public headers, and may use base's internal containers; their tests may use core's internals.
 7. `gx_frontend` links core and `fmt_gx`. Only sonarlib's tests link it. Core, formats and kits never use it, and no
@@ -97,6 +97,10 @@ the decompilation wrote it:
   puts its pad library on `input`.
 - `card` is the card library's memory card, each file kept in the save store in the GCI layout, with a store API that
   reads and changes the cards outside a running game.
+- `avetcp` is AVE-TCP, the TCP/IP stack games linked for the broadband adapter, under its own names with C linkage,
+  on core's network: its TCP and UDP calls, its name lookups and its set-up give the game's sockets to the host's,
+  with the console's handles, codes and completions, which run on the stack's own thread. It has no driver, no PPP and
+  no packets of its own. Like `dolphin_sdk`, it is a static library in every build.
 - `dolphin_sdk` defines the SDK's OS, VI, PAD, CARD, DVD, AR, AI and DSP functions, and a few smaller libraries, once,
   under the SDK's names with C linkage: OS on `dolphin_os`, VI on `vi`, PAD on `pad`, CARD on `card`, DVD on the
   disc's mount, and AR and AI on core's memory and audio. It is thin glue, not an emulation of the hardware, and has

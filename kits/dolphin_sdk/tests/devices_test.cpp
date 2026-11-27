@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The device libraries through their SDK names: VI's retraces and callbacks on the video kit, PAD's reads and SI's
-// probes on the pad kit's channels, EXI and GBA finding no device, ARAM's allocator and ARQ's copies with their
-// callbacks in interrupt context, AI's blocks on audio's frames in deterministic mode, and the DSP's task mails with a
-// test microcode and with none.
+// probes on the pad kit's channels, EXI finding no device but the types a port set, GBA finding none, ARAM's allocator
+// and ARQ's copies with their callbacks in interrupt context, AI's blocks on audio's frames in deterministic mode, and
+// the DSP's task mails with a test microcode and with none.
 #include <sonar/audio.h>
 #include <sonar/dev/audio.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
@@ -639,6 +639,45 @@ TEST_CASE("EXI finds no device on any channel and never begins a transfer") {
     CHECK(EXISetExiCallback(2, nullptr) == on_exi);
     CHECK(EXISetExiCallback(3, on_exi) == nullptr);
     CHECK(EXISetExiCallback(-1, on_exi) == nullptr);
+}
+
+TEST_CASE("EXI gives the type a port set for a device, until it is cleared or the kit shuts down") {
+    const uint32_t adapter = 0x04020200u;
+    const uint32_t none = 0xFFFFFFFFu;
+    {
+        Library library;
+        REQUIRE(library.started);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(3, 2, &adapter), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(-1, 2, &adapter), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(0, 3, &adapter), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(0, 2, &adapter), SL_OK);
+        uint32_t type = 0;
+        CHECK_EQ(EXIGetType(0, 2, &type), 1);
+        CHECK_EQ(type, adapter);
+        CHECK_EQ(EXIGetType(0, 2, nullptr), 1);
+        type = 0xAAAAAAAAu; // the other devices and channels still have none
+        CHECK_EQ(EXIGetType(0, 1, &type), 0);
+        CHECK_EQ(EXIGetType(1, 2, &type), 0);
+        CHECK_EQ(EXIGetType(3, 2, &type), 0);
+        CHECK_EQ(type, 0xAAAAAAAAu);
+        uint8_t buffer[4] = {}; // no device answers a transfer
+        CHECK_EQ(EXILock(0, 2, nullptr), 0);
+        CHECK_EQ(EXISelect(0, 2, 5), 0);
+        CHECK_EQ(EXIImm(0, buffer, 2, 1, nullptr), 0);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(0, 2, &none), SL_OK);
+        CHECK_EQ(EXIGetType(0, 2, &type), 1);
+        CHECK_EQ(type, none);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(0, 2, nullptr), SL_OK);
+        type = 0xAAAAAAAAu;
+        CHECK_EQ(EXIGetType(0, 2, &type), 0);
+        CHECK_EQ(type, 0xAAAAAAAAu);
+        CHECK_EQ(sl_dolphin_sdk_set_exi_type(1, 0, &adapter), SL_OK);
+    }
+    Library library;
+    REQUIRE(library.started);
+    uint32_t type = 0xAAAAAAAAu;
+    CHECK_EQ(EXIGetType(1, 0, &type), 0);
+    CHECK_EQ(type, 0xAAAAAAAAu);
 }
 
 TEST_CASE("GBA: nothing in progress, and a joy boot finds no GBA after the SDK's checks of its arguments") {

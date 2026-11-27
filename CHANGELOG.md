@@ -76,6 +76,16 @@ change is listed with what callers have to do.
   text, and the setting `sonar.net.hosts` (`sl_net_settings_bind`), which sends a game's server names to addresses
   the player chooses. `sl_shutdown` stops it before the CPU model. In deterministic mode no socket is made. POSIX
   sockets and Winsock; tested on Linux only. See [Networking](docs/networking.md).
+- `kits/avetcp`, AVE-TCP, the TCP/IP stack GameCube games linked for the broadband adapter, on the network module, as
+  the static library `sonar::kit_avetcp`: the 55 functions a game calls, under AVE-TCP's names with C linkage, its
+  TCP and UDP sockets, its DNS queries and its set-up, with the console's handles, argument checks, codes and
+  completions, which run on the stack's own thread in core os. The host's sockets carry the connections; PPP and the
+  modem are left out. `sl_avetcp_init` starts the network if the port has not, `sl_avetcp_get_stats` counts what the
+  kit did otherwise than the console, and `layouts.h` and `layout_check.h` give and check the records a game shares
+  with the stack. Tested on the host's loopback, not yet against a game's server; see
+  [Kits and formats](docs/kits-and-formats.md#ave-tcp).
+- `sl_dolphin_sdk_set_exi_type`, the type `EXIGetType` gives for an EXI device a kit stands in for, such as the
+  broadband adapter; with none set, EXI still finds no device.
 
 ### Changed
 

@@ -105,15 +105,16 @@ below, and no kit rests on it.
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
 | MusyX, whose hardware layer the kit replaces | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h` |
 | Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees, chunk models and Ginja models | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
+| AVE-TCP, the broadband adapter's TCP/IP stack: its sockets, name lookups and set-up | `sonar::kit_avetcp` | `sonar/kit/avetcp/avetcp.h` |
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
 
-`sonar::sonar` holds every stable module, the kits and formats included, but not the Dolphin SDK and MusyX kits,
-which are always static libraries and are linked beside it:
+`sonar::sonar` holds every stable module, the kits and formats included, but not the AVE-TCP, Dolphin SDK and MusyX
+kits, which are always static libraries and are linked beside it:
 
 ```cmake
-target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar::kit_musyx)
+target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar::kit_musyx sonar::kit_avetcp)
 ```
 
 ## Kits
@@ -130,6 +131,7 @@ target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar:
 | jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
 | musyx | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` | MusyX's hardware layer under its own names, on core audio |
 | ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, and chunk and Ginja models compiled and drawn on core |
+| avetcp | `sonar::kit_avetcp` | `sonar/kit/avetcp/avetcp.h`, `layouts.h`, `layout_check.h` | AVE-TCP's sockets, name lookups and set-up under its own names, on core's network |
 
 ### The SDK library kits
 
@@ -188,6 +190,8 @@ The SDK's own init functions start the kits they stand on: `OSInit` creates main
 `sl_dolphin_sdk_set_dsp` registers the DSP microcode that answers the DSP library's mailboxes; with none, the DSP takes
 no task and sends no mail. `sl_dolphin_sdk_get_aram` hands out ARAM's host memory, which AR's and ARQ's addresses
 index from 0, so a kit for audio middleware plays from the memory the game's `ARAlloc` and ARQ requests use.
+`sl_dolphin_sdk_set_exi_type` gives `EXIGetType` a device's type, for a device a kit stands in for, such as the
+broadband adapter the AVE-TCP kit replaces ([AVE-TCP](#ave-tcp)); no device answers a transfer either way.
 [Audio](audio.md#the-dolphin-sdk-kit) describes the AI, AR and DSP libraries.
 
 The console's boot left a few of the SDK's globals in low memory, at fixed addresses where the SDK's headers declare
@@ -218,7 +222,7 @@ each function in it follows a comment with the SDK's prototype. In outline:
 | DSP | Real mailboxes and task list, answered by the registered microcode |
 | mtx | Real, in C, computing in the console's order |
 | SI | Probes report the pad kit's controllers; no device answers a transfer |
-| EXI | No device on any channel, as a console without a modem or a broadband adapter |
+| EXI | No device answers on any channel. `EXIGetType` finds none, as on a console without a modem or a broadband adapter, unless the port set a type (`sl_dolphin_sdk_set_exi_type`) |
 | GBA | No Game Boy Advance on any channel |
 | PPC | The processor's synchronization, which has nothing to do on the host |
 
@@ -436,6 +440,82 @@ What the kit draws otherwise than the console, and counts:
   an earlier draw left.
 
 The compiles and draws have been tested on models built to the console's layout, not yet on a game's.
+
+### AVE-TCP
+
+The AVE-TCP kit, `sonar::kit_avetcp`, is AVE-TCP, the TCP/IP stack GameCube games linked for the broadband adapter,
+on core's network ([Networking](networking.md)): the 55 functions a game calls, its TCP and UDP sockets, its name
+lookups and its set-up, under AVE-TCP's names with C linkage. The host's sockets carry the game's connections: no
+packet is built, no adapter driven and no stack run. The game's own network code, its protocol and its sessions, is
+the game's, compiled as its decompilation has it. A port leaves the stack's units out of its build and links the kit.
+As with the Dolphin SDK kit, AVE-TCP's names are declared by the port's decompilation and not by sonarlib, and the kit
+is a static library in every build, the shared one too, whose functions carry no `SL_API`. Where a name the stack had
+is lost, the kit takes pso-decomp's. `sonar/kit/avetcp/avetcp.h` lists the names and what each does on core.
+
+A port sets the kit up before the game's `avetcp_init`, and tells the SDK kit that the broadband adapter is there,
+since the game asks EXI for it before it starts the stack:
+
+```c
+sl_avetcp_desc desc = {SL_SIZE(sl_avetcp_desc)}; /* desc.net: how to start core's network, if the port has not */
+const uint32_t adapter = 0x04020200u;            /* EXI's type of the broadband adapter */
+const uint32_t none = 0xFFFFFFFFu;               /* and of no adapter */
+sl_result result = sl_avetcp_init(&desc);
+sl_dolphin_sdk_set_exi_type(0, 2, result == SL_OK ? &adapter : &none);
+```
+
+`sl_avetcp_init` returns `SL_ERROR_UNSUPPORTED` on a host without sockets and in deterministic mode, and the game
+then goes on as on a console without an adapter. `sl_avetcp_shutdown` ends what the game's `avetcp_init` made, if
+`avetcp_term` did not, and stops core's network if the kit started it. `sl_avetcp_get_stats` counts what the kit did
+otherwise than the console: datagrams a receive function declined, datagrams cut short or from another remote, calls
+of what it leaves out, and host failures it gave the console's codes for.
+
+The kit runs the stack's thread as a game thread in core os, at `NetSetDefaultThreadPriority`'s priority, and the
+game's completions and receive functions run on it, as they ran on the console's dispatch thread. Net's call backs
+only queue the work for it. A call with no completion function waits for its result, and the stack's thread runs
+meanwhile.
+
+`sonar/kit/avetcp/layouts.h` has the records the game and the kit share, with the host's pointers, as pso-decomp
+declares them. `sonar/kit/avetcp/layout_check.h` checks a port's declarations against them as the Dolphin SDK kit's
+does ([Checking the layouts](#checking-the-layouts)), in groups by header: `SL_AVETCP_CHECK_NO_UDP`, `_RECEIVE`,
+`_IPV6`, `_TCP`, `_TRANSPORT`, `_INTERFACE` and `_PPP` skip a group the port's headers lack, and another
+decompilation's port checks its own names with `SL_AVETCP_SAME_SIZE` and `SL_AVETCP_SAME_FIELD`. AVE-TCP's `uaddr`
+must be an integer a host pointer fits in, so the port declares it as `uintptr_t` and `saddr` as `intptr_t`.
+
+Addresses are in the console's memory order, which is network order: a `NetworkAddress` holds the address's bytes, and
+a 32-bit address the game passes or the kit writes as a number holds them as the console's memory held them, which on
+a little-endian host is not the number the console saw. Ports and lengths are numbers.
+
+#### Differences, said and not hidden
+
+- **The host's TCP runs the connection**: its windows, retransmits and timeouts. The free room `tcp_stat` gives is
+  the kit's ring, not the peer's window. A send completes when the kit has its bytes, as the console's completed when
+  its ring had them, not when the peer acknowledged them. `tcp_connect` turns off the host's send delay, since the
+  console's stack gave each send to the wire at once.
+- **Timing is the host's.** Completions run on the stack's thread when the host's sockets are ready, not on the
+  console's timers, and the host's sockets wake it through a queue rather than an interrupt.
+- **Set-up.** DHCP gives the host's own IPv4 address, with an all-ones mask, since the host's network is already set
+  up, and returns 1, the console's "no answer", when the host has none. The gateway and DNS servers are 0, and the
+  lease never ends. ARP, the interface, the loopback and the routes check their arguments and do nothing. The work
+  area a game gives is not used. The transport's parameters default to the console's when the game reads them before
+  it sets them.
+- **Names go to the host's resolver**, through `sonar.net.hosts` first, not to the servers DHCP or the game gave,
+  which are kept for the console's checks. A host that has as many lookups as it keeps is -0x43, and a host that
+  cannot be asked -0x45.
+- **TCP.**
+  - `tcp_bind` checks the address and port against the TCBs that are bound, not against every TCB.
+  - A send on a TCB still connecting returns -4.
+  - `tcp_delete` frees its TCB at once, after one try at sending what its ring holds.
+  - A listening TCP socket is left out.
+- **UDP.** The event function is told 0xFF when a socket closes and 0x80 when the host cannot reach a destination.
+- **Left out**, each call counted: PPP, PPPoE and the modem (`ppp_init` returns -1, the console's failure, so a game's
+  PPPoE path stops at once), and `dns_get_addr`'s call back mode, which returns -2. IPv6 interface set-up and the
+  stack's ICMP events are left out too.
+- **Bugs not kept.** The console's `dns_close` read one entry past its table; the kit checks the index.
+- **Threads.** `avetcp_term` on the stack's own thread, from a completion, returns -1, since the thread cannot end
+  itself. A call that waits, made from a completion on the stack's thread, would wait forever, as no other thread
+  makes its completion; a game's call backs make none.
+
+The kit is tested on the host's loopback with the game's call patterns, not yet against a game's server.
 
 ## Formats
 

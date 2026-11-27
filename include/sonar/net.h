@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /** @file
    The network: TCP and UDP sockets on the host's, name lookup, and the host's own address, for a kit that stands in
-   for a console's network stack.
+   for a console's network stack, as kits/avetcp does for AVE-TCP.
 
    Nothing blocks. A TCP connection begun by sl_net_tcp_connect is connecting until sl_net_get_status says it is
    connected or failed. A send takes what the host's buffer has room for and a receive what has arrived, either of

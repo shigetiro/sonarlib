@@ -69,6 +69,14 @@ sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
     SL_ERROR_OUT_OF_MEMORY, with *data NULL and *size 0, when the host had no memory for it. Any thread the game calls
     the SDK from, after sl_dolphin_sdk_init, if the port calls it. */
 sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size);
+/** The type EXIGetType gives for device dev, 0 to 2, on channel chan, 0 to 2, for a device a kit stands in for, such
+    as the broadband adapter kits/avetcp's network replaces: with a type, EXIGetType on that device succeeds and gives
+    *type; with NULL, it finds no device there again, as by default. Transfers still fail, since no device answers
+    them. A port with kits/avetcp running sets channel 0, device 2 to 0x04020200, the broadband adapter; one without
+    the network can set 0xFFFFFFFF, the type a game reads as no adapter. Kept until replaced or sl_dolphin_sdk_shutdown.
+    Returns SL_OK, or SL_ERROR_INVALID_ARGUMENT for a channel or device past 2. Main thread, before the game's first
+    EXIGetType, or a game thread. */
+sl_result sl_dolphin_sdk_set_exi_type(int32_t chan, uint32_t dev, const uint32_t* type);
 
 SL_EXTERN_C_END
 

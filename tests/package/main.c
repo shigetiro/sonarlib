@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Starts sonarlib headless from its installed package, checks that its headers, the package and the library agree on
    the version, asks the disc reader about an empty image and the card reader about a short one, asks the Dolphin OS
-   kit for the bus clock and the memory card kit, not started, for a slot's result, stops the Dolphin SDK kit, not
-   started, makes an emu64 kit object that has compiled nothing, renders a frame of the JAudio DSP kit, not started,
-   asks the JSystem kit for JFWDisplay's clear and a quad in a port of no area, asks the video kit for the retrace
-   count and the pad kit for a read of nothing, neither started, and shuts down. Converts a console structure with
-   the converters the installed sl-schema wrote, and asks sonar::import to start with no desc. On ELF, finds this
-   program's own initialized and zero-initialized data in the ranges mem.h gives, from libsonar too. */
+   kit for the bus clock and the memory card kit, not started, for a slot's result, stops the Dolphin SDK and AVE-TCP
+   kits, not started, asks the AVE-TCP kit for its counts, makes an emu64 kit object that has compiled nothing, renders
+   a frame of the JAudio DSP kit, not started, asks the JSystem kit for JFWDisplay's clear and a quad in a port of no
+   area, asks the video kit for the retrace count and the pad kit for a read of nothing, neither started, and shuts
+   down. Converts a console structure with the converters the installed sl-schema wrote, and asks sonar::import to start
+   with no desc. On ELF, finds this program's own initialized and zero-initialized data in the ranges mem.h gives, from
+   libsonar too. */
 #include "package.schema.h"
 
 #include <sonar/fmt/card/card.h>
+#include <sonar/kit/avetcp/avetcp.h>
 #include <sonar/kit/card/card.h>
 #include <sonar/fmt/disc/disc.h>
 #include <sonar/import.h>
@@ -74,6 +76,10 @@ int main(void) {
     failed = failed || sl_dolphin_os_bus_clock() != 4 * SL_OS_TIME_BASE_GAMECUBE;
     failed = failed || sl_memcard_get_result(0) != SL_MEMCARD_FATAL_ERROR;
     sl_dolphin_sdk_shutdown(); /* not started: nothing to stop */
+    sl_avetcp_shutdown();      /* the same */
+    sl_avetcp_stats avetcp_stats = {SL_SIZE(sl_avetcp_stats)};
+    failed = failed || sl_avetcp_get_stats(&avetcp_stats) != SL_OK || avetcp_stats.host_errors != 0 ||
+             sl_avetcp_get_stats(NULL) != SL_ERROR_INVALID_ARGUMENT;
     /* The MusyX kit's header; its functions need a game's MusyX to link. */
     const sl_musyx_desc musyx_desc = {SL_SIZE(sl_musyx_desc)};
     failed = failed || musyx_desc.aram_base != 0 || SL_MUSYX_ARAM_MAX != 16u * 1024u * 1024u;

@@ -21,6 +21,11 @@ int sl_test_dolphin_sdk_c(void) {
         if (sl_dolphin_sdk_get_aram(NULL, &size) != SL_ERROR_INVALID_ARGUMENT)
             return 6;
     }
+    {
+        const uint32_t adapter = 0x04020200u;
+        if (sl_dolphin_sdk_set_exi_type(0, 2, &adapter) != SL_OK || sl_dolphin_sdk_set_exi_type(0, 2, NULL) != SL_OK)
+            return 7;
+    }
     sl_dolphin_sdk_shutdown();
     return sl_dolphin_sdk_set_dsp(NULL) == SL_OK ? 0 : 4;
 }

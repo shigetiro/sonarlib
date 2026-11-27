@@ -22,9 +22,9 @@ constexpr uint32_t known_flags = SL_NINJA_DRAW_ALPHA | SL_NINJA_DRAW_MATERIAL_CO
                                  SL_NINJA_DRAW_ENVIRONMENT | SL_NINJA_DRAW_ALPHA_REFERENCE_ZERO |
                                  SL_NINJA_DRAW_CMPR_ALPHA_FLAG | SL_NINJA_DRAW_BLEND_DEPTH;
 constexpr uint32_t known_ginja_flags = SL_NINJA_GINJA_SHADOW;
-constexpr uint32_t ua_flag = 0x08;            // a strip's flags: blended (UA)
-constexpr uint32_t env_flag = 0x40;           // a strip's flags: texture coordinates from the normals (ENV)
-constexpr uint32_t il_flag = 0x01;            // a strip's flags: no lighting (IL)
+constexpr int32_t ua_flag = 0x08;             // a strip's flags: blended (UA)
+constexpr int32_t env_flag = 0x40;            // a strip's flags: texture coordinates from the normals (ENV)
+constexpr int32_t il_flag = 0x01;             // a strip's flags: no lighting (IL)
 constexpr uint32_t textured_frame_xforms = 2; // the environment matrices: the GPU sections', the CPU sections'
 
 // setup_model_draw_state's texture matrix 4: s = 0.5 - x / 2 and t = 0.5 - y / 2.
@@ -161,7 +161,7 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* stat
         prev = flags;
         dirty = 0;
         const bool has_vc = (s.bits & strip_has_vc) != 0;
-        if (changed & static_cast<int32_t>(il_flag)) { // set_strip_lighting_chan_ctrl
+        if (changed & il_flag) { // set_strip_lighting_chan_ctrl
             lit = !has_vc && !(flags & il_flag);
             material_vtx = has_vc;
         }

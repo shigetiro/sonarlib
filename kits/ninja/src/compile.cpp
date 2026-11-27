@@ -97,7 +97,6 @@ struct Slot {
     uint32_t colour = 0;
     uint32_t colour_value = 0;
 };
-constexpr uint32_t slot_count = 0x20000; // a 16-bit offset plus a 16-bit index
 
 struct WeldKey {
     uint32_t value;

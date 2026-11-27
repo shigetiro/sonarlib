@@ -26,6 +26,7 @@ static const char* const log_module = "musyx";
 u8* sl_mx_aram;
 u32 sl_mx_aram_size;
 u32 sl_mx_aram_base;
+u32 sl_mx_flags;
 int sl_mx_ready;
 int sl_mx_running;
 sl_musyx_stats sl_mx_stats;
@@ -246,6 +247,8 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     aram = desc ? desc->aram : NULL;
     size = desc ? desc->aram_size : 0u;
     base = desc && desc->aram_base != 0 ? desc->aram_base : SL_MX_DEFAULT_BASE;
+    if (desc && (desc->flags & ~SL_MUSYX_STREAMS_CONSOLE_ORDER) != 0)
+        return SL_ERROR_INVALID_ARGUMENT;
     if (size > SL_MUSYX_ARAM_MAX || (aram != NULL && size == 0))
         return SL_ERROR_INVALID_ARGUMENT;
     if (aram == NULL && size == 0)
@@ -270,6 +273,7 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     sl_mx_aram = (u8*)aram;
     sl_mx_aram_size = size;
     sl_mx_aram_base = base;
+    sl_mx_flags = desc ? desc->flags : 0u;
     memset(&sl_mx_stats, 0, sizeof sl_mx_stats);
     sl_mx_ready = 1;
     return SL_OK;
@@ -307,6 +311,7 @@ void sl_musyx_shutdown(void) {
     sl_mx_aram = NULL;
     sl_mx_aram_size = 0;
     sl_mx_aram_base = 0;
+    sl_mx_flags = 0;
     memset(&sl_mx_stats, 0, sizeof sl_mx_stats);
     sl_mx_ready = 0;
     studio_given = 0;

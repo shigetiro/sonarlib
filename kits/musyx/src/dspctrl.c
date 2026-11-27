@@ -425,7 +425,7 @@ static int give_source(DSPvoice* dsp_vptr) {
 
     switch (pb->addr.format) {
     case 0x00: source.format = SL_VOICE_FORMAT_DSP_ADPCM; break;
-    case 0x0A: source.format = SL_VOICE_FORMAT_PCM16_BE; break;
+    case 0x0A: source.format = dsp_vptr->host_order ? SL_VOICE_FORMAT_PCM16_LE : SL_VOICE_FORMAT_PCM16_BE; break;
     case 0x19: source.format = SL_VOICE_FORMAT_PCM8; break;
     default:
         /* The builder sets no other. */

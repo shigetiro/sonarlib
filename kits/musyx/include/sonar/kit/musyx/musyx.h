@@ -68,6 +68,10 @@ SL_EXTERN_C_BEGIN
 /** The most ARAM the kit plays from: the console's 16 MiB. */
 #define SL_MUSYX_ARAM_MAX (16u * 1024u * 1024u)
 
+/** sl_musyx_desc.flags: the game fills its 16-bit PCM streams with the console's bytes, as a disc holds them, not
+    with 16-bit values its code wrote; the kit plays them in the console's byte order. Without it, the host's. */
+#define SL_MUSYX_STREAMS_CONSOLE_ORDER 0x1u
+
 /** How sl_musyx_init sets the kit up. A zeroed desc takes every default. */
 typedef struct sl_musyx_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_musyx_desc); /**< in C: SL_SIZE(sl_musyx_desc) */
@@ -81,6 +85,12 @@ typedef struct sl_musyx_desc {
     /** Where MusyX's ARAM starts, which the SDK's ARGetBaseAddress gave the layer: a multiple of 32; 0 means 0x4000,
         the first address the SDK lets a game allocate. The layer's zero buffer, 1280 bytes, is there. */
     uint32_t aram_base;
+    /** SL_MUSYX_STREAMS_CONSOLE_ORDER or 0. A stream's samples are the game's: its update callback wrote them into
+        the stream's buffer, which sndStreamAllocEx took from main memory, and the layer copied them to ARAM as they
+        were. A game's code that writes them as 16-bit values, a decoder's output, writes them in the host's byte
+        order, so by default the kit plays a 16-bit PCM stream in the host's order; ADPCM streams and every sample are
+        bytes, in the console's order either way. */
+    uint32_t flags;
 } sl_musyx_desc;
 
 /** The kit's counts since sl_musyx_init, from sl_musyx_get_stats. */
@@ -102,8 +112,8 @@ typedef struct sl_musyx_stats {
     starts. Optional: with no call, hwInit sets the kit up with every default. Returns SL_OK;
     SL_ERROR_ALREADY_INITIALIZED once set up, by a call or by hwInit, until sl_musyx_shutdown;
     SL_ERROR_INVALID_ARGUMENT for a desc of a size the kit does not know, more ARAM than SL_MUSYX_ARAM_MAX, aram set
-    with aram_size 0, a base not a multiple of 32, or no room for the zero buffer at the base; SL_ERROR_OUT_OF_MEMORY
-    when the kit's own ARAM could not be made. Main thread. */
+    with aram_size 0, a base not a multiple of 32, no room for the zero buffer at the base, or a flag the kit does not
+    know; SL_ERROR_OUT_OF_MEMORY when the kit's own ARAM could not be made. Main thread. */
 sl_result sl_musyx_init(const sl_musyx_desc* desc);
 /** The layer's frame, as the audio interface's interrupt ran it: MusyX's passes, then the next frame's changes to
     the voices. hwInit's own audio start calls it from core's frame callback; a port that started core audio itself

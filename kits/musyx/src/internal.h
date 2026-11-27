@@ -288,6 +288,7 @@ typedef struct DSPvoice {
     u8 linked;               /* in the frame the kit last gave core: the DSP's voice list */
     u8 linking;              /* in the frame being built */
     u16 sends_mixed;         /* the sends, by bit of sl_voice_send, core mixed in the frame the kit last gave it */
+    u8 host_order;           /* a 16-bit PCM stream's voice: its samples are in the host's byte order */
     u32 loops_base;          /* the block's loop count when its source was given */
     sl_voice_loop loop_sent; /* the loop core plays */
 } DSPvoice;
@@ -461,6 +462,8 @@ void aramSyncTransferQueue(void);
 extern u8* sl_mx_aram;
 extern u32 sl_mx_aram_size;
 extern u32 sl_mx_aram_base;
+/* sl_musyx_desc.flags. */
+extern u32 sl_mx_flags;
 /* Nonzero once the kit is set up, by sl_musyx_init or hwInit. */
 extern int sl_mx_ready;
 /* Nonzero from hwInit's success to sl_musyx_shutdown: the voices exist and the frame runs. */
@@ -480,6 +483,8 @@ void sl_mx_read_back(void);
 DSPstudioinfo* sl_mx_heard_studio(void);
 /* aram.c: delivers the transfers' callbacks. */
 void sl_mx_aram_deliver(void);
+/* aram.c: nonzero when `addr` is where the allocator placed a stream buffer. */
+int sl_mx_aram_is_stream(u32 addr);
 
 /* Each unit's part of sl_musyx_shutdown: forgets its state and its logs. */
 void sl_mx_hardware_shutdown(void);

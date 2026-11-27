@@ -38,9 +38,10 @@ change is listed with what callers have to do.
   kit that plays from it.
 - `kits/musyx`, MusyX's hardware layer on core audio: the functions the rest of MusyX calls to drive the DSP, under
   MusyX's names with C linkage, as the static library `sonar::kit_musyx`. A port leaves the layer's six units out and
-  links it. `sl_musyx_init` optionally gives it the ARAM to play from, `sl_musyx_get_stats` counts what it does not
-  play, and `sonar/kit/musyx/layout_check.h` checks a port's MusyX headers. The original layer's bugs, which it keeps
-  or changes, are listed in [Kits and formats](docs/kits-and-formats.md#musyx).
+  links it. `sl_musyx_init` optionally gives it the ARAM to play from, and the byte order of the game's 16-bit PCM
+  streams, the host's unless `SL_MUSYX_STREAMS_CONSOLE_ORDER` says the console's; `sl_musyx_get_stats` counts what it
+  does not play, and `sonar/kit/musyx/layout_check.h` checks a port's MusyX headers. The original layer's bugs, which
+  it keeps or changes, are listed in [Kits and formats](docs/kits-and-formats.md#musyx).
 
 ### Changed
 

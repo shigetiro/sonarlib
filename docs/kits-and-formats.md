@@ -304,6 +304,14 @@ sl_result result = sl_musyx_init(&desc); /* before the game's sndInit */
 | `aram` | the kit's own, zeroed | the ARAM the layer's addresses index from 0 |
 | `aram_size` | the console's 16 MB, with the kit's own ARAM | its bytes, at most 16 MB |
 | `aram_base` | 0x4000, the first address the SDK lets a game allocate | where MusyX's ARAM starts, which `ARGetBaseAddress` gave the layer: a multiple of 32, with the layer's 1280-byte zero buffer there |
+| `flags` | none | `SL_MUSYX_STREAMS_CONSOLE_ORDER`: the game fills its 16-bit PCM streams with the console's bytes, as a disc holds them |
+
+A stream's samples are the game's own. Its update callback writes them into the stream's buffer in main memory, which
+`sndStreamAllocEx` took, and the layer copies them to ARAM as they are. A game's code that writes them as 16-bit
+values, a decoder's output, writes them in the host's byte order, so the kit plays a 16-bit PCM stream in the host's
+order. A game that fills its streams with the console's bytes, read from a disc as they are, sets
+`SL_MUSYX_STREAMS_CONSOLE_ORDER`. ADPCM streams and every sample the synthesizer plays are bytes, in the console's
+order either way. The kit knows a stream's voice as MusyX starts one, with no sample (id 0xFFFF) at a stream buffer.
 
 `sl_musyx_shutdown` stops what `hwInit` started. `sl_musyx_get_stats` counts what the kit does not play: voices on a
 studio that is not heard, studio inputs, the interaural delay, the voices the DSP's cycle budget dropped, aux callbacks

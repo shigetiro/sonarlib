@@ -395,7 +395,8 @@ gives what the layer gave the DSP to core voices and buses:
   callback runs only on 160-sample frames: under the Liberty tier, or with frames of another size, it does not run,
   its bus returns nothing, and `sl_musyx_stats.aux_skipped` counts the frame.
 - **ARAM.** Samples, stream buffers and the layer's zero buffer are in the ARAM the kit is given, which the Dolphin SDK
-  kit's can be, so that one memory holds MusyX's and the game's.
+  kit's can be, so that one memory holds MusyX's and the game's. A 16-bit PCM stream plays in the host's byte order,
+  as the game's code wrote it, unless the port sets `SL_MUSYX_STREAMS_CONSOLE_ORDER`.
 
 The kit does not play the interaural delay, MusyX's HRTF path, a studio other than the heard one, or a studio's
 inputs. `sl_musyx_get_stats` counts the voices that asked for the delay, the voices of unheard studios and the inputs

@@ -602,3 +602,67 @@ TEST_CASE("with audio the port started, hwInit uses it; the voice's level comes 
     CHECK_EQ(sl_audio_step(1), SL_OK);
     sl_audio_shutdown();
 }
+
+namespace {
+
+// Plays a looping 16-bit PCM stream as MusyX's streamHandle starts one, on audio the case started: a stream buffer
+// filled through hwFlushStream from the game's buffer of `value` as its code wrote it, the voice started with no
+// sample at the buffer. Returns the left channel's level in the last frame, or -1 when a step failed.
+float stream_level(uint32_t flags, int16_t value) {
+    g_captured = Captured{};
+    sl_musyx_desc desc{};
+    desc.flags = flags;
+    if (sl_musyx_init(&desc) != SL_OK)
+        return -1.0f;
+    sl_audio_desc audio{};
+    audio.sink = SL_AUDIO_SINK_NULL;
+    audio.pacing = SL_AUDIO_PACE_MANUAL;
+    audio.console_rate = kConsoleRate;
+    audio.frame_samples = kFrame;
+    audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+    audio.capture_fn = on_capture;
+    if (sl_audio_init(&audio) != SL_OK)
+        return -1.0f;
+    uint32_t frq = 0;
+    float level = -1.0f;
+    if (hwInit(&frq, 16, 2, 0) == 0) {
+        hwInitSampleMem(0, 1u << 20);
+        const uint32_t n = 4000;
+        std::vector<int16_t> buffer(n, value);
+        const uint8_t id = hwInitStream(n * 2);
+        hwFlushStream(reinterpret_cast<uint8_t*>(buffer.data()), 0, n * 2, id, nullptr, 0);
+        sl_musyx_sample_info info{};
+        info.addr = reinterpret_cast<void*>(hwGetStreamPlayBuffer(id));
+        info.length = n;
+        info.loop = 0;
+        info.loop_length = n;
+        info.comp_type = 2;
+        sndActive = 1;
+        hwInitSamplePlayback(0, 0xFFFF, &info, 1, -1, 0, 1, 1);
+        hwStart(0, 0);
+        hwSetVolume(0, 0, 1.0f, 0x400000, 0, 0.0f, 0.0f);
+        hwSetPitch(0, 0x1000);
+        if (sl_audio_step(6) == SL_OK && g_captured.left.size() == 6u * kFrame)
+            level = g_captured.left.back();
+    }
+    sl_musyx_shutdown();
+    sl_audio_shutdown();
+    return level;
+}
+
+} // namespace
+
+TEST_CASE("a 16-bit PCM stream plays the game's values in the host's order, or the console's when the port says so") {
+    Library library;
+    REQUIRE(library.started);
+
+    // 8000 is 0x1F40; read in the console's order, the host's bytes are 0x401F, 16415.
+    const float host = stream_level(0, 8000);
+    CHECK_NEAR(host, kCenter, kCenter * 0.01);
+    const float console = stream_level(SL_MUSYX_STREAMS_CONSOLE_ORDER, 8000);
+    CHECK_NEAR(console, kCenter * 16415.0 / 8000.0, kCenter * 0.01);
+
+    sl_musyx_desc unknown{};
+    unknown.flags = 0x2u;
+    CHECK_EQ(sl_musyx_init(&unknown), SL_ERROR_INVALID_ARGUMENT);
+}

@@ -191,6 +191,11 @@ void hwInitSamplePlayback(s32 v, u16 smpID, SAMPLE_INFO* newsmp, u32 set_defadsr
     dspVoice[v].flags = 0;
     dspVoice[v].smp_id = smpID;
     dspVoice[v].smp_info = *newsmp;
+    /* MusyX starts a stream's voice with no sample (id 0xFFFF) at its stream buffer, which hwFlushStream filled
+       from the game's buffer as it was: a 16-bit PCM stream's samples, its code's values, are in the host's order. */
+    dspVoice[v].host_order = smpID == 0xFFFFu && newsmp->comp_type == 2 &&
+                             (sl_mx_flags & SL_MUSYX_STREAMS_CONSOLE_ORDER) == 0 &&
+                             sl_mx_aram_is_stream((u32)(uaddr)newsmp->addr);
     if (set_defadsr != 0) {
         dspVoice[v].adsr.mode = 0;
         dspVoice[v].adsr.data.linear.a_time = 0;

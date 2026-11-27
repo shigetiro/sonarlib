@@ -350,6 +350,17 @@ void aramFreeStreamBuffer(u8 id) {
     aramFreeStreamBuffers = fSb;
 }
 
+int sl_mx_aram_is_stream(u32 addr) {
+    u32 i;
+    /* By the entries, not the lists, which the original's bugs can leave looped. An entry keeps its address from
+       its first allocation; none is at 0, below the base. */
+    for (i = 0; i < 64; ++i) {
+        if (aramStreamBuffers[i].aram != 0 && aramStreamBuffers[i].aram == addr)
+            return 1;
+    }
+    return 0;
+}
+
 void sl_mx_aram_shutdown(void) {
     if (transfer_irq.id != 0 && sl_os_is_started())
         sl_os_irq_destroy(transfer_irq);

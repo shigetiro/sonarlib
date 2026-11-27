@@ -200,7 +200,8 @@ Snaps (`sl_xform_snap`, `sl_owner_snap`, `sl_view_snap` for a camera cut, `sl_fr
 
 `sl_frame_draw(frame, view, &desc)` draws a range of a mesh in a material:
 
-- **Transforms.** One for a rigid mesh; one for each joint of a mesh with joints, whose vertices name their joint.
+- **Transforms.** One for a rigid mesh; one for each joint of a mesh with joints, whose vertices name their joint,
+  or with weights too their joints, up to four, and how much of each.
 - **Textures.** Up to `SL_DRAW_MAX_TEXTURES` bindings, each a texture and an `sl_sampler_desc`. An empty slot reads as
   white in a combiner.
 - **Color.** Without a combiner the fragment is the vertex color times `color`, times texture 0 where the draw binds
@@ -281,8 +282,25 @@ sl_mesh mesh = sl_mesh_create(&md);
 
 The semantics are GX's: a position, a normal, colors 0 and 1, texture coordinates 0 to 7, a binormal, a tangent, and
 joints (`SL_VERTEX_JOINTS`, `SL_VERTEX_UINT8X4`, the first byte naming the vertex's transform) for a skinned triangle
-mesh. Weights are accepted and ignored. Primitives are triangles, lines and points; lines and points are one pixel of
-the main target wide at any render scale. A port that draws GX's line widths draws them as triangles.
+mesh. Primitives are triangles, lines and points; lines and points are one pixel of the main target wide at any
+render scale. A port that draws GX's line widths draws them as triangles.
+
+A skinned mesh with weights too (`SL_VERTEX_WEIGHTS`, `FLOAT1` to `FLOAT4` or `UNORM8X4`, a weight the format lacks
+0) blends each vertex from up to four of the draw's transforms, as a game's skinning code blends the results of
+each bone's matrix rather than the matrices, Ninja's weighted chunks among them:
+
+- its world position is Σ wᵢ·(T(jᵢ)·p), joints x to w in order, summed from 0;
+- its normal, binormal and tangent are Σ wᵢ·(N(jᵢ)·v), by the joints' normal matrices, not normalized: lighting
+  normalizes them, as for a rigid draw;
+- with motion vectors, its last position is the same sum by the last present's transforms.
+
+Each multiply and add is its own operation, never fused. The weights are used as given, of any sign and not
+normalized; all zero puts the vertex at the origin. A joint whose weight is 0 adds nothing and is not checked: a
+draw needs more transforms than the highest joint of a nonzero weight, or the sink counts a problem and skips it.
+More than four joints a vertex is the kit's to split or blend on the CPU. The GPU sink keeps the weights in a
+storage buffer of their own, read by the vertex's index, since the combiner's skinned shader already reads all 16
+vertex locations Vulkan guarantees; frame captures blend them the same way. Weights in another format, without
+joints, or on lines or points make the desc invalid.
 
 ### Textures
 

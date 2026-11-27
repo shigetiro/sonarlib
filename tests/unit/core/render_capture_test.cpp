@@ -10,6 +10,7 @@
 #include "sl_test.hpp"
 
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -401,6 +402,108 @@ TEST_CASE("a skinned, lit and generated draw captures as the same triangle baked
     sl_capture_difference diff = compare(a.get(), b.get(), 1);
     CHECK_EQ(diff.field, SL_CAPTURE_SAME);
     CHECK_EQ(diff.triangle, 0u);
+}
+
+TEST_CASE("a weighted draw captures each vertex as its joints' transforms of it, blended by its weights") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The view moves the world 8 back and the projection's rows give clip = (ex, ey, 1, -ez): a point (x, y, 0) in
+    // world space is at clip (x, y, 1, 8), and the view leaves normals as they are.
+    sl_view_desc vd{};
+    vd.camera.view = Mat34(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -8);
+    vd.camera.projection = Mat44(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0);
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    // Joint 0 moves by (4, 0, 0); joint 1 turns 90 degrees about z, (x, y, z) to (-y, x, z).
+    //   v0 (1, 0, 0), 0.25 of joint 0 and 0.75 of joint 1: 0.25 (5, 0, 0) + 0.75 (0, 1, 0) = (1.25, 0.75, 0); its
+    //      normal (0, 0, 1) by both is (0, 0, 1)
+    //   v1 (1, 1, 0), 1.5 of joint 1, 0 of joint 200 and -0.5 of joint 0: 1.5 (-1, 1, 0) - 0.5 (5, 1, 0) = (-4, 1, 0);
+    //      its normal (1, 0, 0): 1.5 (0, 1, 0) - 0.5 (1, 0, 0) = (-0.5, 1.5, 0), which the capture gives at unit length
+    //   v2, every weight 0: the origin, and no normal
+    struct Weighted {
+        float position[3];
+        float normal[3];
+        uint8_t joints[4];
+        float weights[4];
+    };
+    const Weighted vertices[3] = {{{1, 0, 0}, {0, 0, 1}, {0, 1, 0, 0}, {0.25f, 0.75f, 0.0f, 0.0f}},
+                                  {{1, 1, 0}, {1, 0, 0}, {1, 200, 0, 7}, {1.5f, 0.0f, -0.5f, 0.0f}},
+                                  {{1, 1, 0}, {1, 0, 0}, {1, 1, 0, 0}, {0.0f, 0.0f, 0.0f, 0.0f}}};
+    sl_vertex_attribute attributes[4] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                         {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12},
+                                         {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 24},
+                                         {SL_VERTEX_WEIGHTS, SL_VERTEX_FLOAT4, 28}};
+    sl_mesh_desc md{};
+    md.vertex_count = 3;
+    md.vertex_stride = sizeof(Weighted);
+    md.attributes = attributes;
+    md.attribute_count = 4;
+    md.vertices = vertices;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    // The same with UNORM8X4 weights, 64 and 191 of 255, over joints 0 and 1.
+    struct Bytes {
+        float position[3];
+        uint8_t joints[4];
+        uint8_t weights[4];
+    };
+    const Bytes byte_vertices[3] = {{{1, 0, 0}, {0, 1, 0, 0}, {64, 191, 0, 0}},
+                                    {{0, 1, 0}, {0, 1, 0, 0}, {64, 191, 0, 0}},
+                                    {{0, 0, 0}, {0, 1, 0, 0}, {64, 191, 0, 0}}};
+    const sl_vertex_attribute byte_attributes[3] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                    {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12},
+                                                    {SL_VERTEX_WEIGHTS, SL_VERTEX_UNORM8X4, 16}};
+    sl_mesh_desc bd = md;
+    bd.vertex_stride = sizeof(Bytes);
+    bd.attributes = byte_attributes;
+    bd.attribute_count = 3;
+    bd.vertices = byte_vertices;
+    const sl_mesh byte_mesh = sl_mesh_create(&bd);
+    REQUIRE(byte_mesh.id != 0);
+    const sl_material material = plain_material();
+    REQUIRE(material.id != 0);
+
+    const auto capture = [&](sl_mesh drawn, uint32_t joint_count) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 joint0(1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0), joint1(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0);
+        const sl_xform joints[2] = {sl_xform_set(f, 0, &joint0, 0), sl_xform_set(f, 0, &joint1, 0)};
+        sl_draw_desc d = draw_desc(drawn, material, joints);
+        d.xform_count = joint_count;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_capture_take();
+    };
+    {
+        const Capture a(capture(mesh, 2));
+        REQUIRE(a.get());
+        REQUIRE_EQ(a->triangle_count, 1u);
+        CHECK_EQ(a->skipped, 0u);
+        const sl_capture_triangle& t = a->triangles[0];
+        const float clip[3][4] = {{1.25f, 0.75f, 1, 8}, {-4, 1, 1, 8}, {0, 0, 1, 8}};
+        const float length = std::sqrt(2.5f);
+        const float normal[3][3] = {{0, 0, 1}, {-0.5f / length, 1.5f / length, 0}, {0, 0, 0}};
+        for (uint32_t v = 0; v < 3; ++v) {
+            for (int k = 0; k < 4; ++k)
+                CHECK_NEAR(t.v[v].clip[k], clip[v][k], 1e-5f);
+            for (int k = 0; k < 3; ++k)
+                CHECK_NEAR(t.v[v].normal[k], normal[v][k], 1e-5f);
+        }
+    }
+    {
+        const Capture b(capture(byte_mesh, 2));
+        REQUIRE(b.get());
+        REQUIRE_EQ(b->triangle_count, 1u);
+        const sl_capture_triangle& t = b->triangles[0];
+        const float w0 = 64.0f / 255.0f, w1 = 191.0f / 255.0f;
+        // (1, 0, 0) to (5, 0, 0) and (0, 1, 0); (0, 1, 0) to (4, 1, 0) and (-1, 0, 0); (0, 0, 0) to (4, 0, 0) and
+        // the origin.
+        const float x[3] = {5 * w0, 4 * w0 - w1, 4 * w0}, y[3] = {w1, w0, 0};
+        for (uint32_t v = 0; v < 3; ++v) {
+            CHECK_NEAR(t.v[v].clip[0], x[v], 1e-5f);
+            CHECK_NEAR(t.v[v].clip[1], y[v], 1e-5f);
+        }
+    }
 }
 
 TEST_CASE("captures name their first difference by field, triangle, vertex and index") {

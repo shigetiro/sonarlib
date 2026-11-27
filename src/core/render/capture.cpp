@@ -160,6 +160,8 @@ struct DrawEval {
     Attribute position, colors[2], uvs[8], normal, binormal, tangent;
     bool skinned = false;
     uint32_t joints_offset = 0;
+    bool weighted = false; // a skinned draw's mesh has weights
+    uint32_t weights_format = 0, weights_offset = 0;
     Mat34 view;            // view from world
     Mat44 clip_from_world; // the view's projection times its camera's view
     Mat44 clip_from_model; // a rigid draw's: times its first transform
@@ -312,7 +314,30 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
     // space values lighting and emboss read.
     Vec3 position, normal, binormal, tangent, eye_position, eye_normal, eye_tangent, eye_binormal;
     Vec4 clip;
-    if (e.skinned) {
+    if (e.skinned && e.weighted) {
+        // The sum, joint x to w, of each joint of nonzero weight's transform of the vertex times its weight, as
+        // mesh.hlsli's MESH_WEIGHTS sums it. A joint past the draw's transforms, which the sink's checks refuse, is
+        // the identity.
+        float w[4] = {};
+        if (vertex)
+            vertex_weights(vertex + e.weights_offset, e.weights_format, w);
+        for (uint32_t i = 0; i < 4; ++i) {
+            if (w[i] == 0.0f)
+                continue;
+            const uint32_t joint = vertex[e.joints_offset + i];
+            const uint32_t id = joint < d.xform_count ? d.xforms[joint].id : 0u;
+            const Mat34 world = xform_world(f, id), world_normal = xform_normal(f, id);
+            position += transform_point(world, model_position) * w[i];
+            normal += transform_vector(world_normal, model_normal) * w[i];
+            binormal += transform_vector(world_normal, model_binormal) * w[i];
+            tangent += transform_vector(world_normal, model_tangent) * w[i];
+        }
+        clip = transform(e.clip_from_world, Vec4{position, 1.0f});
+        eye_position = transform_point(e.view, position);
+        eye_normal = transform_vector(e.view, normal);
+        eye_tangent = transform_vector(e.view, tangent);
+        eye_binormal = transform_vector(e.view, binormal);
+    } else if (e.skinned) {
         // The transform its joint names; a joint past the draw's transforms, which the sink's checks refuse, is
         // the identity.
         const uint32_t joint = vertex ? vertex[e.joints_offset] : 0u;
@@ -443,6 +468,11 @@ bool prepare_draw(const Frame& f, const Resources& resources, uint32_t i, DrawEv
     if (const sl_vertex_attribute* joints = find_attribute(e.source, SL_VERTEX_JOINTS)) {
         e.skinned = true;
         e.joints_offset = joints->offset;
+        if (const sl_vertex_attribute* weights = find_attribute(e.source, SL_VERTEX_WEIGHTS)) {
+            e.weighted = true;
+            e.weights_format = raw(weights->format);
+            e.weights_offset = weights->offset;
+        }
     }
 
     // The current frame's matrices, as gpu_sink.cpp's draw_view sets them up.

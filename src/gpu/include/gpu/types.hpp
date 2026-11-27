@@ -95,6 +95,10 @@ struct Caps {
     bool compute;           // compute pipelines and passes
     // A thread may query fences (`signaled`) while another submits: the query takes no lock a submit takes.
     bool query_beside_submit;
+    // An indexed draw's vertex index in a vertex shader counts its base vertex (Vulkan's vertexOffset, Metal's
+    // baseVertex); false: it counts from 0 (D3D12's BaseVertexLocation). A non-indexed draw's counts its first vertex
+    // either way.
+    bool vertex_index_counts_base;
     // The renderer's features (feature_*) this backend was written to carry; a new backend declares 0 until each is
     // proven on it. The GPU sink keeps those whose parts it then makes.
     uint32_t render_features;

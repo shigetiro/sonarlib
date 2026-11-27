@@ -46,9 +46,19 @@ change is listed with what callers have to do.
   streams, the host's unless `SL_MUSYX_STREAMS_CONSOLE_ORDER` says the console's; `sl_musyx_get_stats` counts what it
   does not play, and `sonar/kit/musyx/layout_check.h` checks a port's MusyX headers. The original layer's bugs, which
   it keeps or changes, are listed in [Kits and formats](docs/kits-and-formats.md#musyx).
+- Weighted skinning: a triangle mesh with joints and weights (`SL_VERTEX_WEIGHTS`, `FLOAT1` to `FLOAT4` or
+  `UNORM8X4`) draws each vertex as the sum of its weights times its position, normal, binormal and tangent taken
+  by up to four of the draw's transforms, on the GPU sink, in frame captures, with motion vectors and through
+  specialized shaders. Weights are used as given; a joint of weight 0 adds nothing and is not checked. A mesh with
+  joints and no weights draws as before, by joint x, through the same shaders. Pipeline lists keep their version:
+  a weighted pipeline is marked at a byte that old lists hold as 0.
 
 ### Changed
 
+- `SL_VERTEX_WEIGHTS` in a format other than `FLOAT1` to `FLOAT4` or `UNORM8X4`, without `SL_VERTEX_JOINTS`, or on
+  lines or points makes an `sl_mesh_desc` invalid; before, weights were accepted in any form and ignored. A caller
+  with such a desc drops the weights or gives them in one of those formats. Valid weights, ignored before, now
+  blend the vertex: a caller that gave weights it did not mean drops them.
 - A voice's `loop` may lie after its `end`, anywhere in the data, as a console sample's may when it loops into a
   buffer of its own placed after it, such as MusyX's virtual samples: `sl_voice_set_source` and `sl_voice_set_loop`
   refuse only a loop past the data. The voice reads on from such a loop until an end moved after it, or stops at the

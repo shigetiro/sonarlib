@@ -314,6 +314,9 @@ class SdlDevice final : public Device {
         // SDL 3.4 queries a fence without a lock on each backend: vkGetFenceStatus, the Direct3D 12 fence's
         // completed value, the Metal command buffer's status. Its waits do lock: Direct3D 12's while it waits,
         // Vulkan's once the fence signals.
+        // D3D12's SV_VertexID leaves out an indexed draw's BaseVertexLocation; Vulkan's and Metal's include it.
+        // Untested on D3D12 and Metal.
+        caps_.vertex_index_counts_base = std::strcmp(caps_.driver, "direct3d12") != 0;
         caps_.query_beside_submit = std::strcmp(caps_.driver, "vulkan") == 0 ||
                                     std::strcmp(caps_.driver, "direct3d12") == 0 ||
                                     std::strcmp(caps_.driver, "metal") == 0;

@@ -72,6 +72,9 @@ struct ShaderVariant {
     uint32_t inputs;        // combiner_inputs(): the varyings the fragment reads; projections at bits 10-17
     uint8_t combiner;       // a CombinerShader: plain, early or writes_depth
     bool motion, depth_color, particles, skinned, blended;
+    // A skinned variant's mesh has weights: each vertex blended from its four joints (mesh.hlsli, MESH_WEIGHTS), its
+    // weights at vertex storage slot 3, or 4 with motion.
+    bool weighted;
     bool points;    // a point list's, whose vertex writes its point size
     bool gradients; // every read by its gradients: a draw whose textures' biases pass ±2 (gpu_sink.cpp)
     // The combiner, fog and alpha test in floats from 0 to 1 where floats_fit() takes the record; GX's 8-bit steps
@@ -110,9 +113,9 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned, blended, points, gradients and floats, then cover where it is not
-// cover_none, or where lighting, made_normals, caster or shadows is not 0, and then lighting and made_normals where
-// one of the four is not 0, and then caster and shadows where one of those is not 0.
+// combiner, motion, depth_color, particles, skinned (2 where weighted), blended, points, gradients and floats, then
+// cover where it is not cover_none, or where lighting, made_normals, caster or shadows is not 0, and then lighting and
+// made_normals where one of the four is not 0, and then caster and shadows where one of those is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

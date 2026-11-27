@@ -156,12 +156,15 @@ struct PipelineKey {
     uint16_t normal_offset = 0;
     uint16_t binormal_offset = 0;
     uint16_t tangent_offset = 0;
-    // The joints' offset, for a triangle mesh with joints, whose shader reads x of them at vertex location 15.
+    // The joints' offset, for a triangle mesh with joints, whose shader reads x of them at vertex location 15, or
+    // all four with weights.
     uint16_t joints_offset = no_joints;
     // A shadow receiver's level, 1 to 3, whose fragment program reads the shadow maps: a specialized key lit at each
     // pixel, of the main target; 0: none.
     uint8_t shadows = 0;
-    uint8_t spare = 0;
+    // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
+    // (MeshMirror::weights) and blends its joints by them. Serialized where lists before it held 0.
+    uint8_t weights = 0;
     // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline.
     // The pipeline list holds both kinds.
     uint16_t specialization = 0;
@@ -266,7 +269,7 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     sl_store_le16(out + 56, key.tangent_offset);
     sl_store_le16(out + 58, key.joints_offset);
     out[60] = key.shadows;
-    out[61] = key.spare;
+    out[61] = key.weights;
 }
 
 // False for a key no mesh and material could make, which a damaged or foreign list may hold.
@@ -301,7 +304,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     key.tangent_offset = sl_load_le16(in + 56);
     key.joints_offset = sl_load_le16(in + 58);
     key.shadows = in[60];
-    key.spare = in[61];
+    key.weights = in[61];
     const sl_blend_equation& e = key.equation;
     const bool equation =
         key.blend == SL_BLEND_CUSTOM
@@ -348,7 +351,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
                                     key.depth == 0 && key.writes == 0));
-    extras = extras && key.shadows <= 3 && key.spare == 0 &&
+    // Weights blend joints.
+    extras = extras && key.weights <= 1 && (key.weights == 0 || key.joints_offset != no_joints);
+    extras = extras && key.shadows <= 3 &&
              (key.shadows == 0 ||
               (key.target == 0 && (key.combiner & combiner_pixel_lit) && key.primitive != SL_PRIMITIVE_PARTICLES));
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
@@ -492,11 +497,24 @@ struct MeshMirror {
     // A retained mesh's made normals (sl_render_set_lighting's SL_LIGHTING_MADE_NORMALS): its vertex buffer's
     // companion, three floats a vertex from 0, so the base vertex finds them too; null when it has none.
     gpu::Buffer* normals = nullptr;
+    // A retained mesh's weights (PipelineKey::weights), four floats a vertex from its first entry, first_weight, in
+    // a storage buffer of weights shared with other meshes; null when it has none.
+    gpu::Buffer* weights = nullptr;
+    uint32_t first_weight = 0;
     // Game thread: a retained mesh's shared buffers and its ranges' sizes in bytes, given back when it is destroyed.
     SharedBuffer* vertex_block = nullptr;
     SharedBuffer* index_block = nullptr;
-    uint32_t vertex_bytes = 0, index_bytes = 0;
+    SharedBuffer* weights_block = nullptr;
+    uint32_t vertex_bytes = 0, index_bytes = 0, weights_bytes = 0;
 };
+
+// What a pool's shared buffers hold.
+enum class PoolKind : uint8_t {
+    vertices, // of one stride
+    indices,  // of one size
+    weights,  // meshes' weights (MeshMirror::weights), a storage buffer
+};
+constexpr uint32_t weight_bytes = 4 * sizeof(float); // one vertex's weights in a weights buffer
 
 // A device buffer retained meshes share, at ranges of their own. Never moved or made again while a mesh is in it: the
 // presenter binds it while the game thread creates meshes. Game thread.
@@ -511,10 +529,10 @@ struct SharedBuffer {
     explicit SharedBuffer(uint32_t capacity) : ranges(capacity) {}
 };
 
-// The shared buffers of one vertex stride, or of one index size, oldest first. Game thread.
+// The shared buffers of one vertex stride, of one index size, or of weights, oldest first. Game thread.
 struct SharedPool {
-    bool index = false;
-    uint32_t key = 0; // the stride, or the index size in bytes
+    PoolKind kind = PoolKind::vertices;
+    uint32_t key = 0; // the stride, or the index size in bytes; 0 for weights
     Vector<SharedBuffer*> buffers;
 };
 
@@ -1173,6 +1191,17 @@ enum ShaderId : uint32_t {
     vs_mesh_uv_skin_motion,
     vs_mesh_color_uv_skin_motion,
     vs_mesh_combiner_skin_motion,
+    // The same for meshes with joints and weights (MESH_WEIGHTS), in the same order.
+    vs_mesh_skin_weights,
+    vs_mesh_color_skin_weights,
+    vs_mesh_uv_skin_weights,
+    vs_mesh_color_uv_skin_weights,
+    vs_mesh_combiner_skin_weights,
+    vs_mesh_skin_weights_motion,
+    vs_mesh_color_skin_weights_motion,
+    vs_mesh_uv_skin_weights_motion,
+    vs_mesh_color_uv_skin_weights_motion,
+    vs_mesh_combiner_skin_weights_motion,
     // Particle sets' (particles.hlsli): plain and for a combiner, without motion vectors, then with them.
     vs_particles,
     vs_particles_combiner,
@@ -1218,6 +1247,7 @@ enum ShaderId : uint32_t {
 constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
 constexpr uint32_t blend_vertex = vs_mesh_blend - vs_mesh;
 constexpr uint32_t skin_motion_vertex = vs_mesh_skin_motion - vs_mesh_skin;
+constexpr uint32_t weights_vertex = vs_mesh_skin_weights - vs_mesh_skin;
 constexpr uint32_t particle_motion_vertex = vs_particles_motion - vs_particles;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
@@ -1271,6 +1301,16 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_uv_skin_motion.vert",
                                                     "mesh_color_uv_skin_motion.vert",
                                                     "mesh_combiner_skin_motion.vert",
+                                                    "mesh_skin_weights.vert",
+                                                    "mesh_color_skin_weights.vert",
+                                                    "mesh_uv_skin_weights.vert",
+                                                    "mesh_color_uv_skin_weights.vert",
+                                                    "mesh_combiner_skin_weights.vert",
+                                                    "mesh_skin_weights_motion.vert",
+                                                    "mesh_color_skin_weights_motion.vert",
+                                                    "mesh_uv_skin_weights_motion.vert",
+                                                    "mesh_color_uv_skin_weights_motion.vert",
+                                                    "mesh_combiner_skin_weights_motion.vert",
                                                     "particles.vert",
                                                     "particles_combiner.vert",
                                                     "particles_motion.vert",
@@ -1519,10 +1559,15 @@ gpu::Backend backend(uint32_t b) {
 }
 
 const sl_vertex_attribute* find_attribute(const Mesh& mesh, sl_vertex_semantic semantic) {
-    for (uint32_t i = 0; i < mesh.attribute_count; ++i)
-        if (mesh.attributes[i].semantic == semantic)
-            return &mesh.attributes[i];
-    return nullptr;
+    return mesh_attribute(mesh.attributes, mesh.attribute_count, semantic);
+}
+
+// A mesh with weights' weights, four floats a vertex (vertex_weights), for its range of a weights buffer.
+void mesh_weights(const Mesh& mesh, const uint8_t* vertices, float* out) {
+    const sl_vertex_attribute& a = *find_attribute(mesh, SL_VERTEX_WEIGHTS);
+    for (uint32_t v = 0; v < mesh.vertex_count; ++v)
+        vertex_weights(vertices + size_t{v} * mesh.vertex_stride + a.offset, static_cast<uint32_t>(a.format),
+                       out + size_t{v} * 4);
 }
 
 // A mesh's layout as its mirror keeps it, with its elements and index size; what keeps it from being drawn, or
@@ -1584,10 +1629,21 @@ const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
     vector(SL_VERTEX_NORMAL, m.layout.normal_format, m.layout.normal_offset);
     vector(SL_VERTEX_BINORMAL, m.layout.binormal_format, m.layout.binormal_offset);
     vector(SL_VERTEX_TANGENT, m.layout.tangent_format, m.layout.tangent_offset);
-    // Joints, which only a triangle mesh has (sl_mesh_create), name each vertex's transform.
-    if (const sl_vertex_attribute* joints = find_attribute(mesh, SL_VERTEX_JOINTS))
+    // Joints, which only a triangle mesh has (sl_mesh_create), name each vertex's transform, or with weights, which
+    // only a mesh with joints has, the transforms it blends.
+    if (const sl_vertex_attribute* joints = find_attribute(mesh, SL_VERTEX_JOINTS)) {
         m.layout.joints_offset = static_cast<uint16_t>(joints->offset);
+        m.layout.weights = find_attribute(mesh, SL_VERTEX_WEIGHTS) ? 1 : 0;
+    }
     return nullptr;
+}
+
+// A weighted mesh's word ahead of its draws' handles in the refs (GpuSink::SkinRefs): its first weight's entry less
+// the vertex index its first vertex has, so that the shader's vertex index plus it is the vertex's entry. A
+// retained mesh is drawn at its base vertex, which a non-indexed draw's vertex index counts, and an indexed one's
+// where the device's counts it (gpu::Caps::vertex_index_counts_base). Wraps as the shader's sum does.
+uint32_t weights_place(const MeshMirror& m, bool counts_base) {
+    return m.first_weight - (m.indices && !counts_base ? 0u : m.base_vertex);
 }
 
 gpu::AddressMode address_mode(uint32_t wrap) {
@@ -2233,13 +2289,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const auto* vertices = static_cast<const uint8_t*>(r.previous_frame_meshes[i].vertices);
         return {s.data, static_cast<uint32_t>(vertices - layer_previous_->mesh_data.data())};
     }
-    // Stages a retained mesh's vertices and indices for the copies to its ranges, zeros after them, and its made
-    // normals, when it has them, for the copy to its vertices' place in their companion. Game thread.
+    // Stages a retained mesh's vertices and indices for the copies to its ranges, zeros after them, its made
+    // normals, when it has them, for the copy to its vertices' place in their companion, and its weights, when it has
+    // them, for the copy to its range of weights, zeros where weights is empty. Game thread.
     bool stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                    uint32_t index_bytes, const Vector<float>& normals);
+                    uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights);
     // A range of size bytes at a multiple of align in one of the pool's shared buffers, adding one when none has
     // room. Null when no buffer can be made. Game thread.
-    SharedBuffer* place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
+    SharedBuffer* place(PoolKind kind, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
     // Gives back a range placed in block, free once the presents that could draw it have completed, and releases the
     // block when it is left with no mesh and is not its pool's only one. Game thread.
     void give_back(SharedBuffer* block, uint32_t offset, uint32_t size);
@@ -2863,7 +2920,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     MeshMirror no_mesh_;
     std::atomic<bool> frame_mesh_logged_{false};
     // The handle ids of each skinned draw's transforms, by the frame's slot, draw d's from starts[d]: copied by
-    // prepare to the slot's buffer, which grows to hold them. A skinned draw is one of a mesh with joints.
+    // prepare to the slot's buffer, which grows to hold them. A skinned draw is one of a mesh with joints. A weighted
+    // one's, of a mesh with weights too, follow its weights' place (weights_place), at starts[d] - 1.
     struct SkinRefs {
         Vector<uint32_t> starts; // by draw
         uint32_t count = 0;      // of handle ids; 0 when the frame has no skinned draw or they could not be copied
@@ -3487,10 +3545,20 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     uint32_t vertex_offset = 0, index_offset = 0;
     if (vertex_bytes + index_bytes <= UINT32_MAX - 7) {
         made.vertex_bytes = round4(vertex_bytes);
-        made.vertex_block = place(false, stride, made.vertex_bytes, std::lcm(stride, 4u), vertex_offset);
+        made.vertex_block = place(PoolKind::vertices, stride, made.vertex_bytes, std::lcm(stride, 4u), vertex_offset);
         if (made.vertex_block && index_bytes) {
             made.index_bytes = round4(index_bytes);
-            made.index_block = place(true, index_size, made.index_bytes, 4, index_offset);
+            made.index_block = place(PoolKind::indices, index_size, made.index_bytes, 4, index_offset);
+        }
+    }
+    // A mesh with weights: four floats a vertex in the weights buffers, entry by entry, as mesh.hlsli reads them.
+    uint32_t weights_offset = 0;
+    if (made.layout.weights && made.vertex_block && uint64_t{mesh.vertex_count} * weight_bytes <= UINT32_MAX - 7) {
+        made.weights_bytes = mesh.vertex_count * weight_bytes;
+        made.weights_block = place(PoolKind::weights, 0, made.weights_bytes, weight_bytes, weights_offset);
+        if (made.weights_block) {
+            made.weights = made.weights_block->buffer;
+            made.first_weight = weights_offset / weight_bytes;
         }
     }
     if (made.vertex_block) {
@@ -3514,12 +3582,17 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         if (!made.normals)
             normals.reset();
     }
-    if (!made.vertex_block || (index_bytes && !made.index_block) ||
+    Vector<float> weights;
+    if (made.weights && vertices && weights.resize(size_t{mesh.vertex_count} * 4))
+        mesh_weights(mesh, static_cast<const uint8_t*>(vertices), weights.data());
+    if (!made.vertex_block || (index_bytes && !made.index_block) || (made.layout.weights && !made.weights) ||
+        (made.weights && vertices && weights.empty()) ||
         !stage_mesh(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes),
-                    normals)) {
+                    normals, weights)) {
         SL_WARN("render", "mesh \"%s\" could not be copied to the GPU: it is not drawn", mesh.name);
         give_back(made.vertex_block, vertex_offset, made.vertex_bytes);
         give_back(made.index_block, index_offset, made.index_bytes);
+        give_back(made.weights_block, weights_offset, made.weights_bytes);
         return;
     }
     if (made.normals)
@@ -3535,21 +3608,23 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     give_back(gone.vertex_block, gone.base_vertex * gone.layout.stride, gone.vertex_bytes);
     give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
               gone.index_bytes);
+    give_back(gone.weights_block, gone.first_weight * weight_bytes, gone.weights_bytes);
 }
 
-SharedBuffer* GpuSink::place(bool index, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset) {
+SharedBuffer* GpuSink::place(PoolKind kind, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset) {
     SharedPool* pool = nullptr;
     for (SharedPool& p : pools_)
-        if (p.index == index && p.key == key)
+        if (p.kind == kind && p.key == key)
             pool = &p;
     if (!pool) {
         SharedPool* added = pools_.emplace_back();
         if (!added)
             return nullptr;
         pool = added;
-        pool->index = index;
+        pool->kind = kind;
         pool->key = key;
     }
+    const bool index = kind == PoolKind::indices;
     const uint64_t completed = completed_.load(std::memory_order_acquire);
     for (SharedBuffer* b : pool->buffers) {
         offset = b->ranges.allocate(size, align, completed);
@@ -3558,8 +3633,8 @@ SharedBuffer* GpuSink::place(bool index, uint32_t key, uint32_t size, uint32_t a
             return b;
         }
     }
-    // None has room: a buffer of 1 MiB for vertices or 256 KiB for indices first, then twice the newest, up to
-    // 256 MiB, or the mesh's size when larger.
+    // None has room: a buffer of 1 MiB for vertices or weights or 256 KiB for indices first, then twice the newest,
+    // up to 256 MiB, or the mesh's size when larger.
     constexpr uint64_t largest = uint64_t{256} << 20;
     uint64_t capacity = index ? uint64_t{256} << 10 : uint64_t{1} << 20;
     if (!pool->buffers.empty())
@@ -3568,8 +3643,10 @@ SharedBuffer* GpuSink::place(bool index, uint32_t key, uint32_t size, uint32_t a
     SharedBuffer* b = mem_new<SharedBuffer>(static_cast<uint32_t>(capacity));
     if (!b)
         return nullptr;
-    b->buffer = device_->create_buffer({index ? gpu::buffer_index : gpu::buffer_vertex, static_cast<uint32_t>(capacity),
-                                        index ? "mesh indices" : "mesh vertices"});
+    static constexpr uint32_t usages[] = {gpu::buffer_vertex, gpu::buffer_index, gpu::buffer_graphics_storage};
+    static constexpr const char* names[] = {"mesh vertices", "mesh indices", "mesh weights"};
+    const auto k = static_cast<uint32_t>(kind);
+    b->buffer = device_->create_buffer({usages[k], static_cast<uint32_t>(capacity), names[k]});
     offset = b->buffer ? b->ranges.allocate(size, align, completed) : BufferRanges::none;
     if (offset == BufferRanges::none || !pool->buffers.push_back(b)) {
         device_->release(b->buffer);
@@ -3823,12 +3900,13 @@ bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& text
 }
 
 bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
-                         uint32_t index_bytes, const Vector<float>& normals) {
+                         uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights) {
     // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
     const auto normal_bytes = static_cast<uint32_t>(m.normals ? normals.size() * sizeof(float) : 0);
-    if (!grow_staged(uint64_t{m.vertex_bytes} + m.index_bytes + normal_bytes))
+    const uint32_t weights_bytes = m.weights ? m.weights_bytes : 0;
+    if (!grow_staged(uint64_t{m.vertex_bytes} + m.index_bytes + normal_bytes + weights_bytes))
         return false;
     uint8_t* bytes = staged_.bytes.data() + start;
     if (vertex_data)
@@ -3837,6 +3915,9 @@ bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t 
         std::memcpy(bytes + m.vertex_bytes, index_data, index_bytes);
     if (normal_bytes)
         std::memcpy(bytes + m.vertex_bytes + m.index_bytes, normals.data(), normal_bytes);
+    const uint32_t weights_from = m.vertex_bytes + m.index_bytes + normal_bytes;
+    if (weights_bytes && !weights.empty())
+        std::memcpy(bytes + weights_from, weights.data(), weights_bytes);
     const auto from = static_cast<uint32_t>(start);
     const uint32_t index_size = m.index_size == gpu::IndexSize::u32 ? 4 : 2;
     if (!staged_.copies.push_back(
@@ -3845,7 +3926,9 @@ bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t 
                                                  m.first_index * index_size, m.index_bytes})) ||
         (normal_bytes &&
          !staged_.copies.push_back({m.id, from + m.vertex_bytes + m.index_bytes, nullptr, m.normals, 0, 0, 0,
-                                    m.base_vertex * 3u * uint32_t{sizeof(float)}, normal_bytes}))) {
+                                    m.base_vertex * 3u * uint32_t{sizeof(float)}, normal_bytes})) ||
+        (weights_bytes && !staged_.copies.push_back({m.id, from + weights_from, nullptr, m.weights, 0, 0, 0,
+                                                     m.first_weight * weight_bytes, weights_bytes}))) {
         (void)staged_.copies.resize(copies);
         (void)staged_.bytes.resize(start);
         return false;
@@ -4451,6 +4534,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.cover = covers_ && main ? cover_kind(key) : cover_none;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
     v.skinned = key.joints_offset != no_joints;
+    v.weighted = key.weights != 0;
     v.blended = key.vertex_blend != 0;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
@@ -4773,6 +4857,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
         uint32_t bound_set = UINT32_MAX;
         bool storage = false;
+        gpu::Buffer* bound_weights = nullptr;
         for (uint32_t w = 0; w < views; ++w) {
             const sl_view_desc& view = frame.views[w];
             const ViewRecords& records = r.views[w];
@@ -4806,6 +4891,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, &r.data, 1);
                     storage_binds += 2;
                     storage = true;
+                }
+                // A weighted mesh's weights, after the skin buffers: a caster has no motion.
+                if (mesh.weights && mesh.weights != bound_weights && skins) {
+                    device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
+                    bound_weights = mesh.weights;
+                    ++storage_binds;
                 }
                 gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
                 uint32_t vertex_count = 2;
@@ -5074,7 +5165,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     const bool main = key.target == 0, layer = !main && !caster;
     const bool motion = motion_vectors_ && main, moves = motion && writes_motion(key);
     const bool depth_color = depth_colors_ && main;
-    const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0)
+    const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0) + (key.weights ? weights_vertex : 0)
                                 : (motion ? motion_vertex : 0) + (key.vertex_blend ? blend_vertex : 0),
                    fs = (motion ? motion_fragment : 0) + (depth_color ? depth_color_fragment : 0);
     gpu::GraphicsPipelineDesc d{};
@@ -5152,7 +5243,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
                                                                          key.position_offset};
     }
-    if (skinned) // the joints, of which the shader reads x
+    if (skinned) // the joints, of which the shader reads x, or all four with weights
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {15, 0, gpu::VertexFormat::ubyte4,
                                                                          key.joints_offset};
     if (key.primitive != SL_PRIMITIVE_PARTICLES) {
@@ -5828,10 +5919,11 @@ bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
     const auto skinned = [&](uint32_t d) {
         return frame.draw_ok[d] && mesh_mirror(frame, frame.draws[d].desc.mesh).layout.joints_offset != no_joints;
     };
+    const bool counts_base = device_->caps().vertex_index_counts_base;
     uint32_t count = 0;
     for (uint32_t d = 0; d < frame.draw_count; ++d)
         if (skinned(d))
-            count += frame.draws[d].desc.xform_count;
+            count += frame.draws[d].desc.xform_count + mesh_mirror(frame, frame.draws[d].desc.mesh).layout.weights;
     if (count == 0)
         return false;
     const char* problem = nullptr;
@@ -5860,6 +5952,9 @@ bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
             if (!skinned(d))
                 continue;
             const sl_draw_desc& draw = frame.draws[d].desc;
+            const MeshMirror& mesh = mesh_mirror(frame, draw.mesh);
+            if (mesh.layout.weights)
+                mapped[n++] = weights_place(mesh, counts_base);
             s.starts[d] = n;
             for (uint32_t r = 0; r < draw.xform_count; ++r)
                 mapped[n++] = draw.xforms[r].id;
@@ -8162,6 +8257,8 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         if ((m.indices == nullptr) != (n.indices == nullptr) ||
             (m.indices && (m.indices != n.indices || m.index_offset != n.index_offset || m.index_size != n.index_size)))
             return false;
+        if (m.weights != n.weights) // each call's place in them is in its refs
+            return false;
         if (x.has_samplers != y.has_samplers)
             return false;
         return !x.has_samplers || x.samplers == y.samplers ||
@@ -8357,6 +8454,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     uint32_t bound_vertex_count = 0; // 0: none, or a particle set's
     gpu::BufferBinding bound_indices = {};
     gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
+    gpu::Buffer* bound_weights = nullptr; // the weights buffer last bound, after the skin buffers
     // The samplers last bound, which pipeline binds keep: a call that would bind the same again skips it. Every real
     // binding is non-null, so zeroes mean nothing yet. A receiver's slots past its set's hold white, and the maps
     // follow at shadow_slot.
@@ -8392,6 +8490,12 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, reads,
                                           (lighting_ & SL_LIGHTING_ADDED) && added_.data ? 2 : 1);
             storage_binds += 2;
+        }
+        // A weighted mesh's weights, after the skin buffers (mesh.hlsli, MESH_WEIGHTS).
+        if (mesh.weights && mesh.weights != bound_weights && r.skins_ready && refs.count != 0) {
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, motion ? 4 : 3, &mesh.weights, 1);
+            bound_weights = mesh.weights;
+            ++storage_binds;
         }
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
         if (particles) {

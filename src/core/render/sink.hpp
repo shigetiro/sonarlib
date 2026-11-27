@@ -16,6 +16,7 @@
 #include <sonar/render.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace sonar::render {
 
@@ -34,6 +35,30 @@ inline uint32_t vertex_format_size(uint32_t format) {
     case SL_VERTEX_SNORM16X4: return 8;
     }
     return 0;
+}
+
+// Whether a format holds weights (SL_VERTEX_WEIGHTS): FLOAT1 to FLOAT4 or UNORM8X4.
+inline bool weights_format(uint32_t format) { return format <= SL_VERTEX_FLOAT4 || format == SL_VERTEX_UNORM8X4; }
+
+// A vertex's four weights from its weights attribute at `at`, of a weights format: UNORM8X4 as v / 255, and a weight
+// the format lacks 0.
+inline void vertex_weights(const uint8_t* at, uint32_t format, float out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (format == SL_VERTEX_UNORM8X4) {
+        for (uint32_t i = 0; i < 4; ++i)
+            out[i] = static_cast<float>(at[i]) / 255.0f;
+        return;
+    }
+    std::memcpy(out, at, size_t{format + 1} * sizeof(float));
+}
+
+// The attribute of a semantic in a mesh's attributes, the first if several: NULL without one.
+inline const sl_vertex_attribute* mesh_attribute(const sl_vertex_attribute* attributes, uint32_t count,
+                                                 sl_vertex_semantic semantic) {
+    for (uint32_t a = 0; a < count; ++a)
+        if (attributes[a].semantic == semantic)
+            return &attributes[a];
+    return nullptr;
 }
 
 // A mesh range's shape, as the scene's classes read it (classes.hpp): its local box's smallest side over its largest,
@@ -57,7 +82,8 @@ struct Mesh {
     uint32_t attribute_count = 0;
     sl_vertex_attribute attributes[SL_MESH_MAX_ATTRIBUTES] = {};
     char name[debug_name_max] = {};
-    // The highest joint its vertices name (SL_VERTEX_JOINTS' x): 0 without joints or with NULL vertices.
+    // The highest joint its vertices name: SL_VERTEX_JOINTS' x, or with weights each joint of nonzero weight; 0
+    // without joints or with NULL vertices.
     uint32_t highest_joint = 0;
     // With SL_RENDER_CAPTURE_FRAMES or while the scene's classes are wanted, its vertices, then its indices, as
     // sl_mesh_create read them, zero where they were NULL; empty otherwise. For captures and classes alone: sinks

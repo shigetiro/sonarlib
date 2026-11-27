@@ -38,8 +38,8 @@ typedef enum sl_vertex_semantic {
     SL_VERTEX_NORMAL = 1,     /**< the normal, which lighting and coordinate generators read */
     SL_VERTEX_COLOR = 2,      /**< color 0 */
     SL_VERTEX_TEXCOORD = 3,   /**< texture coordinates 0 */
-    SL_VERTEX_JOINTS = 4,     /**< UINT8X4: x is the vertex's joint, an index into the draw's transforms */
-    SL_VERTEX_WEIGHTS = 5,    /**< accepted and ignored */
+    SL_VERTEX_JOINTS = 4,     /**< UINT8X4: four indices into the draw's transforms; x alone without weights */
+    SL_VERTEX_WEIGHTS = 5,    /**< FLOAT1 to FLOAT4 or UNORM8X4: the joints' weights; needs joints */
     SL_VERTEX_COLOR1 = 6,     /**< color 1 */
     SL_VERTEX_TEXCOORD1 = 7,  /**< texture coordinates 1 */
     SL_VERTEX_TEXCOORD2 = 8,  /**< texture coordinates 2 */
@@ -96,8 +96,11 @@ typedef enum sl_primitive {
     texture to show). A combiner also reads color 1 and texture coordinates 1 to 7, in the same formats; the GPU sink
     ignores the other attributes. Lines and points are one pixel of the main target wide, at any render scale. A
     triangle mesh may have joints (SL_VERTEX_JOINTS, UINT8X4 alone): each vertex is then drawn by the transform its
-    joint names, x of the four, its position, normal, binormal and tangent taken to world space by it. Joints in another
-    format, or on lines or points, make the desc invalid. Weights are ignored. */
+    joint names, x of the four, its position, normal, binormal and tangent taken to world space by it. With weights
+    too (SL_VERTEX_WEIGHTS, FLOAT1 to FLOAT4 or UNORM8X4, a weight the format lacks 0), each vertex is the sum, joint
+    x to w in order, of its weight times its position, normal, binormal and tangent taken by that joint's transform:
+    weights as given, of any sign and not normalized, a joint of weight 0 adding nothing. Joints in another format, or
+    on lines or points, and weights in another format or without joints, make the desc invalid. */
 typedef struct sl_mesh_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_mesh_desc); /**< in C: SL_SIZE(sl_mesh_desc) */
     uint32_t vertex_count;                           /**< at least 1 */
@@ -275,7 +278,8 @@ typedef struct sl_sampler_desc {
 /** Creates a mesh. The zero handle when the module is stopped, desc is NULL, max_meshes are alive or awaiting
     destruction, memory runs out, or the desc is invalid: no vertices, a stride of 0, no attributes or more than
     SL_MESH_MAX_ATTRIBUTES, an unknown primitive or SL_PRIMITIVE_PARTICLES, an attribute of unknown meaning or format
-    or past the stride, joints not UINT8X4 or not on triangles, SL_INDEX_NONE with indices or an index count, another
+    or past the stride, joints not UINT8X4 or not on triangles, weights not FLOAT1 to FLOAT4 or UNORM8X4 or without
+    joints, SL_INDEX_NONE with indices or an index count, another
     index format with an index count of 0, an unknown index format, or an index past the vertices. Game thread. */
 SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
 /** Releases a mesh. Frames recorded after this call must not draw it. It is destroyed once no queued or presented

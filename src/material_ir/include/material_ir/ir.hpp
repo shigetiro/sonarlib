@@ -46,7 +46,8 @@ enum class Op : uint8_t {
     // Inputs and constants.
     attribute,    // → F, I or U ×n; vertex. Literals: location 0-15.
     varying,      // → F, I or U ×n; fragment. Literals: location 0-15, Interpolation.
-    vertex_index, // → U; vertex. Counts from the draw's first vertex.
+    vertex_index, // → U; vertex. The backend's: with the draw's first vertex, and an indexed one's base vertex where
+                  // gpu::Caps::vertex_index_counts_base.
     frag_coord,   // → F×4; fragment.
     constant,     // → B, I, U or F ×n. Literals: one bit pattern per component; B: 0 or 1.
     // Fetches.

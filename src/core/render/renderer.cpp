@@ -90,6 +90,7 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     if (desc.vertex_count == 0 || desc.vertex_stride == 0 || !desc.attributes || desc.attribute_count == 0 ||
         desc.attribute_count > SL_MESH_MAX_ATTRIBUTES || raw(desc.primitive) > SL_PRIMITIVE_POINTS)
         return false;
+    bool joints = false, weights = false;
     for (uint32_t i = 0; i < desc.attribute_count; ++i) {
         const sl_vertex_attribute& a = desc.attributes[i];
         const uint32_t size = vertex_format_size(raw(a.format));
@@ -99,7 +100,15 @@ bool valid_mesh(const sl_mesh_desc& desc) {
         if (a.semantic == SL_VERTEX_JOINTS &&
             (a.format != SL_VERTEX_UINT8X4 || desc.primitive != SL_PRIMITIVE_TRIANGLES))
             return false;
+        // Weights are a weights format.
+        if (a.semantic == SL_VERTEX_WEIGHTS && !weights_format(raw(a.format)))
+            return false;
+        joints = joints || a.semantic == SL_VERTEX_JOINTS;
+        weights = weights || a.semantic == SL_VERTEX_WEIGHTS;
     }
+    // Weights blend joints, so need them.
+    if (weights && !joints)
+        return false;
     switch (raw(desc.index_format)) {
     case SL_INDEX_NONE: return desc.index_count == 0 && !desc.indices;
     case SL_INDEX_U16:
@@ -135,6 +144,26 @@ bool valid_texgen(const sl_combiner_texgen& t, uint32_t n) {
 bool valid_lighting(const sl_combiner_lighting& l) {
     return l.lit <= 1 && l.material_source <= SL_CHANNEL_FROM_VERTEX && l.ambient_source <= SL_CHANNEL_FROM_VERTEX &&
            l.diffuse <= SL_DIFFUSE_CLAMP && l.attenuation <= SL_ATTENUATION_NONE;
+}
+
+// The highest joint a valid mesh's vertices name (Mesh::highest_joint): each vertex's x, or with weights each joint
+// of nonzero weight. 0 without joints or vertices.
+uint32_t highest_joint(const sl_mesh_desc& desc) {
+    const sl_vertex_attribute* joints = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_JOINTS);
+    if (!joints || !desc.vertices)
+        return 0;
+    const sl_vertex_attribute* weights = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_WEIGHTS);
+    uint32_t highest = 0;
+    for (uint32_t v = 0; v < desc.vertex_count; ++v) {
+        const auto* vertex = static_cast<const uint8_t*>(desc.vertices) + size_t{v} * desc.vertex_stride;
+        float w[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+        if (weights)
+            vertex_weights(vertex + weights->offset, raw(weights->format), w);
+        for (uint32_t i = 0; i < 4; ++i)
+            if (w[i] != 0.0f)
+                highest = std::max<uint32_t>(highest, vertex[joints->offset + i]);
+    }
+    return highest;
 }
 
 } // namespace
@@ -646,15 +675,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     copy_name(m.name, desc.debug_name);
-    m.highest_joint = 0;
-    for (uint32_t a = 0; a < desc.attribute_count && desc.vertices; ++a) {
-        if (desc.attributes[a].semantic != SL_VERTEX_JOINTS)
-            continue;
-        const auto* bytes = static_cast<const uint8_t*>(desc.vertices) + desc.attributes[a].offset;
-        for (uint32_t v = 0; v < desc.vertex_count; ++v)
-            m.highest_joint = std::max<uint32_t>(m.highest_joint, bytes[size_t{v} * desc.vertex_stride]);
-        break;
-    }
+    m.highest_joint = highest_joint(desc);
     sink_->mesh_created(id, m, desc.vertices, desc.indices);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};

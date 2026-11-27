@@ -12,8 +12,10 @@
 // MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints, moves the table entry to attribute 11, and
 // adds the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the last
 // present's transforms: the transform x of its joints names takes the vertex to world space, its normal matrix takes
-// the normal, binormal and tangent there, and the rest draws it as a rigid draw whose model is the identity. The
-// fragment block's row goes out at location 12.
+// the normal, binormal and tangent there, and the rest draws it as a rigid draw whose model is the identity.
+// MESH_WEIGHTS, with MESH_SKIN for a mesh with joints and weights, adds the vertex storage buffer after those of the
+// weights and reads the vertex's index: the vertex is the sum, joint x to w, of each joint of nonzero weight's
+// transform of it times the weight. The fragment block's row goes out at location 12.
 // Every float operation is exact, so that no driver fuses a multiply and an add: each float local is precise, each
 // float a helper computes is assigned to a precise local before it is returned, and a dot product is written as its
 // multiplies and adds (exact.hlsli), a matrix times a vector as one for each component, never as OpDot or a matrix
@@ -72,6 +74,42 @@ ByteAddressBuffer previous_transforms : register(t3, space0); // as the last pre
 #endif
 
 float4 transform_row(uint h, uint row) { return asfloat(transforms.Load4((h - 1u) * 96u + row * 16u)); }
+#endif
+
+#ifdef MESH_WEIGHTS
+// Each weighted mesh's weights, four floats a vertex: a draw's are at the word ahead of its handles in refs plus the
+// vertex's index (gpu_sink.cpp, weights_place).
+#ifdef MESH_MOTION
+ByteAddressBuffer weights : register(t4, space0);
+#else
+ByteAddressBuffer weights : register(t3, space0);
+#endif
+
+// The sum, joint x to w, of the point p taken by the transform of each joint's handle hs[i] times the joint's weight,
+// from 0: a joint of weight 0 adds nothing, whatever its transform makes.
+float3 blend_point(uint4 hs, float4 w, float3 p) {
+    precise float3 sum = float3(0.0, 0.0, 0.0);
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i) {
+        precise const float3 taken =
+            times_rows(transform_row(hs[i], 0u), transform_row(hs[i], 1u), transform_row(hs[i], 2u), float4(p, 1.0));
+        precise const float3 term = taken * w[i];
+        sum = w[i] != 0.0 ? sum + term : sum;
+    }
+    return sum;
+}
+// The same for a vector, by each joint's normal matrix: its rows' first three components.
+float3 blend_vector(uint4 hs, float4 w, float3 v) {
+    precise float3 sum = float3(0.0, 0.0, 0.0);
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i) {
+        precise const float3 taken = times_rows(transform_row(hs[i], 3u).xyz, transform_row(hs[i], 4u).xyz,
+                                                transform_row(hs[i], 5u).xyz, v);
+        precise const float3 term = taken * w[i];
+        sum = w[i] != 0.0 ? sum + term : sum;
+    }
+    return sum;
+}
 #endif
 
 #ifdef MESH_BLEND
@@ -139,7 +177,11 @@ struct Input {
     [[vk::location(13)]] float3 binormal : TEXCOORD13;
     [[vk::location(14)]] float3 tangent : TEXCOORD14;
 #endif
-#ifdef MESH_SKIN
+#ifdef MESH_WEIGHTS
+    [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
+    [[vk::location(15)]] uint4 joints : TEXCOORD15;
+    uint vertex_index : SV_VertexID; // from the draw's first vertex, or its base vertex (weights_place)
+#elif defined(MESH_SKIN)
     [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
     [[vk::location(15)]] uint4 joints : TEXCOORD15; // x alone is read
 #else
@@ -303,7 +345,16 @@ Output main(Input input) {
     Output output;
     const uint record = input.table.x;
     const uint4 head = record_uint4(record);
-#ifdef MESH_SKIN
+#ifdef MESH_WEIGHTS
+    // The vertex's weights, and the handles of the transforms its joints name: a joint of weight 0 reads the draw's
+    // first, which it always has, so no handle past its own is read.
+    const float4 w = asfloat(weights.Load4((refs.Load((head.z - 1u) * 4u) + input.vertex_index) * 16u));
+    const uint4 joints = uint4(w.x != 0.0 ? input.joints.x : 0u, w.y != 0.0 ? input.joints.y : 0u,
+                               w.z != 0.0 ? input.joints.z : 0u, w.w != 0.0 ? input.joints.w : 0u);
+    const uint4 hs = uint4(refs.Load((head.z + joints.x) * 4u), refs.Load((head.z + joints.y) * 4u),
+                           refs.Load((head.z + joints.z) * 4u), refs.Load((head.z + joints.w) * 4u));
+    precise const float3 position = blend_point(hs, w, input.position);
+#elif defined(MESH_SKIN)
     // The handle of the transform the vertex's joint names, which takes it to world space.
     const uint h = refs.Load((head.z + input.joints.x) * 4u);
     precise const float3 position =
@@ -339,7 +390,15 @@ Output main(Input input) {
     // Colors as the combiner reads them, 0 to 1.
     precise float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
                         (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
-#ifdef MESH_SKIN
+#ifdef MESH_WEIGHTS
+    // To world space by each joint's normal matrix, its rows' first three components, blended by the weights.
+    precise const float3 normal =
+        (vertex_inputs & 0x400u) != 0u ? blend_vector(hs, w, input.normal) : float3(0.0, 0.0, 0.0);
+    precise const float3 binormal =
+        (vertex_inputs & 0x800u) != 0u ? blend_vector(hs, w, input.binormal) : float3(0.0, 0.0, 0.0);
+    precise const float3 tangent =
+        (vertex_inputs & 0x1000u) != 0u ? blend_vector(hs, w, input.tangent) : float3(0.0, 0.0, 0.0);
+#elif defined(MESH_SKIN)
     // To world space by the joint's normal matrix, its rows' first three components.
     const float3 n0 = transform_row(h, 3u).xyz, n1 = transform_row(h, 4u).xyz, n2 = transform_row(h, 5u).xyz;
     precise const float3 normal =
@@ -412,7 +471,19 @@ Output main(Input input) {
     precise const float4 pixels = float4(record_float4(head.w).xy, 1.0, 1.0);
     precise const float4 current = clip * pixels;
     output.motion_current = current;
-#ifdef MESH_SKIN
+#ifdef MESH_WEIGHTS
+    // Where the last present showed the vertex: by its joints' transforms as they were then, blended.
+    precise float3 shown = float3(0.0, 0.0, 0.0);
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i) {
+        const uint at = (hs[i] - 1u) * 48u;
+        precise const float3 taken =
+            times_rows(asfloat(previous_transforms.Load4(at)), asfloat(previous_transforms.Load4(at + 16u)),
+                       asfloat(previous_transforms.Load4(at + 32u)), float4(input.position, 1.0));
+        precise const float3 term = taken * w[i];
+        shown = w[i] != 0.0 ? shown + term : shown;
+    }
+#elif defined(MESH_SKIN)
     // Where the last present showed the vertex: by its joint's transform as it was then.
     const uint shown_at = (h - 1u) * 48u;
     precise const float3 shown = times_rows(

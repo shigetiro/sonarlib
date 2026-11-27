@@ -10,7 +10,9 @@
 // integer in its fragment program, and one that does not lowers to GX's steps' words. With shadows: every record
 // lowered with the caster variant and with the receiver's at each level is accepted; a caster writes no color, and
 // nothing without an alpha test; a receiver declares the shadow texture after the material's 8 and one uniform buffer,
-// and reads the key's mark from the distance row.
+// and reads the key's mark from the distance row. Weighted: every skinned record lowered with weights, with and
+// without motion and as a caster, is accepted, and its vertex program reads four weights by its vertex index from the
+// buffer after the others, its fragment program the same as unweighted.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -53,10 +55,10 @@ std::string describe(const ShaderVariant& v) {
     char text[240];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d caster %d "
-                  "shadows %u",
+                  "weighted %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
+                  "caster %d shadows %u",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
-                  v.particles, v.skinned, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
+                  v.particles, v.skinned, v.weighted, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
                   unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows});
     return text;
 }
@@ -135,9 +137,9 @@ std::vector<Lowered> full_corpus() {
 bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
-           a.skinned == b.skinned && a.blended == b.blended && a.points == b.points && a.gradients == b.gradients &&
-           a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting && a.made_normals == b.made_normals &&
-           a.caster == b.caster && a.shadows == b.shadows;
+           a.skinned == b.skinned && a.weighted == b.weighted && a.blended == b.blended && a.points == b.points &&
+           a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting &&
+           a.made_normals == b.made_normals && a.caster == b.caster && a.shadows == b.shadows;
 }
 
 // The unit's corpus drawn in floats.
@@ -248,6 +250,23 @@ std::vector<Lowered> caster_corpus() {
     return out;
 }
 
+// The weighted variant: lit_full_corpus()'s skinned records, with and without motion in turn, then caster_corpus()'s,
+// their meshes with weights.
+std::vector<Lowered> weighted_corpus() {
+    std::vector<Lowered> out;
+    for (std::vector<Lowered> from : {lit_full_corpus(), caster_corpus()}) {
+        for (Lowered& c : from) {
+            if (!c.variant.skinned) {
+                continue;
+            }
+            c.variant.weighted = true;
+            c.variant.motion = !c.variant.caster && (out.size() & 1) != 0;
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
 // The receivers' variant: lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in turn.
 std::vector<Lowered> receiver_corpus() {
     std::vector<Lowered> out;
@@ -282,6 +301,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> receivers = receiver_corpus();
     REQUIRE(!receivers.empty());
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
+    std::vector<Lowered> weighted = weighted_corpus();
+    REQUIRE(!weighted.empty());
+    cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -427,6 +449,8 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(casters.begin()), std::make_move_iterator(casters.end()));
     std::vector<Lowered> receivers = receiver_corpus();
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
+    std::vector<Lowered> weighted = weighted_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -902,8 +926,57 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
     CHECK(marked > 0);
 }
 
+TEST_CASE("a weighted vertex program reads four weights by its vertex index at storage buffer 3, or 4 with motion") {
+    // Beside the same variant unweighted: one storage buffer more, the one vertex index and the one load of four words
+    // from the last buffer, and the same fragment program.
+    size_t moving = 0, still = 0, casters = 0;
+    for (const Lowered& c : weighted_corpus()) {
+        const int before = sonar::test::case_failures();
+        Lowered rigid = c;
+        rigid.variant.weighted = false;
+        LoweredPrograms a, b;
+        if (!lower(c, &a) || !lower(rigid, &b)) {
+            print_case(c, before);
+            return;
+        }
+        const uint32_t slot = c.variant.motion ? 4u : 3u;
+        CHECK_EQ(a.vertex.storage_buffers(), slot + 1);
+        CHECK_EQ(a.vertex.storage_buffers(), b.vertex.storage_buffers() + 1);
+        size_t indices = 0, loads = 0;
+        for (const ir::Instruction& in : a.vertex.instructions()) {
+            indices += in.op == Op::vertex_index ? 1 : 0;
+            if (in.op == Op::storage_load && in.literals[0] == slot) {
+                CHECK_EQ(in.literals[1], 4u);
+                ++loads;
+            }
+        }
+        CHECK_EQ(indices, 1u);
+        CHECK_EQ(loads, 1u);
+        for (const ir::Instruction& in : b.vertex.instructions()) {
+            CHECK(in.op != Op::vertex_index);
+        }
+        LoweredShaders x, y;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &x, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(rigid.special, rigid.variant, &y, nullptr), SL_OK);
+        CHECK(bytes(x.vertex) != bytes(y.vertex));
+        CHECK(bytes(x.fragment) == bytes(y.fragment));
+        (c.variant.caster ? casters : c.variant.motion ? moving : still) += 1;
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  %zu weighted with motion, %zu without, %zu casters\n", moving, still, casters);
+    CHECK(moving > 0);
+    CHECK(still > 0);
+    CHECK(casters > 0);
+}
+
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
-    for (const Lowered& c : lit_full_corpus()) {
+    std::vector<Lowered> cases = lit_full_corpus();
+    std::vector<Lowered> weighted = weighted_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
         if (!lower(c, &programs)) {
@@ -1041,6 +1114,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(casters.begin()), std::make_move_iterator(casters.end()));
     std::vector<Lowered> receivers = receiver_corpus();
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
+    std::vector<Lowered> weighted = weighted_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);

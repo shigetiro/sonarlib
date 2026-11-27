@@ -2248,7 +2248,8 @@ F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
 }
 
 void MeshVertex::run() {
-    const bool skinned = variant_.skinned, blended = !skinned && variant_.blended;
+    const bool skinned = variant_.skinned, weighted = skinned && variant_.weighted;
+    const bool blended = !skinned && variant_.blended;
     const Value table = g_.attribute(skinned ? 11 : 15, of(u32, 2));
     const Value record = g_.extract(table, 0);
     const Value rec4 = g_.mul(record, g_.cu(4));
@@ -2260,7 +2261,41 @@ void MeshVertex::run() {
     const F3 input_position{g_.extract(input, 0), g_.extract(input, 1), g_.extract(input, 2)};
     Value h{}, transforms4{};
     const auto transform_row = [this, &transforms4](uint32_t r) { return row(transforms4, r, 1); };
-    if (skinned) {
+    // With weights, each joint's weight, whether it is not 0, its transform's handle and its first word.
+    std::array<Value, 4> weights{}, weighs{}, handles{}, joint4{};
+    // The sum, joint x to w, of what each joint of nonzero weight makes of v times its weight: by rows r to r + 2 of
+    // its transform at slot 1, or of the last present's at slot 3 (words), from 0 in order.
+    const auto blended_rows = [&](const std::array<Value, 4>& bases, uint32_t r, uint32_t slot, const F4& v,
+                                  uint32_t n) {
+        F3 sum{g_.cf(0.0f), g_.cf(0.0f), g_.cf(0.0f)};
+        for (uint32_t i = 0; i < 4; ++i) {
+            for (uint32_t k = 0; k < 3; ++k) {
+                const Value taken = dot(row(bases[i], r + k, slot), v, n);
+                sum[k] = g_.sel(weighs[i], g_.add(sum[k], g_.mul(taken, weights[i])), sum[k]);
+            }
+        }
+        return sum;
+    };
+    if (weighted) {
+        // The vertex's weights, at the word ahead of the draw's handles plus its index, and the handles of the
+        // transforms its joints name: a joint of weight 0 reads the draw's first, which it always has.
+        const Value joints = g_.attribute(15, of(u32, 4));
+        // Each call that makes a value is its own statement, so the module's order is the same whatever order the
+        // compiler evaluates arguments in.
+        const Value entry = g_.load(2, g_.sub(head[2], g_.cu(1)));
+        const Value at = g_.add(entry, g_.vertex_index());
+        const Value w4 = g_.load(variant_.motion ? 4 : 3, g_.mul(at, g_.cu(4)), 4);
+        const Value joint_zero = g_.cu(0), handle_one = g_.cu(1), transform_words = g_.cu(24);
+        for (uint32_t i = 0; i < 4; ++i) {
+            weights[i] = g_.cast(g_.extract(w4, i), f32);
+            weighs[i] = g_.ne(weights[i], g_.cf(0.0f));
+            const Value named = g_.extract(joints, i);
+            const Value joint = g_.sel(weighs[i], named, joint_zero);
+            handles[i] = g_.load(2, g_.add(head[2], joint));
+            joint4[i] = g_.mul(g_.sub(handles[i], handle_one), transform_words);
+        }
+        position_ = blended_rows(joint4, 0, 1, point(input_position), 4);
+    } else if (skinned) {
         // The handle of the transform the vertex's joint names, which takes it to world space.
         const Value joints = g_.attribute(15, of(u32, 4));
         h = g_.load(2, g_.add(head[2], g_.extract(joints, 0)));
@@ -2330,6 +2365,9 @@ void MeshVertex::run() {
         const F3 in{g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)};
         if (!skinned) {
             return in;
+        }
+        if (weighted) {
+            return blended_rows(joint4, 3, 1, F4{in[0], in[1], in[2], zero}, 3);
         }
         F3 world{};
         for (uint32_t k = 0; k < 3; ++k) {
@@ -2418,7 +2456,15 @@ void MeshVertex::run() {
         const F4 pixels{fload(0, view4), fload(0, g_.add(view4, g_.cu(1))), one, one};
         F4 current{}, previous{};
         F3 shown = input_position;
-        if (skinned) {
+        if (weighted) {
+            // Where the last present showed the vertex: by its joints' transforms as they were then, blended.
+            std::array<Value, 4> shown4{};
+            const Value handle_one = g_.cu(1), shown_words = g_.cu(12);
+            for (uint32_t i = 0; i < 4; ++i) {
+                shown4[i] = g_.mul(g_.sub(handles[i], handle_one), shown_words);
+            }
+            shown = blended_rows(shown4, 0, 3, point(input_position), 4);
+        } else if (skinned) {
             // Where the last present showed the vertex: by its joint's transform as it was then.
             const Value shown4 = g_.mul(g_.sub(h, g_.cu(1)), g_.cu(12));
             for (uint32_t k = 0; k < 3; ++k) {
@@ -2913,7 +2959,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         lowering.run();
         row = lowering.fragment_row();
         if (variant.skinned) {
-            vertex_resources.storage_buffers = variant.motion ? 4 : 3;
+            vertex_resources.storage_buffers = (variant.motion ? 4 : 3) + (variant.weighted ? 1 : 0);
         }
         if (variant.caster) {
             vertex_resources.uniform_rows = 4;
@@ -2962,8 +3008,8 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     at += static_cast<size_t>(std::snprintf(
         out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
-        unsigned{variant.particles}, unsigned{variant.skinned}, unsigned{variant.blended}, unsigned{variant.points},
-        unsigned{variant.gradients}, unsigned{variant.floats}));
+        unsigned{variant.particles}, variant.skinned ? (variant.weighted ? 2u : 1u) : 0u, unsigned{variant.blended},
+        unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     if (variant.caster || variant.shadows != 0) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x", unsigned{variant.cover},
                       unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
@@ -3037,7 +3083,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > 1) {
+        if (fields[f] > (f == 6 ? 2u : 1u)) {
             return false;
         }
     }
@@ -3049,6 +3095,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->depth_color = fields[4] != 0;
     variant->particles = fields[5] != 0;
     variant->skinned = fields[6] != 0;
+    variant->weighted = fields[6] == 2;
     variant->blended = fields[7] != 0;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;

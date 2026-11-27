@@ -61,6 +61,8 @@ STORAGE_SOURCES
     mesh_color_points_motion.vert.hlsl
     mesh_color_skin.vert.hlsl
     mesh_color_skin_motion.vert.hlsl
+    mesh_color_skin_weights.vert.hlsl
+    mesh_color_skin_weights_motion.vert.hlsl
     mesh_color_uv.vert.hlsl
     mesh_color_uv_blend.vert.hlsl
     mesh_color_uv_blend_motion.vert.hlsl
@@ -71,6 +73,8 @@ STORAGE_SOURCES
     mesh_color_uv_points_motion.vert.hlsl
     mesh_color_uv_skin.vert.hlsl
     mesh_color_uv_skin_motion.vert.hlsl
+    mesh_color_uv_skin_weights.vert.hlsl
+    mesh_color_uv_skin_weights_motion.vert.hlsl
     mesh_combiner.frag.hlsl
     mesh_combiner.vert.hlsl
     mesh_combiner_blend.vert.hlsl
@@ -93,6 +97,8 @@ STORAGE_SOURCES
     mesh_combiner_points_motion.vert.hlsl
     mesh_combiner_skin.vert.hlsl
     mesh_combiner_skin_motion.vert.hlsl
+    mesh_combiner_skin_weights.vert.hlsl
+    mesh_combiner_skin_weights_motion.vert.hlsl
     mesh_motion.frag.hlsl
     mesh_motion.vert.hlsl
     mesh_motion_ms.frag.hlsl
@@ -103,6 +109,8 @@ STORAGE_SOURCES
     mesh_points_motion.vert.hlsl
     mesh_skin.vert.hlsl
     mesh_skin_motion.vert.hlsl
+    mesh_skin_weights.vert.hlsl
+    mesh_skin_weights_motion.vert.hlsl
     mesh_textured.frag.hlsl
     mesh_textured_motion.frag.hlsl
     mesh_textured_motion_ms.frag.hlsl
@@ -117,6 +125,8 @@ STORAGE_SOURCES
     mesh_uv_points_motion.vert.hlsl
     mesh_uv_skin.vert.hlsl
     mesh_uv_skin_motion.vert.hlsl
+    mesh_uv_skin_weights.vert.hlsl
+    mesh_uv_skin_weights_motion.vert.hlsl
     particles.vert.hlsl
     particles_combiner.vert.hlsl
     particles_combiner_motion.vert.hlsl

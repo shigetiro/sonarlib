@@ -3894,8 +3894,8 @@ TEST_CASE("a mesh's joints are UINT8X4 of triangles, and a draw of it needs a tr
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
     const sl_material material = make_material();
-    // A quad whose first two corners name joint 0 and the others joint 2 in x; y to w name 7, which nothing reads,
-    // and the weights are ignored. Its highest joint is 2, so a draw of it needs three transforms.
+    // A quad whose first two corners name joint 0 and the others joint 2 in x, at weight 1; y to w name 7 at weight
+    // 0, which adds nothing. Its highest joint is 2, so a draw of it needs three transforms.
     struct Vertex {
         float position[3];
         uint8_t joints[4];
@@ -3962,6 +3962,79 @@ TEST_CASE("a mesh's joints are UINT8X4 of triangles, and a draw of it needs a tr
     CHECK_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(stats().problems, 3u);
     CHECK_EQ(stats().frames_invalid, 1u);
+}
+
+TEST_CASE("a mesh's weights are FLOAT1 to FLOAT4 or UNORM8X4 beside joints, and only joints they weigh count") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    // Joint 200 at weight 0 adds nothing; joint 3 at -0.5 and joint 5 at NaN count, as any weight but 0 does. With
+    // all four weights the highest joint is 5; with x alone (FLOAT1) it is 1.
+    struct Vertex {
+        float position[3];
+        uint8_t joints[4];
+        float weights[4];
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const Vertex vertices[4] = {{{0, 0, 0}, {0, 200, 1, 3}, {0.25f, 0.0f, 0.75f, -0.5f}},
+                                {{1, 0, 0}, {1, 200, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}},
+                                {{1, 1, 0}, {0, 5, 0, 0}, {0.5f, nan, 0.0f, 0.0f}},
+                                {{0, 1, 0}, {0, 0, 0, 0}, {0.0f, 0.0f, 0.0f, 0.0f}}};
+    sl_vertex_attribute attributes[3] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                         {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12},
+                                         {SL_VERTEX_WEIGHTS, SL_VERTEX_FLOAT4, 16}};
+    sl_mesh_desc desc = quad_desc();
+    desc.vertex_stride = sizeof(Vertex);
+    desc.attributes = attributes;
+    desc.attribute_count = 3;
+    desc.vertices = vertices;
+    desc.debug_name = "weighted quad";
+    const sl_mesh weighted = sl_mesh_create(&desc);
+    CHECK(weighted.id != 0);
+    attributes[2].format = SL_VERTEX_FLOAT1;
+    const sl_mesh first_weight = sl_mesh_create(&desc);
+    CHECK(first_weight.id != 0);
+    for (const sl_vertex_format format : {SL_VERTEX_FLOAT2, SL_VERTEX_FLOAT3, SL_VERTEX_UNORM8X4}) {
+        attributes[2].format = format;
+        CHECK(sl_mesh_create(&desc).id != 0);
+    }
+
+    // Refused: weights in another format, and weights without joints.
+    for (const sl_vertex_format format : {SL_VERTEX_UINT8X4, SL_VERTEX_SNORM16X2, SL_VERTEX_SNORM16X4}) {
+        attributes[2].format = format;
+        CHECK_EQ(sl_mesh_create(&desc).id, 0u);
+    }
+    attributes[2].format = SL_VERTEX_FLOAT4;
+    sl_mesh_desc bad = desc;
+    const sl_vertex_attribute no_joints[2] = {attributes[0], attributes[2]};
+    bad.attributes = no_joints;
+    bad.attribute_count = 2;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 at = place(0, 0, 0);
+    sl_xform x[6];
+    for (uint32_t i = 0; i < 6; ++i)
+        x[i] = sl_xform_set(f, SL_ID(i + 1, 0), &at, 0);
+    sl_draw_desc d = draw_desc(weighted, material, x, 5);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 0, problem 1: joint 5 has no transform
+    d = draw_desc(weighted, material, x, 6);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 1
+    d = draw_desc(first_weight, material, x, 1);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 2, problem 2: joint 1 has none
+    d = draw_desc(first_weight, material, x, 2);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 3
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(f->draw_ok[0], uint8_t{0});
+    CHECK_EQ(f->draw_ok[1], uint8_t{1});
+    CHECK_EQ(f->draw_ok[2], uint8_t{0});
+    CHECK_EQ(f->draw_ok[3], uint8_t{1});
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
+    CHECK_EQ(stats().problems, 2u);
 }
 namespace {
 

@@ -62,6 +62,13 @@ void sl_dolphin_sdk_shutdown(void);
     table is copied; user and the functions must stay valid until the microcode is replaced or the kit shuts down.
     Returns SL_OK. Main thread, while game code is not calling the DSP library. */
 sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
+/** ARAM's host memory, which AR's and ARQ's addresses index from 0: *data its first byte and *size its bytes, the
+    desc's aram_size. Allocated here when ARInit has not run yet, so a kit for audio middleware, such as kits/musyx,
+    can play from the same memory the game's ARAlloc and ARQ requests use, as on the console. It stays valid until
+    sl_dolphin_sdk_shutdown. Returns SL_OK, SL_ERROR_INVALID_ARGUMENT when data or size is NULL, or
+    SL_ERROR_OUT_OF_MEMORY, with *data NULL and *size 0, when the host had no memory for it. Any thread the game calls
+    the SDK from, after sl_dolphin_sdk_init, if the port calls it. */
+sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size);
 
 SL_EXTERN_C_END
 

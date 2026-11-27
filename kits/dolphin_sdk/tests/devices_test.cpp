@@ -688,6 +688,36 @@ TEST_CASE("ARAM is the desc's size, handed out from the user base up with each b
     CHECK_EQ(ARGetSize(), 16u << 20); // the default desc's once shut down
 }
 
+TEST_CASE("sl_dolphin_sdk_get_aram hands out the memory AR and ARQ address, before ARInit or after it") {
+    sl_dolphin_sdk_desc desc{};
+    desc.aram_size = 1u << 20;
+    Library library(&desc);
+    REQUIRE(library.started);
+
+    void* data = nullptr;
+    uint32_t size = 0;
+    CHECK_EQ(sl_dolphin_sdk_get_aram(nullptr, &size), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_dolphin_sdk_get_aram(&data, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_dolphin_sdk_get_aram(&data, &size), SL_OK);
+    REQUIRE(data != nullptr);
+    CHECK_EQ(size, 1u << 20);
+
+    // ARInit keeps the memory already made; a request writes into it at the console's address.
+    uint32_t blocks[1];
+    REQUIRE_EQ(ARInit(blocks, 1), 0x4000u);
+    const uint32_t at = ARAlloc(0x20);
+    uint8_t source[0x20];
+    for (int i = 0; i < 0x20; ++i)
+        source[i] = static_cast<uint8_t>(0xA0 + i);
+    sl_dolphin_sdk_arq_request up{};
+    ARQPostRequest(&up, 0x2A, 0, 0, reinterpret_cast<uintptr_t>(source), at, sizeof source, nullptr);
+    CHECK_EQ(std::memcmp(static_cast<const uint8_t*>(data) + at, source, sizeof source), 0);
+
+    void* again = nullptr;
+    REQUIRE_EQ(sl_dolphin_sdk_get_aram(&again, &size), SL_OK);
+    CHECK_EQ(again, data);
+}
+
 TEST_CASE("an ARQ request copies at once both ways; its callback runs in interrupt context, high before low") {
     Library library;
     REQUIRE(library.started);

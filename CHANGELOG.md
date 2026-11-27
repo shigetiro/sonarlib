@@ -34,6 +34,8 @@ change is listed with what callers have to do.
   Logic II studio mixed.
 - `sl_voice_state.last`, each send's last sample of the last frame mixed, and `sl_audio_set_bus_start`, which starts a
   bus in the next frame at a ramp: the two halves of a middleware's depop fade.
+- `sl_dolphin_sdk_get_aram` in `kits/dolphin_sdk`, ARAM's host memory, which AR's and ARQ's addresses index, for a
+  kit that plays from it.
 
 ### Fixed
 

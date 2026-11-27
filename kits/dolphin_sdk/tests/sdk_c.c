@@ -13,6 +13,14 @@ int sl_test_dolphin_sdk_c(void) {
         return 2;
     if (sl_dolphin_sdk_init(NULL) != SL_ERROR_ALREADY_INITIALIZED)
         return 3;
+    {
+        void* aram = NULL;
+        uint32_t size = 0;
+        if (sl_dolphin_sdk_get_aram(&aram, &size) != SL_OK || aram == NULL || size != 16u << 20)
+            return 5;
+        if (sl_dolphin_sdk_get_aram(NULL, &size) != SL_ERROR_INVALID_ARGUMENT)
+            return 6;
+    }
     sl_dolphin_sdk_shutdown();
     return sl_dolphin_sdk_set_dsp(NULL) == SL_OK ? 0 : 4;
 }

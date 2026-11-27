@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDK libraries AR and ARQ, the auxiliary memory and its DMA queue, under their own names. ARAM is host memory of
-   the desc's aram_size, allocated at the first ARInit, and ARAlloc hands it out from the bottom of the user area up, as
+   the desc's aram_size, allocated at the first ARInit or sl_dolphin_sdk_get_aram, and ARAlloc hands it out from the bottom of the user area up, as
    the SDK's stack allocator did; addresses in it stay the console's offsets, and main memory's are the host's. An ARQ
    request copies at once, inside ARQPostRequest, and its callback runs in interrupt context after ARQPostRequest
    returns, the high-priority requests' before the low ones', as the console's DMA interrupt delivered them. Without
@@ -51,21 +51,35 @@ static int out_of_aram_logged;
 static int outside_logged;
 static int no_memory_logged;
 
+/* ARAM's host memory, of the desc's size, allocated the first time it is needed. */
+static void make_aram(const char* caller) {
+    if (aram != NULL)
+        return;
+    aram_size = sl_dsdk_desc()->aram_size;
+    aram = (uint8_t*)calloc(aram_size, 1);
+    if (aram == NULL) {
+        aram_size = 0;
+        if (!no_memory_logged) {
+            no_memory_logged = 1;
+            SL_ERROR(log_module, "%s: no host memory for ARAM", caller);
+        }
+    }
+}
+
+sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size) {
+    if (data == NULL || size == NULL)
+        return SL_ERROR_INVALID_ARGUMENT;
+    make_aram("sl_dolphin_sdk_get_aram");
+    *data = aram;
+    *size = aram_size;
+    return aram != NULL ? SL_OK : SL_ERROR_OUT_OF_MEMORY;
+}
+
 uint32_t ARInit(uint32_t* stack_index_addr, uint32_t num_entries) {
     int disabled;
     if (ar_initialized)
         return AR_USER_BASE;
-    if (aram == NULL) {
-        aram_size = sl_dsdk_desc()->aram_size;
-        aram = (uint8_t*)calloc(aram_size, 1);
-        if (aram == NULL) {
-            aram_size = 0;
-            if (!no_memory_logged) {
-                no_memory_logged = 1;
-                SL_ERROR(log_module, "ARInit: no host memory for ARAM");
-            }
-        }
-    }
+    make_aram("ARInit");
     disabled = sl_os_irq_disable();
     stack_pointer = AR_USER_BASE;
     block_length = stack_index_addr;

@@ -179,7 +179,9 @@ sl_result result = sl_dolphin_sdk_init(&desc); /* once, before the game's OSInit
 The SDK's own init functions start the kits they stand on: `OSInit` creates main memory, and `VIInit`, `PADInit` and
 `CARDInit` start the vi, pad and card kits. `sl_dolphin_sdk_shutdown` stops what they started.
 `sl_dolphin_sdk_set_dsp` registers the DSP microcode that answers the DSP library's mailboxes; with none, the DSP takes
-no task and sends no mail. [Audio](audio.md#the-dolphin-sdk-kit) describes the AI, AR and DSP libraries.
+no task and sends no mail. `sl_dolphin_sdk_get_aram` hands out ARAM's host memory, which AR's and ARQ's addresses
+index from 0, so a kit for audio middleware plays from the memory the game's `ARAlloc` and ARQ requests use.
+[Audio](audio.md#the-dolphin-sdk-kit) describes the AI, AR and DSP libraries.
 
 #### What it covers
 

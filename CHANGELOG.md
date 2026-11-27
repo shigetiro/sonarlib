@@ -37,6 +37,13 @@ change is listed with what callers have to do.
 - `sl_dolphin_sdk_get_aram` in `kits/dolphin_sdk`, ARAM's host memory, which AR's and ARQ's addresses index, for a
   kit that plays from it.
 
+### Changed
+
+- A voice's `loop` may lie after its `end`, anywhere in the data, as a console sample's may when it loops into a
+  buffer of its own placed after it, such as MusyX's virtual samples: `sl_voice_set_source` and `sl_voice_set_loop`
+  refuse only a loop past the data. The voice reads on from such a loop until an end moved after it, or stops at the
+  data's end. Callers need no change.
+
 ### Fixed
 
 - `sl_port.py update` lost merges resolved in its own `.sl_port/update` folder when the gate then failed. It now puts

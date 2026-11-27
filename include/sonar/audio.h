@@ -212,7 +212,10 @@ typedef struct sl_voice_source {
     const void* data; /**< the caller's, kept until the voice gets another source or is destroyed */
     size_t size;      /**< bytes; no read goes past them */
     uint32_t current; /**< where it starts */
-    uint32_t loop;    /**< where a loop goes back to */
+    /** Where a loop goes back to: anywhere in the data, after `end` too, as a console sample may loop into a buffer
+        of its own placed after it; the voice then reads on from there until an end moved there with
+        sl_voice_set_loop, or stops at the data's end. */
+    uint32_t loop;
     uint32_t end;     /**< its last sample, inclusive */
     int32_t looping;  /**< nonzero: at the end, go back to `loop`; zero: stop after `end` */
     /** Nonzero for a looping stream that the caller refills as it plays: at the loop, DSP-ADPCM loads the loop
@@ -337,8 +340,8 @@ SL_API sl_result sl_voice_set_priority(sl_voice voice, uint32_t priority);
 
 /** Replaces what it plays, from the source's `current`, with its interpolation and filter history cleared and its
     loop count at 0. Returns SL_OK; SL_ERROR_NOT_INITIALIZED when audio is stopped; SL_ERROR_INVALID_ARGUMENT for a
-    NULL source, an unknown format, no data, addresses past the data or out of order (current and loop after end), a
-    DSP-ADPCM end on a frame header, or SL_VOICE_FORMAT_FILL without a fill callback; SL_ERROR_NOT_FOUND for a zero
+    NULL source, an unknown format, no data, addresses past the data, a current after the end, a DSP-ADPCM end on a
+    frame header, or SL_VOICE_FORMAT_FILL without a fill callback; SL_ERROR_NOT_FOUND for a zero
     or stale handle; SL_ERROR_BUSY from a fill callback. Any thread. */
 SL_API sl_result sl_voice_set_source(sl_voice voice, const sl_voice_source* source);
 /** Replaces its whole parameter block, ramps' values included. Returns SL_OK; SL_ERROR_NOT_INITIALIZED when audio
@@ -399,8 +402,8 @@ typedef struct sl_voice_loop {
     console voice's loop address, end address and loop context changed under it while it played. Unlike
     sl_voice_set_source, the voice keeps its place, its interpolation and filter history, its decoder's context and
     its loop count. Returns SL_OK; SL_ERROR_NOT_INITIALIZED when audio is stopped; SL_ERROR_INVALID_ARGUMENT for a
-    NULL loop, a voice with no source or a fill source, an end past the data, a loop after the end, a DSP-ADPCM end
-    on a frame header, or an end before the address the voice reads next; SL_ERROR_NOT_FOUND for a zero or stale
+    NULL loop, a voice with no source or a fill source, an end or a loop past the data, a DSP-ADPCM end on a frame
+    header, or an end before the address the voice reads next; SL_ERROR_NOT_FOUND for a zero or stale
     handle; SL_ERROR_BUSY from a fill callback. Any thread. */
 SL_API sl_result sl_voice_set_loop(sl_voice voice, const sl_voice_loop* loop);
 

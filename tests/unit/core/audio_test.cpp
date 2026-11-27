@@ -246,8 +246,10 @@ TEST_CASE("voices are handles that go stale, within max_voices, and check what t
     source.current = 11;
     CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
     source.current = 0;
-    source.loop = 11;
+    source.loop = 16; // past the data; a loop after the end is a loop buffer's
     CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
+    source.loop = 15;
+    CHECK_EQ(sl_voice_set_source(v, &source), SL_OK);
     source.loop = 0;
     source.data = nullptr;
     CHECK_EQ(sl_voice_set_source(v, &source), SL_ERROR_INVALID_ARGUMENT);
@@ -335,6 +337,58 @@ TEST_CASE("PCM voices read each format, loop at their end and stop without a loo
     for (size_t i = 0; i < 6; ++i)
         CHECK_EQ(capture.left(i), expected[i]);
     CHECK_EQ(capture.left(6), 0.0f);
+}
+
+TEST_CASE("a loop after the end reads on from there, to an end moved after it or to the data's end") {
+    Capture capture;
+    Library library(manual(&capture));
+
+    // A console sample that loops into a buffer of its own after it: samples 0 to 199, its loop buffer 300 to 599.
+    std::vector<int16_t> values(600);
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = static_cast<int16_t>(static_cast<int>(i) * 50 - 15000);
+    const std::vector<uint8_t> be = be16(values);
+    const sl_voice voice =
+        play(pcm16(be, SL_VOICE_FORMAT_PCM16_BE, 300, 199, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    std::vector<size_t> read;
+    for (size_t n = 0; n < 200; ++n)
+        read.push_back(n);
+    for (size_t n = 300; read.size() < 2 * frame; ++n)
+        read.push_back(n);
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.running, 1);
+    REQUIRE_EQ(state.current, 420u);
+
+    // Once it has looped, its end moves into the buffer, which it then loops over.
+    sl_voice_loop loop{};
+    loop.loop = 300;
+    loop.end = 599;
+    loop.looping = 1;
+    REQUIRE_EQ(sl_voice_set_loop(voice, &loop), SL_OK);
+    for (size_t n = 420; n < 600; ++n)
+        read.push_back(n);
+    for (size_t n = 300; read.size() < 4 * frame; ++n)
+        read.push_back(n);
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+    REQUIRE_EQ(capture.frames(), read.size());
+    for (size_t i = 0; i < read.size(); ++i)
+        CHECK_EQ(capture.left(i), static_cast<float>(values[read[i]]) / 32768.0f);
+    sl_voice_destroy(voice);
+
+    // With its end never moved, it stops at the data's end.
+    const std::vector<uint8_t> bytes = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x08, 0x09, 0x0a};
+    const sl_voice pcm8 = play(pcm16(bytes, SL_VOICE_FORMAT_PCM8, 6, 1, 1), params(1.0f, SL_VOICE_INTERPOLATION_NONE));
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    const uint8_t expected[6] = {0x10, 0x20, 0x70, 0x08, 0x09, 0x0a};
+    for (size_t i = 0; i < 6; ++i)
+        CHECK_EQ(capture.left(i), static_cast<float>(static_cast<int8_t>(expected[i])) / 128.0f);
+    for (size_t i = 6; i < frame; ++i)
+        CHECK_EQ(capture.left(i), 0.0f);
+    REQUIRE_EQ(sl_voice_get_state(pcm8, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
 }
 
 TEST_CASE("DSP-ADPCM voices decode as the accelerator did and restore the loop context") {
@@ -2763,7 +2817,7 @@ TEST_CASE("a loop moved under a playing DSP-ADPCM stream keeps its place, its hi
     REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
     REQUIRE_EQ(state.current, 24u);
 
-    // An end past the data, a loop after the end, an end on a frame header or before the next read are refused.
+    // An end or a loop past the data, an end on a frame header or before the next read are refused.
     sl_voice_loop loop{};
     loop.loop = stream.loop;
     loop.looping = 1;
@@ -2772,7 +2826,7 @@ TEST_CASE("a loop moved under a playing DSP-ADPCM stream keeps its place, its hi
         loop.end = end;
         CHECK_EQ(sl_voice_set_loop(voice, &loop), SL_ERROR_INVALID_ARGUMENT);
     }
-    loop.loop = 40;
+    loop.loop = 64;
     loop.end = 39;
     CHECK_EQ(sl_voice_set_loop(voice, &loop), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_voice_set_loop(voice, nullptr), SL_ERROR_INVALID_ARGUMENT);

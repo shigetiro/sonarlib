@@ -53,9 +53,16 @@ float read_fill(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
     return clamp_sample(*reads.filled++);
 }
 
+// Stops the voice and its reads until the frame ends.
+float stop_reads(VoiceMix& voice, Reads& reads) {
+    voice.running = false;
+    reads.stopped = true;
+    return 0.0f;
+}
+
 // Reads the sample at the voice's address and moves past it, as the accelerator did: past a frame's last nibble it
 // loads the next header, and past `end` it loops or, without a loop, stops the voice and its reads until the frame
-// ends.
+// ends. A loop after the end reads on to the data's end, where the voice stops.
 float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
     if (reads.stopped)
         return 0.0f;
@@ -69,12 +76,8 @@ float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
     case SL_VOICE_FORMAT_DSP_ADPCM: {
         int16_t value = 0;
         uint32_t at = voice.current;
-        if (sl_adpcm_dsp_decode(data, source.size, source.coefs, &voice.adpcm, &at, &value, 1) != 1) {
-            // Only a source changed under a running voice can get here: check_source keeps `end` in the data.
-            reads.stopped = true;
-            voice.running = false;
-            return 0.0f;
-        }
+        if (sl_adpcm_dsp_decode(data, source.size, source.coefs, &voice.adpcm, &at, &value, 1) != 1)
+            return stop_reads(voice, reads); // past the data: a loop after the end, its end not moved in time
         read = at - 1;
         if (at % 16 == 0 && at / 2 < source.size) {
             voice.adpcm.pred_scale = data[at / 2];
@@ -85,18 +88,24 @@ float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
         break;
     }
     case SL_VOICE_FORMAT_PCM16_BE: {
+        if (size_t{read} * 2 + 2 > source.size)
+            return stop_reads(voice, reads);
         const uint8_t* p = data + size_t{read} * 2;
         sample = static_cast<float>(static_cast<int16_t>((p[0] << 8) | p[1])) / 32768.0f;
         voice.current = read + 1;
         break;
     }
     case SL_VOICE_FORMAT_PCM16_LE: {
+        if (size_t{read} * 2 + 2 > source.size)
+            return stop_reads(voice, reads);
         const uint8_t* p = data + size_t{read} * 2;
         sample = static_cast<float>(static_cast<int16_t>(p[0] | (p[1] << 8))) / 32768.0f;
         voice.current = read + 1;
         break;
     }
     case SL_VOICE_FORMAT_PCM8:
+        if (read >= source.size)
+            return stop_reads(voice, reads);
         sample = static_cast<float>(static_cast<int8_t>(data[read])) / 128.0f;
         voice.current = read + 1;
         break;
@@ -323,7 +332,7 @@ sl_result check_source(const sl_voice_source& source) {
     const uint64_t units = source_units(source);
     if (!source.data || units == 0)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (source.end >= units || source.current > source.end || source.loop > source.end)
+    if (source.end >= units || source.current > source.end || source.loop >= units)
         return SL_ERROR_INVALID_ARGUMENT;
     // The accelerator treats an end on a frame header as a special case of its own, which no encoder writes.
     if (raw(source.format) == SL_VOICE_FORMAT_DSP_ADPCM && source.end % 16 < 2)
@@ -334,7 +343,8 @@ sl_result check_source(const sl_voice_source& source) {
 sl_result check_loop(const sl_voice_source& source, uint32_t current, const sl_voice_loop& loop) {
     if (raw(source.format) == SL_VOICE_FORMAT_FILL)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (loop.end >= source_units(source) || loop.loop > loop.end || current > loop.end)
+    const uint64_t units = source_units(source);
+    if (loop.end >= units || loop.loop >= units || current > loop.end)
         return SL_ERROR_INVALID_ARGUMENT;
     if (raw(source.format) == SL_VOICE_FORMAT_DSP_ADPCM && loop.end % 16 < 2)
         return SL_ERROR_INVALID_ARGUMENT;

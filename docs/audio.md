@@ -163,7 +163,9 @@ units, as the accelerator's did:
 | `SL_VOICE_FORMAT_PCM8` | Signed 8-bit samples | Bytes |
 | `SL_VOICE_FORMAT_FILL` | Samples from the source's `fill` callback; no data and no addresses | None |
 
-`current` is where the voice starts, `loop` where a loop goes back to, and `end` the last sample, inclusive. A kit can
+`current` is where the voice starts, `loop` where a loop goes back to, and `end` the last sample, inclusive. The loop
+may lie after the end, as a console sample's may when it loops into a buffer of its own placed after it: the voice
+reads on from the loop until `sl_voice_set_loop` moves the end there, or stops at the data's end. A kit can
 pass the console's own ARAM addresses with `data` at the start of the ARAM arena, `SL_MEM_ARENA_ARAM` in
 `sonar/mem.h`. `stream` marks a looping stream that the caller refills as it plays.
 
@@ -174,8 +176,8 @@ runs during the mix, on the thread mixing the frame, where the voice functions r
 as a console voice's loop and end addresses changed under it: the voice keeps its place, its interpolation and filter
 history, its decoder's context and its loop count, where `sl_voice_set_source` starts it over. A middleware's stream
 takes its loop's context anew each frame this way, and a sample that has looped moves its end into its loop buffer. An
-end past the data, a loop after the end, a DSP-ADPCM end on a frame header, an end before the voice's next read, or a
-fill source is `SL_ERROR_INVALID_ARGUMENT`.
+end or a loop past the data, a DSP-ADPCM end on a frame header, an end before the voice's next read, or a fill source is
+`SL_ERROR_INVALID_ARGUMENT`.
 
 ### Parameters
 

@@ -19,6 +19,9 @@ int sl_test_ninja_c(void) {
     sl_ninja_model* model = NULL;
     sl_ninja_model_counts counts = {SL_SIZE(sl_ninja_model_counts)};
     const sl_ninja_model_node* nodes = NULL;
+    sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc), .matrices = &m, .matrix_count = 1};
+    sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
+    sl_view view = {0};
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -36,6 +39,12 @@ int sl_test_ninja_c(void) {
         sl_ninja_pose(model, NULL, NULL, &m, 1) != 1 || sl_ninja_model_key(model) == 0) {
         sl_ninja_model_release(model);
         return 6;
+    }
+    sl_ninja_draw_destroy(NULL);
+    sl_ninja_draw_advance(NULL);
+    if (sl_ninja_draw_chunk(NULL, NULL, view, model, &desc, &result) != SL_ERROR_INVALID_ARGUMENT) {
+        sl_ninja_model_release(model);
+        return 7;
     }
     sl_ninja_model_release(model);
     return 0;

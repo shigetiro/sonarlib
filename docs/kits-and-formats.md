@@ -104,6 +104,7 @@ below, and no kit rests on it.
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
 | MusyX, whose hardware layer the kit replaces | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h` |
+| Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees and chunk models | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
@@ -128,6 +129,7 @@ target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar:
 | jsys | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` | JSystem's J2D, `JUTResFont` and `JFWDisplay`'s clear |
 | jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
 | musyx | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` | MusyX's hardware layer under its own names, on core audio |
+| ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, and chunk models compiled and drawn on core |
 
 ### The SDK library kits
 
@@ -376,6 +378,49 @@ What the kit does differently from the console, apart from bugs:
   sample's length, at the start of a frame. Core stops the voice where its data ends, as the DSP did, so between the
   two it is silent and still active.
 - `hwInit` reports 32000 Hz, as the layer did; the mix runs at the console's 32029 Hz.
+
+### Ninja
+
+The Ninja kit, `sonar::kit_ninja`, serves Sega's Ninja library and Ginja, its GameCube port, for any game that carries
+them. It reads their data from the console's bytes and draws their chunk models on core. It makes no GX call and links
+no GX front end: what Ninja and Ginja set on GX is read as data. The game keeps its own Ninja and Ginja code above the
+draw, and the port's seam files hand the kit what Ginja handed GX.
+
+- **Reading.** A resource is a run of chunks, each a four-character tag and a little-endian size
+  (`sl_ninja_find_chunk`, `sl_ninja_chunk_at`). Object trees are read through an `sl_ninja_source`, a callback that
+  serves the bytes at a 32-bit console address: `sl_ninja_buffer_memory` serves a loaded body, and a port can serve
+  its own memory map. `sl_ninja_read_object` reads one node.
+- **Textures.** `sl_ninja_gvr_parse`, `sl_ninja_gvm_parse` and `sl_ninja_gvpl_parse` read GVR textures, GVM
+  directories and GVPL palettes. `sl_ninja_gvr_levels` gives a GVR's levels to the GX format module's texture cache,
+  and `sl_ninja_sampler` gives the sampler Ginja's binding leaves, `GXInitTexObj`'s defaults.
+- **Poses.** `sl_ninja_node_transform` makes a node's matrix from its parent's with the console's paired-single
+  arithmetic in its order, and `sl_ninja_pose` poses a whole compiled tree. Neither has been compared with matrices
+  taken from the console.
+- **The chunk compile.** `sl_ninja_compile_chunk` runs a tree's chunk models as Ninja's draw runs them, its vertex
+  cache included, and makes one core model of what they draw; with `SL_NINJA_COMPILE_MODEL` it compiles a single
+  model. Each vertex stays in the space of the node that wrote it, or blends up to four nodes' rest poses by their
+  weights, so a pose is the nodes' matrices and nothing more. A vertex whose sum core's skinning would not give is
+  summed on the CPU at each draw instead, and counted (`sl_ninja_model_get_counts`). A compiled model is data until
+  it is released, and owns a core mesh and model only when core's render module was running at the compile.
+- **The chunk draw.** An `sl_ninja_draw`, one per thread that records frames, keeps the materials its draws make. The
+  port calls `sl_ninja_draw_advance` once a frame, and `sl_ninja_draw_chunk` for each model Ginja draws. It passes
+  the nodes' eye-space matrices, the core view's view matrix, the texture list the game bound, the lights and ambient
+  colour, the draw's render flags, and the state Ginja's draws left (`sl_ninja_draw_state`). The draw records one
+  instance. Its joints are the nodes' matrices, and each section's lighting, combiner, blend, depth writes and alpha
+  test follow the strips' flags and the chunks before them as Ginja's draw sets them. The result gives the state the
+  draw leaves, for the next draw's start, and counts the sections the pass left out and those drawn otherwise than
+  the console would.
+
+What the kit draws otherwise than the console, and counts:
+
+- A textured strip that asks for the game's own extra TEV stages (`SL_NINJA_DRAW_EXTRA_STAGES`) is drawn without
+  them (`extra_stages`).
+- A section whose strips' masked flags ask for another path than the compile took, the environment flag among them,
+  is drawn with the compile's path (`path_changes`).
+- A section whose texture is not in the list, or has a zero handle, is not drawn (`missing_textures`).
+
+Ginja's own model format is not read yet. The compile and the draw have been tested on models built to the console's
+layout, not yet on a game's.
 
 ## Formats
 

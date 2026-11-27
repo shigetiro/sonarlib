@@ -97,7 +97,7 @@ target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::k
 | `sonar::fmt_gx`, `sonar::fmt_disc`, `sonar::fmt_card` | The console's data formats: GX textures, display lists and materials; disc images; memory card images and GCI files. |
 | `sonar::kit_dolphin_os`, `sonar::kit_vi`, `sonar::kit_pad`, `sonar::kit_card` | The Dolphin SDK's OS, video, pad and memory card libraries, as native kits. |
 | `sonar::kit_dolphin_sdk` | The SDK's functions under their own names. Always a static library. |
-| `sonar::kit_jsys`, `sonar::kit_jaudio`, `sonar::kit_emu64` | Middleware: JSystem's J2D, fonts and display; JAudio; a game's emu64 display list layer. |
+| `sonar::kit_jsys`, `sonar::kit_jaudio`, `sonar::kit_emu64`, `sonar::kit_ninja` | Middleware: JSystem's J2D, fonts and display; JAudio; a game's emu64 display list layer; Sega's Ninja and Ginja. |
 | `sonar::kit_musyx` | MusyX's hardware layer under MusyX's names. Always a static library. |
 | `sonar::legacy` | What a port's game units compile with: the console compiler's extensions and intrinsics, the console math library's names, the flags that keep the simulation exact, and the compiler's runtime helpers. GCC and Clang only. |
 | `sonar::legacy_runtime` | CodeWarrior's runtime helpers under their own names, which `sonar::legacy` links. Always a static library. |

@@ -46,7 +46,8 @@ void plain_vector(const sl_mat34& a, const float* n, float* out) {
         out[r] = flush(std::fmaf(a.m[r][2], n[2], a.m[r][0] * n[0]) + std::fmaf(a.m[r][3], 0.0f, a.m[r][1] * n[1]));
 }
 
-// The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
+} // namespace
+
 bool invert(const sl_mat34& a, sl_mat34& out) {
     const auto& e = a.m;
     const float c00 = e[1][1] * e[2][2] - e[1][2] * e[2][1];
@@ -71,6 +72,8 @@ bool invert(const sl_mat34& a, sl_mat34& out) {
     out = r;
     return true;
 }
+
+namespace {
 
 void rest_point(const sl_mat34& b, const float* p, float* out) {
     for (int r = 0; r < 3; ++r)
@@ -195,6 +198,13 @@ sl_result Compiler::run(uint32_t address) {
     const sl_result r = m_.flags & SL_NINJA_COMPILE_MODEL ? single(address) : walk(address);
     if (r != SL_OK)
         return r;
+    m_.end.blend = blend_;
+    std::memcpy(m_.end.material, material_, sizeof m_.end.material);
+    m_.end.texture = texture_;
+    m_.end.wrap_s = wrap_s_;
+    m_.end.wrap_t = wrap_t_;
+    m_.end.bits = (blend_set_ ? strip_blend_set : 0u) | (material_set_ ? strip_material_set : 0u) |
+                  (material_chunk_ ? strip_material_chunk : 0u);
     if (failed_ || !build())
         return SL_ERROR_OUT_OF_MEMORY;
     return SL_OK;
@@ -723,11 +733,7 @@ bool Compiler::build() {
     return true;
 }
 
-// A strip whose normals the draw uses: lit, or a texture generated from them.
-bool needs_normal(const Strip& s) {
-    return s.path != Path::color_textured &&
-           ((s.bits & strip_lit) || s.path == Path::plain_env || s.path == Path::env_uv);
-}
+bool needs_normal(const Strip& s) { return needs_normal(s.path, s.bits); }
 
 bool Compiler::rest_joint(uint32_t node, uint32_t& joint) {
     int32_t& r = rest_joint_of_[node];
@@ -1194,6 +1200,12 @@ void layout_matrix(const sl_mat34& c, Layout layout, sl_mat34& out) {
 
 bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3],
               float normal[3]) {
+    Vector<uint32_t> chain;
+    return evaluate(model, value, matrices, position, normal, chain);
+}
+
+bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
+              Vector<uint32_t>& chain) {
     for (int c = 0; c < 3; ++c)
         position[c] = normal[c] = 0.0f;
     if (value >= model.values.size())
@@ -1201,7 +1213,7 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
     if (value == 0)
         return true;
     const Value& v = model.values[value];
-    Vector<uint32_t> chain;
+    chain.clear();
     if (!chain.reserve(v.count))
         return false;
     for (uint32_t i = v.last; i != none; i = model.terms[i].prev)

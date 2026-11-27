@@ -23,11 +23,18 @@
    not is left to the CPU, and counted. It has been tested on lists built to the console's layout, not yet on a game's
    models.
 
+   The chunk draw. sl_ninja_draw_chunk records a compiled model in a core frame as Ginja's chunk draw draws it: the
+   nodes' matrices as joints, and each section's lighting, combiner, blend, depth and alpha test as the strips' flags,
+   the chunks before them and the draw's render flags set them, built as core materials, not GX calls. A draw keeps
+   the materials it makes (sl_ninja_draw), so it allocates; it has been tested on models built to the console's
+   layout, not on a game's.
+
    Every function is pure and thread-safe, and never allocates, unless it says otherwise. */
 #ifndef SONAR_KIT_NINJA_NINJA_H
 #define SONAR_KIT_NINJA_NINJA_H
 
 #include <sonar/config.h>
+#include <sonar/fmt/gx/material.h>
 #include <sonar/fmt/gx/texture.h>
 #include <sonar/fmt/gx/texture_cache.h>
 #include <sonar/math.h>
@@ -332,6 +339,147 @@ SL_API sl_result sl_ninja_model_get_counts(const sl_ninja_model* model, sl_ninja
     first capacity of them; 0 for a NULL model. NULL out only returns the count. */
 SL_API uint32_t sl_ninja_pose(const sl_ninja_model* model, const sl_ninja_node* nodes, const sl_mat34* root,
                               sl_mat34* out, uint32_t capacity);
+
+/* ---- The chunk draw --------------------------------------------------------------------------------------------- */
+
+/** What draws compiled chunk models into core's frames: a material cache, and what a draw reuses. One per thread that
+    records frames. */
+typedef struct sl_ninja_draw sl_ninja_draw;
+
+/** Creates a draw; NULL when out of memory. Allocates. Game thread. */
+SL_API sl_ninja_draw* sl_ninja_draw_create(void);
+/** Releases a draw and the materials it made: before core's render module stops. NULL is ignored. Game thread. */
+SL_API void sl_ninja_draw_destroy(sl_ninja_draw* draw);
+/** Starts a new frame for a draw: call it once per frame drawn. A material no draw has used for 30 frames is
+    released (sl_material_cache_advance). NULL is ignored. Game thread. */
+SL_API void sl_ninja_draw_advance(sl_ninja_draw* draw);
+
+/** sl_ninja_chunk_desc.pass: the strips of the opaque pass, those Ginja's blend and depth mode leaves unblended, as
+    the draw's flag 1 picks them; textured strips it marks blended are left out. */
+#define SL_NINJA_PASS_OPAQUE 0x1u
+/** The blended pass, as flag 2 picks it: textured strips marked unblended are left out. With both bits, the opaque
+    pass. A pass leaves out no strip of a 0x40 chunk, which the console's draws do not check. */
+#define SL_NINJA_PASS_BLENDED 0x2u
+
+/** sl_ninja_chunk_desc.flags, the render flags Ginja's chunk draw reads (model_render_flags in PSO), each the bit it
+    reads: a blended texture's alpha keeps depth writes on, as a CMPR texture's does (set_chunk_blend_depth_mode). */
+#define SL_NINJA_DRAW_ALPHA 0x1u
+/** A material chunk with a diffuse colour sets material_color, not its own, as the channel's material colour; and
+    material_color's alpha other than 1 makes a blended strip not opaque. */
+#define SL_NINJA_DRAW_MATERIAL_COLOR 0x10u
+/** Without SL_NINJA_DRAW_MATERIAL_COLOR: the chunk's colour plus material_color; and material_color's alpha other than
+    0 makes a blended strip not opaque. */
+#define SL_NINJA_DRAW_MATERIAL_ADD 0x20u
+#define SL_NINJA_DRAW_NO_DEPTH_WRITE 0x400u /**< no strip writes depth */
+/** Each strip's flags are its header's through and_mask and or_mask: its lighting, blending and path. */
+#define SL_NINJA_DRAW_MASK 0x800u
+/** The game adds TEV stages and texture generators to textured strips: the kit draws them without, and counts them. */
+#define SL_NINJA_DRAW_EXTRA_STAGES 0x80000u
+/** The environment matrix is the draw's own: s = 0.5 - x / 2 and t = 0.5 - y / 2 of the normal in eye space. Without
+    it, sl_ninja_chunk_desc.environment. */
+#define SL_NINJA_DRAW_ENVIRONMENT 0x100000u
+/** A blended strip that keeps depth writes for its texture's alpha tests alpha against 0, not alpha_reference. */
+#define SL_NINJA_DRAW_ALPHA_REFERENCE_ZERO 0x200000u
+/** A CMPR texture keeps depth writes on only with SL_NINJA_TEXTURE_ALPHA. */
+#define SL_NINJA_DRAW_CMPR_ALPHA_FLAG 0x400000u
+/** Outside the shadow pass, every blended strip writes depth and tests alpha against alpha_reference. */
+#define SL_NINJA_DRAW_BLEND_DEPTH 0x1000000u
+
+/** sl_ninja_chunk_desc.ginja_flags: the shadow pass (Ginja's draw flag 2): no fog, a material chunk sets the material
+    colour 0, 0, 0, 127, and SL_NINJA_DRAW_BLEND_DEPTH is off. */
+#define SL_NINJA_GINJA_SHADOW 0x2u
+
+/** A texture of the list a model's texture chunks index, as the game bound it. */
+typedef struct sl_ninja_draw_texture {
+    sl_texture texture;         /**< 0: none, and a strip that names it is not drawn */
+    sl_ninja_texture_info info; /**< its format and flags, which the blend and depth mode read */
+} sl_ninja_draw_texture;
+
+/** What the console's GX state holds where a draw begins and ends, in place of the chunks a tree has not read yet:
+    Ginja keeps it from one draw to the next. */
+typedef struct sl_ninja_draw_state {
+    uint8_t material[4];     /**< the lighting channel's material colour, RGBA */
+    uint16_t blend;          /**< the last blend bits, a chunk header's 0x3F00 */
+    uint8_t alpha_reference; /**< the alpha test's reference, alpha > reference kept */
+    uint8_t reserved;        /**< 0 */
+    int32_t texture;         /**< the bound texture's index in the list, -1 for none */
+    uint8_t wrap_s;          /**< its s wrap, sl_gx_wrap */
+    uint8_t wrap_t;          /**< its t wrap, sl_gx_wrap */
+    uint8_t reserved1[2];    /**< 0 */
+} sl_ninja_draw_state;
+
+/** One draw of a compiled chunk model. */
+typedef struct sl_ninja_chunk_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_chunk_desc); /**< in C: SL_SIZE(sl_ninja_chunk_desc) */
+    /** One matrix per model node, in its order: the console's, eye space from the node's, as sl_ninja_pose makes
+        them with the view as root. */
+    const sl_mat34* matrices;
+    uint32_t matrix_count; /**< the model's nodes */
+    /** The core view's view matrix, world to eye space, for core's transforms in world space; NULL is the identity,
+        for a view whose world is eye space. */
+    const sl_mat34* view;
+    /** GX's texture matrix 4 without SL_NINJA_DRAW_ENVIRONMENT, which environment strips take their normals in eye
+        space through; NULL is the identity. */
+    const sl_mat34* environment;
+    const sl_ninja_draw_texture* textures; /**< the list texture chunks index */
+    uint32_t texture_count;                /**< entries in textures */
+    /** GX's lights 0 to light_count - 1, a zero handle for one not set; at most 8 (SL_COMBINER_MAX_LIGHTS). */
+    const sl_light* lights;
+    uint32_t light_count;    /**< entries in lights */
+    uint32_t light_mask;     /**< the lights lit strips take: bit n for light n */
+    uint8_t ambient[4];      /**< the lighting channel's ambient colour, RGBA */
+    float material_color[4]; /**< red, green, blue and alpha: what SL_NINJA_DRAW_MATERIAL_* set or add, 1 being 256 */
+    uint8_t alpha_reference; /**< the reference blended strips test with */
+    uint8_t cull;            /**< sl_gx_cull, as GX numbers it; SL_GX_CULL_ALL draws nothing */
+    uint8_t fog;             /**< sl_fog, outside the shadow pass */
+    uint8_t fog_range;       /**< 1: the fog's range adjustment */
+    /** The fog's values (sl_combiner_params), the rest ignored; NULL: zeros. */
+    const sl_combiner_params* params;
+    uint32_t pass;             /**< SL_NINJA_PASS_*; 0: every strip */
+    uint32_t flags;            /**< SL_NINJA_DRAW_* */
+    uint32_t ginja_flags;      /**< SL_NINJA_GINJA_* */
+    uint16_t and_mask;         /**< with SL_NINJA_DRAW_MASK: what each strip's header keeps */
+    uint16_t or_mask;          /**< then what it sets */
+    sl_ninja_draw_state start; /**< the state the draw begins with */
+    /** The draw's identity, which its instance takes and its transforms and frame meshes are made from (sl_id_make);
+        0, as for sl_frame_instance. */
+    uint64_t id;
+} sl_ninja_chunk_desc;
+
+/** What a draw did. */
+typedef struct sl_ninja_chunk_result {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_chunk_result); /**< in C: SL_SIZE(sl_ninja_chunk_result) */
+    uint32_t sections;                                        /**< sections drawn */
+    uint32_t passed_over;      /**< sections the pass, or a cull of SL_GX_CULL_ALL, left out */
+    uint32_t missing_textures; /**< sections not drawn: their texture has no entry in the list, or a zero handle */
+    uint32_t extra_stages;     /**< textured sections drawn without the game's stages (SL_NINJA_DRAW_EXTRA_STAGES) */
+    /** Sections drawn otherwise than the console would: their first strip's masked flags give it another path than
+        the compile's, as the environment flag does, or lighting on a section the compile kept no normals for. Each is
+        drawn with the compile's path, and such a section with the compile's lighting. */
+    uint32_t path_changes;
+    uint32_t cpu_vertices;   /**< vertices summed by the CPU, in frame meshes */
+    sl_ninja_draw_state end; /**< the state the draw leaves, as Ginja's end of draw: its alpha reference is 0 */
+} sl_ninja_chunk_result;
+
+/** Records one draw of model, a compiled chunk model, in view as one core instance, as Ginja's chunk draw draws it
+    (setup_model_draw_state, dispatch_chunk_polygon_list, set_chunk_blend_depth_mode, end_chunk_draw): each node
+    joint's matrix is the view's inverse times the node's, each rest joint's that times its rest matrix's inverse,
+    the view joint's the view's inverse; each section's lighting, combiner, blend, depth and alpha test as the strips'
+    flags, the chunks before them and the desc set them, through a material the draw keeps; the sections the pass
+    leaves out skipped; and each section the CPU sums made a frame mesh in eye space from the matrices. The draw has
+    been tested on models built to the console's layout, not on a game's.
+
+    A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
+
+    SL_OK, with result written when it is not NULL; SL_ERROR_INVALID_ARGUMENT for a NULL draw, frame, model or desc, a
+    desc or result of a size the kit does not know, matrix_count other than the model's nodes, NULL matrices, NULL
+    lights with a light_count, more than 8 lights, textures NULL with a count, a pass, flags or ginja_flags bit the kit
+    does not know, a cull past SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, or a view with no
+    inverse; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
+    compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's transforms or frame
+    meshes; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
+SL_API sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
+                                     const sl_ninja_chunk_desc* desc, sl_ninja_chunk_result* result);
 
 SL_EXTERN_C_END
 

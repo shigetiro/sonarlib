@@ -52,6 +52,15 @@ change is listed with what callers have to do.
   specialized shaders. Weights are used as given; a joint of weight 0 adds nothing and is not checked. A mesh with
   joints and no weights draws as before, by joint x, through the same shaders. Pipeline lists keep their version:
   a weighted pipeline is marked at a byte that old lists hold as 0.
+- `kits/ninja`, Sega's Ninja library and Ginja on core, as the static library `sonar::kit_ninja`, read from the
+  console's bytes with no GX call: resources' chunks; GVR textures, GVM directories and GVPL palettes, as the GX format
+  module's texture levels with the sampler Ginja's binding leaves; object trees and their nodes' matrices, with the
+  console's paired-single arithmetic in its order; the chunk compile (`sl_ninja_compile_chunk`), which makes one core
+  model of what a tree's chunk models draw, each vertex in the space of the node that wrote it or blended from up to
+  four nodes' rest poses, with the CPU summing what core's skinning cannot; and the chunk draw
+  (`sl_ninja_draw_chunk`), which records a compiled model as one core instance with materials built from the strips'
+  flags and chunks as Ginja's draw sets them. Ginja's own model format is not read yet. Tested on models built to the
+  console's layout, not yet on a game's; see [Kits and formats](docs/kits-and-formats.md#ninja).
 
 ### Changed
 

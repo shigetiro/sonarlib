@@ -74,6 +74,11 @@ constexpr uint32_t strip_no_normal = 0x200;    // a section bit: no normals draw
 constexpr uint32_t section_state_bits = strip_blend_set | strip_material_set | strip_material_chunk | strip_has_vc |
                                         strip_lit | strip_material_vtx | strip_cpu | strip_no_normal;
 
+// A strip whose normals the draw uses: lit, or a texture generated from them.
+constexpr bool needs_normal(Path path, uint32_t bits) {
+    return path != Path::color_textured && ((bits & strip_lit) || path == Path::plain_env || path == Path::env_uv);
+}
+
 struct Read {
     uint32_t value = 0;
     uint32_t colour = 0;       // the slot's colour word, 0xFFFFFFFF where it had none
@@ -143,9 +148,15 @@ uint32_t cvt_fp2unsigned(float value);
 void layout_matrix(const sl_mat34& c, Layout layout, sl_mat34& out);
 
 // The value's position and normal as the console's cache holds them when node i's matrix is matrices[i]: its terms
-// in order, from 0 for a slot never written. False for a value past the model's.
+// in order, from 0 for a slot never written. False for a value past the model's, or out of memory.
 bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3],
               float normal[3]);
+// The same, its chain of terms gathered in chain, which it reuses.
+bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
+              Vector<uint32_t>& chain);
+
+// The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
+bool invert(const sl_mat34& a, sl_mat34& out);
 
 } // namespace sonar::ninja
 
@@ -168,6 +179,7 @@ struct sl_ninja_model {
     sonar::Vector<sonar::ninja::Vertex> vertices;
     sonar::Vector<uint32_t> indices;
     sonar::Vector<uint32_t> joint_maps;
+    sonar::ninja::Strip end;  // the state the lists leave: its blend, material, texture and wraps, and their set bits
     uint32_t vertex_size = 0; // the mesh's stride: 40 without weights, 56 with
     sl_mesh mesh{};
     sl_model model{};

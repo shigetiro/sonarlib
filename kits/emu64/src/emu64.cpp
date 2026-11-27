@@ -17,6 +17,7 @@
 #include "texture.hpp"
 
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -219,13 +220,23 @@ void sl_emu64_refresh(sl_emu64* emu) {
 sl_result sl_emu64_get_stats(const sl_emu64* emu, sl_emu64_stats* out) {
     if (!out || !SL_SIZED_CHECK(sl_emu64_stats, out))
         return SL_ERROR_INVALID_ARGUMENT;
-    sl_emu64_stats stats{};
+    // Field by field into zeros: a copy of the object's stats would hand out the bytes after struct_size, padding
+    // that nothing initialized.
+    sl_emu64_stats stats;
+    std::memset(static_cast<void*>(&stats), 0, sizeof stats);
+    stats.struct_size = sizeof stats;
     if (emu) {
-        stats = emu->stats;
+        const sl_emu64_stats& kept = emu->stats;
         stats.compiles = emu->cache.compiled();
         stats.recompiles = emu->cache.recompiled();
+        stats.vertex_holes = kept.vertex_holes;
         stats.list_holes = emu->cache.transients();
+        stats.cpu_draws = kept.cpu_draws;
+        stats.refused = kept.refused;
+        stats.view_overflows = kept.view_overflows;
+        stats.strays = kept.strays;
         stats.programs = static_cast<uint32_t>(emu->cache.size());
+        stats.instances = kept.instances;
     }
     SL_SIZED_WRITE(sl_emu64_stats, out, stats);
     return emu ? SL_OK : SL_ERROR_INVALID_ARGUMENT;

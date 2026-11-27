@@ -67,6 +67,8 @@ change is listed with what callers have to do.
   files that are not there. It now names each by the file system's path.
 - A port's rewrite step ran again on every build after a configure, which writes `compile_commands.json` again with
   the same text. The step now reads a copy that changes only when that text does.
+- `sl_emu64_get_stats` wrote four bytes nothing had initialized, the padding after `struct_size`, so two reads of the
+  same counts could compare unequal byte for byte. It now writes zeros there.
 
 ## [0.3.1] - 2026-11-25
 

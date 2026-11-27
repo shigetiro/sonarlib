@@ -16,7 +16,7 @@ endif()
 add_executable(package_test main.c)
 target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_card sonar::fmt_disc sonar::fmt_gx sonar::kit_card
     sonar::kit_dolphin_os sonar::kit_dolphin_sdk sonar::kit_emu64 sonar::kit_jaudio sonar::kit_jsys sonar::kit_musyx
-    sonar::kit_pad sonar::kit_vi sonar::import)
+    sonar::kit_ninja sonar::kit_pad sonar::kit_vi sonar::import)
 # The converters of a console structure, written by the installed sl-schema.
 sonar_add_schema(package_test package.schema PREFIX pkg INCLUDES package_schema.h)
 target_include_directories(package_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

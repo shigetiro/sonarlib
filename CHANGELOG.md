@@ -61,6 +61,7 @@ change is listed with what callers have to do.
   (`sl_ninja_draw_chunk`), which records a compiled model as one core instance with materials built from the strips'
   flags and chunks as Ginja's draw sets them. Ginja's own model format is not read yet. Tested on models built to the
   console's layout, not yet on a game's; see [Kits and formats](docs/kits-and-formats.md#ninja).
+- The `kits_no_gx` test, on ELF hosts: no kit's library names a GX function or the GX front end's.
 
 ### Changed
 

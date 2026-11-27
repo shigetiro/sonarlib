@@ -53,11 +53,12 @@ change to a `CMakeLists.txt` that adds a link must keep to them.
    includes `formats/` or `kits/`, and no public header names an SDL, RmlUi or backend type.
 5. A format module depends on `base`. `fmt_gx` also links core, for the texture cache's native textures and the copies'
    descriptions.
-6. A kit depends on core and on the format modules it declares: `emu64` and `jsys` on `fmt_gx`, `card` on `fmt_card`
-   and privately on `fmt_gx`. Kits do not depend on each other, except `dolphin_sdk`, which rests on `dolphin_os`,
-   `vi`, `pad` and `card`; no kit depends on it. The sources of kits and formats use core only through its public
-   headers, and may use base's internal containers; their tests may use core's internals.
-7. `gx_frontend` links core and `fmt_gx`. Only sonarlib's tests link it. Core, formats and kits never use it.
+6. A kit depends on core and on the format modules it declares: `emu64`, `jsys` and `ninja` on `fmt_gx`, `card` on
+   `fmt_card` and privately on `fmt_gx`. Kits do not depend on each other, except `dolphin_sdk`, which rests on
+   `dolphin_os`, `vi`, `pad` and `card`; no kit depends on it. The sources of kits and formats use core only through
+   its public headers, and may use base's internal containers; their tests may use core's internals.
+7. `gx_frontend` links core and `fmt_gx`. Only sonarlib's tests link it. Core, formats and kits never use it, and no
+   kit names a GX function: the `kits_no_gx` test reads every kit's library on ELF hosts.
 8. The host tools may use core's internals, through the interface target `sonar_core_internal`, as the unit tests do.
    Ports link `sonar::core` and never see them.
 

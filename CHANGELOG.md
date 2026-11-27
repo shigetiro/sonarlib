@@ -24,6 +24,16 @@ change is listed with what callers have to do.
   offset over the element's size, and an allocator's size of whole records becomes `sizeof`. It lays records out as
   CodeWarrior did, and reports the offsets it leaves. `[rewrite.layout] allocators` in port.toml names the game's own
   allocators. `sonar_decomp_add_units` adds `-Wno-invalid-offsetof` to C++ units when a port runs it.
+- Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
+  `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with
+  `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` to keep the ramps' values. In Exact a frame split by changes that
+  keep everything renders byte for byte as the frame unsplit. The queue holds eight changes per voice.
+- `sl_voice_set_loop` and `sl_voice_loop`, which change where a playing voice loops and ends, and its loop's DSP-ADPCM
+  context, keeping its place, history and loop count.
+- `SL_AUDIO_MODE_SURROUND_REARS`, the surround mode's fold with Dolby Pro Logic II's rear channels, as MusyX's Pro
+  Logic II studio mixed.
+- `sl_voice_state.last`, each send's last sample of the last frame mixed, and `sl_audio_set_bus_start`, which starts a
+  bus in the next frame at a ramp: the two halves of a middleware's depop fade.
 
 ### Fixed
 

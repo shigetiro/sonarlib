@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Compiled as C11: the audio header is valid C, and a C caller can play a voice, capture the mix and
- * give an aux effect. */
+/* Compiled as C11: the audio header is valid C, and a C caller can play a voice, capture the mix,
+ * give an aux effect, and change a voice and a bus within a frame. */
 #include <sonar/audio.h>
 
 #include <string.h>
@@ -59,7 +59,7 @@ int sl_test_audio_c(void) {
         sl_shutdown();
         return 5;
     }
-    if (sl_audio_set_mode((sl_audio_mode)3) != SL_ERROR_INVALID_ARGUMENT ||
+    if (sl_audio_set_mode((sl_audio_mode)4) != SL_ERROR_INVALID_ARGUMENT ||
         sl_audio_set_aux((sl_audio_aux)2, effect, NULL) != SL_ERROR_INVALID_ARGUMENT ||
         sl_audio_set_mode(SL_AUDIO_MODE_SURROUND) != SL_OK || sl_audio_set_aux(SL_AUDIO_AUX_A, effect, NULL) != SL_OK) {
         sl_shutdown();
@@ -75,6 +75,22 @@ int sl_test_audio_c(void) {
     const int mixed = captured[0] == 0.0f && captured[1] == 0.5f && captured[3] == -0.5f && captured[319] == -0.5f;
     /* Frame 2 runs the effect with frame 0's sends. */
     const int effected = sl_audio_step(2) == SL_OK && effects == 1;
+    const int last = state.last[SL_VOICE_SEND_MAIN_R] == -0.5f && state.last[SL_VOICE_SEND_MAIN_L] == 0.0f;
+    /* Frame 3: the same loop again, the same block at sample 80 with its ramps kept, a stop at 100, and the left
+       bus started at 0.25. */
+    const sl_voice_loop loop = {SL_SIZE(sl_voice_loop), .end = 1, .looping = 1};
+    const sl_voice_ramp quarter = {0.25f, 0.0f};
+    int changed =
+        sl_voice_set_loop(voice, &loop) == SL_OK && sl_voice_set_loop(voice, NULL) == SL_ERROR_INVALID_ARGUMENT &&
+        sl_voice_set_params_at(voice, 80, &params, SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS) == SL_OK &&
+        sl_voice_set_params_at(voice, 160, &params, 0) == SL_ERROR_INVALID_ARGUMENT &&
+        sl_voice_set_params_at(voice, 0, &params, 0x4u) == SL_ERROR_INVALID_ARGUMENT &&
+        sl_voice_stop_at(voice, 100) == SL_OK && sl_voice_start_at(voice, 160) == SL_ERROR_INVALID_ARGUMENT &&
+        sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, quarter) == SL_OK &&
+        sl_audio_set_bus_start((sl_voice_send)9, quarter) == SL_ERROR_INVALID_ARGUMENT && sl_audio_step(1) == SL_OK;
+    changed = changed && captured[0] == 0.25f && captured[318] == 0.25f && captured[1] == 0.5f &&
+              captured[199] == -0.5f && captured[201] == 0.0f && sl_voice_get_state(voice, &state) == SL_OK &&
+              !state.running && state.last[SL_VOICE_SEND_MAIN_R] == -0.5f;
     sl_voice_destroy(voice);
     sl_shutdown();
     /* The SDK's delay, a frame long, runs as an aux effect: its first block is silent, and the next echoes it. */
@@ -96,5 +112,5 @@ int sl_test_audio_c(void) {
         echoed = echoed && block[0][0] == 0.5f && block[0][1] == 0.0f;
     }
     sl_audio_effect_destroy(echo);
-    return read && mixed && effected && echoed ? 0 : 4;
+    return read && mixed && effected && last && changed && echoed ? 0 : 4;
 }

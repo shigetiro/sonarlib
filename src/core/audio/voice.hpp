@@ -59,6 +59,9 @@ struct VoiceMix {
     float biquad_x[2] = {};
     float biquad_y[2] = {};
     sl_voice_params params{};
+    // Each send's last sample added to its bus, after the volume and the send's gain, in the last mix that ran the
+    // voice: what the DSP left in the parameter block for the middleware's depop fade.
+    float last[SL_VOICE_SEND_COUNT] = {};
     // Liberty: the source samples read, by their count from the start in a ring of sinc_history, the count read
     // so far, and the next output's position as a count and a fraction in 2^-32. Reads run sinc_history / 2 ahead
     // of the position from the start, as silence, so the earliest taps are there.
@@ -74,14 +77,28 @@ void reset_history(VoiceMix& voice);
 // The Liberty kernel's table, sinc_reach * sinc_resolution + 2 floats.
 void sinc_table(float* table);
 
+// A frame's reads of one voice, carried across the parts of a frame split at its changes: whether they have
+// stopped, and from a fill source, the samples given and not yet read, and how many more the part reads.
+struct Reads {
+    bool stopped = false;
+    const float* filled = nullptr;
+    uint32_t left = 0;
+    uint64_t want = 0;
+};
+
 // Mixes `count` samples of a running voice into `buses`, one per send, each `count` long, and moves the voice on:
-// console samples, or in Liberty output samples standing for `frame` console samples, which its ramps move by.
-// `scratch` holds `count` floats.
+// console samples, or in Liberty output samples standing for `frame` console samples, which its ramps move by; a
+// part of a frame split at a change may have none. `scratch` holds `count` floats. `reads` starts each frame, and
+// each start of the voice, empty; a voice that ends within the frame mixes silence for the rest of it.
 void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t frame, float* const* buses,
-               float* scratch);
+               float* scratch, Reads& reads);
 
 // SL_OK when the source's format, data and addresses are ones a voice can play.
 sl_result check_source(const sl_voice_source& source);
+// SL_OK when a playing voice of `source`, now at `current`, can take `loop`'s addresses in place of its own.
+sl_result check_loop(const sl_voice_source& source, uint32_t current, const sl_voice_loop& loop);
+// SL_OK when a voice can take the block: its pitch, interpolation, bank and FIR taps in range.
+sl_result check_params(const sl_voice_params& params);
 
 // The largest sample the console's 16-bit stages keep: 32767 / 32768. Its least is -1.
 constexpr float sample_max = 32767.0f / 32768.0f;

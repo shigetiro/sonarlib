@@ -22,15 +22,6 @@ constexpr double sinc_beta = 7.0;
 // crossings a side ends about at Nyquist.
 constexpr double sinc_cutoff = 0.9;
 
-// A frame's reads of one voice: whether they have stopped, and from a fill source, the samples given and not yet
-// read, and how many more the frame reads.
-struct Reads {
-    bool stopped = false;
-    const float* filled = nullptr;
-    uint32_t left = 0;
-    uint64_t want = 0;
-};
-
 // Units in the source's data: nibbles, samples or bytes.
 uint64_t source_units(const sl_voice_source& source) {
     switch (raw(source.format)) {
@@ -340,9 +331,27 @@ sl_result check_source(const sl_voice_source& source) {
     return SL_OK;
 }
 
+sl_result check_loop(const sl_voice_source& source, uint32_t current, const sl_voice_loop& loop) {
+    if (raw(source.format) == SL_VOICE_FORMAT_FILL)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (loop.end >= source_units(source) || loop.loop > loop.end || current > loop.end)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (raw(source.format) == SL_VOICE_FORMAT_DSP_ADPCM && loop.end % 16 < 2)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return SL_OK;
+}
+
+sl_result check_params(const sl_voice_params& params) {
+    // NaN fails every comparison, so it fails this one too.
+    if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) ||
+        raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks ||
+        params.fir_taps > SL_VOICE_FIR_TAPS)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return SL_OK;
+}
+
 void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t frame, float* const* buses,
-               float* scratch) {
-    Reads reads;
+               float* scratch, Reads& reads) {
     if (raw(voice.source.format) == SL_VOICE_FORMAT_FILL)
         reads.want = frame_reads(voice, setup, count);
     sl_voice_params& params = voice.params;
@@ -353,7 +362,7 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
 
     // In Liberty a ramp covers the frame's console samples in its output samples, each from the frame's start, so it
     // ends each frame where the console's did; and the low-pass keeps its response at the output rate.
-    const float ramp_scale = setup.liberty ? static_cast<float>(frame) / static_cast<float>(count) : 1.0f;
+    const float ramp_scale = setup.liberty && count != 0 ? static_cast<float>(frame) / static_cast<float>(count) : 1.0f;
     float lowpass_a0 = params.lowpass_a0;
     float lowpass_b0 = params.lowpass_b0;
     if (setup.liberty && lowpass_b0 > 0.0f && lowpass_b0 < 1.0f) {
@@ -390,22 +399,30 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
     // The sends, each clamped to 16 bits before it is added.
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {
         sl_voice_ramp& ramp = params.sends[send];
-        if (ramp.value == 0.0f && ramp.delta == 0.0f)
+        if (ramp.value == 0.0f && ramp.delta == 0.0f) {
+            if (count != 0)
+                voice.last[send] = 0.0f;
             continue;
+        }
         float* bus = buses[send];
         if (setup.liberty) {
             const float start = ramp.value;
             const float step = ramp.delta * ramp_scale;
             for (uint32_t i = 0; i < count; ++i)
                 bus[i] += clamp_sample(scratch[i] * (start + step * static_cast<float>(i)));
+            if (count != 0)
+                voice.last[send] = clamp_sample(scratch[count - 1] * (start + step * static_cast<float>(count - 1)));
             ramp.value = start + ramp.delta * static_cast<float>(frame);
         } else {
             float value = ramp.value;
             const float delta = ramp.delta;
+            float added = voice.last[send];
             for (uint32_t i = 0; i < count; ++i) {
-                bus[i] += clamp_sample(scratch[i] * value);
+                added = clamp_sample(scratch[i] * value);
+                bus[i] += added;
                 value += delta;
             }
+            voice.last[send] = added;
             ramp.value = value;
         }
     }

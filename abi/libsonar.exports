@@ -14,6 +14,7 @@ sl_audio_get_output_gain
 sl_audio_init
 sl_audio_is_initialized
 sl_audio_set_aux
+sl_audio_set_bus_start
 sl_audio_set_mode
 sl_audio_set_output_gain
 sl_audio_settings_bind
@@ -577,11 +578,15 @@ sl_voice_acquire
 sl_voice_create
 sl_voice_destroy
 sl_voice_get_state
+sl_voice_set_loop
 sl_voice_set_params
+sl_voice_set_params_at
 sl_voice_set_priority
 sl_voice_set_source
 sl_voice_start
+sl_voice_start_at
 sl_voice_stop
+sl_voice_stop_at
 sl_window_alpha
 sl_window_create
 sl_window_destroy

@@ -2418,3 +2418,549 @@ TEST_CASE("an SDK effect runs as an aux bus's effect, its echo joining the main 
     for (size_t i = 0; i < left.size(); ++i)
         REQUIRE_EQ(left[i], late(right, i, 3 * frame));
 }
+
+namespace {
+
+// The rising ramp ramp_voice plays: sample i is i * 4.
+const sl_voice_source& ramp_source() {
+    static const std::vector<uint8_t> bytes = [] {
+        std::vector<int16_t> values(4000);
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = static_cast<int16_t>(i * 4);
+        return be16(values);
+    }();
+    static const sl_voice_source source = pcm16(bytes, SL_VOICE_FORMAT_PCM16_BE, 0, 3999, 0);
+    return source;
+}
+float ramp_at(size_t i) { return static_cast<float>(i * 4) / 32768.0f; }
+
+// A voice of `source` given `p`, not started.
+sl_voice ready(const sl_voice_source& source, const sl_voice_params& p) {
+    const sl_voice voice = sl_voice_create();
+    REQUIRE(voice.id != 0);
+    REQUIRE_EQ(sl_voice_set_source(voice, &source), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    return voice;
+}
+
+// As one_voice, with each frame split by changes at `samples` that give the voice its own block back, every ramp
+// kept.
+std::vector<float> split_voice(const sl_audio_desc& base, const sl_voice_source& source, const sl_voice_params& p,
+                               uint32_t frames, const std::vector<uint32_t>& samples, sl_voice_state& state) {
+    Capture capture;
+    sl_audio_desc desc = base;
+    desc.capture_fn = &Capture::fn;
+    desc.capture_user = &capture;
+    Library library(desc);
+    const sl_voice voice = play(source, p);
+    for (uint32_t f = 0; f < frames; ++f) {
+        for (const uint32_t sample : samples)
+            REQUIRE_EQ(sl_voice_set_params_at(voice, sample, &p, SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS), SL_OK);
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    }
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    return capture.samples;
+}
+
+void check_same_state(const sl_voice_state& a, const sl_voice_state& b) {
+    CHECK_EQ(a.running, b.running);
+    CHECK_EQ(a.current, b.current);
+    CHECK_EQ(a.loops, b.loops);
+    CHECK_EQ(a.adpcm.pred_scale, b.adpcm.pred_scale);
+    CHECK_EQ(a.adpcm.yn1, b.adpcm.yn1);
+    CHECK_EQ(a.adpcm.yn2, b.adpcm.yn2);
+    CHECK_EQ(a.volume.value, b.volume.value);
+    for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {
+        CHECK_EQ(a.sends[send].value, b.sends[send].value);
+        CHECK_EQ(a.last[send], b.last[send]);
+    }
+}
+
+// The DSP-ADPCM stream of Adpcm's four frames, looping from its first sample.
+sl_voice_source adpcm_stream(const Adpcm& adpcm) {
+    sl_voice_source source{};
+    source.format = SL_VOICE_FORMAT_DSP_ADPCM;
+    source.data = adpcm.data.data();
+    source.size = adpcm.data.size();
+    std::memcpy(source.coefs, adpcm.coefs, sizeof source.coefs);
+    source.current = 2;
+    source.loop = 2;
+    source.end = 63;
+    source.looping = 1;
+    source.stream = 1;
+    source.adpcm.pred_scale = adpcm.data[0];
+    source.loop_adpcm = {adpcm.data[0], 0, 0};
+    return source;
+}
+
+// A fill source that, in its first call, tries each call this section adds, which a mix refuses.
+struct BusyFill {
+    sl_result busy[5] = {};
+    bool asked = false;
+
+    static uint32_t fn(void* user, float*, uint32_t) {
+        auto* self = static_cast<BusyFill*>(user);
+        if (!self->asked) {
+            self->asked = true;
+            const sl_voice_params p{};
+            const sl_voice_loop loop{};
+            self->busy[0] = sl_voice_set_params_at(sl_voice{1}, 0, &p, 0);
+            self->busy[1] = sl_voice_start_at(sl_voice{1}, 0);
+            self->busy[2] = sl_voice_stop_at(sl_voice{1}, 0);
+            self->busy[3] = sl_voice_set_loop(sl_voice{1}, &loop);
+            self->busy[4] = sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, sl_voice_ramp{0.0f, 0.0f});
+        }
+        return 0;
+    }
+};
+
+} // namespace
+
+TEST_CASE("a frame split by changes that keep every ramp renders byte for byte as the frame unsplit, in Exact") {
+    const std::vector<int16_t> values = noise(12000, 9, 30000);
+    const std::vector<uint8_t> bytes = be16(values);
+    std::vector<float> samples(values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        samples[i] = static_cast<float>(values[i]) / 32768.0f;
+    const Adpcm adpcm;
+
+    sl_voice_params p = params(1.37f, SL_VOICE_INTERPOLATION_LINEAR, 0.2f, 0.7f);
+    p.volume = {0.9f, -1.0f / 10000.0f};
+    p.sends[SL_VOICE_SEND_MAIN_L].delta = 1.0f / 10000.0f;
+    p.sends[SL_VOICE_SEND_MAIN_R].delta = 1.0f / 5000.0f;
+    p.lowpass = 1;
+    p.lowpass_a0 = 0.6f;
+    p.lowpass_b0 = 0.4f;
+    sl_voice_params polyphase = p;
+    polyphase.interpolation = SL_VOICE_INTERPOLATION_POLYPHASE;
+    polyphase.pitch = 0.77f;
+    sl_voice_params fill = p;
+    fill.interpolation = SL_VOICE_INTERPOLATION_POLYPHASE;
+    fill.pitch = 2.5f;
+
+    constexpr uint32_t frames = 20;
+    const std::vector<uint32_t> at = {0, 1, 37, 80, 80, 159};
+    const sl_voice_source pcm = pcm16(bytes, SL_VOICE_FORMAT_PCM16_BE, 100, 11999, 1);
+    sl_voice_state ref_state{};
+    sl_voice_state state{};
+
+    const std::vector<float> pcm_ref = one_voice(manual(), pcm, p, frames, &ref_state);
+    CHECK_EQ(fnv(split_voice(manual(), pcm, p, frames, at, state)), fnv(pcm_ref));
+    check_same_state(state, ref_state);
+
+    const sl_voice_source stream = adpcm_stream(adpcm);
+    const std::vector<float> adpcm_ref = one_voice(manual(), stream, polyphase, frames, &ref_state);
+    CHECK_EQ(fnv(split_voice(manual(), stream, polyphase, frames, at, state)), fnv(adpcm_ref));
+    check_same_state(state, ref_state);
+    CHECK(ref_state.loops > 0u);
+
+    // A fill source is asked for each part's reads, and gives the same samples in the same order.
+    Fill whole;
+    whole.samples = samples;
+    const std::vector<float> fill_ref = one_voice(manual(), whole.source(), fill, frames, &ref_state);
+    Fill parts;
+    parts.samples = samples;
+    CHECK_EQ(fnv(split_voice(manual(), parts.source(), fill, frames, at, state)), fnv(fill_ref));
+    check_same_state(state, ref_state);
+    CHECK_EQ(parts.given, whole.given);
+    CHECK(parts.call_frames.size() > whole.call_frames.size());
+}
+
+TEST_CASE("a start, a stop, a pitch, an envelope and a send change at a console sample land on that sample") {
+    Capture capture;
+    Library library(manual(&capture));
+    const sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+
+    // Started at 37: silence, then the ramp from its start.
+    const sl_voice voice = ready(ramp_source(), p);
+    REQUIRE_EQ(sl_voice_start_at(voice, 37), SL_OK);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i)
+        REQUIRE_EQ(capture.left(i), i < 37 ? 0.0f : ramp_at(i - 37));
+    // Stopped at 100 of the next frame, where it has read 100 more.
+    REQUIRE_EQ(sl_voice_stop_at(voice, 100), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i)
+        REQUIRE_EQ(capture.left(i), i < 100 ? ramp_at(frame - 37 + i) : 0.0f);
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK(!state.running);
+    CHECK_EQ(state.current, frame - 37 + 100);
+    // A start at a sample has no effect on a voice running then, and a start and a stop at one sample apply in the
+    // order of the calls.
+    REQUIRE_EQ(sl_voice_start(voice), SL_OK);
+    REQUIRE_EQ(sl_voice_start_at(voice, 20), SL_OK);
+    REQUIRE_EQ(sl_voice_stop_at(voice, 50), SL_OK);
+    REQUIRE_EQ(sl_voice_start_at(voice, 50), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i)
+        REQUIRE_EQ(capture.left(i), ramp_at(frame - 37 + 100 + i));
+    sl_voice_destroy(voice);
+
+    // The pitch, from 1 to 0.5 at 50: output i lies (i + 1) steps into the source, three samples back.
+    const sl_voice pitched = play(ramp_source(), params(1.0f, SL_VOICE_INTERPOLATION_LINEAR));
+    const sl_voice_params slower = params(0.5f, SL_VOICE_INTERPOLATION_LINEAR);
+    REQUIRE_EQ(sl_voice_set_params_at(pitched, 50, &slower, 0), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    for (size_t i = 0; i < frame; ++i) {
+        const double at = (i < 50 ? static_cast<double>(i + 1) : 50.0 + 0.5 * static_cast<double>(i - 49)) - 4.0;
+        if (at >= 0.0)
+            CHECK_NEAR(capture.left(i), at * 4.0 / 32768.0, 1e-6);
+    }
+    REQUIRE_EQ(sl_voice_get_state(pitched, &state), SL_OK);
+    CHECK_EQ(state.current, 50u + (frame - 50) / 2);
+    sl_voice_destroy(pitched);
+
+    // The left send held where it stands at 60; the envelope falling from where it stands at 90; and at 120 the
+    // envelope set to a half, the send still kept.
+    sl_voice_params start = p;
+    start.sends[SL_VOICE_SEND_MAIN_L].delta = -1.0f / 512.0f;
+    sl_voice_params hold = p;
+    hold.sends[SL_VOICE_SEND_MAIN_L] = {0.0f, 0.0f};
+    sl_voice_params fall = hold;
+    fall.volume = {0.25f, -1.0f / 1024.0f};
+    sl_voice_params half = hold;
+    half.volume = {0.5f, 0.0f};
+    const sl_voice ramped = play(ramp_source(), start);
+    REQUIRE_EQ(sl_voice_set_params_at(ramped, 120, &half, SL_VOICE_KEEP_SENDS), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params_at(ramped, 60, &hold, SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS), SL_OK);
+    REQUIRE_EQ(sl_voice_set_params_at(ramped, 90, &fall, SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS), SL_OK);
+    capture.samples.clear();
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    float volume = 1.0f;
+    float volume_delta = 0.0f;
+    float send = 1.0f;
+    float send_delta = -1.0f / 512.0f;
+    for (size_t i = 0; i < frame; ++i) {
+        if (i == 60)
+            send_delta = 0.0f;
+        if (i == 90)
+            volume_delta = -1.0f / 1024.0f;
+        if (i == 120) {
+            volume = 0.5f;
+            volume_delta = 0.0f;
+        }
+        REQUIRE_EQ(capture.left(i), ramp_at(i) * volume * send);
+        volume += volume_delta;
+        send += send_delta;
+    }
+    REQUIRE_EQ(sl_voice_get_state(ramped, &state), SL_OK);
+    CHECK_EQ(state.volume.value, 0.5f);
+    CHECK_EQ(state.sends[SL_VOICE_SEND_MAIN_L].value, 1.0f - 60.0f / 512.0f);
+    CHECK_EQ(state.sends[SL_VOICE_SEND_MAIN_L].delta, 0.0f);
+}
+
+TEST_CASE("changes at a sample queue eight a voice, engine-wide, are checked, and go with their voice") {
+    const sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE);
+    {
+        sl_audio_desc desc = manual();
+        desc.max_voices = 1;
+        Library library(desc);
+        const sl_voice a = ready(ramp_source(), p);
+        for (uint32_t i = 0; i < 8; ++i)
+            REQUIRE_EQ(sl_voice_set_params_at(a, i, &p, 0), SL_OK);
+        CHECK_EQ(sl_voice_set_params_at(a, 0, &p, 0), SL_ERROR_OUT_OF_MEMORY);
+        CHECK_EQ(sl_voice_start_at(a, 0), SL_ERROR_OUT_OF_MEMORY);
+        CHECK_EQ(sl_voice_stop_at(a, 0), SL_ERROR_OUT_OF_MEMORY);
+        // Mixed, they are free again.
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        for (uint32_t i = 0; i < 8; ++i)
+            REQUIRE_EQ(sl_voice_stop_at(a, 159), SL_OK);
+        // Destroyed, a voice's changes go with it: none lands on the voice that takes its place.
+        sl_voice_destroy(a);
+        const sl_voice b = play(ramp_source(), p);
+        for (uint32_t i = 0; i < 8; ++i)
+            REQUIRE_EQ(sl_voice_set_params_at(b, i, &p, SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS), SL_OK);
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        sl_voice_state state{};
+        REQUIRE_EQ(sl_voice_get_state(b, &state), SL_OK);
+        CHECK(state.running);
+
+        // The sample, the keep bits and the block are checked; a start needs a source, a stop does not.
+        CHECK_EQ(sl_voice_set_params_at(b, frame, &p, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_voice_start_at(b, frame), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_voice_stop_at(b, frame), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_voice_set_params_at(b, 0, &p, 0x4u), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_voice_set_params_at(b, 0, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+        sl_voice_params bad = p;
+        bad.pitch = std::numeric_limits<float>::quiet_NaN();
+        CHECK_EQ(sl_voice_set_params_at(b, 0, &bad, 0), SL_ERROR_INVALID_ARGUMENT);
+        bad.pitch = 65.0f;
+        CHECK_EQ(sl_voice_set_params_at(b, 0, &bad, 0), SL_ERROR_INVALID_ARGUMENT);
+        sl_voice_destroy(b);
+        CHECK_EQ(sl_voice_set_params_at(b, 0, &p, 0), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(sl_voice_start_at(b, 0), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(sl_voice_stop_at(sl_voice{0}, 0), SL_ERROR_NOT_FOUND);
+        const sl_voice bare = sl_voice_create();
+        CHECK_EQ(sl_voice_start_at(bare, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_voice_stop_at(bare, 0), SL_OK);
+        CHECK_EQ(sl_voice_set_params_at(bare, 0, &p, 0), SL_OK);
+        sl_voice_destroy(bare);
+
+        // A fill callback may not make them.
+        BusyFill busy;
+        sl_voice_source filled{};
+        filled.format = SL_VOICE_FORMAT_FILL;
+        filled.fill = &BusyFill::fn;
+        filled.fill_user = &busy;
+        play(filled, p);
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        CHECK(busy.asked);
+        for (const sl_result result : busy.busy)
+            CHECK_EQ(result, SL_ERROR_BUSY);
+
+        sl_audio_shutdown();
+        CHECK_EQ(sl_voice_set_params_at(b, 0, &p, 0), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_voice_start_at(b, 0), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_voice_stop_at(b, 0), SL_ERROR_NOT_INITIALIZED);
+        const sl_voice_loop loop{};
+        CHECK_EQ(sl_voice_set_loop(b, &loop), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, sl_voice_ramp{0.0f, 0.0f}), SL_ERROR_NOT_INITIALIZED);
+    }
+
+    // Taken, a voice's changes go with it too.
+    sl_audio_desc desc = manual();
+    desc.max_voices = 2;
+    Library library(desc);
+    Stolen stolen;
+    const sl_voice first = acquire(1, stolen);
+    const sl_voice second = acquire(1, stolen);
+    for (uint32_t i = 0; i < 8; ++i) {
+        REQUIRE_EQ(sl_voice_set_params_at(first, i, &p, 0), SL_OK);
+        REQUIRE_EQ(sl_voice_set_params_at(second, i, &p, 0), SL_OK);
+    }
+    CHECK_EQ(sl_voice_set_params_at(second, 0, &p, 0), SL_ERROR_OUT_OF_MEMORY);
+    const sl_voice third = acquire(2, stolen);
+    REQUIRE_EQ(stolen.voices.size(), size_t{1});
+    CHECK_EQ(stolen.voices[0].id, first.id);
+    for (uint32_t i = 0; i < 8; ++i)
+        REQUIRE_EQ(sl_voice_set_params_at(third, i, &p, 0), SL_OK);
+    CHECK_EQ(sl_voice_set_params_at(third, 0, &p, 0), SL_ERROR_OUT_OF_MEMORY);
+}
+
+TEST_CASE("a loop moved under a playing DSP-ADPCM stream keeps its place, its history and its loop count") {
+    const Adpcm adpcm;
+    const sl_voice_source stream = adpcm_stream(adpcm);
+    // At an eighth of the pitch the stream reads 20 samples a frame, so it passes the end of its second DSP-ADPCM
+    // frame, nibble 31, in the second.
+    const sl_voice_params p = params(0.125f, SL_VOICE_INTERPOLATION_LINEAR);
+    constexpr uint32_t frames = 12;
+    sl_voice_state ref_state{};
+    const std::vector<float> ref = one_voice(manual(), stream, p, frames, &ref_state);
+    REQUIRE(ref_state.loops > 0u);
+    sl_voice_source shorter = stream;
+    shorter.end = 31;
+    CHECK(fnv(one_voice(manual(), shorter, p, frames)) != fnv(ref));
+
+    Capture capture;
+    Library library(manual(&capture));
+    const sl_voice voice = play(shorter, p);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    REQUIRE_EQ(state.current, 24u);
+
+    // An end past the data, a loop after the end, an end on a frame header or before the next read are refused.
+    sl_voice_loop loop{};
+    loop.loop = stream.loop;
+    loop.looping = 1;
+    loop.loop_adpcm = stream.loop_adpcm;
+    for (const uint32_t end : {64u, 32u, 33u, 18u}) {
+        loop.end = end;
+        CHECK_EQ(sl_voice_set_loop(voice, &loop), SL_ERROR_INVALID_ARGUMENT);
+    }
+    loop.loop = 40;
+    loop.end = 39;
+    CHECK_EQ(sl_voice_set_loop(voice, &loop), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_set_loop(voice, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_voice_set_loop(sl_voice{0}, &loop), SL_ERROR_NOT_FOUND);
+    const sl_voice bare = sl_voice_create();
+    loop.loop = 0;
+    loop.end = 1;
+    CHECK_EQ(sl_voice_set_loop(bare, &loop), SL_ERROR_INVALID_ARGUMENT);
+    Fill fill;
+    const sl_voice_source filled = fill.source();
+    REQUIRE_EQ(sl_voice_set_source(bare, &filled), SL_OK);
+    CHECK_EQ(sl_voice_set_loop(bare, &loop), SL_ERROR_INVALID_ARGUMENT);
+    sl_voice_destroy(bare);
+
+    // Moved to the stream's end, it plays on as the stream that had it from the start.
+    loop.loop = stream.loop;
+    loop.end = stream.end;
+    REQUIRE_EQ(sl_voice_set_loop(voice, &loop), SL_OK);
+    REQUIRE_EQ(sl_audio_step(frames - 1), SL_OK);
+    CHECK_EQ(fnv(capture.samples), fnv(ref));
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    check_same_state(state, ref_state);
+}
+
+TEST_CASE("with SL_AUDIO_MODE_SURROUND_REARS, the surround folds as in surround and aux B's left and right are rears") {
+    std::vector<float> ref;
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+        REQUIRE_EQ(sl_audio_step(8), SL_OK);
+        ref = lefts(capture);
+    }
+    {
+        // Surround joins right and left inverted a frame late, and the rears join left and right a frame late.
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_SURROUND_REARS), SL_OK);
+        ramp_voice({{SL_VOICE_SEND_MAIN_S, 1.0f}, {SL_VOICE_SEND_AUX_B_L, 0.5f}, {SL_VOICE_SEND_AUX_B_R, 0.25f}});
+        REQUIRE_EQ(sl_audio_step(8), SL_OK);
+        REQUIRE_EQ(capture.frames(), ref.size());
+        REQUIRE(ref[2 * frame] > 0.0f);
+        for (size_t i = 0; i < ref.size(); ++i) {
+            REQUIRE_EQ(capture.left(i), late(ref, i, frame, -0.5f));
+            REQUIRE_EQ(capture.right(i), late(ref, i, frame, 1.25f));
+        }
+    }
+    // Aux A's effect takes its three channels, which return to left, right and surround; aux B's effect is not run.
+    Capture capture;
+    Library library(manual(&capture));
+    REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_SURROUND_REARS), SL_OK);
+    Effect a;
+    Effect b;
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &a), SL_OK);
+    REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_B, &Effect::fn, &b), SL_OK);
+    ramp_voice({{SL_VOICE_SEND_AUX_A_L, 1.0f},
+                {SL_VOICE_SEND_AUX_A_R, 0.5f},
+                {SL_VOICE_SEND_AUX_A_S, 0.25f},
+                {SL_VOICE_SEND_AUX_B_L, 0.125f},
+                {SL_VOICE_SEND_AUX_B_S, 1.0f}});
+    REQUIRE_EQ(sl_audio_step(8), SL_OK);
+    for (size_t i = 0; i < ref.size(); ++i) {
+        REQUIRE_EQ(capture.left(i),
+                   late(ref, i, 2 * frame) + late(ref, i, frame, 0.125f) - late(ref, i, 3 * frame, 0.25f));
+        REQUIRE_EQ(capture.right(i), late(ref, i, 2 * frame, 0.5f) + late(ref, i, 3 * frame, 0.25f));
+    }
+    CHECK(b.calls.empty());
+    REQUIRE_EQ(a.calls.size(), size_t{6});
+    for (const Effect::Call& call : a.calls)
+        CHECK_EQ(call.channels, 3u);
+}
+
+TEST_CASE("a voice's state holds each send's last sample of the last frame that mixed it") {
+    Capture capture;
+    Library library(manual(&capture));
+    const sl_voice voice = ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}, {SL_VOICE_SEND_AUX_A_R, 0.5f}});
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    for (const float last : state.last)
+        CHECK_EQ(last, 0.0f);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {
+        const float level = send == SL_VOICE_SEND_MAIN_L ? 1.0f : send == SL_VOICE_SEND_AUX_A_R ? 0.5f : 0.0f;
+        CHECK_EQ(state.last[send], level * ramp_at(frame - 1));
+    }
+    // A send at nothing leaves nothing.
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.0f, 0.0f);
+    p.sends[SL_VOICE_SEND_AUX_A_R].value = 0.5f;
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.last[SL_VOICE_SEND_MAIN_L], 0.0f);
+    CHECK_EQ(state.last[SL_VOICE_SEND_AUX_A_R], 0.5f * ramp_at(2 * frame - 1));
+    // Stopped at a sample, it leaves the sample before it, and keeps it while it is not mixed.
+    REQUIRE_EQ(sl_voice_stop_at(voice, 100), SL_OK);
+    for (int k = 0; k < 2; ++k) {
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+        CHECK(!state.running);
+        CHECK_EQ(state.last[SL_VOICE_SEND_AUX_A_R], 0.5f * ramp_at(2 * frame + 99));
+    }
+
+    // In Liberty, the frame's last output sample.
+    Capture out;
+    sl_audio_shutdown();
+    const sl_audio_desc desc = liberty(&out, 44100);
+    REQUIRE_EQ(sl_audio_init(&desc), SL_OK);
+    const sl_voice free_voice = ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}, {SL_VOICE_SEND_AUX_A_R, 0.5f}});
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(out.frames(), size_t{220});
+    REQUIRE_EQ(sl_voice_get_state(free_voice, &state), SL_OK);
+    REQUIRE(out.left(219) > 0.0f);
+    CHECK_EQ(state.last[SL_VOICE_SEND_MAIN_L], out.left(219));
+    CHECK_EQ(state.last[SL_VOICE_SEND_AUX_A_R], 0.5f * out.left(219));
+}
+
+TEST_CASE("a bus starts the next frame mixed at a ramp, before the voices add to it, for that frame only") {
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_STEREO), SL_OK);
+        Effect effect;
+        REQUIRE_EQ(sl_audio_set_aux(SL_AUDIO_AUX_A, &Effect::fn, &effect), SL_OK);
+        const sl_voice_ramp start{0.25f, -1.0f / 1024.0f};
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, start), SL_OK);
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_S, sl_voice_ramp{0.5f, 0.0f}), SL_OK);
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_AUX_A_L, sl_voice_ramp{0.125f, 0.0f}), SL_OK);
+        ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+        REQUIRE_EQ(sl_audio_step(4), SL_OK);
+        REQUIRE_EQ(capture.frames(), size_t{4 * frame});
+        // Left: its start in frame 0; the surround's, folded, in frame 1; aux A's, through its effect, in frame 2.
+        for (size_t i = 0; i < capture.frames(); ++i) {
+            float bus = 0.0f;
+            if (i < frame)
+                bus = start.value + start.delta * static_cast<float>(i);
+            else if (i < 2 * frame)
+                bus = 0.5f;
+            else if (i < 3 * frame)
+                bus = 0.125f;
+            REQUIRE_EQ(capture.left(i), bus + ramp_at(i));
+            REQUIRE_EQ(capture.right(i), i >= frame && i < 2 * frame ? 0.5f : 0.0f);
+        }
+        REQUIRE_EQ(effect.calls.size(), size_t{2});
+        CHECK_EQ(effect.calls[0].first[0], 0.125f);
+        CHECK_EQ(effect.calls[1].first[0], 0.0f);
+
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, sl_voice_ramp{nan, 0.0f}), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_L, sl_voice_ramp{0.0f, inf}), SL_ERROR_INVALID_ARGUMENT);
+    }
+    // In Liberty the ramp covers the frame's output samples as the console's.
+    Capture capture;
+    Library library(liberty(&capture, 44100));
+    const sl_voice_ramp start{0.25f, -1.0f / 1024.0f};
+    REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_R, start), SL_OK);
+    REQUIRE_EQ(sl_audio_step(2), SL_OK);
+    REQUIRE_EQ(capture.frames(), size_t{441});
+    const float step = start.delta * (static_cast<float>(frame) / 220.0f);
+    for (size_t i = 0; i < capture.frames(); ++i) {
+        REQUIRE_EQ(capture.right(i), i < 220 ? start.value + step * static_cast<float>(i) : 0.0f);
+        REQUIRE_EQ(capture.left(i), 0.0f);
+    }
+}
+
+TEST_CASE("in Liberty a change at a console sample lands on the output sample it maps to") {
+    std::vector<float> ref;
+    {
+        Capture capture;
+        Library library(liberty(&capture, 44100));
+        ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        ref = lefts(capture);
+    }
+    REQUIRE_EQ(ref.size(), size_t{220});
+    Capture capture;
+    Library library(liberty(&capture, 44100));
+    const sl_voice voice = ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+    REQUIRE_EQ(sl_voice_stop_at(voice, 80), SL_OK);
+    const sl_voice later = ready(ramp_source(), params(1.0f, SL_VOICE_INTERPOLATION_NONE, 1.0f, 0.0f));
+    REQUIRE_EQ(sl_voice_start_at(later, 80), SL_OK);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(capture.frames(), size_t{220});
+    // Console sample 80 of 160 is output sample 110 of 220: the one voice stops there and the other starts.
+    REQUIRE(ref[109] > 0.0f);
+    for (size_t i = 0; i < capture.frames(); ++i) {
+        REQUIRE_EQ(capture.left(i), i < 110 ? ref[i] : 0.0f);
+        REQUIRE_EQ(capture.right(i), i < 110 ? 0.0f : ref[i - 110]);
+    }
+}

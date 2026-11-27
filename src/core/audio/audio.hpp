@@ -13,6 +13,10 @@
 // frame n ends at floor((n + 1) * frame_samples * output_rate / console_rate).
 // Neither callback runs with the lock held, so both may call the voice functions.
 //
+// Changes within a frame. A change at a sample waits in a pool of eight per voice, engine-wide, on its slot's list in
+// order of sample and then of the call; the next mix splits the voice's frame at each, mixing up to its sample and
+// then applying it, and gives the pool back. Release gives a slot's list back at once.
+//
 // Buses. Frame k's aux step, just before its frame callback and in the same context, runs each aux bus's effect on what
 // mix k - 2 sent the bus, and queues the result; mix k adds the queue's next samples to the main bus. Each bus keeps
 // two frames' sends, by frame parity, and a return Delay primed with two frames of silence: exactly two frames in
@@ -75,6 +79,10 @@ class Engine {
     sl_result voice_set_params(sl_voice voice, const sl_voice_params& params);
     sl_result voice_run(sl_voice voice, bool run);
     sl_result voice_get_state(sl_voice voice, sl_voice_state& state);
+    sl_result voice_set_params_at(sl_voice voice, uint32_t sample, const sl_voice_params& params, uint32_t keep);
+    sl_result voice_run_at(sl_voice voice, uint32_t sample, bool run);
+    sl_result voice_set_loop(sl_voice voice, const sl_voice_loop& loop);
+    sl_result set_bus_start(uint32_t send, sl_voice_ramp ramp);
     void set_mode(uint32_t mode) { mode_.store(mode); }
     void set_aux(uint32_t bus, sl_audio_aux_fn fn, void* user);
 
@@ -89,6 +97,20 @@ class Engine {
         uint64_t order = 0;
         sl_voice_stolen_fn stolen = nullptr;
         void* stolen_user = nullptr;
+        uint32_t changes = no_change; // its first change at a sample, in changes_
+    };
+
+    static constexpr uint32_t no_change = ~0u;
+    static constexpr uint32_t changes_per_voice = 8;
+
+    // A change at a sample of the next frame, on its slot's list or, unused, on the free list.
+    struct Change {
+        enum Kind : uint32_t { params, start, stop };
+        uint32_t next = no_change;
+        uint32_t sample = 0;
+        Kind kind = params;
+        uint32_t keep = 0; // SL_VOICE_KEEP_*
+        sl_voice_params block{};
     };
 
     static constexpr uint32_t aux_channels = 4;
@@ -111,6 +133,12 @@ class Engine {
     uint32_t free_slot() const;
     sl_voice claim(uint32_t index);
     void release(Slot& slot);
+    // With voices_ held: puts a change on the slot's list, SL_ERROR_OUT_OF_MEMORY with the pool used up; and gives
+    // the slot's list back to the pool.
+    sl_result queue(Slot& slot, const Change& change);
+    void drop_changes(Slot& slot);
+    // One slot's frame, split at its changes, which it gives back. Needs voices_.
+    void mix_slot(Slot& slot, uint32_t count, float* const* buses);
     // One frame's mix of `count` samples into output_: the voices, the aux sends and returns, and the output stage
     // in `mode`, with the effects on each bus `with_aux`. Needs voices_.
     void mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux);
@@ -149,6 +177,11 @@ class Engine {
     Vector<float> sinc_;      // the Liberty kernel
     uint32_t max_count_ = 0;  // the most samples a frame mixes
     Vector<float> buses_;     // SL_VOICE_SEND_COUNT buses of max_count_
+    Vector<Change> changes_;  // changes_per_voice for each slot
+    uint32_t free_change_ = no_change;
+    // The buses' starts for the next mix, and which are set; need voices_.
+    sl_voice_ramp bus_start_[SL_VOICE_SEND_COUNT] = {};
+    uint32_t bus_starts_ = 0;
     Vector<float> scratch_;
     Vector<float> fill_;   // what a fill source gives, fill_capacity floats
     Vector<float> output_; // interleaved left and right

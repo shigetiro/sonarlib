@@ -170,6 +170,13 @@ pass the console's own ARAM addresses with `data` at the start of the ARAM arena
 A fill callback, `sl_voice_fill_fn(user, samples, count)`, returns how many samples it wrote; 0 ends the stream. It
 runs during the mix, on the thread mixing the frame, where the voice functions return `SL_ERROR_BUSY`.
 
+`sl_voice_set_loop` changes where a playing voice loops and ends, and its loop's DSP-ADPCM context, from the next frame,
+as a console voice's loop and end addresses changed under it: the voice keeps its place, its interpolation and filter
+history, its decoder's context and its loop count, where `sl_voice_set_source` starts it over. A middleware's stream
+takes its loop's context anew each frame this way, and a sample that has looped moves its end into its loop buffer. An
+end past the data, a loop after the end, a DSP-ADPCM end on a frame header, an end before the voice's next read, or a
+fill source is `SL_ERROR_INVALID_ARGUMENT`.
+
 ### Parameters
 
 `sl_voice_set_params` replaces a voice's whole `sl_voice_params` block. A zeroed block is silent. A voice applies, in
@@ -212,7 +219,27 @@ sl_voice_start(voice);
 ```
 
 `sl_voice_stop` stops it at the next frame. `sl_voice_get_state` fills an `sl_voice_state` with what the last mixed
-frame left: whether it is running, its address, its loop count, its ADPCM context and its ramps as they stand.
+frame left: whether it is running, its address, its loop count, its ADPCM context, its ramps as they stand, and `last`,
+each send's last sample added to its bus, after the volume and the send, in the last frame that mixed the voice.
+
+### Changes within a frame
+
+The console's DSP took a voice's updates at a millisecond of its frame, not only at its start: a sound that starts
+partway into the frame, an envelope that moves each millisecond, a voice stopped where its envelope ends. Calls with a
+console sample, from 0, of the next frame mixed do the same:
+
+| Call | What it does at `sample` |
+|---|---|
+| `sl_voice_set_params_at(voice, sample, params, keep)` | As `sl_voice_set_params`. `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` in `keep` keep the envelope's value, or each send's, as the frame's ramps have brought it, with the new block's deltas |
+| `sl_voice_start_at(voice, sample)` | As `sl_voice_start`; nothing for a voice running then |
+| `sl_voice_stop_at(voice, sample)` | As `sl_voice_stop` |
+
+The changes apply in order of their sample, and at one sample in the order of the calls, after the calls without a
+sample, which apply at sample 0. In Exact the frame mixes in parts split at the changes, each ramp, filter and read
+carried across them, so a split with nothing changed renders byte for byte as the frame unsplit. In Liberty a change
+lands on the output sample its console sample maps to: console sample 80 of 160 is output sample 110 of 220. The
+queue holds eight changes per voice, engine-wide, and a full queue is `SL_ERROR_OUT_OF_MEMORY`; a voice's changes not
+yet mixed are dropped when it is destroyed or taken.
 
 ### Exact and Liberty
 
@@ -241,6 +268,15 @@ did. The output is stereo in every mode.
 | `SL_AUDIO_MODE_STEREO` | The surround channel joins left and right one frame late. The default. |
 | `SL_AUDIO_MODE_SURROUND` | The surround channel joins right as it is and left inverted, one frame late, for a matrix decoder |
 | `SL_AUDIO_MODE_DPL2` | Dolby Pro Logic II: aux B's left and right sends are the rear channels, which join left and right one frame late. Aux A's effect takes four channels and aux B has no effect. |
+| `SL_AUDIO_MODE_SURROUND_REARS` | MusyX's Pro Logic II studio: the surround channel folds as in `SL_AUDIO_MODE_SURROUND`, and aux B's left and right sends are the rear channels, which join left and right one frame late. Aux A's effect takes its three channels and aux B has no effect. |
+
+### Bus starts
+
+`sl_audio_set_bus_start(send, ramp)` starts one of the nine buses in the next frame mixed at `ramp.value + i *
+ramp.delta` for its console sample `i`, before any voice adds to it, for that frame only, as the AX microcode's set-up
+command did; in Liberty the ramp covers the frame's output samples. With `sl_voice_state.last`, it is the two halves of
+a middleware's depop fade: a voice stopped while it sounds leaves its last sample on each bus, and the middleware
+starts each bus at their sum, falling to nothing over a few frames, by its own rule.
 
 ### Aux effects
 

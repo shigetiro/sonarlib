@@ -13,7 +13,7 @@
    to the main bus (left, right, surround) and to aux buses A and B, each send with its own volume. Its parameters
    mean what the console's voice parameters meant: positions are the accelerator's addresses, volumes ramp per
    console sample, and a loop restores the ADPCM loop context. A voice's changes take effect when the next frame is
-   mixed.
+   mixed, at its start or, as the DSP took its updates at a millisecond of the frame, at a console sample within it.
 
    Buses. An aux bus's sends go to the effect the caller gives it, and the effect's output joins the main bus two
    frames later, as the console's aux callbacks' did. The output stage then folds the main surround channel, and
@@ -195,7 +195,8 @@ typedef enum sl_voice_format {
 
 /** Gives a fill voice its next `count` source samples, at most, in `samples`, and returns how many it wrote; 0 ends
     the stream, and the voice stops as one without a loop does at its end. It is asked once a frame for the samples
-    that frame reads, at its pitch, and again for the rest when it gives fewer. Samples are clamped to 16 bits, as
+    that frame reads, at its pitch, or in a frame split by changes at a sample once a part, and again for the rest
+    when it gives fewer. Samples are clamped to 16 bits, as
     the console's were. It runs during the mix, on the thread mixing the frame: there the sl_voice_* functions and
     sl_audio_step return SL_ERROR_BUSY, sl_voice_create and sl_voice_acquire the zero handle, and sl_voice_destroy
     does nothing. Once the voice gets another source or is destroyed, it is not running and is never called
@@ -250,8 +251,8 @@ typedef enum sl_voice_send {
     SL_VOICE_SEND_AUX_A_L,    /**< aux bus A, left */
     SL_VOICE_SEND_AUX_A_R,    /**< aux bus A, right */
     SL_VOICE_SEND_AUX_A_S,    /**< aux bus A, surround */
-    SL_VOICE_SEND_AUX_B_L,    /**< aux bus B, left; with SL_AUDIO_MODE_DPL2, the rear left channel */
-    SL_VOICE_SEND_AUX_B_R,    /**< aux bus B, right; with SL_AUDIO_MODE_DPL2, the rear right channel */
+    SL_VOICE_SEND_AUX_B_L,    /**< aux bus B, left; with SL_AUDIO_MODE_DPL2 or SURROUND_REARS, the rear left */
+    SL_VOICE_SEND_AUX_B_R,    /**< aux bus B, right; with SL_AUDIO_MODE_DPL2 or SURROUND_REARS, the rear right */
     SL_VOICE_SEND_AUX_B_S,    /**< aux bus B, surround; with SL_AUDIO_MODE_DPL2, aux A's fourth channel */
     SL_VOICE_SEND_COUNT       /**< the number of sends, 9; not a send */
 } sl_voice_send;
@@ -305,6 +306,11 @@ typedef struct sl_voice_state {
     sl_voice_ramp volume;       /**< the volume envelope as it stands */
     /** The sends' ramps as they stand, indexed by sl_voice_send. */
     sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
+    /** Each send's last sample added to its bus, after the volume envelope and the send's volume, in the last frame
+        that mixed the voice, indexed by sl_voice_send; 0 for a send at 0, and for each once the voice gets a source
+        until a frame mixes it. What the DSP left in a voice's parameter block for a middleware's depop fade, which
+        starts a bus at it (sl_audio_set_bus_start). */
+    float last[SL_VOICE_SEND_COUNT];
 } sl_voice_state;
 
 /** A stopped voice with no source and a zeroed parameter block. The zero handle when audio is stopped, when every
@@ -353,6 +359,51 @@ SL_API sl_result sl_voice_stop(sl_voice voice);
     for a zero or stale handle, or SL_ERROR_BUSY from a fill callback. Any thread. */
 SL_API sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state);
 
+/** For sl_voice_set_params_at: keep the volume envelope's value as its ramp has brought it, with the new block's
+    delta. */
+#define SL_VOICE_KEEP_VOLUME 0x1u
+/** For sl_voice_set_params_at: keep each send's value as its ramp has brought it, with the new block's deltas. */
+#define SL_VOICE_KEEP_SENDS 0x2u
+
+/** As sl_voice_set_params, at console sample `sample`, from 0, of the next frame mixed, as the console's DSP took
+    a voice's updates at a millisecond of its frame. `keep`, of SL_VOICE_KEEP_*, keeps the ramps' values the frame
+    has brought them to by then. The changes at a sample apply in order of `sample`, and at one sample in the order
+    of the calls, after any sl_voice_set_params, sl_voice_start or sl_voice_stop since the last frame, which apply
+    at its sample 0. In the Exact tier the frame mixes in parts split at its changes, each ramp carried across
+    them; in Liberty a change lands on the output sample its console sample maps to. A voice's changes not yet
+    mixed are dropped when it is destroyed or taken. Returns SL_OK; SL_ERROR_NOT_INITIALIZED when audio is stopped;
+    SL_ERROR_INVALID_ARGUMENT for NULL or invalid params (as sl_voice_set_params), an unknown keep bit, or a sample
+    not within the frame (frame_samples); SL_ERROR_OUT_OF_MEMORY when the changes not yet mixed are already eight
+    times max_voices, the most the engine holds; SL_ERROR_NOT_FOUND for a zero or stale handle; SL_ERROR_BUSY from
+    a fill callback. Any thread. */
+SL_API sl_result sl_voice_set_params_at(sl_voice voice, uint32_t sample, const sl_voice_params* params, uint32_t keep);
+/** As sl_voice_start, at console sample `sample` of the next frame mixed, in the order sl_voice_set_params_at
+    gives; it has no effect on a voice already running then. Returns as sl_voice_start does, and as
+    sl_voice_set_params_at for the sample and a full queue. Any thread. */
+SL_API sl_result sl_voice_start_at(sl_voice voice, uint32_t sample);
+/** As sl_voice_stop, at console sample `sample` of the next frame mixed, in the order sl_voice_set_params_at
+    gives. Returns as sl_voice_stop does, and as sl_voice_set_params_at for the sample and a full queue. Any
+    thread. */
+SL_API sl_result sl_voice_stop_at(sl_voice voice, uint32_t sample);
+
+/** Where a voice loops and ends, for sl_voice_set_loop: the sl_voice_source fields of the same names. */
+typedef struct sl_voice_loop {
+    uint32_t struct_size SL_SIZE_INIT(sl_voice_loop); /**< in C: SL_SIZE(sl_voice_loop) */
+    uint32_t loop;                                    /**< where a loop goes back to */
+    uint32_t end;                                     /**< its last sample, inclusive */
+    int32_t looping;                 /**< nonzero: at the end, go back to `loop`; zero: stop after `end` */
+    sl_adpcm_dsp_context loop_adpcm; /**< DSP-ADPCM: the context restored at `loop` */
+} sl_voice_loop;
+
+/** Changes where a voice loops, where it ends and its loop's DSP-ADPCM context, from the next frame mixed, as a
+    console voice's loop address, end address and loop context changed under it while it played. Unlike
+    sl_voice_set_source, the voice keeps its place, its interpolation and filter history, its decoder's context and
+    its loop count. Returns SL_OK; SL_ERROR_NOT_INITIALIZED when audio is stopped; SL_ERROR_INVALID_ARGUMENT for a
+    NULL loop, a voice with no source or a fill source, an end past the data, a loop after the end, a DSP-ADPCM end
+    on a frame header, or an end before the address the voice reads next; SL_ERROR_NOT_FOUND for a zero or stale
+    handle; SL_ERROR_BUSY from a fill callback. Any thread. */
+SL_API sl_result sl_voice_set_loop(sl_voice voice, const sl_voice_loop* loop);
+
 /* ---- Buses ----------------------------------------------------------------------------------------------- */
 
 /** What the output stage does with the main surround channel and the rear channels, as the console's AX modes did.
@@ -366,7 +417,12 @@ typedef enum sl_audio_mode {
         right one frame late, and the main surround channel is dropped. Aux A's effect takes four channels: aux A's
         left, right and surround sends, and aux B's surround send; its last two return to the rear channels. Aux B
         has no effect. */
-    SL_AUDIO_MODE_DPL2 = 2
+    SL_AUDIO_MODE_DPL2 = 2,
+    /** The surround mode's fold with Dolby Pro Logic II's rear channels, as MusyX's Pro Logic II studio mixed:
+        the main surround channel joins right as it is and left inverted, one frame late, and aux B's left and right
+        sends, the rear channels, join left and right one frame late. Aux A's effect takes its three channels, and
+        aux B has no effect. */
+    SL_AUDIO_MODE_SURROUND_REARS = 3
 } sl_audio_mode;
 
 /** Sets the output stage's mode from the next frame on. A change drops what the aux buses and the rear channels
@@ -376,7 +432,7 @@ SL_API sl_result sl_audio_set_mode(sl_audio_mode mode);
 /** An aux bus, for sl_audio_set_aux. */
 typedef enum sl_audio_aux {
     SL_AUDIO_AUX_A = 0, /**< aux bus A */
-    SL_AUDIO_AUX_B = 1  /**< aux bus B; with SL_AUDIO_MODE_DPL2 its effect does not run */
+    SL_AUDIO_AUX_B = 1  /**< aux bus B; with SL_AUDIO_MODE_DPL2 or SURROUND_REARS its effect does not run */
 } sl_audio_aux;
 
 /** An aux bus's effect, as the console's aux callbacks were: it changes one frame of the bus in place, `frames`
@@ -392,6 +448,15 @@ typedef void (*sl_audio_aux_fn)(void* user, float* const* channels, uint32_t cha
     again, unless the call comes from that effect itself. SL_ERROR_NOT_INITIALIZED when stopped,
     SL_ERROR_INVALID_ARGUMENT for an unknown bus. Any thread. */
 SL_API sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* user);
+
+/** Starts one of the nine buses, by sl_voice_send, in the next frame mixed at `ramp.value + i * ramp.delta` for
+    its console sample i, before any voice adds to it, for that frame only, as the AX microcode's set-up command
+    started its buses; in Liberty the ramp covers the frame's output samples as a voice's does. The value is in the
+    voices' units, 1.0 for full scale. A middleware's depop fade starts a bus at the last samples its stopped voices
+    left there (sl_voice_state.last). A second call before the frame replaces the first. Returns SL_OK;
+    SL_ERROR_NOT_INITIALIZED when audio is stopped; SL_ERROR_INVALID_ARGUMENT for an unknown bus or a value or delta
+    not finite; SL_ERROR_BUSY from a fill callback. Any thread. */
+SL_API sl_result sl_audio_set_bus_start(sl_voice_send send, sl_voice_ramp ramp);
 
 /* ---- Effects --------------------------------------------------------------------------------------------- */
 

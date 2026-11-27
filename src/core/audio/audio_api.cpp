@@ -136,8 +136,13 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             : desc_.frame_samples;
     if (!polyphase_.resize(polyphase_size) || !sinc_.resize(sinc_reach * sinc_resolution + 2) ||
         !slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
-        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity))
+        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity) ||
+        !changes_.resize(size_t{desc.max_voices} * changes_per_voice))
         return SL_ERROR_OUT_OF_MEMORY;
+    for (uint32_t n = static_cast<uint32_t>(changes_.size()); n-- > 0;) {
+        changes_[n].next = free_change_;
+        free_change_ = n;
+    }
     // The aux returns lag two frames, and in Liberty the most samples two frames hold; the folds lag one.
     const uint32_t aux_lag =
         setup_.liberty
@@ -356,6 +361,32 @@ void Engine::release(Slot& slot) {
     slot.generation = handle_next_generation(slot.generation);
     slot.mix = VoiceMix{};
     slot.priority = 0;
+    drop_changes(slot);
+}
+
+sl_result Engine::queue(Slot& slot, const Change& change) {
+    if (free_change_ == no_change)
+        return SL_ERROR_OUT_OF_MEMORY;
+    const uint32_t index = free_change_;
+    Change& entry = changes_[index];
+    free_change_ = entry.next;
+    entry = change;
+    // After every change at its sample or before.
+    uint32_t* link = &slot.changes;
+    while (*link != no_change && changes_[*link].sample <= change.sample)
+        link = &changes_[*link].next;
+    entry.next = *link;
+    *link = index;
+    return SL_OK;
+}
+
+void Engine::drop_changes(Slot& slot) {
+    while (slot.changes != no_change) {
+        const uint32_t index = slot.changes;
+        slot.changes = changes_[index].next;
+        changes_[index].next = free_change_;
+        free_change_ = index;
+    }
 }
 
 sl_voice Engine::voice_create() {
@@ -444,6 +475,7 @@ sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source
     mix.current = source.current;
     mix.adpcm = source.adpcm;
     mix.loops = 0;
+    std::memset(mix.last, 0, sizeof mix.last);
     reset_history(mix);
     return SL_OK;
 }
@@ -451,11 +483,8 @@ sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source
 sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params) {
     if (in_mix)
         return SL_ERROR_BUSY;
-    // NaN fails every comparison, so it fails this one too.
-    if (!(params.pitch >= 0.0f && params.pitch <= 64.0f) ||
-        raw(params.interpolation) > SL_VOICE_INTERPOLATION_POLYPHASE || params.polyphase_bank >= polyphase_banks ||
-        params.fir_taps > SL_VOICE_FIR_TAPS)
-        return SL_ERROR_INVALID_ARGUMENT;
+    if (const sl_result result = check_params(params); result != SL_OK)
+        return result;
     std::lock_guard lock(voices_);
     Slot* slot = find(voice);
     if (!slot)
@@ -485,6 +514,73 @@ sl_result Engine::voice_get_state(sl_voice voice, sl_voice_state& state) {
     if (!slot)
         return SL_ERROR_NOT_FOUND;
     state = slot->state;
+    return SL_OK;
+}
+
+sl_result Engine::voice_set_params_at(sl_voice voice, uint32_t sample, const sl_voice_params& params, uint32_t keep) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
+    if (sample >= desc_.frame_samples || (keep & ~(SL_VOICE_KEEP_VOLUME | SL_VOICE_KEEP_SENDS)) != 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (const sl_result result = check_params(params); result != SL_OK)
+        return result;
+    std::lock_guard lock(voices_);
+    Slot* slot = find(voice);
+    if (!slot)
+        return SL_ERROR_NOT_FOUND;
+    Change change;
+    change.sample = sample;
+    change.kind = Change::params;
+    change.keep = keep;
+    change.block = params;
+    return queue(*slot, change);
+}
+
+sl_result Engine::voice_run_at(sl_voice voice, uint32_t sample, bool run) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
+    if (sample >= desc_.frame_samples)
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(voices_);
+    Slot* slot = find(voice);
+    if (!slot)
+        return SL_ERROR_NOT_FOUND;
+    // A voice keeps a source once it has one, so it has one where the start lands.
+    if (run && !slot->mix.has_source)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Change change;
+    change.sample = sample;
+    change.kind = run ? Change::start : Change::stop;
+    return queue(*slot, change);
+}
+
+sl_result Engine::voice_set_loop(sl_voice voice, const sl_voice_loop& loop) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
+    std::lock_guard lock(voices_);
+    Slot* slot = find(voice);
+    if (!slot)
+        return SL_ERROR_NOT_FOUND;
+    VoiceMix& mix = slot->mix;
+    if (!mix.has_source)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (const sl_result result = check_loop(mix.source, mix.current, loop); result != SL_OK)
+        return result;
+    mix.source.loop = loop.loop;
+    mix.source.end = loop.end;
+    mix.source.looping = loop.looping;
+    mix.source.loop_adpcm = loop.loop_adpcm;
+    return SL_OK;
+}
+
+sl_result Engine::set_bus_start(uint32_t send, sl_voice_ramp ramp) {
+    if (in_mix)
+        return SL_ERROR_BUSY;
+    if (send >= SL_VOICE_SEND_COUNT || !std::isfinite(ramp.value) || !std::isfinite(ramp.delta))
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(voices_);
+    bus_start_[send] = ramp;
+    bus_starts_ |= 1u << send;
     return SL_OK;
 }
 
@@ -548,6 +644,7 @@ void Engine::set_aux(uint32_t bus, sl_audio_aux_fn fn, void* user) {
 
 void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux, float* const* buses) {
     const bool dpl2 = mode == SL_AUDIO_MODE_DPL2;
+    const bool rears = dpl2 || mode == SL_AUDIO_MODE_SURROUND_REARS;
     if (mode != mixed_mode_) {
         for (AuxBus& bus : aux_)
             bus.live = false;
@@ -558,7 +655,7 @@ void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool
     const auto parity = static_cast<uint32_t>(frame % 2);
     for (uint32_t b = 0; b < 2; ++b) {
         AuxBus& bus = aux_[b];
-        const bool on = with_aux[b] && !(dpl2 && b == SL_AUDIO_AUX_B);
+        const bool on = with_aux[b] && !(rears && b == SL_AUDIO_AUX_B);
         if (!on || !bus.live) {
             bus.sent[0] = bus.sent[1] = false;
             for (Delay& delay : bus.returns)
@@ -588,19 +685,21 @@ void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool
             bus.returns[c].take_add(buses[targets[c]], count, 1.0f);
     }
 
-    // The output stage: last frame's surround joins left and right, or with Dolby Pro Logic II the rear channels.
+    // The output stage: last frame's surround and rear channels join left and right; Dolby Pro Logic II drops the
+    // surround.
     float* left = buses[SL_VOICE_SEND_MAIN_L];
     float* right = buses[SL_VOICE_SEND_MAIN_R];
     float* folded = scratch_.data();
     std::memset(folded, 0, size_t{count} * sizeof(float));
     surround_.take_add(folded, count, 1.0f);
-    if (dpl2) {
+    if (rears) {
         rear_[0].take_add(left, count, 1.0f);
         rear_[1].take_add(right, count, 1.0f);
         rear_[0].put(buses[SL_VOICE_SEND_AUX_B_L], count);
         rear_[1].put(buses[SL_VOICE_SEND_AUX_B_R], count);
-    } else {
-        const float sign = mode == SL_AUDIO_MODE_SURROUND ? -1.0f : 1.0f;
+    }
+    if (!dpl2) {
+        const float sign = mode == SL_AUDIO_MODE_STEREO ? 1.0f : -1.0f;
         for (uint32_t i = 0; i < count; ++i) {
             left[i] += sign * folded[i];
             right[i] += folded[i];
@@ -609,18 +708,86 @@ void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool
     surround_.put(buses[SL_VOICE_SEND_MAIN_S], count);
 }
 
+void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
+    VoiceMix& voice = slot.mix;
+    const uint32_t frame = desc_.frame_samples;
+    Reads reads;
+    bool mixing = voice.running; // a voice that ends within the frame mixes silence for the rest of it
+    uint32_t done = 0;           // console samples mixed
+    uint32_t done_out = 0;       // and output samples
+    const auto mix_to = [&](uint32_t sample) {
+        // In Liberty a console sample lands on the output sample it maps to, as the frame's end does.
+        const uint32_t out = setup_.liberty ? static_cast<uint32_t>(uint64_t{sample} * count / frame) : sample;
+        if (mixing && sample > done) {
+            float* part[SL_VOICE_SEND_COUNT];
+            for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
+                part[send] = buses[send] + done_out;
+            mix_voice(voice, setup_, out - done_out, sample - done, part, scratch_.data(), reads);
+        }
+        done = sample;
+        done_out = out;
+    };
+    while (slot.changes != no_change) {
+        const uint32_t index = slot.changes;
+        Change& change = changes_[index];
+        mix_to(change.sample);
+        switch (change.kind) {
+        case Change::params: {
+            sl_voice_params& params = voice.params;
+            const sl_voice_ramp volume = params.volume;
+            sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
+            std::memcpy(sends, params.sends, sizeof sends);
+            params = change.block;
+            if (change.keep & SL_VOICE_KEEP_VOLUME)
+                params.volume.value = volume.value;
+            if (change.keep & SL_VOICE_KEEP_SENDS)
+                for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
+                    params.sends[send].value = sends[send].value;
+            break;
+        }
+        case Change::start:
+            if (!voice.running) {
+                voice.running = true;
+                reads = Reads{};
+            }
+            mixing = true;
+            break;
+        case Change::stop:
+            voice.running = false;
+            mixing = false;
+            break;
+        }
+        slot.changes = change.next;
+        change.next = free_change_;
+        free_change_ = index;
+    }
+    mix_to(frame);
+}
+
 void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux) {
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
         buses[send] = buses_.data() + size_t{send} * count;
+    if (bus_starts_ != 0 && count != 0) {
+        // In Liberty a start's ramp covers the frame's output samples as a voice's does.
+        const float scale = setup_.liberty ? static_cast<float>(desc_.frame_samples) / static_cast<float>(count) : 1.0f;
+        for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {
+            if ((bus_starts_ & (1u << send)) == 0)
+                continue;
+            const sl_voice_ramp ramp = bus_start_[send];
+            const float step = ramp.delta * scale;
+            for (uint32_t i = 0; i < count; ++i)
+                buses[send][i] = ramp.value + step * static_cast<float>(i);
+        }
+    }
+    bus_starts_ = 0;
 
     for (Slot& slot : slots_) {
         if (!slot.alive)
             continue;
-        VoiceMix& voice = slot.mix;
-        if (voice.running)
-            mix_voice(voice, setup_, count, desc_.frame_samples, buses, scratch_.data());
+        mix_slot(slot, count, buses);
+        const VoiceMix& voice = slot.mix;
         sl_voice_state& state = slot.state;
         state.running = voice.running ? 1 : 0;
         state.current = voice.current;
@@ -628,6 +795,7 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
         state.adpcm = voice.adpcm;
         state.volume = voice.params.volume;
         std::memcpy(state.sends, voice.params.sends, sizeof state.sends);
+        std::memcpy(state.last, voice.last, sizeof state.last);
     }
     mix_buses(frame, count, mode, with_aux, buses);
 
@@ -961,12 +1129,42 @@ sl_result sl_voice_get_state(sl_voice voice, sl_voice_state* state) {
     return result;
 }
 
+sl_result sl_voice_set_params_at(sl_voice voice, uint32_t sample, const sl_voice_params* params, uint32_t keep) {
+    Use a;
+    if (!a)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_voice_params scratch;
+    if (!params || !(params = SL_SIZED_READ(sl_voice_params, params, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return a->voice_set_params_at(voice, sample, *params, keep);
+}
+
+sl_result sl_voice_start_at(sl_voice voice, uint32_t sample) {
+    Use a;
+    return a ? a->voice_run_at(voice, sample, true) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_voice_stop_at(sl_voice voice, uint32_t sample) {
+    Use a;
+    return a ? a->voice_run_at(voice, sample, false) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_voice_set_loop(sl_voice voice, const sl_voice_loop* loop) {
+    Use a;
+    if (!a)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_voice_loop scratch;
+    if (!loop || !(loop = SL_SIZED_READ(sl_voice_loop, loop, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return a->voice_set_loop(voice, *loop);
+}
+
 sl_result sl_audio_set_mode(sl_audio_mode mode) {
     Use a;
     if (!a)
         return SL_ERROR_NOT_INITIALIZED;
     const uint32_t bits = audio::raw(mode);
-    if (bits > SL_AUDIO_MODE_DPL2)
+    if (bits > SL_AUDIO_MODE_SURROUND_REARS)
         return SL_ERROR_INVALID_ARGUMENT;
     a->set_mode(bits);
     return SL_OK;
@@ -981,6 +1179,11 @@ sl_result sl_audio_set_aux(sl_audio_aux bus, sl_audio_aux_fn fn, void* user) {
         return SL_ERROR_INVALID_ARGUMENT;
     a->set_aux(bits, fn, user);
     return SL_OK;
+}
+
+sl_result sl_audio_set_bus_start(sl_voice_send send, sl_voice_ramp ramp) {
+    Use a;
+    return a ? a->set_bus_start(audio::raw(send), ramp) : SL_ERROR_NOT_INITIALIZED;
 }
 
 } // extern "C"

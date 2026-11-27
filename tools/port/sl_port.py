@@ -183,7 +183,7 @@ def command_shadow(port, args):
     include = args.path.replace("\\", "/").lstrip("/")
     original = original_header(port.manifest, port.decomp, include)
     if original is None:
-        raise Error(f"no include root of the decompilation has {include}")
+        raise Error(f"no include root or stand-in of the decompilation has {include}")
     file = "include/" + include
     if os.path.exists(port.path(file)):
         raise Error(f"{file} exists")

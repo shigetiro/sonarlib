@@ -66,6 +66,9 @@ change is listed with what callers have to do.
   them, logic ops as Dolphin approximates them. Tested on models built to the console's layout, not yet on a game's;
   see [Kits and formats](docs/kits-and-formats.md#ninja).
 - The `kits_no_gx` test, on ELF hosts: no kit's library names a GX function or the GX front end's.
+- A port's shadowed header may stand at a stand-in folder's include path, as `include/stdlib.h` for a
+  decompilation's `include/clib/stdlib.h`: the console's C library header, for a name the host's lacks.
+  `sl_port.py update` keeps each shadow under the root it has.
 
 ### Changed
 

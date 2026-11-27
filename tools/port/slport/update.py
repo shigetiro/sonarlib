@@ -192,9 +192,12 @@ def plan(port, old, new, tree, resolved):
             if original not in moved_paths:
                 raise Error(f"{file} shadows {original}, which is gone at {new[:12]}")
             original = moved_paths[original]
-        found = include_path(manifest, newd, original)
+        # The shadow keeps its root: include/clib/stdlib.h's shadow at include/stdlib.h stays the stand-in's.
+        include = file[len("include/"):]
+        root = entry["original"][:-len(include) - 1] if entry["original"].endswith("/" + include) else None
+        found = include_path(manifest, newd, original, root)
         if found is None:
-            raise Error(f"{file} shadows {original}, which is under no include root at {new[:12]}")
+            raise Error(f"{file} shadows {original}, which is under no include root or stand-in at {new[:12]}")
         new_file = "include/" + found[1]
         kind, text = read_shadow(port.path(file))
         theirs = dc.show(decomp.root, new, original)

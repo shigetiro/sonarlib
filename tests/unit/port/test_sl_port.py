@@ -620,7 +620,8 @@ class Commands(unittest.TestCase):
         ws.ok(self, "shadow", "main/calc_local.h", "change")
         self.assertIn("src/main/calc_local.h", [h["original"] for h in ws.lock()["headers"]])
         ws.ok(self, "check")
-        ws.fails(self, "no include root of the decompilation has game/none.h", "shadow", "game/none.h", "change")
+        ws.fails(self, "no include root or stand-in of the decompilation has game/none.h", "shadow", "game/none.h",
+                 "change")
         ws.fails(self, "include/game/bonus.h exists", "shadow", "game/bonus.h", "change")
 
     def test_show(self):
@@ -1082,6 +1083,26 @@ class Update(unittest.TestCase):
         self.assertEqual(header, "// sonar-shadow: change\n" + read(os.path.join(
             ws.decomp, "include/game/bonus.h")).decode().replace("BONUS_VALUE 100", "BONUS_VALUE 200"))
         self.assertIn("BONUS_STEP 2", header)
+
+    def test_shadowed_stand_in(self):
+        # The console's include/libc/stdio.h, which <stdio.h> reached on the console: the shadow at include/stdio.h
+        # stays there as its original changes, and is never taken for libc/stdio.h's under the include root include.
+        ws = workspace(self)
+        ws.commit("B", files={"include/libc/stdio.h": "int printf(const char *format, ...);\nint dprint(int);\n"})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.edit("port.toml", *STAND_IN)
+        ws.ok(self, "lock", "--repin")
+        result = ws.ok(self, "shadow", "stdio.h", "portability")
+        self.assertEqual(result.stdout, "sl_port: wrote include/stdio.h, a copy of include/libc/stdio.h\n")
+        ws.ok(self, "check")
+        c = ws.commit("C", edits=[("include/libc/stdio.h", "int dprint(int);", "int dprint(int level);")])
+        self.assertIn("  merged    include/stdio.h: its original changed\n", self.update(ws).stdout)
+        self.passed(ws, c)
+        self.assertEqual(read(ws.path("include/stdio.h")), b"// sonar-shadow: portability\n"
+                         b"int printf(const char *format, ...);\nint dprint(int level);\n")
+        self.assertEqual(sorted((h["file"], h["original"]) for h in ws.lock()["headers"]), [
+            ("include/game/bonus.h", "include/game/bonus.h"), ("include/stdio.h", "include/libc/stdio.h")])
 
     def test_shadowed_header_renamed(self):
         ws = workspace(self)

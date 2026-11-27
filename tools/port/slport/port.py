@@ -57,18 +57,26 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def include_path(manifest, decomp, path):
-    """(the root, the include path) under the first include root holding the decompilation's file path, or None."""
-    for root in manifest.include:
-        prefix = root.rstrip("/") + "/"
+def header_roots(manifest):
+    """The folders a shadowed header's include path is under, in order: the include roots, then the stand-ins, each of
+    whose headers the host's header at the same include path stands in for, as <stdlib.h> for the console's
+    include/clib/stdlib.h when the console's compiler had include/clib on its include path."""
+    return list(manifest.include) + [entry for entry in manifest.stand_ins if not entry.startswith("!")]
+
+
+def include_path(manifest, decomp, path, root=None):
+    """(the root, the include path) under root when it holds the decompilation's file path, else under the first of
+    header_roots that does, or None."""
+    for folder in ([root] if root else []) + header_roots(manifest):
+        prefix = folder.rstrip("/") + "/"
         if path.startswith(prefix):
-            return root, path[len(prefix):]
+            return folder, path[len(prefix):]
     return None
 
 
 def original_header(manifest, decomp, include):
-    """The decompilation's header at an include path, under its first include root that has one, from the root."""
-    for root in manifest.include:
+    """The decompilation's header at an include path, under the first of header_roots that has one, from the root."""
+    for root in header_roots(manifest):
         candidate = root.rstrip("/") + "/" + include
         if os.path.isfile(decomp.path(candidate)):
             return candidate
@@ -171,7 +179,7 @@ def header_entry(port, decomp, file):
     include = file[len("include/"):]
     original = original_header(port.manifest, decomp, include)
     if original is None:
-        raise Error(f"{file} shadows {include}, which no include root of the decompilation has")
+        raise Error(f"{file} shadows {include}, which no include root or stand-in of the decompilation has")
     return {"file": file, "original": original, "kind": kind,
             "base": dc.blobs_of(decomp.root, [original])[original]}
 

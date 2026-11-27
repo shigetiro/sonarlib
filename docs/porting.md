@@ -42,7 +42,10 @@ Every change to the game's code takes one of three sizes:
   of the unit's source, so it sees the unit's includes, statics and macros. The tag's address finds the original
   again however upstream renames, splits or merges its file.
 - **A shadowed header.** A whole copy of a header under `include/`, at its include path, compiled in place of the
-  decompilation's, after a tag line.
+  decompilation's, after a tag line. The path is under an include root, or under a stand-in folder (`decomp.stand_ins`)
+  for the console's C library header that the host's at that path stands in for, when a unit needs a name only the
+  console's has: `include/stdlib.h` shadows a decompilation's `include/clib/stdlib.h`, holding the host's header by
+  `#include_next <stdlib.h>` and declaring the console library's extra names.
 
 A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
 directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64` types the
@@ -136,7 +139,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
 | `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. Conflicts go to `.sl_port/update`, which `--resolved` then names; a failed gate puts the resolved merges back there. Without a commit it refuses to move the pin back, when the branch is behind it. |
 | `new module address kind [file]` | Starts an override: its tag and the original's definition. |
-| `shadow path kind` | Starts a shadowed header: its tag and the original's text. |
+| `shadow path kind` | Starts a shadowed header: its tag and the original's text, from the first include root, else stand-in folder, that has the path. |
 | `show module address` | Prints a function's symbol, unit, source and definition. |
 | `status` | Prints the units' readiness, the units with no source, and the edits by kind. |
 | `headers --out dir compile_commands.json` | Preprocesses each unit the port compiles, and fails on any that reaches a stand-in. |

@@ -24,6 +24,7 @@ API reference, which Doxygen writes from the public headers, gives each function
 | [Rendering](rendering.md) | The render module, the frame a tick records, meshes, textures, materials and models, classic materials and copies. |
 | [Video settings](video-settings.md) | Binding a window to the `sonar.video.*` settings: each setting, when it applies, what it costs, and the preset. |
 | [Audio](audio.md) | Voices and their sources, buses and aux effects, sinks and devices, the ADPCM decoders and how the kits use audio. |
+| [Networking](networking.md) | TCP and UDP sockets, readiness call backs, name lookups and the `sonar.net.hosts` setting, for a kit that stands in for a console's network stack. |
 | [Kits and formats](kits-and-formats.md) | The SDK and middleware kits a port calls from its seams, the rules kits keep, and the console data formats. |
 | [Windows and input](windows-and-input.md) | The window system, displays, the main loop, pads and bindings, rumble, and input recording and replay. |
 | [Settings and the overlay](settings-and-overlay.md) | Registering and reading settings, the settings file, the command line, and the overlay's pages, theme and fonts. |

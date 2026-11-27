@@ -40,6 +40,10 @@ add_library(sonar_core STATIC
     measure.cpp
     mem/arena.cpp
     mem/image.cpp
+    net/addr.cpp
+    net/host_socket.cpp
+    net/hosts.cpp
+    net/net_api.cpp
     os/cpu.cpp
     os/host_thread.cpp
     os/queue.cpp
@@ -96,7 +100,8 @@ endif()
 if(WIN32)
     # fs/user_dirs.cpp: SHGetKnownFolderPath (shell32), CoTaskMemFree (ole32), the FOLDERID GUIDs (uuid).
     # log/crash.cpp: MiniDumpWriteDump and the stack walk (dbghelp).
-    target_link_libraries(sonar_core PRIVATE shell32 ole32 uuid dbghelp)
+    # net/host_socket.cpp: Winsock (ws2_32).
+    target_link_libraries(sonar_core PRIVATE shell32 ole32 uuid dbghelp ws2_32)
 endif()
 sl_target_defaults(sonar_core)
 

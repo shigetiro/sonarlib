@@ -214,6 +214,7 @@ after `sl_init`, and best called after the settings file is loaded.
 | `sl_audio_settings_bind` | `sonar.audio.volume`, 0 to 100, default 100, applied at once |
 | `sl_input_settings_bind` | `sonar.input.rumble`, 0 to 100, default 100, applied at once |
 | `sl_os_settings_bind` | `sonar.system.*`, the console's own settings as the game reads them |
+| `sl_net_settings_bind` | `sonar.net.hosts`, the addresses a game's server names go to, applied at once; see [Networking](networking.md#sending-a-games-names-elsewhere) |
 | `sl_ui_init` | `sonar.ui.effects`, `sonar.ui.hud` and `sonar.ui.toasts`; see [The overlay's own settings](#the-overlays-own-settings) |
 
 The console's system settings take effect at the next tick boundary, since games read them as part of the

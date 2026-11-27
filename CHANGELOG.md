@@ -69,6 +69,13 @@ change is listed with what callers have to do.
 - A port's shadowed header may stand at a stand-in folder's include path, as `include/stdlib.h` for a
   decompilation's `include/clib/stdlib.h`: the console's C library header, for a name the host's lacks.
   `sl_port.py update` keeps each shadow under the root it has.
+- The network module, `sonar/net.h`, for a kit that stands in for a console's network stack: non-blocking TCP and
+  UDP sockets on the host's, IPv4 and IPv6 (`sl_net_tcp_connect`, `sl_net_tcp_listen`, `sl_net_udp_open`, sends and
+  receives, `sl_net_get_status`), one-shot readiness call backs on net's thread (`sl_net_watch`), name lookups on a
+  thread of their own (`sl_net_lookup_begin`), the host's own address (`sl_net_local_address`), numeric addresses as
+  text, and the setting `sonar.net.hosts` (`sl_net_settings_bind`), which sends a game's server names to addresses
+  the player chooses. `sl_shutdown` stops it before the CPU model. In deterministic mode no socket is made. POSIX
+  sockets and Winsock; tested on Linux only. See [Networking](docs/networking.md).
 
 ### Changed
 

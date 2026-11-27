@@ -5,6 +5,7 @@
 #include <sonar/dev/goldens.h>
 #include <sonar/log.h>
 #include <sonar/dev/measure.h>
+#include <sonar/net.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -71,7 +72,9 @@ int sl_test_c_headers(void) {
              sl_window_set_icon(sl_window_create(&window), 1, 1, bytes, 0) == SL_ERROR_NOT_INITIALIZED &&
              sl_state_get_hash() == 0 && !sl_render_is_initialized() && SL_ID(1, 0) != 0 &&
              sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED &&
-             sl_measure_frame() == SL_ERROR_NOT_INITIALIZED && sl_get_version() == SL_VERSION &&
+             sl_measure_frame() == SL_ERROR_NOT_INITIALIZED && !sl_net_is_initialized() &&
+             sl_net_watch((sl_net_socket){0}, SL_NET_READABLE, NULL, NULL) == SL_ERROR_NOT_INITIALIZED &&
+             sl_get_version() == SL_VERSION &&
              SL_VERSION_AT_LEAST(SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH);
 #ifdef SONAR_WITH_UI
     ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;

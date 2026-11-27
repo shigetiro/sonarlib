@@ -72,6 +72,7 @@ beside its sources and are included by the module's directory, such as `"render/
 | `runtime` | `sl_init`, the tick clock, the loop modes, presentation pacing, windows and their swapchains, settings and the settings file | `sonar/sonar.h`, `sonar/runtime.h`, `sonar/window.h`, `sonar/settings.h` |
 | `render` | Resources with deferred release, frame recording and submission, preparation, the presenter's interpolation, the null and GPU sinks, the lowering of classic materials to native shaders and the material cache, the pipeline list, draw classes, lights, made normals, shadows, texture packs and levels, the effect and post chains, the overlay's renderer, captures and the GPU clock | `sonar/render.h` and `sonar/render/` |
 | `audio` | Voices, the mixer, buses and aux effects, resampling, the audio thread and the sinks | `sonar/audio.h` |
+| `net` | TCP and UDP sockets on the host's, readiness call backs, name lookups and the host's address | `sonar/net.h` |
 | `input` | Devices, bindings, profiles, input per tick and per retrace, rumble, recording and replay, device scripts and the synthetic backend | `sonar/input.h` |
 | `fs` | Mounts (host folders, packages, user folders), paths, asynchronous reads, the package format, the save store and the user directories | `sonar/fs.h`, `sonar/save.h` |
 | `os` | The console CPU model: game threads on host threads with one CPU token, queues, alarms, interrupts, the time base, the retrace clock, the calendar, system settings and reset | `sonar/os.h` |
@@ -127,6 +128,7 @@ the decompilation wrote it:
 | `sl-idle-driver` | the runtime, with os | Retraces while the tick thread waits: by the host clock, or in deterministic mode by moving virtual time while no game thread can run |
 | Audio | `sl_audio_init` with device pacing | Audio frames as the device plays them; the frame callback runs in interrupt context |
 | File workers | `sl_fs_init` | Asynchronous reads, delivered at the tick boundary or in interrupt context |
+| `sl-net`, `sl-net-resolve` | `sl_net_init` | The sockets' readiness and every call back of the network; name lookups |
 | Render worker | `sl_render_init` | The preparation of each submitted frame |
 | GPU sink workers | the GPU sink | Pipelines, the specialized pipelines of classic materials, and writing the pipeline list |
 | Other workers | texture packs, draw classes, dynamic resolution | Replacement textures and their levels, rule files, and the GPU clock |
@@ -136,7 +138,7 @@ presents from them as often as the display needs. Neither waits for the other's 
 waits for a running present when the frame it replaces holds copies that nothing has run yet, and in goldens and
 measured runs the game thread waits for the main thread, so a run is the same every time. In callback mode one
 thread runs ticks and presents ([Loop modes](time-and-frames.md#loop-modes)). The workers are base's job system,
-except the file workers, the os threads and the audio thread.
+except the file workers, the os threads, the audio thread and the network's two threads.
 
 ## A frame's path
 

@@ -3,6 +3,7 @@
 #include "dump/dump.hpp"
 #include "input/input.hpp"
 #include "log/log.hpp"
+#include "net/net.hpp"
 #include "render/render.hpp"
 #include "render/user_files.hpp"
 #include "runtime/runtime.hpp"
@@ -133,6 +134,7 @@ void sl_shutdown(void) {
     sonar::render_shutdown();
     sonar::window_shutdown();
     sonar::runtime_shutdown();
+    sonar::net::net_shutdown(); // before the CPU model: its call backs raise a kit's interrupts
     sl_os_stop();
     sl_fs_shutdown(); // after the game threads that read through it
     (void)render::user_files_set_game_id(nullptr);

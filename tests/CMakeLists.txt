@@ -209,6 +209,7 @@ sl_add_test(core_input_profile TIER unit SOURCES unit/core/input_profile_test.cp
 sl_add_test(core_input TIER unit SOURCES unit/core/input_test.cpp unit/core/input_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_record TIER unit SOURCES unit/core/record_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_audio TIER unit SOURCES unit/core/audio_test.cpp unit/core/audio_c.c LIBRARIES sonar_core_internal)
+sl_add_test(core_net TIER unit SOURCES unit/core/net_test.cpp unit/core/net_c.c LIBRARIES sonar_core_internal)
 sl_add_test(core_audio_os TIER unit SOURCES unit/core/audio_os_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c unit/core/texture_pack_test.cpp
             unit/core/classes_test.cpp unit/core/normals_test.cpp unit/core/shadows_test.cpp

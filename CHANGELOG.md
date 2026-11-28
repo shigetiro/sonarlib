@@ -40,6 +40,11 @@ change is listed with what callers have to do.
   `__OSSimulatedMemSize`, `__OSBusClock` and `__OSCoreClock`, so `OS_BUS_CLOCK` and the SDK's tick conversions read
   the time base's clocks, not a port's zero. `OSInit` sets them from the time base and main memory; until then they
   hold the console's values. A port's headers declare them `extern`, or weak.
+- Under AddressSanitizer the SDK's heaps in `kits/dolphin_sdk` poison what the game did not ask for: each free cell,
+  each cell's header, and each block's bytes past the size `OSAllocFromHeap` was given. A read or write of them is
+  reported where it is made, as when a game sizes a block in the console's bytes for structures the host lays out
+  larger. `OSDestroyHeap` and the kit's shutdown make the range addressable again. Without the sanitizer nothing
+  changes.
 - `kits/musyx`, MusyX's hardware layer on core audio: the functions the rest of MusyX calls to drive the DSP, under
   MusyX's names with C linkage, as the static library `sonar::kit_musyx`. A port leaves the layer's six units out and
   links it. `sl_musyx_init` optionally gives it the ARAM to play from, and the byte order of the game's 16-bit PCM

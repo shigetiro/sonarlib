@@ -8,13 +8,41 @@
    beside it. The descriptors hold their lists as offsets from the descriptor array, so their size does not depend on
    the host's pointers, and the cells' headers hold host pointers. Where the SDK only asserted (a bad handle, a pointer
    outside the arena), the glue logs once and does nothing, or returns NULL or -1. Not thread-safe, as on the console: a
-   game calls these with interrupts disabled or from one thread. */
+   game calls these with interrupts disabled or from one thread.
+
+   Under AddressSanitizer the bytes of a heap the game did not ask for are poisoned: each free cell, each cell's header,
+   and each block's bytes past the size asked for. A read or write of them is reported where it is made, as when a game
+   sizes a block in the console's bytes for structures the host lays out larger. The functions that walk the cells'
+   headers are not instrumented. Without the sanitizer the marks compile to nothing. */
 #include "internal.h"
 
 #include <sonar/log.h>
 
 #include <stddef.h>
 #include <stdint.h>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define OS_ALLOC_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define OS_ALLOC_ASAN
+#endif
+#endif
+
+#ifdef OS_ALLOC_ASAN
+#include <sanitizer/asan_interface.h>
+#define POISON(address, size) ASAN_POISON_MEMORY_REGION((const void*)(address), (size_t)(size))
+#define UNPOISON(address, size) ASAN_UNPOISON_MEMORY_REGION((const void*)(address), (size_t)(size))
+#if defined(_MSC_VER) && !defined(__clang__)
+#define CELLS __declspec(no_sanitize_address)
+#else
+#define CELLS __attribute__((no_sanitize("address")))
+#endif
+#else
+#define POISON(address, size) ((void)(address), (void)(size))
+#define UNPOISON(address, size) ((void)(address), (void)(size))
+#define CELLS
+#endif
 
 /* void* OSInitAlloc(void* arenaStart, void* arenaEnd, int maxHeaps); */
 void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps);
@@ -88,7 +116,7 @@ static cell* list_get(uint32_t offset) { return offset ? (cell*)((char*)heap_arr
 
 static uint32_t list_put(cell* c) { return c ? (uint32_t)((uintptr_t)c - (uintptr_t)heap_array) : 0u; }
 
-static cell* add_front(cell* list, cell* c) {
+CELLS static cell* add_front(cell* list, cell* c) {
     c->next = list;
     c->prev = NULL;
     if (list)
@@ -96,7 +124,7 @@ static cell* add_front(cell* list, cell* c) {
     return c;
 }
 
-static cell* extract(cell* list, cell* c) {
+CELLS static cell* extract(cell* list, cell* c) {
     if (c->next)
         c->next->prev = c->prev;
     if (c->prev == NULL)
@@ -106,7 +134,7 @@ static cell* extract(cell* list, cell* c) {
 }
 
 /* Inserts c in address order and joins it with the cell after it and the cell before it where they touch. */
-static cell* insert(cell* list, cell* c) {
+CELLS static cell* insert(cell* list, cell* c) {
     cell* prev = NULL;
     cell* next = list;
     while (next && (uintptr_t)next < (uintptr_t)c) {
@@ -136,6 +164,27 @@ static cell* insert(cell* list, cell* c) {
         return list;
     }
     return c;
+}
+
+/* A cell's size, read from its header, which is poisoned under the sanitizer. */
+CELLS static uint32_t cell_size(const cell* c) { return (uint32_t)c->size; }
+
+/* The lowest cell of a heap, the start of its range: its cells cover the range. */
+CELLS static uintptr_t heap_start(const heap_desc* hd) {
+    uintptr_t start = UINTPTR_MAX;
+    for (const cell* c = list_get(hd->free); c; c = c->next)
+        if ((uintptr_t)c < start)
+            start = (uintptr_t)c;
+    for (const cell* c = list_get(hd->allocated); c; c = c->next)
+        if ((uintptr_t)c < start)
+            start = (uintptr_t)c;
+    return start;
+}
+
+/* Takes the poison off the last arena's heaps, before the arena is given again or forgotten. */
+static void unpoison_arena(void) {
+    if (arena_hi > arena_lo)
+        UNPOISON(arena_lo, arena_hi - arena_lo);
 }
 
 static heap_desc* valid_heap(int heap, const char* function) {
@@ -168,6 +217,7 @@ void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps) {
             SL_ERROR(CHANNEL, "OSInitAlloc: arena %p to %p too small", arena_start, arena_end);
         return NULL;
     }
+    unpoison_arena();
     heap_array = (heap_desc*)arena_start;
     num_heaps = max_heaps;
     for (int i = 0; i < num_heaps; i++) {
@@ -181,7 +231,7 @@ void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps) {
     return (void*)lo;
 }
 
-int OSCreateHeap(void* start, void* end) {
+CELLS int OSCreateHeap(void* start, void* end) {
     if (heap_array == NULL) {
         if (first_time(LOGGED_NOT_INITIALIZED))
             SL_ERROR(CHANNEL, "OSCreateHeap before OSInitAlloc");
@@ -204,6 +254,7 @@ int OSCreateHeap(void* start, void* end) {
             c->size = hd->size;
             hd->free = list_put(c);
             hd->allocated = 0;
+            POISON(lo, hi - lo);
             return heap;
         }
     }
@@ -216,6 +267,10 @@ void OSDestroyHeap(int heap) {
     heap_desc* hd = valid_heap(heap, "OSDestroyHeap");
     if (hd == NULL)
         return;
+    /* The game may use the range again as it likes. */
+    uintptr_t start = heap_start(hd);
+    if (start != UINTPTR_MAX)
+        UNPOISON(start, (uint32_t)hd->size);
     hd->size = -1;
     hd->free = 0;
     hd->allocated = 0;
@@ -229,7 +284,7 @@ int OSSetCurrentHeap(int heap) {
     return prev;
 }
 
-void* OSAllocFromHeap(int heap, uint32_t size) {
+CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     heap_desc* hd = valid_heap(heap, "OSAllocFromHeap");
     if (hd == NULL)
         return NULL;
@@ -266,6 +321,7 @@ void* OSAllocFromHeap(int heap, uint32_t size) {
     }
     hd->free = list_put(free_list);
     hd->allocated = list_put(add_front(list_get(hd->allocated), c));
+    UNPOISON((char*)c + HEADER_SIZE, size);
     return (char*)c + HEADER_SIZE;
 }
 
@@ -280,11 +336,13 @@ void OSFreeToHeap(int heap, void* ptr) {
         return;
     }
     cell* c = (cell*)(address - HEADER_SIZE);
+    POISON(address, cell_size(c) - HEADER_SIZE);
     hd->allocated = list_put(extract(list_get(hd->allocated), c));
     hd->free = list_put(insert(list_get(hd->free), c));
 }
 
 void sl_dsdk_os_alloc_shutdown(void) {
+    unpoison_arena();
     heap_array = NULL;
     num_heaps = 0;
     arena_lo = 0;

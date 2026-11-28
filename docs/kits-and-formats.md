@@ -214,7 +214,7 @@ each function in it follows a comment with the SDK's prototype. In outline:
 
 | Library | What it does |
 |---|---|
-| OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena, the SDK's heaps and its clocks and memory sizes in low memory. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
+| OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena, the SDK's heaps (under AddressSanitizer, poisoned outside the blocks the game asked for) and its clocks and memory sizes in low memory. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
 | DVD | Real, on the files of the disc's mount |
 | CARD | Real, on the card kit |
 | VI | Real, on the vi kit |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's heaps (os_alloc.c): OSInitAlloc's layout, first fit, 32-byte alignment, coalescing, running out,
-// several heaps, the current heap, bad handles and pointers, and the reset on sl_dolphin_sdk_shutdown.
+// several heaps, the current heap, bad handles and pointers, the reset on sl_dolphin_sdk_shutdown, and, under
+// AddressSanitizer, the poison on every byte of a heap the game did not ask for.
 #include "sl_test.hpp"
 
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -8,6 +9,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+
+#if defined(__SANITIZE_ADDRESS__)
+#define OS_ALLOC_TEST_ASAN
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define OS_ALLOC_TEST_ASAN
+#endif
+#endif
+#ifdef OS_ALLOC_TEST_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 extern "C" {
 void* OSInitAlloc(void* arenaStart, void* arenaEnd, int maxHeaps);
@@ -190,3 +202,29 @@ TEST_CASE("sl_dolphin_sdk_shutdown forgets the heaps") {
     CHECK(OSAllocFromHeap(0, 32) == nullptr);
     CHECK_EQ(OSCreateHeap(arena + 64, arena_end()), -1);
 }
+
+#ifdef OS_ALLOC_TEST_ASAN
+TEST_CASE("under AddressSanitizer only the bytes asked for are addressable") {
+    int heap = one_heap();
+    auto* a = static_cast<unsigned char*>(OSAllocFromHeap(heap, 40));
+    auto* b = static_cast<unsigned char*>(OSAllocFromHeap(heap, 32));
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    CHECK(!__asan_region_is_poisoned(a, 40));
+    CHECK(__asan_address_is_poisoned(a + 40)); // past the size asked for, in the cell's slack
+    CHECK(__asan_address_is_poisoned(a - 1));  // the cell's header
+    CHECK(__asan_address_is_poisoned(b - 32)); // the next cell's header
+    CHECK(__asan_address_is_poisoned(b + 32)); // the free cell after b
+    OSFreeToHeap(heap, a);
+    CHECK(__asan_address_is_poisoned(a)); // freed
+    auto* c = static_cast<unsigned char*>(OSAllocFromHeap(heap, 7));
+    CHECK_EQ(addr(c), addr(a)); // first fit takes a's cell again
+    CHECK(!__asan_region_is_poisoned(c, 7));
+    CHECK(__asan_address_is_poisoned(c + 7));
+    OSDestroyHeap(heap);
+    CHECK(!__asan_region_is_poisoned(a - 32, 1024)); // the game may use a destroyed heap's range as it likes
+    one_heap();
+    sl_dolphin_sdk_shutdown();
+    CHECK(!__asan_region_is_poisoned(arena + 64, kArenaSize - 64)); // the shutdown takes the poison off
+}
+#endif

@@ -218,6 +218,11 @@ void handoff(Lock& lock, Cpu& c, Thread* self, bool yield = false);
 // since the last call without reaching a handoff point, as a spin loop does. Nothing when the caller holds the token
 // itself, and nothing in release builds.
 void check_token_hold();
+// sl_os_irq_raise. On a game thread holding the token the raise is a handoff point when hand_off is true, as
+// sl_os_irq_raise's is; false only pends it, for a caller that may not block, as the runtime's retrace hook under the
+// runtime's lock may not, and the thread's next handoff point delivers it (sl_os_irq_dispatch at the runtime's fixed
+// point is one). Elsewhere hand_off changes nothing.
+sl_result irq_raise(sl_os_irq irq, bool hand_off);
 void block(Lock& lock, Cpu& c, Thread* self, ThreadList* list);
 // After an operation by `ctx` that may have readied threads: a game thread reaches a handoff point, interrupt
 // context does nothing (returning from it is the handoff point), and an outside thread gives a free token away.

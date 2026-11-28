@@ -513,6 +513,28 @@ bool tick_thread_waiting() {
     return !c->stopping && tick_waits(*c);
 }
 
+sl_result irq_raise(sl_os_irq handle, bool hand_off) {
+    Cpu* c = cpu();
+    if (!c)
+        return SL_ERROR_NOT_INITIALIZED;
+    Lock lock(c->m);
+    Irq* irq = c->irqs.get(handle);
+    if (!irq)
+        return SL_ERROR_NOT_FOUND;
+    if (irq->pending == UINT32_MAX)
+        return SL_ERROR_BUSY;
+    ++irq->pending;
+    ++c->raised;
+    const Context ctx = context(*c);
+    if (ctx == Context::Game) {
+        if (hand_off)
+            handoff(lock, *c, tls_thread);
+    } else if (!c->deterministic && idle(*c)) {
+        c->service_cv.notify_one();
+    }
+    return SL_OK;
+}
+
 } // namespace sonar::os
 
 using namespace sonar;
@@ -679,25 +701,7 @@ void sl_os_irq_destroy(sl_os_irq handle) {
     c->irqs.destroy(handle);
 }
 
-sl_result sl_os_irq_raise(sl_os_irq handle) {
-    Cpu* c = cpu();
-    if (!c)
-        return SL_ERROR_NOT_INITIALIZED;
-    Lock lock(c->m);
-    Irq* irq = c->irqs.get(handle);
-    if (!irq)
-        return SL_ERROR_NOT_FOUND;
-    if (irq->pending == UINT32_MAX)
-        return SL_ERROR_BUSY;
-    ++irq->pending;
-    ++c->raised;
-    const Context ctx = context(*c);
-    if (ctx == Context::Game)
-        handoff(lock, *c, tls_thread);
-    else if (!c->deterministic && idle(*c))
-        c->service_cv.notify_one();
-    return SL_OK;
-}
+sl_result sl_os_irq_raise(sl_os_irq handle) { return irq_raise(handle, true); }
 
 int sl_os_irq_disable(void) {
     Cpu* c = cpu();

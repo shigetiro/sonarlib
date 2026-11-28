@@ -594,6 +594,38 @@ TEST_CASE("normal mode: retraces come on time while the tick thread waits on a q
     sl_os_queue_destroy(pad.queue);
 }
 
+TEST_CASE("normal mode: a game thread waits on the retraces the tick thread's own waits fire") {
+    Library library;
+    REQUIRE(library.ready);
+    Os os;
+    REQUIRE(os.started);
+    Attach main_thread(5);
+    OnTime on_time;
+    on_time.start_ns = sl_time_now_ns();
+    REQUIRE_EQ(start_normal_runtime(), SL_OK);
+    REQUIRE_EQ(sl_retrace_add_callback(on_time_retrace, &on_time), SL_OK);
+    REQUIRE_EQ(sl_tick_wait(nullptr), SL_OK); // this thread is the tick thread from here on
+    Pad pad;
+    pad.queue = sl_os_queue_create(nullptr);
+    // Above the tick thread, as a game's retrace thread is: each retrace readies it while the tick thread drives.
+    const sl_os_thread pad_thread = make_thread(pad_retraces, &pad, 10, "pad");
+    sl_os_thread_start(pad_thread);
+    const auto start = std::chrono::steady_clock::now();
+    void* message = nullptr;
+    for (int i = 0; i < 300 && sl_os_queue_receive(pad.queue, &message, SL_OS_NOBLOCK) != SL_OK; ++i)
+        CHECK_EQ(sl_retrace_wait(nullptr), SL_OK);
+    CHECK_EQ(message, static_cast<void*>(&pad));
+    CHECK(real_since(start) < std::chrono::seconds(2));
+    CHECK_EQ(pad.stalled, 0);
+    CHECK(on_time.runs.load() >= 30);
+    CHECK_EQ(on_time.early.load(), 0);
+    CHECK_EQ(on_time.wrong_context.load(), 0);
+    finish(pad_thread);
+    CHECK_EQ(sl_retrace_remove_callback(on_time_retrace, &on_time), SL_OK);
+    sl_runtime_stop();
+    sl_os_queue_destroy(pad.queue);
+}
+
 TEST_CASE("normal mode: a sleeping tick thread wakes on time, retraces going on meanwhile") {
     Library library;
     REQUIRE(library.ready);

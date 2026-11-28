@@ -173,6 +173,10 @@ change is listed with what callers have to do.
 - A game unit built where the toolchain sets `_FORTIFY_SOURCE` to 2 or 3 by default, as Ubuntu's GCC does, aborted at
   a copy past an array into the rest of its structure, which the console's memory allowed. `sonar/legacy/compiler.h`
   now takes the level down to 1 in the game's units, which checks the whole object.
+- In normal mode a game thread that waited on the retrace, or on a message its retrace callback sends, could wait
+  for good. When the tick thread drove a retrace, the os interrupt the runtime raises handed off to the game's other
+  threads while the runtime's lock was held, and a thread that reached the runtime waited on it. The raise is now only
+  pended under the lock, and the fixed point after the retrace delivers it.
 
 ## [0.3.1] - 2026-11-25
 

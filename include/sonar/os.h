@@ -285,10 +285,11 @@ SL_API sl_os_irq sl_os_irq_create(const sl_os_irq_desc* desc);
 /** Removes the source and drops its pending raises. A zero or stale handle does nothing. Any thread. */
 SL_API void sl_os_irq_destroy(sl_os_irq irq);
 
-/** Asks for one run of the source's callback in interrupt context. Never blocks and never runs game code on the
-    caller: os's service thread or the next handoff point delivers it, or in deterministic mode the next
-    sl_os_irq_dispatch. Returns SL_OK; SL_ERROR_NOT_INITIALIZED; SL_ERROR_NOT_FOUND for a zero or stale handle; or
-    SL_ERROR_BUSY when UINT32_MAX raises are already pending. Any thread. */
+/** Asks for one run of the source's callback in interrupt context. From a game thread the raise is a handoff point,
+    as every function here is, so the callback and any thread it readies may run before it returns. From any other
+    thread it never blocks: os's service thread or a game thread's next handoff point delivers it. In deterministic
+    mode only the next sl_os_irq_dispatch delivers it. Returns SL_OK; SL_ERROR_NOT_INITIALIZED; SL_ERROR_NOT_FOUND
+    for a zero or stale handle; or SL_ERROR_BUSY when UINT32_MAX raises are already pending. Any thread. */
 SL_API sl_result sl_os_irq_raise(sl_os_irq irq);
 
 /** Keeps interrupt context out of the calling thread until restored, exactly where the game disabled interrupts.

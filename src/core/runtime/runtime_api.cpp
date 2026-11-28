@@ -152,7 +152,10 @@ void on_retrace(void* user, uint64_t retrace, uint64_t deadline_ns) {
     input_begin_retrace(deadline_ns);
     if (s.os.load(std::memory_order_acquire)) {
         os::check_token_hold();
-        (void)sl_os_irq_raise(s.retrace_irq);
+        // Under the runtime's lock: a handoff here would keep it while the game's other threads ran, and one that
+        // reached the runtime would wait on it for good. So the raise is only pended, and the fixed point after the
+        // retrace delivers it (deliver_interrupts), before the driving thread blocks, ticks or returns.
+        (void)os::irq_raise(s.retrace_irq, false);
     } else {
         s.callbacks.run(retrace);
     }

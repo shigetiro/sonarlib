@@ -3,3 +3,4 @@
 add_subdirectory(card)
 add_subdirectory(disc)
 add_subdirectory(gx)
+add_subdirectory(prs)

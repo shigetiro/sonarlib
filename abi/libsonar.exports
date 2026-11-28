@@ -484,6 +484,11 @@ sl_pad_init
 sl_pad_read
 sl_pad_set_spec
 sl_pad_shutdown
+sl_prs_decode
+sl_prs_decoded_size
+sl_prs_encode
+sl_prs_encode_bound
+sl_prs_result_string
 sl_rate_compare
 sl_rate_convert
 sl_rate_count_at_ns

@@ -94,7 +94,7 @@ target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::k
 | `sonar::sonar` | The whole stable library: everything below but `sonar::legacy` and the AVE-TCP, Dolphin SDK and MusyX kits. |
 | `sonar::base` | Allocation, handles, jobs, math, time and hashing, which every module uses. |
 | `sonar::core` | The native API: the runtime and clock, windows, rendering, audio, input, files and saves, threads, settings, the overlay and logging. |
-| `sonar::fmt_gx`, `sonar::fmt_disc`, `sonar::fmt_card` | The console's data formats: GX textures, display lists and materials; disc images; memory card images and GCI files. |
+| `sonar::fmt_gx`, `sonar::fmt_disc`, `sonar::fmt_card`, `sonar::fmt_prs` | The console's data formats: GX textures, display lists and materials; disc images; memory card images and GCI files; Sega's PRS compression. |
 | `sonar::kit_dolphin_os`, `sonar::kit_vi`, `sonar::kit_pad`, `sonar::kit_card` | The Dolphin SDK's OS, video, pad and memory card libraries, as native kits. |
 | `sonar::kit_dolphin_sdk` | The SDK's functions under their own names. Always a static library. |
 | `sonar::kit_jsys`, `sonar::kit_jaudio`, `sonar::kit_emu64`, `sonar::kit_ninja` | Middleware: JSystem's J2D, fonts and display; JAudio; a game's emu64 display list layer; Sega's Ninja and Ginja. |
@@ -114,7 +114,7 @@ Every header is included as `sonar/...`:
 | Include | Contents |
 |---|---|
 | `sonar/sonar.h` and one header per area | The core and base: `sonar/sonar.h` starts and stops the library; `sonar/runtime.h`, `sonar/window.h`, `sonar/render.h` (its parts in `sonar/render/`), `sonar/audio.h`, `sonar/input.h`, `sonar/fs.h`, `sonar/save.h`, `sonar/os.h`, `sonar/mem.h`, `sonar/settings.h`, `sonar/ui.h`, `sonar/log.h` and the rest each cover one area. |
-| `sonar/fmt/...` | The format modules: `sonar/fmt/gx/`, `sonar/fmt/disc/`, `sonar/fmt/card/`. |
+| `sonar/fmt/...` | The format modules: `sonar/fmt/gx/`, `sonar/fmt/disc/`, `sonar/fmt/card/`, `sonar/fmt/prs/`. |
 | `sonar/kit/...` | The kits, such as `sonar/kit/pad/pad.h` and `sonar/kit/dolphin_os/dolphin_os.h`. |
 | `sonar/legacy/...` | The console compiler's types, intrinsics and math library, which `sonar::legacy` includes before each of a port's game units, and its runtime helpers (`sonar/legacy/runtime.h`). |
 | `sonar/dev/...` | The development API of the test, measurement and porting tools: the render module's development controls, golden images, measurements, state hashes and dumps, render captures, Dolphin's FIFO logs and the GX front end. Not installed, and outside the version promise; see [Testing a port](testing.md). |

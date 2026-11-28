@@ -96,6 +96,10 @@ change is listed with what callers have to do.
 - `sl_disc_system_from_path` and `sl_disc_locate` in `formats/disc`: `sys/` and a system area's file name, in any
   case, name that area before any file of the table, as the extracted layout has them. `sl-disc verify` and the
   importer both find paths so.
+- `formats/prs`, the library `sonar::fmt_prs`: PRS, the LZ77 compression of Sega's games, decoded
+  (`sl_prs_decoded_size`, `sl_prs_decode`) and encoded (`sl_prs_encode`, `sl_prs_encode_bound`) as the console's
+  decoder reads it. Decoding allocates nothing and refuses a copy from before the output's start; the encoder is
+  greedy with a look one byte ahead and gives the same stream for the same data.
 
 ### Changed
 

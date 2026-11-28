@@ -109,6 +109,7 @@ below, and no kit rests on it.
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
+| Sega's PRS compression, in the port's importer or seam files | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` |
 
 `sonar::sonar` holds every stable module, the kits and formats included, but not the AVE-TCP, Dolphin SDK and MusyX
 kits, which are always static libraries and are linked beside it:
@@ -527,6 +528,7 @@ port's importer and tools use them as kits and seam files do.
 | GX | `sonar::fmt_gx` | `sonar/fmt/gx/texture.h`, `display_list.h`, `mesh.h`, `material.h`, `copy.h`, `texture_cache.h` | GX's textures, display lists, register state, materials and copies |
 | Disc | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` | GameCube disc images |
 | Card | `sonar::fmt_card` | `sonar/fmt/card/card.h` | Memory card images and their files |
+| PRS | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` | Sega's LZ compression |
 
 - **GX** decodes textures in every GX encoding, decodes display lists into vertices and register writes, welds decoded
   draws into indexed meshes, tracks the BP and XF registers a list writes, and turns that state into a classic material
@@ -539,5 +541,10 @@ port's importer and tools use them as kits and seam files do.
 - **Card** reads and writes whole card images, their directory and block table, and the GCI, GCS and SAV files that
   carry one card file, so saves move between the save store, Dolphin and the console's save tools. The card kit is
   built on it, and `sl-card` on the card kit.
+- **PRS** decodes and encodes the LZ77 compression Sega's games keep most of their files in, Phantasy Star Online's
+  among them, as the console's decoder reads it. A decode allocates nothing, checks every copy against the output's
+  start and stops at the stream's end marker, so `sl_prs_decoded_size` also gives a stream's own size when padding
+  follows it. The encoder's streams are the console's format, not Sega's encoder's bytes: an importer that checks a
+  converted file checks its decoded bytes.
 
 [File formats](file-formats.md) describes the files sonarlib itself writes.

@@ -18,10 +18,10 @@
 # The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public
 # (CONTRIBUTING.md).
 set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/card/include formats/disc/include formats/gx/include
-    kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
+    formats/prs/include kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
     kits/jaudio/include kits/jsys/include kits/musyx/include kits/ninja/include kits/pad/include kits/vi/include)
-set(SONAR_LIBRARY_MODULES base core fmt_card fmt_disc fmt_gx kit_card kit_dolphin_os kit_emu64 kit_jaudio kit_jsys
-    kit_ninja kit_pad kit_vi)
+set(SONAR_LIBRARY_MODULES base core fmt_card fmt_disc fmt_gx fmt_prs kit_card kit_dolphin_os kit_emu64 kit_jaudio
+    kit_jsys kit_ninja kit_pad kit_vi)
 if(SONAR_BUILD_TOOLS)
     list(APPEND SONAR_LIBRARY_MODULES import)
     list(APPEND SONAR_PUBLIC_HEADER_DIRS tools/import/include)

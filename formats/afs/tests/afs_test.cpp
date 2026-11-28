@@ -17,7 +17,7 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 
 void put32(Bytes& b, size_t at, uint32_t v) {
-    for (int i = 0; i < 4; ++i)
+    for (size_t i = 0; i < 4; ++i)
         b[at + i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
@@ -58,7 +58,7 @@ Bytes by_hand(const std::vector<Bytes>& members, uint32_t data_start, const std:
             const size_t r = names_at + 0x30 * i;
             std::memcpy(b.data() + r, (*names)[i].data(), (*names)[i].size());
             const uint16_t time[6] = {1985, 7, 21, 18, 32, static_cast<uint16_t>(i)};
-            for (int t = 0; t < 6; ++t)
+            for (size_t t = 0; t < 6; ++t)
                 put16(b, r + 32 + 2 * t, time[t]);
             put32(b, r + 44, static_cast<uint32_t>(members[i].size()));
         }

@@ -178,6 +178,18 @@ SL_API sl_disc_result sl_disc_read_file(const sl_disc* disc, uint32_t index, uin
     fails. Any thread, when the source's read is thread-safe. */
 SL_API sl_disc_result sl_disc_read(const sl_disc* disc, uint64_t offset, void* buffer, size_t size);
 
+/** Whether a path names a system area, the area into *area: "sys/" and the area's sl_disc_system_name, such as
+    "sys/main.dol", as Dolphin and decomp-toolkit extract them. Names are compared without regard to ASCII case and
+    the path is resolved as sl_disc_find resolves one, so "./SYS/Main.dol" names the DOL. SL_DISC_NOT_FOUND for any
+    other path, SL_DISC_INVALID_ARGUMENT for a NULL path or area. *area is written only on success. Any thread. */
+SL_API sl_disc_result sl_disc_system_from_path(const char* path, sl_disc_system* area);
+/** The bytes of the image a path names, into *range: a system area when sl_disc_system_from_path finds one, even
+    where the table holds a file of the same path, and otherwise a file as sl_disc_find finds it. This is how a tool
+    names what it reads or checks, sl-disc's verify among them. SL_DISC_NOT_FOUND when the path names neither, or
+    names a directory; SL_DISC_INVALID_ARGUMENT for a NULL disc, path or range. *range is written only on success.
+    Any thread. */
+SL_API sl_disc_result sl_disc_locate(const sl_disc* disc, const char* path, sl_disc_range* range);
+
 /** A short English description of a result, "unknown result" for a value not listed; a static string. Any
     thread. */
 SL_API const char* sl_disc_result_string(sl_disc_result result);

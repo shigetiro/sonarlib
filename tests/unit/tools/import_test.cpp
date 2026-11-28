@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sonar::import: packages from a synthetic disc, as an image (disc_image.hpp) and as sl-disc's extracted directory;
-// reuse, determinism, refusals and provenance.
+// reuse, determinism, refusals and provenance; the source's listing, reads and checks; copies.
 #include <sonar/import.h>
 
 #include "fs/host_io.hpp"
@@ -51,14 +51,43 @@ std::string as_string(const std::vector<unsigned char>& bytes, size_t at = 0, si
                        bytes.begin() + static_cast<std::ptrdiff_t>(end));
 }
 
-// Writes the disc as an image at `image` and as sl-disc's extracted layout under `directory`.
-void write_disc(const std::vector<unsigned char>& bytes, const std::string& image, const std::string& directory) {
+// A system area of the synthetic image, by its name in sys/.
+struct Area {
+    const char* name;
+    size_t offset, size;
+};
+
+std::vector<Area> system_areas(const std::vector<unsigned char>& bytes) {
+    const size_t fst_size =
+        (size_t{bytes[0x428]} << 24) | (size_t{bytes[0x429]} << 16) | (size_t{bytes[0x42a]} << 8) | bytes[0x42b];
+    return {{"boot.bin", 0, 0x440},
+            {"bi2.bin", 0x440, 0x2000},
+            {"apploader.img", 0x2440, 0x140},
+            {"main.dol", 0x3000, 0x380},
+            {"fst.bin", disc_image::fst_at, fst_size}};
+}
+
+// Writes the disc as an image at `image` and as sl-disc's extracted layout under `directory`: the system areas in
+// sys/ and the table's files under files/.
+void write_disc(const std::vector<unsigned char>& bytes, const std::string& image, const std::string& directory,
+                const std::vector<disc_image::Entry>& entries = disc_image::standard_entries) {
     write_host_file(image, as_string(bytes));
-    write_host_file(directory + "/sys/boot.bin", as_string(bytes, 0, 0x440));
-    write_host_file(directory + "/files/opening.bnr", as_string(bytes, 0x5000, 0x20));
-    write_host_file(directory + "/files/Data/Forest.ARC", as_string(bytes, 0x5100, 0x40));
-    write_host_file(directory + "/files/Data/empty.bin", "");
-    write_host_file(directory + "/files/last.bin", as_string(bytes, 0x5200, 0x10));
+    for (const Area& area : system_areas(bytes))
+        write_host_file(directory + "/sys/" + area.name, as_string(bytes, area.offset, area.size));
+    // The directories the table has open at an entry, each with the index after its last.
+    std::vector<std::pair<std::string, uint32_t>> open = {{directory + "/files", entries[0].b}};
+    std::filesystem::create_directories(open.back().first);
+    for (uint32_t i = 1; i < entries.size(); ++i) {
+        while (i >= open.back().second)
+            open.pop_back();
+        const std::string path = open.back().first + "/" + entries[i].name;
+        if (entries[i].kind == 1) {
+            std::filesystem::create_directories(path);
+            open.emplace_back(path, entries[i].b);
+        } else {
+            write_host_file(path, as_string(bytes, entries[i].a, entries[i].b));
+        }
+    }
 }
 
 // Each source kind the tests import from.
@@ -476,6 +505,7 @@ TEST_CASE("each refusal returns its result and fails the finish") {
         CHECK_EQ(add("c.bin", directory_input, 1), SL_ERROR_NOT_FOUND);
         const sl_import_input control_input[] = {{"LAST\x01.BIN", 0, 0}};
         CHECK_EQ(add("c.bin", control_input, 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_add_copy(imp, "c.bin", control_input), SL_ERROR_INVALID_ARGUMENT);
         // The first failure is finish's, and nothing is written.
         CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_INVALID_ARGUMENT);
         CHECK(!host_exists(output));
@@ -562,12 +592,345 @@ TEST_CASE("the provenance names the source and each input's path, offset, size a
     CHECK_EQ(read_package(tmp / "b.slpack").provenance.c_str(), expected.c_str());
 }
 
+namespace {
+
+std::string sha1_of(const std::string& bytes) {
+    unsigned char digest[SL_SHA1_SIZE];
+    char hex[2 * SL_SHA1_SIZE + 1];
+    sl_sha1(bytes.data(), bytes.size(), digest);
+    sl_sha1_hex(digest, hex);
+    return hex;
+}
+
+sl_import* begin_import(const std::string& source, const std::string& output, const std::string& cache) {
+    const sl_import_desc desc = desc_for(source, output, cache);
+    sl_import* imp = nullptr;
+    REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+    return imp;
+}
+
+// The source's listing, as its paths and sizes.
+std::vector<std::pair<std::string, uint64_t>> listing_of(const sl_import* imp) {
+    std::vector<std::pair<std::string, uint64_t>> out;
+    for (uint32_t i = 0; i < sl_import_source_count(imp); ++i) {
+        sl_import_file file{};
+        REQUIRE_EQ(sl_import_source_file(imp, i, &file), SL_OK);
+        out.emplace_back(file.path, file.size);
+    }
+    return out;
+}
+
+// The path of the file a path finds, or "" when it finds none.
+std::string found_path(const sl_import* imp, const char* path) {
+    uint32_t index = 0;
+    sl_import_file file{};
+    if (sl_import_source_find(imp, path, &index) != SL_OK || sl_import_source_file(imp, index, &file) != SL_OK)
+        return "";
+    return file.path;
+}
+
+// What a convert that writes its one input makes of the inputs, and the copies of them.
+struct CopyCase {
+    const char* path;
+    sl_import_input input;
+};
+
+std::vector<sl_import_entry> converted_copies(const std::vector<CopyCase>& cases) {
+    static Convert one_input{"copied", 1};
+    std::vector<sl_import_entry> entries;
+    for (const CopyCase& c : cases)
+        entries.push_back({c.path, &c.input, 1, "copy", 1, copy, &one_input});
+    return entries;
+}
+
+sl_import_stats import_copies(const std::string& source, const std::string& output, const std::string& cache,
+                              const std::vector<CopyCase>& cases) {
+    sl_import* imp = begin_import(source, output, cache);
+    for (const CopyCase& c : cases)
+        CHECK_EQ(sl_import_add_copy(imp, c.path, &c.input), SL_OK);
+    sl_import_stats stats{};
+    REQUIRE_EQ(sl_import_finish(imp, &stats), SL_OK);
+    return stats;
+}
+
+} // namespace
+
+TEST_CASE("the source's listing, finds and reads are the same from an image and a directory") {
+    TempDir tmp("source");
+    const Sources sources = make_sources(tmp);
+    const std::vector<unsigned char> disc = disc_bytes();
+    const std::vector<std::pair<std::string, uint64_t>> expected = {
+        {"Data/Forest.ARC", 0x40}, {"Data/empty.bin", 0},        {"last.bin", 0x10},
+        {"opening.bnr", 0x20},     {"sys/apploader.img", 0x140}, {"sys/bi2.bin", 0x2000},
+        {"sys/boot.bin", 0x440},   {"sys/fst.bin", 6 * 12 + 48}, {"sys/main.dol", 0x380},
+    };
+    for (const bool image : {true, false}) {
+        sl_import* imp = begin_import(image ? sources.image : sources.directory, tmp / "out.slpack", tmp / "cache");
+        sl_import_source_info info{};
+        REQUIRE_EQ(sl_import_get_source_info(imp, &info), SL_OK);
+        CHECK_EQ(info.id, "SLTE01");
+        CHECK_EQ(info.disc_number, 0);
+        CHECK_EQ(info.revision, 2);
+        CHECK_EQ(info.kind, image ? SL_IMPORT_SOURCE_IMAGE : SL_IMPORT_SOURCE_DIRECTORY);
+        CHECK(listing_of(imp) == expected);
+        sl_import_file file{"unchanged", 7};
+        CHECK_EQ(sl_import_source_file(imp, static_cast<uint32_t>(expected.size()), &file), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(file.size, 7u);
+        CHECK_EQ(sl_import_source_file(imp, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+
+        // A path finds a file as an input's does: without regard to case, "." and ".." resolved, a system area
+        // under sys/.
+        CHECK_EQ(found_path(imp, "data/FOREST.arc"), "Data/Forest.ARC");
+        CHECK_EQ(found_path(imp, "./Data/../LAST.BIN"), "last.bin");
+        CHECK_EQ(found_path(imp, "/opening.bnr"), "opening.bnr");
+        CHECK_EQ(found_path(imp, "SYS/Main.DOL"), "sys/main.dol");
+        CHECK_EQ(found_path(imp, "Data/./../sys/fst.bin"), "sys/fst.bin");
+        uint32_t index = 99;
+        for (const char* path : {"", "/", "Data", "missing.bin", "sys", "sys/other.bin", "last.bin/inner"})
+            CHECK_EQ(sl_import_source_find(imp, path, &index), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(index, 99u);
+        CHECK_EQ(sl_import_source_find(imp, nullptr, &index), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_source_find(imp, "last.bin", nullptr), SL_ERROR_INVALID_ARGUMENT);
+
+        // Reads: whole, a range, a system area, none at the end; refused past the end.
+        std::string bytes(0x40, '\0');
+        CHECK_EQ(sl_import_source_read(imp, "Data/Forest.ARC", 0, bytes.data(), 0x40), SL_OK);
+        CHECK(bytes == as_string(disc, 0x5100, 0x40));
+        CHECK_EQ(sl_import_source_read(imp, "data/forest.arc", 0x10, bytes.data(), 0x30), SL_OK);
+        CHECK(bytes.substr(0, 0x30) == as_string(disc, 0x5110, 0x30));
+        std::string dol(0x380, '\0');
+        CHECK_EQ(sl_import_source_read(imp, "sys/main.dol", 0, dol.data(), dol.size()), SL_OK);
+        CHECK(dol == as_string(disc, 0x3000, 0x380));
+        CHECK_EQ(sl_import_source_read(imp, "last.bin", 0x10, nullptr, 0), SL_OK);
+        CHECK_EQ(sl_import_source_read(imp, "last.bin", 0x8, bytes.data(), 9), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_source_read(imp, "last.bin", 0x11, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_source_read(imp, "last.bin", 0, nullptr, 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_source_read(imp, nullptr, 0, bytes.data(), 1), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_source_read(imp, "Data", 0, bytes.data(), 1), SL_ERROR_NOT_FOUND);
+        // None of these fails the finish.
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_OK);
+    }
+    sl_import_source_info info{};
+    CHECK_EQ(sl_import_get_source_info(nullptr, &info), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_import_source_count(nullptr), 0u);
+    CHECK_EQ(sl_import_source_find(nullptr, "last.bin", nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_import_source_read(nullptr, "last.bin", 0, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("a system area's path reads the area, not the disc's file of that path") {
+    TempDir tmp("shadowed");
+    const std::vector<disc_image::Entry> entries = {
+        {1, "", 0, 4}, {1, "SYS", 0, 4}, {0, "Boot.bin", 0x5000, 0x20}, {0, "notes.txt", 0x5100, 0x40}};
+    const std::vector<unsigned char> disc = disc_bytes(entries);
+    write_disc(disc, tmp / "disc.iso", tmp / "extracted", entries);
+    for (const std::string& source : {tmp / "disc.iso", tmp / "extracted"}) {
+        sl_import* imp = begin_import(source, tmp / "out.slpack", tmp / "cache");
+        const std::vector<std::pair<std::string, uint64_t>> listing = listing_of(imp);
+        REQUIRE_EQ(listing.size(), size_t{6});
+        CHECK_EQ(listing[0].first, "SYS/notes.txt");
+        CHECK_EQ(found_path(imp, "sys/boot.bin"), "sys/boot.bin");
+        CHECK_EQ(found_path(imp, "sys/NOTES.txt"), "SYS/notes.txt");
+        std::string boot(0x20, '\0');
+        CHECK_EQ(sl_import_source_read(imp, "SYS/Boot.bin", 0, boot.data(), boot.size()), SL_OK);
+        CHECK(boot == as_string(disc, 0, 0x20));
+        const sl_import_input whole{"sys/Boot.bin", 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "boot.bin", &whole), SL_OK);
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_OK);
+        const Package package = read_package(tmp / "out.slpack");
+        CHECK(package.entries.at("boot.bin") == as_string(disc, 0, 0x440));
+        CHECK(package.provenance.find("input\tsys/boot.bin\t0\t1088\t" + sha1_of(as_string(disc, 0, 0x440))) !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("a verify checks each file's SHA-1 and reports each that differs") {
+    TempDir tmp("verify");
+    const Sources sources = make_sources(tmp);
+    const std::vector<unsigned char> disc = disc_bytes();
+    std::string forest = sha1_of(as_string(disc, 0x5100, 0x40));
+    std::transform(forest.begin(), forest.end(), forest.begin(), [](char c) { return static_cast<char>(toupper(c)); });
+    const std::string boot = sha1_of(as_string(disc, 0, 0x440));
+    const std::string last = sha1_of(as_string(disc, 0x5200, 0x10));
+    const std::string wrong(40, 'a');
+    for (const std::string& source : {sources.image, sources.directory}) {
+        sl_import* imp = begin_import(source, tmp / "out.slpack", tmp / "cache");
+        const sl_import_check good[] = {{"Data/Forest.ARC", forest.c_str()}, {"SYS/BOOT.BIN", boot.c_str()}};
+        sl_import_check_result results[4];
+        CHECK_EQ(sl_import_verify(imp, good, 2, results), SL_OK);
+        CHECK_EQ(results[0].result, SL_OK);
+        CHECK_EQ(results[0].sha1, sha1_of(as_string(disc, 0x5100, 0x40)));
+        CHECK_EQ(results[1].sha1, boot);
+        CHECK_EQ(sl_import_verify(imp, good, 2, nullptr), SL_OK);
+        CHECK_EQ(sl_import_verify(imp, nullptr, 0, nullptr), SL_OK);
+
+        // Every check is made: a file with another SHA-1, and one missing, which ranks above it.
+        const sl_import_check bad[] = {{"last.bin", wrong.c_str()},
+                                       {"Data/Forest.ARC", forest.c_str()},
+                                       {"nope.bin", wrong.c_str()},
+                                       {"Data", wrong.c_str()}};
+        CHECK_EQ(sl_import_verify(imp, bad, 2, results), SL_ERROR_VERSION_MISMATCH);
+        CHECK_EQ(results[0].result, SL_ERROR_VERSION_MISMATCH);
+        CHECK_EQ(results[0].sha1, last);
+        CHECK_EQ(results[1].result, SL_OK);
+        CHECK_EQ(sl_import_verify(imp, bad, 4, results), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(results[2].result, SL_ERROR_NOT_FOUND);
+        CHECK_EQ(results[2].sha1, "");
+        CHECK_EQ(results[3].result, SL_ERROR_NOT_FOUND);
+
+        // Refusals read nothing and write no result.
+        results[0] = sl_import_check_result{SL_ERROR_BUSY, "x"};
+        const std::string short_hex(39, 'a');
+        const std::string long_hex(41, 'a');
+        const std::string not_hex = std::string(39, 'a') + "g";
+        for (const char* sha1 :
+             {short_hex.c_str(), long_hex.c_str(), not_hex.c_str(), static_cast<const char*>(nullptr)}) {
+            const sl_import_check refused[] = {{"last.bin", last.c_str()}, {"last.bin", sha1}};
+            CHECK_EQ(sl_import_verify(imp, refused, 2, results), SL_ERROR_INVALID_ARGUMENT);
+        }
+        const sl_import_check no_path[] = {{nullptr, last.c_str()}};
+        CHECK_EQ(sl_import_verify(imp, no_path, 1, results), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_verify(imp, nullptr, 1, results), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(results[0].result, SL_ERROR_BUSY);
+        CHECK_EQ(results[0].sha1, "x");
+        CHECK_EQ(sl_import_verify(nullptr, good, 2, results), SL_ERROR_INVALID_ARGUMENT);
+
+        // A failed check does not fail the finish.
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_OK);
+    }
+
+    // A file cut short since begin cannot be read, which ranks above a missing one.
+    for (const std::string& cut : {sources.image, sources.directory + "/files/last.bin"}) {
+        write_disc(disc, sources.image, sources.directory);
+        sl_import* imp =
+            begin_import(cut == sources.image ? sources.image : sources.directory, tmp / "out.slpack", tmp / "cache");
+        std::filesystem::resize_file(cut, cut == sources.image ? 0x5208 : 8);
+        const sl_import_check checks[] = {{"nope.bin", last.c_str()}, {"last.bin", last.c_str()}};
+        sl_import_check_result results[2];
+        CHECK_EQ(sl_import_verify(imp, checks, 2, results), SL_ERROR_IO);
+        CHECK_EQ(results[1].result, SL_ERROR_IO);
+        CHECK_EQ(results[1].sha1, "");
+        sl_import_abort(imp);
+    }
+}
+
+TEST_CASE("a copy makes the package a convert of its input would, and the cache keeps nothing of it") {
+    TempDir tmp("copies");
+    const Sources sources = make_sources(tmp);
+    const std::vector<CopyCase> cases = {
+        {"stage/forest.bin", {"Data/Forest.ARC", 0x10, 0x20}},
+        {"banner.bin", {"OPENING.bnr", 0, 0}},
+        {"empty.bin", {"Data/empty.bin", 0, 0}},
+        {"sys/dol.bin", {"sys/main.dol", 0x100, 0}},
+        {"end.bin", {"last.bin", 0x10, 0}},
+    };
+    for (const std::string& source : {sources.image, sources.directory}) {
+        std::filesystem::remove_all(tmp.path() / "converted");
+        std::filesystem::remove_all(tmp.path() / "copied");
+        import(source, tmp / "converted.slpack", tmp / "converted", converted_copies(cases));
+        const sl_import_stats stats = import_copies(source, tmp / "copied.slpack", tmp / "copied", cases);
+        CHECK_EQ(stats.entries, 5u);
+        CHECK_EQ(stats.converted, 0u);
+        CHECK_EQ(stats.reused, 0u);
+        const std::string bytes = read_host_file(tmp / "copied.slpack");
+        CHECK_EQ(stats.package_size, static_cast<uint64_t>(bytes.size()));
+        CHECK(bytes == read_host_file(tmp / "converted.slpack"));
+        CHECK_EQ(count_files(tmp / "copied"), size_t{0});
+        const Package package = read_package(tmp / "copied.slpack");
+        CHECK(package.entries.at("sys/dol.bin") == as_string(disc_bytes(), 0x3100, 0x280));
+        CHECK(package.entries.at("end.bin").empty());
+
+        // Copies and converted entries together, in any order, give the same package.
+        sl_import* imp = begin_import(source, tmp / "mixed.slpack", tmp / "converted");
+        const std::vector<sl_import_entry> converted = converted_copies(cases);
+        CHECK_EQ(sl_import_add_copy(imp, cases[3].path, &cases[3].input), SL_OK);
+        CHECK_EQ(sl_import_add(imp, &converted[0]), SL_OK);
+        CHECK_EQ(sl_import_add_copy(imp, cases[4].path, &cases[4].input), SL_OK);
+        CHECK_EQ(sl_import_add(imp, &converted[2]), SL_OK);
+        CHECK_EQ(sl_import_add_copy(imp, cases[1].path, &cases[1].input), SL_OK);
+        sl_import_stats mixed{};
+        REQUIRE_EQ(sl_import_finish(imp, &mixed), SL_OK);
+        CHECK_EQ(mixed.entries, 5u);
+        CHECK_EQ(mixed.reused, 2u);
+        CHECK(read_host_file(tmp / "mixed.slpack") == bytes);
+    }
+}
+
+TEST_CASE("a copy streams a file larger than a read, and a verify checks it whole") {
+    TempDir tmp("large");
+    const Sources sources = make_sources(tmp);
+    std::string large(size_t{5} << 19 | 0x123, '\0'); // 2.5 MiB and a little more
+    for (size_t i = 0; i < large.size(); ++i)
+        large[i] = static_cast<char>((i * 131) ^ (i >> 11));
+    write_host_file(sources.directory + "/files/movie/large.sfd", large);
+    const std::vector<CopyCase> cases = {
+        {"large.sfd", {"movie/large.sfd", 0, 0}},
+        {"across.bin", {"Movie/LARGE.sfd", (size_t{1} << 20) - 0x10, (size_t{1} << 20) + 0x20}},
+    };
+    import(sources.directory, tmp / "converted.slpack", tmp / "converted", converted_copies(cases));
+    import_copies(sources.directory, tmp / "copied.slpack", tmp / "copied", cases);
+    CHECK(read_host_file(tmp / "copied.slpack") == read_host_file(tmp / "converted.slpack"));
+    const Package package = read_package(tmp / "copied.slpack");
+    CHECK(package.entries.at("large.sfd") == large);
+    CHECK(package.entries.at("across.bin") == large.substr((size_t{1} << 20) - 0x10, (size_t{1} << 20) + 0x20));
+
+    sl_import* imp = begin_import(sources.directory, tmp / "out.slpack", tmp / "cache");
+    const std::string sha1 = sha1_of(large);
+    const sl_import_check check{"movie/large.sfd", sha1.c_str()};
+    CHECK_EQ(sl_import_verify(imp, &check, 1, nullptr), SL_OK);
+    sl_import_abort(imp);
+}
+
+TEST_CASE("a copy's refusals fail the finish, as does a source cut short before it") {
+    TempDir tmp("copy_refusals");
+    const Sources sources = make_sources(tmp);
+    const std::string output = tmp / "out.slpack";
+    const std::string cache = tmp / "cache";
+    for (const std::string& source : {sources.image, sources.directory}) {
+        sl_import* imp = begin_import(source, output, cache);
+        const sl_import_input whole{"last.bin", 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "a/last.bin", &whole), SL_OK);
+        for (const char* path : {"", "/", "../up.bin", "a:b.bin", "con\x01trol.bin", "A/LAST.BIN", "a", "a/last.bin/x"})
+            CHECK_EQ(sl_import_add_copy(imp, path, &whole), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_add_copy(imp, nullptr, &whole), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", nullptr), SL_ERROR_INVALID_ARGUMENT);
+        const sl_import_input no_path{nullptr, 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", &no_path), SL_ERROR_INVALID_ARGUMENT);
+        const sl_import_input past_end{"last.bin", 8, 9};
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", &past_end), SL_ERROR_INVALID_ARGUMENT);
+        const sl_import_input missing{"nope.bin", 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", &missing), SL_ERROR_NOT_FOUND);
+        const sl_import_input directory{"Data", 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", &directory), SL_ERROR_NOT_FOUND);
+        // The first failure is finish's.
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        CHECK(!host_exists(output));
+        imp = begin_import(source, output, cache);
+        CHECK_EQ(sl_import_add_copy(imp, "b.bin", &missing), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_NOT_FOUND);
+        CHECK_EQ(sl_import_add_copy(nullptr, "b.bin", &whole), SL_ERROR_INVALID_ARGUMENT);
+    }
+
+    // A source cut short after the add: finish cannot read the copy whole, and the output is as it was.
+    import(sources.image, output, cache, standard_entries());
+    const std::string before = read_host_file(output);
+    for (const std::string& cut : {sources.image, sources.directory + "/files/last.bin"}) {
+        write_disc(disc_bytes(), sources.image, sources.directory);
+        sl_import* imp = begin_import(cut == sources.image ? sources.image : sources.directory, output, cache);
+        const sl_import_input whole{"last.bin", 0, 0};
+        CHECK_EQ(sl_import_add_copy(imp, "last.bin", &whole), SL_OK);
+        std::filesystem::resize_file(cut, cut == sources.image ? 0x5208 : 8);
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_IO);
+        CHECK(read_host_file(output) == before);
+        CHECK(!host_exists(output + ".tmp"));
+    }
+}
+
 TEST_CASE("import.h compiles and works as C") {
     TempDir tmp("c");
     const Sources sources = make_sources(tmp);
     CHECK_EQ(sl_test_import_c(sources.image.c_str(), (tmp / "out/c.slpack").c_str(), (tmp / "cache").c_str()), 0);
     const Package package = read_package(tmp / "out/c.slpack");
-    REQUIRE_EQ(package.entries.size(), size_t{1});
-    CHECK_EQ(package.entries.begin()->first.c_str(), "c/last.bin");
-    CHECK(package.entries.begin()->second == as_string(disc_bytes(), 0x5200, 0x10));
+    REQUIRE_EQ(package.entries.size(), size_t{2});
+    CHECK(package.entries.at("c/copy.bin") == as_string(disc_bytes(), 0x5200, 0x10));
+    CHECK(package.entries.at("c/last.bin") == as_string(disc_bytes(), 0x5200, 0x10));
 }

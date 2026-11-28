@@ -86,8 +86,23 @@ change is listed with what callers have to do.
   [Kits and formats](docs/kits-and-formats.md#ave-tcp).
 - `sl_dolphin_sdk_set_exi_type`, the type `EXIGetType` gives for an EXI device a kit stands in for, such as the
   broadband adapter; with none set, EXI still finds no device.
+- The importer's look at its source, before or between adds: `sl_import_get_source_info` (the disc's id, number,
+  revision and kind), its files with their sizes in byte order of path (`sl_import_source_count`,
+  `sl_import_source_file`), `sl_import_source_find` and `sl_import_source_read`, which find a path as an input's is.
+  `sl_import_verify` checks files' SHA-1s and reports each file's own; a failed check does not fail the finish.
+- `sl_import_add_copy`, an entry of a file's bytes or a range of them, unconverted: the copy is read from the source
+  as the package is written, in pieces of a MiB, so a file of any size costs no cache space and no more memory than a
+  piece. Its package entry and provenance are those of a `"copy"` recipe of version 1 whose convert writes its input.
+- `sl_disc_system_from_path` and `sl_disc_locate` in `formats/disc`: `sys/` and a system area's file name, in any
+  case, name that area before any file of the table, as the extracted layout has them. `sl-disc verify` and the
+  importer both find paths so.
 
 ### Changed
+
+- An importer's input path of `sys/` and a system area's name, in any case, names that system area, from an image
+  and from an extracted directory; before, it named the disc's file of that path, if any. `sl-disc verify` named the
+  area only for the path in lower case with no `.` or `..`, and now finds it so too. A disc file a system area's path
+  hides stays out of the importer's listing; no GameCube game's table is known to have one.
 
 - `SL_VERTEX_WEIGHTS` in a format other than `FLOAT1` to `FLOAT4` or `UNORM8X4`, without `SL_VERTEX_JOINTS`, or on
   lines or points makes an `sl_mesh_desc` invalid; before, weights were accepted in any form and ignored. A caller

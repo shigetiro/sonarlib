@@ -6,11 +6,16 @@
    provenance, which fs mounts (sl_fs_mount, SL_MOUNT_PACKAGE).
 
    An import is begun, its entries added one by one, and finished, which writes the package; or aborted, which writes
-   nothing. Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input
-   bytes. A cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes are
-   stored under the key. Finish writes the package from the cache files to `<output>.tmp`, flushes it to the disk and
-   renames it over the output, so the output is either the old package or the new one. The same source bytes, desc
-   and entries, added in any order, give the same package bytes, whether the entries were converted or reused.
+   nothing. Between begin and finish, the importer may ask what the source is, list and read its files, and check
+   them against the SHA-1s of the release it supports. An entry is either converted (sl_import_add) or a copy of
+   source bytes (sl_import_add_copy).
+
+   Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input bytes. A
+   cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes are stored under
+   the key. A copy is read only by finish, and the cache keeps nothing of it. Finish writes the package from the cache
+   files and the copies' source bytes to `<output>.tmp`, flushes it to the disk and renames it over the output, so the
+   output is either the old package or the new one. The same source bytes, desc and entries, added in any order, give
+   the same package bytes, whether the entries were converted or reused.
 
    After an add fails, refusals included, finish returns that first failure and writes nothing. Where a host file
    operation fails, a function returns the host's error as sonar/fs.h maps it: SL_ERROR_NOT_FOUND, SL_ERROR_BUSY,
@@ -41,7 +46,9 @@ typedef struct sl_import_desc {
 
 /** One input of an entry: a byte range of a file on the disc. */
 typedef struct sl_import_input {
-    const char* path;      /**< a file on the disc, found without regard to ASCII case */
+    /** A file on the disc, found without regard to ASCII case, or a system area: "sys/" and its name, such as
+        "sys/main.dol" (sl_disc_system_from_path), which a file of the disc's own at that path does not hide. */
+    const char* path;
     /** The range's first byte in the file. */
     uint64_t offset, size; /**< the range's bytes; 0: to the file's end */
 } sl_import_input;
@@ -71,7 +78,8 @@ typedef struct sl_import_entry {
 typedef struct sl_import_stats {
     /** @name Counts */
     /** @{ */
-    /** The entries in the package, and of them those converted and those reused from the cache. */
+    /** The entries in the package, and of the entries sl_import_add made, those converted and those reused from
+        the cache. A copy is neither. */
     uint32_t entries, converted, reused;
     /** @} */
     uint64_t package_size; /**< the package's size in bytes */
@@ -82,9 +90,9 @@ typedef struct sl_import_stats {
     files/ the disc's files. SL_ERROR_INVALID_ARGUMENT for a NULL desc or out, or a bad desc: a NULL or empty source,
     output or cache, or a bad importer. SL_ERROR_NOT_FOUND for a missing source. SL_ERROR_IO for an image that
     cannot be opened or that sl_disc_open refuses, or a directory whose sys/boot.bin cannot be read or is not a
-    GameCube disc header. The host's error when the cache directory cannot be created; SL_ERROR_OUT_OF_MEMORY when
-    memory runs out. *out is NULL on failure, unless desc or out was refused, which leaves it as it was. Any
-    thread. */
+    GameCube disc header. The host's error when a directory under the source's files/ cannot be listed, or the cache
+    directory cannot be created; SL_ERROR_OUT_OF_MEMORY when memory runs out. *out is NULL on failure, unless desc
+    or out was refused, which leaves it as it was. Any thread. */
 SL_API sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out);
 /** Adds an entry, converting it or reusing an earlier run's output. SL_ERROR_INVALID_ARGUMENT for a NULL imp or
     entry; a NULL path, a path fs refuses, one equal under ASCII case folding to an earlier entry's path or
@@ -103,14 +111,89 @@ SL_API sl_result sl_import_write(sl_import_output* out, const void* data, size_t
 /** Writes the package and frees imp. stats may be NULL, and is written only on success. On failure the output is
     left as it was, but for a failure to flush the output's directory after the rename: the output is then the new
     package, which the disk may not hold yet. SL_ERROR_INVALID_ARGUMENT for a NULL imp, which frees nothing. An
-    earlier add's failure, writing nothing. SL_ERROR_IO when a cache file changed since its add. The host's error when
-    the output's directory cannot be created or flushed, a cache file cannot be read, or the package cannot be
-    written, flushed or renamed over the output; SL_ERROR_OUT_OF_MEMORY when memory runs out. Any thread, one call at
-    a time per import. */
+    earlier add's failure, writing nothing. SL_ERROR_IO when a cache file changed since its add, or a copy's input
+    cannot be read whole. The host's error when the output's directory cannot be created or flushed, a cache file
+    cannot be read, or the package cannot be written, flushed or renamed over the output; SL_ERROR_OUT_OF_MEMORY when
+    memory runs out. Any thread, one call at a time per import. */
 SL_API sl_result sl_import_finish(sl_import* imp, sl_import_stats* stats);
 /** Frees imp, writing no package; the cache keeps the outputs its adds stored. NULL is ignored. Any thread, one call
     at a time per import. */
 SL_API void sl_import_abort(sl_import* imp);
+
+/** What kind of source an import reads. */
+typedef enum sl_import_source_kind {
+    SL_IMPORT_SOURCE_IMAGE = 0,     /**< a disc image, which sl_disc_open read */
+    SL_IMPORT_SOURCE_DIRECTORY = 1, /**< a directory in sl-disc's extracted layout, sys/ and files/ */
+} sl_import_source_kind;
+
+/** The disc an import reads, as its header gives it. */
+typedef struct sl_import_source_info {
+    char id[7];                 /**< game code and maker code, such as "GPOE8P"; NUL-terminated */
+    uint8_t disc_number;        /**< 0 for the first disc */
+    uint8_t revision;           /**< the version byte: 0 for the first release */
+    sl_import_source_kind kind; /**< an image or a directory */
+} sl_import_source_info;
+
+/** A file of the source, as sl_import_source_file gives it. */
+typedef struct sl_import_file {
+    /** Its path as the source spells it: names separated by '/', with no leading '/'. The system areas are "sys/"
+        and their names. Valid until the import is finished or aborted. */
+    const char* path;
+    uint64_t size; /**< its bytes */
+} sl_import_file;
+
+/** A file and the SHA-1 it must have, for sl_import_verify. */
+typedef struct sl_import_check {
+    const char* path; /**< a source path, found as an input's is */
+    const char* sha1; /**< the SHA-1 it must have: 40 hexadecimal digits, of either case */
+} sl_import_check;
+
+/** What sl_import_verify found for one check. */
+typedef struct sl_import_check_result {
+    /** SL_OK when the file has its SHA-1, SL_ERROR_VERSION_MISMATCH when it has another, SL_ERROR_NOT_FOUND when the
+        source has no such file, and SL_ERROR_IO when it could not be read. */
+    sl_result result;
+    char sha1[41]; /**< the file's SHA-1, in lowercase hexadecimal; "" when it was not read */
+} sl_import_check_result;
+
+/** The source's disc, into *info. SL_ERROR_INVALID_ARGUMENT for a NULL imp or info, which leaves *info as it was.
+    Any thread, one call at a time per import. */
+SL_API sl_result sl_import_get_source_info(const sl_import* imp, sl_import_source_info* info);
+/** The number of files sl_import_source_file lists; 0 for a NULL imp. They are the source's files and the system
+    areas it has, every one, an image's five and those of the five a directory's sys/ holds. A file of the disc's own
+    at a system area's path is not listed, as no read reaches it. Any thread, one call at a time per import. */
+SL_API uint32_t sl_import_source_count(const sl_import* imp);
+/** The file at an index below sl_import_source_count, into *file. The files are in the byte order of their paths,
+    so the same disc lists the same as an image and as a directory. SL_ERROR_INVALID_ARGUMENT for a NULL imp or file,
+    or an index past the last, which leave *file as it was. Any thread, one call at a time per import. */
+SL_API sl_result sl_import_source_file(const sl_import* imp, uint32_t index, sl_import_file* file);
+/** The index sl_import_source_file lists a path's file at, into *index: the file an input of that path reads.
+    SL_ERROR_INVALID_ARGUMENT for a NULL imp, path or index; SL_ERROR_NOT_FOUND when the path names no file, or a
+    directory; SL_ERROR_OUT_OF_MEMORY when memory runs out. *index is written only on success. Any thread, one call
+    at a time per import. */
+SL_API sl_result sl_import_source_find(const sl_import* imp, const char* path, uint32_t* index);
+/** Reads `size` bytes at `offset` in the file a path names, found as an input's is, into buffer, which may be NULL
+    when size is 0. SL_ERROR_INVALID_ARGUMENT for a NULL imp or path, a NULL buffer with a size, or a range past the
+    file's end; SL_ERROR_NOT_FOUND when the path names no file, or a directory; SL_ERROR_IO when the read fails;
+    SL_ERROR_OUT_OF_MEMORY when memory runs out. Any thread, one call at a time per import. */
+SL_API sl_result sl_import_source_read(sl_import* imp, const char* path, uint64_t offset, void* buffer, size_t size);
+/** Checks `count` files against their SHA-1s, as `sl-disc verify` does, each into results[i] when results is not
+    NULL. Every check is made, so results lists each file that differs. Returns SL_OK when every file has its SHA-1,
+    and otherwise the first check's failure in the order SL_ERROR_IO, SL_ERROR_NOT_FOUND, SL_ERROR_VERSION_MISMATCH.
+    SL_ERROR_INVALID_ARGUMENT, reading nothing and writing no result, for a NULL imp, NULL checks with a count, or a
+    check whose path is NULL or whose sha1 is not 40 hexadecimal digits. SL_ERROR_OUT_OF_MEMORY when memory runs out,
+    which may leave some results unwritten. Unlike an add's failure, a check's does not fail the finish. Any thread,
+    one call at a time per import. */
+SL_API sl_result sl_import_verify(sl_import* imp, const sl_import_check* checks, uint32_t count,
+                                  sl_import_check_result* results);
+/** Adds an entry at `path` whose bytes are an input's, as they are on the disc: the recipe "copy", version 1, in the
+    provenance. The path and the input are checked now, with sl_import_add's refusals for an entry's path and an
+    input, but the bytes are read only when sl_import_finish writes them to the package, so the cache stores nothing
+    for a copy and a disc's largest files cost it nothing. The package is the same bytes as one whose entry
+    sl_import_add made with the recipe "copy", version 1, and a convert that writes its one input.
+    SL_ERROR_INVALID_ARGUMENT for a NULL imp or input; SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails
+    the finish, as an add's does. Any thread, one call at a time per import. */
+SL_API sl_result sl_import_add_copy(sl_import* imp, const char* path, const sl_import_input* input);
 
 SL_EXTERN_C_END
 

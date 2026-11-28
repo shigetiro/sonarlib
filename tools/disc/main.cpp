@@ -104,20 +104,6 @@ bool read_range(const sl_disc* disc, uint64_t offset, uint64_t size, std::vector
     return true;
 }
 
-// The image range a verify or extract path names: a system area under sys/, or a file.
-bool locate(const sl_disc* disc, const std::string& path, sl_disc_range& range) {
-    for (int i = 0; sl_disc_get_system(disc, static_cast<sl_disc_system>(i), &range) == SL_DISC_OK; ++i)
-        if (path == std::string("sys/") + sl_disc_system_name(static_cast<sl_disc_system>(i)))
-            return true;
-    uint32_t index = 0;
-    sl_disc_entry entry;
-    if (sl_disc_find(disc, path.c_str(), &index) != SL_DISC_OK ||
-        sl_disc_entry_get(disc, index, &entry) != SL_DISC_OK || entry.is_directory)
-        return false;
-    range = {entry.offset, entry.size};
-    return true;
-}
-
 int info(const char* path) {
     Image image;
     if (!image.open(path))
@@ -197,7 +183,7 @@ int verify(const char* path, int argc, char** argv) {
     std::vector<unsigned char> buffer;
     for (const auto& [file, want] : hashes) {
         sl_disc_range range;
-        if (!locate(image.disc, file, range)) {
+        if (sl_disc_locate(image.disc, file.c_str(), &range) != SL_DISC_OK) {
             std::fprintf(stderr, "sl-disc: %s has no file %s\n", path, file.c_str());
             ok = false;
             continue;

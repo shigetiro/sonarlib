@@ -621,6 +621,14 @@ Each entry's key covers the importer, the recipe and the input bytes, so a later
 and converts only what changed. The package is written whole, to a temporary file renamed over the old one, and the
 same inputs give the same bytes in any order. `sl_import_abort` writes nothing.
 
+A file the game reads as it is, such as a movie, is added with `sl_import_add_copy(imp, "movie/intro.sfd", &input)`
+instead: the copy is read from the disc as the package is written, so it takes no cache space, and no convert or
+recipe is named. Input paths, as `sl-disc verify`'s, find a system area as `sys/` and its file name, such as
+`sys/main.dol`. Before it adds anything, an importer may look at its source: `sl_import_get_source_info` gives the
+disc's id and revision, `sl_import_source_count` and `sl_import_source_file` list its files, `sl_import_source_find`
+and `sl_import_source_read` find and read one, and `sl_import_verify` checks the SHA-1s of the files it expects,
+reporting each that differs, so the importer can name the files of a disc that is not the one it supports.
+
 The glue mounts the package with `SL_MOUNT_PACKAGE`, naming the importer it must come from:
 
 ```c

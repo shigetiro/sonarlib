@@ -21,5 +21,8 @@ int sl_test_disc_c(void) {
         return 1;
     if (sl_disc_open(&source, &disc) != SL_DISC_NOT_A_DISC || disc != NULL)
         return 2;
-    return sl_disc_get_info(NULL) == NULL ? 0 : 3;
+    sl_disc_system area = SL_DISC_BOOT;
+    if (sl_disc_system_from_path("sys/main.dol", &area) != SL_DISC_OK || area != SL_DISC_DOL)
+        return 3;
+    return sl_disc_get_info(NULL) == NULL ? 0 : 4;
 }

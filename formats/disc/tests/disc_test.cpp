@@ -179,6 +179,60 @@ TEST_CASE("entries, paths and lookups follow the table") {
     sl_disc_close(disc);
 }
 
+TEST_CASE("a path names a system area under sys/, before any file of the table") {
+    const auto area_of = [](const char* path) {
+        sl_disc_system area = SL_DISC_BOOT;
+        const sl_disc_result r = sl_disc_system_from_path(path, &area);
+        return r == SL_DISC_OK ? static_cast<int>(area) : -static_cast<int>(r);
+    };
+    CHECK_EQ(area_of("sys/boot.bin"), SL_DISC_BOOT);
+    CHECK_EQ(area_of("sys/bi2.bin"), SL_DISC_BI2);
+    CHECK_EQ(area_of("sys/apploader.img"), SL_DISC_APPLOADER);
+    CHECK_EQ(area_of("sys/main.dol"), SL_DISC_DOL);
+    CHECK_EQ(area_of("sys/fst.bin"), SL_DISC_FST);
+    CHECK_EQ(area_of("./SYS//Main.DOL"), SL_DISC_DOL);
+    CHECK_EQ(area_of("/data/../sys/x/../fst.bin"), SL_DISC_FST);
+    CHECK_EQ(area_of("a/b/../../sys/boot.bin"), SL_DISC_BOOT);
+    CHECK_EQ(area_of("sys/boot.bin/"), SL_DISC_BOOT);
+    CHECK_EQ(area_of("sys"), -SL_DISC_NOT_FOUND);
+    CHECK_EQ(area_of("sys/boot.bi"), -SL_DISC_NOT_FOUND);
+    CHECK_EQ(area_of("sys/boot.bin/x"), -SL_DISC_NOT_FOUND);
+    CHECK_EQ(area_of("files/sys/boot.bin"), -SL_DISC_NOT_FOUND);
+    CHECK_EQ(area_of("sy/boot.bin"), -SL_DISC_NOT_FOUND);
+    CHECK_EQ(area_of("boot.bin"), -SL_DISC_NOT_FOUND);
+    sl_disc_system area = SL_DISC_BOOT;
+    CHECK_EQ(sl_disc_system_from_path(nullptr, &area), SL_DISC_INVALID_ARGUMENT);
+    CHECK_EQ(sl_disc_system_from_path("sys/boot.bin", nullptr), SL_DISC_INVALID_ARGUMENT);
+
+    // A table with a sys/ directory of its own: its boot.bin is found by sl_disc_find, but the path names the area.
+    const std::vector<Entry> entries = {
+        {1, "", 0, 4}, {1, "SYS", 0, 4}, {0, "Boot.bin", 0x5000, 0x20}, {0, "notes.txt", 0x5100, 0x40}};
+    const std::vector<unsigned char> image = make_image(entries);
+    Memory memory{&image};
+    const sl_disc_source source = source_of(memory);
+    sl_disc* disc = nullptr;
+    REQUIRE_EQ(sl_disc_open(&source, &disc), SL_DISC_OK);
+    const auto locate = [&](const char* path) {
+        sl_disc_range range{99, 99};
+        const sl_disc_result r = sl_disc_locate(disc, path, &range);
+        return r == SL_DISC_OK ? range : sl_disc_range{static_cast<uint64_t>(r), 0};
+    };
+    const auto same = [](sl_disc_range a, sl_disc_range b) { return a.offset == b.offset && a.size == b.size; };
+    CHECK(same(locate("sys/boot.bin"), {0, 0x440}));
+    CHECK(same(locate("SYS/MAIN.DOL"), {0x3000, 0x380}));
+    CHECK(same(locate("sys/notes.txt"), {0x5100, 0x40}));
+    CHECK(same(locate("sys"), {static_cast<uint64_t>(SL_DISC_NOT_FOUND), 0}));
+    CHECK(same(locate("missing"), {static_cast<uint64_t>(SL_DISC_NOT_FOUND), 0}));
+    uint32_t index = 0;
+    CHECK_EQ(sl_disc_find(disc, "sys/boot.bin", &index), SL_DISC_OK);
+    CHECK_EQ(index, 2u);
+    sl_disc_range range{};
+    CHECK_EQ(sl_disc_locate(nullptr, "sys/boot.bin", &range), SL_DISC_INVALID_ARGUMENT);
+    CHECK_EQ(sl_disc_locate(disc, nullptr, &range), SL_DISC_INVALID_ARGUMENT);
+    CHECK_EQ(sl_disc_locate(disc, "sys/boot.bin", nullptr), SL_DISC_INVALID_ARGUMENT);
+    sl_disc_close(disc);
+}
+
 TEST_CASE("file reads stop at the file's end") {
     const std::vector<unsigned char> image = make_image();
     Memory memory{&image};

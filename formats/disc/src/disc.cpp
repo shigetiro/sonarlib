@@ -316,6 +316,63 @@ sl_disc_result sl_disc_find(const sl_disc* disc, const char* path, uint32_t* ind
     return SL_DISC_OK;
 }
 
+sl_disc_result sl_disc_system_from_path(const char* path, sl_disc_system* area) {
+    if (!path || !area)
+        return SL_DISC_INVALID_ARGUMENT;
+    // The path resolved as sl_disc_find resolves it, keeping only its first two names, which a system area's are.
+    const char* names[2] = {};
+    size_t lengths[2] = {};
+    size_t depth = 0;
+    for (const char* p = path; *p != '\0';) {
+        if (*p == '/') {
+            ++p;
+            continue;
+        }
+        const char* end = p;
+        while (*end != '\0' && *end != '/')
+            ++end;
+        const size_t length = static_cast<size_t>(end - p);
+        if (length == 2 && p[0] == '.' && p[1] == '.') {
+            if (depth > 0)
+                --depth;
+        } else if (length != 1 || p[0] != '.') {
+            if (depth < 2) {
+                names[depth] = p;
+                lengths[depth] = length;
+            }
+            ++depth;
+        }
+        p = end;
+    }
+    if (depth != 2 || !same_name("sys", names[0], lengths[0]))
+        return SL_DISC_NOT_FOUND;
+    for (uint32_t i = 0; i < system_count; ++i) {
+        const sl_disc_system candidate = static_cast<sl_disc_system>(i);
+        if (same_name(sl_disc_system_name(candidate), names[1], lengths[1])) {
+            *area = candidate;
+            return SL_DISC_OK;
+        }
+    }
+    return SL_DISC_NOT_FOUND;
+}
+
+sl_disc_result sl_disc_locate(const sl_disc* disc, const char* path, sl_disc_range* range) {
+    if (!disc || !path || !range)
+        return SL_DISC_INVALID_ARGUMENT;
+    sl_disc_system area = SL_DISC_BOOT;
+    if (sl_disc_system_from_path(path, &area) == SL_DISC_OK)
+        return sl_disc_get_system(disc, area, range);
+    uint32_t index = 0;
+    const sl_disc_result result = sl_disc_find(disc, path, &index);
+    if (result != SL_DISC_OK)
+        return result;
+    if (disc->is_directory(index))
+        return SL_DISC_NOT_FOUND;
+    const unsigned char* raw = disc->raw(index);
+    *range = {sl_load_be32(raw + 4), sl_load_be32(raw + 8)};
+    return SL_DISC_OK;
+}
+
 sl_disc_result sl_disc_entry_path(const sl_disc* disc, uint32_t index, char* buffer, size_t capacity, size_t* length) {
     if (!disc || index >= disc->info.entry_count || (!buffer && capacity != 0))
         return SL_DISC_INVALID_ARGUMENT;

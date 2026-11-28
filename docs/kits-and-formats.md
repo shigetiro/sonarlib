@@ -395,6 +395,18 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   (`sl_ninja_find_chunk`, `sl_ninja_chunk_at`). Object trees are read through an `sl_ninja_source`, a callback that
   serves the bytes at a 32-bit console address: `sl_ninja_buffer_memory` serves a loaded body, and a port can serve
   its own memory map. `sl_ninja_read_object` reads one node.
+- **Import.** For a port's importer, which lays a resource out again for the host. A chunk's tag is four characters
+  in order and its size little-endian; the words of its body are big-endian. `sl_ninja_chunk_list_size` gives the
+  bytes of a vertex or polygon chunk list up to and including its end chunk, and `sl_ninja_chunk_list_to_host` puts
+  the list's words in the host's order in place, by each chunk's layout, so the kit reads it with
+  `SL_NINJA_SOURCE_HOST_ORDER`. Vertex chunks are 32-bit words but for the last word of a record of Ninja flags,
+  16-bit colours or intensities (types 0x25 to 0x28 and 0x2C to 0x2F), which is two 16-bit halves: type 0x2C's
+  weight and slot. Polygon chunks are 16-bit words. Both refuse a type Ninja does not define (`SL_ERROR_UNSUPPORTED`),
+  where the console would read on, and a chunk that runs past the buffer, and leave a list they refuse as it was.
+  `sl_ninja_pof0_read` turns a POF0 table, the relocations after a chunk, into the byte offsets of the words it
+  relocates, ascending and without repeats, and `sl_ninja_pof0_write` writes them back in the shortest entries,
+  padded with zeros to a multiple of 4 bytes. A table's bytes whose top two bits are 0 are skipped, as the loaders
+  skip them, so a table padded otherwise reads the same but is not written back the same.
 - **Textures.** `sl_ninja_gvr_parse`, `sl_ninja_gvm_parse` and `sl_ninja_gvpl_parse` read GVR textures, GVM
   directories and GVPL palettes. `sl_ninja_gvr_levels` gives a GVR's levels to the GX format module's texture cache,
   and `sl_ninja_sampler` gives the sampler Ginja's binding leaves, `GXInitTexObj`'s defaults.
@@ -440,7 +452,10 @@ What the kit draws otherwise than the console, and counts:
   (`unset_vertex_state`), and the material state is GXInit's (`unset_material_state`), where the console reads what
   an earlier draw left.
 
-The compiles and draws have been tested on models built to the console's layout, not yet on a game's.
+The compiles and draws have been tested on models built to the console's layout, not yet on a game's. So has the
+import. A census of the 198 loose Ninja files on Phantasy Star Online's disc, made outside the tests, found only
+chunk types Ninja defines, records that fill their chunks, the weight and slot in type 0x2C's halves, and every POF0
+table in the form `sl_ninja_pof0_write` writes, byte for byte; Ninja models inside the disc's archives were not read.
 
 ### AVE-TCP
 

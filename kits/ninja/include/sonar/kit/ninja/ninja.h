@@ -9,6 +9,10 @@
    the body's address; every other word is big-endian. The kit reads object trees through an sl_ninja_source: a
    callback that serves the bytes at a 32-bit address, from a body or from the console's memory.
 
+   Import. For a port's importer, which lays a resource out again for the host: a chunk list's size, its words put in
+   the host's order by each chunk's layout, and a POF0 table, the relocations after a chunk, read into slots and
+   written back. A chunk's tag is 4 characters in order and its size little-endian; the body's words are big-endian.
+
    Textures. A GVR is a GBIX chunk with its global index and a GVRT chunk with a format word, a size and GX's tiled
    texels; a GVM is a directory and its textures' GVRT chunks; a GVPL is a palette. The kit gives a GVR's levels as
    formats/gx's, for its texture cache, and the sampler Ginja's binding leaves, GXInitTexObj's defaults.
@@ -101,6 +105,81 @@ typedef struct sl_ninja_buffer {
 /** An sl_ninja_source::memory over the sl_ninja_buffer at buffer: the size bytes at address when they all lie in
     the buffer, else NULL. NULL for address 0 or a NULL buffer. */
 SL_API const void* sl_ninja_buffer_memory(void* buffer, uint32_t address, size_t size);
+
+/* ---- Import ----------------------------------------------------------------------------------------------------- */
+
+/** A chunk list's kind, for sl_ninja_chunk_list_size and sl_ninja_chunk_list_to_host. */
+typedef enum sl_ninja_list {
+    /** A vertex list, as an NJS_CNK_MODEL's first pointer names it: chunks of 32-bit words, each a header,
+        (length << 16) | (flags << 8) | type, then length words, an info word, (count << 16) | the first cache slot,
+        and count records; the list ends at a header whose low byte is 0xFF. */
+    SL_NINJA_LIST_VERTEX = 0,
+    /** A polygon list, as an NJS_CNK_MODEL's second pointer names it: chunks of 16-bit words, each a header,
+        (flags << 8) | type, then what its type gives; the list ends at a header of 0x00FF. */
+    SL_NINJA_LIST_POLYGON = 1
+} sl_ninja_list;
+
+/** Gives the bytes of the chunk list at list, at most size of them in the console's order, up to and including its
+    end chunk, in *out, stepping from chunk to chunk as the console's draw does (dispatch_chunk_vertex_list and
+    dispatch_chunk_polygon_list in PSO). A vertex chunk is 4 * (1 + its length) bytes. A polygon chunk is 2 bytes for
+    a bits chunk (types 0 to 5) or the end; 4 for a tiny chunk (8 and 9); and for a material (16 to 31), volume (56
+    to 58) or strip chunk (64 to 75), the header and a 16-bit size, then size more 16-bit words. A polygon list goes
+    on past a cache chunk (4) to its end.
+
+    SL_OK. SL_ERROR_INVALID_ARGUMENT for a NULL list with a size, a NULL out or a kind the kit does not know; for a
+    list that reaches size before its end chunk; for a vertex chunk whose length does not hold its info word and its
+    count of records; or for a material or volume chunk of a negative size. SL_ERROR_UNSUPPORTED for a chunk of a type
+    Ninja does not define, whose layout the kit cannot know: a vertex chunk of a type other than 32 to 50, or a
+    polygon chunk of a type not named above. On failure *out is the offset of the chunk at fault, 0 for a bad
+    argument; a NULL out is not written. */
+SL_API sl_result sl_ninja_chunk_list_size(const void* list, size_t size, sl_ninja_list kind, size_t* out);
+
+/** Puts the chunk list at list, at most size bytes in the console's order, in the host's order in place, each chunk by
+    its own layout, so that the kit reads it with SL_NINJA_SOURCE_HOST_ORDER and a port's code reads it in native
+    words, and both read the values the console reads:
+
+    - a vertex chunk's header, info and record words as 32-bit words, except the last word of each record of types
+      37 to 40 and 44 to 47 (NF, S5, S4 and IN, without and with normals), which holds two 16-bit fields and is put
+      in order as two 16-bit words: type 44's s16 weight and u16 slot, as PSO's draw reads them;
+    - a polygon chunk as 16-bit words.
+
+    Of the vertex types, PSO's draw reads only 35, 41, 42 and 44; the others follow Ninja's chunk format, and nothing
+    in the kit or in PSO reads them. The list's bytes after its end chunk are not touched. A list in the host's order
+    cannot be told from one in the console's, so each list must be converted once.
+
+    *out gets the list's size, as sl_ninja_chunk_list_size gives it, when out is not NULL. The list is checked whole
+    before any word is changed, so a list refused is left as it was. The errors, and *out on failure, are
+    sl_ninja_chunk_list_size's. */
+SL_API sl_result sl_ninja_chunk_list_to_host(void* list, size_t size, sl_ninja_list kind, size_t* out);
+
+/** Reads the POF0 chunk at data, at most size bytes, into relocation slots, as Ninja's loaders read the table after a
+    resource's chunk (read_ninja_chunk and load_nj_chunk_model_resource in PSO): the tag "POF0", a little-endian size,
+    then that many bytes of entries. An entry's first byte's top two bits give its length, 1, 2 or 4 bytes, and the
+    rest of its bits, big-endian, a step of 6, 14 or 30 bits in words; a byte whose top bits are 0 is padding, skipped.
+    Each step moves a slot from the last one, or from the data's start for the first, and the loader adds the data's
+    address to the u32 at each slot that is not 0.
+
+    The slots are byte offsets from the start of the chunk's data, the chunk before the POF0, ascending and each a
+    multiple of 4. The first capacity of them go to slots, and *count gets how many the table holds; slots may be
+    NULL to count them. The table is not checked against the data it relocates: a caller checks that the last slot's
+    4 bytes lie in it.
+
+    SL_OK. SL_ERROR_INVALID_ARGUMENT for NULL data or count; data shorter than the tag and size, or of another tag; a
+    table that passes size; an entry cut short at the table's end, at which the loaders' count of bytes left wraps;
+    a step of 0 after the first, which relocates one word twice; a slot past 0xFFFFFFFC; or more slots than capacity
+    with a non-NULL slots, when *count still gets how many there are. On any other failure *count is 0, and slots
+    may hold the slots read before it. */
+SL_API sl_result sl_ninja_pof0_read(const void* data, size_t size, uint32_t* slots, uint32_t capacity, uint32_t* count);
+
+/** Writes the POF0 chunk for count relocation slots into out, at most capacity bytes, and puts its size in *size: the
+    tag, the table's size, and for each slot its step from the last one in words in the shortest entry that holds it,
+    then zeros to a multiple of 4, as Ninja's tools wrote every POF0 table on PSO's disc. sl_ninja_pof0_read gives the
+    same slots back. out may be NULL to size the chunk.
+
+    SL_OK. SL_ERROR_INVALID_ARGUMENT for a NULL size; NULL slots with a count; a slot that is not a multiple of 4, or
+    not above the slot before it; or a capacity below the chunk's size with a non-NULL out, when *size still gets
+    the size. On any other failure *size is 0; out is written only on success. */
+SL_API sl_result sl_ninja_pof0_write(const uint32_t* slots, uint32_t count, void* out, size_t capacity, size_t* size);
 
 /* ---- Textures --------------------------------------------------------------------------------------------------- */
 

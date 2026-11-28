@@ -120,6 +120,12 @@ change is listed with what callers have to do.
   offset, and the type and field there. `sl_schema_walk_free` frees the result and `sl_schema_walk_result_string`
   describes a result. Tested on hand-built regions, not yet on a game's files; see
   [Porting a game](docs/porting.md#assets-and-the-importer).
+- What an importer needs of Ninja's resources, in `kits/ninja`: `sl_ninja_chunk_list_size`, a vertex or polygon chunk
+  list's bytes up to and including its end, and `sl_ninja_chunk_list_to_host`, which puts a list's words in the
+  host's order in place by each chunk's layout, the 16-bit halves of the vertex types that have them included, so the
+  kit reads it with `SL_NINJA_SOURCE_HOST_ORDER`. Both refuse a chunk type Ninja does not define and a list that runs
+  past its buffer. `sl_ninja_pof0_read` and `sl_ninja_pof0_write` turn a POF0 table into ascending relocation slots
+  and back, written in the shortest entries and padded to 4 bytes, as every table on Phantasy Star Online's disc is.
 
 ### Changed
 

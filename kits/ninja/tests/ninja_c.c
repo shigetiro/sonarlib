@@ -24,6 +24,12 @@ int sl_test_ninja_c(void) {
     sl_view view = {0};
     sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc), .matrices = &m, .matrix_count = 1};
     sl_ninja_ginja_result ginja_result = {SL_SIZE(sl_ninja_ginja_result)};
+    unsigned char list[6] = {0x00, 0x08, 0x12, 0x34, 0x00, 0xFF}; /* a texture chunk, the end */
+    size_t list_bytes = 0;
+    uint32_t slots[1] = {8};
+    unsigned char table[12];
+    size_t table_size = 0;
+    uint32_t slot_count = 0;
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -55,5 +61,13 @@ int sl_test_ninja_c(void) {
         return 8;
     }
     sl_ninja_model_release(model);
+    if (sl_ninja_chunk_list_size(list, sizeof list, SL_NINJA_LIST_POLYGON, &list_bytes) != SL_OK || list_bytes != 6 ||
+        sl_ninja_chunk_list_to_host(list, sizeof list, SL_NINJA_LIST_POLYGON, NULL) != SL_OK ||
+        sl_ninja_chunk_list_size(list, sizeof list, (sl_ninja_list)2, &list_bytes) != SL_ERROR_INVALID_ARGUMENT ||
+        sl_ninja_chunk_list_to_host(list, sizeof list, (sl_ninja_list)2, NULL) != SL_ERROR_INVALID_ARGUMENT)
+        return 9;
+    if (sl_ninja_pof0_write(slots, 1, table, sizeof table, &table_size) != SL_OK || table_size != 12 ||
+        sl_ninja_pof0_read(table, table_size, slots, 1, &slot_count) != SL_OK || slot_count != 1 || slots[0] != 8)
+        return 10;
     return 0;
 }

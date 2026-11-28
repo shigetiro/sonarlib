@@ -387,6 +387,8 @@ sl_net_udp_open
 sl_net_watch
 sl_ninja_buffer_memory
 sl_ninja_chunk_at
+sl_ninja_chunk_list_size
+sl_ninja_chunk_list_to_host
 sl_ninja_compile_chunk
 sl_ninja_compile_ginja
 sl_ninja_draw_advance
@@ -405,6 +407,8 @@ sl_ninja_model_key
 sl_ninja_model_nodes
 sl_ninja_model_release
 sl_ninja_node_transform
+sl_ninja_pof0_read
+sl_ninja_pof0_write
 sl_ninja_pose
 sl_ninja_read_object
 sl_ninja_sampler

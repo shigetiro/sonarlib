@@ -637,8 +637,10 @@ port's importer and tools use them as kits and seam files do.
   Star Online's classes' textures and models among them: the table of members, each member's place and, when the
   archive has one, its name table's records. CRI's file reader, ADXF, finds a member by counting sectors from the
   first, so it reads an archive right only when the members are packed; `sl_afs_read` says whether they are, and
-  `sl_afs_write` always packs them, with every unused byte zero. An importer that converts each member of an archive
-  writes it again with the first member's offset and the name table it read, and an archive the disc's tools wrote
-  comes back as the same bytes. Nothing allocates.
+  `sl_afs_write` always packs them, with every unused byte zero. A name table's offset and size follow the members'
+  or, as some tools wrote them, Phantasy Star Online's sound.bin's among them, lie just before the first member;
+  `sl_afs_read` says which (`sl_afs_names`). An importer that converts each member of an archive writes it again
+  with the first member's offset and the name table it read, in the same place, and an archive the disc's tools
+  wrote comes back as the same bytes. Nothing allocates.
 
 [File formats](file-formats.md) describes the files sonarlib itself writes.

@@ -19,7 +19,8 @@ int sl_test_afs_c(void) {
         return 1;
     if (sl_afs_write(&layout, &entry, 1, archive, sizeof archive, &written) != SL_AFS_OK || written != size)
         return 2;
-    if (sl_afs_read(archive, written, &read) != SL_AFS_OK || read.count != 1 || read.packed != 1)
+    if (sl_afs_read(archive, written, &read) != SL_AFS_OK || read.count != 1 || read.packed != 1 ||
+        read.names != SL_AFS_NAMES_NONE)
         return 3;
     if (sl_afs_get_member(archive, &read, 0, &member) != SL_AFS_OK || member.offset != SL_AFS_SECTOR ||
         member.size != sizeof text)

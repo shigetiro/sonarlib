@@ -33,12 +33,14 @@ void put16(uint8_t* p, uint16_t v) {
 
 uint64_t sector_up(uint64_t v) { return (v + SL_AFS_SECTOR - 1) / SL_AFS_SECTOR * SL_AFS_SECTOR; }
 
-// The table's end: the header, the members' pairs and, with a name table, its pair.
+// The table's end: the header, the members' pairs and, with a name table, its pair, wherever it goes.
 uint64_t table_end(uint64_t count, bool names) { return kHeader + kPair * count + (names ? kPair : 0); }
 
 // Where each part of a written archive goes.
 struct Plan {
     uint64_t data_start = 0;
+    bool names = false;        // whether it has a name table
+    uint64_t names_pair = 0;   // where the name table's offset and size go, with one
     uint64_t names_offset = 0; // the name table's, with one
     uint64_t end = 0;          // the archive's size, a sector's multiple
 };
@@ -47,12 +49,17 @@ sl_afs_result plan(const sl_afs_layout* layout, const sl_afs_entry* entries, uin
     sl_afs_layout scratch;
     if (!layout || !(layout = SL_SIZED_READ(sl_afs_layout, layout, &scratch)) || (count && !entries))
         return SL_AFS_INVALID_ARGUMENT;
-    const bool names = layout->names != 0;
+    // An archive with no members has no first member to keep the name table's pair before.
+    if (layout->names > SL_AFS_NAMES_BEFORE_MEMBERS || (layout->names == SL_AFS_NAMES_BEFORE_MEMBERS && !count))
+        return SL_AFS_INVALID_ARGUMENT;
+    const bool names = layout->names != SL_AFS_NAMES_NONE;
     const uint64_t table = table_end(count, names);
     Plan p;
     p.data_start = layout->data_start ? layout->data_start : sector_up(table);
     if (p.data_start % SL_AFS_SECTOR != 0 || p.data_start < table)
         return SL_AFS_INVALID_ARGUMENT;
+    p.names = names;
+    p.names_pair = layout->names == SL_AFS_NAMES_BEFORE_MEMBERS ? p.data_start - kPair : table_end(count, false);
     uint64_t at = p.data_start;
     for (uint32_t i = 0; i < count; ++i) {
         const sl_afs_entry& e = entries[i];
@@ -110,19 +117,27 @@ sl_afs_result sl_afs_read(const void* data, size_t size, sl_afs_archive* archive
         }
         next = sector_up(uint64_t{offset} + member);
     }
-    // The name table's pair follows the members', when the table has room for it before the first member.
+    // The name table's pair follows the members', when the table has room for it before the first member; when
+    // those words are zero, it may be in the last 8 bytes before the first member instead.
+    const auto nonzero_pair = [b](uint64_t at) { return le32(b + at) || le32(b + at + 4); };
     const uint64_t room = a.count ? a.data_start : size;
-    if (table + kPair <= room) {
-        const uint32_t offset = le32(b + table);
-        const uint32_t names = le32(b + table + 4);
-        if (offset || names) {
-            if (offset < table + kPair || names != uint64_t{SL_AFS_NAME_RECORD} * a.count)
-                return SL_AFS_BAD_TABLE;
-            if (uint64_t{offset} + names > size)
-                return SL_AFS_TRUNCATED;
-            a.names_offset = offset;
-            a.names_size = names;
-        }
+    uint64_t pair = 0;
+    if (table + kPair <= room && nonzero_pair(table)) {
+        a.names = SL_AFS_NAMES_AFTER_TABLE;
+        pair = table;
+    } else if (a.count && a.data_start >= table + kPair && nonzero_pair(a.data_start - kPair)) {
+        a.names = SL_AFS_NAMES_BEFORE_MEMBERS;
+        pair = a.data_start - kPair;
+    }
+    if (a.names != SL_AFS_NAMES_NONE) {
+        const uint32_t offset = le32(b + pair);
+        const uint32_t names = le32(b + pair + 4);
+        if (offset < pair + kPair || names != uint64_t{SL_AFS_NAME_RECORD} * a.count)
+            return SL_AFS_BAD_TABLE;
+        if (uint64_t{offset} + names > size)
+            return SL_AFS_TRUNCATED;
+        a.names_offset = offset;
+        a.names_size = names;
     }
     SL_SIZED_WRITE(sl_afs_archive, archive, a);
     return SL_AFS_OK;
@@ -193,10 +208,9 @@ sl_afs_result sl_afs_write(const sl_afs_layout* layout, const sl_afs_entry* entr
             std::memcpy(b + at, e.data, e.size);
         at = sector_up(at + e.size);
     }
-    if (p.names_offset) {
-        const uint64_t pair = table_end(count, false);
-        put32(b + pair, static_cast<uint32_t>(p.names_offset));
-        put32(b + pair + 4, SL_AFS_NAME_RECORD * count);
+    if (p.names) {
+        put32(b + p.names_pair, static_cast<uint32_t>(p.names_offset));
+        put32(b + p.names_pair + 4, SL_AFS_NAME_RECORD * count);
         for (uint32_t i = 0; i < count; ++i) {
             uint8_t* record = b + p.names_offset + uint64_t{SL_AFS_NAME_RECORD} * i;
             const sl_afs_name& n = *entries[i].name;

@@ -30,8 +30,9 @@ Bytes bytes_of(const std::string& s) { return Bytes(s.begin(), s.end()); }
 
 // An archive laid out by hand as the disc's tools lay them out, so the reader's tests do not rest on the writer: the
 // members packed from data_start, then, with names, the name table at the next sector, each record's time
-// {1985, 7, 21, 18, 32, i} and its size.
-Bytes by_hand(const std::vector<Bytes>& members, uint32_t data_start, const std::vector<std::string>* names = nullptr) {
+// {1985, 7, 21, 18, 32, i} and its size, and its offset and size where `where` says.
+Bytes by_hand(const std::vector<Bytes>& members, uint32_t data_start, const std::vector<std::string>* names = nullptr,
+              sl_afs_names where = SL_AFS_NAMES_AFTER_TABLE) {
     std::vector<uint32_t> offsets;
     uint32_t at = data_start;
     for (const Bytes& m : members) {
@@ -50,8 +51,9 @@ Bytes by_hand(const std::vector<Bytes>& members, uint32_t data_start, const std:
         std::memcpy(b.data() + offsets[i], members[i].data(), members[i].size());
     }
     if (names) {
-        put32(b, 8 + 8 * members.size(), names_at);
-        put32(b, 12 + 8 * members.size(), 0x30 * static_cast<uint32_t>(members.size()));
+        const size_t pair = where == SL_AFS_NAMES_BEFORE_MEMBERS ? data_start - 8 : 8 + 8 * members.size();
+        put32(b, pair, names_at);
+        put32(b, pair + 4, 0x30 * static_cast<uint32_t>(members.size()));
         for (size_t i = 0; i < members.size(); ++i) {
             const size_t r = names_at + 0x30 * i;
             std::memcpy(b.data() + r, (*names)[i].data(), (*names)[i].size());
@@ -76,7 +78,7 @@ Bytes member_of(const Bytes& b, const sl_afs_archive& a, uint32_t i) {
     return Bytes(b.begin() + m.offset, b.begin() + m.offset + m.size);
 }
 
-// Writes the archive sl_afs_read found in b again from its members, names and first member's offset.
+// Writes the archive sl_afs_read found in b again from its members, names, their place and first member's offset.
 Bytes written_again(const Bytes& b) {
     const sl_afs_archive a = read_ok(b);
     std::vector<Bytes> members;
@@ -84,14 +86,15 @@ Bytes written_again(const Bytes& b) {
     std::vector<sl_afs_entry> entries;
     for (uint32_t i = 0; i < a.count; ++i)
         members.push_back(member_of(b, a, i));
+    const bool named = a.names != SL_AFS_NAMES_NONE;
     for (uint32_t i = 0; i < a.count; ++i) {
-        if (a.names_size)
+        if (named)
             REQUIRE_EQ(sl_afs_get_name(b.data(), &a, i, &names[i]), SL_AFS_OK);
-        entries.push_back({members[i].data(), members[i].size(), a.names_size ? &names[i] : nullptr});
+        entries.push_back({members[i].data(), members[i].size(), named ? &names[i] : nullptr});
     }
     sl_afs_layout layout{};
     layout.data_start = a.data_start;
-    layout.names = a.names_size != 0;
+    layout.names = a.names;
     size_t size = 0;
     REQUIRE_EQ(sl_afs_write_size(&layout, entries.data(), a.count, &size), SL_AFS_OK);
     Bytes out(size, 0xEE);
@@ -111,6 +114,7 @@ TEST_CASE("an archive without names reads its members, packed from its first") {
     CHECK_EQ(a.data_start, 0x80000u);
     CHECK_EQ(a.names_offset, 0u);
     CHECK_EQ(a.names_size, 0u);
+    CHECK_EQ(a.names, uint32_t{SL_AFS_NAMES_NONE});
     CHECK_EQ(a.packed, 1u);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK(member_of(b, a, i) == members[i]);
@@ -129,6 +133,7 @@ TEST_CASE("a name table's records read back, a 32-byte name with no NUL among th
     const sl_afs_archive a = read_ok(b);
     CHECK_EQ(a.names_offset, 0x1800u + 0x800u);
     CHECK_EQ(a.names_size, 0x60u);
+    CHECK_EQ(a.names, uint32_t{SL_AFS_NAMES_AFTER_TABLE});
     for (uint32_t i = 0; i < 2; ++i) {
         sl_afs_name n{};
         REQUIRE_EQ(sl_afs_get_name(b.data(), &a, i, &n), SL_AFS_OK);
@@ -139,11 +144,33 @@ TEST_CASE("a name table's records read back, a 32-byte name with no NUL among th
     }
 }
 
+TEST_CASE("a name table's offset and size before the first member read, as Phantasy Star Online's sound.bin's") {
+    const std::vector<Bytes> members = {bytes_of("bgm"), Bytes(0x900, 3)};
+    const std::vector<std::string> names = {"title.adx", "forest.adx"};
+    const Bytes b = by_hand(members, 0x80000, &names, SL_AFS_NAMES_BEFORE_MEMBERS);
+    const sl_afs_archive a = read_ok(b);
+    CHECK_EQ(a.names, uint32_t{SL_AFS_NAMES_BEFORE_MEMBERS});
+    CHECK_EQ(a.names_offset, 0x80000u + 0x1800u);
+    CHECK_EQ(a.names_size, 0x60u);
+    sl_afs_name n{};
+    REQUIRE_EQ(sl_afs_get_name(b.data(), &a, 1, &n), SL_AFS_OK);
+    CHECK_EQ(std::string(n.name), names[1]);
+    CHECK_EQ(n.size, 0x900u);
+}
+
 TEST_CASE("an archive written from what it reads is the same bytes") {
     const std::vector<Bytes> members = {bytes_of("one"), Bytes(0x1000, 1), Bytes(), bytes_of("four")};
     const std::vector<std::string> names = {"a", "b", "c", "d"};
-    for (const Bytes& b : {by_hand(members, 0x80000), by_hand(members, 0x1000, &names), by_hand({}, 0x800)})
+    for (const Bytes& b : {by_hand(members, 0x80000), by_hand(members, 0x1000, &names),
+                           by_hand(members, 0x80000, &names, SL_AFS_NAMES_BEFORE_MEMBERS), by_hand({}, 0x800)})
         CHECK(written_again(b) == b);
+    // 254 members' table and the name table's pair fill the first sector, so the pair's two places are one.
+    const std::vector<Bytes> many(254, bytes_of("x"));
+    const std::vector<std::string> many_names(254, "x");
+    const Bytes full = by_hand(many, 0x800, &many_names, SL_AFS_NAMES_BEFORE_MEMBERS);
+    CHECK_EQ(read_ok(full).names, uint32_t{SL_AFS_NAMES_AFTER_TABLE});
+    CHECK(full == by_hand(many, 0x800, &many_names));
+    CHECK(written_again(full) == full);
 }
 
 TEST_CASE("a written archive packs its members from the first sector after its table") {
@@ -198,6 +225,15 @@ TEST_CASE("the reader refuses what it cannot read") {
     CHECK_EQ(sl_afs_read(pair.data(), pair.size(), &a), SL_AFS_BAD_TABLE);
     put32(pair, 28, 0x60);
     CHECK_EQ(sl_afs_read(pair.data(), pair.size(), &a), SL_AFS_TRUNCATED);
+    // The same, in the last 8 bytes before the first member, and a name table that starts before the first member.
+    Bytes before = good;
+    put32(before, 0x7F8, 0x1800);
+    put32(before, 0x7FC, 0x30);
+    CHECK_EQ(sl_afs_read(before.data(), before.size(), &a), SL_AFS_BAD_TABLE);
+    put32(before, 0x7FC, 0x60);
+    CHECK_EQ(sl_afs_read(before.data(), before.size(), &a), SL_AFS_TRUNCATED);
+    put32(before, 0x7F8, 0x7F0);
+    CHECK_EQ(sl_afs_read(before.data(), before.size(), &a), SL_AFS_BAD_TABLE);
     CHECK_EQ(sl_afs_read(nullptr, 8, &a), SL_AFS_INVALID_ARGUMENT);
     CHECK_EQ(sl_afs_read(good.data(), good.size(), nullptr), SL_AFS_INVALID_ARGUMENT);
     sl_afs_archive unknown{};
@@ -213,9 +249,13 @@ TEST_CASE("the writer refuses a layout it cannot write") {
     layout.data_start = 0x400;
     CHECK_EQ(sl_afs_write_size(&layout, &entry, 1, &size), SL_AFS_INVALID_ARGUMENT);
     layout.data_start = 0x800;
-    layout.names = 1;
+    layout.names = SL_AFS_NAMES_AFTER_TABLE;
     CHECK_EQ(sl_afs_write_size(&layout, &entry, 1, &size), SL_AFS_INVALID_ARGUMENT);
-    layout.names = 0;
+    layout.names = SL_AFS_NAMES_BEFORE_MEMBERS + 1;
+    CHECK_EQ(sl_afs_write_size(&layout, nullptr, 0, &size), SL_AFS_INVALID_ARGUMENT);
+    layout.names = SL_AFS_NAMES_BEFORE_MEMBERS;
+    CHECK_EQ(sl_afs_write_size(&layout, nullptr, 0, &size), SL_AFS_INVALID_ARGUMENT);
+    layout.names = SL_AFS_NAMES_NONE;
     const sl_afs_entry no_data{nullptr, 1, nullptr};
     CHECK_EQ(sl_afs_write_size(&layout, &no_data, 1, &size), SL_AFS_INVALID_ARGUMENT);
     CHECK_EQ(sl_afs_write_size(&layout, nullptr, 1, &size), SL_AFS_INVALID_ARGUMENT);
@@ -231,11 +271,13 @@ TEST_CASE("the writer refuses a layout it cannot write") {
     std::vector<sl_afs_entry> many(255, entry);
     layout.data_start = 0x800;
     CHECK_EQ(sl_afs_write_size(&layout, many.data(), 255, &size), SL_AFS_OK);
-    layout.names = 1;
     sl_afs_name name{};
     for (sl_afs_entry& e : many)
         e.name = &name;
-    CHECK_EQ(sl_afs_write_size(&layout, many.data(), 255, &size), SL_AFS_INVALID_ARGUMENT);
+    for (const sl_afs_names where : {SL_AFS_NAMES_AFTER_TABLE, SL_AFS_NAMES_BEFORE_MEMBERS}) {
+        layout.names = where;
+        CHECK_EQ(sl_afs_write_size(&layout, many.data(), 255, &size), SL_AFS_INVALID_ARGUMENT);
+    }
 }
 
 TEST_CASE("nothing allocates") {

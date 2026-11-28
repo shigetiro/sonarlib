@@ -110,8 +110,9 @@ change is listed with what callers have to do.
   greedy with a look one byte ahead and gives the same stream for the same data.
 - `formats/afs`, the library `sonar::fmt_afs`: AFS, the archives of the games built on CRI's ADX, read
   (`sl_afs_read`, `sl_afs_get_member`, `sl_afs_get_name`) and written (`sl_afs_write_size`, `sl_afs_write`) with the
-  members packed as ADXF reads them, from a given first offset and with or without a name table. An archive the
-  disc's tools wrote writes back to the same bytes. Nothing allocates.
+  members packed as ADXF reads them, from a given first offset and with or without a name table, whose offset and
+  size are after the members' or, as some tools wrote them, before the first member (`sl_afs_names`). An archive
+  the disc's tools wrote writes back to the same bytes. Nothing allocates.
 - Pointer targets in schemas, for an importer that lays a file's tree of structures out again at the host's sizes: a
   `ptr` line may name what it points to after `->`, a structure declared before or after it, a scalar type,
   `string`, or `ptr` for an array of pointers with a further `->`, 4 levels at most, and how many, `[N]`,

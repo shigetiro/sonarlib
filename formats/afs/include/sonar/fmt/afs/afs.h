@@ -5,21 +5,19 @@
 
    - "AFS" and a zero byte, then the members' count, a 32-bit word;
    - each member's offset from the archive's start and its size, two 32-bit words, in index order;
-   - when the archive has a name table, its offset and size, right after the last member's;
-   - zeros, up to the first member;
+   - when the archive has a name table, its offset and size: right after the last member's, or in the last 8 bytes
+     before the first member, where some tools write them, Phantasy Star Online's sound.bin's among them;
+   - zeros elsewhere, up to the first member;
    - the members, each at a multiple of SL_AFS_SECTOR bytes, a disc's sector, with zeros between them;
    - the name table, at the first sector after the last member: a record of SL_AFS_NAME_RECORD bytes a member, its
      name in SL_AFS_NAME_SIZE bytes padded with zeros, the time it was written as six 16-bit words (year, month, day,
      hour, minute, second), and its size again;
    - zeros, up to a sector's end.
 
-   Some tools write the name table's offset and size in the last 8 bytes before the first member instead; the reader
-   does not look there, and finds no name table in such an archive.
-
    CRI's file reader, ADXF, keeps each member's size in sectors and finds a member at the first member's sector plus
    the sectors of those before it, so it reads an archive right only when the members are packed: each starts at the
    first sector after the one before it ends. sl_afs_write always packs them. An archive the disc's tools wrote reads
-   and writes back to the same bytes, given the first member's offset and whether it has a name table.
+   and writes back to the same bytes, given the first member's offset and where its name table's offset and size are.
 
    Nothing allocates, and every function is thread-safe. */
 #ifndef SONAR_FMT_AFS_AFS_H
@@ -44,7 +42,8 @@ typedef enum sl_afs_result {
     SL_AFS_OK = 0,
     SL_AFS_NOT_AFS = 1,   /**< the bytes do not start with "AFS" and a zero byte */
     SL_AFS_TRUNCATED = 2, /**< the table, a member or the name table runs past the archive's end */
-    /** A member starts inside the table, or the words after the members' are neither zero nor a name table's. */
+    /** A member starts inside the table, or the words that would hold the name table's offset and size are neither
+        zero nor a name table's. */
     SL_AFS_BAD_TABLE = 3,
     SL_AFS_NO_NAMES = 4,         /**< the archive has no name table */
     SL_AFS_BUFFER_TOO_SMALL = 5, /**< the archive does not fit in the buffer */
@@ -54,6 +53,15 @@ typedef enum sl_afs_result {
     SL_AFS_INVALID_ARGUMENT = 7
 } sl_afs_result;
 
+/** Where an archive keeps its name table's offset and size. */
+typedef enum sl_afs_names {
+    SL_AFS_NAMES_NONE = 0,        /**< it has no name table */
+    SL_AFS_NAMES_AFTER_TABLE = 1, /**< right after the last member's offset and size */
+    /** In the last 8 bytes before the first member. When those are the 8 bytes after the last member's offset and
+        size, sl_afs_read says SL_AFS_NAMES_AFTER_TABLE. */
+    SL_AFS_NAMES_BEFORE_MEMBERS = 2
+} sl_afs_names;
+
 /** What sl_afs_read finds in an archive. */
 typedef struct sl_afs_archive {
     uint32_t struct_size SL_SIZE_INIT(sl_afs_archive); /**< in C: SL_SIZE(sl_afs_archive) */
@@ -61,6 +69,7 @@ typedef struct sl_afs_archive {
     uint32_t data_start;                               /**< the first member's offset; 0 with no members */
     uint32_t names_offset;                             /**< the name table's offset; 0 without one */
     uint32_t names_size;                               /**< its bytes, SL_AFS_NAME_RECORD a member; 0 without one */
+    uint32_t names;                                    /**< where its offset and size are, an sl_afs_names */
     /** 1 when the first member starts a sector and each other starts at the first sector after the one before it
         ends, as ADXF reads them; else 0. */
     uint32_t packed;
@@ -83,9 +92,10 @@ typedef struct sl_afs_name {
 /** Reads the table of the archive in the `size` bytes at `data` into *archive, and checks that the table, every
     member and the name table lie inside those bytes. SL_AFS_NOT_AFS for bytes that do not start with "AFS" and a
     zero byte; SL_AFS_TRUNCATED for a table, member or name table past the end; SL_AFS_BAD_TABLE for a member that
-    starts inside the table, or words after the members' that are not zero and do not describe a name table inside
-    the archive of a record a member; SL_AFS_INVALID_ARGUMENT for a NULL data with a size, a NULL archive or one of a
-    struct_size the library does not know. *archive is written only on success. */
+    starts inside the table, or for words after the members' that are not zero and do not describe a name table after
+    them of a record a member, or, when those are zero, for such words in the last 8 bytes before the first member;
+    SL_AFS_INVALID_ARGUMENT for a NULL data with a size, a NULL archive or one of a struct_size the library does not
+    know. *archive is written only on success. */
 SL_API sl_afs_result sl_afs_read(const void* data, size_t size, sl_afs_archive* archive);
 
 /** Where the member `index` is, in the archive at `data` that sl_afs_read read into *archive.
@@ -111,11 +121,13 @@ typedef struct sl_afs_entry {
 /** How sl_afs_write lays an archive out. */
 typedef struct sl_afs_layout {
     uint32_t struct_size SL_SIZE_INIT(sl_afs_layout); /**< in C: SL_SIZE(sl_afs_layout) */
-    /** The first member's offset: a multiple of SL_AFS_SECTOR at or after the table's end, such as the
-        sl_afs_archive's of the archive being written again, 0x80000 for Phantasy Star Online's class archives; 0 for
-        the first sector after the table. */
+    /** The first member's offset: a multiple of SL_AFS_SECTOR at or after the table's end, the name table's offset
+        and size included, such as the sl_afs_archive's of the archive being written again, 0x80000 for Phantasy Star
+        Online's class archives; 0 for the first sector after the table. */
     uint32_t data_start;
-    uint32_t names; /**< nonzero to write a name table, from each entry's name */
+    /** Where to write the name table's offset and size, an sl_afs_names, such as the sl_afs_archive's of the archive
+        being written again; SL_AFS_NAMES_NONE to write no name table. The records are each entry's name. */
+    uint32_t names;
 } sl_afs_layout;
 
 /** The bytes sl_afs_write writes for the `count` entries, a multiple of SL_AFS_SECTOR, into *size. Errors as
@@ -128,8 +140,9 @@ SL_API sl_afs_result sl_afs_write_size(const sl_afs_layout* layout, const sl_afs
     always give the same bytes. SL_AFS_BUFFER_TOO_SMALL when the archive does not fit, which sl_afs_write_size says;
     SL_AFS_TOO_LARGE when an offset or a size passes 32 bits; SL_AFS_INVALID_ARGUMENT for a NULL layout, entries
     with a count, out with a capacity or written, a layout of a struct_size the library does not know, a data_start
-    that is not a multiple of SL_AFS_SECTOR at or after the table's end, an entry's NULL data with a size, or a NULL
-    name where the layout writes names. On failure, out's bytes are unspecified and *written is unchanged. */
+    that is not a multiple of SL_AFS_SECTOR at or after the table's end, a names that is not an sl_afs_names or is
+    SL_AFS_NAMES_BEFORE_MEMBERS with no entries, an entry's NULL data with a size, or a NULL name where the layout
+    writes names. On failure, out's bytes are unspecified and *written is unchanged. */
 SL_API sl_afs_result sl_afs_write(const sl_afs_layout* layout, const sl_afs_entry* entries, uint32_t count, void* out,
                                   size_t capacity, size_t* written);
 

@@ -192,7 +192,9 @@ arguments as it covers the headers.
 The component also brings two CMake functions:
 
 - `sonar_add_schema(target schema PREFIX prefix [LANGUAGE C|CXX] [INCLUDES headers...])` runs `sl-schema` whenever the
-  schema changes, and adds the converters it writes to the target.
+  schema changes, and adds the converters it writes to the target. When the schema's pointers name their targets,
+  the generated header includes `sonar/import_walk.h`, so the target links `sonar::import` for it; the generated code
+  calls none of its functions.
 - `sonar_add_schema_check(test schema TARGET target [PORT_CONVERTS ...])` adds a test that checks the schema's
   structures against the C types in the target's debug information, with gdb's Python. Without gdb it adds no test,
   and says so at configure.

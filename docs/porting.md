@@ -367,7 +367,7 @@ big-endian host fails at configure.
 |---|---|
 | Big-endian assets read in place | The importer converts them to the host's layout once, at import ([Assets and the importer](#assets-and-the-importer)). |
 | The game's own byte swaps, written for a big-endian CPU: little-endian data turned to and from the CPU's order, such as a protocol's packets, a cipher's words or files kept little-endian | Each swap is named by what it means, in the override of the game's helper. A swap between little-endian data in memory and the CPU's order becomes `sl_load_le16` or `sl_load_le32` (`sonar/endian.h`), a swap on the console and nothing on a little-endian host, and the importer leaves that data as it is. A helper that reads a native value byte by byte is given the console's result. A swap of a value the game put together from bytes itself, the same on any CPU, stops being one once the helper is a load, so the function that calls it is overridden to read as the console does. Code that runs over a buffer as whole words in the CPU's order, as a cipher does, reads and writes them in the console's, with `sl_load_be32` and `sl_store_be32`, so the bytes it gives are the console's. Each swap's operand tells the kinds apart: a field of memory is the first. A swap whose result the CPU does not read, a number the console gave another system swapped, stays a swap through `sl_bswap16` and its relatives. |
-| Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). |
+| Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). A file whose structures point to one another is laid out again at the host's sizes by `sl_schema_walk` at import ([Assets and the importer](#assets-and-the-importer)). |
 | Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
 | `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout. |
 | Reads and writes of a record at a raw offset, `*(u32 *)((u8 *)p + 0x10)`, and allocations of its console size | The `layout` pass names the field or the record ([The layout pass](#the-layout-pass)); what it cannot name takes a portability edit. |
@@ -628,6 +628,44 @@ recipe is named. Input paths, as `sl-disc verify`'s, find a system area as `sys/
 disc's id and revision, `sl_import_source_count` and `sl_import_source_file` list its files, `sl_import_source_find`
 and `sl_import_source_read` find and read one, and `sl_import_verify` checks the SHA-1s of the files it expects,
 reporting each that differs, so the importer can name the files of a disc that is not the one it supports.
+
+A file whose structures point to one another, such as a model or a motion, is converted with `sl_schema_walk`
+(`sonar/import_walk.h`). The importer gives it the file's bytes, the offsets its relocation table lists as slots, and
+the root's offset and target. The schema's targets ([Pointer targets](file-formats.md#pointer-targets)), through the
+visitors and type descriptions `sl-schema` writes for them, lead the walk from the root to every structure, array
+and string, each laid out once however many pointers share it:
+
+```c
+#include "model.schema.h" /* sl-schema's, which includes sonar/import_walk.h */
+
+static int convert_model(const uint8_t* bytes, size_t size, const uint32_t* slots, size_t slot_count) {
+    sl_schema_target root = {0};
+    root.kind = SL_SCHEMA_TARGET_STRUCT;
+    root.type = &game_Model_type;
+    root.count.value = 1;
+    sl_schema_walk_desc desc = {0};
+    desc.console = bytes;
+    desc.console_size = size;
+    desc.slots = slots; /* read from the file's relocation table, ascending */
+    desc.slot_count = slot_count;
+    desc.root_target = &root;
+    desc.end_alignment = 32; /* the file's zero padding at its end */
+    sl_schema_walk_out out;
+    if (sl_schema_walk(&desc, &out) != SL_SCHEMA_WALK_OK)
+        return 0; /* out.error_offset, out.error_type and out.error_field say where */
+    /* write out.host_size bytes of out.host, and out.slots in the game's own table format */
+    sl_schema_walk_free(&out);
+    return 1;
+}
+```
+
+The copy holds every object at its host size and alignment, in the console's order, each pointer an offset from the
+copy's start, and `out.slots` lists those pointers for the game's loader to relocate. The walk fails, with the
+check and the console offset, on what the schema does not account for: a slot no pointer reached, a pointer no slot
+lists that is not 0, or bytes no object covers that are not zero padding at an alignment. A count the file does not
+hold, such as one entry for each node of a model named elsewhere, comes from a count function the importer
+registers for `[call NAME]`. The walk knows no game's table format: tested on hand-built regions, not yet on a
+game's files.
 
 The glue mounts the package with `SL_MOUNT_PACKAGE`, naming the importer it must come from:
 

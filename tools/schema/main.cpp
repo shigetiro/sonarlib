@@ -25,14 +25,19 @@ constexpr std::string_view usage_text =
     "tools/schema/dwarf_check.py. Each structure is a line, then one line for each of its lines,\n"
     "indented four spaces, a case's lines four more than the case. Numbers are decimal, LINE is the\n"
     "schema's line, offsets are from the structure's start, and a field's size is its element's:\n"
-    "  struct NAME line LINE size SIZE type \"CTYPE\"[ same]\n"
+    "  struct NAME line LINE size SIZE type \"CTYPE\"[ same][ order le]\n"
     "  LINE field PATH at OFFSET size SIZE TYPE[ counts COUNT[,COUNT]...][ policy offset|null|bytes]\n"
+    "      [ target \"TARGET\"]\n"
     "  LINE bits CONTAINER at OFFSET size SIZE MEMBER:WIDTH[s]...\n"
     "  LINE union PATH at OFFSET size SIZE by PATH\n"
     "  LINE case VALUE[,VALUE]...\n"
     "  LINE else\n"
     "TYPE is a builtin or a structure's NAME. Bits members run from the most significant bit, and s marks\n"
-    "a signed one. Case values are signed when the union's by is.\n";
+    "a signed one. Case values are signed when the union's by is. A field's TARGET is its ptr's targets\n"
+    "as the line writes them after its first ->, a count of 1 left out and an until value in decimal.\n"
+    "\n"
+    "When a ptr names a target, HEADER also includes sonar/import_walk.h and declares PREFIX_<Name>_type\n"
+    "for each structure, and PREFIX_<Name>_visit for each structure that holds a ptr, for sl_schema_walk.\n";
 
 void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 

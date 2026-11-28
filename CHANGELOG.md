@@ -100,9 +100,31 @@ change is listed with what callers have to do.
   (`sl_prs_decoded_size`, `sl_prs_decode`) and encoded (`sl_prs_encode`, `sl_prs_encode_bound`) as the console's
   decoder reads it. Decoding allocates nothing and refuses a copy from before the output's start; the encoder is
   greedy with a look one byte ahead and gives the same stream for the same data.
+- Pointer targets in schemas, for an importer that lays a file's tree of structures out again at the host's sizes: a
+  `ptr` line may name what it points to after `->`, a structure declared before or after it, a scalar type,
+  `string`, or `ptr` for an array of pointers with a further `->`, 4 levels at most, and how many, `[N]`,
+  `[by PATH]`, `[until PATH == VALUE]`, `[until == VALUE]`, `[extent]` or `[call NAME]`. For such a schema
+  `sl-schema` also writes each structure's type description, `PREFIX_NAME_type`, and the visitor of each with a ptr,
+  `PREFIX_NAME_visit`, which reports every ptr field of a converted structure with its console and host offsets,
+  target and counts, a union's in the case its member chose. Their header includes `sonar::import`'s
+  `sonar/import_walk.h`. `--describe` prints each field's target. A schema without a target gets the same output as
+  before. See [File formats](docs/file-formats.md#pointer-targets).
+- `order le` on a schema's `struct` line, for a structure whose console bytes are little-endian, and
+  `sl_load_le_f32`, `sl_load_le_f64`, `sl_store_le_f32` and `sl_store_le_f64` in `sonar/endian.h`, which its
+  converters use.
+- `sl_schema_walk` in `sonar::import` (`sonar/import_walk.h`): from a region's console bytes, its relocation slots and
+  a root, it reaches every object through the visitors, lays each out once however many pointers share it, counts
+  each target, and checks that every slot was reached, every other pointer is 0 or of policy `null`, and every byte
+  is inside an object or zero padding at an alignment. It gives back the objects at their host sizes and alignments
+  in the console's order, each pointer a host offset, and the host's slots; a failure names its check, the console
+  offset, and the type and field there. `sl_schema_walk_free` frees the result and `sl_schema_walk_result_string`
+  describes a result. Tested on hand-built regions, not yet on a game's files; see
+  [Porting a game](docs/porting.md#assets-and-the-importer).
 
 ### Changed
 
+- `string` names no structure in a schema, since it is a pointer's target: a schema with a `struct string` renames
+  it.
 - An importer's input path of `sys/` and a system area's name, in any case, names that system area, from an image
   and from an extracted directory; before, it named the disc's file of that path, if any. `sl-disc verify` named the
   area only for the path in lower case with no `.` or `..`, and now finds it so too. A disc file a system area's path

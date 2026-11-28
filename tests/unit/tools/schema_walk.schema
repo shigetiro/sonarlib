@@ -1,0 +1,94 @@
+# The console layouts tools_schema walks (schema_walk_test.cpp) into schema_walk.h's structures: pointers that name
+# their targets, every count form, a little-endian structure, a union, arrays of ptr fields, a structure with ptrs
+# inside another, two extents side by side and a pointer into an array.
+struct Leaf size 8 type "walk_leaf"
+    u32  id      0x00
+    u16  value   0x04       # 0x06 to 0x07 are padding
+end
+
+# A tree: a structure's own type, a target several pointers share, a string, and a pointer the game sets.
+struct Node size 0x14 type "walk_node"
+    u32  id      0x00
+    ptr  next    0x04 -> Node
+    ptr  leaf    0x08 -> Leaf
+    ptr  name    0x0C -> string
+    ptr  owner   0x10 null
+end
+
+# Counts a member gives, a constant, an importer's function and an extent, and a ptr with no target.
+struct Counts size 0x18 type "walk_counts"
+    u16  count   0x00
+    ptr  items   0x04 -> Leaf [by count]
+    ptr  pair    0x08 -> u16 [2]
+    ptr  bytes   0x0C -> u8 [call byte_count]
+    ptr  rest    0x10 -> u32 [extent]
+    ptr  raw     0x14
+end
+
+struct Link size 8 type "walk_link"
+    s16  id      0x00
+    u16  value   0x02
+    bits u32 0x04 { last:1 kind:7 }
+end
+
+# Until counts: a member of the target, a bits member, a scalar, and pointers up to a NULL.
+struct Lists size 0x10 type "walk_lists"
+    ptr  links   0x00 -> Link [until id == -1]
+    ptr  flagged 0x04 -> Link [until last == 1]
+    ptr  words   0x08 -> u16 [until == 0]
+    ptr  table   0x0C -> ptr [until == 0] -> Leaf
+end
+
+# Pointers to pointers, three levels, the last counted by the holder's member.
+struct Deep size 8 type "walk_deep"
+    u32  n       0x00
+    ptr  grid    0x04 -> ptr [2] -> ptr [until == 0] -> u32 [by n]
+end
+
+# A little-endian structure, its target's scalars in its order, and a structure extent.
+struct Little size 0x0C type "walk_little" order le
+    u16  count   0x00
+    ptr  values  0x04 -> u16 [by count]
+    ptr  more    0x08 -> Leaf [extent]
+end
+
+# A union whose cases hold different pointers. Its empty else leaves a value no case names 0: a host pointer makes the
+# union wider than its 8 console bytes, so it cannot copy them whole.
+struct Shape size 0x0C type "walk_shape"
+    u8   kind    0x00
+    union u 0x04 8 by kind
+    case 1
+        ptr  circle.center  0 -> Leaf
+        u32  circle.radius  4
+    case 2
+        u32  poly.count     0
+        ptr  poly.points    4 -> s16 [by u.poly.count]
+    else
+    end
+end
+
+struct Pair size 8 type "walk_pair"
+    ptr  first   0x00 -> Leaf
+    ptr  second  0x04 -> Leaf
+end
+
+# An array of ptr fields, a structure with ptrs inside this one, and an array of strings.
+struct Holder size 0x18 type "walk_holder"
+    ptr  slots[2]  0x00 -> Leaf
+    Pair pair      0x08
+    ptr  names     0x10 -> ptr [2] -> string
+    u32  tag       0x14
+end
+
+# Two extents side by side: what the second finds can end the first sooner.
+struct Extents size 8 type "walk_extents"
+    ptr  leaves  0x00 -> Leaf [extent]
+    ptr  nodes   0x04 -> Node [extent]
+end
+
+# A pointer into the middle of an array another pointer counts.
+struct Inside size 0x0C type "walk_inside"
+    ptr  middle  0x00 -> Leaf
+    u16  count   0x04
+    ptr  all     0x08 -> Leaf [by count]
+end

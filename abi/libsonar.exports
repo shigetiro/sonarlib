@@ -538,6 +538,9 @@ sl_save_section_count
 sl_save_store_close
 sl_save_store_open
 sl_save_write
+sl_schema_walk
+sl_schema_walk_free
+sl_schema_walk_result_string
 sl_settings_add_watch
 sl_settings_at
 sl_settings_count

@@ -81,19 +81,24 @@ foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
     endif()
 endforeach()
 if(TARGET sl-schema)
+    # schema_walk.schema's pointers name their targets, so its header includes sonar::import's sonar/import_walk.h.
     sl_add_test(tools_schema TIER unit SOURCES unit/tools/schema_test.cpp unit/tools/schema_c.c
+                unit/tools/schema_walk_test.cpp unit/tools/schema_walk_c.c
                 "${PROJECT_SOURCE_DIR}/tools/schema/schema.cpp")
     if(TARGET tools_schema)
         sonar_add_schema(tools_schema unit/tools/schema_test.schema PREFIX test INCLUDES schema_test.h)
+        sonar_add_schema(tools_schema unit/tools/schema_walk.schema PREFIX walk INCLUDES schema_walk.h)
         target_include_directories(tools_schema PRIVATE "${PROJECT_SOURCE_DIR}/tools/schema" unit/tools unit/core)
-        target_link_libraries(tools_schema PRIVATE sonar::base)
+        target_link_libraries(tools_schema PRIVATE sonar::base sonar::import)
         target_compile_definitions(tools_schema PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_schema"
             SL_TEST_SCHEMA_TOOL="$<TARGET_FILE:sl-schema>"
-            SL_TEST_SCHEMA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools/schema_test.schema")
-        # The same converters as C++, in an object library nothing links: built with the tests, never run.
-        add_library(tools_schema_cxx OBJECT unit/tools/schema_cxx.cpp)
+            SL_TEST_SCHEMA_FILE="${CMAKE_CURRENT_SOURCE_DIR}/unit/tools/schema_test.schema"
+            SL_TEST_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        # The same converters and visitors as C++, in an object library nothing links: built with the tests, never
+        # run.
+        add_library(tools_schema_cxx OBJECT unit/tools/schema_cxx.cpp unit/tools/schema_walk_cxx.cpp)
         target_include_directories(tools_schema_cxx PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tools_schema_schema" unit/tools)
-        target_link_libraries(tools_schema_cxx PRIVATE sonar::base)
+        target_link_libraries(tools_schema_cxx PRIVATE sonar::base sonar::import)
         sl_target_defaults(tools_schema_cxx)
         add_dependencies(tools_schema_cxx tools_schema)
     endif()

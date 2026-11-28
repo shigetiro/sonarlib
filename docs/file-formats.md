@@ -404,9 +404,11 @@ Each line is one step, its words separated by spaces or tabs. A CR LF ends a lin
 ## Schema files
 
 A schema describes the console layout of a game's structures, so `sl-schema` can write C functions that convert them
-between the console's big-endian bytes and the port's own structures. A port runs it in its build with
-`sonar_add_schema`, and checks a schema against the port's types with `sonar_add_schema_check`
-([The host tools](building.md#the-host-tools)). A schema has no version field.
+between the console's bytes and the port's own structures. A port runs it in its build with `sonar_add_schema`, and
+checks a schema against the port's types with `sonar_add_schema_check`
+([The host tools](building.md#the-host-tools)). A schema whose pointers name their targets also gets what an importer
+needs to lay a file's tree of structures out again at the host's sizes ([Pointer targets](#pointer-targets)). A
+schema has no version field.
 
 ```sh
 sl-schema SCHEMA -o SOURCE -H HEADER --prefix PREFIX [--include HEADER]...
@@ -423,19 +425,23 @@ path, identifiers joined by `.`, and may end in counts such as `[4]` or `[2][8]`
 A structure is a `struct` line, the lines of its fields, and `end`:
 
 ```text
-struct NAME size SIZE type "CTYPE" [same]
+struct NAME size SIZE type "CTYPE" [same] [order le]
     ...
 end
 ```
 
 `NAME` is the console name, unique and none of the words that begin a line (the builtin types, `bits`, `end`,
-`struct`, `union`, `case`, `else`). `SIZE` is the console size in bytes, and `CTYPE` the port's C type. `same`
-asserts that the port's type has the console's layout, which the generated source checks at compile time. A structure
-must be declared before another uses it.
+`struct`, `union`, `case`, `else`) or `string`. `SIZE` is the console size in bytes, and `CTYPE` the port's C type.
+`same` asserts that the port's type has the console's layout, which the generated source checks at compile time.
+`order le` marks a structure whose console bytes are little-endian: its fields and bits members are read and written
+in that order, and a structure field in its own structure's order. `order be`, big-endian, is the default. `same` and
+`order` may come in either order. A structure must be declared before a field uses it; a pointer's target may be
+declared anywhere.
 
 | Line | Meaning |
 |---|---|
 | `TYPE MEMBER OFFSET [POLICY]` | a field: a builtin type or a structure declared above, at `OFFSET` in the console layout |
+| `ptr MEMBER OFFSET [offset] -> TARGET [COUNT] ...` | a pointer that names what it points to ([Pointer targets](#pointer-targets)) |
 | `bits TYPE OFFSET { MEMBER:WIDTH ... }` | an integer split into bit fields, from the most significant bit; `WIDTH` followed by `s` is signed, the bits left after the last member are padding, and the braces are words of their own |
 | `union MEMBER OFFSET SIZE by PATH` | a union whose case is chosen by an integer field or bits member converted above it, followed by `case` lines, an optional `else` and `end` |
 
@@ -472,6 +478,49 @@ struct Flags size 8 type "test_flags"
 end
 ```
 
+### Pointer targets
+
+A `ptr` field may name its target after `->`, for an importer that lays a file's tree out again at the host's sizes
+with `sl_schema_walk` ([Assets and the importer](porting.md#assets-and-the-importer)). The target's elements follow
+in the file at the pointer's value, an offset from the start of the region the importer walks.
+
+```text
+struct Node size 0x14 type "my_node"
+    u16  count   0x00
+    ptr  next    0x04 -> Node
+    ptr  items   0x08 -> Item [by count]
+    ptr  names   0x0C -> ptr [2] -> string
+    ptr  owner   0x10 null
+end
+```
+
+| Target | Its elements |
+|---|---|
+| `NAME` | structures of the schema, declared before or after the line, the line's own included |
+| a builtin type other than `ptr` | scalars, in the byte order of the structure holding the pointer |
+| `string` | a NUL-terminated byte string, the NUL included, copied as it is; it takes no count |
+| `ptr` | 4-byte pointers, in the holding structure's byte order, then a further `-> TARGET` for what each points to |
+
+A line names at most 4 levels of target (`SL_SCHEMA_MAX_LEVELS`), the last one not `ptr`. A target without a count
+has one element. A count is a bracketed word or words after its target:
+
+| Count | Elements |
+|---|---|
+| `[N]` | N, at least 1 |
+| `[by PATH]` | the value of an integer field or bits member converted on a line above, in the holding structure, through structure fields but not arrays; `PATH` is from the structure's start, so a member in a union's case is `UNION.MEMBER` |
+| `[until PATH == VALUE]` | on a structure target: up to and including the first element whose integer field, bits member or ptr field at `PATH` holds `VALUE`; the member lies outside unions and arrays |
+| `[until == VALUE]` | on a scalar or `ptr` target: up to and including the first element equal to `VALUE` |
+| `[extent]` | as many whole elements as fit before the next object the walk finds, or the region's end |
+| `[call NAME]` | what the importer's count function `NAME` answers (`sl_schema_call` in `sonar/import_walk.h`) |
+
+`VALUE` is a number, with a `-` only for a signed member, in its member's range. A pointer's `VALUE` is 0, and it
+ends the count only when no relocation slot lists it, since a listed 0 points to the region's first byte. A `null`
+ptr takes no target: the game sets it. A ptr without a target is converted as before; in a walk it must be a NULL, a
+0 that no slot lists.
+
+On a 64-bit host, a union whose cases hold a ptr needs an `else`, even an empty one: its host pointers make it wider
+than its console bytes, so a value no case names cannot copy them whole.
+
 ### The generated functions
 
 The header includes each `--include` header, then `sonar/endian.h`, and for each structure `NAME` declares:
@@ -487,6 +536,23 @@ int PREFIX_NAME_update_console(void* dst, const CTYPE* src);
 - `update_console` writes only the bytes of named members, and leaves the rest of `dst` as it was.
 - `to_console` zeroes `dst`, then updates it.
 - Both return 1, or 0 when a pointer's value does not fit in 32 bits.
+
+When a ptr of the schema names a target, the header also includes `sonar/import_walk.h` and declares, for each
+structure, its type description, and for each structure with a ptr field, its visitor:
+
+```c
+extern const sl_schema_type PREFIX_NAME_type;
+int PREFIX_NAME_visit(const CTYPE* host, sl_schema_visit_fn fn, void* user);
+```
+
+- The type description gives `sl_schema_walk` the structure's name, console size and alignment, host size and
+  alignment, `from_console` and visitor.
+- The visitor calls `fn` for each ptr field of a converted structure, in the schema's order: each array element and
+  each structure field's own in turn, and in a union only the case its member chose. Each call gets the field's
+  console and host offsets, policy, byte order, target and the counts a constant or `by` gives (`sl_schema_ptr`). It
+  returns 1, or 0 as soon as `fn` returns 0.
+- `sonar/import_walk.h` is `sonar::import`'s, so the target that compiles them links it for the header; they call none
+  of its functions. A schema without a target gets the same output as before targets existed.
 
 `sl-schema --describe` prints the schema as the parser read it, one line per structure and per field, for the
 `sonar_add_schema_check` test.

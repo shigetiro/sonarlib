@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sl-schema: the converters it writes from schema_test.schema into schema_test.h's structures, its parser's errors,
-// and its output's determinism. docs/file-formats.md describes the schema files under "Schema files".
+// its description of targets, counts and order, and its output's determinism, unchanged for a schema without a
+// target. schema_walk_test.cpp walks regions through the visitors it writes. docs/file-formats.md describes the
+// schema files under "Schema files".
 #include "schema.hpp"
 
 #include "schema_test.schema.h"
+
+#include <sonar/base/sha1.h>
 
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
@@ -22,6 +26,9 @@
 #endif
 #ifndef SL_TEST_SCHEMA_FILE
 #error "SL_TEST_SCHEMA_FILE must name schema_test.schema"
+#endif
+#ifndef SL_TEST_TESTS_DIR
+#error "SL_TEST_TESTS_DIR must name the tests directory"
 #endif
 
 using sonar::test::read_host_file;
@@ -1113,6 +1120,378 @@ TEST_CASE("each error in paths, unions, signed bits and same names its line") {
                                                  "end\n")
                                 .c_str()),
                  1);
+    }
+}
+
+namespace {
+
+// The first error in a schema as "LINE: message", or "ok" when it parses.
+std::string error_of(const std::string& text) {
+    sonar::schema::Schema schema;
+    sonar::schema::Error error;
+    if (sonar::schema::parse(text, schema, error))
+        return "ok";
+    return std::to_string(error.line) + ": " + error.message;
+}
+
+// Structures Inner and Leaf, then structure A's lines 20 to 25 and `lines` from line 26, then A's end. Leaf has each
+// kind of member an until may name or refuse, A each kind a by may count by or refuse.
+std::string targets_schema(const std::string& lines) {
+    return "struct Inner size 4 type \"inner\"\n" // 1
+           "    u16 a 0\n"
+           "    u16 b 2\n"
+           "end\n"
+           "struct Leaf size 0x24 type \"leaf\"\n" // 5
+           "    u32 id 0\n"
+           "    s16 tag 4\n"
+           "    bits u8 6 { last:1 kind:7 }\n"
+           "    f32 weight 8\n"
+           "    u8 code[2] 0xC\n" // 10
+           "    ptr next 0x10\n"
+           "    union u 0x14 4 by id\n"
+           "    case 1\n"
+           "        u32 word 0\n"
+           "    end\n" // 15
+           "    Inner in 0x18\n"
+           "    Inner ins[2] 0x1C\n"
+           "end\n"
+           "struct A size 0x40 type \"a\"\n"
+           "    u16 count 0\n" // 20
+           "    u16 list[2] 2\n"
+           "    f32 weight 8\n"
+           "    Inner in 0xC\n"
+           "    Inner ins[2] 0x10\n"
+           "    ptr p 0x18\n" // 25
+           + lines + "end\n";
+}
+
+// Line 26 of targets_schema: ptr x at 0x1C with `targets` after it.
+std::string target_line(const std::string& targets) { return targets_schema("    ptr x 0x1C " + targets + "\n"); }
+
+} // namespace
+
+TEST_CASE("each error in targets and counts names its line") {
+    // The forms that parse: each count, a structure declared later or the structure itself, 4 levels.
+    for (const char* targets : {"-> Leaf",
+                                "-> Leaf [1]",
+                                "-> Leaf [0x10]",
+                                "-> Leaf [ 2 ]",
+                                "-> A",
+                                "-> Later",
+                                "-> u16 [by count]",
+                                "-> Leaf [by in.a]",
+                                "-> s8 [until == -128]",
+                                "-> u64 [until == 0xFFFFFFFFFFFFFFFF]",
+                                "-> Leaf [extent]",
+                                "-> Leaf [call leaves]",
+                                "-> string",
+                                "-> ptr [3] -> string",
+                                "-> ptr [until == 0] -> Leaf [by count]",
+                                "-> ptr -> ptr -> ptr -> Leaf",
+                                "offset -> Leaf",
+                                "-> Leaf [until id == 7]",
+                                "-> Leaf [until tag == -1]",
+                                "-> Leaf [until tag == 32767]",
+                                "-> Leaf [until last == 1]",
+                                "-> Leaf [until kind == 127]",
+                                "-> Leaf [until next == 0]",
+                                "-> Leaf [until in.b == 3]"}) {
+        CHECK_EQ(error_of(targets_schema("    ptr x 0x1C " + std::string(targets) +
+                                         "\n"
+                                         "end\n"
+                                         "struct Later size 4 type \"later\"\n"
+                                         "    u32 v 0\n"))
+                     .c_str(),
+                 "ok");
+    }
+
+    // Targets on a field that is not a ptr or is null, and levels that cannot be.
+    CHECK_EQ(error_of(targets_schema("    u32 x 0x1C -> Leaf\n")).c_str(), "26: only a ptr has a target, not u32");
+    CHECK_EQ(error_of(target_line("null -> Leaf")).c_str(), "26: a null ptr has no target: the game sets it");
+    CHECK_EQ(error_of(target_line("-> Leaf -> Leaf")).c_str(), "26: a further -> follows only a ptr target, not Leaf");
+    CHECK_EQ(error_of(target_line("-> string -> u8")).c_str(),
+             "26: a further -> follows only a ptr target, not string");
+    CHECK_EQ(error_of(target_line("-> ptr -> ptr -> ptr -> ptr -> Leaf")).c_str(),
+             "26: a ptr's targets go 4 levels deep at most");
+    CHECK_EQ(error_of(target_line("-> ptr [2]")).c_str(),
+             "26: a ptr target needs a further -> for what its pointers point to");
+    CHECK_EQ(error_of(target_line("-> string [2]")).c_str(), "26: a string's count is its NUL, so it takes none");
+    CHECK_EQ(error_of(target_line("-> string [until == 0]")).c_str(),
+             "26: a string's count is its NUL, so it takes none");
+    // A structure target is found after the last line, so an error on a later line comes first.
+    CHECK_EQ(error_of(target_line("-> Missing")).c_str(),
+             "26: target Missing is not a structure, a scalar type, string or ptr");
+    CHECK_EQ(error_of(target_line("-> ptr -> Missing")).c_str(),
+             "26: target Missing is not a structure, a scalar type, string or ptr");
+    CHECK_EQ(error_of(targets_schema("    ptr x 0x1C -> Missing\n"
+                                     "    u24 y 0x20\n"))
+                 .c_str(),
+             "27: u24 is not a type or a structure declared before");
+
+    // A by count's member: a line above it in this structure that converts an integer.
+    CHECK_EQ(error_of(target_line("-> Leaf [by list]")).c_str(), "26: member x's count by list is an array");
+    CHECK_EQ(error_of(target_line("-> Leaf [by p]")).c_str(), "26: member x's count by p is a ptr");
+    CHECK_EQ(error_of(target_line("-> Leaf [by in]")).c_str(), "26: member x's count by in is a structure");
+    CHECK_EQ(error_of(target_line("-> Leaf [by weight]")).c_str(), "26: member x's count by weight is not an integer");
+    CHECK_EQ(error_of(target_line("-> Leaf [by ins.a]")).c_str(),
+             "26: member x's count by ins.a is in an array of structures");
+    CHECK_EQ(error_of(target_line("-> Leaf [by gone]")).c_str(),
+             "26: member x's count by gone is not a member that a line above it converts");
+    CHECK_EQ(error_of(target_line("-> Leaf [by in.c]")).c_str(),
+             "26: member x's count by in.c is not a member that a line above it converts");
+    CHECK_EQ(error_of(targets_schema("    ptr x 0x1C -> Leaf [by later]\n"
+                                     "    u16 later 0x20\n"))
+                 .c_str(),
+             "26: member x's count by later is not a member that a line above it converts");
+    // Inside a union, the lines above in its case, by their path from the structure.
+    CHECK_EQ(error_of(targets_schema("    union v 0x20 8 by count\n"
+                                     "    case 1\n"
+                                     "        u16 n 0\n"
+                                     "        ptr q 4 -> u16 [by v.n]\n"
+                                     "    case 2\n"
+                                     "        ptr r 4 -> u16 [by v.n]\n"
+                                     "    else\n"
+                                     "    end\n"))
+                 .c_str(),
+             "31: member v.r's count by v.n is not a member that a line above it converts");
+
+    // An until on a structure names an integer, bits or ptr member of it, outside a union and an array.
+    CHECK_EQ(error_of(target_line("-> Leaf [until == 0]")).c_str(),
+             "26: until on structure Leaf names its member: until PATH == VALUE");
+    CHECK_EQ(error_of(target_line("-> Leaf [until weight == 0]")).c_str(), "26: until weight is not an integer");
+    CHECK_EQ(error_of(target_line("-> Leaf [until code == 0]")).c_str(), "26: until code is an array");
+    CHECK_EQ(error_of(target_line("-> Leaf [until in == 0]")).c_str(), "26: until in is a structure");
+    CHECK_EQ(error_of(target_line("-> Leaf [until ins.a == 0]")).c_str(),
+             "26: until ins.a is in an array of structures");
+    CHECK_EQ(error_of(target_line("-> Leaf [until u == 0]")).c_str(),
+             "26: until u is in union u: an until member lies outside a union");
+    CHECK_EQ(error_of(target_line("-> Leaf [until u.word == 0]")).c_str(),
+             "26: until u.word is in union u: an until member lies outside a union");
+    CHECK_EQ(error_of(target_line("-> Leaf [until gone == 0]")).c_str(),
+             "26: until gone is not a member of structure Leaf");
+    CHECK_EQ(error_of(target_line("-> ptr -> Leaf [until gone == 0]")).c_str(),
+             "26: until gone is not a member of structure Leaf");
+    // Its value, in its member's range.
+    CHECK_EQ(error_of(target_line("-> Leaf [until id == -1]")).c_str(),
+             "26: until value -1 of Leaf.id is negative, and its member is unsigned");
+    CHECK_EQ(error_of(target_line("-> Leaf [until id == 0x100000000]")).c_str(),
+             "26: until value 0x100000000 of Leaf.id is past its member's range");
+    CHECK_EQ(error_of(target_line("-> Leaf [until tag == 32768]")).c_str(),
+             "26: until value 32768 of Leaf.tag is past its member's range");
+    CHECK_EQ(error_of(target_line("-> Leaf [until tag == -32769]")).c_str(),
+             "26: until value -32769 of Leaf.tag is past its member's range");
+    CHECK_EQ(error_of(target_line("-> Leaf [until last == 2]")).c_str(),
+             "26: until value 2 of Leaf.last is past its member's range");
+    CHECK_EQ(error_of(target_line("-> Leaf [until id == seven]")).c_str(),
+             "26: until value seven of Leaf.id is not a number");
+    CHECK_EQ(error_of(target_line("-> Leaf [until next == 1]")).c_str(),
+             "26: until value 1 of Leaf.next is not 0: a ptr ends a count as NULL");
+    CHECK_EQ(error_of(target_line("-> Leaf [until in.b == 0x10000]")).c_str(),
+             "26: until value 0x10000 of Leaf.in.b is past its member's range");
+    // An until on a scalar or a ptr target compares the element itself.
+    CHECK_EQ(error_of(target_line("-> u16 [until id == 0]")).c_str(),
+             "26: until id names a member, which a u16 target has not: it takes until == VALUE");
+    CHECK_EQ(error_of(target_line("-> ptr [until id == 0] -> Leaf")).c_str(),
+             "26: until id names a member, which a ptr target has not: it takes until == VALUE");
+    CHECK_EQ(error_of(target_line("-> f32 [until == 0]")).c_str(), "26: until compares an integer, and f32 is not one");
+    CHECK_EQ(error_of(target_line("-> u16 [until == -1]")).c_str(),
+             "26: until value -1 of u16 is negative, and its member is unsigned");
+    CHECK_EQ(error_of(target_line("-> s8 [until == 128]")).c_str(),
+             "26: until value 128 of s8 is past its member's range");
+    CHECK_EQ(error_of(target_line("-> ptr [until == 1] -> Leaf")).c_str(),
+             "26: until value 1 of ptr is not 0: a ptr ends a count as NULL");
+
+    // Malformed targets and counts.
+    for (const char* targets : {"->",
+                                "-> Leaf ->",
+                                "-> Leaf extra",
+                                "-> 1Leaf",
+                                "-> Leaf[2]",
+                                "-> Leaf [0]",
+                                "-> Leaf [x]",
+                                "-> Leaf []",
+                                "-> Leaf [2",
+                                "-> Leaf [2]x",
+                                "-> Leaf [2] [3]",
+                                "-> Leaf [2 3]",
+                                "-> Leaf [by]",
+                                "-> Leaf [by a..b]",
+                                "-> Leaf [by 1a]",
+                                "-> Leaf [by count more]",
+                                "-> Leaf [call]",
+                                "-> Leaf [call 1x]",
+                                "-> Leaf [extent 2]",
+                                "-> Leaf [until id = 3]",
+                                "-> Leaf [until id == 3 4]",
+                                "-> Leaf [until ==]",
+                                "-> Leaf [until id ==]",
+                                "-> Leaf [until a..b == 0]",
+                                "-> Leaf [while id == 0]",
+                                "Leaf",
+                                "bytes -> Leaf"}) {
+        const std::string error = error_of(target_line(targets));
+        if (std::string(targets) == "bytes -> Leaf")
+            CHECK_EQ(error.c_str(), "26: policy bytes does not apply to ptr");
+        else
+            CHECK_EQ(error.c_str(), "26: malformed line");
+    }
+}
+
+TEST_CASE("each error in a structure's order names its line") {
+    for (const char* line : {"struct A size 4 type \"a\" order le", "struct A size 4 type \"a\" order be",
+                             "struct A size 4 type \"a\" same order le", "struct A size 4 type \"a\" order le same"}) {
+        CHECK_EQ(error_of(std::string(line) + "\n"
+                                              "    u32 x 0\n"
+                                              "end\n")
+                     .c_str(),
+                 "ok");
+    }
+    for (const char* line :
+         {"struct A size 4 type \"a\" order", "struct A size 4 type \"a\" order little",
+          "struct A size 4 type \"a\" order le order be", "struct A size 4 type \"a\" order le order le",
+          "struct A size 4 type \"a\" same same", "struct A size 4 type \"a\" le", "struct A size 4 order le",
+          "struct string size 4 type \"a\""}) {
+        CHECK_EQ(error_of("\n" + std::string(line) +
+                          "\n"
+                          "    u32 x 0\n"
+                          "end\n")
+                     .c_str(),
+                 "2: malformed line");
+    }
+}
+
+TEST_CASE("targets, counts and order are described, and only a schema with a target gets walks") {
+    const char* text = "struct Link size 8 type \"x_link\" order le\n"
+                       "    s16 id 0\n"
+                       "    ptr next 4 -> Link [until id == -1]\n"
+                       "end\n"
+                       "struct A size 0x18 type \"x_a\"\n"
+                       "    u16 n 0\n"
+                       "    ptr links 4 -> Link [by n]\n"
+                       "    ptr deep 8 -> ptr [2] -> ptr [until == 0] -> string\n"
+                       "    ptr many 0xC -> u8 [call sizes]\n"
+                       "    ptr rest 0x10 offset -> u32 [extent]\n"
+                       "    ptr one 0x14 -> A [1]\n"
+                       "end\n"
+                       "struct B size 4 type \"x_b\" same order le\n"
+                       "    u32 v 0\n"
+                       "end\n";
+    sonar::schema::Schema schema;
+    sonar::schema::Error error;
+    REQUIRE(sonar::schema::parse(text, schema, error));
+    CHECK_EQ(sonar::schema::describe(schema).c_str(),
+             "struct Link line 1 size 8 type \"x_link\" order le\n"
+             "    2 field id at 0 size 2 s16\n"
+             "    3 field next at 4 size 4 ptr policy offset target \"Link [until id == -1]\"\n"
+             "struct A line 5 size 24 type \"x_a\"\n"
+             "    6 field n at 0 size 2 u16\n"
+             "    7 field links at 4 size 4 ptr policy offset target \"Link [by n]\"\n"
+             "    8 field deep at 8 size 4 ptr policy offset target \"ptr [2] -> ptr [until == 0] -> string\"\n"
+             "    9 field many at 12 size 4 ptr policy offset target \"u8 [call sizes]\"\n"
+             "    10 field rest at 16 size 4 ptr policy offset target \"u32 [extent]\"\n"
+             "    11 field one at 20 size 4 ptr policy offset target \"A\"\n"
+             "struct B line 13 size 4 type \"x_b\" same order le\n"
+             "    14 field v at 0 size 4 u32\n");
+
+    const sonar::schema::Output output = sonar::schema::generate(schema, "x", "x.h", {"x_types.h"});
+    CHECK(output.header.find("#include <sonar/endian.h>\n#include <sonar/import_walk.h>\n") != std::string::npos);
+    for (const char* line : {"extern const sl_schema_type x_Link_type;", "extern const sl_schema_type x_A_type;",
+                             "extern const sl_schema_type x_B_type;",
+                             "int x_Link_visit(const x_link* host, sl_schema_visit_fn fn, void* user);",
+                             "int x_A_visit(const x_a* host, sl_schema_visit_fn fn, void* user);"})
+        CHECK(output.header.find(line) != std::string::npos);
+    // B holds no ptr, so it has no visitor.
+    CHECK(output.header.find("x_B_visit") == std::string::npos);
+    CHECK(output.source.find("const sl_schema_type x_A_type = {\"A\", UINT64_C(24), 4u, sizeof(x_a), "
+                             "X_SCHEMA_ALIGNOF(x_a), x_A_from_host, x_A_visit_host};") != std::string::npos);
+    CHECK(output.source.find("const sl_schema_type x_B_type = {\"B\", UINT64_C(4), 4u, sizeof(x_b), "
+                             "X_SCHEMA_ALIGNOF(x_b), x_B_from_host, NULL};") != std::string::npos);
+    CHECK(output.source.find("int x_A_visit(const x_a* host, sl_schema_visit_fn fn, void* user) {") !=
+          std::string::npos);
+
+    // Without a target, a ptr is converted as before, and nothing of the walk is written.
+    REQUIRE(sonar::schema::parse("struct A size 8 type \"x_a\"\n"
+                                 "    ptr p 0\n"
+                                 "    ptr q 4 null\n"
+                                 "end\n",
+                                 schema, error));
+    const sonar::schema::Output plain = sonar::schema::generate(schema, "x", "x.h", {"x_types.h"});
+    for (const char* text_of_walk : {"import_walk", "sl_schema", "_visit", "x_A_type", "ALIGNOF"}) {
+        CHECK(plain.header.find(text_of_walk) == std::string::npos);
+        CHECK(plain.source.find(text_of_walk) == std::string::npos);
+    }
+}
+
+TEST_CASE("every schema without a target is written as before targets existed") {
+    // The SHA-1 of each output of sl-schema before targets, counts and order existed (sonarlib 94b0495), for each
+    // schema in the tests, with the arguments the build gives it, or a fault schema's that dwarf_check.py tests.
+    // A change to the generator that is meant to change the output updates these.
+    struct Golden {
+        const char* schema; // under tests/
+        const char* prefix;
+        const char* header; // the source includes it by this name
+        const char* include;
+        const char* source_sha1;
+        const char* header_sha1;
+        const char* describe_sha1;
+    };
+    const Golden goldens[] = {
+        {"package/package.schema", "pkg", "package.h", "package_schema.h", "b2b1d77e90b4498384012e3367adddc5939da43f",
+         "14546aa1f90a2d334645e61e48f89eb82bf044b5", "4aeddd951383a515a1978fbf8aa4a4b9e4cf5f98"},
+        {"unit/tools/schema_test.schema", "test", "schema_test.h", "schema_test.h",
+         "6a294038289a1b3d39afaa1d0fed991b0591e126", "80852edd7489e995047acd7ee3ed663461f666be",
+         "93afeaa24572aa973ff11db34cb901e3c756b69f"},
+        {"unit/tools/schema_check.schema", "check", "schema_check.h", "schema_check.h",
+         "01126851f3c49ba5e34df0412ac24c44536de25d", "14c9b86de786116a60594f952b24963be2a80ca4",
+         "7106f85a93501b7bf3abbd47bfafe682a0d9c78d"},
+        {"unit/tools/schema_nested.schema", "nested", "schema_nested.h", "schema_nested.hpp",
+         "bab3b68c092e444a2ebb93b817c9d951bde0ba43", "29ed634539f822a478af4d483a00f8f59f781651",
+         "bbc7c44b25df9c38a3b6b56e5e07ab7764d05a33"},
+        {"unit/tools/schema_faults/bit_width.schema", "fault", "fault_bit_width.h", "fault.h",
+         "aaa7c4cae95e821a9e36be50009ad4df2226421c", "64b0b927f64b5c24754a2c0b098519be1d869dd2",
+         "16e3b7be69e74db694bc12184ffeb51b8d47973f"},
+        {"unit/tools/schema_faults/count.schema", "fault", "fault_count.h", "fault.h",
+         "cdea952f52c9a3e36f77c16c52e467f402b7560d", "57500a1456d3e932f0692d4c0523021e27acee81",
+         "c32cd826d0f4be6495ad1c75e0cb41e6847c74ad"},
+        {"unit/tools/schema_faults/left_out.schema", "fault", "fault_left_out.h", "fault.h",
+         "7d8750f6ff58e3a45b8488971440eff1f2a6185e", "ee84539def536994e82ded80fae5331c36245adb",
+         "89dcd24f158cd6a47cabf15c72e24b6b72180fc0"},
+        {"unit/tools/schema_faults/none_same.schema", "fault", "fault_none_same.h", "fault.h",
+         "b2cefe5648e39af6886eb4cf0d29a53a79529b30", "42aa6b6bf20dd385ff16e82c23b603096f9b3086",
+         "725a2126e22c9ccf0b4b1b46c42b458ec9a591c0"},
+        {"unit/tools/schema_faults/order.schema", "fault", "fault_order.h", "fault.h",
+         "141b775d0afa08f98c33748a129bdb7f65ff7ff9", "698b105b1cceb9669894a8125e90b6501d9c09a5",
+         "54227b63172bdf5fff5fb5f6eafe5d356f24c6e1"},
+        {"unit/tools/schema_faults/signed.schema", "fault", "fault_signed.h", "fault.h",
+         "e7006bac64ee9d733fc9b09465f0791ca739f753", "9a5e2fc56c794aeba4d9b8411de9928ef1248ad2",
+         "803d981b9a9d6d4a97d81c7d540f76267f461a67"},
+        {"unit/tools/schema_faults/struct_type.schema", "fault", "fault_struct_type.h", "fault.h",
+         "9970490061aea60d1601b8d249a91d63fc43e8fe", "782b899c4bf8c16955298fd1be1d66c97b37e8b2",
+         "423c8fd8f8d9810a3a103b17dbb319483edbf0ee"},
+        {"unit/tools/schema_faults/unnamed_left_out.schema", "fault", "fault_unnamed_left_out.h", "fault.h",
+         "8e016af13f31c66b78b71fc9edd641306cccb252", "143b2c18413fac18446f3e5272e0f8ca20679f9e",
+         "c01eefc9d807bb65a2caeaab629648f84e91845d"},
+        {"unit/tools/schema_faults/width.schema", "fault", "fault_width.h", "fault.h",
+         "2036e975546152cc3ca7b3dd3fa870c2b6e6e2d8", "c7fc7e4c0dbf8e531e4c08443ae1687ffd363ea7",
+         "57911eb1f248bba1ba3b42e0c34f03049ca86936"},
+    };
+    const auto sha1 = [](const std::string& bytes) {
+        unsigned char digest[SL_SHA1_SIZE];
+        char text[2 * SL_SHA1_SIZE + 1];
+        sl_sha1(bytes.data(), bytes.size(), digest);
+        sl_sha1_hex(digest, text);
+        return std::string(text);
+    };
+    for (const Golden& g : goldens) {
+        sonar::schema::Schema schema;
+        sonar::schema::Error error;
+        REQUIRE(sonar::schema::parse(read_host_file(std::string(SL_TEST_TESTS_DIR) + "/" + g.schema), schema, error));
+        const sonar::schema::Output output = sonar::schema::generate(schema, g.prefix, g.header, {g.include});
+        // Each named for its schema, which a failure prints.
+        const std::string name = std::string(g.schema) + " ";
+        CHECK_EQ((name + sha1(output.source)).c_str(), (name + g.source_sha1).c_str());
+        CHECK_EQ((name + sha1(output.header)).c_str(), (name + g.header_sha1).c_str());
+        CHECK_EQ((name + sha1(sonar::schema::describe(schema))).c_str(), (name + g.describe_sha1).c_str());
     }
 }
 

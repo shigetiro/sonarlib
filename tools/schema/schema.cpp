@@ -27,13 +27,24 @@ const Builtin* find_builtin(std::string_view name) {
     return nullptr;
 }
 
+// SL_SCHEMA_MAX_LEVELS: a ptr's own target and up to three arrays of pointers before it.
+constexpr size_t max_levels = 4;
+
+uint64_t builtin_size(Type type) {
+    for (const Builtin& builtin : builtins) {
+        if (builtin.type == type)
+            return builtin.size;
+    }
+    return 0;
+}
+
 bool is_integer(Type type) { return type <= Type::s64; }
 bool signed_type(Type type) { return type == Type::s8 || type == Type::s16 || type == Type::s32 || type == Type::s64; }
 
-// The words that begin a line, which no structure may be named.
+// The words that begin a line, and `string`, a target, which no structure may be named.
 bool reserved(std::string_view name) {
     return find_builtin(name) || name == "bits" || name == "end" || name == "struct" || name == "union" ||
-           name == "case" || name == "else";
+           name == "case" || name == "else" || name == "string";
 }
 
 // Identifiers joined by '.'.
@@ -80,6 +91,33 @@ bool multiply(uint64_t a, uint64_t b, uint64_t& out) {
     if (a != 0 && b > UINT64_MAX / a)
         return false;
     out = a * b;
+    return true;
+}
+
+// A value of `size` bytes, or of a bits member `width` wide when not 0, as an until count reads it: whether `text`,
+// decimal or 0x hex with a leading '-' when negative, fits, and its bits sign-extended to 64 when signed.
+bool parse_value(std::string_view text, uint64_t size, uint32_t width, bool is_signed, uint64_t& out,
+                 std::string& why) {
+    const bool negative = !text.empty() && text.front() == '-';
+    if (negative)
+        text.remove_prefix(1);
+    uint64_t magnitude = 0;
+    if (!parse_number(text, magnitude)) {
+        why = "is not a number";
+        return false;
+    }
+    const uint32_t bits = width ? width : static_cast<uint32_t>(size * 8);
+    if (negative && !is_signed) {
+        why = "is negative, and its member is unsigned";
+        return false;
+    }
+    const uint64_t top = uint64_t{1} << (bits - 1); // the sign bit of a signed member
+    const uint64_t most = bits == 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
+    if ((is_signed && magnitude > (negative ? top : top - 1)) || (!is_signed && magnitude > most)) {
+        why = "is past its member's range";
+        return false;
+    }
+    out = negative ? 0 - magnitude : magnitude;
     return true;
 }
 
@@ -167,10 +205,15 @@ class Parser {
             line_ = current_.fields.back().line;
             return fail("union " + current_.fields.back().member + " has no end");
         }
-        if (!open_)
-            return true;
-        line_ = current_.line;
-        return fail("structure " + current_.name + " has no end");
+        if (open_) {
+            line_ = current_.line;
+            return fail("structure " + current_.name + " has no end");
+        }
+        for (Struct& s : out_.structs) {
+            if (!resolve(s.fields))
+                return false;
+        }
+        return true;
     }
 
   private:
@@ -181,11 +224,24 @@ class Parser {
     }
     bool malformed() { return fail("malformed line"); }
 
-    // struct <Name> size <n> type "<ctype>" [same]
+    // struct <Name> size <n> type "<ctype>" [same] [order be|le], the last two in either order
     bool structure() {
-        if ((tokens_.size() != 6 && (tokens_.size() != 7 || tokens_[6] != "same")) || tokens_[0] != "struct" ||
-            tokens_[2] != "size" || tokens_[4] != "type")
+        if (tokens_.size() < 6 || tokens_[0] != "struct" || tokens_[2] != "size" || tokens_[4] != "type")
             return malformed();
+        bool same = false;
+        bool ordered = false;
+        Order order = Order::big;
+        for (size_t i = 6; i < tokens_.size(); ++i) {
+            if (tokens_[i] == "same" && !same) {
+                same = true;
+            } else if (tokens_[i] == "order" && !ordered && i + 1 < tokens_.size() &&
+                       (tokens_[i + 1] == "be" || tokens_[i + 1] == "le")) {
+                ordered = true;
+                order = tokens_[++i] == "le" ? Order::little : Order::big;
+            } else {
+                return malformed();
+            }
+        }
         const std::string_view name = tokens_[1];
         const std::string_view type = tokens_[5];
         uint64_t size = 0;
@@ -194,8 +250,8 @@ class Parser {
             return malformed();
         if (find_struct(name))
             return fail("structure " + std::string(name) + " is named twice");
-        current_ = Struct{line_, std::string(name),  size, std::string(type.substr(1, type.size() - 2)),
-                          {},    tokens_.size() == 7};
+        current_ =
+            Struct{line_, std::string(name), size, std::string(type.substr(1, type.size() - 2)), {}, same, order};
         members_.clear();
         ranges_.clear();
         open_ = true;
@@ -295,20 +351,30 @@ class Parser {
         return true;
     }
 
-    // <type> <member>[<n>]... <offset> [<policy>]
+    // <type> <member>[<n>]... <offset> [<policy>] [-> <target> [<count>]]...
     bool field() {
-        if (tokens_.size() != 3 && tokens_.size() != 4)
+        const size_t words = static_cast<size_t>(std::find(tokens_.begin(), tokens_.end(), "->") - tokens_.begin());
+        if (words != 3 && words != 4)
             return malformed();
         Field f;
         f.line = line_;
         uint64_t element = 0;
         if (!parse_member(tokens_[1], f.member, f.counts) || !parse_number(tokens_[2], f.offset))
             return malformed();
-        if (tokens_.size() == 4 && tokens_[3] != "bytes" && tokens_[3] != "offset" && tokens_[3] != "null")
+        if (words == 4 && tokens_[3] != "bytes" && tokens_[3] != "offset" && tokens_[3] != "null")
             return malformed();
         if (!find_type(tokens_[0], f.type, f.structure, element))
             return false;
-        if (tokens_.size() == 4) {
+        f.member = path(std::move(f.member)); // its path from the structure, which a count's errors name
+        if (words < tokens_.size()) {
+            if (f.type != Type::ptr)
+                return fail("only a ptr has a target, not " + std::string(tokens_[0]));
+            if (words == 4 && tokens_[3] == "null")
+                return fail("a null ptr has no target: the game sets it");
+            if (!targets(f, words))
+                return false;
+        }
+        if (words == 4) {
             const std::string_view policy = tokens_[3];
             if (policy == "bytes" && (f.type == Type::u8 || f.type == Type::s8) && !f.counts.empty())
                 f.policy = Policy::bytes;
@@ -322,7 +388,6 @@ class Parser {
         } else if (f.type == Type::ptr) {
             f.policy = Policy::offset;
         }
-        f.member = path(std::move(f.member));
         if (!name_member(f.member))
             return false;
         uint64_t bytes = element;
@@ -333,6 +398,233 @@ class Parser {
         }
         const std::string label = "member " + f.member;
         return place(std::move(f), bytes, label);
+    }
+
+    // The levels of a ptr's target from tokens_[at], each `-> <target> [<count>]`, the count's words in brackets.
+    bool targets(Field& f, size_t at) {
+        while (at < tokens_.size()) {
+            if (tokens_[at] != "->" || at + 1 == tokens_.size())
+                return malformed();
+            if (!f.targets.empty() && f.targets.back().kind != TargetKind::ptr)
+                return fail("a further -> follows only a ptr target, not " + f.targets.back().name);
+            Target t;
+            t.name = std::string(tokens_[at + 1]);
+            at += 2;
+            if (!valid_identifier(t.name))
+                return malformed();
+            if (t.name == "string") {
+                t.kind = TargetKind::string;
+            } else if (t.name == "ptr") {
+                t.kind = TargetKind::ptr;
+            } else if (const Builtin* builtin = find_builtin(t.name)) {
+                t.kind = TargetKind::scalar;
+                t.scalar = builtin->type;
+            } else {
+                t.kind = TargetKind::structure; // resolved after the last line, so it may come later or be this one
+            }
+            if (at < tokens_.size() && tokens_[at].front() == '[') {
+                std::vector<std::string_view> words;
+                for (bool first = true;; first = false) {
+                    if (at == tokens_.size())
+                        return malformed();
+                    std::string_view word = tokens_[at++];
+                    if (first)
+                        word.remove_prefix(1);
+                    const bool last = !word.empty() && word.back() == ']';
+                    if (last)
+                        word.remove_suffix(1);
+                    if (!word.empty())
+                        words.push_back(word);
+                    if (last)
+                        break;
+                }
+                if (!count(f, t, words))
+                    return false;
+            }
+            f.targets.push_back(std::move(t));
+            if (f.targets.size() > max_levels)
+                return fail("a ptr's targets go " + std::to_string(max_levels) + " levels deep at most");
+        }
+        if (f.targets.back().kind == TargetKind::ptr)
+            return fail("a ptr target needs a further -> for what its pointers point to");
+        return true;
+    }
+
+    // A target's count from the words in its brackets: <n>, by <path>, until [<path>] == <value>, extent or
+    // call <name>.
+    bool count(const Field& f, Target& t, const std::vector<std::string_view>& words) {
+        if (t.kind == TargetKind::string)
+            return fail("a string's count is its NUL, so it takes none");
+        if (words.size() == 1 && words[0] == "extent") {
+            t.count = CountKind::extent;
+            return true;
+        }
+        if (words.size() == 1) {
+            if (!parse_number(words[0], t.value) || t.value == 0)
+                return malformed();
+            return true;
+        }
+        if (words.size() == 2 && words[0] == "call") {
+            if (!valid_identifier(words[1]))
+                return malformed();
+            t.count = CountKind::call;
+            t.call = std::string(words[1]);
+            return true;
+        }
+        if (words.size() == 2 && words[0] == "by") {
+            if (!valid_path(words[1]))
+                return malformed();
+            t.count = CountKind::by;
+            t.by = std::string(words[1]);
+            std::string why;
+            if (!find_count_by(t.by, t.by_signed, why))
+                return fail("member " + f.member + "'s count by " + t.by + " " + why);
+            return true;
+        }
+        const bool named = words.size() == 4;
+        if ((words.size() != 3 && !named) || words[0] != "until" || words[named ? 2 : 1] != "==")
+            return malformed();
+        t.count = CountKind::until;
+        t.until.text = std::string(words[named ? 3 : 2]);
+        if (named) {
+            if (!valid_path(words[1]))
+                return malformed();
+            t.until.path = std::string(words[1]);
+            if (t.kind != TargetKind::structure)
+                return fail("until " + t.until.path + " names a member, which a " + t.name +
+                            " target has not: it takes until == VALUE");
+            return true; // resolved with the structure, after the last line
+        }
+        if (t.kind == TargetKind::structure)
+            return fail("until on structure " + t.name + " names its member: until PATH == VALUE");
+        t.until.order = current_.order; // a scalar target's elements and an array's pointers are in the holder's
+        if (t.kind == TargetKind::ptr) {
+            t.until.size = 4;
+            t.until.is_pointer = true;
+        } else if (is_integer(t.scalar)) {
+            t.until.size = find_builtin(t.name)->size;
+            t.until.is_signed = signed_type(t.scalar);
+        } else {
+            return fail("until compares an integer, and " + t.name + " is not one");
+        }
+        return until_value(t.until, t.name);
+    }
+
+    // An until count's value against its member `what`, once the member is resolved: a ptr's is 0.
+    bool until_value(Until& u, const std::string& what) {
+        std::string why;
+        if (u.is_pointer && u.text != "0")
+            return fail("until value " + u.text + " of " + what + " is not 0: a ptr ends a count as NULL");
+        if (!parse_value(u.text, u.size, u.width, u.is_signed, u.value, why))
+            return fail("until value " + u.text + " of " + what + " " + why);
+        return true;
+    }
+
+    // A by count's member among the lines above: outside a union, and inside the open union, the lines above in
+    // its case or else.
+    bool find_count_by(std::string_view by, bool& is_signed, std::string& why) const {
+        if (find_by(current_.fields, by, is_signed, why))
+            return true;
+        if (!why.empty())
+            return false;
+        if (union_open_) {
+            const Field& u = current_.fields.back();
+            if (find_by(u.has_else ? u.otherwise : u.cases.back().fields, by, is_signed, why))
+                return true;
+            if (!why.empty())
+                return false;
+        }
+        why = "is not a member that a line above it converts";
+        return false;
+    }
+
+    // After the last line: each structure target's structure, which may be declared after the line or be the
+    // structure itself, and each until count's member in it.
+    bool resolve(std::vector<Field>& fields) {
+        for (Field& f : fields) {
+            for (Case& c : f.cases) {
+                if (!resolve(c.fields))
+                    return false;
+            }
+            if (!resolve(f.otherwise))
+                return false;
+            line_ = f.line;
+            for (Target& t : f.targets) {
+                if (t.kind != TargetKind::structure)
+                    continue;
+                if (!find_struct(t.name, &t.structure))
+                    return fail("target " + t.name + " is not a structure, a scalar type, string or ptr");
+                if (t.count != CountKind::until)
+                    continue;
+                const Struct& target = out_.structs[t.structure];
+                std::string why;
+                if (!find_until(target, t.until.path, 0, t.until, why))
+                    return fail("until " + t.until.path + " " +
+                                (why.empty() ? "is not a member of structure " + target.name : why));
+                if (!until_value(t.until, target.name + "." + t.until.path))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    // Finds an until count's member `path` in structure `s`, whose element starts `base` bytes into the target's:
+    // an integer or ptr field or a bits member, outside a union and an array, through structure fields. Fills `u`'s
+    // place, or `why` when it is found but is not one; leaves `why` empty when it is not found.
+    bool find_until(const Struct& s, std::string_view path, uint64_t base, Until& u, std::string& why) const {
+        const auto under = [&](const std::string& member) {
+            return path.size() > member.size() && path.substr(0, member.size()) == member && path[member.size()] == '.';
+        };
+        for (const Field& f : s.fields) {
+            if (f.kind == Kind::bits) {
+                uint32_t shift = static_cast<uint32_t>(builtin_size(f.type) * 8);
+                for (const Bits& b : f.bits) {
+                    shift -= b.width;
+                    if (b.member == path) {
+                        u.offset = base + f.offset;
+                        u.size = builtin_size(f.type);
+                        u.order = s.order;
+                        u.is_signed = b.is_signed;
+                        u.shift = shift;
+                        u.width = b.width;
+                        return true;
+                    }
+                }
+                continue;
+            }
+            if (f.kind == Kind::union_) {
+                if (path == f.member || under(f.member)) {
+                    why = "is in union " + f.member + ": an until member lies outside a union";
+                    return false;
+                }
+                continue;
+            }
+            if (f.member == path) {
+                if (!f.counts.empty())
+                    why = "is an array";
+                else if (f.type == Type::structure)
+                    why = "is a structure";
+                else if (f.type != Type::ptr && !is_integer(f.type))
+                    why = "is not an integer";
+                else {
+                    u.offset = base + f.offset;
+                    u.size = builtin_size(f.type);
+                    u.order = s.order;
+                    u.is_signed = signed_type(f.type);
+                    u.is_pointer = f.type == Type::ptr;
+                    return true;
+                }
+                return false;
+            }
+            if (f.type == Type::structure && under(f.member)) {
+                if (!f.counts.empty()) {
+                    why = "is in an array of structures";
+                    return false;
+                }
+                return find_until(out_.structs[f.structure], path.substr(f.member.size() + 1), base + f.offset, u, why);
+            }
+        }
+        return false;
     }
 
     // bits <type> <offset> { <member>:<width>[s] ... }
@@ -379,7 +671,8 @@ class Parser {
     }
 
     // Finds `by` among the members that `fields` convert outside a union: an integer field or bits member, or a
-    // member of a structure field through its structure's schema. Fills `is_signed`, or `why` when it is not one.
+    // member of a structure field through its structure's schema. Fills `is_signed`, or `why` when it is found but is
+    // not one; leaves `why` empty when it is not found.
     bool find_by(const std::vector<Field>& fields, std::string_view by, bool& is_signed, std::string& why) const {
         for (const Field& f : fields) {
             if (f.kind == Kind::bits) {
@@ -417,8 +710,7 @@ class Parser {
                 return find_by(out_.structs[f.structure].fields, by.substr(f.member.size() + 1), is_signed, why);
             }
         }
-        why = "is not a member that a line above the union converts";
-        return false;
+        return false; // not found, `why` left empty
     }
 
     // union <member> <offset> <size> by <member>
@@ -438,7 +730,8 @@ class Parser {
         f.by = std::string(tokens_[5]);
         std::string why;
         if (!find_by(current_.fields, f.by, f.by_signed, why))
-            return fail("union " + f.member + "'s member " + f.by + " " + why);
+            return fail("union " + f.member + "'s member " + f.by + " " +
+                        (why.empty() ? "is not a member that a line above the union converts" : why));
         if (!name_member(f.member))
             return false;
         const uint64_t bytes = f.size;
@@ -524,27 +817,37 @@ class Parser {
 
 // Code writing helpers.
 
-const char* load(Type type) {
+// The load of a scalar wider than a byte in the structure's order.
+const char* load(Type type, Order order) {
+    const bool le = order == Order::little;
     switch (type) {
     case Type::u16:
-    case Type::s16: return "sl_load_be16";
+    case Type::s16: return le ? "sl_load_le16" : "sl_load_be16";
     case Type::u32:
     case Type::s32:
-    case Type::ptr: return "sl_load_be32";
+    case Type::ptr: return le ? "sl_load_le32" : "sl_load_be32";
     case Type::u64:
-    case Type::s64: return "sl_load_be64";
-    case Type::f32: return "sl_load_be_f32";
-    case Type::f64: return "sl_load_be_f64";
+    case Type::s64: return le ? "sl_load_le64" : "sl_load_be64";
+    case Type::f32: return le ? "sl_load_le_f32" : "sl_load_be_f32";
+    case Type::f64: return le ? "sl_load_le_f64" : "sl_load_be_f64";
     default: return "";
     }
 }
 
-uint64_t builtin_size(Type type) {
-    for (const Builtin& builtin : builtins) {
-        if (builtin.type == type)
-            return builtin.size;
+// The start of a store's name in the structure's order: "sl_store_be", then "32" or "_f32".
+const char* store(Order order) { return order == Order::little ? "sl_store_le" : "sl_store_be"; }
+
+// Whether a ptr line of `fields` names a target, in a union's cases and else too.
+bool targeted(const std::vector<Field>& fields) {
+    for (const Field& f : fields) {
+        if (!f.targets.empty() || targeted(f.otherwise))
+            return true;
+        for (const Case& c : f.cases) {
+            if (targeted(c.fields))
+                return true;
+        }
     }
-    return 0;
+    return false;
 }
 
 std::string upper(const std::string& text) {
@@ -565,7 +868,9 @@ std::string hex(uint64_t value) {
 class Writer {
   public:
     Writer(const Schema& schema, const std::string& prefix)
-        : schema_(schema), prefix_(prefix), macro_(upper(prefix) + "_SCHEMA_") {}
+        : schema_(schema), prefix_(prefix), macro_(upper(prefix) + "_SCHEMA_"),
+          walks_(std::any_of(schema.structs.begin(), schema.structs.end(),
+                             [](const Struct& s) { return targeted(s.fields); })) {}
 
     std::string header(const std::string& guard, const std::vector<std::string>& includes) {
         out_.clear();
@@ -576,6 +881,8 @@ class Writer {
         for (const std::string& include : includes)
             put("#include \"" + include + "\"");
         put("#include <sonar/endian.h>");
+        if (walks_)
+            put("#include <sonar/import_walk.h>");
         put("");
         for (const Struct& s : schema_.structs)
             put("#define " + upper(prefix_) + "_" + upper(s.name) + "_CONSOLE_SIZE " + std::to_string(s.size));
@@ -586,6 +893,11 @@ class Writer {
             put("void " + function(s, "from") + "(" + s.type + "* dst, const void* src);");
             put("int " + function(s, "to") + "(void* dst, const " + s.type + "* src);");
             put("int " + function(s, "update") + "(void* dst, const " + s.type + "* src);");
+            if (!walks_)
+                continue;
+            put("extern const sl_schema_type " + name(s, "type") + ";");
+            if (has_ptr(s.fields))
+                put("int " + name(s, "visit") + "(const " + s.type + "* host, sl_schema_visit_fn fn, void* user);");
         }
         put("");
         put("SL_EXTERN_C_END");
@@ -611,6 +923,8 @@ class Writer {
         put("#define " + macro_ + "TO_POINTER(member) reinterpret_cast<std::remove_reference_t<decltype(member)>>");
         put("#define " + macro_ + "TO_BITS(member) " + macro_ + "TO(member)");
         put("#define " + macro_ + "ASSERT(condition, message) static_assert(condition, message)");
+        if (walks_)
+            put("#define " + macro_ + "ALIGNOF(type) alignof(type)");
         put("#else");
         put("#if defined(__GNUC__) || defined(__clang__)");
         put("#define " + macro_ + "TO(member) (__typeof__(member))");
@@ -620,6 +934,8 @@ class Writer {
         put("#define " + macro_ + "TO_POINTER(member) " + macro_ + "TO(member)");
         put("#define " + macro_ + "TO_BITS(member)");
         put("#define " + macro_ + "ASSERT(condition, message) _Static_assert(condition, message)");
+        if (walks_)
+            put("#define " + macro_ + "ALIGNOF(type) _Alignof(type)");
         put("#endif");
         put("");
         put("/* Every bits value is masked, or sign-extended, into its member's range, so bits members may be C");
@@ -639,6 +955,10 @@ class Writer {
             to_console(s);
             put("");
             update_console(s);
+            if (walks_) {
+                put("");
+                walk(s);
+            }
         }
         put("");
         put("#if defined(__GNUC__) || defined(__clang__)");
@@ -653,6 +973,7 @@ class Writer {
     std::string function(const Struct& s, const char* direction) const {
         return prefix_ + "_" + s.name + "_" + direction + "_console";
     }
+    std::string name(const Struct& s, const std::string& what) const { return prefix_ + "_" + s.name + "_" + what; }
 
     void put(const std::string& line) {
         out_ += line;
@@ -782,6 +1103,7 @@ class Writer {
     }
 
     void from_console(const Struct& s) {
+        order_ = s.order;
         put("void " + function(s, "from") + "(" + s.type + "* dst, const void* src) {");
         assertions(s, s.fields);
         if (s.same) {
@@ -828,8 +1150,8 @@ class Writer {
                 at + ");");
             break;
         case Type::ptr:
-            put(e.indent + e.member + " = " + macro_ + "TO_POINTER(" + e.member + ")((uintptr_t)" + load(f.type) + "(" +
-                at + "));");
+            put(e.indent + e.member + " = " + macro_ + "TO_POINTER(" + e.member + ")((uintptr_t)" +
+                load(f.type, order_) + "(" + at + "));");
             break;
         case Type::u8: put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")(s[" + e.offset + "]);"); break;
         case Type::s8:
@@ -839,12 +1161,13 @@ class Writer {
         case Type::s32:
         case Type::s64: {
             const std::string bits = std::to_string(builtin_size(f.type) * 8);
-            put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")((int" + bits + "_t)" + load(f.type) + "(" +
-                at + "));");
+            put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")((int" + bits + "_t)" +
+                load(f.type, order_) + "(" + at + "));");
             break;
         }
         default:
-            put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")(" + load(f.type) + "(" + at + "));");
+            put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")(" + load(f.type, order_) + "(" + at +
+                "));");
             break;
         }
         close_loops(f, indent);
@@ -924,7 +1247,7 @@ class Writer {
         if (builtin_size(f.type) == 1)
             read = "s[" + std::to_string(f.offset) + "]";
         else
-            read = std::string(load(f.type)) + "(" + at + ")";
+            read = std::string(load(f.type, order_)) + "(" + at + ")";
         put(indent + "{");
         put(indent + "    const " + bits_type(f) + " bits = " + read + ";");
         uint64_t shift = builtin_size(f.type) * 8;
@@ -952,6 +1275,7 @@ class Writer {
     }
 
     void update_console(const Struct& s) {
+        order_ = s.order;
         put("int " + function(s, "update") + "(void* dst, const " + s.type + "* src) {");
         const bool writes = reads(s.fields);
         if (writes)
@@ -998,15 +1322,15 @@ class Writer {
         case Type::ptr:
             put(e.indent + "if ((uint64_t)(uintptr_t)" + e.member + " > 0xffffffffu)");
             put(e.indent + "    return 0;");
-            put(e.indent + "sl_store_be32(" + at + ", (uint32_t)(uintptr_t)" + e.member + ");");
+            put(e.indent + store(order_) + "32(" + at + ", (uint32_t)(uintptr_t)" + e.member + ");");
             break;
         case Type::u8:
         case Type::s8: put(e.indent + "d[" + e.offset + "] = (unsigned char)" + e.member + ";"); break;
-        case Type::f32: put(e.indent + "sl_store_be_f32(" + at + ", (float)" + e.member + ");"); break;
-        case Type::f64: put(e.indent + "sl_store_be_f64(" + at + ", (double)" + e.member + ");"); break;
+        case Type::f32: put(e.indent + store(order_) + "_f32(" + at + ", (float)" + e.member + ");"); break;
+        case Type::f64: put(e.indent + store(order_) + "_f64(" + at + ", (double)" + e.member + ");"); break;
         default: {
             const std::string bits = std::to_string(builtin_size(f.type) * 8);
-            put(e.indent + "sl_store_be" + bits + "(" + at + ", (uint" + bits + "_t)" + e.member + ");");
+            put(e.indent + store(order_) + bits + "(" + at + ", (uint" + bits + "_t)" + e.member + ");");
             break;
         }
         }
@@ -1031,7 +1355,7 @@ class Writer {
             put(indent + "    " + type + " bits = 0;");
         } else {
             const std::string read =
-                width == 8 ? "d[" + offset + "]" : "sl_load_be" + std::to_string(width) + "(" + at + ")";
+                width == 8 ? "d[" + offset + "]" : std::string(load(f.type, order_)) + "(" + at + ")";
             put(indent + "    " + type + " bits = " + read + " & " + constant(f, keep) + ";");
         }
         shift = width;
@@ -1044,16 +1368,228 @@ class Writer {
         }
         switch (width) {
         case 8: put(indent + "    d[" + offset + "] = (unsigned char)bits;"); break;
-        case 16: put(indent + "    sl_store_be16(" + at + ", (uint16_t)bits);"); break;
-        case 32: put(indent + "    sl_store_be32(" + at + ", bits);"); break;
-        default: put(indent + "    sl_store_be64(" + at + ", bits);"); break;
+        case 16: put(indent + "    " + store(order_) + "16(" + at + ", (uint16_t)bits);"); break;
+        case 32: put(indent + "    " + store(order_) + "32(" + at + ", bits);"); break;
+        default: put(indent + "    " + store(order_) + "64(" + at + ", bits);"); break;
         }
+        put(indent + "}");
+    }
+
+    // ---- The walk's type descriptions and visitors, for a schema with a target ----
+
+    // Whether a structure's lines hold a ptr, through its structure fields and its unions' cases and else too.
+    bool has_ptr(const std::vector<Field>& fields) const {
+        for (const Field& f : fields) {
+            if (f.kind == Kind::field && f.type == Type::ptr)
+                return true;
+            if (f.kind == Kind::field && f.type == Type::structure && has_ptr(schema_.structs[f.structure].fields))
+                return true;
+            if (f.kind == Kind::union_ && has_ptr(f.otherwise))
+                return true;
+            for (const Case& c : f.cases) {
+                if (has_ptr(c.fields))
+                    return true;
+            }
+        }
+        return false;
+    }
+    // Whether the lines themselves hold a ptr, in their unions' cases and else too, not through structure fields.
+    static bool direct_ptr(const std::vector<Field>& fields) {
+        for (const Field& f : fields) {
+            if (f.kind == Kind::field && f.type == Type::ptr)
+                return true;
+            if (direct_ptr(f.otherwise))
+                return true;
+            for (const Case& c : f.cases) {
+                if (direct_ptr(c.fields))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // The largest natural console alignment of the lines' elements: a scalar's size, a ptr's 4, a structure's own,
+    // a bits field's container's, a union's lines'.
+    uint32_t console_align(const std::vector<Field>& fields) const {
+        uint32_t align = 1;
+        for (const Field& f : fields) {
+            uint32_t a = 1;
+            if (f.kind == Kind::union_) {
+                a = console_align(f.otherwise);
+                for (const Case& c : f.cases)
+                    a = std::max(a, console_align(c.fields));
+            } else if (f.type == Type::structure) {
+                a = console_align(schema_.structs[f.structure].fields);
+            } else {
+                a = static_cast<uint32_t>(builtin_size(f.type));
+            }
+            align = std::max(align, a);
+        }
+        return align;
+    }
+
+    static const char* order_name(Order order) {
+        return order == Order::little ? "SL_SCHEMA_ORDER_LITTLE" : "SL_SCHEMA_ORDER_BIG";
+    }
+
+    // A structure's walk support: its ptrs' targets, its visitor, and its type description.
+    void walk(const Struct& s) {
+        order_ = s.order;
+        target_arrays(s, s.fields);
+        const bool ptrs = has_ptr(s.fields);
+        if (ptrs) {
+            put("static int " + name(s, "visit_in") + "(const " + s.type +
+                "* h, const unsigned char* root, uint64_t at, sl_schema_visit_fn fn, void* user) {");
+            if (direct_ptr(s.fields))
+                put("    sl_schema_ptr p;");
+            if (targeted(s.fields))
+                put("    uint64_t counts[SL_SCHEMA_MAX_LEVELS];");
+            visit_fields(s, s.fields, "    ");
+            put("    return 1;");
+            put("}");
+            put("");
+            put("int " + name(s, "visit") + "(const " + s.type + "* host, sl_schema_visit_fn fn, void* user) {");
+            put("    return " + name(s, "visit_in") + "(host, (const unsigned char*)host, 0, fn, user);");
+            put("}");
+            put("");
+        }
+        put("static void " + name(s, "from_host") + "(void* host, const void* console) {");
+        put("    " + function(s, "from") + "((" + s.type + "*)host, console);");
+        put("}");
+        if (ptrs) {
+            put("");
+            put("static int " + name(s, "visit_host") + "(const void* host, sl_schema_visit_fn fn, void* user) {");
+            put("    return " + name(s, "visit") + "((const " + s.type + "*)host, fn, user);");
+            put("}");
+        }
+        put("");
+        put("const sl_schema_type " + name(s, "type") + " = {\"" + s.name + "\", UINT64_C(" + std::to_string(s.size) +
+            "), " + std::to_string(console_align(s.fields)) + "u, sizeof(" + s.type + "), " + macro_ + "ALIGNOF(" +
+            s.type + "), " + name(s, "from_host") + ", " + (ptrs ? name(s, "visit_host") : "NULL") + "};");
+    }
+
+    // Each ptr line's target levels, an array named for its line, each level's `next` the one after it.
+    void target_arrays(const Struct& s, const std::vector<Field>& fields) {
+        for (const Field& f : fields) {
+            for (const Case& c : f.cases)
+                target_arrays(s, c.fields);
+            target_arrays(s, f.otherwise);
+            if (f.targets.empty())
+                continue;
+            const std::string array = name(s, "targets_" + std::to_string(f.line));
+            put("static const sl_schema_target " + array + "[" + std::to_string(f.targets.size()) + "] = {");
+            for (size_t i = 0; i < f.targets.size(); ++i) {
+                const Target& t = f.targets[i];
+                static const char* const kinds[] = {"SL_SCHEMA_TARGET_STRUCT", "SL_SCHEMA_TARGET_SCALAR",
+                                                    "SL_SCHEMA_TARGET_STRING", "SL_SCHEMA_TARGET_PTR"};
+                static const char* const counts[] = {"SL_SCHEMA_COUNT_CONSTANT", "SL_SCHEMA_COUNT_BY",
+                                                     "SL_SCHEMA_COUNT_UNTIL", "SL_SCHEMA_COUNT_EXTENT",
+                                                     "SL_SCHEMA_COUNT_CALL"};
+                const Until& u = t.until;
+                const std::string type =
+                    t.kind == TargetKind::structure ? "&" + name(schema_.structs[t.structure], "type") : "NULL";
+                const std::string scalar = "SL_SCHEMA_SCALAR_" + upper(t.kind == TargetKind::scalar ? t.name : "u8");
+                put("    {" + std::string(kinds[static_cast<size_t>(t.kind)]) + ", " + type + ", " + scalar + ", " +
+                    order_name(order_) + ",");
+                put("     {" + std::string(counts[static_cast<size_t>(t.count)]) + ", UINT64_C(" +
+                    std::to_string(t.count == CountKind::constant ? t.value : 0) + "),");
+                put("      {UINT64_C(" + std::to_string(u.offset) + "), " + std::to_string(u.size) + ", " +
+                    std::to_string(static_cast<unsigned>(u.order)) + ", " + std::to_string(u.is_signed ? 1 : 0) + ", " +
+                    std::to_string(u.is_pointer ? 1 : 0) + ", " + std::to_string(u.shift) + ", " +
+                    std::to_string(u.width) + ", UINT64_C(" + hex(u.value) + ")},");
+                put("      " + (t.call.empty() ? std::string("NULL") : "\"" + t.call + "\"") + "},");
+                put("     " + (i + 1 < f.targets.size() ? "&" + array + "[" + std::to_string(i + 1) + "]" : "NULL") +
+                    "},");
+            }
+            put("};");
+            put("");
+        }
+    }
+
+    // The visitor's lines: each ptr reported, each structure field with a ptr visited at its offset, each union
+    // by the case its member chose.
+    void visit_fields(const Struct& s, const std::vector<Field>& fields, const std::string& indent) {
+        for (const Field& f : fields) {
+            if (f.kind == Kind::union_) {
+                union_visit(s, f, indent);
+            } else if (f.kind == Kind::field && f.type == Type::ptr) {
+                visit_ptr(s, f, indent);
+            } else if (f.kind == Kind::field && f.type == Type::structure &&
+                       has_ptr(schema_.structs[f.structure].fields)) {
+                const Struct& sub = schema_.structs[f.structure];
+                const Element e = open_loops(f, sub.size, "h->", indent);
+                put(e.indent + "if (!" + name(sub, "visit_in") + "(&" + e.member + ", root, at + " + e.offset +
+                    ", fn, user))");
+                put(e.indent + "    return 0;");
+                close_loops(f, indent);
+            }
+        }
+    }
+
+    void visit_ptr(const Struct& s, const Field& f, const std::string& indent) {
+        const bool target = !f.targets.empty();
+        put(indent + "p.name = \"" + s.name + "." + f.member + "\";");
+        put(indent + "p.policy = " + (f.policy == Policy::null ? "SL_SCHEMA_POLICY_NULL" : "SL_SCHEMA_POLICY_OFFSET") +
+            ";");
+        put(indent + "p.order = " + order_name(order_) + ";");
+        put(indent + "p.target = " +
+            (target ? "&" + name(s, "targets_" + std::to_string(f.line)) + "[0]" : std::string("NULL")) + ";");
+        put(indent + "p.counts = " + (target ? "counts" : "NULL") + ";");
+        for (size_t i = 0; i < f.targets.size(); ++i) {
+            const Target& t = f.targets[i];
+            std::string count = "0";
+            if (t.count == CountKind::constant)
+                count = "UINT64_C(" + std::to_string(t.value) + ")";
+            else if (t.count == CountKind::by)
+                count = "(uint64_t)h->" + t.by;
+            put(indent + "counts[" + std::to_string(i) + "] = " + count + ";");
+        }
+        const Element e = open_loops(f, 4, "h->", indent);
+        put(e.indent + "p.console_offset = at + " + e.offset + ";");
+        put(e.indent + "p.host_offset = (size_t)((const unsigned char*)&" + e.member + " - root);");
+        put(e.indent + "if (!fn(user, &p))");
+        put(e.indent + "    return 0;");
+        close_loops(f, indent);
+    }
+
+    // A union's ptrs: those of the case its member chose, or of its else. A value no case names, in a union with
+    // no else, copies the union's bytes, and its ptrs are no line's.
+    void union_visit(const Struct& s, const Field& u, const std::string& indent) {
+        bool any = has_ptr(u.otherwise);
+        for (const Case& c : u.cases)
+            any = any || has_ptr(c.fields);
+        if (!any)
+            return;
+        if (u.cases.empty()) {
+            visit_fields(s, u.otherwise, indent);
+            return;
+        }
+        const std::string type = u.by_signed ? "int64_t" : "uint64_t";
+        put(indent + "{");
+        put(indent + "    const " + type + " by = (" + type + ")h->" + u.by + ";");
+        for (size_t i = 0; i < u.cases.size(); ++i) {
+            std::string condition;
+            for (const uint64_t value : u.cases[i].values) {
+                if (!condition.empty())
+                    condition += " || ";
+                condition += "by == " + literal(value, u.by_signed);
+            }
+            put(indent + (i == 0 ? "    if (" : "    } else if (") + condition + ") {");
+            visit_fields(s, u.cases[i].fields, indent + "        ");
+        }
+        if (has_ptr(u.otherwise)) {
+            put(indent + "    } else {");
+            visit_fields(s, u.otherwise, indent + "        ");
+        }
+        put(indent + "    }");
         put(indent + "}");
     }
 
     const Schema& schema_;
     const std::string& prefix_;
     const std::string macro_;
+    const bool walks_;         // a ptr names a target: the type descriptions and visitors are written too
+    Order order_ = Order::big; // the order of the structure being written
     std::string out_;
 };
 
@@ -1079,6 +1615,30 @@ const char* policy_name(Policy policy) {
 // A union's case value, signed when its `by` is.
 std::string case_value(uint64_t value, bool is_signed) {
     return is_signed ? std::to_string(static_cast<int64_t>(value)) : std::to_string(value);
+}
+
+// A ptr's targets as a line writes them, after its first `->`: "Item [by count] -> ...", a count of 1 left out.
+std::string target_text(const Field& f) {
+    std::string out;
+    for (const Target& t : f.targets) {
+        if (!out.empty())
+            out += " -> ";
+        out += t.name;
+        switch (t.count) {
+        case CountKind::constant:
+            if (t.value != 1)
+                out += " [" + std::to_string(t.value) + "]";
+            break;
+        case CountKind::by: out += " [by " + t.by + "]"; break;
+        case CountKind::until:
+            out += " [until " + (t.until.path.empty() ? "" : t.until.path + " ") +
+                   "== " + case_value(t.until.value, t.until.is_signed) + "]";
+            break;
+        case CountKind::extent: out += " [extent]"; break;
+        case CountKind::call: out += " [call " + t.call + "]"; break;
+        }
+    }
+    return out;
 }
 
 void describe_fields(const Schema& schema, const std::vector<Field>& fields, const std::string& indent,
@@ -1117,6 +1677,8 @@ void describe_fields(const Schema& schema, const std::vector<Field>& fields, con
             out += (i ? "," : " counts ") + std::to_string(f.counts[i]);
         if (f.policy != Policy::none)
             out += " policy " + std::string(policy_name(f.policy));
+        if (!f.targets.empty())
+            out += " target \"" + target_text(f) + "\"";
         out += "\n";
     }
 }
@@ -1127,7 +1689,7 @@ std::string describe(const Schema& schema) {
     std::string out;
     for (const Struct& s : schema.structs) {
         out += "struct " + s.name + " line " + std::to_string(s.line) + " size " + std::to_string(s.size) + " type \"" +
-               s.type + "\"" + (s.same ? " same" : "") + "\n";
+               s.type + "\"" + (s.same ? " same" : "") + (s.order == Order::little ? " order le" : "") + "\n";
         describe_fields(schema, s.fields, "    ", out);
     }
     return out;

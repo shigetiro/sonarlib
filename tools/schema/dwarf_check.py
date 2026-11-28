@@ -64,7 +64,7 @@ class Struct:
         self.name = words[1]
         self.number = int(words[3])
         self.ctype = words[7]
-        self.same = words[8:] == ["same"]
+        self.same = "same" in words[8:]  # then perhaps "order le", which the layout does not change
         self.lines = []
 
 

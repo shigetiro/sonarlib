@@ -73,7 +73,8 @@ static inline uint64_t sl_load_le64(const void* p) {
 
 /** @name Unaligned float loads */
 /** @{ */
-/** The float or double at `p`, any alignment, stored in console (big-endian) order. Any thread. */
+/** The float or double at `p`, any alignment, stored in console (big-endian) order, or for `le` in the host's,
+    little-endian. Any thread. */
 static inline float sl_load_be_f32(const void* p) {
     uint32_t v = sl_load_be32(p);
     float f;
@@ -82,6 +83,18 @@ static inline float sl_load_be_f32(const void* p) {
 }
 static inline double sl_load_be_f64(const void* p) {
     uint64_t v = sl_load_be64(p);
+    double d;
+    memcpy(&d, &v, 8);
+    return d;
+}
+static inline float sl_load_le_f32(const void* p) {
+    uint32_t v = sl_load_le32(p);
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+static inline double sl_load_le_f64(const void* p) {
+    uint64_t v = sl_load_le64(p);
     double d;
     memcpy(&d, &v, 8);
     return d;
@@ -111,7 +124,8 @@ static inline void sl_store_le64(void* p, uint64_t v) { memcpy(p, &v, 8); }
 
 /** @name Unaligned float stores */
 /** @{ */
-/** Writes a float or double at `p`, any alignment, in console (big-endian) order. Any thread. */
+/** Writes a float or double at `p`, any alignment, in console (big-endian) order, or for `le` in the host's,
+    little-endian. Any thread. */
 static inline void sl_store_be_f32(void* p, float f) {
     uint32_t v;
     memcpy(&v, &f, 4);
@@ -121,6 +135,16 @@ static inline void sl_store_be_f64(void* p, double d) {
     uint64_t v;
     memcpy(&v, &d, 8);
     sl_store_be64(p, v);
+}
+static inline void sl_store_le_f32(void* p, float f) {
+    uint32_t v;
+    memcpy(&v, &f, 4);
+    sl_store_le32(p, v);
+}
+static inline void sl_store_le_f64(void* p, double d) {
+    uint64_t v;
+    memcpy(&v, &d, 8);
+    sl_store_le64(p, v);
 }
 /** @} */
 

@@ -47,7 +47,7 @@ foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
 endforeach()
 # sonar::import: the generic half of a port's importer, a host program of the port's (sonar/import.h). It uses
 # core's internal file and package code, linked through sonar::core so the installed library can name it.
-add_library(sonar_import STATIC import/import.cpp)
+add_library(sonar_import STATIC import/import.cpp import/walk.cpp)
 add_library(sonar::import ALIAS sonar_import)
 target_include_directories(sonar_import PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/import/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>" PRIVATE "${PROJECT_SOURCE_DIR}/src/core")

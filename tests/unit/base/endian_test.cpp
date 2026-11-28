@@ -38,6 +38,16 @@ TEST_CASE("floats keep their bits") {
     sl_store_be_f64(out, -2.0);
     CHECK_EQ(out[0], 0xc0);
     CHECK_EQ(sl_load_be_f64(out), -2.0);
+    // Little-endian: the same bits, the bytes the other way round.
+    const unsigned char one_and_half_le[] = {0x00, 0x00, 0xc0, 0x3f};
+    CHECK_EQ(sl_load_le_f32(one_and_half_le), 1.5f);
+    sl_store_le_f32(out + 1, -1.5f);
+    CHECK_EQ(out[4], 0xbf);
+    CHECK_EQ(sl_load_le_f32(out + 1), -1.5f);
+    sl_store_le_f64(out, -2.0);
+    CHECK_EQ(out[7], 0xc0);
+    CHECK_EQ(out[0], 0x00);
+    CHECK_EQ(sl_load_le_f64(out), -2.0);
 }
 
 TEST_CASE("array swaps convert in place") {

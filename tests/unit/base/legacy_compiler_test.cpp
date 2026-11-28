@@ -8,6 +8,7 @@
 #include <bit>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 
@@ -54,6 +55,19 @@ union cw_wgpipe {
     f32 f32;
     f64 f64;
 };
+
+// A pool's object, as the games allocate theirs: an operator new not declared noexcept that returns null when the pool
+// is full, as Phantasy Star Online's TParticle does.
+struct cw_pooled {
+    int value;
+    cw_pooled() : value(5) {}
+    static void* operator new(size_t size);
+    static void operator delete(void* object) { std::free(object); }
+};
+
+bool cw_pool_full = false;
+
+void* cw_pooled::operator new(size_t size) { return cw_pool_full ? nullptr : std::malloc(size); }
 
 } // namespace
 
@@ -131,6 +145,16 @@ TEST_CASE("the intrinsics compile as C, with the same results") { CHECK_EQ(sl_te
 
 TEST_CASE("a copy past an array into the rest of its structure goes through, as on the console, under fortify 3") {
     CHECK_EQ(sl_test_legacy_fortify_c(), 0);
+}
+
+TEST_CASE("new runs no constructor when the class's operator new returns null, as CodeWarrior's code tests") {
+    cw_pooled* object = new cw_pooled;
+    CHECK_EQ(object->value, 5);
+    delete object;
+    cw_pool_full = true;
+    cw_pooled* refused = new cw_pooled;
+    cw_pool_full = false;
+    CHECK(refused == nullptr);
 }
 
 TEST_CASE("SL_CW_CTOR runs each unit's initializer before main, in link order, before the unit's own") {

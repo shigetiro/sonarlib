@@ -47,6 +47,9 @@ function(sl_legacy_usage target)
             "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
             "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"
             "$<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>"
+            # CodeWarrior tests what a class's operator new returns and runs no constructor on null, which a game's
+            # pools return when full; GCC and Clang assume an operator new not declared noexcept never returns null.
+            "$<$<COMPILE_LANGUAGE:CXX>:-fcheck-new>"
             "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-devirtualize-speculatively>"
             # A union whose members are named like the types they hold, as the decompilation writes the SDK's
             # PPCWGPipe (u8 u8; f32 f32;), is ill-formed with no diagnostic required. CodeWarrior and Clang take it;

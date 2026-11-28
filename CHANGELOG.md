@@ -187,6 +187,10 @@ change is listed with what callers have to do.
 - A game unit built where the toolchain sets `_FORTIFY_SOURCE` to 2 or 3 by default, as Ubuntu's GCC does, aborted at
   a copy past an array into the rest of its structure, which the console's memory allowed. `sonar/legacy/compiler.h`
   now takes the level down to 1 in the game's units, which checks the whole object.
+- A game's C++ unit ran a constructor on null when the class's `operator new` returned null, as a full pool's does,
+  and crashed. CodeWarrior tests the result before it constructs, and the game's code tests what `new` gave it;
+  GCC and Clang assume an `operator new` not declared `noexcept` never returns null. `sonar::legacy` now compiles the
+  game's C++ units with `-fcheck-new`.
 - In normal mode a game thread that waited on the retrace, or on a message its retrace callback sends, could wait
   for good. When the tick thread drove a retrace, the os interrupt the runtime raises handed off to the game's other
   threads while the runtime's lock was held, and a thread that reached the runtime waited on it. The raise is now only

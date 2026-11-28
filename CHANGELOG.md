@@ -117,6 +117,9 @@ change is listed with what callers have to do.
   a 32-bit integer, to 32 bits, so the function read a cut-short pointer on a 64-bit host. An argument read as an
   address by a literal format's `%s`, `%p` or `%n`, by any of a scanf's, or by any where the format is not a literal
   now makes its integer an address slot, widened as any other.
+- A game unit built where the toolchain sets `_FORTIFY_SOURCE` to 2 or 3 by default, as Ubuntu's GCC does, aborted at
+  a copy past an array into the rest of its structure, which the console's memory allowed. `sonar/legacy/compiler.h`
+  now takes the level down to 1 in the game's units, which checks the whole object.
 
 ## [0.3.1] - 2026-11-25
 

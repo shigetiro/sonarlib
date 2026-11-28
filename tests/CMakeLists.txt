@@ -23,7 +23,10 @@ sl_add_test(base_legacy_fp TIER unit SOURCES unit/base/legacy_fp_test.cpp unit/b
 # GCC and Clang only.
 if(NOT MSVC)
     sl_add_test(base_legacy_compiler TIER unit SOURCES unit/base/legacy_compiler_test.cpp unit/base/legacy_compiler_c.c
-                LIBRARIES sonar::legacy)
+                unit/base/legacy_fortify_c.c LIBRARIES sonar::legacy)
+    # Built as some toolchains build by default, so the test sees compiler.h take _FORTIFY_SOURCE down to 1.
+    set_source_files_properties(unit/base/legacy_fortify_c.c PROPERTIES COMPILE_OPTIONS
+                                "-O2;-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=3")
     # And sonar/legacy/libm.h: two of its sources stand in for a port's MSL, its math library units.
     sl_add_test(base_legacy_libm TIER unit SOURCES unit/base/legacy_libm_test.cpp unit/base/legacy_libm_c.c
                 unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c LIBRARIES sonar::legacy)

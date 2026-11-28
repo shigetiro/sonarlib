@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// sonar/legacy/compiler.h, forced into this file and legacy_compiler_c.c by sonar::legacy, as into a port's game
-// units: CodeWarrior's extensions and intrinsics with the console's results.
+// sonar/legacy/compiler.h, forced into this file, legacy_compiler_c.c and legacy_fortify_c.c by sonar::legacy, as into a
+// port's game units: CodeWarrior's extensions and intrinsics with the console's results.
 #include <sonar/legacy/types.h>
 
 #include "sl_test.hpp"
@@ -13,6 +13,7 @@
 
 extern "C" int sl_test_legacy_compiler_c(void);
 extern "C" int sl_test_cw_weak_call(void);
+extern "C" int sl_test_legacy_fortify_c(void);
 // The order SL_CW_CTOR's functions ran in, 1 for this file's and 2 for the C file's.
 extern "C" int sl_test_cw_ctor_log[4];
 extern "C" int sl_test_cw_ctor_count;
@@ -127,6 +128,10 @@ TEST_CASE("a union's members may be named like the types they hold") {
 TEST_CASE("a __declspec(weak) definition gives way to a strong one") { CHECK_EQ(sl_test_cw_weak_call(), 2); }
 
 TEST_CASE("the intrinsics compile as C, with the same results") { CHECK_EQ(sl_test_legacy_compiler_c(), 0); }
+
+TEST_CASE("a copy past an array into the rest of its structure goes through, as on the console, under fortify 3") {
+    CHECK_EQ(sl_test_legacy_fortify_c(), 0);
+}
 
 TEST_CASE("SL_CW_CTOR runs each unit's initializer before main, in link order, before the unit's own") {
     CHECK_EQ(sl_test_cw_ctor_count, 2);

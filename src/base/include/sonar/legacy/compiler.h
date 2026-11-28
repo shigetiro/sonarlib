@@ -12,6 +12,9 @@
    - __lhbrx keeps what the code that uses it means, a swap of a value's bytes. Code that uses it to read data in the
      console's byte order needs a portability edit to the game's code instead.
    - __dcbt, a cache hint, does nothing; __sync is a full fence.
+   - _FORTIFY_SOURCE above 1, which some toolchains define by default, becomes 1. Game code writes past an array
+     into the rest of its structure, as the console did; level 2 and above check each array alone and abort there,
+     while level 1 checks the whole object. This header comes before any header of the C library, so it decides.
 
    __MWERKS__ is not defined, so code that tests it takes its other branch. Valid C11 and C++20. */
 #ifndef SONAR_LEGACY_COMPILER_H
@@ -19,6 +22,11 @@
 
 #if !defined(__GNUC__) && !defined(__clang__)
 #error "sonar/legacy/compiler.h supports GCC and Clang only"
+#endif
+
+#if defined(_FORTIFY_SOURCE) && _FORTIFY_SOURCE > 1
+#undef _FORTIFY_SOURCE
+#define _FORTIFY_SOURCE 1
 #endif
 
 #include <sonar/legacy/fp.h>

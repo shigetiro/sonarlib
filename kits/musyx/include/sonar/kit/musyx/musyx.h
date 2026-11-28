@@ -58,7 +58,11 @@
 
    MusyX's uaddr, which hwSaveSample, hwGetStreamPlayBuffer and the virtual sample loop buffer pass addresses in,
    must be an integer a host pointer fits in: the port declares it as uintptr_t, as it declares the address type of
-   sonarlib's host64 rewrite pass. A port checks the rest of its declarations with sonar/kit/musyx/layout_check.h. */
+   sonarlib's host64 rewrite pass. A port checks the rest of its declarations with sonar/kit/musyx/layout_check.h.
+
+   A group's data, the project, sample directory and pool a game gives sndPushGroup, is the console's: its bytes
+   in the console's order, its sample directory at the console's size of SynthSDirData. The rest of MusyX reads
+   it as the host's records, so a port's sndPushGroup gives it sl_musyx_group_to_host's copies in its place. */
 #ifndef SONAR_KIT_MUSYX_MUSYX_H
 #define SONAR_KIT_MUSYX_MUSYX_H
 
@@ -130,6 +134,67 @@ void sl_musyx_shutdown(void);
     know. Any thread: a game thread reads them with interrupts disabled, so between two frames; another thread
     reads them without a lock, so they may be part-way through a frame's counting. */
 sl_result sl_musyx_get_stats(sl_musyx_stats* stats);
+
+/** A group's data in the host's order, from sl_musyx_group_to_host: the kit's copies of the console's project,
+    sample directory and pool, which the port gives sndPushGroup in their place and keeps until the group's
+    sndPopGroup has returned. The rest of MusyX writes into them as it wrote into the console's buffers: each
+    directory entry's ref_cnt and addr, and each effect's vGroup. */
+typedef struct sl_musyx_group {
+    void* project;       /**< the project, at the console's offsets */
+    size_t project_size; /**< its bytes, the console's count */
+    uint16_t id;         /**< the group's ID */
+    const void* samples; /**< the samples as they were given, in the console's order: sndPushGroup only reads them */
+    void* sdir;          /**< the sample directory: sl_musyx_sdir_entry records, then the data after them */
+    size_t sdir_size;    /**< its bytes */
+    void* pool;          /**< the pool, or NULL when none was given */
+    size_t pool_size;    /**< its bytes, 0 with no pool */
+} sl_musyx_group;
+
+/** Converts a group as sndPushGroup takes it, in the console's form: the project, the group's ID, the samples,
+    the sample directory and the pool. The formats are those MusyX 2.0's runtime reads. The console's buffers are
+    only read, so a buffer a game checks by its CRC-16 still checks, and a buffer pushed twice converts the same
+    both times. Each call makes copies of its own.
+
+    - The project is copied whole. Its chain of groups, up to the one of ID `group`, is put in the host's order:
+      each group's nextOff and id. So is that group's header, its five ID lists, and its effects table (type 1)
+      or its song pages and MIDI set-ups (type 0). The rest stays in the console's order, as the runtime reads
+      only the group pushed.
+    - Each sample directory entry is laid out at sl_musyx_sdir_entry's size. The bytes after the entries move by
+      the entries' growth, and each extraData moves with them. The ADPCM information an extraData names is put in
+      the host's order: an SNDADPCMinfo for compression types 0, 4 and 5, and a DSPADPCMplusInfo with its blocks
+      for type 1.
+    - The pool is laid out again: its four chains, in its header's order. Each entry has room for what the
+      runtime reads from it, which can be more than the entry holds: a macro's steps, a curve as the macros that
+      name it read it (an envelope of 8 or 20 bytes, or a volume table of 128), a keymap's 256 entries up to the
+      last one's panning (2044 bytes, as an effect's key reads entries 128 to 255), and a layer's count and
+      entries. Where the runtime reads past an entry, the copy holds what the console's runtime read there: the
+      bytes after it in the console's pool, converted as the runtime reads them, and zeros past the pool's end.
+      Fields the runtime reads a byte at a time stay as they are, and so do the fields an envelope's reader puts
+      in its own order; the u16 fields it swaps are converted, so its swap gives the console's values.
+    - The samples are not copied: they stay in the console's order, as the layer reads them.
+
+    `project` is required, as is `sdir`, which ends at the entry of ID 0xFFFF. `pool` may be NULL, with
+    `pool_size` 0, and is then a NULL pool for sndPushGroup; otherwise it holds at least its 16-byte header.
+    `samples` may be NULL. The copies stay valid until sl_musyx_group_release.
+
+    Returns SL_OK, with *out set. On failure *out is NULL, with:
+    - SL_ERROR_INVALID_ARGUMENT: a required pointer NULL, a pool too small, or a buffer the runtime would read
+      past the end of, or never finish walking. These are a chain or a list that leaves its buffer, a chain of
+      groups that loops, an ID range ending at 0xFFFF, an extraData inside the entries, a pool entry whose nextOff
+      is under 8, a layer that runs past the pool, a list naming a pool chain at offset 0, and a field over
+      another field's bytes;
+    - SL_ERROR_NOT_FOUND: no group of ID `group` in the chain;
+    - SL_ERROR_UNSUPPORTED: a field the host cannot read where the runtime reads it, or would read in more than one
+      way. These are a field off its size's alignment, a curve the macros read both as an envelope and as a table,
+      or both as linear and DLS, and copies past 4 GiB;
+    - SL_ERROR_OUT_OF_MEMORY: the copies could not be allocated.
+    Any thread. */
+sl_result sl_musyx_group_to_host(const void* project, size_t project_size, uint16_t group, const void* samples,
+                                 const void* sdir, size_t sdir_size, const void* pool, size_t pool_size,
+                                 sl_musyx_group** out);
+/** Frees a group's copies, after the group's sndPopGroup has returned. NULL is ignored. Any thread, while nothing
+    reads the copies. */
+void sl_musyx_group_release(sl_musyx_group* group);
 
 SL_EXTERN_C_END
 

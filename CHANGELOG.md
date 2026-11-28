@@ -126,6 +126,12 @@ change is listed with what callers have to do.
   kit reads it with `SL_NINJA_SOURCE_HOST_ORDER`. Both refuse a chunk type Ninja does not define and a list that runs
   past its buffer. `sl_ninja_pof0_read` and `sl_ninja_pof0_write` turn a POF0 table into ascending relocation slots
   and back, written in the shortest entries and padded to 4 bytes, as every table on Phantasy Star Online's disc is.
+- `sl_musyx_group_to_host` and `sl_musyx_group_release` in `kits/musyx`: a group as `sndPushGroup` takes it, its
+  project, sample directory and pool in the console's form, as host copies MusyX 2.0's runtime reads on the host.
+  The fields it reads are in the host's order, the directory's entries at `SynthSDirData`'s host size with each
+  extraData moved to follow its data, and each pool entry has room for all the runtime reads of it. The console's
+  buffers are only read, and the samples stay as they are. `sl_musyx_sdir_entry` in `sonar/kit/musyx/layouts.h` is
+  the host's `SynthSDirData`, which `layout_check.h` checks with the SYNTH group.
 
 ### Changed
 

@@ -9,7 +9,7 @@
    - INTERFACE, MusyX's public header: SND_AUX_INFO, SND_STUDIO_INPUT and SND_HOOKS;
    - LAYER, the layer's header: SND_STUDIO_TYPE's values, DSPADPCMblock, DSPADPCMplusInfo, SNDADPCMinfo,
      ADSR_VARS, ADSR_INFO and SAMPLE_INFO;
-   - SYNTH, the runtime's own header: SynthInfo and SynthSampleHeader.
+   - SYNTH, the runtime's own header: SynthInfo, SynthSampleHeader and SynthSDirData.
 
    The callbacks' types, SND_AUX_CALLBACK, SND_MESSAGE_CALLBACK and ARAMTransferCallback, are not checked: their
    parameters are in each record's comment in layouts.h. */
@@ -195,6 +195,19 @@ SL_MUSYX_SAME_FIELD(SynthSampleHeader, sl_musyx_sample_header, info, info);
 SL_MUSYX_SAME_FIELD(SynthSampleHeader, sl_musyx_sample_header, length, length);
 SL_MUSYX_SAME_FIELD(SynthSampleHeader, sl_musyx_sample_header, loopOffset, loop_offset);
 SL_MUSYX_SAME_FIELD(SynthSampleHeader, sl_musyx_sample_header, loopLength, loop_length);
+/** @} */
+
+/** @name SynthSDirData */
+/** @{ */
+/** Checks the game's SynthSDirData against sl_musyx_sdir_entry, as sl_musyx_group_to_host lays it out: its size and
+    every field. */
+SL_MUSYX_SAME_SIZE(SynthSDirData, sl_musyx_sdir_entry);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, id, id);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, ref_cnt, ref_cnt);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, offset, offset);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, addr, addr);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, header, header);
+SL_MUSYX_SAME_FIELD(SynthSDirData, sl_musyx_sdir_entry, extraData, extra_data);
 /** @} */
 #endif
 

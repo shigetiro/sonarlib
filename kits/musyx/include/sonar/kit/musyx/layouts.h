@@ -178,6 +178,17 @@ typedef struct sl_musyx_sample_header {
     uint32_t loop_length; /**< loopLength */
 } sl_musyx_sample_header;
 
+/** SynthSDirData: a sample's entry in a sample directory, as the rest of MusyX reads it on the host and as
+    sl_musyx_group_to_host lays it out: 0x28 bytes with 64-bit pointers, the console's 0x20 with 32-bit ones. */
+typedef struct sl_musyx_sdir_entry {
+    uint16_t id;                   /**< id */
+    uint16_t ref_cnt;              /**< ref_cnt: 0xFFFF when another directory pushed first holds the sample */
+    uint32_t offset;               /**< offset: the sample's bytes from the group's samples */
+    uintptr_t addr;                /**< addr: uaddr, the sample's address in ARAM once hwSaveSample has saved it */
+    sl_musyx_sample_header header; /**< header */
+    uint32_t extra_data;           /**< extraData: its ADPCM information's offset from the directory's start, or 0 */
+} sl_musyx_sdir_entry;
+
 /** SND_MESSAGE_CALLBACK: how the layer tells the synthesizer about a voice: `mesg` 0 when its envelope or sample has
     ended, 1 when the DSP's budget dropped it or a virtual sample had no loop buffer, 2 to ask a virtual sample's ID,
     which the callback returns, and 3 when a virtual sample's voice is broken off; `data` is the voice's callback

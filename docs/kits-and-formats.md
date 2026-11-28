@@ -340,7 +340,56 @@ MusyX passes addresses in its `uaddr`, which must be an integer a host pointer f
 `sonar/kit/musyx/layout_check.h` checks the rest of the port's MusyX declarations as the Dolphin SDK kit's does
 ([Checking the layouts](#checking-the-layouts)): one unit of the port includes it after the port's MusyX headers, with
 `SL_MUSYX_CHECK_NO_INTERFACE`, `SL_MUSYX_CHECK_NO_LAYER` or `SL_MUSYX_CHECK_NO_SYNTH` defined for a group of records
-those headers lack.
+those headers lack. The SYNTH group is `SynthInfo`, `SynthSampleHeader` and `SynthSDirData`.
+
+#### A group's data on the host
+
+A game hands `sndPushGroup` a group in the console's form, as it loaded it from the disc: a project, the group's ID,
+the samples, a sample directory and a pool, in big-endian order. On the host the rest of MusyX reads them in the
+host's order, and reads the directory's entries at `SynthSDirData`'s host size, 0x28 bytes with 64-bit pointers.
+`sl_musyx_group_to_host` makes the copies it reads, in the formats MusyX 2.0's runtime reads, and the port's seam
+gives them to `sndPushGroup` in place of the console's:
+
+```c
+sl_musyx_group* group = NULL;
+if (sl_musyx_group_to_host(proj, proj_size, gid, samp, sdir, sdir_size, pool, pool_size, &group) == SL_OK) {
+    sndPushGroup(group->project, group->id, (void*)group->samples, group->sdir, group->pool);
+    /* ... until sndPopGroup(group->id) has returned */
+    sl_musyx_group_release(group);
+}
+```
+
+- **The project** is copied whole. The chain of groups up to the one pushed is put in the host's order, each group's
+  nextOff and ID, and so is that group's header, its five ID lists, and its effects table or its song pages and MIDI
+  set-ups. The other groups stay as they were, since the runtime reads only the group pushed.
+- **The sample directory**'s entries are laid out at `sl_musyx_sdir_entry`'s size, the host's `SynthSDirData`. The
+  bytes after them move by the entries' growth, and each extraData moves with them, as `dataGetSample` adds it to the
+  directory's start. The ADPCM information it names is put in the host's order: an `SNDADPCMinfo`, or for a sample
+  of compression type 1 a `DSPADPCMplusInfo` with a block for each place a voice may start.
+- **The pool** is laid out again, its four chains in its header's order, each entry with room for all the runtime
+  reads of it: a macro's steps; a curve as the macros that name it read it, an envelope of 8 or 20 bytes or a volume
+  table of 128; a keymap's 2044 bytes, since an effect's key reads entries 128 to 255's panning; and a layer's count
+  and entries. Where the runtime reads past an entry's data, the copy holds what the console's runtime read there:
+  the pool's next bytes, and zeros past its end. Phantasy Star Online's sound banks need this: one of their curves is
+  a DLS envelope of 8 bytes. An envelope's reader swaps its 16-bit fields itself and reads its 32-bit times a byte at
+  a time, least significant first, so the copy has the 16-bit fields in the host's order and the times as they were,
+  and the reader gives the console's values.
+- **The samples** are not copied. The layer reads them in the console's order.
+
+The console's buffers are only read, so a buffer a game checks by its CRC-16 still checks, and a buffer converted
+twice gives the same copies. Each call makes copies of its own, so each push is a directory of its own to the
+runtime, where the console had one for each buffer; a group pushed again while its first copies are pushed takes
+the first copies' samples, as `dataInsertSDir` gives a sample to the directory pushed first. A port that pushes a
+buffer more than once at a time can keep one copy for each buffer instead.
+
+The call refuses what the runtime would read past the end of or never finish walking (`SL_ERROR_INVALID_ARGUMENT`):
+a chain of groups that leaves the project or loops, an ID range ending at 0xFFFF, a list or table over another
+field, an extraData inside the entries, a pool entry whose next one is past the pool, and a list naming a chain the
+pool's header has at offset 0, where `GetPoolAddr` would walk the header. It refuses what the host cannot read where
+the runtime reads it (`SL_ERROR_UNSUPPORTED`): a field off its alignment, a curve the macros read in two ways, and
+copies past 4 GiB. Left to the game, as on the console: a macro whose steps run past its data, and a sample ID the
+directory lacks, which `dataAddSampleReference` reads through NULL. The conversion has been tested on groups built
+to the console's layout and played through the kit after a push modeled on the runtime's.
 
 #### The original layer's bugs
 

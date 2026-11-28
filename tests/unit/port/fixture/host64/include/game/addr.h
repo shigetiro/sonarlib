@@ -26,6 +26,7 @@ void *addr_slots(void *p);
 void *addr_implicit(void *p);
 u32 addr_macro(void *p);
 int addr_print(void *p);
+int addr_text(void *p);
 void *addr_signed(void *p);
 void *addr_override(void *p);
 void *addr_box(void *p);

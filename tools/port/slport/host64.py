@@ -13,8 +13,10 @@ right) a difference.
 
 A slot widens when an address reaches it and something uses it as one. Reached: a seed, a flow of a pointer cast or
 an address type's read, and an integer cast to a pointer whose value carries no reached slot. Used: a seed, a value
-stored into an integer as wide as a pointer (fact N), and the terms of an integer cast to a pointer; a use carries back
-through flows to the slots the value came from, but not through a slot the pass cannot retype.
+stored into an integer as wide as a pointer or given where a variadic callee reads an address (fact N), and the terms
+of an integer cast to a pointer; a use carries back through flows to the slots the value came from, but not through a
+slot the pass cannot retype. A variadic callee reads an address by its literal format's %s, %p and %n (the literal
+given, or a constant's), by each of a scanf's, and by every argument where its format is not a literal.
 """
 
 import os
@@ -35,6 +37,9 @@ CHECKED = ("-Wint-to-pointer-cast", "-Wpointer-to-int-cast", "-Wvoid-pointer-to-
 CHECK_FLAGS = ["-Wint-to-pointer-cast", "-Wpointer-to-int-cast", "-Wvoid-pointer-to-int-cast", "-Wint-conversion",
                "-Wincompatible-pointer-types"]
 
+# A printf conversion after its %: a position, flags, a width, a precision, a length and the conversion.
+_CONVERSION = re.compile(r"(\d+\$)?[-+ #0']*(\*|\d+)?(?:\.(\*|\d*))?(?:hh|h|ll|l|L|q|j|z|t)?([diouxXeEfFgGaAcCsSpn])")
+_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]+|[0-7]{1,3}|.)", re.S)
 _BUILTIN_NAME = re.compile(rb"\b__U?INTPTR_TYPE__\b")
 _BUILTIN_RUN = re.compile(rb"(?:\b(?:unsigned|signed|int|long|short)\b\s*)+")
 _TAIL = re.compile(rb"(?:\s|\*|&|\(|\b(?:const|volatile|restrict|__restrict|__restrict__)\b|"
@@ -45,6 +50,43 @@ def config(table):
     out = dict(DEFAULTS)
     out.update(table or {})
     return out
+
+
+def _literal(spellings):
+    """The text of a narrow string literal's tokens, or None for a wide one or a token that is not a literal."""
+    parts = []
+    for spelling in spellings:
+        if len(spelling) < 2 or spelling[0] != '"' or spelling[-1] != '"':
+            return None
+        parts.append(_ESCAPE.sub(lambda m: chr(int(m.group(1)[1:], 16) % 256) if m.group(1)[0] == "x" else
+                                 chr(int(m.group(1), 8) % 256) if m.group(1)[0].isdigit() else "_", spelling[1:-1]))
+    return "".join(parts)
+
+
+def format_addresses(text):
+    """The indexes of the arguments after a printf format that it reads as addresses, by %s, %S, %p and %n, or None
+    where it names its arguments by position. A conversion it cannot read ends the format, as it ends the C
+    libraries' and MSL's printing."""
+    found = set()
+    index = 0
+    i = 0
+    while True:
+        i = text.find("%", i)
+        if i < 0 or i + 1 >= len(text):
+            return found
+        if text[i + 1] == "%":
+            i += 2
+            continue
+        m = _CONVERSION.match(text, i + 1)
+        if m is None:
+            return found
+        if m.group(1):
+            return None
+        index += (m.group(2) == "*") + (m.group(3) == "*")
+        if m.group(4) in "sSpn":
+            found.add(index)
+        index += 1
+        i = m.end()
 
 
 class _Cursors:
@@ -933,11 +975,60 @@ class Walk:
             return
         usr = function.get_usr()
         parameters = list(function.get_arguments())
+        addresses = self.variadic(function, parameters, arguments)
         for i, argument in enumerate(arguments):
             if i < len(parameters):
                 self.flow(("P", usr, i), 0, parameters[i].type, argument)
+            elif addresses is None or i - len(parameters) in addresses:
+                v = self.value(argument)
+                if v is not None and v != ("W",):
+                    self.add("N", v)
             else:
                 self.add("F", None, self.value(argument))
+
+    def variadic(self, function, parameters, arguments):
+        """The indexes of the arguments after a variadic function's parameters that it reads as addresses, or None
+        for every one: each of a scanf's, the %s, %p and %n of a literal printf format, given as the last parameter or
+        by a constant that holds one, and every one where the format is not a literal. Empty for a function that is
+        not variadic."""
+        if len(arguments) <= len(parameters) or not parameters or not function.type.is_function_variadic():
+            return set()
+        if function.spelling.endswith("scanf"):
+            return None
+        t = parameters[-1].type.get_canonical()
+        if t.kind != self.T.POINTER or t.get_pointee().get_canonical().kind not in (self.T.CHAR_S, self.T.CHAR_U):
+            return None
+        e = self.literal(arguments[len(parameters) - 1])
+        if e is None:
+            return None
+        text = _literal([token.spelling for token in e.get_tokens()])
+        return None if text is None else format_addresses(text)
+
+    def literal(self, e):
+        """The string literal an expression gives: the literal itself, or the one a constant's definition holds, a
+        const char array or a const pointer to const char."""
+        K = self.K
+        while e is not None and e.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR):
+            e = self.only_child(e)
+        if e is not None and e.kind == K.DECL_REF_EXPR and e.referenced is not None and \
+                e.referenced.kind == K.VAR_DECL:
+            definition = e.referenced.get_definition() or e.referenced
+            t = definition.type.get_canonical()
+            # Clang keeps an array's const on the array's type, and a pointer's pointee's on the pointee.
+            if t.kind in self.arrays:
+                constant = t.is_const_qualified() or t.element_type.is_const_qualified()
+            else:
+                constant = t.kind == self.T.POINTER and t.is_const_qualified() and \
+                    t.get_pointee().is_const_qualified()
+            if not constant:
+                return None
+            e = None
+            for child in definition.get_children():
+                if child.kind not in (K.TYPE_REF, K.NAMESPACE_REF):
+                    e = child
+            while e is not None and e.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR):
+                e = self.only_child(e)
+        return e if e is not None and e.kind == K.STRING_LITERAL else None
 
     def cast(self, e):
         T = self.T

@@ -384,13 +384,15 @@ an edit to carry. On a 32-bit target it finds nothing and edits nothing.
   `uaddr`, or `saddr` where it was signed. A slot holds an address when an address reaches it and something uses it
   as one. An address comes from a pointer cast to an integer or a read of an integer of the address type, and an
   integer cast to a pointer with no address in sight counts as one; it reaches a slot through assignments, calls and
-  returns, and through a virtual function's overrides. A use is a cast of the slot's integer to a pointer, or a store
-  of it into an integer as wide as a pointer, such as `saddr`, and it carries back to the slots the value came from.
-  So an id from a getter of the address type, or a pointer's low bits kept as a key, stays 32 bits, and the
-  decompilation's cast through the address type, `(void *)(saddr)id`, ends the chain.
+  returns, and through a virtual function's overrides. A use is a cast of the slot's integer to a pointer, a store
+  of it into an integer as wide as a pointer, such as `saddr`, or an argument a variadic function reads as an
+  address: by a literal printf format's `%s`, `%p` or `%n`, by any of a scanf's, and every argument where the format
+  is not a literal. A use carries back to the slots the value came from. So an id from a getter of the address type,
+  or a pointer's low bits kept as a key, stays 32 bits, and the decompilation's cast through the address type,
+  `(void *)(saddr)id`, ends the chain.
 - **A cast of a pointer to a 32-bit integer** becomes a cast to the address type. Where the value goes into storage
-  outside the decompilation, such as an SDK function's parameter or a variadic argument, or into a slot never used as
-  an address, it narrows explicitly: `(u32)(uaddr)p`.
+  outside the decompilation, such as an SDK function's parameter or a variadic argument read as a number, or into a
+  slot never used as an address, it narrows explicitly: `(u32)(uaddr)p`.
 - **A cast to a pointer of an integer that holds no address** is spelled through the address type, `(T *)(uaddr)e`,
   and the report lists it as an address from 32 bits.
 

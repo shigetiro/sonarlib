@@ -113,6 +113,10 @@ change is listed with what callers have to do.
   the same text. The step now reads a copy that changes only when that text does.
 - `sl_emu64_get_stats` wrote four bytes nothing had initialized, the padding after `struct_size`, so two reads of the
   same counts could compare unequal byte for byte. It now writes zeros there.
+- A port's `host64` pass narrowed an address a variadic function reads, such as a string given to printf's `%s` from
+  a 32-bit integer, to 32 bits, so the function read a cut-short pointer on a 64-bit host. An argument read as an
+  address by a literal format's `%s`, `%p` or `%n`, by any of a scanf's, or by any where the format is not a literal
+  now makes its integer an address slot, widened as any other.
 
 ## [0.3.1] - 2026-11-25
 

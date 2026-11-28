@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.join(SONARLIB, "tools", "port"))
 
 from slport import cwnames  # noqa: E402
 from slport import decomp as dc  # noqa: E402
+from slport import host64  # noqa: E402
 from slport.decomp import Error  # noqa: E402
 from slport import rewrite  # noqa: E402
 from slport.locate import locate  # noqa: E402
@@ -1293,6 +1294,16 @@ class Host64(unittest.TestCase):
     def rewrite(self, ws, out, commands, *args):
         return ws.ok(self, "rewrite", "--out", out, "--pass", "host64", *args, commands)
 
+    def test_format_addresses(self):
+        """The arguments after a printf format that it reads as addresses, by index: a * takes an argument, %% none,
+        a conversion it cannot read ends the format, and a position leaves it unknown."""
+        for text, found in (("%s %s", {0, 1}), ("%d%s", {1}), ("%x\n", set()), ("%*.*s %p", {2, 3}), ("%%s %n", {0}),
+                            ("%010lu", set()), ("%3d%", set()), ("%y %s", set()), ("%-5.2f %ls", {1}),
+                            ("%1$s", None)):
+            self.assertEqual(host64.format_addresses(text), found, text)
+        self.assertEqual(host64._literal(['"%s"', '" \\045d\\n"']), "%s %d_")
+        self.assertIsNone(host64._literal(['L"%s"']))
+
     def test_edits_compile_and_run(self):
         ws, out, commands, entries = self.prepared()
         # One parse at a time, in the units' order: addr.c's parse records addr.h's facts.
@@ -1310,7 +1321,8 @@ class Host64(unittest.TestCase):
                      "    uaddr *view = (uaddr *)slots;\n", "    uaddr x = (uaddr)(p);\n",
                      "    char *q = (void *)(x);\n", "#define TO_U32(p) ((u32)(p))\n",
                      "    return TO_U32((uaddr)p);\n", '    return printf("%x\\n", (u32)(uaddr)p) > 0;\n',
-                     "    saddr s = (saddr)p;\n", "override/addr_override.c\"\n"):
+                     "    saddr s = (saddr)p;\n", "override/addr_override.c\"\n", "    saddr t = (saddr)text;\n",
+                     "    s32 n = 7;\n", "        saddr u = (saddr)text;\n", "    s32 k = (s32)(uaddr)text;\n"):
             self.assertIn(text, addr)
         classes = read(os.path.join(tree, "src/main/addr_cls.cpp")).decode()
         for text in ("    virtual void hold(uaddr v);\n", "    uaddr get() const { return m_held; }\n",
@@ -1353,7 +1365,7 @@ class Host64(unittest.TestCase):
         # The one unit with an error before the pass has the conversion the pass removes.
         self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: incompatible "
                                  r"pointer types initializing 'u32 \*'")
-        self.assertIn("pointer casts narrowed into a narrow slot: 5\n", report)
+        self.assertIn("pointer casts narrowed into a narrow slot: 6\n", report)
         self.assertRegex(report, r"src/main/addr_id\.c:\d+: a slot never used as an address")
         self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")
         self.assertRegex(report, r"src/main/addr\.c:\d+: an SDK's, a variadic or an unknown callee's argument")

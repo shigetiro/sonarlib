@@ -4,6 +4,7 @@
 #include "game/addr.h"
 
 int printf(const char *format, ...);
+int sprintf(char *buffer, const char *format, ...);
 
 #define TO_U32(p) ((u32)(p))
 
@@ -65,6 +66,31 @@ u32 addr_macro(void *p)
 int addr_print(void *p)
 {
     return printf("%x\n", (u32)p) > 0;
+}
+
+static const char addr_number[] = "%d";
+
+/* A text's address kept in an integer and printed by %s, by a literal format and by one that is not: the callee
+ * reads an address, so each integer widens. The numbers by %d, of a literal and of a constant's, are not addresses. */
+int addr_text(void *p)
+{
+    char *text = p;
+    char out[24];
+    const char *format = "%s";
+    s32 t = (s32)text;
+    s32 n = 7;
+    s32 k = (s32)text;
+    sprintf(out, addr_number, k);
+    text[0] = 'a';
+    text[1] = 0;
+    sprintf(out, "%d%s", n, t);
+    if (out[0] != '7' || out[1] != 'a' || out[2] != 0)
+        return 0;
+    {
+        s32 u = (s32)text;
+        sprintf(out, format, u);
+    }
+    return out[0] == 'a' && out[1] == 0;
 }
 
 void *addr_signed(void *p)

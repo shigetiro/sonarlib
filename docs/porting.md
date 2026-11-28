@@ -359,6 +359,7 @@ big-endian host fails at configure.
 | Problem | What the port does |
 |---|---|
 | Big-endian assets read in place | The importer converts them to the host's layout once, at import ([Assets and the importer](#assets-and-the-importer)). |
+| The game's own byte swaps, written for a big-endian CPU: little-endian data turned to and from the CPU's order, such as a protocol's packets, a cipher's words or files kept little-endian | Each swap is named by what it means, in the override of the game's helper. A swap between little-endian data and the CPU's order becomes `sl_load_le16` or `sl_load_le32` (`sonar/endian.h`), a swap on the console and nothing on a little-endian host, and the importer leaves that data as it is. A helper that reads a native value byte by byte is given the console's result. A swap whose result the CPU does not read, a number the console gave another system swapped, stays a swap through `sl_bswap16` and its relatives. |
 | Structures in the console's layout, in files or saves | A schema describes the console's layout, and `sonar_add_schema` writes converters both ways ([The host tools](building.md#the-host-tools), [File formats](file-formats.md)). |
 | Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
 | `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout. |

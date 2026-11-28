@@ -455,12 +455,12 @@ member function 12. Checked against Phantasy Star Online's decompilation, every 
 constructors store a vtable gets the offset they store it at, and every one of its 1,546 size assertions holds.
 
 These it reports and leaves: an offset inside a scalar field, at the vtable pointer, in padding, at or beyond the
-record's end, or in a bit-field; an offset spelled by a macro or met in a template; a sum of integers with no record;
-a record with a virtual base, or one it cannot lay out; and a record's size given to a function not known to allocate.
-An offset inside a field most often means the decompilation has a function on the wrong class, and one beyond the
-record that the record is declared short; both are for the decompilation to fix. The report,
-`sl_port/rewrite/layout.txt`, lists each with its file and line, and the records with a vtable pointer at the offset
-the pass placed it.
+record's end, or in a bit-field; an offset spelled by a macro or met in a template; a sum of integers with no record; a
+record with a virtual base, or one it cannot lay out; and a size of whole records given to a function not known to
+allocate, or of more than one record to an allocator of more than one argument. An offset inside a field most often
+means the decompilation has a function on the wrong class, and one beyond the record that the record is declared short;
+both are for the decompilation to fix. The report, `sl_port/rewrite/layout.txt`, lists each with its file and line, and
+the records with a vtable pointer at the offset the pass placed it.
 
 `__builtin_offsetof` of a class that is not standard-layout makes GCC and Clang warn `-Winvalid-offsetof`; the class
 has no virtual base, so the offset is the one their ABIs give, and `sonar_decomp_add_units` adds

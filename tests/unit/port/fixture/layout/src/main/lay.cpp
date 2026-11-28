@@ -54,9 +54,11 @@ extern "C" int lay_run(void)
     LayPair *pairs = (LayPair *)lay_alloc(0x10);
     pairs[1].b = 3;
     LayPair *other = (LayPair *)lay_other(0x8);
+    LayPair *others = (LayPair *)lay_other(0x18);
     ::operator delete(made);
     ::operator delete(pairs);
     ::operator delete(other);
+    ::operator delete(others);
     return ok;
 }
 

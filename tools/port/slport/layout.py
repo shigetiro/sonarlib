@@ -6,7 +6,8 @@ any host, wherever the console's compiler put a class's vtable pointer elsewhere
 members of the first class in a hierarchy that declares a virtual function, where that class declares its first one,
 where the Itanium and Microsoft ABIs put it first. The console's layout is modeled here, from the declarations, by
 CodeWarrior's rules for the GameCube and Wii. A size in the console's bytes of a whole number of records, given to an
-allocator, becomes sizeof; one given to any other function is listed.
+allocator, becomes sizeof; one given to any other function is listed, and so is an array of them given to an
+allocator of more than one argument.
 
 An offset inside a scalar field, at the vtable pointer, in padding or beyond the record stays as it is and is
 listed: no name says on the host what it says on the console, so the decompilation's text is what to fix.
@@ -673,7 +674,7 @@ def _designator(path):
 
 class Result:
     SECTIONS = (("left", "raw offsets left as they are"),
-                ("sizes", "sizes in the console's bytes of a whole record, given to a function not known to allocate"),
+                ("sizes", "sizes in the console's bytes of whole records, left as they are"),
                 ("vptrs", "records with a vtable pointer, as the console lays them out"))
 
     def __init__(self):
@@ -750,9 +751,10 @@ def solve(facts, conf):
                 (begin, end, (f"sizeof({spelling})" if count == 1 else f"({count} * sizeof({spelling}))").encode()))
             counts["sizes named"] = counts.get("sizes named", 0) + 1
             continue
-        if count != 1:
-            continue
-        result.sizes.append((file, offset, spelling or lay["name"], f"{value:#x}", call))
+        # Given to a function not known to allocate, or more than one record to an allocator of more arguments: a size
+        # the host's records may outgrow, which no rule here can name.
+        size = f"{value:#x}" if count == 1 else f"{value:#x}, {count} records"
+        result.sizes.append((file, offset, spelling or lay["name"], size, call))
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)

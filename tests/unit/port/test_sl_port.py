@@ -1537,6 +1537,7 @@ class Layout(unittest.TestCase):
                      "    LayLeaf *made = (LayLeaf *)::operator new(sizeof(LayLeaf));\n",
                      "    LayPair *pairs = (LayPair *)lay_alloc((2 * sizeof(LayPair)));\n",
                      "    LayPair *other = (LayPair *)lay_other(0x8);\n",
+                     "    LayPair *others = (LayPair *)lay_other(0x18);\n",
                      "    return *(u32 *)((u8 *)p + 0xC) + (u32)n;\n", "    sum += *((u8 *)leaf + LAY_AT);\n"):
             self.assertIn(text, lay)
         report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
@@ -1546,6 +1547,7 @@ class Layout(unittest.TestCase):
                        "LayOpaque + 0x4: an incomplete record"):
             self.assertRegex(report, r"src/main/lay\.cpp:\d+: " + re.escape(reason) + "\n")
         self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayPair: 0x8: lay_other\n")
+        self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayPair: 0x18, 3 records: lay_other\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayBase: vptr 0x8: size 0xc\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayLeaf: vptr 0x8: size 0x24\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayFront: vptr 0x0: size 0x8\n")

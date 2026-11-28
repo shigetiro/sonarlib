@@ -22,8 +22,8 @@ change is listed with what callers have to do.
 - The `layout` rewrite pass, which names the fields and records a decompilation reads at the console's raw offsets
   and sizes: an offset at a field's start becomes `__builtin_offsetof`, an index into a record becomes the field's
   offset over the element's size, and an allocator's size of whole records becomes `sizeof`. It lays records out as
-  CodeWarrior did, and reports the offsets it leaves. `[rewrite.layout] allocators` in port.toml names the game's own
-  allocators. `sonar_decomp_add_units` adds `-Wno-invalid-offsetof` to C++ units when a port runs it.
+  CodeWarrior did, and reports the offsets it leaves and the sizes of whole records it cannot name, given to a function
+  not known to allocate. `[rewrite.layout] allocators` in port.toml names the game's own allocators. `sonar_decomp_add_units` adds `-Wno-invalid-offsetof` to C++ units when a port runs it.
 - Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
   `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with
   `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` to keep the ramps' values. In Exact a frame split by changes that

@@ -347,6 +347,13 @@ big-endian host fails at configure.
 
 ### Types and compiler rules
 
+The game's units build against the host's C and C++ libraries. Where the console's library gives other results and a
+game depends on them, the port compiles the decompilation's own code for it, MSL's math functions and `rand`, and
+`sonar/legacy/libm.h` and `libc.h` give those functions names of their own, so the game reaches MSL's code and the
+rest of the process keeps the host's. sonarlib holds only what the console's compiler supplied, which no
+decompilation contains: its extensions and intrinsics, its type rules and its runtime's helpers, whose decompiled
+source depends on the console's sizes and sections.
+
 | Problem | What sonarlib does |
 |---|---|
 | The decompilations define `s32` and `u32` as `long`, which is 64 bits on Linux and macOS. | `sonar/legacy/types.h` defines the console's typedefs at fixed width, with `s64` and `u64` as `long long`, and takes `size_t` and `uintptr_t` from the host. A port includes it in place of the game's typedefs, through a guard in each header that defines them or a shadowed header. |

@@ -183,10 +183,14 @@ endif()
 # sl-shader-cross, with the pinned SPIRV-Cross. BUILD_ALWAYS so edits to its source rebuild it; the shaders
 # rebuild only when its executable changes. The build step installs it too, so that the step that declares the
 # executable is the one that writes it, and the shaders rebuild in the same build as the tool.
+# Its tree is named by sonarlib's source, so a build that takes sonarlib from another checkout configures a tree of
+# its own instead of finding one that CMake refuses for another source.
 set(SONAR_SHADER_CROSS "${_sl_tools_dir}/bin/sl-shader-cross${_sl_exe}")
+string(SHA1 _sl_shader_cross_key "${PROJECT_SOURCE_DIR}")
+string(SUBSTRING "${_sl_shader_cross_key}" 0 10 _sl_shader_cross_key)
 ExternalProject_Add(sonar_shader_cross
     SOURCE_DIR "${PROJECT_SOURCE_DIR}/tools/shader_cross"
-    PREFIX "${CMAKE_BINARY_DIR}/_deps/shader_cross"
+    PREFIX "${CMAKE_BINARY_DIR}/_deps/shader_cross-${_sl_shader_cross_key}"
     CMAKE_ARGS ${_sl_host_args} -DSONAR_WARNINGS_AS_ERRORS=${SONAR_WARNINGS_AS_ERRORS} ${_sl_spirv_cross_args}
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release
           COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release --target install

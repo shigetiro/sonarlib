@@ -116,7 +116,7 @@ Every header is included as `sonar/...`:
 | `sonar/sonar.h` and one header per area | The core and base: `sonar/sonar.h` starts and stops the library; `sonar/runtime.h`, `sonar/window.h`, `sonar/render.h` (its parts in `sonar/render/`), `sonar/audio.h`, `sonar/input.h`, `sonar/fs.h`, `sonar/save.h`, `sonar/os.h`, `sonar/mem.h`, `sonar/settings.h`, `sonar/ui.h`, `sonar/log.h` and the rest each cover one area. |
 | `sonar/fmt/...` | The format modules: `sonar/fmt/gx/`, `sonar/fmt/disc/`, `sonar/fmt/card/`, `sonar/fmt/prs/`, `sonar/fmt/afs/`. |
 | `sonar/kit/...` | The kits, such as `sonar/kit/pad/pad.h` and `sonar/kit/dolphin_os/dolphin_os.h`. |
-| `sonar/legacy/...` | The console compiler's types, intrinsics and math library, which `sonar::legacy` includes before each of a port's game units, and its runtime helpers (`sonar/legacy/runtime.h`). |
+| `sonar/legacy/...` | The console compiler's types, intrinsics, math library and the C library's functions whose results differ from the host's, which `sonar::legacy` includes before each of a port's game units, and its runtime helpers (`sonar/legacy/runtime.h`). |
 | `sonar/dev/...` | The development API of the test, measurement and porting tools: the render module's development controls, golden images, measurements, state hashes and dumps, render captures, Dolphin's FIFO logs and the GX front end. Not installed, and outside the version promise; see [Testing a port](testing.md). |
 
 The headers under `sonar/base/` are the library's internal helpers, and are not installed either.

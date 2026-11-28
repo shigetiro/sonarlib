@@ -31,9 +31,9 @@ if(SONAR_PROFILE STREQUAL "GENERATE")
 endif()
 sl_target_defaults(sonar_base)
 
-# legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy/compiler.h
-# and the console's math library's names from sonar/legacy/libm.h, included before each C and C++ source, and the
-# exact-sim flags. GCC and Clang only; on MSVC it is empty.
+# legacy: what a port's game units compile with: CodeWarrior's extensions and intrinsics from sonar/legacy/compiler.h,
+# the console's math library's names from sonar/legacy/libm.h and its C library's where it differs from the host's from
+# sonar/legacy/libc.h, included before each C and C++ source, and the exact-sim flags. GCC and Clang only; on MSVC it is empty.
 # sl_legacy_usage gives a target these as its usage requirements; a shared build gives them to its own sonar::legacy
 # too (cmake/SonarLibrary.cmake).
 function(sl_legacy_usage target)
@@ -42,6 +42,7 @@ function(sl_legacy_usage target)
         target_compile_options(${target} INTERFACE
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"
+            "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libc.h>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv;-fno-strict-aliasing;-fno-delete-null-pointer-checks>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"

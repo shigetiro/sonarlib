@@ -19,7 +19,8 @@ sl_add_test(base_sha1 TIER unit SOURCES unit/base/sha1_test.cpp unit/base/sha1_c
 sl_add_test(base_legacy_types TIER unit SOURCES unit/base/legacy_types_test.cpp unit/base/legacy_types_c.c
             LIBRARIES sonar::base)
 sl_add_test(base_legacy_fp TIER unit SOURCES unit/base/legacy_fp_test.cpp unit/base/legacy_fp_c.c LIBRARIES sonar::base)
-# sonar::legacy forces sonar/legacy/compiler.h and sonar/legacy/libm.h into these sources, as into a port's game units.
+# sonar::legacy forces sonar/legacy/compiler.h, sonar/legacy/libm.h and sonar/legacy/libc.h into these sources, as into
+# a port's game units.
 # GCC and Clang only.
 if(NOT MSVC)
     sl_add_test(base_legacy_compiler TIER unit SOURCES unit/base/legacy_compiler_test.cpp unit/base/legacy_compiler_c.c
@@ -32,6 +33,9 @@ if(NOT MSVC)
                 unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c LIBRARIES sonar::legacy)
     set_source_files_properties(unit/base/legacy_libm_msl_a.c unit/base/legacy_libm_msl_b.c
                                 PROPERTIES COMPILE_DEFINITIONS SONAR_LEGACY_LIBM_UNIT)
+    # And sonar/legacy/libc.h: legacy_libc_msl.c stands in for a port's MSL rand.c.
+    sl_add_test(base_legacy_libc TIER unit SOURCES unit/base/legacy_libc_test.cpp unit/base/legacy_libc_c.c
+                unit/base/legacy_libc_msl.c LIBRARIES sonar::legacy)
     # And CodeWarrior's runtime helpers, which sonar::legacy links.
     sl_add_test(base_legacy_runtime TIER unit SOURCES unit/base/legacy_runtime_test.cpp unit/base/legacy_runtime_c.c
                 LIBRARIES sonar::legacy)

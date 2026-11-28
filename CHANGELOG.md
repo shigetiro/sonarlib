@@ -191,6 +191,12 @@ change is listed with what callers have to do.
   and crashed. CodeWarrior tests the result before it constructs, and the game's code tests what `new` gave it;
   GCC and Clang assume an `operator new` not declared `noexcept` never returns null. `sonar::legacy` now compiles the
   game's C++ units with `-fcheck-new`.
+- A game's `rand` returned the host's range, up to 2147483647 on glibc, where the console's MSL returns 0 to 32767, so
+  a game that indexes a table by it read past the table. `sonar/legacy/libc.h`, which `sonar::legacy` now forces into
+  the game's units after `libm.h`, renames `rand` and `srand` to `sl_legacy_rand` and `sl_legacy_srand`, which a port
+  defines by compiling MSL's `rand.c`, and sets `RAND_MAX` to 32767. A port that does not compile it fails to link.
+- A game's `memcpy` between overlapping bytes could copy them in the host's order, where the console's, CodeWarrior's
+  runtime's, moves them as `memmove` does. `sonar/legacy/libc.h` makes it `memmove` in the game's units.
 - In normal mode a game thread that waited on the retrace, or on a message its retrace callback sends, could wait
   for good. When the tick thread drove a retrace, the os interrupt the runtime raises handed off to the game's other
   threads while the runtime's lock was held, and a thread that reached the runtime waited on it. The raise is now only

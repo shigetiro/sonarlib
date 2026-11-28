@@ -170,6 +170,11 @@ add_executable(mygame adapter/main.c)
 target_link_libraries(mygame PRIVATE mygame_game sonar::sonar)
 ```
 
+A port that needs CMake 3.28 or later, as one that fetches sonarlib with FetchContent's `EXCLUDE_FROM_ALL` does, sets
+`CMAKE_CXX_SCAN_FOR_MODULES` off before its targets. From 3.28 CMake scans each C++20 file for modules, which no port
+has, and Ninja 1.13.2 has stopped such a build on an assertion over the scans' dependency files.
+`sonar_decomp_add_units` turns the scan off for the decompilation's units; the variable covers the port's own files.
+
 `sonar_port_read(PREFIX p PORT root [REWRITE pass...])` runs `sl_port.py configure` into the build directory and
 sets, among others, `p_DECOMP_ROOT`, `p_PORT_UNITS` (the units the port compiles from the decompilation),
 `p_PORT_REPLACED`, `p_PORT_LEFT_OUT`, `p_PORT_MISSING` (units with no source that the port neither replaces nor leaves

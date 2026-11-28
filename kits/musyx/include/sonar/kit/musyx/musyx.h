@@ -19,17 +19,18 @@
 
    What the layer did, the kit does on core:
 
-   - **The frame.** hwInit starts core audio when the port has not (sl_audio_is_initialized): 160 samples a frame,
-     the Exact tier, alarm pacing with os started and manual without, the device sink, or the null sink in
-     deterministic mode, and the kit's frame as the frame callback. A port that starts audio itself starts it with
+   - **The frame.** hwInit starts core audio when the port has not (sl_audio_is_initialized): 160 samples a frame, the
+     Exact tier, alarm pacing with os started and manual without, the device sink, or the null sink in deterministic
+     mode, and the kit's frame as the frame callback. That start runs on the thread that calls sndInit, and
+     sl_audio_init is a main thread's call, so a port whose game runs on a thread other than the main thread starts
+     audio itself, on the main thread, before the game calls sndInit. A port that starts audio itself starts it with
      160-sample frames, the layer's 5 ms (with fewer, the changes past the frame are refused and counted in
-     voice_errors; with more, the passes run less often than MusyX's timing expects), and calls sl_musyx_frame
-     from its own frame callback. Either way the kit sets core's output mode and both aux buses' effects for the
-     heard studio, so the port leaves them to it. The frame is the layer's: MusyX's passes, as the layer called
-     them, then its voices' changes, given to core as the layer gave them to the DSP. On core the frame runs in
-     interrupt context with interrupts disabled throughout; on the console the layer ran it from the audio
-     interface's interrupt with interrupts enabled, so an ARAM transfer's callback raised during it ran during it,
-     and here runs after it.
+     voice_errors; with more, the passes run less often than MusyX's timing expects), and calls sl_musyx_frame from its
+     own frame callback. Either way the kit sets core's output mode and both aux buses' effects for the heard studio, so
+     the port leaves them to it. The frame is the layer's: MusyX's passes, as the layer called them, then its voices'
+     changes, given to core as the layer gave them to the DSP. On core the frame runs in interrupt context with
+     interrupts disabled throughout; on the console the layer ran it from the audio interface's interrupt with
+     interrupts enabled, so an ARAM transfer's callback raised during it ran during it, and here runs after it.
    - **Voices.** One core voice for each of the layer's, made at hwInit. A voice's start sets its source from its
      sample, its parameters and its start at the millisecond the sound asked for; its changes at each of the
      frame's five milliseconds go to core at that millisecond's first sample (sl_voice_set_params_at,

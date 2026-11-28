@@ -71,7 +71,8 @@ change is listed with what callers have to do.
   on the CPU and drawn through the game's projection, so 2D keeps its depth; the materials are one stage, GX_MODULATE
   or GX_PASSCLR, with GX's blend, logic ops, depth, early depth, alpha test and cull mapped as the Ginja draw maps
   them. Draws batch into runs by view, material, texture and kind; a quad that covers the frame is a stretched fill
-  by the JSystem kit's rule and every other view is `SL_VIEW_2D`. Tested on the null sink, not yet on a game's frames.
+  by the JSystem kit's rule and every other view is `SL_VIEW_2D`. Tested on the null sink, and drawing Phantasy Star
+  Online's boot to its title in that game's port, checked by eye, not against the console's frames.
 - The `kits_no_gx` test, on ELF hosts: no kit's library names a GX function or the GX front end's.
 - A port's shadowed header may stand at a stand-in folder's include path, as `include/stdlib.h` for a
   decompilation's `include/clib/stdlib.h`: the console's C library header, for a name the host's lacks.

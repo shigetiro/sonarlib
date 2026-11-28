@@ -515,15 +515,17 @@ What the kit draws otherwise than the console, and counts:
   (`unset_vertex_state`), and the material state is GXInit's (`unset_material_state`), where the console reads what
   an earlier draw left.
 
-The compiles and draws have been tested on models built to the console's layout. The compiles have also compiled
-one game's: Phantasy Star Online's port compiles the models of 135 of its disc's files, the chunk trees of 34 and the
-Ginja models of 101, relocated as the game relocates them, and each compiles; its test prints what each compile leaves
-out, and seven of its NPC trees leave 1,298 vertices to the CPU. The draws have not run on a game's models, and
-nothing has been compared with the console's frames. The screen draws have been tested on the null sink, not yet on a
-game's frames. The import's POF0 read has run on those 101 scene files; its
-chunk lists in the host's order have not run on a game's. A census of the 198 loose Ninja files on Phantasy Star Online's disc, made outside the tests, found only
-chunk types Ninja defines, records that fill their chunks, the weight and slot in type 0x2C's halves, and every POF0
-table in the form `sl_ninja_pof0_write` writes, byte for byte; Ninja models inside the disc's archives were not read.
+The compiles and draws have been tested on models built to the console's layout. The compiles have also compiled one
+game's: Phantasy Star Online's port compiles the models of 135 of its disc's files, the chunk trees of 34 and the Ginja
+models of 101, relocated as the game relocates them, and each compiles; its test prints what each compile leaves out,
+and seven of its NPC trees leave 1,298 vertices to the CPU. The draws have not run on a game's models, and nothing has
+been compared with the console's frames. The screen draws have been tested on the null sink and have drawn one game's
+frames: Phantasy Star Online's port draws its boot to the title through them, on lavapipe in its tests, with the
+pictures checked by eye, not against the console's. The import's POF0 read has run on those 101 scene files; its chunk
+lists in the host's order have not run on a game's. A census of the 198 loose Ninja files on Phantasy Star Online's
+disc, made outside the tests, found only chunk types Ninja defines, records that fill their chunks, the weight and slot
+in type 0x2C's halves, and every POF0 table in the form `sl_ninja_pof0_write` writes, byte for byte; Ninja models inside
+the disc's archives were not read.
 
 ### AVE-TCP
 

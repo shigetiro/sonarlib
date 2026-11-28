@@ -32,7 +32,8 @@
 
    Whoever records into the frame by other means calls sl_ninja_screen_flush first, so that the frame keeps the order
    of the screen's draws and the others'. Every frame ends with sl_ninja_screen_end_frame, before it is submitted.
-   It has been tested on the null sink, not yet on a game's frames.
+   It has been tested on the null sink, and has drawn Phantasy Star Online's boot to its title in that game's port,
+   checked by eye, not against the console's frames.
    A NULL screen is ignored. Game thread, as the render module's frames are. */
 #ifndef SONAR_KIT_NINJA_SCREEN_H
 #define SONAR_KIT_NINJA_SCREEN_H

@@ -358,6 +358,7 @@ big-endian host fails at configure.
 | Two unsequenced changes to one value, such as `a[i] = i++`, done in the order CodeWarrior's code shows, which GCC or Clang may change | GCC's `-Wsequence-point` and Clang's `-Wunsequenced` find them. A portability edit spells the console's order, or a test of the port holds it, until the decompilation spells it sequenced. |
 | Size assertions fail once pointers widen. | The port leaves them out in its shadowed header or override. |
 | A structure that holds pointers has padding on the host that the console's had not. | Code that sets each field leaves the padding as memory held it; a port clears what it compares or saves. |
+| An alignment attribute below 16 bytes on a global array of 16 bytes or more, such as `ATTRIBUTE_ALIGN(4)`. Clang lets it lower the 16 that x86-64's ABI gives such an array, while a unit that sees only the array's `extern` stores to it as if 16-aligned and faults. GCC's stores take any alignment. | A port defines the macro in its shadowed `types.h` as at least 16, `__attribute__((aligned((n) > 16 ? (n) : 16)))`. The padding moves no field where every use is on a variable, which a port checks in its decompilation. |
 
 `sonar::legacy` is for GCC and Clang only; with MSVC it adds nothing.
 

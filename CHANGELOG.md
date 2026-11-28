@@ -125,9 +125,10 @@ change is listed with what callers have to do.
   each target, and checks that every slot was reached, every other pointer is 0 or of policy `null`, and every byte
   is inside an object or zero padding at an alignment. It gives back the objects at their host sizes and alignments
   in the console's order, each pointer a host offset, and the host's slots; a failure names its check, the console
-  offset, and the type and field there. `sl_schema_walk_free` frees the result and `sl_schema_walk_result_string`
-  describes a result. Tested on hand-built regions, not yet on a game's files; see
-  [Porting a game](docs/porting.md#assets-and-the-importer).
+  offset, and the type and field there. Its `objects` list where each console object lies in the copy, for a format
+  whose own code converts a target. `sl_schema_walk_free` frees the result and `sl_schema_walk_result_string`
+  describes a result. Tested on hand-built regions and on Phantasy Star Online's level table, text pairs and line
+  groups; see [Porting a game](docs/porting.md#assets-and-the-importer).
 - What an importer needs of Ninja's resources, in `kits/ninja`: `sl_ninja_chunk_list_size`, a vertex or polygon chunk
   list's bytes up to and including its end, and `sl_ninja_chunk_list_to_host`, which puts a list's words in the
   host's order in place by each chunk's layout, the 16-bit halves of the vertex types that have them included, so the

@@ -665,8 +665,11 @@ copy's start, and `out.slots` lists those pointers for the game's loader to relo
 check and the console offset, on what the schema does not account for: a slot no pointer reached, a pointer no slot
 lists that is not 0, or bytes no object covers that are not zero padding at an alignment. A count the file does not
 hold, such as one entry for each node of a model named elsewhere, comes from a count function the importer
-registers for `[call NAME]`. The walk knows no game's table format: tested on hand-built regions, not yet on a
-game's files.
+registers for `[call NAME]`. `out.objects` lists each object of the copy, ascending, with its console and host
+offsets and sizes and what its elements are. A target whose layout a format's own code knows, such as a list of
+mixed words that a kit puts into the host's order, is declared as scalars of its alignment, found there by its
+console offset, and converted again from its console bytes. The walk knows no game's table format: tested on
+hand-built regions and on Phantasy Star Online's level table, text pairs and line groups.
 
 The glue mounts the package with `SL_MOUNT_PACKAGE`, naming the importer it must come from:
 

@@ -240,6 +240,7 @@ class Walk {
     ~Walk() {
         sl_mem_free(host_, host_bytes_, host_align_);
         sl_mem_free(slots_, slot_bytes_, alignof(size_t));
+        sl_mem_free(object_list_, object_bytes_, alignof(sl_schema_walk_object));
     }
 
     sl_schema_walk_result run();
@@ -297,6 +298,7 @@ class Walk {
     bool padding(uint64_t from, uint64_t to, uint64_t align) const;
     bool cover();
     bool lay_out();
+    bool list_objects();
     size_t map(const Key& key, uint64_t value) const;
 
     static int collect(void* user, const sl_schema_ptr* ptr);
@@ -334,6 +336,8 @@ class Walk {
     size_t host_align_ = 1;
     size_t* slots_ = nullptr;
     size_t slot_bytes_ = 0;
+    sl_schema_walk_object* object_list_ = nullptr;
+    size_t object_bytes_ = 0;
 };
 
 int Walk::collect(void* user, const sl_schema_ptr* ptr) {
@@ -922,6 +926,42 @@ bool Walk::lay_out() {
     return true;
 }
 
+// The objects as the result lists them.
+bool Walk::list_objects() {
+    const size_t count = objects_.size();
+    if (count == 0)
+        return true;
+    if (count > SIZE_MAX / sizeof(sl_schema_walk_object))
+        return out_of_memory();
+    object_bytes_ = count * sizeof(sl_schema_walk_object);
+    object_list_ = static_cast<sl_schema_walk_object*>(sl_mem_alloc(object_bytes_, alignof(sl_schema_walk_object)));
+    if (!object_list_)
+        return out_of_memory();
+    for (size_t i = 0; i < count; ++i) {
+        const Object& object = objects_[i];
+        const uint64_t elements = (object.end - object.start) / object.shape.size;
+        sl_schema_walk_object& listed = object_list_[i];
+        listed = sl_schema_walk_object{};
+        listed.console = object.start;
+        listed.console_size = object.end - object.start;
+        listed.host = object.host;
+        listed.host_size = static_cast<size_t>(elements) * object.shape.host_size;
+        listed.kind = static_cast<sl_schema_target_kind>(object.shape.key.kind);
+        switch (listed.kind) {
+        case SL_SCHEMA_TARGET_STRUCT:
+            listed.type = reinterpret_cast<const sl_schema_type*>(static_cast<uintptr_t>(object.shape.key.which));
+            break;
+        case SL_SCHEMA_TARGET_SCALAR:
+            listed.scalar = static_cast<sl_schema_scalar>(object.shape.key.which >> 1);
+            listed.order = static_cast<sl_schema_order>(object.shape.key.which & 1);
+            break;
+        case SL_SCHEMA_TARGET_PTR: listed.order = static_cast<sl_schema_order>(object.shape.key.which); break;
+        default: break;
+        }
+    }
+    return true;
+}
+
 sl_schema_walk_result Walk::run() {
     if ((!desc_.console && desc_.console_size) || !addressable(desc_.console_size) ||
         (!desc_.slots && desc_.slot_count) || (!desc_.calls && desc_.call_count) || !desc_.root_target ||
@@ -953,7 +993,7 @@ sl_schema_walk_result Walk::run() {
             return result_;
         }
     }
-    if (!finish_extents() || !merge() || !cover() || !lay_out())
+    if (!finish_extents() || !merge() || !cover() || !lay_out() || !list_objects())
         return result_;
     out_.host = host_;
     out_.host_size = host_size_;
@@ -961,8 +1001,11 @@ sl_schema_walk_result Walk::run() {
     out_.slots = slots_;
     out_.slot_count = patches_.size();
     out_.root = map(shape_of(desc_.root_target).key, desc_.root);
+    out_.objects = object_list_;
+    out_.object_count = objects_.size();
     host_ = nullptr;
     slots_ = nullptr;
+    object_list_ = nullptr;
     return SL_SCHEMA_WALK_OK;
 }
 
@@ -998,6 +1041,8 @@ void sl_schema_walk_free(sl_schema_walk_out* out) {
         sl_mem_free(out->host, std::max<size_t>(out->host_size, 1), out->host_align);
     if (out->slots)
         sl_mem_free(out->slots, out->slot_count * sizeof(size_t), alignof(size_t));
+    if (out->objects)
+        sl_mem_free(out->objects, out->object_count * sizeof(sl_schema_walk_object), alignof(sl_schema_walk_object));
     *out = sl_schema_walk_out{};
 }
 

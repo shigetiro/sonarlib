@@ -188,6 +188,19 @@ typedef struct sl_schema_walk_desc {
     uint32_t end_alignment;
 } sl_schema_walk_desc;
 
+/** One object of a walk's copy: the elements of one type over a run of console bytes, merged where pointers reach
+    into them, as the walk laid them out. */
+typedef struct sl_schema_walk_object {
+    uint64_t console;           /**< its byte offset in the region */
+    uint64_t console_size;      /**< its console bytes: its element count times one element's */
+    size_t host;                /**< its byte offset in the copy */
+    size_t host_size;           /**< its host bytes: its element count times one element's */
+    sl_schema_target_kind kind; /**< what its elements are */
+    const sl_schema_type* type; /**< SL_SCHEMA_TARGET_STRUCT's structure; NULL otherwise */
+    sl_schema_scalar scalar;    /**< SL_SCHEMA_TARGET_SCALAR's element type; 0 otherwise */
+    sl_schema_order order;      /**< the byte order of a scalar's elements or of an array's pointers; 0 otherwise */
+} sl_schema_walk_object;
+
 /** A walk's result. sl_schema_walk_free frees it. */
 typedef struct sl_schema_walk_out {
     /** The host's bytes: every object at its host size and alignment, in the console's order, each pointer a
@@ -204,6 +217,11 @@ typedef struct sl_schema_walk_out {
     const char* error_type;
     /** On a failure at a ptr field, its sl_schema_ptr.name, or NULL. */
     const char* error_field;
+    /** The copy's objects, ascending by their console and so by their host offsets, none overlapping: where each
+        console object lies in the copy, for a format whose code converts some targets itself. NULL when there are
+        none. */
+    sl_schema_walk_object* objects;
+    size_t object_count; /**< the number of objects */
 } sl_schema_walk_out;
 
 /** The result of sl_schema_walk: SL_SCHEMA_WALK_OK or the check that failed. sl_schema_walk_result_string describes

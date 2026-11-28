@@ -155,12 +155,45 @@ std::string walked(const sl_schema_walk_desc& desc) {
     const sl_schema_walk_out& out = walk.out;
     CHECK(out.host == nullptr);
     CHECK(out.slots == nullptr);
+    CHECK(out.objects == nullptr);
     CHECK(out.host_size == 0 && out.host_align == 0 && out.slot_count == 0 && out.root == 0);
+    CHECK_EQ(out.object_count, size_t{0});
     char text[160];
     std::snprintf(text, sizeof text, "%s at 0x%llx %s %s", result_name(walk.result),
                   static_cast<unsigned long long>(out.error_offset), out.error_type ? out.error_type : "-",
                   out.error_field ? out.error_field : "-");
     return text;
+}
+
+// A walk's objects, one a line: "<console>+<bytes> <host>+<bytes> <what>", the offsets in hex, <what> a structure's
+// name, a scalar's type and order ("u16 be"), "string", or a pointer array's order ("ptr be").
+std::string objects_of(const sl_schema_walk_out& out) {
+    static const char* const scalars[] = {"u8", "s8", "u16", "s16", "u32", "s32", "u64", "s64", "f32", "f64"};
+    std::string text;
+    for (size_t i = 0; i < out.object_count; ++i) {
+        const sl_schema_walk_object& o = out.objects[i];
+        std::string what;
+        const char* order = o.order == SL_SCHEMA_ORDER_LITTLE ? " le" : " be";
+        switch (o.kind) {
+        case SL_SCHEMA_TARGET_STRUCT: what = o.type ? o.type->name : "?"; break;
+        case SL_SCHEMA_TARGET_SCALAR: what = std::string(scalars[o.scalar]) + order; break;
+        case SL_SCHEMA_TARGET_STRING: what = "string"; break;
+        case SL_SCHEMA_TARGET_PTR: what = std::string("ptr") + order; break;
+        }
+        char line[128];
+        std::snprintf(line, sizeof line, "%llx+%llx %zx+%zx %s\n", static_cast<unsigned long long>(o.console),
+                      static_cast<unsigned long long>(o.console_size), o.host, o.host_size, what.c_str());
+        text += line;
+    }
+    return text;
+}
+
+// A line of objects_of.
+std::string object_line(uint64_t console, uint64_t console_size, size_t host, size_t host_size, const char* what) {
+    char line[128];
+    std::snprintf(line, sizeof line, "%llx+%llx %zx+%zx %s\n", static_cast<unsigned long long>(console),
+                  static_cast<unsigned long long>(console_size), host, host_size, what);
+    return line;
 }
 
 // One ptr field as a visitor reported it, its counts copied.
@@ -668,6 +701,12 @@ TEST_CASE("a walk lays out a tree once for each object: a cycle, a shared target
     CHECK(a->owner == nullptr); // policy null: the game sets it
     CHECK(b->owner == nullptr);
 
+    // Its objects: the two nodes apart, as no pointer reaches inside one, and the string's tail merged into it.
+    const size_t leaf = sizeof(walk_leaf);
+    CHECK_EQ(objects_of(walk.out), object_line(0x00, 0x14, 0, n, "Node") + object_line(0x14, 0x14, n, n, "Node") +
+                                       object_line(0x28, walk_Leaf_type.console_size, 2 * n, leaf, "Leaf") +
+                                       object_line(0x30, 5, 2 * n + leaf, 5, "string"));
+
     // From the second node: the same copy, its root that node.
     {
         Walked from_b(r.desc(root, 0x14));
@@ -705,6 +744,13 @@ TEST_CASE("each count form counts its target: by a member, a constant, a call an
         CHECK_EQ(counts->rest[1], 5u);
         CHECK_EQ(counts->rest[2], 0xFFFFFFFFu);
         CHECK(counts->raw == nullptr);
+        // Its objects: each scalar target at its host alignment, the u32s after 3 bytes that align them.
+        const size_t leaves = 3 * sizeof(walk_leaf);
+        CHECK_EQ(objects_of(walk.out), object_line(0x00, walk_Counts_type.console_size, 0, c, "Counts") +
+                                           object_line(0x18, 0x18, c, leaves, "Leaf") +
+                                           object_line(0x30, 4, c + leaves, 4, "u16 be") +
+                                           object_line(0x34, 5, c + leaves + 4, 5, "u8 be") +
+                                           object_line(0x3C, 0x0C, c + leaves + 12, 0x0C, "u32 be"));
     }
     // What the call was asked.
     CHECK_EQ(byte_count.calls, 1);

@@ -13,7 +13,7 @@ From the top down, each layer calls only the layers below it:
 |---|---|---|---|
 | Port | the port's own repository | the port's | The game's decompiled code compiled natively, its seam files, its loop and its importer |
 | Kits | `kits/` | `sonar::kit_avetcp`, `sonar::kit_card`, `sonar::kit_dolphin_os`, `sonar::kit_dolphin_sdk`, `sonar::kit_emu64`, `sonar::kit_jaudio`, `sonar::kit_jsys`, `sonar::kit_musyx`, `sonar::kit_ninja`, `sonar::kit_pad`, `sonar::kit_vi` | The hardware-facing side of the SDK's libraries and of middleware, on core |
-| Formats | `formats/` | `sonar::fmt_card`, `sonar::fmt_disc`, `sonar::fmt_gx`, `sonar::fmt_prs` | The console's data: GX's textures, display lists and materials, disc images, memory cards, Sega's PRS compression |
+| Formats | `formats/` | `sonar::fmt_afs`, `sonar::fmt_card`, `sonar::fmt_disc`, `sonar::fmt_gx`, `sonar::fmt_prs` | The console's data: GX's textures, display lists and materials, disc images, memory cards, Sega's PRS compression, CRI's AFS archives |
 | Core | `include/sonar/`, `src/core/` | `sonar::core` | The native API that games and kits call |
 | Backends | `src/platform/`, `src/gpu/`, `src/material_ir/` | `sonar_platform`, `sonar_gpu`, `sonar_material_ir` | The SDL3 platform, the GPU layer on SDL_GPU, and the material IR with its SPIR-V writer; private to core |
 | Base | `src/base/` | `sonar::base`, `sonar::legacy` | Allocation, containers, hashing, math, logging and jobs; the console's types and compiler rules for game code |
@@ -88,6 +88,7 @@ Formats decode the console's encodings into native objects or plain data, and ho
   for texture packs.
 - `fmt_disc` reads GameCube disc images and their file systems.
 - `fmt_prs` decodes and encodes PRS, the LZ compression of Sega's games.
+- `fmt_afs` reads and writes AFS, the archives of the games built on CRI's ADX.
 - `fmt_card` encodes and decodes card directory entries, reads GCI, GCS and SAV files, and reads, formats and changes
   card images.
 

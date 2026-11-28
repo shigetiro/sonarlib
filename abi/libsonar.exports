@@ -4,6 +4,12 @@
 # minor version, from 1.0 only in a new major one, with CHANGELOG.md saying so.
 sl_adpcm_dsp_decode
 sl_adpcm_stream_decode_block
+sl_afs_get_member
+sl_afs_get_name
+sl_afs_read
+sl_afs_result_string
+sl_afs_write
+sl_afs_write_size
 sl_allocator_system
 sl_audio_effect_create
 sl_audio_effect_destroy

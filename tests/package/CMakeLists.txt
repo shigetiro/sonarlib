@@ -14,7 +14,7 @@ elseif(NOT SONARLIB_EXPECT_SHARED AND NOT sl_type STREQUAL "INTERFACE_LIBRARY")
 endif()
 
 add_executable(package_test main.c)
-target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_card sonar::fmt_disc sonar::fmt_gx sonar::fmt_prs
+target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_afs sonar::fmt_card sonar::fmt_disc sonar::fmt_gx sonar::fmt_prs
     sonar::kit_avetcp sonar::kit_card sonar::kit_dolphin_os sonar::kit_dolphin_sdk sonar::kit_emu64 sonar::kit_jaudio sonar::kit_jsys
     sonar::kit_musyx sonar::kit_ninja sonar::kit_pad sonar::kit_vi sonar::import)
 # The converters of a console structure, written by the installed sl-schema.

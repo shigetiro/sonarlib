@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Installs sonarlib as the CMake package sonarlib: find_package(sonarlib) provides sonar::sonar, the whole stable
-# library, and its parts sonar::base, sonar::legacy, sonar::core, sonar::fmt_card, sonar::fmt_disc, sonar::fmt_gx,
-# sonar::fmt_prs, sonar::kit_avetcp, sonar::kit_card, sonar::kit_dolphin_os, sonar::kit_dolphin_sdk, sonar::kit_emu64,
-# sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_musyx, sonar::kit_ninja, sonar::kit_pad and sonar::kit_vi, with their
-# C headers and the generated sonar/version.h. The GX front end, which only sonarlib's tests use, is not installed.
+# library, and its parts sonar::base, sonar::legacy, sonar::core, sonar::fmt_afs, sonar::fmt_card, sonar::fmt_disc,
+# sonar::fmt_gx, sonar::fmt_prs, sonar::kit_avetcp, sonar::kit_card, sonar::kit_dolphin_os, sonar::kit_dolphin_sdk,
+# sonar::kit_emu64, sonar::kit_jaudio, sonar::kit_jsys, sonar::kit_musyx, sonar::kit_ninja, sonar::kit_pad and
+# sonar::kit_vi, with their C headers and the generated sonar/version.h. The GX front end, which only sonarlib's tests
+# use, is not installed.
 # A static build installs static libraries, so the private ones they link (the platform and GPU backends, the
 # built-in shaders, basis_universal's transcoder and, with the overlay, RmlUi) install too, without headers, and the
 # package finds SDL3 the way this build did. SDL built from source installs beside sonarlib (cmake/SonarSdl3.cmake).
@@ -19,15 +20,16 @@ include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
 set(_sl_install_targets sonar_all sonar_base sonar_legacy sonar_legacy_runtime sonar_platform sonar_gpu sonar_core
-    sonar_fmt_card sonar_fmt_disc sonar_fmt_gx sonar_fmt_prs sonar_kit_avetcp sonar_kit_card sonar_kit_dolphin_os
-    sonar_kit_dolphin_sdk sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_musyx sonar_kit_ninja sonar_kit_pad
-    sonar_kit_vi sonar_basisu)
+    sonar_fmt_afs sonar_fmt_card sonar_fmt_disc sonar_fmt_gx sonar_fmt_prs sonar_kit_avetcp sonar_kit_card
+    sonar_kit_dolphin_os sonar_kit_dolphin_sdk sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_musyx
+    sonar_kit_ninja sonar_kit_pad sonar_kit_vi sonar_basisu)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
 set_target_properties(sonar_legacy_runtime PROPERTIES EXPORT_NAME legacy_runtime)
 set_target_properties(sonar_platform PROPERTIES EXPORT_NAME platform)
 set_target_properties(sonar_gpu PROPERTIES EXPORT_NAME gpu)
 set_target_properties(sonar_core PROPERTIES EXPORT_NAME core)
+set_target_properties(sonar_fmt_afs PROPERTIES EXPORT_NAME fmt_afs)
 set_target_properties(sonar_fmt_card PROPERTIES EXPORT_NAME fmt_card)
 set_target_properties(sonar_fmt_disc PROPERTIES EXPORT_NAME fmt_disc)
 set_target_properties(sonar_fmt_gx PROPERTIES EXPORT_NAME fmt_gx)

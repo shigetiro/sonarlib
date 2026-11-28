@@ -110,6 +110,7 @@ below, and no kit rests on it.
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
 | Memory card images and GCI files, apart from the card kit | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
 | Sega's PRS compression, in the port's importer or seam files | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` |
+| CRI's AFS archives, in the port's importer | `sonar::fmt_afs` | `sonar/fmt/afs/afs.h` |
 
 `sonar::sonar` holds every stable module, the kits and formats included, but not the AVE-TCP, Dolphin SDK and MusyX
 kits, which are always static libraries and are linked beside it:
@@ -614,6 +615,7 @@ port's importer and tools use them as kits and seam files do.
 | Disc | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` | GameCube disc images |
 | Card | `sonar::fmt_card` | `sonar/fmt/card/card.h` | Memory card images and their files |
 | PRS | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` | Sega's LZ compression |
+| AFS | `sonar::fmt_afs` | `sonar/fmt/afs/afs.h` | CRI's archives, members read by index |
 
 - **GX** decodes textures in every GX encoding, decodes display lists into vertices and register writes, welds decoded
   draws into indexed meshes, tracks the BP and XF registers a list writes, and turns that state into a classic material
@@ -631,5 +633,12 @@ port's importer and tools use them as kits and seam files do.
   start and stops at the stream's end marker, so `sl_prs_decoded_size` also gives a stream's own size when padding
   follows it. The encoder's streams are the console's format, not Sega's encoder's bytes: an importer that checks a
   converted file checks its decoded bytes.
+- **AFS** reads and writes the archives in which the games built on CRI's ADX keep files they read by index, Phantasy
+  Star Online's classes' textures and models among them: the table of members, each member's place and, when the
+  archive has one, its name table's records. CRI's file reader, ADXF, finds a member by counting sectors from the
+  first, so it reads an archive right only when the members are packed; `sl_afs_read` says whether they are, and
+  `sl_afs_write` always packs them, with every unused byte zero. An importer that converts each member of an archive
+  writes it again with the first member's offset and the name table it read, and an archive the disc's tools wrote
+  comes back as the same bytes. Nothing allocates.
 
 [File formats](file-formats.md) describes the files sonarlib itself writes.

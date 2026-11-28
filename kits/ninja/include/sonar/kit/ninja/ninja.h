@@ -24,8 +24,9 @@
    The chunk compile. sl_ninja_compile_chunk reads a tree's chunk models as Ninja's draw runs them, its vertex cache
    included, and makes one core model of what they draw, its vertices in the space of the nodes that wrote them, so
    that a pose is the nodes' matrices and nothing more; what the console's arithmetic sums in ways core's skinning does
-   not is left to the CPU, and counted. It has been tested on lists built to the console's layout, not yet on a game's
-   models.
+   not is left to the CPU, and counted. It has been tested on lists built to the console's layout, and has compiled
+   one game's: the chunk trees of 34 of Phantasy Star Online's files, in its port's test, none failing. No compile has
+   been compared with the console's frames.
 
    The chunk draw. sl_ninja_draw_chunk records a compiled model in a core frame as Ginja's chunk draw draws it: the
    nodes' matrices as joints, and each section's lighting, combiner, blend, depth and alpha test as the strips' flags,
@@ -38,8 +39,9 @@
    each list decoded once by formats/gx's decoder under the vertex state its parameters set, its triangles welded in
    the space of its node. sl_ninja_draw_ginja records a compiled model in a core frame as Ginja's draw runs it: each
    record's lighting channels, TEV stages, texture generators, textures, blend, depth and alpha test as its parameters
-   and the desc set them, built as core materials. Both have been tested on models built to the console's layout,
-   not on a game's.
+   and the desc set them, built as core materials. Both have been tested on models built to the console's layout.
+   The compile has also compiled the Ginja models of 101 of Phantasy Star Online's scene files, in its port's test;
+   the draw has not run on a game's models, and neither has been compared with the console's frames.
 
    Every function is pure and thread-safe, and never allocates, unless it says otherwise. */
 #ifndef SONAR_KIT_NINJA_NINJA_H

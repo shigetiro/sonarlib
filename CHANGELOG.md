@@ -65,6 +65,13 @@ change is listed with what callers have to do.
   stages, texture generators, textures, blend, depth and alpha test as its parameters and Ginja's list masks set
   them, logic ops as Dolphin approximates them. Tested on models built to the console's layout, not yet on a game's;
   see [Kits and formats](docs/kits-and-formats.md#ninja).
+- The Ninja kit's screen draws (`sonar/kit/ninja/screen.h`): an `sl_ninja_screen` records the 2D a Ninja or Ginja
+  game draws straight to GX, its quads, triangles, strips, fans, lines and line strips, as core's views and frame
+  meshes, from the vertices and the GX state a port's seam keeps from the game's own calls. Vertices are transformed
+  on the CPU and drawn through the game's projection, so 2D keeps its depth; the materials are one stage, GX_MODULATE
+  or GX_PASSCLR, with GX's blend, logic ops, depth, early depth, alpha test and cull mapped as the Ginja draw maps
+  them. Draws batch into runs by view, material, texture and kind; a quad that covers the frame is a stretched fill
+  by the JSystem kit's rule and every other view is `SL_VIEW_2D`. Tested on the null sink, not yet on a game's frames.
 - The `kits_no_gx` test, on ELF hosts: no kit's library names a GX function or the GX front end's.
 - A port's shadowed header may stand at a stand-in folder's include path, as `include/stdlib.h` for a
   decompilation's `include/clib/stdlib.h`: the console's C library header, for a name the host's lacks.

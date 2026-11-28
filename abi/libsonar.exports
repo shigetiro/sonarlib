@@ -412,6 +412,12 @@ sl_ninja_pof0_write
 sl_ninja_pose
 sl_ninja_read_object
 sl_ninja_sampler
+sl_ninja_screen_create
+sl_ninja_screen_destroy
+sl_ninja_screen_draw
+sl_ninja_screen_end_frame
+sl_ninja_screen_flush
+sl_ninja_screen_get_stats
 sl_ninja_sin_cos
 sl_ninja_texture_levels
 sl_os_alarm_cancel

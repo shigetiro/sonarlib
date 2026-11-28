@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The screen's draws (ninja/screen.h): a game's 2D, as it hands GX its vertices, recorded as core's views and frame
+// meshes. Each draw's vertices are transformed by the state's position matrix and expanded to triangles or lines into
+// the open run; a run is recorded when a draw of another view, material, texture, sampler or kind closes it, under
+// the last recorded view when it is the run's. Materials are the GX state as a Ginja key of one stage, through the
+// draw object's cache (draw.hpp), so the screen and the models map GX's pixel state alike (pixel.cpp).
+#include "draw.hpp"
+
+#include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
+#include <sonar/base/vector.hpp>
+#include <sonar/fmt/gx/material.h>
+#include <sonar/kit/ninja/screen.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace {
+
+using sonar::ninja::GinjaKey;
+using sonar::ninja::Gx;
+
+// GXBegin's count is 16 bits; a run holds three a triangle of a strip that long.
+constexpr uint32_t max_vertices = 65535;
+constexpr uint32_t max_run = 3 * 65536;
+
+bool same_view(const sl_view_desc& a, const sl_view_desc& b) {
+    return std::memcmp(&a.camera, &b.camera, sizeof a.camera) == 0 &&
+           std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0 &&
+           std::memcmp(&a.scissor, &b.scissor, sizeof a.scissor) == 0 && a.flags == b.flags && a.anchor == b.anchor;
+}
+
+bool same_binding(const sl_texture_binding& a, const sl_texture_binding& b) {
+    return a.texture.id == b.texture.id && std::memcmp(&a.sampler, &b.sampler, sizeof a.sampler) == 0;
+}
+
+// The fields GX takes, each in its range.
+bool valid(const sl_ninja_screen_state& s) {
+    return s.orthographic <= 1 && s.blend_mode <= SL_GX_BM_SUBTRACT && s.blend_source <= 7 &&
+           s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
+           s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
+           s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR;
+}
+
+// The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
+uint32_t primitive_of(const sl_ninja_screen_primitive& p) {
+    uint32_t value = 0;
+    static_assert(sizeof value == sizeof p, "a primitive is a uint32_t's size");
+    std::memcpy(&value, &p, sizeof value);
+    return value;
+}
+
+// Whether count vertices make whole primitives.
+bool takes(uint32_t primitive, uint32_t count) {
+    switch (primitive) {
+    case SL_NINJA_SCREEN_QUADS: return count != 0 && count % 4 == 0;
+    case SL_NINJA_SCREEN_TRIANGLES: return count != 0 && count % 3 == 0;
+    case SL_NINJA_SCREEN_TRIANGLE_STRIP:
+    case SL_NINJA_SCREEN_TRIANGLE_FAN: return count >= 3;
+    case SL_NINJA_SCREEN_LINES: return count != 0 && count % 2 == 0;
+    case SL_NINJA_SCREEN_LINE_STRIP: return count >= 2;
+    default: return false;
+    }
+}
+
+bool is_lines(uint32_t primitive) {
+    return primitive == SL_NINJA_SCREEN_LINES || primitive == SL_NINJA_SCREEN_LINE_STRIP;
+}
+
+// The vertices count of primitive expand to, as triangles or lines.
+uint32_t expanded(uint32_t primitive, uint32_t count) {
+    switch (primitive) {
+    case SL_NINJA_SCREEN_QUADS: return count / 4 * 6;
+    case SL_NINJA_SCREEN_TRIANGLE_STRIP:
+    case SL_NINJA_SCREEN_TRIANGLE_FAN: return (count - 2) * 3;
+    case SL_NINJA_SCREEN_LINE_STRIP: return (count - 1) * 2;
+    default: return count;
+    }
+}
+
+// The index of the vertex the expansion's vertex i takes.
+uint32_t source_of(uint32_t primitive, uint32_t i) {
+    switch (primitive) {
+    case SL_NINJA_SCREEN_QUADS: {
+        static constexpr uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
+        return i / 6 * 4 + corner[i % 6];
+    }
+    case SL_NINJA_SCREEN_TRIANGLE_STRIP: { // an odd triangle turned: i + 1, i, i + 2
+        const uint32_t t = i / 3, k = i % 3;
+        if (t % 2 == 1 && k < 2)
+            return t + (1 - k);
+        return t + k;
+    }
+    case SL_NINJA_SCREEN_TRIANGLE_FAN: {
+        const uint32_t t = i / 3, k = i % 3;
+        return k == 0 ? 0 : t + k;
+    }
+    case SL_NINJA_SCREEN_LINE_STRIP: return (i + 1) / 2;
+    default: return i;
+    }
+}
+
+// GXSetProjection's six values of its type, with GX's row 3 added to row 2 for core's depth.
+sl_mat44 core_projection(const sl_ninja_screen_state& s) {
+    const sl_mat44& p = s.projection;
+    sl_mat44 c{};
+    c.m[0][0] = p.m[0][0];
+    c.m[1][1] = p.m[1][1];
+    c.m[2][2] = p.m[2][2];
+    c.m[2][3] = p.m[2][3];
+    if (s.orthographic) { // row 3 is 0 0 0 1
+        c.m[0][3] = p.m[0][3];
+        c.m[1][3] = p.m[1][3];
+        c.m[2][3] += 1.0f;
+        c.m[3][3] = 1.0f;
+    } else { // row 3 is 0 0 -1 0
+        c.m[0][2] = p.m[0][2];
+        c.m[1][2] = p.m[1][2];
+        c.m[2][2] -= 1.0f;
+        c.m[3][2] = -1.0f;
+    }
+    return c;
+}
+
+// The state's view: the game's 2D, centered, or a fill's, stretched. The scissor box offset moves both the viewport
+// and the scissor; GX keeps it even.
+sl_view_desc view_of(const sl_ninja_screen_state& s, bool stretch) {
+    const float ox = static_cast<float>(s.scissor_offset_x & ~1), oy = static_cast<float>(s.scissor_offset_y & ~1);
+    sl_view_desc d{};
+    d.target = SL_TARGET_MAIN;
+    d.camera.view = sl_mat34_identity();
+    d.camera.projection = core_projection(s);
+    d.viewport = s.viewport;
+    d.viewport.x -= ox;
+    d.viewport.y -= oy;
+    d.scissor = s.scissor;
+    d.scissor.x -= s.scissor_offset_x & ~1;
+    d.scissor.y -= s.scissor_offset_y & ~1;
+    d.flags = stretch ? 0u : SL_VIEW_2D;
+    d.anchor = stretch ? SL_ANCHOR_STRETCH : SL_ANCHOR_CENTER;
+    return d;
+}
+
+// The fill rule (screen.h), J2D's: the corners, through the position matrix, the projection and the viewport in
+// double, make an axis-aligned rectangle that, clipped to the viewport, covers every pixel center of the frame.
+bool fills_frame(const sl_view_desc& d, const sl_mat34& m, const sl_ninja_screen_vertex* corners, uint32_t width,
+                 uint32_t height) {
+    if (!sl_view_spans_width(&d, width))
+        return false;
+    const sl_mat44& projection = d.camera.projection;
+    const sl_viewport& viewport = d.viewport;
+    double x[4], y[4];
+    for (int i = 0; i < 4; ++i) {
+        const double v[4] = {corners[i].position[0], corners[i].position[1], corners[i].position[2], 1.0};
+        double eye[4] = {0.0, 0.0, 0.0, 1.0};
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c)
+                eye[r] += double{m.m[r][c]} * v[c];
+        double clip[4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                clip[r] += double{projection.m[r][c]} * eye[c];
+        if (!(clip[3] > 0.0))
+            return false;
+        x[i] = double{viewport.x} + (clip[0] / clip[3] + 1.0) * 0.5 * double{viewport.width};
+        y[i] = double{viewport.y} + (1.0 - clip[1] / clip[3]) * 0.5 * double{viewport.height};
+    }
+    // Two x values and two y values, each corner one of the four pairs.
+    double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
+    for (int i = 1; i < 4; ++i) {
+        if (x[i] != x0)
+            x1 = x[i];
+        if (y[i] != y0)
+            y1 = y[i];
+    }
+    if (x0 == x1 || y0 == y1)
+        return false;
+    int seen = 0;
+    for (int i = 0; i < 4; ++i) {
+        if ((x[i] != x0 && x[i] != x1) || (y[i] != y0 && y[i] != y1))
+            return false;
+        seen |= 1 << ((x[i] == x1 ? 1 : 0) | (y[i] == y1 ? 2 : 0));
+    }
+    if (seen != 0xF)
+        return false;
+    if (x0 > x1) {
+        const double t = x0;
+        x0 = x1;
+        x1 = t;
+    }
+    if (y0 > y1) {
+        const double t = y0;
+        y0 = y1;
+        y1 = t;
+    }
+    // Clipped to the viewport, every pixel center of the frame inside.
+    const double left = x0 > viewport.x ? x0 : double{viewport.x};
+    const double right = x1 < double{viewport.x} + viewport.width ? x1 : double{viewport.x} + double{viewport.width};
+    const double top = y0 > viewport.y ? y0 : double{viewport.y};
+    const double bottom = y1 < double{viewport.y} + viewport.height ? y1 : double{viewport.y} + double{viewport.height};
+    return left <= 0.5 && right > static_cast<double>(width) - 0.5 && top <= 0.5 &&
+           bottom > static_cast<double>(height) - 0.5;
+}
+
+// The state's material as a Ginja key: one stage, MODULATE of texture 0 at coordinates 0 or PASSCLR, the colour
+// channel unlit from the vertex; GX's blend, depth, alpha test and cull. Outcome::draws unless it draws nothing.
+sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool lines, GinjaKey& k) {
+    k = GinjaKey{};
+    k.stage_count = 1;
+    uint8_t* stage = k.stages[0];
+    stage[0] = textured ? 0 : SL_COMBINER_NO_TEXTURE;
+    stage[1] = 0;
+    stage[2] = SL_COLOR0A0;
+    stage[3] = textured ? 1 : 0;
+    if (textured) { // GX_TG_MTX2x4 of GX_TG_TEX0, GX_IDENTITY
+        k.texgen_count = 1;
+        k.texgens[0][0] = SL_TEXGEN_MATRIX;
+        k.texgens[0][1] = SL_TEXGEN_FROM_TEXCOORD0;
+    }
+    k.channel_count = 1;
+    k.ambient_source = SL_CHANNEL_FROM_REGISTER;
+    k.material_source = SL_CHANNEL_FROM_VERTEX;
+
+    Gx gx;
+    gx.blend(s.blend_mode, s.blend_source, s.blend_destination, s.logic_op);
+    gx.z(s.depth_test, s.depth_compare, s.depth_write);
+    gx.early = s.early_depth;
+    gx.alpha(s.alpha_compare[0], s.alpha_reference[0], s.alpha_op, s.alpha_compare[1], s.alpha_reference[1]);
+    bool logic = false;
+    const sonar::ninja::Outcome outcome = sonar::ninja::blend_depth(gx, k, logic);
+    if (!sonar::ninja::keeps_all_alpha(gx)) {
+        k.alpha_test = 1;
+        std::memcpy(k.alpha_comp, gx.alpha_compare, sizeof k.alpha_comp);
+        std::memcpy(k.alpha_ref, gx.alpha_reference, sizeof k.alpha_ref);
+        k.alpha_op = gx.alpha_op;
+    }
+    k.early = gx.early && gx.depth_test && gx.depth_write && k.alpha_test;
+    k.fog = SL_FOG_NONE;
+    k.cull = lines ? static_cast<uint8_t>(SL_CULL_NONE) : sonar::ninja::core_cull(s.cull);
+    return outcome;
+}
+
+} // namespace
+
+struct sl_ninja_screen {
+    sl_ninja_draw* draw = nullptr; // the material cache, as the model draws keep theirs
+    uint32_t frame_width = 0, frame_height = 0;
+    sl_ninja_screen_stats stats{};
+
+    // The open run: the vertices of one view, material, texture and kind, recorded when it closes.
+    struct Run {
+        bool open = false;
+        sl_frame* frame = nullptr;
+        sl_view_desc view{};
+        GinjaKey key{};
+        sl_texture_binding binding{};
+        bool lines = false;
+        sonar::Vector<sl_ninja_screen_vertex> vertices;
+    } run;
+
+    // The last view recorded, which a run of the same view records into.
+    bool viewed = false;
+    sl_frame* view_frame = nullptr;
+    sl_view_desc view_desc{};
+    sl_view view{};
+
+    sl_ninja_screen() = default;
+    sl_ninja_screen(const sl_ninja_screen&) = delete;
+    sl_ninja_screen& operator=(const sl_ninja_screen&) = delete;
+    ~sl_ninja_screen() { sl_ninja_draw_destroy(draw); }
+
+    // Records the open run and closes it: SL_OK, or SL_ERROR_BUSY, counted in refused. SL_OK when none is open.
+    sl_result close_run() {
+        if (!run.open)
+            return SL_OK;
+        run.open = false;
+        const sl_result r = record_run();
+        run.vertices.clear();
+        if (r != SL_OK)
+            ++stats.refused;
+        return r;
+    }
+
+    // Closes the open run and forgets the last view.
+    sl_result flush() {
+        const sl_result r = close_run();
+        viewed = false;
+        view_frame = nullptr;
+        return r;
+    }
+
+  private:
+    sl_result record_run() {
+        sl_frame* frame = run.frame;
+        if (!viewed || view_frame != frame || !same_view(view_desc, run.view)) {
+            viewed = false;
+            const sl_view v = sl_frame_view(frame, &run.view);
+            if (v.id == 0)
+                return SL_ERROR_BUSY;
+            viewed = true;
+            view_frame = frame;
+            view_desc = run.view;
+            view = v;
+            ++stats.views;
+        }
+        const sl_material material = draw->material(run.key);
+        if (material.id == 0)
+            return SL_ERROR_BUSY;
+        const sl_vertex_attribute attributes[3] = {
+            {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_ninja_screen_vertex, position)},
+            {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_ninja_screen_vertex, color)},
+            {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(sl_ninja_screen_vertex, uv)}};
+        sl_mesh_desc m{};
+        m.vertex_count = static_cast<uint32_t>(run.vertices.size());
+        m.vertex_stride = sizeof(sl_ninja_screen_vertex);
+        m.attributes = attributes;
+        m.attribute_count = 3;
+        m.index_format = SL_INDEX_NONE;
+        m.primitive = run.lines ? SL_PRIMITIVE_LINES : SL_PRIMITIVE_TRIANGLES;
+        m.vertices = run.vertices.data();
+        m.debug_name = "ninja screen";
+        const sl_mesh mesh = sl_frame_mesh(frame, 0, &m);
+        if (mesh.id == 0)
+            return SL_ERROR_BUSY;
+        sl_draw_desc d{};
+        d.mesh = mesh;
+        d.material = material;
+        d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
+        d.cls = SL_DRAW_CLASS_UNKNOWN;
+        d.anchor = run.view.anchor == SL_ANCHOR_STRETCH ? SL_ANCHOR_STRETCH : SL_ANCHOR_CENTER;
+        if (run.binding.texture.id != 0) {
+            d.textures = &run.binding;
+            d.texture_count = 1;
+        }
+        if (sl_frame_draw(frame, view, &d) != SL_OK)
+            return SL_ERROR_BUSY;
+        ++stats.runs;
+        stats.vertices += m.vertex_count;
+        return SL_OK;
+    }
+};
+
+sl_ninja_screen* sl_ninja_screen_create(const sl_ninja_screen_desc* desc) {
+    sl_ninja_screen_desc scratch;
+    if (!desc || !(desc = SL_SIZED_READ(sl_ninja_screen_desc, desc, &scratch)) || !sl_render_is_initialized())
+        return nullptr;
+    sl_ninja_screen* screen = sonar::mem_new<sl_ninja_screen>();
+    if (!screen)
+        return nullptr;
+    screen->frame_width = desc->frame_width;
+    screen->frame_height = desc->frame_height;
+    screen->draw = sl_ninja_draw_create();
+    if (!screen->draw) {
+        sonar::mem_delete(screen);
+        return nullptr;
+    }
+    return screen;
+}
+
+void sl_ninja_screen_destroy(sl_ninja_screen* screen) {
+    if (screen)
+        sonar::mem_delete(screen);
+}
+
+sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const sl_ninja_screen_state* state,
+                               sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
+                               uint32_t count) {
+    sl_ninja_screen_state scratch;
+    const uint32_t p = primitive_of(primitive);
+    if (!screen || !frame || !state || !vertices || count > max_vertices || !takes(p, count) ||
+        !(state = SL_SIZED_READ(sl_ninja_screen_state, state, &scratch)) || !valid(*state))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_ninja_screen_state& s = *state;
+    const bool lines = is_lines(p);
+
+    // What draws nothing records nothing.
+    GinjaKey key;
+    const bool textured = s.texture.id != 0;
+    if (!(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 || s.scissor.height == 0 ||
+        (!lines && s.cull == SL_GX_CULL_ALL) || key_of(s, textured, lines, key) != sonar::ninja::Outcome::draws) {
+        ++screen->stats.empty;
+        return SL_OK;
+    }
+
+    sl_view_desc view = view_of(s, false);
+    if (count == 4 &&
+        (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP) &&
+        fills_frame(view, s.position, vertices, screen->frame_width, screen->frame_height))
+        view = view_of(s, true);
+    sl_texture_binding binding{};
+    if (textured) {
+        binding.texture = s.texture;
+        binding.sampler = s.sampler;
+    }
+
+    // A draw of the open run's view, material, texture and kind joins it; any other closes it.
+    sl_result result = SL_OK;
+    sl_ninja_screen::Run& run = screen->run;
+    const uint32_t n = expanded(p, count);
+    if (run.open &&
+        (run.frame != frame || run.lines != lines || !(run.key == key) || !same_binding(run.binding, binding) ||
+         !same_view(run.view, view) || run.vertices.size() + n > max_run))
+        result = screen->close_run();
+    if (!run.open) {
+        if (!run.vertices.reserve(n))
+            return SL_ERROR_OUT_OF_MEMORY;
+        run.open = true;
+        run.frame = frame;
+        run.view = view;
+        run.key = key;
+        run.binding = binding;
+        run.lines = lines;
+    }
+    const size_t at = run.vertices.size();
+    if (!run.vertices.resize(at + n)) {
+        if (at == 0)
+            run.open = false;
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    // GX's transform of each position by the position matrix; the color and coordinate as handed.
+    const sl_mat34& m = s.position;
+    sl_ninja_screen_vertex* out = run.vertices.data() + at;
+    for (uint32_t i = 0; i < n; ++i) {
+        const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
+        sl_ninja_screen_vertex& o = out[i];
+        for (int r = 0; r < 3; ++r)
+            o.position[r] =
+                m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+        std::memcpy(o.color, v.color, sizeof o.color);
+        o.uv[0] = v.uv[0];
+        o.uv[1] = v.uv[1];
+    }
+    ++screen->stats.draws;
+    return result;
+}
+
+sl_result sl_ninja_screen_flush(sl_ninja_screen* screen) {
+    if (!screen)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return screen->flush();
+}
+
+void sl_ninja_screen_end_frame(sl_ninja_screen* screen) {
+    if (!screen)
+        return;
+    (void)screen->flush();
+    sl_ninja_draw_advance(screen->draw);
+}
+
+sl_result sl_ninja_screen_get_stats(const sl_ninja_screen* screen, sl_ninja_screen_stats* out) {
+    if (!out || !SL_SIZED_CHECK(sl_ninja_screen_stats, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_ninja_screen_stats stats = screen ? screen->stats : sl_ninja_screen_stats{};
+    SL_SIZED_WRITE(sl_ninja_screen_stats, out, stats);
+    return screen ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+}

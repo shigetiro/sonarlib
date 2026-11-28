@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What the chunk draw (draw.cpp) and the Ginja draw (ginja_draw.cpp) share: the draw object, with its material
-// cache, the materials it found this frame and the buffers a draw reuses, and the helpers both read.
+// What the chunk draw (draw.cpp), the Ginja draw (ginja_draw.cpp) and the screen draws (screen.cpp) share: the draw
+// object, with its material cache, the materials it found this frame and the buffers a draw reuses, GX's pixel state
+// as core's (pixel.cpp), and the helpers they read.
 #pragma once
 
 #include "compile.hpp"
@@ -143,6 +144,47 @@ inline uint8_t quantize(float v) {
 inline uint8_t core_cull(uint8_t gx) {
     return gx == SL_GX_CULL_FRONT ? SL_CULL_BACK : gx == SL_GX_CULL_BACK ? SL_CULL_FRONT : SL_CULL_NONE;
 }
+
+// GX's pixel state, as GXSetBlendMode, GXSetZMode, GXSetZCompLoc and GXSetAlphaCompare set it: what the Ginja
+// draw follows through a model's records, and what the screen draws take from the seam's record.
+struct Gx {
+    uint8_t blend_mode = 0, source = 0, destination = 0, logic_op = 0;
+    uint8_t depth_test = 0, depth_compare = 0, depth_write = 0, early = 0;
+    uint8_t alpha_compare[2] = {}, alpha_reference[2] = {}, alpha_op = 0;
+
+    void blend(uint32_t mode, uint32_t src, uint32_t dst, uint32_t op) {
+        blend_mode = static_cast<uint8_t>(mode);
+        source = static_cast<uint8_t>(src);
+        destination = static_cast<uint8_t>(dst);
+        logic_op = static_cast<uint8_t>(op & 15u); // GXSetBlendMode keeps 4 bits
+    }
+    void blend(uint32_t word) { blend((word & 0xC000u) >> 14, (word & 0x3800u) >> 11, (word & 0x700u) >> 8, word); }
+    void z(uint8_t test, uint8_t compare, uint8_t write) {
+        depth_test = test;
+        depth_compare = compare;
+        depth_write = write;
+    }
+    void alpha(uint8_t c0, uint8_t r0, uint8_t op, uint8_t c1, uint8_t r1) {
+        alpha_compare[0] = c0;
+        alpha_reference[0] = r0;
+        alpha_op = op;
+        alpha_compare[1] = c1;
+        alpha_reference[1] = r1;
+    }
+    void alpha_greater(uint8_t reference) { // ginja_set_alpha_compare
+        alpha(SL_GX_GREATER, reference, SL_GX_AOP_AND, SL_GX_ALWAYS, 0);
+    }
+};
+
+// What GX's pixel state draws: something, nothing because the depth test passes nothing, or nothing because the draw
+// changes nothing.
+enum class Outcome : uint8_t { draws, never, nothing };
+
+// The key's blend, writes and depth for GX's state. logic: a logic op drawn as a blend close to it (pixel.cpp).
+Outcome blend_depth(const Gx& gx, GinjaKey& k, bool& logic);
+
+// Whether GX's alpha test keeps every fragment.
+bool keeps_all_alpha(const Gx& gx);
 
 inline uint64_t make_id(uint64_t owner, uint32_t ordinal) { return owner ? sl_id_make(owner, ordinal) : 0; }
 

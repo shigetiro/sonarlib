@@ -104,7 +104,7 @@ below, and no kit rests on it.
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h` |
 | MusyX, whose hardware layer the kit replaces | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h` |
-| Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees, chunk models and Ginja models | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
+| Sega's Ninja library or Ginja: resources, GVR and GVM textures, object trees, chunk models, Ginja models, and the 2D drawn straight to GX around them | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` |
 | AVE-TCP, the broadband adapter's TCP/IP stack: its sockets, name lookups and set-up | `sonar::kit_avetcp` | `sonar/kit/avetcp/avetcp.h` |
 | GX in its own files, which the port's seam files replace | `sonar::fmt_gx`, for GX data and textures | `sonar/fmt/gx/texture.h` and the others |
 | A disc image, in the port's build or its importer | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` |
@@ -131,7 +131,7 @@ target_link_libraries(my_port PRIVATE sonar::sonar sonar::kit_dolphin_sdk sonar:
 | jsys | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` | JSystem's J2D, `JUTResFont` and `JFWDisplay`'s clear |
 | jaudio | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` | JAudio's DSP microcode and its data layouts |
 | musyx | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` | MusyX's hardware layer under its own names, on core audio |
-| ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, and chunk and Ginja models compiled and drawn on core |
+| ninja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h`, `screen.h` | Sega's Ninja library and Ginja: their resources, textures and object trees, chunk and Ginja models compiled and drawn on core, and the screen's 2D draws |
 | avetcp | `sonar::kit_avetcp` | `sonar/kit/avetcp/avetcp.h`, `layouts.h`, `layout_check.h` | AVE-TCP's sockets, name lookups and set-up under its own names, on core's network |
 
 ### The SDK library kits
@@ -489,6 +489,20 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   render flags, as `apply_ginja_material_params` and `draw_ginja_model_lists` set them. Logic ops core has no write
   for are drawn with a blend close to them, as Dolphin draws them, and counted (`logic_blends`). The result gives the
   cache and GX state the draw leaves.
+- **The screen draws** (`sonar/kit/ninja/screen.h`). An `sl_ninja_screen` records the 2D a game draws straight to GX
+  around Ninja, its sprites, fades, windows, text and lines, as core's views and frame meshes. The port's seam, which
+  substitutes the game's screen draws, keeps the game's arithmetic and passes `sl_ninja_screen_draw` what GX was
+  handed: the vertices, the primitive (quads, triangles, strips, fans, lines or line strips) and an
+  `sl_ninja_screen_state` it keeps from the game's own state calls: the position matrix, GX's projection, viewport,
+  scissor and scissor box offset, the texture and its sampler, the blend mode with its logic op, the depth mode and
+  early depth, the alpha test and the cull. Each vertex is transformed on the CPU, and drawn through the game's own
+  projection with row 3 added to row 2, so 2D keeps its depth against 3D. The material is one stage, the texture
+  times the vertex color or the vertex color alone, with the blend, depth and alpha test mapped as the Ginja draw maps
+  them, one mapping for both. Draws batch: a draw of the open run's view, material, texture, sampler and kind joins
+  it, and a run of the last recorded view records into it. A quad that covers the frame is a fill anchored
+  `SL_ANCHOR_STRETCH`, by the JSystem kit's rule; every other view is `SL_VIEW_2D`, so it scales with the UI. The port
+  calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws
+  that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 
 What the kit draws otherwise than the console, and counts:
 
@@ -505,7 +519,8 @@ The compiles and draws have been tested on models built to the console's layout.
 one game's: Phantasy Star Online's port compiles the models of 135 of its disc's files, the chunk trees of 34 and the
 Ginja models of 101, relocated as the game relocates them, and each compiles; its test prints what each compile leaves
 out, and seven of its NPC trees leave 1,298 vertices to the CPU. The draws have not run on a game's models, and
-nothing has been compared with the console's frames. The import's POF0 read has run on those 101 scene files; its
+nothing has been compared with the console's frames. The screen draws have been tested on the null sink, not yet on a
+game's frames. The import's POF0 read has run on those 101 scene files; its
 chunk lists in the host's order have not run on a game's. A census of the 198 loose Ninja files on Phantasy Star Online's disc, made outside the tests, found only
 chunk types Ninja defines, records that fill their chunks, the weight and slot in type 0x2C's halves, and every POF0
 table in the form `sl_ninja_pof0_write` writes, byte for byte; Ninja models inside the disc's archives were not read.

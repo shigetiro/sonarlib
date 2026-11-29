@@ -28,6 +28,12 @@
   declarations --reviewed <file> --out <dir> <sarif>
                              each warning of GCC's LTO link of the port's units, -Wlto-type-mismatch's and -Wodr's,
                              in the reviewed list, and each entry of the list a warning's (sonar_port_declarations)
+  puns --safe <file> --out <dir> [--jobs <n>] [--skip-missing <test>] <compile_commands.json>
+                             each byte-order pun of the code the build compiles, the tree's units with the overrides'
+                             bodies: a pointer cast, a byte of a wider value, a copy or a union member whose bytes do
+                             not line up with what wrote them; each in the safe list, and each entry of the list a
+                             finding's (sonar_port_puns); --skip-missing passes, saying why, without libclang or the
+                             commands
   census [--target <target>] [--nm <nm>] [--json <file>] <build dir>
                              build the game's library going on past failures: the units that compile and fail,
                              each name its objects use that nothing defines, the units whose console static
@@ -48,7 +54,7 @@ import sys
 sys.dont_write_bytecode = True  # nothing written into sonarlib's tree, a port's submodule
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from slport import cwnames, overlay, rewrite  # noqa: E402
+from slport import cwnames, overlay, puns, rewrite  # noqa: E402
 from slport.census import census  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
@@ -64,7 +70,7 @@ from slport.update import update  # noqa: E402
 
 EXTENSIONS = {"C": ".c", "CXX": ".cpp"}
 # The commands that read the decompilation's objdiff.json or compile_commands.json, which its configure writes.
-READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers", "sdk")
+READS_UNITS = ("check", "lock", "update", "new", "show", "status", "headers", "sdk", "puns")
 
 
 def command_configure(port, args):
@@ -290,6 +296,41 @@ def command_declarations(port, args):
           f"{fixed} of them fixed by the port")
 
 
+def command_puns(port, args):
+    report, findings, new, stale, path = puns.check(port, args.out, os.path.abspath(args.commands),
+                                                    os.path.abspath(args.safe), args.jobs)
+    shown = os.path.relpath(path)
+    for item in new[:200]:
+        print(f"{item.where}: {item.pattern} in {item.function} ({item.unit} {item.address}): {item.types}, "
+              f"neither fixed nor in the safe list; the entry: [[safe]] {puns.entry_text(item)}")
+    if len(new) > 200:
+        print(f"... and {len(new) - 200} more, in {shown}")
+    for entry, ordinal in stale:
+        print(f"{args.safe}: {entry.function} {entry.pattern} {entry.types} #{ordinal}: no finding is this entry's; "
+              f"remove it")
+    if new or stale:
+        raise Error(f"puns failed: {len(new)} finding{'' if len(new) == 1 else 's'} not in the safe list, "
+                    f"{len(stale)} stale entr{'y' if len(stale) == 1 else 'ies'}; the report: {shown}")
+    counts = {}
+    for item in findings:
+        counts[item.pattern] = counts.get(item.pattern, 0) + 1
+    detail = ", ".join(f"{pattern} {counts[pattern]}" for pattern in puns.PATTERNS if pattern in counts)
+    print(f"sl_port: puns passed, {len(findings)} finding{'' if len(findings) == 1 else 's'}"
+          + (f" ({detail})" if detail else "") + f", each in the safe list; parsed {report.parsed} of "
+          f"{report.units} units; the report: {shown}")
+
+
+def skip_puns(args):
+    """Why the puns check cannot run here, or None: no libclang, or no compile_commands.json."""
+    if not os.path.exists(args.commands):
+        return f"no {args.commands}"
+    try:
+        rewrite.load()
+    except Error as error:
+        return str(error)
+    return None
+
+
 def command_census(args):
     port = Port(args.port)
     target = args.target or port.manifest.name + "_game"
@@ -361,6 +402,13 @@ def main(argv):
     sub.add_argument("--reviewed", required=True, metavar="file")
     sub.add_argument("--out", required=True, metavar="dir")
     sub.add_argument("sarif")
+    sub = commands.add_parser("puns")
+    sub.add_argument("--safe", required=True, metavar="file", help="the port's safe list")
+    sub.add_argument("--out", required=True, metavar="dir", help="the build's sl_port folder")
+    sub.add_argument("--jobs", type=int, help="the parses at once (default: the host's processors, up to 8)")
+    sub.add_argument("--skip-missing", metavar="test",
+                     help="without libclang or the commands, print '<test>: skipped, <why>' and pass")
+    sub.add_argument("commands", metavar="compile_commands.json")
     sub = commands.add_parser("census", description="Builds the game's library from the build directory, going on "
                               "past failures, and prints the units that compile and fail and the names nothing "
                               "defines. Linux's ELF objects by GCC or Clang only.")
@@ -369,13 +417,18 @@ def main(argv):
     sub.add_argument("--json", metavar="file", help="write the census as JSON")
     sub.add_argument("build", metavar="build_dir")
     for name in ("configure", "rewrite", "check", "lock", "update", "new", "shadow", "show", "status", "headers",
-                 "libm", "sdk", "census", "declarations"):
+                 "libm", "sdk", "census", "declarations", "puns"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:
         if args.command in ("libm", "census"):
             globals()["command_" + args.command](args)
             return 0
+        if args.command == "puns" and args.skip_missing:
+            why = skip_puns(args)
+            if why:
+                print(f"{args.skip_missing}: skipped, {why}")
+                return 0
         port = Port(args.port)
         if args.command in READS_UNITS:
             run_configure(port.manifest, port.decomp.root)

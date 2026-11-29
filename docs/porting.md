@@ -125,6 +125,7 @@ command = ["python3", "gate.py"]
 | `rewrite.convert.fctiwz_function` | The function that gives the integer the console's `fctiwz` gave, `sl_fp_fctiwz_i32` by default, which the `convert` pass calls for each conversion to a signed or narrow integer; empty leaves those as they are. |
 | `rewrite.convert.fctiwz_include` | The header each file with such a wrapped conversion includes for it, `sonar/legacy/fp.h` by default. |
 | `rewrite.convert.fctiwz_reviewed` | The functions a review found the console converts by `fctiwz` another way, each `<file> <function> <the console's fctiwz>`, which `rewrite --faults` passes. |
+| `puns.copies`, `puns.host_order` | The game's copy helpers, by name, destination first, which `sl_port.py puns` reads as copies, and the unions and structures the port declares in the host's order, by name, whose members' reads are no `union` finding ([Byte-order puns](#byte-order-puns)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -155,6 +156,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `libm [--nm nm] object...` | Fails when an object calls the host's math library, but for `fma` and `fmaf`. |
 | `sdk [--nm nm] library...` | Lists each SDK function the game calls that no library or object given defines, but `[sdk] later`'s. |
 | `declarations --reviewed file --out dir sarif` | Fails on each warning of GCC's LTO link of the game, `-Wlto-type-mismatch`'s and `-Wodr`'s, that the reviewed list does not name, and on each entry no warning matches ([Declarations that disagree](#declarations-that-disagree)). `sonar_port_declarations`'s test runs it. |
+| `puns --safe file --out dir [--jobs n] [--skip-missing test] compile_commands.json` | Lists each byte-order pun in the code the build compiles, in `dir/rewrite/puns.txt`, and fails on each the safe list does not name and on each entry no pun matches ([Byte-order puns](#byte-order-puns)). It never edits. `sonar_port_puns`'s test runs it. |
 | `census [--target t] [--nm nm] [--json file] build_dir` | Builds the game's library, `name_game` by default, past failures, and lists the units that fail, each name nothing defines, and the units whose static initializers differ from the console's. Linux, GCC or Clang. |
 
 Each command exits 1 with a message at its first failure; `census` exits 0 whatever fails.
@@ -395,6 +397,7 @@ source depends on the console's sizes and sections.
 | Buffers the console's linker placed at 32 bytes, which a disc read's DMA needs and the game may check | The `layout` pass aligns the game's arrays and records of static storage of 32 bytes or more to 32 ([The layout pass](#the-layout-pass)). |
 | Floats converted to unsigned integers, which the console's runtime gave 0 below 0 and all ones past the range | The `convert` pass calls the console's conversion where its compiler did ([The convert pass](#the-convert-pass)). |
 | Floats converted to signed or narrow integers, which the console's `fctiwz` saturated at the signed 32-bit range | The `convert` pass converts them by `sl_fp_fctiwz_i32`, which gives `fctiwz`'s integer ([The convert pass](#the-convert-pass)). |
+| A value's bytes read at another width than they were written: a color's word read as its four bytes, `((u8 *)&word)[3]`, bytes copied into a word, a union of a word and its bytes | `sonar_port_puns`'s test lists each and fails on any a review has not read ([Byte-order puns](#byte-order-puns)); a portability edit builds the console's value by value. |
 | Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
 
@@ -672,6 +675,76 @@ specializations, is how many. The test fails on a warning no entry names, with t
 entry no warning matches, or fewer than its count: once the decompilation agrees with itself, its entry leaves the
 list. A fixed disagreement keeps its entry while the decompilation's declarations still disagree, as the override's
 call through the definition's type leaves them.
+
+### Byte-order puns
+
+A value's bytes written at one width and read at another give the console's value on its big-endian CPU and another on
+a little-endian host. `((u8 *)&color)[3]` is the console's low byte of a word, an RGBA color's alpha, and the host's
+high one, its red; four bytes copied into a word and the word read come back reversed. The importer gives the assets
+the host's layout, but the code that reads a value's bytes stays as the decompilation spells it.
+`sonar_port_puns` adds a test that lists each such place in the code the build compiles and fails on any a review has
+not read.
+
+```cmake
+sonar_port_puns(NAME mg_puns SAFE "${CMAKE_CURRENT_SOURCE_DIR}/tests/puns.toml" JOBS 1)
+```
+
+The test runs `sl_port.py puns` on the build's `compile_commands.json`, which `CMAKE_EXPORT_COMPILE_COMMANDS` writes.
+It parses each unit as the build compiles it, its file in the rewrite's tree, with the overrides' bodies in place of
+their originals, `JOBS` at once (the host's processors by default, up to 8), into a cache of its own in the build's
+`sl_port/rewrite/`, so a run parses only the units that changed since the last. Without libclang or the commands, the
+test is skipped. A game of 1,600 units parses in about 4 minutes at one job, at a peak of 0.3 GiB, and is checked
+again in about 3 seconds when no unit changed.
+
+A finding is one of four patterns:
+
+| Pattern | What it finds |
+|---|---|
+| `cast` | A pointer or reference cast, C's or any of C++'s, or a `void *` converted where both its ends are in the expression, between types whose bytes do not line up: a character type and a wider scalar, scalars of two widths, or a structure or array that holds them. The cast's source is followed through parentheses, other casts and constant offsets. |
+| `index` | Such a cast to a character pointer that is subscripted or dereferenced: a byte of a wider value. `b[0] << 24 \| b[1] << 16 \| ...` is not one, as no cast reinterprets `b`. |
+| `copy` | `memcpy`, `memmove` and the copy helpers `[puns] copies` names, whose destination and source point at types whose bytes do not line up. |
+| `union` | A union's member read or written whose bytes overlap another member's of another width, where the program reads or writes that member too. |
+
+Two types' bytes line up when each scalar of one meets, at its offset, a scalar of the other of the same size, or
+none: an `int` and a `float` of a size do, a `u32` and the `u8` at its offset do not. A bit-field is its bytes. A
+pointer is not compared; the `host64` pass has those.
+
+The manifest names what the port has laid out for the host:
+
+```toml
+[puns]
+copies = ["copy4"]            # the game's copy helpers, by name: the destination first, the source second
+host_order = ["ColorBytes"]   # the unions and structures the port declares in the host's order, by name
+```
+
+A union `host_order` names, and a member whose type it names, is no `union` finding: the port has ordered it for the
+host, as a shadowed header that declares a color's bytes `{b, g, r, a}` on a little-endian host does. A cast or copy
+between such a type and its bytes in memory order still is.
+
+Each finding is keyed by its function, its qualified name and parameters and, for a static function, its source; its
+pattern; its types; and its ordinal among the findings of that key in the function, in the order of their places. No
+line is in the key, so an edit that moves the code leaves the key as it was. The report, `sl_port/rewrite/puns.txt`,
+lists each with its file and line, its unit and its function's address. The safe list holds an entry for each a
+review read as safe:
+
+```toml
+[[safe]]
+function = "Fade::render()"
+pattern = "index"
+types = "u8 from u32"
+ordinal = [1, 2]
+reason = "Both bytes are 0xFF or both 0: the word reads the same in either order."
+```
+
+`reason` is required. `ordinal` is 1 by default, or a list. The test fails on a finding no entry names, with the
+entry it would take, and on an entry no finding matches: a fixed pun's entry leaves the list. A pun that changes a
+value is fixed by a portability override that builds the console's value by value, `(u8)(word >> 24)` for its byte 0
+and `a << 24 | r << 16 | g << 8 | b` for a word of its bytes.
+
+What the check cannot see: a value that reaches another type through a variable of `void *` or a pointer stored and
+read back, a pointer passed to a function that reads it at another type, a template's instantiations, whose
+definition's types are dependent, the port's own units, and a pun only a run shows, as bytes the game's code fills at
+one type and another reads at another.
 
 ## Inline assembly and paired singles
 

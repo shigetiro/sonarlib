@@ -156,3 +156,28 @@ function(sonar_port_declarations)
              declarations --reviewed "${reviewed}" --out "${CMAKE_CURRENT_BINARY_DIR}/sl_port" "${sarif}")
     set_tests_properties(${arg_NAME} PROPERTIES FIXTURES_REQUIRED ${arg_NAME}_sarif)
 endfunction()
+
+# sonar_port_puns(NAME <test> SAFE <file> [JOBS <n>])
+#
+# The test <test>: no byte-order pun in the code the build compiles, the units of its tree with the overrides' bodies,
+# but those the safe list names, and no entry of the list no finding's (sl_port.py puns): a pointer cast, a byte of a
+# wider value, a copy or a union member whose bytes do not line up with what wrote them. It parses the tree's units
+# JOBS at once (default: the host's processors, up to 8), into its own cache, so a second run parses only the units
+# that changed. Without libclang or the build's compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS), it is skipped.
+function(sonar_port_puns)
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAME;SAFE;JOBS" "")
+    if(NOT arg_NAME OR NOT arg_SAFE)
+        message(FATAL_ERROR "sonar_port_puns: NAME and SAFE are required")
+    endif()
+    get_filename_component(safe "${arg_SAFE}" ABSOLUTE)
+    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+    set(jobs "")
+    if(arg_JOBS)
+        set(jobs --jobs ${arg_JOBS})
+    endif()
+    set(tool "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/port/sl_port.py")
+    add_test(NAME ${arg_NAME} COMMAND "${Python3_EXECUTABLE}" "${tool}" --port "${CMAKE_CURRENT_SOURCE_DIR}"
+             puns --safe "${safe}" --out "${CMAKE_CURRENT_BINARY_DIR}/sl_port" ${jobs} --skip-missing ${arg_NAME}
+             "${CMAKE_BINARY_DIR}/compile_commands.json")
+    set_tests_properties(${arg_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION "${arg_NAME}: skipped, ")
+endfunction()

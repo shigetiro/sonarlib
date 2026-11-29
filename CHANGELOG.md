@@ -9,6 +9,11 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sl_port.py puns` and `sonar_port_puns(NAME SAFE [JOBS])`, a check of a port's byte-order puns: each place the
+  code the build compiles reads a value's bytes at another width than they were written, by a pointer cast, a byte
+  of a wider value, a copy or a union's member, keyed by its function, pattern, types and ordinal. The test fails on
+  each the port's safe list does not name and on each entry no finding matches. `port.toml`'s `[puns]` names the
+  port's copy helpers and the types it lays out in the host's order. The check reports and never edits.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

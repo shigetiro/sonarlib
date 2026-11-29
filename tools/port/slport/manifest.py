@@ -20,6 +20,8 @@ _SCHEMA = {
     "units": {"replace": [str], "leave_out": [str]},
     "gate": {"command": [str]},
     "sdk": {"units": [str], "later": [str]},
+    # sl_port.py puns: the port's copy helpers, and the types it lays out in the host's order, by name.
+    "puns": {"copies": [str], "host_order": [str]},
 }
 # [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
 _REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]},
@@ -48,6 +50,8 @@ class Manifest:
     sdk_units: list = field(default_factory=list)  # the SDK's units, by pattern, for sl_port.py sdk
     sdk_later: list = field(default_factory=list)  # the SDK's units whose functions the port defines later
     rewrite: dict = field(default_factory=dict)  # a rewrite pass's name: its table in [rewrite]
+    puns_copies: list = field(default_factory=list)  # the port's copy helpers, for sl_port.py puns
+    puns_host_order: list = field(default_factory=list)  # the types the port lays out in the host's order
 
     @property
     def decomp(self):
@@ -153,6 +157,8 @@ def load_manifest(root):
         sdk_units=values.get("sdk.units", []),
         sdk_later=values.get("sdk.later", []),
         rewrite=rewrite,
+        puns_copies=values.get("puns.copies", []),
+        puns_host_order=values.get("puns.host_order", []),
     )
 
 

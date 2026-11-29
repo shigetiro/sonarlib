@@ -22,11 +22,13 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-from . import convert, host64, layout, overlay
+from . import convert, host64, layout, overlay, puns
 from .decomp import Error, clang_arguments
 from .manifest import write_if_changed
 
 PASSES = {host64.NAME: host64, layout.NAME: layout, convert.NAME: convert}
+# The walks that edit nothing: a check's alone, by its own command, with its own cache.
+ANALYSES = {puns.NAME: puns}
 FRAMEWORK = 1
 # CXTranslationUnit_KeepGoing: a missing header does not end the parse.
 _KEEP_GOING = 0x200
@@ -37,6 +39,10 @@ def check_passes(names):
     for name in names:
         if name not in PASSES:
             raise Error(f"no rewrite pass {name}; the passes are {', '.join(sorted(PASSES))}")
+
+
+def _module(name):
+    return PASSES[name] if name in PASSES else ANALYSES[name]
 
 
 # libclang
@@ -256,6 +262,7 @@ class Worker:
         self.pointer_width = 0
         self.language = "c"
         self.inclusions = []
+        self.source = ""
 
     # places
 
@@ -380,6 +387,7 @@ class Worker:
         self.names = {}
         self.flags = job.flags
         self.language = job.language
+        self.source = job.source
         try:
             tu = self.index.parse(job.file, job.args, options=_KEEP_GOING)
         except ci.TranslationUnitLoadError as error:
@@ -395,7 +403,7 @@ class Worker:
         for name in self.env["passes"]:
             self.pass_name = name
             self.config = self.env["configs"][name]
-            PASSES[name].Walk(self).run(tu)
+            _module(name).Walk(self).run(tu)
         for path in unit.reads:
             self.bucket(path)
         unit.buckets = sorted(set(unit.buckets))
@@ -538,13 +546,19 @@ class Report:
     diagnostics: list = field(default_factory=list)
 
 
-def run(port, out, passes, commands, jobs=None, check=False, write=True):
+def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_name=None, configs=None):
     """The rewrite step: the tree with every pass's edits, its reports and its depfile; with check, what would fail
-    the check, and without write, the build's results, each writing nothing but the cache and the base view."""
-    check_passes(passes)
+    the check, and without write, the build's results, each writing nothing but the cache and the base view. An
+    analysis (ANALYSES) runs only as a check's, with the configs and the cache name its command gives."""
+    analyses = [name for name in passes if name in ANALYSES]
+    check_passes([name for name in passes if name not in ANALYSES])
+    if analyses and (not check or len(analyses) != len(passes) or cache_name is None):
+        raise Error(f"rewrite: {', '.join(analyses)} runs alone, as a check, with its own cache")
     ci, clang_version, resource = load()
     manifest, decomp, lock = port.manifest, port.decomp, port.lock
-    configs = {name: PASSES[name].config(manifest.rewrite.get(name)) for name in passes}
+    given = configs or {}
+    configs = {name: given[name] if name in given else _module(name).config(manifest.rewrite.get(name))
+               for name in passes}
     out = os.path.abspath(out)
     tree = os.path.join(out, "tree")
     base_dir = os.path.join(out, "base")
@@ -553,10 +567,11 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
     sources = [decomp.path(unit.source) for unit in decomp.units if unit.name in set(sets.units)]
 
     here = os.path.dirname(os.path.abspath(__file__))
-    own = b"".join(open(os.path.join(here, name), "rb").read() for name in _SOURCES)
+    named = _SOURCES + tuple(item for name in passes for item in getattr(_module(name), "SOURCES", ()))
+    own = b"".join(open(os.path.join(here, name), "rb").read() for name in named)
     # A pass's keys only its solve reads leave the parse's facts as they are.
     walked = {name: {key: value for key, value in configs[name].items()
-                     if key not in getattr(PASSES[name], "SOLVE_KEYS", ())} for name in passes}
+                     if key not in getattr(_module(name), "SOLVE_KEYS", ())} for name in passes}
     version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(walked, sort_keys=True),
                       "check" if check else "build",
                       json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])))
@@ -566,8 +581,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
         checked = set()
         flags = []
         for name in passes:
-            checked.update(PASSES[name].CHECKED)
-            flags += PASSES[name].CHECK_FLAGS
+            checked.update(_module(name).CHECKED)
+            flags += _module(name).CHECK_FLAGS
     else:
         base = overlay.plan(manifest, decomp, lock, out, folder="base")
         overlay.write(base, out, folder="base")
@@ -576,7 +591,7 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
         flags = []
     all_jobs = read_commands(commands, tree, decomp, base, version, resource, flags, mapped=not check)
 
-    cache = Cache(os.path.join(work, "cache", "check.sqlite" if check else "build.sqlite"))
+    cache = Cache(os.path.join(work, "cache", cache_name or ("check.sqlite" if check else "build.sqlite")))
     known = cache.units([job.key for job in all_jobs])
     records = {}
     stale = []
@@ -660,7 +675,7 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
     report.diagnostics = sorted(set(report.diagnostics))
     edits = {}
     for name in passes:
-        result = PASSES[name].solve(facts[name], configs[name])
+        result = _module(name).solve(facts[name], configs[name])
         if not check and hasattr(PASSES[name], "prove"):
             # A pass that proves its result by the console's code: the check's parse reads the tree, whose files are
             # not the units' sources.

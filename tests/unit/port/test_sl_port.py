@@ -2077,6 +2077,142 @@ class Convert(unittest.TestCase):
                  "--out", out, "--pass", "convert", commands)
 
 
+PUNS = os.path.join(FIXTURE, "puns")
+PUNS_SPLITS = ("\nmain/puns.cpp:\n\t.text       start:0x80003700 end:0x80003800\n"
+               "\nmain/puns_c.c:\n\t.text       start:0x80003800 end:0x80003900\n")
+PUNS_SYMBOLS = ("pun_union__FUc = .text:0x80003720; // type:function size:0x20 scope:global\n"
+                "pun_overridden__FUi = .text:0x80003740; // type:function size:0x20 scope:global\n"
+                "pun_static = .text:0x80003800; // type:function size:0x20 scope:local\n"
+                "pun_c_union = .text:0x80003820; // type:function size:0x20 scope:global\n")
+PUNS_TABLE = '\n[puns]\ncopies = ["pun_copy4"]\nhost_order = ["PunHostColor", "PunRgba"]\n'
+# Each pun of the fixture: its pattern, function, types, ordinal, place and unit with its address.
+PUNS_CPP, PUNS_C = "decomp/src/main/puns.cpp", "decomp/src/main/puns_c.c"
+PUNS_FOUND = (
+    ("cast", "pun_cast(u8 *)", "u32 from u8", 1, f"{PUNS_CPP}:10", "fixture/main/puns no symbol"),
+    ("cast", "pun_header(u8 *, u32 *)", "PunHeader from u8", 1, f"{PUNS_CPP}:16", "fixture/main/puns no symbol"),
+    ("cast", "pun_header(u8 *, u32 *)", "u8 from u32", 1, f"{PUNS_CPP}:17", "fixture/main/puns no symbol"),
+    ("cast", "pun_static(u32 *) [src/main/puns_c.c]", "u8 from u32", 1, f"{PUNS_C}:6",
+     "fixture/main/puns_c fixture .text:0x80003800"),
+    ("cast", "pun_overridden(u32)", "u16 from u32", 1, "override/pun_overridden.cpp:8",
+     "fixture/main/puns fixture .text:0x80003740"),
+    ("index", "pun_index(u32 *, u32)", "u8 from u32", 1, f"{PUNS_CPP}:24", "fixture/main/puns no symbol"),
+    ("index", "pun_index(u32 *, u32)", "u8 from u32", 2, f"{PUNS_CPP}:25", "fixture/main/puns no symbol"),
+    ("index", "pun_index(u32 *, u32)", "u8 from u32", 3, f"{PUNS_CPP}:26", "fixture/main/puns no symbol"),
+    ("index", "pun_twice(u32 *)", "u8 from u32", 1, f"{PUNS_CPP}:73", "fixture/main/puns no symbol"),
+    ("index", "pun_twice(u32 *)", "u8 from u32", 2, f"{PUNS_CPP}:73", "fixture/main/puns no symbol"),
+    ("copy", "pun_copy(u8 *)", "u32 from u8 by memcpy", 1, f"{PUNS_CPP}:34", "fixture/main/puns no symbol"),
+    ("copy", "pun_copy(u8 *)", "u32 from u8[4] by pun_copy4", 1, f"{PUNS_CPP}:35", "fixture/main/puns no symbol"),
+    ("union", "pun_union(u8)", "PunColor.word u32 against c", 1, f"{PUNS_CPP}:43",
+     "fixture/main/puns fixture .text:0x80003720"),
+    ("union", "pun_union(u8)", "PunColor.c[3] u8 against word", 1, f"{PUNS_CPP}:44",
+     "fixture/main/puns fixture .text:0x80003720"),
+    ("union", "pun_union(u8)", "PunColor.word u32 against c", 2, f"{PUNS_CPP}:45",
+     "fixture/main/puns fixture .text:0x80003720"),
+    ("union", "pun_c_union()", "PunColor.word (initializer) u32 against c", 1, f"{PUNS_C}:12",
+     "fixture/main/puns_c fixture .text:0x80003820"),
+    ("union", "pun_c_union()", "PunColor.c[0] u8 against word", 1, f"{PUNS_C}:13",
+     "fixture/main/puns_c fixture .text:0x80003820"),
+    ("union", "pun_c_union()", "PunColor.word u32 against c", 1, f"{PUNS_C}:13",
+     "fixture/main/puns_c fixture .text:0x80003820"),
+)
+
+
+def puns_entry(function, pattern, types, ordinal):
+    """A safe list's entry, as TOML."""
+    return (f"function = {json.dumps(function)}\npattern = \"{pattern}\"\ntypes = {json.dumps(types)}\n"
+            f"ordinal = {json.dumps(ordinal)}\nreason = \"the fixture's\"\n")
+
+
+def puns_entries(found):
+    return [puns_entry(function, pattern, types, ordinal) for pattern, function, types, ordinal, _, _ in found]
+
+
+class Puns(unittest.TestCase):
+    """sl_port.py puns: each byte-order pun of the code the build compiles, by its pattern, against the safe list."""
+
+    def prepared(self):
+        ws = fixture_workspace(self, PUNS, PUNS_SPLITS, PUNS_TABLE, PUNS_SYMBOLS)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        commands, _ = compile_commands(ws, out)
+        return ws, out, commands
+
+    def check(self, ws, out, commands, entries):
+        safe = ws.path("tests/puns.toml")
+        write(safe, "".join(f"[[safe]]\n{entry}\n" for entry in entries))
+        return ("puns", "--safe", safe, "--out", out, commands)
+
+    def test_patterns_found(self):
+        ws, out, commands = self.prepared()
+        result = ws.fails(self, f"puns failed: {len(PUNS_FOUND)} findings not in the safe list, 0 stale entries",
+                          *self.check(ws, out, commands, []))
+        for pattern, function, types, ordinal, where, unit in PUNS_FOUND:
+            self.assertIn(f"{where}: {pattern} in {function} ({unit}): {types}, neither fixed nor in the safe list",
+                          result.stdout)
+        self.assertEqual(result.stdout.count("neither fixed nor in the safe list"), len(PUNS_FOUND))
+        self.assertIn('the entry: [[safe]] function = "pun_twice(u32 *)", pattern = "index", types = "u8 from u32", '
+                      'ordinal = 2, reason = "..."', result.stdout)
+        report = read(os.path.join(out, "rewrite", "puns.txt")).decode()
+        self.assertIn("decomp/src/main/puns.cpp:44", report)
+
+    def test_host_order_not_found(self):
+        ws, out, commands = self.prepared()
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
+        for name in ("pun_none", "PunFloat", "PunHostColor", "PunPixel", "PunRgba", "pun_copy4(void *"):
+            self.assertNotIn(name, result.stdout)
+
+    def test_override_walked(self):
+        ws, out, commands = self.prepared()
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
+        self.assertIn("override/pun_overridden.cpp:8: cast in pun_overridden(u32) (fixture/main/puns fixture "
+                      ".text:0x80003740): u16 from u32", result.stdout)
+        self.assertNotIn("index in pun_overridden", result.stdout)
+        self.assertNotIn("decomp/src/main/puns.cpp:67", result.stdout)
+
+    def test_listed_passes(self):
+        ws, out, commands = self.prepared()
+        result = ws.ok(self, *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
+        self.assertEqual(result.stdout, "sl_port: puns passed, 18 findings (cast 5, index 5, copy 2, union 6), each in "
+                                        f"the safe list; parsed 5 of 5 units; the report: "
+                                        f"{os.path.relpath(os.path.join(out, 'rewrite', 'puns.txt'))}\n")
+        again = ws.ok(self, *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
+        self.assertIn("parsed 0 of 5 units", again.stdout)
+
+    def test_stale_fails(self):
+        ws, out, commands = self.prepared()
+        entries = puns_entries(PUNS_FOUND)
+        entries.append(puns_entry("pun_cast(u8 *)", "cast", "u16 from u8", 1))
+        entries[entries.index(puns_entry("pun_twice(u32 *)", "index", "u8 from u32", 2))] = puns_entry(
+            "pun_twice(u32 *)", "index", "u8 from u32", [2, 3])
+        result = ws.fails(self, "puns failed: 0 findings not in the safe list, 2 stale entries",
+                          *self.check(ws, out, commands, entries))
+        self.assertIn(": pun_cast(u8 *) cast u16 from u8 #1: no finding is this entry's; remove it", result.stdout)
+        self.assertIn(": pun_twice(u32 *) index u8 from u32 #3: no finding is this entry's; remove it", result.stdout)
+
+    def test_entries_checked(self):
+        ws, out, commands = self.prepared()
+        unreasoned = 'function = "pun_cast(u8 *)"\npattern = "cast"\ntypes = "u32 from u8"\n'
+        ws.fails(self, "safe entry 1 (pun_cast(u8 *)): a reason is required",
+                 *self.check(ws, out, commands, [unreasoned]))
+        ws.fails(self, "safe entry 1 (f): pattern must be one of cast, index, copy, union",
+                 *self.check(ws, out, commands, ['function = "f"\npattern = "swap"\ntypes = "t"\nreason = "r"\n']))
+        ws.fails(self, "safe entry 1 has keys no entry takes: line",
+                 *self.check(ws, out, commands, [puns_entry("f", "cast", "t", 1) + "line = 3\n"]))
+        ws.fails(self, "f cast t #2 is listed twice",
+                 *self.check(ws, out, commands, [puns_entry("f", "cast", "t", [1, 2]),
+                                                 puns_entry("f", "cast", "t", 2)]))
+
+    def test_skipped_without_commands(self):
+        ws = workspace(self)
+        missing = ws.path("build/compile_commands.json")
+        write(ws.path("tests/puns.toml"), "")
+        result = ws.ok(self, "puns", "--safe", ws.path("tests/puns.toml"), "--out", ws.path("build/sl_port"),
+                       "--skip-missing", "mg_puns", missing)
+        self.assertEqual(result.stdout, f"mg_puns: skipped, no {missing}\n")
+        ws.fails(self, "compile_commands.json", "puns", "--safe", ws.path("tests/puns.toml"), "--out",
+                 ws.path("build/sl_port"), missing)
+
+
 def gcc_lto(cxx):
     """The host's C or C++ compiler when it is GCC 15 or later, whose LTO link writes SARIF; else None."""
     found = host_compiler(cxx)

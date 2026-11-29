@@ -135,6 +135,17 @@ typedef enum sl_anchor {
     one against the display's edge. On a view anchored SL_ANCHOR_STRETCH the flag does nothing. For a view of either
     target. */
 #define SL_VIEW_2D 0x4u
+/** The view of the game's 2D (SL_VIEW_2D) has content that reaches the frame's left or right edge, a rule or a bar
+    with no artwork, which a wider display carries to its own edges. Its viewport and scissor reach the display's
+    sides. A vertex within one logical pixel of the frame's left or right edge is drawn at the display's edge; a vertex
+    past an edge moves as far as the edge does, so it stays as far past it and is still clipped; every other vertex is
+    placed as the view's anchor and the UI scale place it, as without the flag. The test is made on the vertex's place
+    in the logical frame, after its projection. At the logical width (sonar.video.widescreen off), on a view anchored
+    SL_ANCHOR_STRETCH, or on a view without SL_VIEW_2D, the flag does nothing; the null sink reports it on a view
+    without SL_VIEW_2D. The GPU sink moves the vertices in a shader of its own, with specialized shaders
+    (sonar.video.specialized_shaders): until a draw's is made, or without them, its vertices are placed as without
+    the flag. */
+#define SL_VIEW_EDGES 0x8u
 /** @} */
 
 /** A view, for sl_frame_view: its target, camera, area and clears. */
@@ -193,10 +204,10 @@ SL_API sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, 
 /** The ids of a frame's views by their kind: the ids a recorder gives its views so that each pairs with the last
     frame's view of the same kind, and a view the game adds or drops moves no view of another kind to its place.
     A view's kind is its tag, its target, whether its projection is orthographic (its last row's first three columns
-    are 0), whether it is SL_VIEW_2D, and its anchor. Its id is sl_id_make of the owner plus the kind's key and the
-    count of views of that kind before it in the frame. Up to 16 kinds a frame have ids; a view of a kind past them
-    has the id 0, which core pairs by its place. A recorder holds one, begins it each frame and asks it for each view's
-    id before sl_frame_view; one thread at a time. It needs no render module. */
+    are 0), whether it is SL_VIEW_2D, whether it is SL_VIEW_EDGES, and its anchor. Its id is sl_id_make of the owner
+    plus the kind's key and the count of views of that kind before it in the frame. Up to 16 kinds a frame have ids; a
+    view of a kind past them has the id 0, which core pairs by its place. A recorder holds one, begins it each frame
+    and asks it for each view's id before sl_frame_view; one thread at a time. It needs no render module. */
 typedef struct sl_view_ids sl_view_ids;
 
 /** Creates the counts of a frame's views, begun with the owner 0; NULL when out of memory. Any thread. */

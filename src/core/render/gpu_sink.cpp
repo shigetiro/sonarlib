@@ -109,16 +109,18 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 // combiner, and the material's state.
 // A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
 // bias passes ±2 (own_pipeline()), its material is drawn in floats, not GX's exact steps (ShaderVariant::floats), and
-// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them, and its
-// direct lookups are read by a cubic, as a text draw's are with smooth text on (ShaderVariant::smooth_text). A
-// general key has none. A specialized key lit at each pixel by made normals has made_normal for its normal_format.
+// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them, its
+// direct lookups are read by a cubic, as a text draw's are with smooth text on (ShaderVariant::smooth_text), and its
+// vertices at the frame's edges move to the display's, as an edges view's do (ShaderVariant::edges). A general key
+// has none. A specialized key lit at each pixel by made normals has made_normal for its normal_format.
 constexpr uint8_t combiner_gradients = 0x80;
 constexpr uint8_t combiner_floats = 0x40;
 constexpr uint8_t combiner_pixel_lit = 0x20;
 constexpr uint8_t combiner_added_lights = 0x10; // with combiner_pixel_lit
 constexpr uint8_t combiner_smooth_text = 0x08;
-constexpr uint8_t combiner_variant_bits =
-    combiner_gradients | combiner_floats | combiner_pixel_lit | combiner_added_lights | combiner_smooth_text;
+constexpr uint8_t combiner_edges = 0x04;
+constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit |
+                                          combiner_added_lights | combiner_smooth_text | combiner_edges;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -1924,6 +1926,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_added_lights = 1u << 20;
     static constexpr uint32_t own_shadows_shift = 21, own_shadows = 3u << own_shadows_shift;
     static constexpr uint32_t own_smooth_text = 1u << 23;
+    static constexpr uint32_t own_edges = 1u << 24;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
@@ -1931,12 +1934,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its material lights
     // no channel. One that receives shadows (receives_shadows) has their level in own_shadows, and is lit at each
     // pixel as the game's lights are. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
-    // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs.
+    // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs. A draw in an
+    // edges view (edges_view) has own_edges.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
-                          bool receives = false, uint32_t shadows = 0) const {
+                          bool receives = false, uint32_t shadows = 0, bool edges = false) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
-        uint32_t own = material.specialization | (floats_ ? own_floats : 0u);
+        uint32_t own = material.specialization | (floats_ ? own_floats : 0u) | (edges ? own_edges : 0u);
         if (receives) {
             own |= own_pixel_lighting | own_added_lights;
             if (!material.lit || (reads_made_normals(mesh) && mesh.normals))
@@ -2020,8 +2024,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         key.equation = {};
         key.writes = 0;
         key.depth = 0;
-        return specialized_key(
-            key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows | own_smooth_text));
+        return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
+                                            own_smooth_text | own_edges));
     }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
@@ -2037,6 +2041,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.combiner |= combiner_added_lights;
         if (own & own_smooth_text)
             key.combiner |= combiner_smooth_text;
+        if (own & own_edges)
+            key.combiner |= combiner_edges;
         if (own & own_made_normals) {
             key.normal_format = made_normal;
             key.normal_offset = 0;
@@ -2404,6 +2410,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return render::place(display(game_ui_scale), stretched ? uint32_t{SL_ANCHOR_CENTER} : raw(view.anchor),
                              !stretched && (view.flags & SL_VIEW_2D) != 0);
     }
+    // Whether a view's edges reach the display's (SL_VIEW_EDGES): a view of the game's 2D with the flag, not
+    // stretched, on a display wider than the logical frame. Its viewport and scissor take the display's columns where
+    // they reach the frame's edges, its draws' places fold its own (render::edges_place), and its draws' specialized
+    // pipelines move the vertices at the edges (own_edges).
+    bool edges_view(const sl_view_desc& view) const {
+        return (view.flags & (SL_VIEW_2D | SL_VIEW_EDGES)) == (SL_VIEW_2D | SL_VIEW_EDGES) &&
+               anchor_column(raw(view.anchor)) != SL_ANCHOR_STRETCH && display_width_ > width_;
+    }
     // Where the display's logical pixels land in a target being drawn (render/place.hpp): the main target's are its
     // drawn region's, scale_ pixels a side at a whole scale's ceiling, held to the target; a window's 2D layer takes
     // the place of the main target letterboxed in it, held to that box.
@@ -2442,11 +2456,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // takes it. The preparation worker's for the main target, whose pipelines submit made; the main thread's for the
     // 2D layer's, whose window formats it alone knows. False when out of memory.
     bool prepare_view(const Frame& frame, uint32_t v, uint8_t target, PreparedDraws& out) const;
-    // Where a view lands in a target: its viewport and scissor, mapped, and its place.
+    // Where a view lands in a target: its viewport and scissor, mapped, and its place. An edges view's (edges_view)
+    // viewport is the display's columns, its scissor reaches the display's sides where the view's reaches the
+    // frame's, and its draws' places are `edges`' fold; range_width is the viewport's width as its place puts it,
+    // which a ranged fog's scale reads.
     struct ViewArea {
         gpu::Viewport viewport;
         gpu::Rect scissor;
         Place at;
+        float range_width = 0.0f;
+        bool edged = false;
+        EdgesPlace edges;
     };
     ViewArea view_area(const sl_view_desc& view, const Mapping& map) const;
     // The key light of the current frame and its marks, once a frame (choose_key); then for each present, the first
@@ -4567,6 +4587,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.caster = key.target == shadow_target;
     v.shadows = key.shadows;
     v.smooth_text = (key.combiner & combiner_smooth_text) != 0;
+    v.edges = (key.combiner & combiner_edges) != 0 && !v.caster;
     return v;
 }
 
@@ -5690,7 +5711,8 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             }
         // The 2D layer's draws need one for each format of window it is drawn into.
         const bool layer = frame.views[frame.draws[i].view.id - 1].target == SL_TARGET_LAYER;
-        const uint32_t own = own_pipeline(d, mesh, material);
+        const uint32_t own =
+            own_pipeline(d, mesh, material, false, 0, edges_view(frame.views[frame.draws[i].view.id - 1]));
         // A retained mesh made before normals were.
         if ((own & own_pixel_lighting) && !(own & own_made_normals) && mesh.vertex_block && reads_made_normals(mesh))
             ++missing;
@@ -5763,7 +5785,8 @@ void GpuSink::classified(const Frame& frame) {
         const bool caster = casts(frame, i, mesh, material);
         if (!lights && !shadows && !caster)
             continue;
-        const uint32_t own = own_pipeline(d, mesh, material, lights, shadows);
+        const uint32_t own =
+            own_pipeline(d, mesh, material, lights, shadows, edges_view(frame.views[frame.draws[i].view.id - 1]));
         DrawPass passes[2];
         const uint32_t pass_count =
             draw_passes(mesh, material, !material.combiner && draw_texture(d, mesh) != nullptr, passes);
@@ -6162,7 +6185,8 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         // specialized shaders off, the general ones. The batch receives the added lights and shadows, and casts, as
         // its first draw does.
         const uint32_t own = own_pipeline(d, mesh, material, receives_lights(frame, order[head], mesh, material),
-                                          shadowed ? receives_shadows(frame, order[head], mesh, material) : 0u);
+                                          shadowed ? receives_shadows(frame, order[head], mesh, material) : 0u,
+                                          edges_view(frame.views[v]));
         bool specialized = own != 0;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
@@ -6519,7 +6543,7 @@ CombinerUniforms GpuSink::combiner_block(const PreparedDraws& prepared, uint32_t
     fs.fog = (fs.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u) | dither;
     if (ranged) {
         fs.fog_range_center = static_cast<float>(map_column(area.at, map, fs.fog_range_center));
-        fs.fog_range_scale = 2.0f / area.viewport.width;
+        fs.fog_range_scale = 2.0f / area.range_width;
     }
     return fs;
 }
@@ -7811,14 +7835,40 @@ GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& ma
         vp.max_depth = std::clamp(in.max_depth, 0.0f, 1.0f);
     }
     gpu::Rect scissor = columns(at, map, 0, 0, width_, height_);
+    int64_t x0 = 0, x1 = width_;
     if (view.scissor.width > 0) {
-        const int64_t x0 = std::clamp<int64_t>(view.scissor.x, 0, width_);
+        x0 = std::clamp<int64_t>(view.scissor.x, 0, width_);
         const int64_t y0 = std::clamp<int64_t>(view.scissor.y, 0, height_);
-        const int64_t x1 = std::clamp<int64_t>(int64_t{view.scissor.x} + view.scissor.width, x0, width_);
+        x1 = std::clamp<int64_t>(int64_t{view.scissor.x} + view.scissor.width, x0, width_);
         const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
         scissor = columns(at, map, x0, y0, x1, y1);
     }
-    return {vp, scissor, at};
+    ViewArea area;
+    area.viewport = vp;
+    area.scissor = scissor;
+    area.at = at;
+    area.range_width = vp.width;
+    if (!edges_view(view))
+        return area;
+    // An edges view: the display's columns for its viewport, its rows as they are, and its place folded into its
+    // draws' clip x. Its scissor reaches a side of the display where both it and the viewport reach that edge of the
+    // frame, so that a view the game cuts short stays cut.
+    const bool whole = !(in.width > 0.0f && in.height > 0.0f);
+    const double from = whole ? 0.0 : in.x, to = whole ? logical_w : double{in.x} + in.width;
+    const Place stretched{.stretched = true};
+    const float display_x0 = static_cast<float>(map_column(stretched, map, 0.0));
+    const float display_x1 = static_cast<float>(map_column(stretched, map, logical_w));
+    area.edged = true;
+    area.edges = edges_place(display(ui_scale_), at, from, to);
+    area.viewport.x = display_x0;
+    area.viewport.width = display_x1 - display_x0;
+    const gpu::Rect shown = columns(stretched, map, 0, 0, width_, height_);
+    const int64_t right = int64_t{area.scissor.x} + area.scissor.width;
+    const int64_t left = from <= 0.0 && x0 == 0 ? int64_t{shown.x} : int64_t{area.scissor.x};
+    const int64_t end = to >= logical_w && x1 == width_ ? int64_t{shown.x} + shown.width : right;
+    area.scissor.x = static_cast<int32_t>(left);
+    area.scissor.width = static_cast<int32_t>(std::max<int64_t>(end - left, 0));
+    return area;
 }
 
 bool GpuSink::begin_records(Records& r, uint32_t view_count) {
@@ -8086,9 +8136,10 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 return UINT32_MAX;
             return light_row;
         };
-        // Where a draw lands in a stretched view, by its anchor; stretched itself in any other.
+        // Where a draw lands in a stretched view, by its anchor; in an edges view, at the view's place in the
+        // display's columns; stretched itself in any other.
         const auto place_of = [&](const sl_draw_desc& d) {
-            return at.stretched ? column_place(raw(d.anchor)) : DrawPlace{true};
+            return at.stretched ? column_place(raw(d.anchor)) : out.area.edged ? out.area.edges.fold : DrawPlace{true};
         };
         // An operation that writes a draw's matrices at a place.
         const auto placed_op = [&](uint32_t kind, uint32_t flags, uint32_t row, uint32_t x, const DrawPlace& to) {
@@ -8103,9 +8154,23 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const auto add_record = [&](uint32_t j, uint32_t lights) {
             const sl_draw_desc& instance = frame.draws[j].desc;
             if (view_row == UINT32_MAX) {
-                // Its z, the view's index, finds its header in the lights buffer (lights.hpp).
-                const float pixels[4] = {vp.width * 0.5f, vp.height * -0.5f, std::bit_cast<float>(v), 0.0f};
-                view_row = add_rows(pixels, sizeof pixels);
+                // Its z, the view's index, finds its header in the lights buffer (lights.hpp). A view of the game's
+                // 2D with SL_VIEW_EDGES has its edge row after it, which edges pipelines read (ShaderVariant::edges):
+                // the frame's edges and a logical pixel in its viewport's clip x, or where its edges are not the
+                // display's now, edges no vertex comes near, so that a pipeline prepared for a wider display moves
+                // none.
+                constexpr float far = 1e30f;
+                const EdgesPlace& e = out.area.edges;
+                const bool edges = (view.flags & (SL_VIEW_2D | SL_VIEW_EDGES)) == (SL_VIEW_2D | SL_VIEW_EDGES);
+                const float pixels[8] = {vp.width * 0.5f,
+                                         vp.height * -0.5f,
+                                         std::bit_cast<float>(v),
+                                         0.0f,
+                                         out.area.edged ? e.left : -far,
+                                         out.area.edged ? e.right : far,
+                                         out.area.edged ? e.pixel : 0.0f,
+                                         0.0f};
+                view_row = add_rows(pixels, edges ? sizeof pixels : sizeof pixels / 2);
                 if (view_row == UINT32_MAX)
                     return UINT32_MAX;
             }

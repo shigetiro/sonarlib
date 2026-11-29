@@ -52,14 +52,14 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[260];
+    char text[280];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
                   "weighted %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-                  "caster %d shadows %u smooth_text %d",
+                  "caster %d shadows %u smooth_text %d edges %d",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
                   v.particles, v.skinned, v.weighted, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text);
+                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges);
     return text;
 }
 
@@ -140,7 +140,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.skinned == b.skinned && a.weighted == b.weighted && a.blended == b.blended && a.points == b.points &&
            a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting &&
            a.made_normals == b.made_normals && a.caster == b.caster && a.shadows == b.shadows &&
-           a.smooth_text == b.smooth_text;
+           a.smooth_text == b.smooth_text && a.edges == b.edges;
 }
 
 // The unit's corpus drawn in floats.
@@ -301,6 +301,22 @@ std::vector<Lowered> smooth_corpus() {
     return out;
 }
 
+// The edges' variant: the unit's corpus's records but the casters', every other one's text smoothed and every third
+// in floats.
+std::vector<Lowered> edges_corpus() {
+    std::vector<Lowered> out;
+    for (Lowered& c : full_corpus()) {
+        if (c.variant.caster) {
+            continue;
+        }
+        c.variant.edges = true;
+        c.variant.smooth_text = (out.size() & 1) != 0;
+        c.variant.floats = out.size() % 3 == 0;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
@@ -329,6 +345,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> smooth = smooth_corpus();
     REQUIRE(!smooth.empty());
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
+    std::vector<Lowered> edged = edges_corpus();
+    REQUIRE(!edged.empty());
+    cases.insert(cases.end(), std::make_move_iterator(edged.begin()), std::make_move_iterator(edged.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -407,6 +426,26 @@ Fold folded(uint32_t op, Fold a, Fold b) {
     default: // XNOR
         return !constants ? Fold::variable : a == b ? Fold::pass : Fold::fail;
     }
+}
+
+TEST_CASE("the edges' variant writes another vertex program and the same fragment program") {
+    uint32_t cases = 0;
+    for (const Lowered& c : edges_corpus()) {
+        const int before = sonar::test::case_failures();
+        ShaderVariant plain = c.variant;
+        plain.edges = false;
+        LoweredShaders edged, unedged;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &edged, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(c.special, plain, &unedged, nullptr), SL_OK);
+        CHECK(bytes(edged.vertex) != bytes(unedged.vertex));
+        CHECK(bytes(edged.fragment) == bytes(unedged.fragment));
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            break;
+        }
+        ++cases;
+    }
+    CHECK(cases > 0);
 }
 
 TEST_CASE("the alpha test folds by the table") {
@@ -1143,6 +1182,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     std::vector<Lowered> smooth = smooth_corpus();
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
+    std::vector<Lowered> edged = edges_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(edged.begin()), std::make_move_iterator(edged.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
@@ -1204,7 +1245,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
-    // Six fields add the smoothed text, which is then 1, after the five; a nineteenth is refused.
+    // Six fields add the smoothed text, which is then 1, after the five.
     REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 1").c_str(), &special, &variant));
     CHECK_EQ(variant.cover, cover_none);
     CHECK_EQ(variant.lighting, lighting_vertices);
@@ -1219,13 +1260,29 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 2").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 1").c_str(), &special, &variant));
+    // Seven fields add the edges, which are then 1, after the six, the smoothed text 0 or 1; a twentieth is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 1").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_none);
+    CHECK(!variant.caster);
+    CHECK(!variant.smooth_text);
+    CHECK(variant.edges);
+    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1 1").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_color);
+    CHECK_EQ(variant.shadows, 2u);
+    CHECK(variant.smooth_text);
+    CHECK(variant.edges);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 1").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);
     CHECK(!variant.caster);
     CHECK_EQ(variant.shadows, 0u);
     CHECK(!variant.smooth_text);
+    CHECK(!variant.edges);
     std::string upper = text;
     for (char& ch : upper) {
         ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;

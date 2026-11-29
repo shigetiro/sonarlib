@@ -2177,6 +2177,34 @@ class VertexLowering {
         }
         return result;
     }
+    // A clip x of an edges variant (ShaderVariant::edges), whose w is w: within one logical pixel of the frame's left
+    // or right edge, or past it, moved as far as that edge moves to the display's; any other as it is. The view's
+    // edge row, after its row at the word view4, holds the frame's left and right edges and a logical pixel, in the
+    // clip x of the view's viewport, the display's columns (gpu_sink.cpp, write_view). Each call that makes a value is
+    // its own statement, so the module's order is the same whatever order the compiler evaluates arguments in.
+    Value edge_x(Value x, Value w, Value view4) {
+        const Value edges4 = g_.add(view4, g_.cu(4));
+        const Value left = fload(0, edges4);
+        const Value right_word = g_.add(edges4, g_.cu(1));
+        const Value right = fload(0, right_word);
+        const Value pixel_word = g_.add(edges4, g_.cu(2));
+        const Value pixel = fload(0, pixel_word);
+        const Value reach = g_.mul(pixel, w);
+        const Value left_w = g_.mul(left, w);
+        const Value from_left = g_.sub(x, left_w);
+        const Value right_w = g_.mul(right, w);
+        const Value from_right = g_.sub(x, right_w);
+        const Value zero = g_.cf(0.0f);
+        const Value past_left = g_.min(from_left, zero);
+        const Value at_left = g_.sub(past_left, w);
+        const Value past_right = g_.max(from_right, zero);
+        const Value at_right = g_.add(past_right, w);
+        const Value near_left = g_.le(from_left, reach);
+        const Value short_reach = g_.neg(reach);
+        const Value near_right = g_.ge(from_right, short_reach);
+        const Value moved_right = g_.sel(near_right, at_right, x);
+        return g_.sel(near_left, at_left, moved_right);
+    }
     // previous blended toward current at alpha a, either exactly where a is 0 or 1.
     Value blend(Value previous, Value current, Value a) {
         return g_.sel(g_.lt(a, g_.cf(0.5f)), g_.add(previous, g_.mul(a, g_.sub(current, previous))),
@@ -2357,7 +2385,11 @@ void MeshVertex::run() {
     } else {
         position_ = input_position;
     }
-    const F4 clip = times4(rec4, 1, point(position_));
+    F4 clip = times4(rec4, 1, point(position_));
+    if (variant_.edges && !variant_.caster) {
+        const Value view4 = g_.mul(head[3], g_.cu(4));
+        clip[0] = edge_x(clip[0], clip[3], view4);
+    }
     if (variant_.caster) {
         // The light's clip in a cascade: its four rows in vertex uniform slot 0 times the draw's clip.
         F4 light{};
@@ -2522,7 +2554,10 @@ void MeshVertex::run() {
                 shown[k] = blend(g_.extract(previous_position, k), input_position[k], a);
             }
         }
-        const F4 moved = times4(rec4, 5, point(shown));
+        F4 moved = times4(rec4, 5, point(shown));
+        if (variant_.edges && !variant_.caster) {
+            moved[0] = edge_x(moved[0], moved[3], view4);
+        }
         for (uint32_t k = 0; k < 4; ++k) {
             current[k] = g_.mul(clip[k], pixels[k]);
             previous[k] = g_.mul(moved[k], pixels[k]);
@@ -2614,7 +2649,12 @@ void ParticleVertex::run() {
     Value turned{};
     std::array<Value, 2> sized{};
     blended(a, &position, &turned, &sized);
-    const F4 clip = corner_clip(1, row(rec4_, axes), row(rec4_, axes + 1), position, turned, sized);
+    F4 clip = corner_clip(1, row(rec4_, axes), row(rec4_, axes + 1), position, turned, sized);
+    if (variant_.edges) {
+        const Value view_word = g_.add(rec4_, g_.cu(3));
+        const Value view4 = g_.mul(g_.load(0, view_word), g_.cu(4));
+        clip[0] = edge_x(clip[0], clip[3], view4);
+    }
     g_.position_out(g_.construct(clip));
     const F4 color = components(g_.attribute(3, of(f32, 4)), 4);
     const F4 previous_color = components(g_.attribute(7, of(f32, 4)), 4);
@@ -2637,7 +2677,10 @@ void ParticleVertex::run() {
         blended(fload(0, g_.cu(1)), &shown, &shown_rotation, &shown_size);
         const Value view4 = g_.mul(g_.load(0, g_.add(rec4_, g_.cu(3))), g_.cu(4));
         const F4 pixels{fload(0, view4), fload(0, g_.add(view4, g_.cu(1))), one, one};
-        const F4 moved = corner_clip(5, row(rec4_, axes + 2), row(rec4_, axes + 3), shown, shown_rotation, shown_size);
+        F4 moved = corner_clip(5, row(rec4_, axes + 2), row(rec4_, axes + 3), shown, shown_rotation, shown_size);
+        if (variant_.edges) {
+            moved[0] = edge_x(moved[0], moved[3], view4);
+        }
         F4 current{}, previous{};
         for (uint32_t k = 0; k < 4; ++k) {
             current[k] = g_.mul(clip[k], pixels[k]);
@@ -3055,7 +3098,11 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
         unsigned{variant.particles}, variant.skinned ? (variant.weighted ? 2u : 1u) : 0u, unsigned{variant.blended},
         unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.smooth_text) {
+    if (variant.edges) {
+        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x 1", unsigned{variant.cover},
+                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
+                      unsigned{variant.shadows}, unsigned{variant.smooth_text});
+    } else if (variant.smooth_text) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x 1", unsigned{variant.cover},
                       unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
                       unsigned{variant.shadows});
@@ -3106,10 +3153,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
-    // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five.
-    uint32_t extra[6] = {cover_none, lighting_vertices, 0, 0, 0, 0};
+    // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five; then
+    // edges, when it is 1, after all six.
+    uint32_t extra[7] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 6 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 7 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -3122,7 +3170,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 || extra[3] > 1 ||
         extra[4] > 3 || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
-        (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1)) {
+        (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
+        (extras == 7 && (extra[5] > 1 || extra[6] != 1))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -3155,6 +3204,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->caster = extra[3] != 0;
     variant->shadows = static_cast<uint8_t>(extra[4]);
     variant->smooth_text = extra[5] != 0;
+    variant->edges = extra[6] != 0;
     return true;
 }
 

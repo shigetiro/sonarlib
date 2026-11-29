@@ -193,6 +193,36 @@ constexpr DrawPlace draw_place(const Display& on, uint32_t anchor) {
     return to;
 }
 
+// Where a view of the game's 2D whose content reaches the frame's left or right edge (SL_VIEW_EDGES) is drawn on a
+// display wider than the logical frame, at its place `at`, of a viewport from logical column x0 to x1. Its viewport
+// is the display's columns, where a clip x from -1 to 1 lands on columns 0 to on.columns, and `fold` moves its draws'
+// clip x there as `at` places them, as draw_place's does a stretched view's draws. In that clip x, `left` and `right`
+// are the frame's edges and `pixel` a logical pixel, by which edge_x moves the vertices at the edges.
+struct EdgesPlace {
+    DrawPlace fold;
+    float left = -1.0f, right = 1.0f, pixel = 0.0f;
+};
+constexpr EdgesPlace edges_place(const Display& on, const Place& at, double x0, double x1) {
+    const double columns = on.columns;
+    const double p0 = at.column(x0), p1 = at.column(x1);
+    EdgesPlace e;
+    e.fold.a = static_cast<float>((p1 - p0) / columns);
+    e.fold.b = static_cast<float>((p0 + p1) / columns - 1.0);
+    e.left = static_cast<float>(2.0 * at.column(0.0) / columns - 1.0);
+    e.right = static_cast<float>(2.0 * at.column(static_cast<double>(on.width)) / columns - 1.0);
+    e.pixel = static_cast<float>(2.0 * at.percent / 100.0 / columns);
+    return e;
+}
+// A folded clip x at w of an edges view's vertex as its vertex shader moves it (ShaderVariant::edges): within one
+// logical pixel of the frame's left or right edge, or past it, moved as far as that edge moves to the display's,
+// and any other as it is. The shader's steps, in its order.
+constexpr float edge_x(const EdgesPlace& e, float x, float w) {
+    const float reach = e.pixel * w;
+    const float from_left = x - e.left * w, from_right = x - e.right * w;
+    const float at_left = std::min(from_left, 0.0f) - w, at_right = std::max(from_right, 0.0f) + w;
+    return from_left <= reach ? at_left : from_right >= -reach ? at_right : x;
+}
+
 // Where the display's logical pixels land in a target being drawn: column c of the display at x0 + c * x_num / x_den,
 // row r at y0 + r * y_num / y_den. What is placed in it is held to columns bound_x0 to bound_x1 and rows bound_y0 to
 // bound_y1, the pixels the display covers there.

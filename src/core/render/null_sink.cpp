@@ -358,6 +358,8 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             SL_WARN("render", "frame %llu: view %u renders to unknown target %u", serial, i + 1, v.target);
         if (!anchor_valid(raw(v.anchor)) && p.add())
             SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));
+        if ((v.flags & SL_VIEW_EDGES) && !(v.flags & SL_VIEW_2D) && p.add())
+            SL_WARN("render", "frame %llu: view %u is SL_VIEW_EDGES without SL_VIEW_2D", serial, i + 1);
         if (!(v.viewport.width >= 0.0f && v.viewport.height >= 0.0f) && p.add())
             SL_WARN("render", "frame %llu: view %u has a negative or invalid viewport size", serial, i + 1);
         if ((!finite(&v.camera.view.m[0][0], 12) || !finite(&v.camera.projection.m[0][0], 16)) && p.add())

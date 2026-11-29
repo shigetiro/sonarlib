@@ -572,6 +572,24 @@ At 100 every element is at the game's size; with widescreen off every element is
 UI scale still applies. A 2D view's clear covers its scaled canvas only, and scaled 2D has no filter of its own: it is
 sampled by its material's filter.
 
+### A view's edges
+
+`SL_VIEW_EDGES`, with `SL_VIEW_2D`, marks a view of the game's 2D whose content reaches the frame's left or right edge:
+the full-width rules and bars of a menu, which carry no artwork. On a display wider than the logical frame, the view's
+viewport and scissor reach the display's sides. A vertex within one logical pixel of the frame's left or right edge is
+drawn at the display's edge, so a rule from a join in the frame to the frame's edge runs on to the display's. A vertex
+past an edge moves as far as the edge does, so it stays as far past it and is still clipped, as a window sliding in
+from past the frame is. Every other vertex is placed as the view's anchor and the UI scale place it, as without the
+flag, so the joins stay on the text they frame.
+
+The test is made on the vertex's place in the logical frame, after its projection, the game's 2D projection with w 1,
+and before the view's place. At the logical width, with `sonar.video.widescreen` off, on a stretched view or on a view
+without `SL_VIEW_2D`, the flag does nothing; the null sink reports it on a view without `SL_VIEW_2D`. The view's clear
+covers the display's columns too. The GPU sink folds the view's place into the clip transform and draws its meshes and
+particles through a vertex shader variant of their own, on a pipeline key bit of its own; a view without the flag draws
+through the same shaders' bytes as before. Where a draw has no specialized pipeline yet, such as before its first
+specialization or with specialized shaders off, its vertices are placed as without the flag, in the wider viewport.
+
 ### The 2D layer
 
 Views of `SL_TARGET_LAYER` draw over the main target in each window, at the window's resolution, after the post chain

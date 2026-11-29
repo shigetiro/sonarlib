@@ -84,7 +84,7 @@ TEST_CASE("view ids: each kind counts on its own, and a frame begun again gives 
     CHECK_EQ(sl_view_ids_next(ids.ids, &two_d, 0), first[1]);
 }
 
-TEST_CASE("view ids: the tag, target, projection, 2D flag, anchor and owner each tell kinds apart") {
+TEST_CASE("view ids: the tag, target, projection, 2D and edges flags, anchor and owner each tell kinds apart") {
     const Ids ids;
     // Two recorders' owners, as their names' bytes, more than any key apart (sl_view_ids_begin).
     const uint64_t owner_a = 0x656d753634767700ull, owner_b = 0x6e6a73637265656eull;
@@ -94,6 +94,8 @@ TEST_CASE("view ids: the tag, target, projection, 2D flag, anchor and owner each
     sl_view_desc flat = orthographic(0, SL_ANCHOR_STRETCH);
     sl_view_desc two_d = base;
     two_d.flags = SL_VIEW_2D;
+    sl_view_desc edges = base;
+    edges.flags = SL_VIEW_2D | SL_VIEW_EDGES;
     const sl_view_desc centered = perspective(SL_ANCHOR_CENTER);
     std::vector<uint64_t> seen;
     sl_view_ids_begin(ids.ids, owner_a);
@@ -104,6 +106,7 @@ TEST_CASE("view ids: the tag, target, projection, 2D flag, anchor and owner each
     seen.push_back(sl_view_ids_next(ids.ids, &layer, 0));
     seen.push_back(sl_view_ids_next(ids.ids, &flat, 0));
     seen.push_back(sl_view_ids_next(ids.ids, &two_d, 0));
+    seen.push_back(sl_view_ids_next(ids.ids, &edges, 0));
     seen.push_back(sl_view_ids_next(ids.ids, &centered, 0));
     sl_view_ids_begin(ids.ids, owner_b);
     seen.push_back(sl_view_ids_next(ids.ids, &base, 0));

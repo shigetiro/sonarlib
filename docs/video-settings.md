@@ -321,7 +321,8 @@ drawn region for each window's present.
 
 Each present places the game's 2D views (`SL_VIEW_2D`) on the display the window's size gives: left- and
 right-anchored views at the display's edges, and every view scaled by `sonar.video.ui_scale`, above 100 only the
-views at the corners. With widescreen off no columns are added, so every element is at its place on the console, and
+views at the corners. A view a port marks `SL_VIEW_EDGES` reaches the display's sides with the rules and bars it draws
+to the frame's edges. With widescreen off no columns are added, so every element is at its place on the console, and
 the UI scale still applies. See [Rendering](rendering.md) for how a port marks its 2D views and anchors.
 
 ### When the GPU cannot make the target

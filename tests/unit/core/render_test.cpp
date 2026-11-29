@@ -6136,7 +6136,48 @@ TEST_CASE("a draw's place in a stretched view") {
     CHECK_NEAR(column(to, right_half, 1.0f), 720.0, 1e-3);
 }
 
-TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
+TEST_CASE("an edges view's vertices on a wider display") {
+    // Numbers alone. A centered view of the game's 2D with SL_VIEW_EDGES, its viewport the logical 640 x 480 frame,
+    // on a 21:9 display of 1120 columns: a vertex's clip x in the game's viewport, folded into the display's columns
+    // as apply_columns() folds it and moved as the vertex shader moves it (render::edge_x), lands on the display's
+    // column (x + 1) / 2 * 1120.
+    namespace render = sonar::render;
+    for (const uint32_t scale : {100u, 75u}) {
+        const render::Display wide{640, 480, 1120, scale};
+        const render::Place at = render::place(wide, SL_ANCHOR_CENTER, true);
+        const render::EdgesPlace e = render::edges_place(wide, at, 0.0, 640.0);
+        CHECK(!e.fold.stretched);
+        CHECK(!e.fold.rows);
+        const auto drawn = [&e](double x, float w) {
+            const float clip = static_cast<float>(x / 320.0 - 1.0) * w;
+            const float folded = e.fold.a * clip + e.fold.b * w;
+            return (static_cast<double>(render::edge_x(e, folded, w) / w) + 1.0) / 2.0 * 1120.0;
+        };
+        // A logical pixel is the scale's share of a display column.
+        const double pixel = scale / 100.0;
+        for (const float w : {1.0f, 2.0f}) {
+            // The frame's edges at the display's, the middle at its middle.
+            CHECK_NEAR(drawn(0.0, w), 0.0, 1e-3);
+            CHECK_NEAR(drawn(640.0, w), 1120.0, 1e-3);
+            CHECK_NEAR(drawn(320.0, w), 560.0, 1e-3);
+            // Five pixels past the left edge, five past the display's; the right likewise.
+            CHECK_NEAR(drawn(-5.0, w), -5.0 * pixel, 1e-3);
+            CHECK_NEAR(drawn(645.0, w), 1120.0 + 5.0 * pixel, 1e-3);
+            // Within one logical pixel of an edge, at the display's edge.
+            CHECK_NEAR(drawn(0.5, w), 0.0, 1e-3);
+            CHECK_NEAR(drawn(0.75, w), 0.0, 1e-3);
+            CHECK_NEAR(drawn(639.25, w), 1120.0, 1e-3);
+            // Two pixels in, where the plain view puts it: 242 at 100, 321.5 at 75.
+            CHECK_NEAR(drawn(2.0, w), at.column(2.0), 1e-3);
+            CHECK_NEAR(drawn(638.0, w), at.column(638.0), 1e-3);
+            CHECK_NEAR(drawn(270.0, w), at.column(270.0), 1e-3);
+            CHECK_NEAR(drawn(370.0, w), at.column(370.0), 1e-3);
+        }
+        CHECK_NEAR(at.column(2.0), scale == 100 ? 242.0 : 321.5, 1e-9);
+    }
+}
+
+TEST_CASE("anchors with rows, the 2D flag and the edges flag are checked and hashed") {
     // One frame of a view and a draw in it, presented on the null sink: its hash, and what its check counted.
     struct Recorded {
         uint64_t hash, problems, invalid;
@@ -6189,6 +6230,15 @@ TEST_CASE("anchors with rows and the 2D flag are checked and hashed") {
     CHECK(record(SL_ANCHOR_RIGHT | bottom, 0, SL_ANCHOR_LEFT).hash != base);
     CHECK(record(SL_ANCHOR_RIGHT, 0, SL_ANCHOR_LEFT | top).hash != base);
     CHECK(record(SL_ANCHOR_RIGHT, SL_VIEW_2D, SL_ANCHOR_LEFT).hash != base);
+
+    // The edges flag on a view of the game's 2D is taken and hashed; on a view without SL_VIEW_2D it is reported.
+    Recorded r = record(SL_ANCHOR_CENTER, SL_VIEW_2D | SL_VIEW_EDGES, SL_ANCHOR_CENTER);
+    CHECK_EQ(r.problems, 0u);
+    CHECK_EQ(r.invalid, 0u);
+    CHECK(r.hash != record(SL_ANCHOR_CENTER, SL_VIEW_2D, SL_ANCHOR_CENTER).hash);
+    r = record(SL_ANCHOR_CENTER, SL_VIEW_EDGES, SL_ANCHOR_CENTER);
+    CHECK_EQ(r.problems, 1u);
+    CHECK_EQ(r.invalid, 1u);
 }
 
 TEST_CASE("the 2D's scale needs a display") {

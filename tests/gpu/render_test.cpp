@@ -3780,6 +3780,89 @@ TEST_CASE("gpu render: 2D views stand at the display's edges and scale about the
     check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 100);
 }
 
+TEST_CASE("gpu render: an edges view's rule reaches the display's edges, and the rest is the plain 2D view's") {
+    // A centered view of the game's 2D on a 21:9 display, with SL_VIEW_EDGES or without, over a stretched view that
+    // clears grey: a rule the frame's width, 640 columns by rows 96 to 98, and a quad at columns 270 to 370 by rows 200
+    // to 280, each drawn by a combiner of its constant color, red and blue, through specialized shaders.
+    const auto run = [](bool edges, uint32_t scale) {
+        Library640 lib;
+        REQUIRE_EQ(sl_render_set_aspect(21, 9), SL_OK); // 1120 columns
+        specialize();
+        REQUIRE_EQ(sl_render_set_ui_scale(scale), SL_OK);
+        const sl_material konst = konst_material();
+        const sl_mesh rule = quad(-1.0f, 1.0f - 98.0f / 240.0f, 1.0f, 1.0f - 96.0f / 240.0f, 0.5f);
+        const sl_mesh box = quad(270.0f / 320.0f - 1.0f, -1.0f / 6.0f, 370.0f / 320.0f - 1.0f, 1.0f / 6.0f, 0.5f);
+        sl_combiner_params red{}, blue{};
+        red.konst[0][0] = 255;
+        red.konst[0][3] = 255;
+        blue.konst[0][2] = 255;
+        blue.konst[0][3] = 255;
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc world = anchored(SL_ANCHOR_STRETCH, {}, {0.5f, 0.5f, 0.5f, 1});
+            (void)sl_frame_view(frame, &world);
+            sl_view_desc desc = view(SL_VIEW_2D | (edges ? SL_VIEW_EDGES : 0u));
+            desc.anchor = SL_ANCHOR_CENTER;
+            const sl_view v = sl_frame_view(frame, &desc);
+            REQUIRE(v.id != 0);
+            for (const auto& [mesh, params] : {std::pair{rule, &red}, std::pair{box, &blue}}) {
+                sl_draw_desc d{};
+                d.mesh = mesh;
+                d.material = konst;
+                d.combiner_params = params;
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        check_all_specialized();
+        return Target();
+    };
+    const Rgba red{255, 0, 0, 255}, blue{0, 0, 255, 255};
+    for (const uint32_t scale : {100u, 75u}) {
+        const Target plain = run(false, scale), edged = run(true, scale);
+        REQUIRE_EQ(plain.width(), 1120u);
+        REQUIRE_EQ(edged.width(), 1120u);
+        REQUIRE_EQ(edged.height(), plain.height());
+        // The plain view's rule rows: 96 and 97 at 100, and at 75 the rows it shrinks to about the middle.
+        std::vector<uint32_t> rows;
+        uint32_t plain_blue = 0, edged_blue = 0;
+        for (uint32_t y = 0; y < plain.height(); ++y) {
+            bool rule = false;
+            for (uint32_t x = 0; x < plain.width(); ++x) {
+                rule = rule || near(plain.at(x, y), red, 0);
+                plain_blue += near(plain.at(x, y), blue, 0) ? 1u : 0u;
+                edged_blue += near(edged.at(x, y), blue, 0) ? 1u : 0u;
+            }
+            if (rule)
+                rows.push_back(y);
+        }
+        std::printf("  at %u: the rule on %zu rows from %u, the quad %u pixels\n", scale, rows.size(),
+                    rows.empty() ? 0u : rows.front(), plain_blue);
+        if (scale == 100)
+            CHECK((rows == std::vector<uint32_t>{96, 97}));
+        CHECK(!rows.empty());
+        CHECK(plain_blue > 0u);
+        CHECK_EQ(edged_blue, plain_blue);
+        // With the flag the rule covers every column of the display in its rows, and every other row is the plain
+        // view's, byte for byte.
+        uint32_t uncovered = 0, differing = 0;
+        for (uint32_t y = 0; y < plain.height(); ++y) {
+            const bool rule = std::find(rows.begin(), rows.end(), y) != rows.end();
+            for (uint32_t x = 0; x < plain.width(); ++x) {
+                if (rule)
+                    uncovered += near(edged.at(x, y), red, 0) ? 0u : 1u;
+                else
+                    differing += std::memcmp(&edged.bytes()[(size_t{y} * plain.width() + x) * 4],
+                                             &plain.bytes()[(size_t{y} * plain.width() + x) * 4], 4) != 0;
+            }
+        }
+        CHECK_EQ(uncovered, 0u);
+        CHECK_EQ(differing, 0u);
+    }
+}
+
 TEST_CASE("gpu render: at 150 a corner's 2D grows about its corner inside a 2x frame") {
     Library640 lib;
     REQUIRE_EQ(sl_render_set_scale(2), SL_OK); // 1280 x 960, at 4:3

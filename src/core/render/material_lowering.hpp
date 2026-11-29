@@ -101,6 +101,10 @@ struct ShaderVariant {
     // the 4 by 4 texels around it, sixteen reads at level 0 at the texels' centers clamped to the texture, in place of
     // the sampler's one read. Indirect lookups are read as before.
     bool smooth_text;
+    // A mesh's or particle's in a view whose edges reach the display's (SL_VIEW_EDGES, gpu_sink.cpp): its clip x
+    // within one logical pixel of the frame's left or right edge, or past it, moved as far as that edge moves to the
+    // display's, by the view's edge row, the row after the view's row (write_view). Not a caster's.
+    bool edges;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 
@@ -118,9 +122,9 @@ struct LoweredShaders {
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned (2 where weighted), blended, points, gradients and floats, then
-// cover where it is not cover_none, or where lighting, made_normals, caster, shadows or smooth_text is not 0, and then
-// lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows or
-// smooth_text is not 0, and then smooth_text where it is 1.
+// cover where it is not cover_none, or where lighting, made_normals, caster, shadows, smooth_text or edges is not 0,
+// and then lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows,
+// smooth_text or edges is not 0, and then smooth_text where it is 1 or edges is, and then edges where it is 1.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

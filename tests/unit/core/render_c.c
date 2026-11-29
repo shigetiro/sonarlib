@@ -143,8 +143,13 @@ int sl_test_render_c(void) {
     sl_mat34 world = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
     sl_xform joint = sl_xform_set(frame, 7, &world, 0);
     sl_instance_section skip = {.flags = SL_INSTANCE_SECTION_SKIP};
-    sl_instance_desc instance = {SL_SIZE(sl_instance_desc), .model = model, .joints = &joint, .joint_count = 1,
-                                 .id = SL_ID(3, 0)};
+    sl_instance_desc instance = {SL_SIZE(sl_instance_desc),
+                                 .model = model,
+                                 .joints = &joint,
+                                 .joint_count = 1,
+                                 .id = SL_ID(3, 0),
+                                 .cls = SL_DRAW_CLASS_CHARACTER,
+                                 .flags = SL_DRAW_CASTS_SHADOWS};
     sl_instance_desc skipped = {SL_SIZE(sl_instance_desc), .model = model, .joints = &joint, .joint_count = 1,
                                 .sections = &skip};
     ok = ok && model.id != 0 && frame && sl_frame_instance(frame, view, &instance) == SL_OK &&
@@ -152,7 +157,9 @@ int sl_test_render_c(void) {
     sl_render_get_stats(&stats);
     ok = ok && stats.models == 1 && stats.problems == 4 && sl_render_present_resolved(1.0f, &resolved) == SL_OK &&
          resolved.draw_count == 1 && resolved.draws[0].desc.xform_count == 1 &&
-         resolved.draws[0].desc.xforms[0].id == sl_frame_number(joint.id);
+         resolved.draws[0].desc.xforms[0].id == sl_frame_number(joint.id) &&
+         resolved.draws[0].desc.cls == SL_DRAW_CLASS_CHARACTER &&
+         (resolved.draws[0].desc.flags & SL_DRAW_CASTS_SHADOWS) != 0;
     sl_model_release(model);
     /* The effects: the null sink draws none, and a tuning is refused out of range first. */
     sl_effects_tuning tuning = {SL_SIZE(sl_effects_tuning), .bloom_threshold = 0.7f, .occlusion_radius = 0.5f};

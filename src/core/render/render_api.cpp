@@ -398,8 +398,8 @@ sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_des
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_instance_desc scratch;
-    return desc && (desc = SL_SIZED_READ(sl_instance_desc, desc, &scratch)) ? r->instance(frame, view, *desc)
-                                                                            : SL_ERROR_INVALID_ARGUMENT;
+    return desc && (desc = SL_SIZED_READ_GROWN(sl_instance_desc, cls, desc, &scratch)) ? r->instance(frame, view, *desc)
+                                                                                       : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {

@@ -31,6 +31,11 @@ change is listed with what callers have to do.
   `[puns] units` the port's directories whose own units the check walks too: `seam`, `adapter` and `importer` by
   default. A port's safe list follows the findings: entries of the calls it now judges by their callees go, and the
   seams' findings come in.
+- `drawn_nodes`, `cls` and `draw_flags`, appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`, and
+  `hidden_sections`, appended to their results: a draw leaves out the sections of the nodes the game's walk did not
+  draw, their strips or records setting none of the state the draw follows, and gives its instance a class and
+  flags. `cls` and `flags`, appended to `sl_instance_desc`: an instance's class replaces each section's and its flags
+  add to theirs. A desc or result of the size before them is read as before, its new fields zero.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

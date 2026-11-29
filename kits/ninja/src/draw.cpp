@@ -153,6 +153,14 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* stat
     uint8_t reference = d.start.alpha_reference;
     for (uint32_t i = 0; i < m.strips.size(); ++i) {
         const Strip& s = m.strips[i];
+        if (!node_drawn(d.drawn_nodes, s.node)) { // the console runs no list of a node its walk does not draw
+            if (s.section >= 0 && m.sections[static_cast<size_t>(s.section)].first_strip == i) {
+                State& st = states[s.section];
+                st = State{};
+                st.skip = st.hidden = true;
+            }
+            continue;
+        }
         uint16_t header = s.wire;
         if (d.flags & SL_NINJA_DRAW_MASK)
             header = static_cast<uint16_t>((header & d.and_mask) | d.or_mask);
@@ -303,8 +311,9 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     if (!draw || !frame || !model || !desc)
         return SL_ERROR_INVALID_ARGUMENT;
     sl_ninja_chunk_desc scratch;
-    if (!(desc = SL_SIZED_READ(sl_ninja_chunk_desc, desc, &scratch)) ||
-        (result && !SL_SIZED_CHECK(sl_ninja_chunk_result, result)) || model->ginja || !valid(*model, *desc))
+    if (!(desc = SL_SIZED_READ_GROWN(sl_ninja_chunk_desc, drawn_nodes, desc, &scratch)) ||
+        (result && !SL_SIZED_CHECK_GROWN(sl_ninja_chunk_result, hidden_sections, result)) || model->ginja ||
+        !valid(*model, *desc))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_chunk_desc& d = *desc;
     sl_mat34 inverse = identity;
@@ -319,7 +328,7 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     simulate(*model, d, draw->states.data(), out.end);
     if (section_count == 0) {
         if (result)
-            SL_SIZED_WRITE(sl_ninja_chunk_result, result, out);
+            SL_SIZED_WRITE_GROWN(sl_ninja_chunk_result, hidden_sections, result, out);
         return SL_OK;
     }
     if (!sl_render_is_initialized() || model->model.id == 0)
@@ -336,7 +345,7 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         draw->materials[i] = sl_material{};
         out.path_changes += st.changed ? 1u : 0u;
         if (st.skip) {
-            ++out.passed_over;
+            ++(st.hidden ? out.hidden_sections : out.passed_over);
             continue;
         }
         const bool cpu = (section.bits & strip_cpu) != 0;
@@ -506,10 +515,12 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     instance.joint_count = model->joint_count;
     instance.sections = draw->sections.data();
     instance.id = d.id;
+    instance.cls = d.cls;
+    instance.flags = d.draw_flags;
     const sl_result r = sl_frame_instance(frame, view, &instance);
     if (r != SL_OK)
         return r;
     if (result)
-        SL_SIZED_WRITE(sl_ninja_chunk_result, result, out);
+        SL_SIZED_WRITE_GROWN(sl_ninja_chunk_result, hidden_sections, result, out);
     return SL_OK;
 }

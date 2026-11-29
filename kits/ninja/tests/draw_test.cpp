@@ -11,6 +11,7 @@
 #include "frames.hpp"
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -836,4 +837,139 @@ TEST_CASE("kit ninja: a draw's materials last across frames and come back after 
         CHECK_EQ(f.draw(0).material.flags, SL_MATERIAL_NO_DEPTH_WRITE);
         check_colour(f.vertex(0), 200, 100, 50, 255);
     }
+}
+
+TEST_CASE("kit ninja: drawn_nodes leaves out the nodes the walk did not draw, their strips setting no strip flags") {
+    Library lib;
+    Draw draw;
+    // A root whose square has vertex colours, and a child whose square has normals, both strips of flags 0. After
+    // the root's strip the child's changes no flag, so the console keeps the root's lighting for it, unlit
+    // (set_strip_lighting_chan_ctrl runs only on a change), and the compile keeps the child no normals.
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    const uint32_t coloured = model(im);
+    const uint32_t v = im.at();
+    vertices_23(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}}, 0xFF204060);
+    vertices_end(im);
+    const uint32_t p = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2, 3}});
+    polygons_end(im);
+    set_lists(im, coloured, v, p);
+    set_model(im, root, coloured);
+    const uint32_t lit = model(im);
+    const uint32_t lv = im.at();
+    vertices_29(im, 0, {{0, 0, 5}, {1, 0, 5}, {0, 1, 5}, {1, 1, 5}});
+    vertices_end(im);
+    const uint32_t lp = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2, 3}});
+    polygons_end(im);
+    set_lists(im, lit, lv, lp);
+    set_model(im, child, lit);
+    set_child(im, root, child);
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    REQUIRE_EQ(c.model->sections.size(), size_t{2});
+    REQUIRE_EQ(c.model->sections[0].node, 0u);
+    REQUIRE_EQ(c.model->sections[1].node, 1u);
+    const sl_mat34 matrices[2] = {identity, translate(0, 0, 1)};
+
+    struct Row {
+        uint32_t drawn; // the desc's one word of node bits
+        uint32_t sections, hidden, path_changes;
+        float z; // the first drawn vertex's depth
+    };
+    const Row rows[] = {
+        {0x3, 2, 0, 0, 0.0f}, // both, as a NULL drawn_nodes draws them
+        {0x1, 1, 1, 0, 0.0f}, // the root alone
+        // The child alone: its strip is the walk's first, so it sets its own lighting, lit, which the compile kept no
+        // normals for: drawn with the compile's, a path change.
+        {0x2, 1, 1, 1, 6.0f},
+        {0x0, 0, 2, 0, 0.0f},
+    };
+    for (const Row& r : rows) {
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices);
+        d.drawn_nodes = &r.drawn;
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.out.sections, r.sections);
+        CHECK_EQ(f.out.hidden_sections, r.hidden);
+        CHECK_EQ(f.out.passed_over, 0u);
+        CHECK_EQ(f.out.path_changes, r.path_changes);
+        REQUIRE_EQ(f.draws(), r.sections);
+        if (r.sections)
+            CHECK_EQ(f.vertex(0).clip[2], r.z);
+    }
+    sl_ninja_chunk_desc every = chunk_desc(c.model, matrices);
+    Frame f(draw.get(), c.model, every);
+    REQUIRE_EQ(f.result, SL_OK);
+    CHECK_EQ(f.out.sections, 2u);
+    CHECK_EQ(f.out.hidden_sections, 0u);
+}
+
+TEST_CASE("kit ninja: a draw's class and flags reach each of its draws, and a desc and result of the first size work") {
+    Library lib;
+    Draw draw;
+    Built b;
+    const uint32_t square = square_model(b.image, 0x01);
+    Compiled c(b.src(), square, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+
+    sl_ninja_chunk_desc d = chunk_desc(c.model, matrices);
+    d.cls = SL_DRAW_CLASS_CHARACTER;
+    d.draw_flags = SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS;
+    {
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, 1u);
+        CHECK_EQ(r.draws[0].desc.cls, SL_DRAW_CLASS_CHARACTER);
+        CHECK_EQ(r.draws[0].desc.flags & (SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS),
+                 SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS);
+    }
+    {
+        Frame f(draw.get(), c.model, chunk_desc(c.model, matrices));
+        REQUIRE_EQ(f.result, SL_OK);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, 1u);
+        CHECK_EQ(r.draws[0].desc.cls, SL_DRAW_CLASS_UNKNOWN); // the compile's
+        CHECK_EQ(r.draws[0].desc.flags & (SL_DRAW_CASTS_SHADOWS | SL_DRAW_RECEIVES_SHADOWS), 0u);
+    }
+
+    // A caller built before the fields were added: the desc's size ends before drawn_nodes, so the bytes after it
+    // are not read and every node draws, and the result's before hidden_sections, which is not written.
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame);
+    sl_view_desc vd{};
+    vd.camera.view = identity;
+    vd.camera.projection = sonar::Mat44{};
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    const sl_view view = sl_frame_view(frame, &vd);
+    const uint32_t none = 0;
+    sl_ninja_chunk_desc old = chunk_desc(c.model, matrices);
+    old.struct_size = offsetof(sl_ninja_chunk_desc, drawn_nodes);
+    old.drawn_nodes = &none;
+    old.cls = static_cast<sl_draw_class>(77);
+    sl_ninja_chunk_result out{};
+    out.struct_size = offsetof(sl_ninja_chunk_result, hidden_sections);
+    out.hidden_sections = 55;
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), frame, view, c.model, &old, &out), SL_OK);
+    CHECK_EQ(out.sections, 1u);
+    CHECK_EQ(out.hidden_sections, 55u);
+    CHECK_EQ(out.struct_size, static_cast<uint32_t>(offsetof(sl_ninja_chunk_result, hidden_sections)));
+    // Sizes between the first and the full are read and written as far as they reach; shorter ones are refused.
+    old.struct_size = offsetof(sl_ninja_chunk_desc, drawn_nodes) - 4;
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), frame, view, c.model, &old, &out), SL_ERROR_INVALID_ARGUMENT);
+    old.struct_size = offsetof(sl_ninja_chunk_desc, drawn_nodes);
+    out.struct_size = offsetof(sl_ninja_chunk_result, hidden_sections) - 4;
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), frame, view, c.model, &old, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_submit(frame), SL_OK);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.cls, SL_DRAW_CLASS_UNKNOWN);
 }

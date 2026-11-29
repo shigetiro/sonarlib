@@ -16,6 +16,7 @@
 #include "sl_test.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
@@ -1081,4 +1082,100 @@ TEST_CASE("kit ninja: the store writes a Ginja tree as these bytes, its hidden n
     }
     CHECK(read_ok > 0);
     std::printf("ginja store: %u of %zu single-byte changes read\n", read_ok, all_bytes.size());
+}
+
+TEST_CASE("kit ninja: a Ginja draw leaves out the records of the nodes drawn_nodes leaves out, and takes its class") {
+    Library lib;
+    Draw draw;
+    // The tree of two nodes above: the child's one parameter is the descriptor, the rest the root's.
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    set_model(im, root, ginja_model(im, {{unlit(im), plain_triangle(im)}}));
+    im.align();
+    const uint32_t positions = im.at();
+    for (const float f : {0.0f, 0.0f, 5.0f, 1.0f, 0.0f, 5.0f, 0.0f, 1.0f, 5.0f})
+        im.f32(f);
+    const uint32_t a = arrays(im, {{1, 12, positions}});
+    const List indexed = display_list(im, [](Image& i) {
+        i.b.push_back(SL_GX_TRIANGLES);
+        i.u16(3);
+        i.b.insert(i.b.end(), {0, 1, 2});
+    });
+    set_model(im, child, ginja_model(im, {{params(im, {{k_descriptor, index8_pos}}), indexed}}, {}, a));
+    set_child(im, root, child);
+    Compiled c(b.src(), root, 0, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[2] = {translate(2, 3, 4), rotate_z90};
+
+    const uint32_t root_only = 0x1, child_only = 0x2, neither = 0x0;
+    {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.drawn_nodes = &root_only;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        check_points(f, 0, matrices[0], {{{0, 0, 0}}, {{1, 0, 0}}, {{0, 1, 0}}});
+        CHECK_EQ(f.out.sections, 1u);
+        CHECK_EQ(f.out.hidden_sections, 1u);
+    }
+    {
+        // The child alone keeps the parameters the compile gave it from the root's record: its material colour.
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.drawn_nodes = &child_only;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        check_points(f, 0, matrices[1], {{{0, 0, 5}}, {{1, 0, 5}}, {{0, 1, 5}}});
+        check_colour(f.vertex(0), 128, 64, 32, 255);
+        CHECK_EQ(f.out.sections, 1u);
+        CHECK_EQ(f.out.hidden_sections, 1u);
+    }
+    {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.drawn_nodes = &neither;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.draws(), 0u);
+        CHECK_EQ(f.out.sections, 0u);
+        CHECK_EQ(f.out.hidden_sections, 2u);
+    }
+    {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.draw_flags = SL_DRAW_STATIC;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.out.hidden_sections, 0u);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, 2u);
+        for (uint32_t i = 0; i < 2; ++i) {
+            CHECK_EQ(r.draws[i].desc.cls, SL_DRAW_CLASS_WORLD);
+            CHECK_EQ(r.draws[i].desc.flags & SL_DRAW_STATIC, SL_DRAW_STATIC);
+        }
+    }
+    {
+        // A desc and a result of the size before drawn_nodes and hidden_sections: every node, nothing written past.
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices);
+        d.struct_size = offsetof(sl_ninja_ginja_desc, drawn_nodes);
+        d.drawn_nodes = &neither;
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame);
+        sl_view_desc vd{};
+        vd.camera.view = identity;
+        vd.camera.projection = sonar::Mat44{};
+        vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+        const sl_view view = sl_frame_view(frame, &vd);
+        sl_ninja_ginja_result out{};
+        out.struct_size = offsetof(sl_ninja_ginja_result, hidden_sections);
+        out.hidden_sections = 55;
+        CHECK_EQ(sl_ninja_draw_ginja(draw.get(), frame, view, c.model, &d, &out), SL_OK);
+        CHECK_EQ(out.sections, 2u);
+        CHECK_EQ(out.hidden_sections, 55u);
+        d.struct_size = offsetof(sl_ninja_ginja_desc, drawn_nodes) - 4;
+        CHECK_EQ(sl_ninja_draw_ginja(draw.get(), frame, view, c.model, &d, &out), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_frame_submit(frame), SL_OK);
+    }
 }

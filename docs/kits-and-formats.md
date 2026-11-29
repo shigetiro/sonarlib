@@ -478,6 +478,14 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   test follow the strips' flags and the chunks before them as Ginja's draw sets them. The result gives the state the
   draw leaves, for the next draw's start, and counts the sections the pass left out and those drawn otherwise than
   the console would.
+- **The nodes a walk draws, and what the draws are.** A chunk or Ginja desc may name the nodes the game's walk drew
+  this time, a bit a node (`drawn_nodes`), for a model compiled with `SL_NINJA_COMPILE_ALL_NODES` whose game hides
+  nodes frame by frame: the sections of the others draw nothing (`hidden_sections` in the result), and their strips
+  or records set none of the state the draw follows from one to the next, as the console runs no list of a node it
+  does not draw. A node left out still takes its matrix. A desc may also give the instance a class (`cls`, as
+  `sl_instance_desc.cls`) and flags added to each of its draws (`draw_flags`), for the port that knows what a draw
+  is. The three fields and `hidden_sections` were appended: a desc or result of the size before them is read and
+  written as before.
 - **The Ginja compile.** `sl_ninja_compile_ginja` reads a tree's Ginja models, or one with `SL_NINJA_COMPILE_MODEL`:
   each a list of vertex arrays and two lists of draw records, a record being a display list and the parameters Ginja
   applies before it. It follows each draw the console runs (both lists, the secondary alone, the shadow pass) once,

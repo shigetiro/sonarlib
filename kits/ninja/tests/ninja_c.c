@@ -19,10 +19,21 @@ int sl_test_ninja_c(void) {
     sl_ninja_model* model = NULL;
     sl_ninja_model_counts counts = {SL_SIZE(sl_ninja_model_counts)};
     const sl_ninja_model_node* nodes = NULL;
-    sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc), .matrices = &m, .matrix_count = 1};
+    static const uint32_t drawn[1] = {1};
+    sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc),
+                                .matrices = &m,
+                                .matrix_count = 1,
+                                .drawn_nodes = drawn,
+                                .cls = SL_DRAW_CLASS_CHARACTER,
+                                .draw_flags = SL_DRAW_CASTS_SHADOWS};
     sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
     sl_view view = {0};
-    sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc), .matrices = &m, .matrix_count = 1};
+    sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc),
+                                 .matrices = &m,
+                                 .matrix_count = 1,
+                                 .drawn_nodes = drawn,
+                                 .cls = SL_DRAW_CLASS_WORLD,
+                                 .draw_flags = SL_DRAW_STATIC};
     sl_ninja_ginja_result ginja_result = {SL_SIZE(sl_ninja_ginja_result)};
     unsigned char list[6] = {0x00, 0x08, 0x12, 0x34, 0x00, 0xFF}; /* a texture chunk, the end */
     size_t list_bytes = 0;
@@ -59,13 +70,15 @@ int sl_test_ninja_c(void) {
     }
     sl_ninja_draw_destroy(NULL);
     sl_ninja_draw_advance(NULL);
-    if (sl_ninja_draw_chunk(NULL, NULL, view, model, &desc, &result) != SL_ERROR_INVALID_ARGUMENT) {
+    if (sl_ninja_draw_chunk(NULL, NULL, view, model, &desc, &result) != SL_ERROR_INVALID_ARGUMENT ||
+        result.hidden_sections != 0) {
         sl_ninja_model_release(model);
         return 7;
     }
     sl_ninja_ginja_state_default(&ginja.start);
     if (ginja.start.texture != -1 || ginja.start.depth_compare != SL_GX_LEQUAL || ginja.start.material[0] != 255 ||
-        sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT) {
+        sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT ||
+        ginja_result.hidden_sections != 0) {
         sl_ninja_model_release(model);
         return 8;
     }

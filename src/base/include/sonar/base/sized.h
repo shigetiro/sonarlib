@@ -11,6 +11,8 @@
 
 #include <sonar/config.h>
 
+#include <stddef.h>
+
 SL_EXTERN_C_BEGIN
 
 /* The caller's struct `in`, never NULL, as `full` bytes: `in` itself when its struct_size is `full`; when it is from
@@ -41,5 +43,21 @@ SL_EXTERN_C_END
 #define SL_SIZED_WRITE(T, out, value) sl_sized_write((out), &(value), sizeof(T), sizeof(T), #T)
 /* Nonzero when the caller's T at `p` has a struct_size the library can fill or read, 0 after logging. */
 #define SL_SIZED_CHECK(T, p) ((p)->struct_size == sizeof(T) || sl_sized_check((p), sizeof(T), sizeof(T), #T))
+
+/* The same three for a T that grew after it was published: `field` is the first field appended to it, so its first
+   size is offsetof(T, field), the size of a T built before it grew. */
+#ifdef __cplusplus
+#define SL_SIZED_READ_GROWN(T, field, in, scratch)                                                                     \
+    ((in)->struct_size == sizeof(T)                                                                                    \
+         ? (in)                                                                                                        \
+         : static_cast<const T*>(sl_sized_read((in), (scratch), offsetof(T, field), sizeof(T), #T)))
+#else
+#define SL_SIZED_READ_GROWN(T, field, in, scratch)                                                                     \
+    ((in)->struct_size == sizeof(T) ? (in)                                                                             \
+                                    : (const T*)sl_sized_read((in), (scratch), offsetof(T, field), sizeof(T), #T))
+#endif
+#define SL_SIZED_WRITE_GROWN(T, field, out, value) sl_sized_write((out), &(value), offsetof(T, field), sizeof(T), #T)
+#define SL_SIZED_CHECK_GROWN(T, field, p)                                                                              \
+    ((p)->struct_size == sizeof(T) || sl_sized_check((p), offsetof(T, field), sizeof(T), #T))
 
 #endif

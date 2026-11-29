@@ -285,6 +285,9 @@ sl_draw_desc section_draw(const Model& model, uint32_t s, const sl_instance_desc
     d.texture_count = section.texture_count;
     d.combiner_params = section.combiner_params;
     d.anchor = desc.anchor;
+    if (desc.cls != SL_DRAW_CLASS_UNKNOWN)
+        d.cls = desc.cls;
+    d.flags |= desc.flags;
     if (!desc.sections)
         return d;
     const sl_instance_section& o = desc.sections[s];

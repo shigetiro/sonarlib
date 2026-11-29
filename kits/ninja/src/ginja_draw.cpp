@@ -370,8 +370,9 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     if (!draw || !frame || !model || !desc)
         return SL_ERROR_INVALID_ARGUMENT;
     sl_ninja_ginja_desc scratch;
-    if (!(desc = SL_SIZED_READ(sl_ninja_ginja_desc, desc, &scratch)) ||
-        (result && !SL_SIZED_CHECK(sl_ninja_ginja_result, result)) || !model->ginja || !valid_ginja(*model, *desc))
+    if (!(desc = SL_SIZED_READ_GROWN(sl_ninja_ginja_desc, drawn_nodes, desc, &scratch)) ||
+        (result && !SL_SIZED_CHECK_GROWN(sl_ninja_ginja_result, hidden_sections, result)) || !model->ginja ||
+        !valid_ginja(*model, *desc))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_ginja_desc& d = *desc;
     sl_mat34 inverse = identity;
@@ -408,6 +409,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         const Snapshot& n = g.snapshots[v.snapshot];
         GinjaVisitDraw& vd = draw->visits[vi];
         vd = GinjaVisitDraw{};
+        if (!node_drawn(d.drawn_nodes, v.node)) { // the console runs no list of a node its walk does not draw
+            out.hidden_sections += v.count;
+            continue;
+        }
         const Cache c = cache_of(&n, d, shadow);
         last = c;
         const bool skip = apply_mode(gx, c, d, shadow, (v.list == 0 ? pass_primary : pass_secondary) | both);
@@ -575,7 +580,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     if (g.sections.empty()) {
         if (result)
-            SL_SIZED_WRITE(sl_ninja_ginja_result, result, out);
+            SL_SIZED_WRITE_GROWN(sl_ninja_ginja_result, hidden_sections, result, out);
         return SL_OK;
     }
     if (!sl_render_is_initialized() || g.model.id == 0)
@@ -676,10 +681,12 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     instance.joint_count = nodes;
     instance.sections = draw->sections.data();
     instance.id = d.id;
+    instance.cls = d.cls;
+    instance.flags = d.draw_flags;
     const sl_result r = sl_frame_instance(frame, view, &instance);
     if (r != SL_OK)
         return r;
     if (result)
-        SL_SIZED_WRITE(sl_ninja_ginja_result, result, out);
+        SL_SIZED_WRITE_GROWN(sl_ninja_ginja_result, hidden_sections, result, out);
     return SL_OK;
 }

@@ -482,23 +482,28 @@ typedef struct sl_instance_desc {
     const sl_instance_section* sections;                 /**< NULL, or one per section */
     sl_anchor anchor;                                    /**< as sl_draw_desc.anchor, for each of its draws */
     uint64_t id;                                         /**< its identity, as sl_frame_instance says */
+    /** Each of its draws' class in place of the section's (sl_model_section.cls); SL_DRAW_CLASS_UNKNOWN, as a desc of
+        the size before this field, keeps the section's. */
+    sl_draw_class cls;
+    uint32_t flags; /**< SL_DRAW_* added to each of its draws' flags, to those of the section and instance section */
 } sl_instance_desc;
 
 /** Adds an instance of a model in a view of this frame: one draw per section not skipped, in section order, each as
     sl_frame_draw records it. A draw takes the section's mesh, range, material, textures, color, combiner parameters,
-    class and flags, where the instance's section does not give its own, the instance's anchor, and its transforms from
-    the instance's joints through the section's joint map. `id` is its identity: 0 inside an owner gives SL_ID(owner,
-    n), n counting that owner's instances from 0 apart from its transforms and frame meshes, and 0 outside any owner
-    gives none, so its draws match as other draws do. With an id, each of its draws matches the previous frame's draw of
-    the same instance id, model and section, whatever order the instances were recorded in, and blends when both draw
-    the same range of the same mesh in the same material and its first transform blends. An id given to more than one
-    instance in a frame matches nothing in it or in the next frame. sl_owner_forget and sl_owner_snap stop an owner's
-    instances matching. SL_ERROR_NOT_INITIALIZED when the module is stopped. SL_ERROR_INVALID_ARGUMENT for a NULL desc,
-    a frame that is not the one being recorded, NULL included, a view not of this frame, a zero, stale or released
-    model, a joint_count other than the model's, NULL joints, a zero joint or one not of this frame, and an instance
-    section's texture, texture matrix or light counts or handles sl_frame_draw refuses; each refusal but a NULL desc
-    counts as a problem. SL_ERROR_BUSY, counted as an overflow and recording nothing of it, when its draws do not fit in
-    the frame's draws, transform, texture or light references. Game thread. */
+    class and flags, where the instance's section does not give its own, the instance's class when it gives one and
+    its flags added, the instance's anchor, and its transforms from the instance's joints through the section's joint
+    map. `id` is its identity: 0 inside an owner gives SL_ID(owner, n), n counting that owner's instances from 0 apart
+    from its transforms and frame meshes, and 0 outside any owner gives none, so its draws match as other draws do. With
+   an id, each of its draws matches the previous frame's draw of the same instance id, model and section, whatever order
+   the instances were recorded in, and blends when both draw the same range of the same mesh in the same material and
+   its first transform blends. An id given to more than one instance in a frame matches nothing in it or in the next
+   frame. sl_owner_forget and sl_owner_snap stop an owner's instances matching. SL_ERROR_NOT_INITIALIZED when the module
+   is stopped. SL_ERROR_INVALID_ARGUMENT for a NULL desc, a frame that is not the one being recorded, NULL included, a
+   view not of this frame, a zero, stale or released model, a joint_count other than the model's, NULL joints, a zero
+   joint or one not of this frame, and an instance section's texture, texture matrix or light counts or handles
+   sl_frame_draw refuses; each refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow and
+   recording nothing of it, when its draws do not fit in the frame's draws, transform, texture or light references. Game
+   thread. */
 SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc);
 
 /** Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing. The

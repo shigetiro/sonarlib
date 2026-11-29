@@ -24,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -4288,6 +4289,66 @@ TEST_CASE("each instance override replaces its own field, and a skipped section 
                  k == kinds - 1 ? SL_DRAW_ORDER_INDEPENDENT : 0u);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK(same_draw(r.draws[2 * kinds + i], r.draws[2 * kinds + 3 + i]));
+}
+
+TEST_CASE("an instance's class replaces its sections', its flags add to theirs, and one of the first size works") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3], mapped[3];
+    set_joints(f, j);
+    sl_draw_desc base[3];
+    fig.draws(j, mapped, base);
+    // Section 0 is a lit character, the others unknown and without flags.
+    sl_instance_desc id = instance_desc(model, j);
+    id.cls = SL_DRAW_CLASS_WORLD;
+    id.flags = SL_DRAW_CASTS_SHADOWS;
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+    for (sl_draw_desc draw : base) {
+        draw.cls = SL_DRAW_CLASS_WORLD;
+        draw.flags |= SL_DRAW_CASTS_SHADOWS;
+        CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+    }
+    // Flags alone keep each section's class.
+    id.cls = SL_DRAW_CLASS_UNKNOWN;
+    id.flags = SL_DRAW_RECEIVES_SHADOWS;
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+    for (sl_draw_desc draw : base) {
+        draw.flags |= SL_DRAW_RECEIVES_SHADOWS;
+        CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+    }
+    // A caller built before cls and flags: its struct ends before them, and the bytes past it are not read.
+    sl_instance_desc old = instance_desc(model, j);
+    old.struct_size = offsetof(sl_instance_desc, cls);
+    old.cls = SL_DRAW_CLASS_SKY;
+    old.flags = SL_DRAW_CASTS_SHADOWS;
+    CHECK_EQ(sl_frame_instance(f, view, &old), SL_OK);
+    for (const sl_draw_desc& draw : base)
+        CHECK_EQ(sl_frame_draw(f, view, &draw), SL_OK);
+    // Shorter than the first size: refused.
+    old.struct_size = offsetof(sl_instance_desc, cls) - 8;
+    CHECK_EQ(sl_frame_instance(f, view, &old), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+    REQUIRE_EQ(r.draw_count, 18u);
+    for (uint32_t k = 0; k < 3; ++k)
+        for (uint32_t i = 0; i < 3; ++i)
+            CHECK(same_draw(r.draws[6 * k + i], r.draws[6 * k + 3 + i]));
+    CHECK_EQ(r.draws[0].desc.cls, SL_DRAW_CLASS_WORLD);
+    CHECK_EQ(r.draws[6].desc.cls, SL_DRAW_CLASS_CHARACTER);
+    CHECK_EQ(r.draws[7].desc.cls, SL_DRAW_CLASS_UNKNOWN);
+    CHECK_EQ(r.draws[12].desc.cls, SL_DRAW_CLASS_CHARACTER);
+    CHECK_EQ(r.draws[13].desc.flags, 0u);
 }
 
 TEST_CASE("instances with ids match by id, model and section, whatever order they are recorded in") {

@@ -77,6 +77,7 @@ struct State {
     uint8_t wrap_s = 1, wrap_t = 1;
     bool skip = false;    // the pass leaves it out
     bool changed = false; // the masks give its strips another path or lighting than the compile's
+    bool hidden = false;  // the desc's drawn_nodes leaves its node out
 };
 
 // The frame mesh vertex of a CPU section.
@@ -187,6 +188,11 @@ Outcome blend_depth(const Gx& gx, GinjaKey& k, bool& logic);
 bool keeps_all_alpha(const Gx& gx);
 
 inline uint64_t make_id(uint64_t owner, uint32_t ordinal) { return owner ? sl_id_make(owner, ordinal) : 0; }
+
+// Whether a desc's drawn_nodes, NULL for every node, has the node's bit.
+inline bool node_drawn(const uint32_t* drawn_nodes, uint32_t node) {
+    return !drawn_nodes || (drawn_nodes[node / 32] >> (node % 32) & 1u) != 0;
+}
 
 // The combiner and material each key draws with; c is what m.combiner points at.
 void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m);

@@ -348,8 +348,9 @@ SL_API void sl_ninja_sin_cos(int32_t angle, float* sine, float* cosine);
     after them hold what they set, where the console's draw, which skips the node, holds what came before
     (sl_ninja_model_counts.hidden_reads). The walks are otherwise the same: a static walk still leaves out the children
     of an SL_NINJA_EVAL_BREAK node. The model's nodes all have SL_NINJA_MODEL_NODE_DRAWN when their models were read;
-    the draws draw every node's sections. With SL_NINJA_COMPILE_MODEL, whose node is not hidden, only the key differs.
-    Without the flag a compile is as it was before the flag. */
+    the draws draw every node's sections but those of the nodes their desc's drawn_nodes leaves out. With
+    SL_NINJA_COMPILE_MODEL, whose node is not hidden, only the key differs. Without the flag a compile is as it was
+    before the flag. */
 #define SL_NINJA_COMPILE_ALL_NODES 0x4u
 
 /** A chunk model compiled for core: what an object tree's chunk lists draw, as core meshes and one core model. */
@@ -580,6 +581,18 @@ typedef struct sl_ninja_chunk_desc {
     /** The draw's identity, which its instance takes and its transforms and frame meshes are made from (sl_id_make);
         0, as for sl_frame_instance. */
     uint64_t id;
+    /** The nodes the game's walk drew, a bit a node in the model's order: node n is bit n % 32 of word n / 32. A
+        section of a node whose bit is 0 is left out (sl_ninja_chunk_result.hidden_sections), and its strips set none
+        of the strip flags the draw follows from one strip to the next, as the console's walk runs no list of a node
+        it does not draw; the material, blend and texture each strip and the draw's end take are the compile's, which
+        ran every node's lists under SL_NINJA_COMPILE_ALL_NODES. A node left out still takes a matrix, which the
+        vertices other nodes read of it are drawn by. NULL: every node, as a desc of the size before this field. */
+    const uint32_t* drawn_nodes;
+    /** What the instance's draws are (sl_instance_desc.cls): SL_DRAW_CLASS_UNKNOWN keeps the compile's, which is
+        UNKNOWN. */
+    sl_draw_class cls;
+    /** SL_DRAW_* added to each of the instance's draws (sl_instance_desc.flags), as sl_frame_draw takes a draw's. */
+    uint32_t draw_flags;
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -595,6 +608,9 @@ typedef struct sl_ninja_chunk_result {
     uint32_t path_changes;
     uint32_t cpu_vertices;   /**< vertices summed by the CPU, in frame meshes */
     sl_ninja_draw_state end; /**< the state the draw leaves, as Ginja's end of draw: its alpha reference is 0 */
+    /** Sections not drawn because desc.drawn_nodes leaves their node out; a result of the size before this field is
+        written without it. */
+    uint32_t hidden_sections;
 } sl_ninja_chunk_result;
 
 /** Records one draw of model, a compiled chunk model, in view as one core instance, as Ginja's chunk draw draws it
@@ -602,8 +618,9 @@ typedef struct sl_ninja_chunk_result {
     joint's matrix is the view's inverse times the node's, each rest joint's that times its rest matrix's inverse,
     the view joint's the view's inverse; each section's lighting, combiner, blend, depth and alpha test as the strips'
     flags, the chunks before them and the desc set them, through a material the draw keeps; the sections the pass
-    leaves out skipped; and each section the CPU sums made a frame mesh in eye space from the matrices. The draw has
-    been tested on models built to the console's layout, not on a game's.
+    leaves out skipped, and those of the nodes drawn_nodes leaves out; each section the CPU sums made a frame mesh in
+    eye space from the matrices; and the instance's class and flags desc.cls and draw_flags. The draw has been tested
+    on models built to the console's layout, not on a game's.
 
     A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
 
@@ -720,6 +737,12 @@ typedef struct sl_ninja_ginja_desc {
     /** The draw's identity, which its instance takes and its transforms are made from (sl_id_make); 0, as for
         sl_frame_instance. */
     uint64_t id;
+    /** The nodes the game's walk drew, as sl_ninja_chunk_desc.drawn_nodes gives them: the records of a node whose bit
+        is 0 draw nothing (sl_ninja_ginja_result.hidden_sections) and set nothing of GX's blend, depth and alpha
+        state the draw follows. NULL: every node. */
+    const uint32_t* drawn_nodes;
+    sl_draw_class cls;   /**< as sl_ninja_chunk_desc.cls */
+    uint32_t draw_flags; /**< as sl_ninja_chunk_desc.draw_flags */
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */
@@ -739,6 +762,8 @@ typedef struct sl_ninja_ginja_result {
         and INV are drawn exactly, and NOOP as no colour write. */
     uint32_t logic_blends;
     sl_ninja_ginja_state end; /**< the state the draw leaves */
+    /** Sections not drawn because desc.drawn_nodes leaves their node out, as sl_ninja_chunk_result's. */
+    uint32_t hidden_sections;
 } sl_ninja_ginja_result;
 
 /** Records one draw of model, a compiled Ginja model, in view as one core instance, as Ginja's draw draws it
@@ -769,7 +794,8 @@ typedef struct sl_ninja_ginja_result {
     draw without SL_NINJA_DRAW_ALPHA ends as end_ginja_model_draw resets GX: depth tested LESS, written and early, the
     alpha test GREATER than 0; a static walk's ends as its last record left it, as the console's does. A node matrix
     with no inverse gives a motion walk zero normals, and an environment matrix that maps every normal to (0.5, 0.5).
-    The draw has been tested on models built to the console's layout, not on a game's.
+    The records of the nodes drawn_nodes leaves out run nothing, and the instance takes desc.cls and draw_flags. The
+    draw has been tested on models built to the console's layout, not on a game's.
 
     A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
 

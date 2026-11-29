@@ -65,7 +65,7 @@ void OSSetSoundMode(uint32_t mode);
 int OSLink(void* module, void* bss);
 int OSUnlink(void* module);
 
-// A port's headers declare the SDK's low-memory globals weak in every unit, as Project OSP's do, or extern; the
+// A port's headers declare the SDK's low-memory globals weak in every unit, as pre:burst's do, or extern; the
 // kit's definitions are the ones linked.
 #if defined(__GNUC__) && !defined(_WIN32)
 __attribute__((weak)) uint32_t __OSPhysicalMemSize;

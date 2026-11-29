@@ -295,6 +295,18 @@ A scene fails when more than 1% of its pixels (`--share`) differ by more than 16
 `--added COLUMNS` compares the middle of a frame from a display wider than the game's. A run above render scale 1 is
 not compared: `compare` refuses its frames.
 
+```sh
+sl-capture compare --port-reference port_frames --port wide_frames --scenes scenes.txt --added 214 \
+    --threshold 8 --share 0 --uniform-sides
+```
+
+`--port-reference DIR` compares a run of the port with another of its runs instead of Dolphin's, each scene found by
+name in that run's `scenes.tsv` and its frame of its line's size, with no columns added. A run at a wider display
+draws the game's picture in its middle as the console's size does, but not byte for byte: core maps the game's columns
+onto the wider frame in floats, which moves an edge's coverage by a few levels, so such a comparison takes a small
+threshold rather than none. `--uniform-sides` also fails a scene whose added columns are not all one color, which
+holds while every draw of the game keeps to its 4:3 picture and the frame clears the rest.
+
 ## Frame captures
 
 A frame capture compares what two recorders drew, not their pixels. With `SL_RENDER_CAPTURE_FRAMES` in

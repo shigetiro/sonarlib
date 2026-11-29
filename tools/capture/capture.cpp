@@ -42,8 +42,8 @@ constexpr std::string_view usage =
     "                          --frame LOCATION --lag N --watch NAME=LOCATION[-LOCATION]...\n"
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
-    "       sl-capture compare --reference DIR --port DIR --scenes FILE [--threshold N] [--share FRACTION]\n"
-    "                          [--added COLUMNS]\n"
+    "       sl-capture compare (--reference DIR | --port-reference DIR) --port DIR --scenes FILE [--threshold N]\n"
+    "                          [--share FRACTION] [--added COLUMNS [--uniform-sides]]\n"
     "\n"
     "dolphin runs Dolphin headless on FILE with no input, its frame dumps on, and MemoryWatcher reading each\n"
     "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two). Each change of\n"
@@ -56,7 +56,10 @@ constexpr std::string_view usage =
     "compare compares each scene's reference SCENE.png with the port's SCENE.ppm, pixel by pixel by the largest\n"
     "RGB channel difference: a scene fails when more than FRACTION (default 0.01) of its pixels differ by more\n"
     "than N (default 16). --added COLUMNS, an even count, is for frames of a display wider than the game's: each\n"
-    "SCENE.ppm is that many columns wider than its line in scenes.tsv, and its middle is what is compared.\n"
+    "SCENE.ppm is that many columns wider than its line in scenes.tsv, and its middle is what is compared;\n"
+    "--uniform-sides fails a scene whose added columns are not all one color. --port-reference DIR compares with\n"
+    "another run of the port instead of Dolphin's: its scenes.tsv and SCENE.ppm, each frame its line's size,\n"
+    "the scene by its name.\n"
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
@@ -1159,15 +1162,42 @@ bool parse_port_scenes(std::string_view text, std::map<std::string, PortScene>& 
     return true;
 }
 
+// The first pixel of a frame's added columns, an even count half on each side of its middle `width` wide, that is not
+// the color of the frame's first, as "<x> <y> is <rgb>, not <rgb>"; "" when every one is that color.
+std::string sides_off_color(const Image& frame, uint32_t width) {
+    const uint32_t left = (frame.width - width) / 2;
+    const uint8_t* first = frame.rgb.data();
+    for (uint32_t y = 0; y < frame.height; ++y)
+        for (uint32_t x = 0; x < frame.width; ++x) {
+            if (x == left)
+                x += width;
+            if (x >= frame.width)
+                break;
+            const uint8_t* p = frame.rgb.data() + (size_t{y} * frame.width + x) * 3;
+            if (std::memcmp(p, first, 3) != 0) {
+                char text[64];
+                std::snprintf(text, sizeof text, "%u %u is %02x%02x%02x, not %02x%02x%02x", x, y, p[0], p[1], p[2],
+                              first[0], first[1], first[2]);
+                return text;
+            }
+        }
+    return "";
+}
+
 int compare_command(int argc, const char* const* argv, std::string& out, std::string& err) {
-    std::string reference, port, scenes_path;
+    std::string reference, port_reference, port, scenes_path;
     uint32_t threshold = 16, added = 0;
+    bool uniform_sides = false;
     double share = 0.01;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const bool has_value = i + 1 < argc;
         if (arg == "--reference" && has_value)
             reference = argv[++i];
+        else if (arg == "--port-reference" && has_value)
+            port_reference = argv[++i];
+        else if (arg == "--uniform-sides")
+            uniform_sides = true;
         else if (arg == "--port" && has_value)
             port = argv[++i];
         else if (arg == "--scenes" && has_value)
@@ -1188,22 +1218,35 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             return 2;
         }
     }
-    if (reference.empty() || port.empty() || scenes_path.empty()) {
-        err += "sl-capture: compare needs --reference, --port and --scenes\n" + std::string(usage);
+    if (reference.empty() == port_reference.empty() || port.empty() || scenes_path.empty()) {
+        err += "sl-capture: compare needs one of --reference and --port-reference, --port and --scenes\n" +
+               std::string(usage);
         return 2;
     }
     if (added % 2 != 0) {
         err += "sl-capture: --added needs an even count of columns, half on each side\n" + std::string(usage);
         return 2;
     }
+    if (uniform_sides && added == 0) {
+        err += "sl-capture: --uniform-sides needs --added's columns\n" + std::string(usage);
+        return 2;
+    }
     std::vector<Scene> scenes;
     if (!load_scenes(scenes_path, scenes, err))
         return 2;
     std::string text, error;
+    // Dolphin's frames, by their keys, or another run's scenes, by their names.
     std::vector<std::string> names;
     std::vector<Frame> frames;
-    if (!read_text(reference + "/frames.tsv", text) || !parse_frames(text, names, frames, error)) {
+    std::map<std::string, PortScene> reference_scenes;
+    if (!reference.empty() &&
+        (!read_text(reference + "/frames.tsv", text) || !parse_frames(text, names, frames, error))) {
         err += "sl-capture: " + reference + "/frames.tsv: " + (error.empty() ? "cannot read" : error) + "\n";
+        return 2;
+    }
+    if (!port_reference.empty() &&
+        (!read_text(port_reference + "/scenes.tsv", text) || !parse_port_scenes(text, reference_scenes, error))) {
+        err += "sl-capture: " + port_reference + "/scenes.tsv: " + (error.empty() ? "cannot read" : error) + "\n";
         return 2;
     }
     text.clear();
@@ -1220,20 +1263,40 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             out += head + why + "\n";
             ++failed;
         };
-        const auto reference_frame = std::find_if(
-            frames.begin(), frames.end(), [&](const Frame& frame) { return matches(scene.reference, names, frame); });
-        const auto port_scene = port_scenes.find(scene.name);
-        if (reference_frame == frames.end()) {
-            fail("has no frame in the reference");
-            continue;
+        uint32_t reference_number = 0;
+        Image ref, mine;
+        if (!reference.empty()) {
+            const auto frame = std::find_if(frames.begin(), frames.end(),
+                                            [&](const Frame& f) { return matches(scene.reference, names, f); });
+            if (frame == frames.end()) {
+                fail("has no frame in the reference");
+                continue;
+            }
+            reference_number = frame->number;
+            if (!load_png(reference + "/" + scene.name + ".png", ref)) {
+                fail("cannot read " + reference + "/" + scene.name + ".png");
+                continue;
+            }
+        } else {
+            const auto line = reference_scenes.find(scene.name);
+            if (line == reference_scenes.end()) {
+                fail("has no frame in the reference");
+                continue;
+            }
+            reference_number = line->second.frame;
+            if (!load_ppm(port_reference + "/" + scene.name + ".ppm", ref)) {
+                fail("cannot read " + port_reference + "/" + scene.name + ".ppm");
+                continue;
+            }
+            if (ref.width != line->second.width || ref.height != line->second.height) {
+                fail("reference " + decimal(ref.width) + " x " + decimal(ref.height) + " is not its line's " +
+                     decimal(line->second.width) + " x " + decimal(line->second.height));
+                continue;
+            }
         }
+        const auto port_scene = port_scenes.find(scene.name);
         if (port_scene == port_scenes.end()) {
             fail("has no frame in the port");
-            continue;
-        }
-        Image ref, mine;
-        if (!load_png(reference + "/" + scene.name + ".png", ref)) {
-            fail("cannot read " + reference + "/" + scene.name + ".png");
             continue;
         }
         if (!load_ppm(port + "/" + scene.name + ".ppm", mine)) {
@@ -1249,6 +1312,12 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             continue;
         }
         const uint32_t left = added / 2;
+        // Another run's frame is the same scene's at the console's size.
+        if (!port_reference.empty() && (ref.width != width || ref.height != height)) {
+            fail("reference " + decimal(ref.width) + " x " + decimal(ref.height) + " is not port " + decimal(width) +
+                 " x " + decimal(height));
+            continue;
+        }
         // A larger reference is the frame buffer's whole words, which start at the shown rectangle's x less x mod 16.
         uint32_t column = 0;
         if (ref.width != width || ref.height != height) {
@@ -1286,16 +1355,26 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
         const double fraction = pixels == 0 ? 0.0 : static_cast<double>(differing) / static_cast<double>(pixels);
         char line[128];
         std::snprintf(line, sizeof line, "port %u reference %u largest %u differing %.6f", port_scene->second.frame,
-                      reference_frame->number, largest, fraction);
+                      reference_number, largest, fraction);
         out += head + line + "\n";
+        bool ok = true;
         if (fraction > share) {
-            ++failed;
+            ok = false;
             const std::string diff_path = port + "/" + scene.name + "_diff.png";
             if (!save_png(diff_path, diff))
                 out += "sl-capture: cannot write " + diff_path + "\n";
-        } else {
-            ++passed;
         }
+        if (uniform_sides) {
+            const std::string off = sides_off_color(mine, width);
+            if (!off.empty()) {
+                out += head + "added columns are not one color: " + off + "\n";
+                ok = false;
+            }
+        }
+        if (ok)
+            ++passed;
+        else
+            ++failed;
     }
     out += "sl-capture: scenes " + decimal(scenes.size()) + " passed " + decimal(passed) + " failed " +
            decimal(failed) + "\n";

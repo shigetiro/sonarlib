@@ -189,6 +189,9 @@ change is listed with what callers have to do.
   the scene's does; and `text`, for a font's glyphs. Each is 0 for the game's 2D centered, as before. A seam marks
   what the console's 4:3 frame cannot say: a HUD at a corner of a wider display, bars across it, a flare over the 3D.
   `views_over` is appended to `sl_ninja_screen_stats`.
+- `sl-capture compare --port-reference DIR` compares a run of the port with another of its runs, such as a wider
+  display's with the console's size, by scene name; `--uniform-sides` fails a scene whose added columns are not one
+  color.
 - `SL_DRAW_TEXT`, a draw flag for a font's glyphs, which core passes to the sinks as given. `kits/jsys`'s glyph runs
   and `kits/ninja`'s text marks set it.
 

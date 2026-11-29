@@ -695,3 +695,80 @@ TEST_CASE("compare takes the columns a display adds") {
     r = capture({"compare", "--reference", "ref", "--port", "port", "--scenes", "all.txt", "--added"});
     CHECK_EQ(r.status, 2);
 }
+
+TEST_CASE("compare: a wider run of the port against its run at the console's size, and sides of one color") {
+    TempDir dir("compare_port");
+    InDir in(dir);
+    // The reference run's scenes, its lines 40 x 10 unless given, and the wider run's, 8 columns added and its sides
+    // black.
+    std::string reference_scenes, port_scenes;
+    auto scene = [&](const std::string& name, int reference_frame, int frame, const Image& ref, const Image& port,
+                     int line_width = 40) {
+        save_ppm("ref/" + name + ".ppm", ref);
+        save_ppm("port/" + name + ".ppm", port);
+        reference_scenes +=
+            name + "\t" + std::to_string(reference_frame) + "\t0\t0\t" + std::to_string(line_width) + "\t10\n";
+        port_scenes += name + "\t" + std::to_string(frame) + "\t0\t0\t40\t10\n";
+    };
+    auto sided = [](const Image& middle, int added) {
+        Image image{
+            middle.width + added, middle.height,
+            std::vector<uint8_t>(static_cast<size_t>(middle.width + added) * static_cast<size_t>(middle.height) * 3)};
+        for (int y = 0; y < middle.height; ++y)
+            std::memcpy(image.at(added / 2, y), middle.rgb.data() + static_cast<size_t>(y * middle.width) * 3,
+                        static_cast<size_t>(middle.width) * 3);
+        return image;
+    };
+    const Image base = pattern(40, 10);
+    const Image wide = sided(base, 8);
+    scene("same", 3, 4, base, wide);
+    // Within the threshold: every middle pixel 8 off, as core's column mapping leaves edges.
+    Image eight = wide;
+    for (int y = 0; y < 10; ++y)
+        for (int x = 4; x < 44; ++x)
+            eight.at(x, y)[0] = static_cast<uint8_t>(eight.at(x, y)[0] + 8);
+    scene("near", 5, 6, base, eight);
+    // A side pixel of another color: the middle matches, the sides do not.
+    Image spot = wide;
+    spot.at(45, 7)[2] = 1;
+    scene("spot", 7, 8, base, spot);
+    // A reference with columns added itself, and one of another size than the wider run's line.
+    scene("widened", 9, 10, wide, wide);
+    const Image small = pattern(39, 10);
+    scene("small", 11, 12, small, wide, 39);
+    write_host_file("ref/scenes.tsv", reference_scenes);
+    write_host_file("port/scenes.tsv", port_scenes + "gone\t13\t0\t0\t40\t10\n");
+    save_ppm("port/gone.ppm", wide);
+    // A scene's reference key is not read: another run's scenes are found by name.
+    write_host_file("scenes.txt", "same k=1\nnear k=1\nspot k=1\nwidened k=1\nsmall k=1\ngone k=1\n");
+
+    Result r = capture({"compare", "--port-reference", "ref", "--port", "port", "--scenes", "scenes.txt", "--added",
+                        "8", "--threshold", "8", "--share", "0", "--uniform-sides"});
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene same port 4 reference 3 largest 0 differing 0.000000\n"
+                            "sl-capture: scene near port 6 reference 5 largest 8 differing 0.000000\n"
+                            "sl-capture: scene spot port 8 reference 7 largest 0 differing 0.000000\n"
+                            "sl-capture: scene spot added columns are not one color: 45 7 is 000001, not 000000\n"
+                            "sl-capture: scene widened reference 48 x 10 is not its line's 40 x 10\n"
+                            "sl-capture: scene small reference 39 x 10 is not port 40 x 10\n"
+                            "sl-capture: scene gone has no frame in the reference\n"
+                            "sl-capture: scenes 6 passed 2 failed 4\n");
+    // Without --uniform-sides, the side pixel is not looked at.
+    write_host_file("spot.txt", "spot k=1\n");
+    r = capture({"compare", "--port-reference", "ref", "--port", "port", "--scenes", "spot.txt", "--added", "8"});
+    CHECK_EQ(r.status, 0);
+
+    // One reference, not both or none; --uniform-sides with no added columns; a reference with no scenes.
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"compare", "--port-reference", "ref", "--reference", "ref", "--port", "port", "--scenes", "spot.txt"},
+             {"compare", "--port", "port", "--scenes", "spot.txt"},
+             {"compare", "--port-reference", "ref", "--port", "port", "--scenes", "spot.txt", "--uniform-sides"}}) {
+        r = capture(args);
+        CHECK_EQ(r.status, 2);
+        CHECK(contains(r.err, "usage: sl-capture dolphin"));
+    }
+    r = capture({"compare", "--port-reference", "nowhere", "--port", "port", "--scenes", "spot.txt"});
+    CHECK_EQ(r.status, 2);
+    CHECK_EQ(r.err.c_str(), "sl-capture: nowhere/scenes.tsv: cannot read\n");
+}

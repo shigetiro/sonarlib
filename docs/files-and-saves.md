@@ -106,8 +106,10 @@ gives the layout, and the `sl-package` tool lists, verifies and extracts a packa
 The importer is a host program of the port's, linked with `sonar::import` (`sonar/import.h`). It begins an import with
 the player's disc image or extracted disc, its output and cache paths, and its id and version (`sl_import_begin`). It
 adds each entry with the disc ranges it reads and the conversion that makes it (`sl_import_add`), and finishes
-(`sl_import_finish`). An entry whose conversion, recipe version and input bytes match an earlier run's is taken from
-the cache. The package is written to a temporary file and renamed over the output, so the output is always a whole
+(`sl_import_finish`). A conversion may also write entries it derives from the same inputs, each at a path of its own
+(`sl_import_write_entry`), such as a part of a converted file that the port finds by its hash. An entry whose
+conversion, recipe version and input bytes match an earlier run's is taken from the cache, with the entries its
+conversion derived. The package is written to a temporary file and renamed over the output, so the output is always a whole
 package, and the same inputs give the same bytes.
 
 ### The disc for the SDK's DVD calls

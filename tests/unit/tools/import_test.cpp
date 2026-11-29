@@ -930,7 +930,200 @@ TEST_CASE("import.h compiles and works as C") {
     const Sources sources = make_sources(tmp);
     CHECK_EQ(sl_test_import_c(sources.image.c_str(), (tmp / "out/c.slpack").c_str(), (tmp / "cache").c_str()), 0);
     const Package package = read_package(tmp / "out/c.slpack");
-    REQUIRE_EQ(package.entries.size(), size_t{2});
+    REQUIRE_EQ(package.entries.size(), size_t{3});
     CHECK(package.entries.at("c/copy.bin") == as_string(disc_bytes(), 0x5200, 0x10));
+    CHECK(package.entries.at("c/derived.bin") == as_string(disc_bytes(), 0x5200, 2));
     CHECK(package.entries.at("c/last.bin") == as_string(disc_bytes(), 0x5200, 0x10));
+}
+
+namespace {
+
+// A convert that writes its input, and derives from it: models/head.bin, its first four bytes; models/back.bin, its
+// bytes reversed; and models/none.bin, empty.
+sl_result derive(void* user, const void* const* inputs, const size_t* sizes, sl_import_output* out) {
+    ++runs[static_cast<const Convert*>(user)->path];
+    const auto* bytes = static_cast<const unsigned char*>(inputs[0]);
+    std::vector<unsigned char> back(bytes, bytes + sizes[0]);
+    std::reverse(back.begin(), back.end());
+    sl_result result = sl_import_write_entry(out, "models/head.bin", bytes, 4);
+    if (result == SL_OK)
+        result = sl_import_write(out, bytes, sizes[0]);
+    if (result == SL_OK)
+        result = sl_import_write_entry(out, "./models//back.bin", back.data(), back.size());
+    return result != SL_OK ? result : sl_import_write_entry(out, "models/none.bin", nullptr, 0);
+}
+
+Convert derive_convert{"stage/forest.bin", 1};
+
+std::vector<sl_import_entry> derived_entries() {
+    return {
+        {"stage/forest.bin", forest_input, 1, "derive", 1, derive, &derive_convert},
+        {"banner.bin", banner_input, 1, "copy", 1, copy, &banner_convert},
+    };
+}
+
+std::map<std::string, std::string> expected_derived() {
+    const std::string forest = as_string(disc_bytes(), 0x5110, 0x20);
+    return {
+        {"banner.bin", as_string(disc_bytes(), 0x5000, 0x20)},
+        {"models/back.bin", std::string(forest.rbegin(), forest.rend())},
+        {"models/head.bin", forest.substr(0, 4)},
+        {"models/none.bin", ""},
+        {"stage/forest.bin", forest},
+    };
+}
+
+// The provenance's line after the one that starts with `line`.
+std::string line_after(const std::string& provenance, const std::string& line) {
+    const size_t at = provenance.find(line);
+    REQUIRE(at != std::string::npos);
+    const size_t start = at + line.size();
+    return provenance.substr(start, provenance.find('\n', start) + 1 - start);
+}
+
+// Writes each path in turn, keeping each result, and then tries one more write.
+struct Writes {
+    std::vector<const char*> paths;
+    const void* data = "abc";
+    size_t size = 3;
+    std::vector<sl_result> results;
+    sl_result after = SL_OK;
+};
+
+sl_result write_each(void* user, const void* const*, const size_t*, sl_import_output* out) {
+    auto& writes = *static_cast<Writes*>(user);
+    for (const char* path : writes.paths)
+        writes.results.push_back(sl_import_write_entry(out, path, writes.data, writes.size));
+    writes.after = sl_import_write(out, "x", 1);
+    return SL_OK;
+}
+
+} // namespace
+
+TEST_CASE("a convert's derived entries are in the package beside its own, and reused with it") {
+    TempDir tmp("derived");
+    const Sources sources = make_sources(tmp);
+    runs.clear();
+    const sl_import_stats stats = import(sources.image, tmp / "a.slpack", tmp / "cache", derived_entries());
+    CHECK_EQ(stats.entries, 5u);
+    CHECK_EQ(stats.converted, 2u);
+    CHECK_EQ(stats.reused, 0u);
+    CHECK_EQ(runs["stage/forest.bin"], 1);
+    const Package first = read_package(tmp / "a.slpack");
+    CHECK(first.entries == expected_derived());
+    // A derived entry's provenance is its convert's: the recipe and the inputs.
+    const std::string input = line_after(first.provenance, "entry\tstage/forest.bin\tderive\t1\n");
+    CHECK_EQ(input.rfind("input\tData/Forest.ARC\t16\t32\t", 0), 0u);
+    for (const char* path : {"models/back.bin", "models/head.bin", "models/none.bin"})
+        CHECK_EQ(line_after(first.provenance, std::string("entry\t") + path + "\tderive\t1\n"), input);
+    // Two converts' files, and one for each derived entry.
+    CHECK_EQ(count_files(tmp / "cache"), size_t{5});
+
+    // Reused: the same package, with no convert run.
+    runs.clear();
+    const sl_import_stats second = import(sources.directory, tmp / "b.slpack", tmp / "cache", derived_entries());
+    CHECK_EQ(second.entries, 5u);
+    CHECK_EQ(second.converted, 0u);
+    CHECK_EQ(second.reused, 2u);
+    CHECK(runs.empty());
+    const std::string good = read_host_file(tmp / "a.slpack");
+    CHECK(read_host_file(tmp / "b.slpack") == good);
+
+    // A derived entry's file damaged or missing converts its entry again, and only it.
+    std::vector<std::string> derived_files;
+    for (const auto& item : std::filesystem::directory_iterator(tmp.path() / "cache")) {
+        if (item.path().extension() == ".1" || item.path().extension() == ".2")
+            derived_files.push_back(item.path().string());
+    }
+    REQUIRE_EQ(derived_files.size(), size_t{2});
+    std::string flipped = read_host_file(derived_files[0]);
+    flipped.back() = static_cast<char>(flipped.back() ^ 1);
+    write_host_file(derived_files[0], flipped);
+    runs.clear();
+    CHECK_EQ(import(sources.image, tmp / "c.slpack", tmp / "cache", derived_entries()).converted, 1u);
+    CHECK_EQ(runs["stage/forest.bin"], 1);
+    CHECK(read_host_file(tmp / "c.slpack") == good);
+    std::filesystem::remove(derived_files[1]);
+    CHECK_EQ(import(sources.image, tmp / "d.slpack", tmp / "cache", derived_entries()).converted, 1u);
+    CHECK(read_host_file(tmp / "d.slpack") == good);
+
+    // A reused derived entry whose path an entry added before it holds fails the add, and the finish.
+    const std::string output = tmp / "e.slpack";
+    sl_import* imp = begin_import(sources.image, output, tmp / "cache");
+    const sl_import_entry taken{"MODELS/head.bin", banner_input, 1, "copy", 1, copy, &banner_convert};
+    CHECK_EQ(sl_import_add(imp, &taken), SL_OK);
+    runs.clear();
+    CHECK_EQ(sl_import_add(imp, &derived_entries()[0]), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(runs.empty());
+    CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(!host_exists(output));
+    // And an entry added after one that derived its path is refused.
+    imp = begin_import(sources.image, output, tmp / "cache");
+    CHECK_EQ(sl_import_add(imp, &derived_entries()[0]), SL_OK);
+    for (const char* path : {"models/HEAD.bin", "models", "models/none.bin/x"}) {
+        const sl_import_entry clash{path, banner_input, 1, "copy", 1, copy, &banner_convert};
+        CHECK_EQ(sl_import_add(imp, &clash), SL_ERROR_INVALID_ARGUMENT);
+    }
+    sl_import_abort(imp);
+}
+
+TEST_CASE("each of a derived entry's refusals fails its write, the later writes and the add") {
+    TempDir tmp("derived-refusals");
+    const Sources sources = make_sources(tmp);
+    const std::string output = tmp / "out.slpack";
+    const std::string cache = tmp / "cache";
+    CHECK_EQ(sl_import_write_entry(nullptr, "a.bin", "abc", 3), SL_ERROR_INVALID_ARGUMENT);
+
+    // Each refused path: none, empty, a control byte, the entry's own, folded or not, its directory, one under it,
+    // an earlier entry's, and one a write before it derived.
+    const std::vector<std::vector<const char*>> refused = {
+        {nullptr},
+        {""},
+        {"a\x01.bin"},
+        {"stage/forest.bin"},
+        {"STAGE/Forest.BIN"},
+        {"stage"},
+        {"stage/forest.bin/x"},
+        {"banner.bin"},
+        {"m/a.bin", "M/A.bin"},
+        {"m/a.bin", "m/a.bin/b"},
+        {"m/a.bin", "m"},
+    };
+    for (const std::vector<const char*>& paths : refused) {
+        sl_import* imp = begin_import(sources.image, output, cache);
+        const sl_import_entry banner{"banner.bin", banner_input, 1, "copy", 1, copy, &banner_convert};
+        CHECK_EQ(sl_import_add(imp, &banner), SL_OK);
+        Writes writes;
+        writes.paths = paths;
+        const sl_import_entry entry{"stage/forest.bin", forest_input, 1, "writes", 1, write_each, &writes};
+        CHECK_EQ(sl_import_add(imp, &entry), SL_ERROR_INVALID_ARGUMENT);
+        REQUIRE_EQ(writes.results.size(), paths.size());
+        for (size_t i = 0; i + 1 < paths.size(); ++i)
+            CHECK_EQ(writes.results[i], SL_OK);
+        CHECK_EQ(writes.results.back(), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(writes.after, SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_import_finish(imp, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        CHECK(!host_exists(output));
+    }
+
+    // NULL data with a size; and with none, an empty entry.
+    sl_import* imp = begin_import(sources.image, output, cache);
+    Writes null_data;
+    null_data.paths = {"a.bin"};
+    null_data.data = nullptr;
+    const sl_import_entry refused_entry{"one.bin", forest_input, 1, "writes", 1, write_each, &null_data};
+    CHECK_EQ(sl_import_add(imp, &refused_entry), SL_ERROR_INVALID_ARGUMENT);
+    sl_import_abort(imp);
+    imp = begin_import(sources.image, output, cache);
+    Writes empty;
+    empty.paths = {"b.bin"};
+    empty.data = nullptr;
+    empty.size = 0;
+    const sl_import_entry empty_entry{"two.bin", forest_input, 1, "writes", 1, write_each, &empty};
+    CHECK_EQ(sl_import_add(imp, &empty_entry), SL_OK);
+    CHECK_EQ(empty.after, SL_OK);
+    REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
+    const Package package = read_package(output);
+    const std::map<std::string, std::string> expected{{"b.bin", ""}, {"two.bin", "x"}};
+    CHECK(package.entries == expected);
 }

@@ -2,6 +2,11 @@
 // sonar::import (sonar/import.h): reads the player's disc, lists and checks its files, runs a port's conversions,
 // keeps their outputs in a cache keyed by what made them, and writes the package fs mounts
 // (src/core/fs/package_format.hpp), copying the bytes it takes as they are straight from the disc.
+//
+// A converted entry's cache file is the XXH3-64 of the bytes after it, then: a u32, the number of entries its convert
+// derived (sl_import_write_entry), and for each a u32, its path's size, the path, a u64, its size, and a u64, its
+// hash; a u64, the entry's hash; and the entry's bytes, to the file's end. Each derived entry has a file of its own,
+// the convert's file's name, '.' and its index in decimal: its hash, then its bytes. Numbers are little-endian.
 #include <sonar/import.h>
 
 #include "fs/host_io.hpp"
@@ -28,6 +33,9 @@ namespace package = sonar::fs::package;
 
 constexpr size_t max_recipe = 63;
 constexpr size_t cache_hash_size = 8;
+// The cache files' layout, in every key, so a build that lays them out otherwise reuses none of an earlier one's: the
+// second, whose convert's file lists its derived entries.
+constexpr uint8_t cache_format = 2;
 constexpr size_t sha1_hex_size = 2 * SL_SHA1_SIZE;
 constexpr int system_area_count = SL_DISC_FST + 1;
 constexpr uint32_t no_file = UINT32_MAX;
@@ -142,6 +150,28 @@ struct NameList {
     }
 };
 
+// Folded entry paths and their directories: a new path may equal neither, nor lie under a path.
+struct PathClaims {
+    std::set<std::string> paths;
+    std::set<std::string> directories;
+
+    bool refuses(const std::string& folded_path) const {
+        if (paths.count(folded_path) || directories.count(folded_path))
+            return true;
+        for (size_t at = folded_path.find('/'); at != std::string::npos; at = folded_path.find('/', at + 1)) {
+            if (paths.count(folded_path.substr(0, at)))
+                return true;
+        }
+        return false;
+    }
+
+    void claim(const std::string& folded_path) {
+        paths.insert(folded_path);
+        for (size_t at = folded_path.find('/'); at != std::string::npos; at = folded_path.find('/', at + 1))
+            directories.insert(folded_path.substr(0, at));
+    }
+};
+
 // A file of the source, as the listing holds it.
 struct SourceFile {
     std::string path; // as the source spells it
@@ -182,9 +212,17 @@ struct Added {
     uint64_t size;
     uint64_t hash;          // a copy's, once finish has read its bytes
     std::string provenance; // its "entry" and "input" lines; finish writes a copy's input SHA-1 into its last
-    std::string cache_file; // a converted entry's
-    uint32_t copy_file;     // a copy's file in the listing; no_file for a converted entry
+    std::string cache_file; // a converted or derived entry's
+    uint32_t copy_file;     // a copy's file in the listing; no_file for a converted or derived entry
     uint64_t copy_offset;   // where a copy starts in that file
+    uint64_t cache_offset;  // where a converted or derived entry's bytes start in its cache file
+    uint64_t cache_hash;    // its cache file's hash, of the bytes after it
+};
+
+// An entry a convert wrote beside its own, by sl_import_write_entry.
+struct Derived {
+    std::string path; // as the package holds it
+    std::vector<uint8_t> bytes;
 };
 
 } // namespace
@@ -192,6 +230,11 @@ struct Added {
 struct sl_import_output {
     std::vector<uint8_t> bytes;
     sl_result failure = SL_OK;
+    // What sl_import_write_entry checks a path against: the import's entries, and the paths of the entry being
+    // converted and of those its convert derived.
+    const sl_import* import = nullptr;
+    PathClaims claims;
+    std::vector<Derived> derived;
 };
 
 struct sl_import {
@@ -214,8 +257,7 @@ struct sl_import {
     std::vector<uint32_t> table_files;                    // an image's: each table entry's file, or no_file
 
     std::vector<Added> entries;
-    std::set<std::string> folded_paths;       // the entries' paths, folded
-    std::set<std::string> folded_directories; // the directories of the entries' paths, folded
+    PathClaims claims; // the entries' paths and their directories, folded
     sl_result failure = SL_OK;
     uint32_t converted = 0;
     uint32_t reused = 0;
@@ -229,14 +271,19 @@ struct sl_import {
     sl_result add(const sl_import_entry& entry);
     sl_result add_copy(const char* path, const sl_import_input& input);
     sl_result finish(sl_import_stats* stats);
+    sl_result entry_path(const char* text, std::string& path, std::string& folded_path,
+                         const PathClaims* pending = nullptr) const;
 
   private:
     sl_result open_image(const char* source);
     sl_result open_directory(const char* source);
     sl_result locate_in_directory(const char* path, uint32_t& file) const;
     sl_result find_input(const sl_import_input& input, uint32_t& file, uint64_t& size) const;
-    sl_result entry_path(const char* text, std::string& path, std::string& folded_path) const;
-    void claim(const std::string& folded_path);
+    bool read_cached(const sl_import_entry& entry, const std::string& input_lines, Added& added,
+                     std::vector<Added>& derived) const;
+    sl_result store_converted(const sl_import_entry& entry, const std::string& input_lines,
+                              sl_import_output& convert_output, Added& added, std::vector<Added>& derived) const;
+    sl_result read_cache_file(const Added& added, sonar::ByteBuffer& cached) const;
     sl_result write_cached(const fs::HostFile& out, uint64_t at, const Added& added) const;
     sl_result write_copy(const fs::HostFile& out, uint64_t at, Added& added, char* sha1_hex,
                          std::vector<uint8_t>& chunk) const;
@@ -472,8 +519,9 @@ sl_result sl_import::find_input(const sl_import_input& input, uint32_t& file, ui
 }
 
 // An entry's path as the package holds it, and that folded: refused when fs would refuse it, when it has a byte below
-// 0x20, or when it would be both a file and a directory.
-sl_result sl_import::entry_path(const char* text, std::string& path, std::string& folded_path) const {
+// 0x20, or when it would be both a file and a directory with an entry's path, or with a path `pending` claims.
+sl_result sl_import::entry_path(const char* text, std::string& path, std::string& folded_path,
+                                const PathClaims* pending) const {
     if (!text)
         return SL_ERROR_INVALID_ARGUMENT;
     const std::string virtual_path = std::string("package:") + text;
@@ -482,20 +530,122 @@ sl_result sl_import::entry_path(const char* text, std::string& path, std::string
         return SL_ERROR_INVALID_ARGUMENT;
     path.assign(parsed.rel, parsed.rel_size);
     folded_path = folded(path);
-    if (folded_paths.count(folded_path) || folded_directories.count(folded_path))
+    if (claims.refuses(folded_path) || (pending && pending->refuses(folded_path)))
         return SL_ERROR_INVALID_ARGUMENT;
-    for (size_t at = folded_path.find('/'); at != std::string::npos; at = folded_path.find('/', at + 1)) {
-        if (folded_paths.count(folded_path.substr(0, at)))
-            return SL_ERROR_INVALID_ARGUMENT;
-    }
     return has_control(path) ? SL_ERROR_INVALID_ARGUMENT : SL_OK;
 }
 
-// Keeps an added entry's folded path and directories, which later entries may not repeat.
-void sl_import::claim(const std::string& folded_path) {
-    folded_paths.insert(folded_path);
-    for (size_t at = folded_path.find('/'); at != std::string::npos; at = folded_path.find('/', at + 1))
-        folded_directories.insert(folded_path.substr(0, at));
+// Reads a converted or derived entry's cache file, checked against its add: SL_ERROR_IO when it changed.
+sl_result sl_import::read_cache_file(const Added& added, sonar::ByteBuffer& cached) const {
+    const sl_result result = fs::host_read_file(added.cache_file.c_str(), cached);
+    if (result != SL_OK)
+        return result;
+    if (cached.size() != added.cache_offset + added.size || sl_load_le64(cached.data()) != added.cache_hash ||
+        sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0) != added.cache_hash)
+        return SL_ERROR_IO;
+    return SL_OK;
+}
+
+// An earlier run's cache files for an entry: its own, into `added`, and each of its derived entries', into `derived`.
+// False when one is missing, damaged or laid out otherwise, and the convert must run again.
+bool sl_import::read_cached(const sl_import_entry& entry, const std::string& input_lines, Added& added,
+                            std::vector<Added>& derived) const {
+    sonar::ByteBuffer cached;
+    if (fs::host_read_file(added.cache_file.c_str(), cached) != SL_OK || cached.size() < cache_hash_size ||
+        sl_load_le64(cached.data()) !=
+            sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0))
+        return false;
+    size_t at = cache_hash_size;
+    const auto take = [&](size_t bytes) -> const uint8_t* {
+        if (cached.size() - at < bytes)
+            return nullptr;
+        at += bytes;
+        return cached.data() + at - bytes;
+    };
+    const uint8_t* count = take(4);
+    if (!count)
+        return false;
+    for (uint32_t i = 0, n = sl_load_le32(count); i < n; ++i) {
+        const uint8_t* path_size = take(4);
+        const uint8_t* path = path_size ? take(sl_load_le32(path_size)) : nullptr;
+        const uint8_t* fields = path ? take(16) : nullptr;
+        if (!fields)
+            return false;
+        const std::string text(reinterpret_cast<const char*>(path), sl_load_le32(path_size));
+        const uint64_t hash = sl_load_le64(fields + 8);
+        Added one{text,
+                  sl_load_le64(fields),
+                  hash,
+                  entry_line(text, entry.recipe, entry.recipe_version) + input_lines,
+                  added.cache_file + "." + std::to_string(i),
+                  no_file,
+                  0,
+                  cache_hash_size,
+                  hash};
+        sonar::ByteBuffer bytes;
+        if (read_cache_file(one, bytes) != SL_OK)
+            return false;
+        derived.push_back(std::move(one));
+    }
+    const uint8_t* hash = take(8);
+    if (!hash)
+        return false;
+    added.hash = sl_load_le64(hash);
+    added.size = cached.size() - at;
+    added.cache_offset = at;
+    added.cache_hash = sl_load_le64(cached.data());
+    return true;
+}
+
+// Stores a convert's output in the cache: each derived entry's file, then the entry's own, which lists them, so a
+// good file of the entry's was written after its derived entries' files.
+sl_result sl_import::store_converted(const sl_import_entry& entry, const std::string& input_lines,
+                                     sl_import_output& convert_output, Added& added,
+                                     std::vector<Added>& derived) const {
+    std::vector<uint8_t> file;
+    for (size_t i = 0; i < convert_output.derived.size(); ++i) {
+        Derived& made = convert_output.derived[i];
+        const uint64_t hash = sl_hash_xxh3(made.bytes.data(), made.bytes.size(), 0);
+        Added one{made.path,
+                  made.bytes.size(),
+                  hash,
+                  entry_line(made.path, entry.recipe, entry.recipe_version) + input_lines,
+                  added.cache_file + "." + std::to_string(i),
+                  no_file,
+                  0,
+                  cache_hash_size,
+                  hash};
+        file.assign(cache_hash_size, 0);
+        sl_store_le64(file.data(), hash);
+        file.insert(file.end(), made.bytes.begin(), made.bytes.end());
+        made.bytes.clear();
+        made.bytes.shrink_to_fit();
+        const sl_result result = fs::host_write_atomic(one.cache_file.c_str(), file.data(), file.size());
+        if (result != SL_OK)
+            return result;
+        derived.push_back(std::move(one));
+    }
+
+    std::string table;
+    append_le(table, derived.size(), 4);
+    for (const Added& one : derived) {
+        append_le(table, one.path.size(), 4);
+        table += one.path;
+        append_le(table, one.size, 8);
+        append_le(table, one.hash, 8);
+    }
+    added.size = convert_output.bytes.size();
+    added.hash = sl_hash_xxh3(convert_output.bytes.data(), convert_output.bytes.size(), 0);
+    append_le(table, added.hash, 8);
+    file.assign(cache_hash_size, 0);
+    file.insert(file.end(), table.begin(), table.end());
+    added.cache_offset = file.size();
+    file.insert(file.end(), convert_output.bytes.begin(), convert_output.bytes.end());
+    convert_output.bytes.clear();
+    convert_output.bytes.shrink_to_fit();
+    added.cache_hash = sl_hash_xxh3(file.data() + cache_hash_size, file.size() - cache_hash_size, 0);
+    sl_store_le64(file.data(), added.cache_hash);
+    return fs::host_write_atomic(added.cache_file.c_str(), file.data(), file.size());
 }
 
 sl_result sl_import::add(const sl_import_entry& entry) {
@@ -530,6 +680,7 @@ sl_result sl_import::add(const sl_import_entry& entry) {
     std::string head = importer;
     head.push_back('\0');
     append_le(head, importer_version, 4);
+    head.push_back(static_cast<char>(cache_format));
     head.push_back(static_cast<char>(package::abi_pointer_size));
     head.push_back(static_cast<char>(package::abi_long_size));
     head.push_back(static_cast<char>(package::abi_byte_order));
@@ -552,25 +703,23 @@ sl_result sl_import::add(const sl_import_entry& entry) {
     sl_sha1_digest(&key_state, key);
     sl_sha1_hex(key, key_hex);
 
-    Added added{path, 0, 0, entry_line(path, entry.recipe, entry.recipe_version), cache + "/" + key_hex, no_file, 0};
+    std::string input_lines;
     for (const Input& input : inputs) {
         unsigned char digest[SL_SHA1_SIZE];
         char hex[sha1_hex_size + 1];
         sl_sha1(input.bytes.data(), input.bytes.size(), digest);
         sl_sha1_hex(digest, hex);
-        added.provenance += input_line(listing[input.file].path, input.offset, input.bytes.size(), hex);
+        input_lines += input_line(listing[input.file].path, input.offset, input.bytes.size(), hex);
     }
+    Added added{path, 0, 0, {}, cache + "/" + key_hex, no_file, 0, 0, 0};
+    added.provenance = entry_line(path, entry.recipe, entry.recipe_version) + input_lines;
 
-    // 4. A good cache file is reused; otherwise the convert runs and its output is stored.
-    sonar::ByteBuffer cached;
-    if (fs::host_read_file(added.cache_file.c_str(), cached) == SL_OK && cached.size() >= cache_hash_size &&
-        sl_load_le64(cached.data()) ==
-            sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0)) {
-        added.size = cached.size() - cache_hash_size;
-        added.hash = sl_load_le64(cached.data());
+    // 4. Good cache files are reused; otherwise the convert runs and its outputs are stored.
+    std::vector<Added> derived;
+    if (read_cached(entry, input_lines, added, derived)) {
         ++reused;
     } else {
-        cached.reset();
+        derived.clear();
         std::vector<const void*> pointers(inputs.size());
         std::vector<size_t> sizes(inputs.size());
         for (size_t i = 0; i < inputs.size(); ++i) {
@@ -579,27 +728,38 @@ sl_result sl_import::add(const sl_import_entry& entry) {
         }
         // 5. A failed convert, or one that went on after a write failed, fails the add.
         sl_import_output converted_output;
+        converted_output.import = this;
+        converted_output.claims.claim(folded_path);
         result = entry.convert(entry.user, pointers.data(), sizes.data(), &converted_output);
         if (result == SL_OK)
             result = converted_output.failure;
         if (result != SL_OK)
             return result;
         inputs.clear();
-        added.size = converted_output.bytes.size();
-        added.hash = sl_hash_xxh3(converted_output.bytes.data(), converted_output.bytes.size(), 0);
-        std::vector<uint8_t> file(cache_hash_size);
-        sl_store_le64(file.data(), added.hash);
-        file.insert(file.end(), converted_output.bytes.begin(), converted_output.bytes.end());
-        converted_output.bytes.clear();
-        converted_output.bytes.shrink_to_fit();
-        result = fs::host_write_atomic(added.cache_file.c_str(), file.data(), file.size());
+        result = store_converted(entry, input_lines, converted_output, added, derived);
         if (result != SL_OK)
             return result;
         ++converted;
     }
 
-    claim(folded_path);
+    // 6. The derived entries' paths, checked again for a reused file's: an earlier entry of this run may hold one.
+    PathClaims pending;
+    pending.claim(folded_path);
+    std::vector<std::string> derived_folded(derived.size());
+    for (size_t i = 0; i < derived.size(); ++i) {
+        std::string derived_path;
+        result = entry_path(derived[i].path.c_str(), derived_path, derived_folded[i], &pending);
+        if (result != SL_OK)
+            return result;
+        pending.claim(derived_folded[i]);
+    }
+
+    claims.claim(folded_path);
     entries.push_back(std::move(added));
+    for (size_t i = 0; i < derived.size(); ++i) {
+        claims.claim(derived_folded[i]);
+        entries.push_back(std::move(derived[i]));
+    }
     return SL_OK;
 }
 
@@ -616,21 +776,18 @@ sl_result sl_import::add_copy(const char* text, const sl_import_input& input) {
     // The input's SHA-1 is written once finish has read the bytes; its 40 digits hold its place until then.
     std::string provenance = entry_line(path, copy_recipe, copy_recipe_version) +
                              input_line(listing[file].path, input.offset, size, std::string(sha1_hex_size, '0'));
-    claim(folded_path);
-    entries.push_back(Added{path, size, 0, std::move(provenance), {}, file, input.offset});
+    claims.claim(folded_path);
+    entries.push_back(Added{path, size, 0, std::move(provenance), {}, file, input.offset, 0, 0});
     return SL_OK;
 }
 
-// Writes a converted entry's bytes at `at`, from its cache file, checked again.
+// Writes a converted or derived entry's bytes at `at`, from its cache file, checked again.
 sl_result sl_import::write_cached(const fs::HostFile& out, uint64_t at, const Added& added) const {
     sonar::ByteBuffer cached;
-    const sl_result result = fs::host_read_file(added.cache_file.c_str(), cached);
+    const sl_result result = read_cache_file(added, cached);
     if (result != SL_OK)
         return result;
-    if (cached.size() != cache_hash_size + added.size || sl_load_le64(cached.data()) != added.hash ||
-        sl_hash_xxh3(cached.data() + cache_hash_size, cached.size() - cache_hash_size, 0) != added.hash)
-        return SL_ERROR_IO;
-    return out.write_at(at, cached.data() + cache_hash_size, cached.size() - cache_hash_size);
+    return out.write_at(at, cached.data() + added.cache_offset, static_cast<size_t>(added.size));
 }
 
 // Streams a copy's bytes from the source to `at`, a chunk at a time, keeping their hash in the entry and their
@@ -807,6 +964,29 @@ sl_result sl_import_add(sl_import* imp, const sl_import_entry* entry) {
     if (result != SL_OK && imp->failure == SL_OK)
         imp->failure = result;
     return result;
+}
+
+sl_result sl_import_write_entry(sl_import_output* out, const char* path, const void* data, size_t size) {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (out->failure != SL_OK)
+        return out->failure;
+    try {
+        std::string normalized;
+        std::string folded_path;
+        sl_result result = SL_ERROR_INVALID_ARGUMENT;
+        if (data || !size)
+            result = out->import->entry_path(path, normalized, folded_path, &out->claims);
+        if (result == SL_OK) {
+            const auto* bytes = static_cast<const uint8_t*>(data);
+            out->derived.push_back(Derived{std::move(normalized), std::vector<uint8_t>(bytes, bytes + size)});
+            out->claims.claim(folded_path);
+        }
+        out->failure = result;
+    } catch (const std::bad_alloc&) { out->failure = SL_ERROR_OUT_OF_MEMORY; } catch (const std::length_error&) {
+        out->failure = SL_ERROR_OUT_OF_MEMORY;
+    }
+    return out->failure;
 }
 
 sl_result sl_import_write(sl_import_output* out, const void* data, size_t size) {

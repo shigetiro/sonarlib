@@ -8,14 +8,15 @@
    An import is begun, its entries added one by one, and finished, which writes the package; or aborted, which writes
    nothing. Between begin and finish, the importer may ask what the source is, list and read its files, and check
    them against the SHA-1s of the release it supports. An entry is either converted (sl_import_add) or a copy of
-   source bytes (sl_import_add_copy).
+   source bytes (sl_import_add_copy). A convert may also write entries it derives from the same inputs
+   (sl_import_write_entry).
 
    Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input bytes. A
-   cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes are stored under
-   the key. A copy is read only by finish, and the cache keeps nothing of it. Finish writes the package from the cache
-   files and the copies' source bytes to `<output>.tmp`, flushes it to the disk and renames it over the output, so the
-   output is either the old package or the new one. The same source bytes, desc and entries, added in any order, give
-   the same package bytes, whether the entries were converted or reused.
+   cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes, and those of the
+   entries it derived, are stored under the key. A copy is read only by finish, and the cache keeps nothing of it.
+   Finish writes the package from the cache files and the copies' source bytes to `<output>.tmp`, flushes it to the disk
+   and renames it over the output, so the output is either the old package or the new one. The same source bytes, desc
+   and entries, added in any order, give the same package bytes, whether the entries were converted or reused.
 
    After an add fails, refusals included, finish returns that first failure and writes nothing. Where a host file
    operation fails, a function returns the host's error as sonar/fs.h maps it: SL_ERROR_NOT_FOUND, SL_ERROR_BUSY,
@@ -78,8 +79,8 @@ typedef struct sl_import_entry {
 typedef struct sl_import_stats {
     /** @name Counts */
     /** @{ */
-    /** The entries in the package, and of the entries sl_import_add made, those converted and those reused from
-        the cache. A copy is neither. */
+    /** The entries in the package, those the converts derived among them; and of the adds, those converted and
+        those reused from the cache, each counted once with the entries its convert derived. A copy is neither. */
     uint32_t entries, converted, reused;
     /** @} */
     uint64_t package_size; /**< the package's size in bytes */
@@ -98,15 +99,16 @@ SL_API sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out);
     entry; a NULL path, a path fs refuses, one equal under ASCII case folding to an earlier entry's path or
     directory, or one with a directory equal so to an earlier entry's path; a path or found input path with a byte
     below 0x20; a missing convert; a bad recipe; NULL inputs with an input_count; an input with a NULL path; an input
-    range past its file's end. SL_ERROR_NOT_FOUND for a missing input file, or one that is a directory. SL_ERROR_IO
-    when reading an input fails. A failed convert's result, or SL_ERROR_OUT_OF_MEMORY when one of its writes failed
-    so and it returned SL_OK. The host's error when the cache file cannot be written; SL_ERROR_OUT_OF_MEMORY when
-    memory runs out. The inputs and the output are not kept past the call. Any thread, one call at a time per
-    import. */
+    range past its file's end; an entry an earlier run's convert derived, reused, whose path an earlier entry's
+    refuses so. SL_ERROR_NOT_FOUND for a missing input file, or one that is a directory. SL_ERROR_IO when reading an
+    input fails. A failed convert's result, or a failed write's when the convert returned SL_OK. The host's error when
+   the cache file cannot be written; SL_ERROR_OUT_OF_MEMORY when memory runs out. The inputs and the output are not kept
+   past the call. Any thread, one call at a time per import. */
 SL_API sl_result sl_import_add(sl_import* imp, const sl_import_entry* entry);
 /** Appends size bytes at data to the entry being converted; data may be NULL when size is 0. Inside a convert, with
     its out. SL_ERROR_INVALID_ARGUMENT for a NULL out, or NULL data with a size. SL_ERROR_OUT_OF_MEMORY when memory
-    runs out, and again for every later write to the same out. On the convert's thread. */
+    runs out, and again for every later write to the same out. A failed sl_import_write_entry's result. On the
+    convert's thread. */
 SL_API sl_result sl_import_write(sl_import_output* out, const void* data, size_t size);
 /** Writes the package and frees imp. stats may be NULL, and is written only on success. On failure the output is
     left as it was, but for a failure to flush the output's directory after the rename: the output is then the new
@@ -194,6 +196,16 @@ SL_API sl_result sl_import_verify(sl_import* imp, const sl_import_check* checks,
     SL_ERROR_INVALID_ARGUMENT for a NULL imp or input; SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails
     the finish, as an add's does. Any thread, one call at a time per import. */
 SL_API sl_result sl_import_add_copy(sl_import* imp, const char* path, const sl_import_input* input);
+
+/** Adds an entry at `path`, of `size` bytes at data, beside the one being converted: one the convert derives from
+    the same inputs, such as a part of its output that a reader finds by a name of its own. data may be NULL when
+    size is 0. Inside a convert, with its out. The entry is cached with the convert's output, so an add that reuses
+    the output gives the entry again without running the convert, and the provenance names it with the convert's
+    recipe and inputs. SL_ERROR_INVALID_ARGUMENT for a NULL out; NULL data with a size; a NULL path, or one that
+    sl_import_add refuses for an entry's, the entry being converted and those its convert derived before counting as
+    earlier entries. SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails the add, and every later write to the
+    same out, by this function or sl_import_write, returns it again. On the convert's thread. */
+SL_API sl_result sl_import_write_entry(sl_import_output* out, const char* path, const void* data, size_t size);
 
 SL_EXTERN_C_END
 

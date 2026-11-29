@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: import.h must be valid C, because a port's importer may be a C program. Looks at the source, then
-   imports two entries into a package: a convert's copy of the disc's last.bin, and a copy of it. */
+   imports three entries into a package: a convert's copy of the disc's last.bin, which derives an entry of its
+   first two bytes, and a copy of it. */
 #include <sonar/import.h>
 
 #include <stddef.h>
@@ -10,7 +11,8 @@ int sl_test_import_c(const char* source, const char* output, const char* cache);
 
 static sl_result copy(void* user, const void* const* inputs, const size_t* sizes, sl_import_output* out) {
     (void)user;
-    return sl_import_write(out, inputs[0], sizes[0]);
+    const sl_result result = sl_import_write(out, inputs[0], sizes[0]);
+    return result != SL_OK ? result : sl_import_write_entry(out, "c/derived.bin", inputs[0], 2);
 }
 
 // The source's info, its listing, a find, a read and a verify; 0 when each gives what the disc holds.
@@ -58,7 +60,7 @@ int sl_test_import_c(const char* source, const char* output, const char* cache) 
     sl_import_stats stats = {0};
     if (sl_import_finish(imp, &stats) != SL_OK)
         return 4;
-    if (stats.entries != 2 || stats.converted + stats.reused != 1 || stats.package_size == 0)
+    if (stats.entries != 3 || stats.converted + stats.reused != 1 || stats.package_size == 0)
         return 5;
     sl_import_abort(NULL);
     return 0;

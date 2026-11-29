@@ -200,6 +200,10 @@ change is listed with what callers have to do.
   a game that indexes a table by it read past the table. `sonar/legacy/libc.h`, which `sonar::legacy` now forces into
   the game's units after `libm.h`, renames `rand` and `srand` to `sl_legacy_rand` and `sl_legacy_srand`, which a port
   defines by compiling MSL's `rand.c`, and sets `RAND_MAX` to 32767. A port that does not compile it fails to link.
+- A game's pointer moved by a negative unsigned index, as Phantasy Star Online's heap reaches a block's header with
+  `&p[-sizeof(header)]`, adds 2⁶⁴ less the size on a 64-bit host, which Clang marks as not wrapping: UBSan reports it,
+  and under ASan Clang 23 folds the header's shadow address to a constant and faults. `sonar::legacy` now compiles the
+  game's units with `-fno-strict-overflow`, which is `-fwrapv` and `-fwrapv-pointer`, in place of `-fwrapv`.
 - A game's `memcpy` between overlapping bytes could copy them in the host's order, where the console's, CodeWarrior's
   runtime's, moves them as `memmove` does. `sonar/legacy/libc.h` makes it `memmove` in the game's units.
 - In normal mode a game thread that waited on the retrace, or on a message its retrace callback sends, could wait

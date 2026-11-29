@@ -43,7 +43,11 @@ function(sl_legacy_usage target)
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libc.h>"
-            "$<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv;-fno-strict-aliasing;-fno-delete-null-pointer-checks>"
+            # -fno-strict-overflow is -fwrapv and -fwrapv-pointer: signed sums and pointers wrap, as the console's did.
+            # A header before a block, reached as &p[-sizeof(header)], adds the index as a 64-bit unsigned offset, which
+            # Clang otherwise marks as not wrapping (Clang 23 does). A Clang older than -fwrapv-pointer takes it as
+            # -fwrapv alone.
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-strict-overflow;-fno-strict-aliasing;-fno-delete-null-pointer-checks>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:-ffp-contract=off>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror=int-to-pointer-cast;-Werror=return-type>"
             "$<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>"

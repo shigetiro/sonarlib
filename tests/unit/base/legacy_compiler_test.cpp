@@ -69,6 +69,18 @@ bool cw_pool_full = false;
 
 void* cw_pooled::operator new(size_t size) { return cw_pool_full ? nullptr : std::malloc(size); }
 
+// A block's header before it, reached as the games reach their heaps' (THeap::heap_free in Phantasy Star Online): the
+// index is unsigned, so on a 64-bit host it adds 2^64 - 16, which wraps to the header only where pointers wrap.
+struct cw_heap_node {
+    cw_heap_node* next;
+    size_t remaining_size;
+};
+
+[[gnu::noinline]] size_t cw_block_size(void* block) {
+    const u8* bytes = (const u8*)block;
+    return ((cw_heap_node*)&bytes[-sizeof(cw_heap_node)])->remaining_size;
+}
+
 } // namespace
 
 TEST_CASE("__cntlzw counts a 32-bit value's leading zeros, 32 for zero") {
@@ -155,6 +167,16 @@ TEST_CASE("new runs no constructor when the class's operator new returns null, a
     cw_pooled* refused = new cw_pooled;
     cw_pool_full = false;
     CHECK(refused == nullptr);
+}
+
+TEST_CASE("a header reached by a negative unsigned index is the one before the block, as pointers wrap") {
+    // Unless pointers wrap, Clang's UBSan reports the sum as an overflow, and with ASan Clang 23 folds the header's
+    // shadow address to a constant that faults.
+    cw_heap_node* heap = (cw_heap_node*)std::malloc(2 * sizeof(cw_heap_node));
+    REQUIRE(heap != nullptr);
+    heap[0].remaining_size = 0x40;
+    CHECK_EQ(cw_block_size(&heap[1]), size_t{0x40});
+    std::free(heap);
 }
 
 TEST_CASE("SL_CW_CTOR runs each unit's initializer before main, in link order, before the unit's own") {

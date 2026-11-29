@@ -7,8 +7,9 @@
    memory are defined here under their names. The caches and the locked cache have nothing to do on the host. Contexts
    hold no registers: the glue keeps the last one set per thread, and a thread's own is the first field of its OSThread.
    The sound and progressive modes are the kit's, on core os's settings. OSResetSystem runs the reset functions in their
-   priority order, as the SDK did, then the kit's reset; the reset button reads released. OSLink links no module and
-   returns FALSE. OSReport writes whole lines to the log, and OSPanic logs and stops the program. */
+   priority order, as the SDK did, then the kit's reset, or ends the program when the game forces the console's menu,
+   which a host does not have; the reset button reads released. OSLink links no module and returns FALSE. OSReport
+   writes whole lines to the log, and OSPanic logs and stops the program. */
 #include "internal.h"
 
 #include <sonar/log.h>
@@ -553,16 +554,24 @@ static int call_reset_functions(int final) {
 /* The SDK asked each reset function until all were ready, which interrupts and other threads gave them the time
    to be, then told them the reset was final with interrupts disabled. The kit's reset re-launches the program and
    never returns; a shutdown, which the SDK returned from with interrupts still disabled, is left to the port. A
-   restart or hot reset the host cannot do stops the program, as the console never returned from one. The menu is
-   the console's and is not forced. */
+   restart or hot reset the host cannot do stops the program, as the console never returned from one. A restart or
+   hot reset that forces the menu left the game for the console's own menu, its calendar and settings among it,
+   which a host does not have: the program ends there, as the default reset handler does before it re-executes, and
+   is not launched again into the same game, which would ask again for what sent it to the menu. */
 void OSResetSystem(int reset, uint32_t code, int force_menu) {
     sl_result result;
-    (void)force_menu;
     OSDisableScheduler();
     while (!call_reset_functions(0))
         sl_os_thread_sleep(1);
     sl_dolphin_os_disable_interrupts();
     call_reset_functions(1);
+    if (force_menu && reset != SL_DOLPHIN_OS_RESET_SHUTDOWN) {
+        SL_INFO("os", "OSResetSystem(%d, 0x%08x) forces the console's menu, which a host lacks: the program ends",
+                reset, (unsigned)code);
+        sl_log_flush();
+        fflush(NULL);
+        _Exit(0);
+    }
     result = sl_dolphin_os_reset_system(reset, code, NULL, 0);
     if (reset == SL_DOLPHIN_OS_RESET_SHUTDOWN) {
         if (!os.logged_shutdown) {

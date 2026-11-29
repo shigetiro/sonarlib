@@ -227,7 +227,10 @@ game. It does not emulate the console's processor.
 - `OSGetTime` and `OSGetTick` read the model's time base, and the bus clock is four times it.
 - The caches have nothing to do on the host, contexts hold no registers, and `OSLink` links nothing and returns
   `FALSE`.
-- `OSResetSystem` runs the game's reset functions in their priority order, then resets through `sl_os_reset`.
+- `OSResetSystem` runs the game's reset functions in their priority order, then resets through `sl_os_reset`. A
+  restart or hot reset that forces the console's menu (`forceMenu`), its calendar among it, ends the program
+  instead, with status 0, since a host has no such menu and launching the game again would bring it back to the
+  question that sent it there.
 
 ## Memory
 

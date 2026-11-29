@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK library os under its own names: OSInit's arena and default thread, the time base and calendar, threads,
-// message queues, mutexes and alarms on the kit, contexts, reset functions in priority order, interrupt nesting
-// and OSLink.
+// message queues, mutexes and alarms on the kit, contexts, reset functions in priority order, a reset that forces
+// the console's menu, interrupt nesting and OSLink.
 #include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -14,6 +14,15 @@
 #include <atomic>
 #include <cstdint>
 #include <initializer_list>
+
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 extern "C" {
 int OSDisableInterrupts(void);
@@ -543,6 +552,83 @@ TEST_CASE("reset functions run by priority until all are ready, then once more a
     CHECK(reset_log.is({10, 64, 127, 10, 64, 127, 110, 164, 227}));
     CHECK_EQ(OSEnableInterrupts(), 0);
 }
+
+#if !defined(_WIN32)
+namespace {
+
+int menu_pipe = -1;
+
+// Writes 'F' to the pipe on the final call, so the parent sees the reset functions ran before the program ended.
+int reset_to_pipe(int final) {
+    if (final) {
+        const char byte = 'F';
+        (void)!write(menu_pipe, &byte, 1);
+    }
+    return 1;
+}
+
+// A handler that stands for the default one's re-execution: the program would be launched again.
+sl_result relaunch(void* user, const void* state, size_t size) {
+    (void)user;
+    (void)state;
+    (void)size;
+    _Exit(3);
+}
+
+// Boots in a child, resets as given and reports how the child ended and whether the reset functions' final call
+// ran.
+int reset_in_child(int reset, int force_menu, bool* final_ran) {
+    int fds[2];
+    REQUIRE_EQ(pipe(fds), 0);
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        close(fds[0]);
+        menu_pipe = fds[1];
+        Boot boot;
+        if (!boot.sdk)
+            _Exit(10);
+        static sl_dolphin_sdk_reset_function_info info{reset_to_pipe, 127, nullptr, nullptr};
+        OSRegisterResetFunction(&info);
+        sl_os_set_reset_handler(relaunch, nullptr);
+        OSResetSystem(reset, 0, force_menu);
+        _Exit(11); // a restart or hot reset never returns
+    }
+    close(fds[1]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    char byte = 0;
+    *final_ran = read(fds[0], &byte, 1) == 1 && byte == 'F';
+    close(fds[0]);
+    return status;
+}
+
+} // namespace
+
+TEST_CASE("a reset that forces the console's menu ends the program instead of launching it again") {
+    // The game leaves for the console's menu, its calendar among it: the reset functions run, then the program ends
+    // cleanly, for a host has no such menu, and is not launched again into the same game.
+    bool hot_final = false;
+    const int hot = reset_in_child(SL_DOLPHIN_OS_RESET_HOTRESET, 1, &hot_final);
+    REQUIRE(WIFEXITED(hot));
+    CHECK_EQ(WEXITSTATUS(hot), 0);
+    CHECK(hot_final);
+
+    bool restart_final = false;
+    const int restart = reset_in_child(SL_DOLPHIN_OS_RESET_RESTART, 1, &restart_final);
+    REQUIRE(WIFEXITED(restart));
+    CHECK_EQ(WEXITSTATUS(restart), 0);
+    CHECK(restart_final);
+
+    // Without the menu the same reset launches the program again through the reset handler.
+    bool relaunch_final = false;
+    const int relaunched = reset_in_child(SL_DOLPHIN_OS_RESET_HOTRESET, 0, &relaunch_final);
+    REQUIRE(WIFEXITED(relaunched));
+    CHECK_EQ(WEXITSTATUS(relaunched), 3);
+    CHECK(relaunch_final);
+}
+#endif
 
 TEST_CASE("interrupts disable and restore as they nest") {
     Boot boot;

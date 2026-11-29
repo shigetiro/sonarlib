@@ -17,7 +17,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
+#include <vector>
 
 using namespace sonar::ninja;
 using namespace ninja_test;
@@ -988,4 +990,95 @@ TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a 
 
     // A NULL state is ignored.
     sl_ninja_ginja_state_default(nullptr);
+}
+
+namespace {
+
+// A Ginja model's bytes as sl_ninja_model_write writes them, and their FNV-1a hash.
+std::vector<uint8_t> ginja_bytes(const sl_ninja_model* model) {
+    const size_t size = sl_ninja_model_write(model, nullptr, 0);
+    std::vector<uint8_t> bytes(size);
+    REQUIRE(size != 0);
+    REQUIRE_EQ(sl_ninja_model_write(model, bytes.data(), bytes.size()), size);
+    return bytes;
+}
+uint64_t ginja_fnv(const std::vector<uint8_t>& bytes) {
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (uint8_t b : bytes)
+        h = (h ^ b) * 0x100000001B3ull;
+    return h;
+}
+
+} // namespace
+
+TEST_CASE("kit ninja: the store writes a Ginja tree as these bytes, its hidden node's records under ALL_NODES") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // The tree of the test above, its child hidden: ALL_NODES compiles the child's records too.
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7 | SL_NINJA_EVAL_HIDE);
+    set_model(im, root, ginja_model(im, {{unlit(im), plain_triangle(im)}}));
+    set_model(im, child, ginja_model(im, {{unlit(im), plain_triangle(im)}}));
+    set_child(im, root, child);
+    Compiled c(b.src(), root, 0, sl_ninja_compile_ginja);
+    Compiled all(b.src(), root, SL_NINJA_COMPILE_ALL_NODES, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    REQUIRE_EQ(all.result, SL_OK);
+    CHECK_EQ(c.counts().sections, 1u);
+    CHECK_EQ(all.counts().sections, 2u);
+    CHECK_EQ(all.counts().hidden_reads, 0u);
+    CHECK(sl_ninja_model_key(c.model) != sl_ninja_model_key(all.model));
+    const sl_ninja_model_node* nodes = nullptr;
+    REQUIRE_EQ(sl_ninja_model_nodes(c.model, &nodes), 2u);
+    CHECK_EQ(nodes[1].flags, 0u);
+    REQUIRE_EQ(sl_ninja_model_nodes(all.model, &nodes), 2u);
+    CHECK_EQ(nodes[1].flags, SL_NINJA_MODEL_NODE_DRAWN);
+
+    // A format change shows here: the bytes' sizes and hashes, printed when they differ.
+    const std::vector<uint8_t> bytes = ginja_bytes(c.model);
+    const std::vector<uint8_t> all_bytes = ginja_bytes(all.model);
+    CHECK_EQ(bytes.size(), size_t{648});
+    CHECK_EQ(ginja_fnv(bytes), 0x48e4dd451772aa29ull);
+    CHECK_EQ(all_bytes.size(), size_t{728});
+    CHECK_EQ(ginja_fnv(all_bytes), 0xab26d36162f09315ull);
+    if (sonar::test::case_failures() != 0)
+        std::printf("ginja store: %zu bytes fnv 0x%016llxull, ALL %zu bytes fnv 0x%016llxull\n", bytes.size(),
+                    static_cast<unsigned long long>(ginja_fnv(bytes)), all_bytes.size(),
+                    static_cast<unsigned long long>(ginja_fnv(all_bytes)));
+
+    // Cut at any length, or a byte more, it is refused.
+    for (size_t n = 0; n <= all_bytes.size(); ++n) {
+        std::vector<uint8_t> cut(all_bytes.begin(), all_bytes.begin() + static_cast<std::ptrdiff_t>(n));
+        cut.push_back(0); // the data pointer is never NULL, even cut to nothing
+        sl_ninja_model* out = nullptr;
+        if (n == all_bytes.size()) {
+            CHECK_EQ(sl_ninja_model_read(cut.data(), cut.size(), &out), SL_ERROR_IO);
+        } else
+            CHECK_EQ(sl_ninja_model_read(cut.data(), n, &out), SL_ERROR_IO);
+        CHECK(!out);
+    }
+
+    // Any one byte changed: refused, or a model the draw takes.
+    uint32_t read_ok = 0;
+    for (size_t i = 0; i < all_bytes.size(); ++i) {
+        std::vector<uint8_t> changed = all_bytes;
+        changed[i] ^= 0xFF;
+        sl_ninja_model* out = nullptr;
+        const sl_result r = sl_ninja_model_read(changed.data(), changed.size(), &out);
+        CHECK(r == SL_OK || r == SL_ERROR_IO || r == SL_ERROR_VERSION_MISMATCH);
+        CHECK_EQ(r == SL_OK, out != nullptr);
+        if (r != SL_OK)
+            continue;
+        ++read_ok;
+        const std::vector<sl_mat34> matrices(out->nodes.size(), identity);
+        sl_ninja_ginja_desc d = ginja_desc(out, matrices.data());
+        d.lists = SL_NINJA_LISTS_PRIMARY | SL_NINJA_LISTS_SECONDARY;
+        GinjaFrame f(draw.get(), out, d);
+        CHECK_EQ(f.result, SL_OK);
+        sl_ninja_model_release(out);
+    }
+    CHECK(read_ok > 0);
+    std::printf("ginja store: %u of %zu single-byte changes read\n", read_ok, all_bytes.size());
 }

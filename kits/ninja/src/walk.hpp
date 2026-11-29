@@ -34,10 +34,11 @@ inline sl_result single_node(const sl_ninja_source& source, uint32_t address, si
 }
 
 // Walks the tree whose root object is at root into m.nodes, mixing each node's flags and parent into m.key, and calls
-// visit(index, model) for each node whose model the draw draws, in the draw's order; visit returns false to stop the
-// walk, which then returns SL_ERROR_OUT_OF_MEMORY. The static walk reads address 0 for a 0 model not hidden and a 0
-// child not broken off, as it has no check: those count as null_reads and are none here. The motion walks check
-// both and ignore SL_NINJA_EVAL_BREAK. A node that loops, or past node_limit, or unreadable, counts as unreadable.
+// visit(index, model) for each node whose model the draw draws, or every node's with SL_NINJA_COMPILE_ALL_NODES, in
+// the draw's order; visit returns false to stop the walk, which then returns SL_ERROR_OUT_OF_MEMORY. The static walk
+// reads address 0 for a 0 model not hidden and a 0 child not broken off, as it has no check: those count as
+// null_reads and are none here. The motion walks check both and ignore SL_NINJA_EVAL_BREAK. A node that loops, or
+// past node_limit, or unreadable, counts as unreadable.
 template <class Visit>
 sl_result walk_tree(const sl_ninja_source& source, uint32_t root, sl_ninja_model& m, Visit&& visit) {
     struct Pending {
@@ -45,6 +46,7 @@ sl_result walk_tree(const sl_ninja_source& source, uint32_t root, sl_ninja_model
         int32_t parent;
     };
     const bool motion = (m.flags & SL_NINJA_COMPILE_MOTION) != 0;
+    const bool all = (m.flags & SL_NINJA_COMPILE_ALL_NODES) != 0; // a hidden node's model visited too
     Vector<Pending> stack;
     Vector<int32_t> path;                // the visited node's ancestors, root first
     HashMap<uint32_t, uint32_t> on_path; // addresses on path, with their counts
@@ -100,7 +102,7 @@ sl_result walk_tree(const sl_ninja_source& source, uint32_t root, sl_ninja_model
             m.counts.null_reads += !object.model && !hidden ? 1u : 0u;
             m.counts.null_reads += !object.child && !broken ? 1u : 0u;
         }
-        if (object.model && !hidden && !visit(static_cast<uint32_t>(index), object.model))
+        if (object.model && (!hidden || all) && !visit(static_cast<uint32_t>(index), object.model))
             return SL_ERROR_OUT_OF_MEMORY;
         if (object.sibling && !stack.push_back(Pending{object.sibling, at.parent}))
             return SL_ERROR_OUT_OF_MEMORY;

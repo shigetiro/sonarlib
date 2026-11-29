@@ -20,6 +20,14 @@ constexpr uint32_t cp_slots = 256;            // what a cache chunk's 8-bit inde
 constexpr uint32_t dp_depth_limit = 64;       // draw chunks inside draw chunks
 constexpr uint32_t section_joint_limit = 256; // UINT8X4 joints
 constexpr uint32_t none = 0xFFFFFFFFu;
+constexpr uint32_t hidden_by_several = 0xFFFFFFFEu; // a value whose chain has more than one hidden node's write
+
+// The flags the compiles take.
+constexpr uint32_t compile_flags = SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES;
+
+// sl_ninja_compile_version: one more whenever a compile of the same tree would make another model (its data, key or
+// counts), or the store (store.cpp) would write other bytes, so that the bytes of an earlier kit are compiled again.
+constexpr uint32_t compile_version = 1;
 
 // How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
 enum class Layout : uint8_t { correct, p, q };
@@ -159,10 +167,18 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 // The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
 bool invert(const sl_mat34& a, sl_mat34& out);
 
+// Makes a chunk model's core mesh and model from its sections, vertices, indices and joint maps, as the compile and
+// the store's read do, setting each section's mesh_first and the vertex size; with the render module stopped, none.
+// False when out of memory.
+bool make_chunk_mesh(sl_ninja_model& model);
+
 // A compiled Ginja model's records, meshes and core model (ginja.hpp), which a Ginja compile hangs on its model.
 struct Ginja;
 // Releases it and its core resources; NULL is ignored.
 void destroy_ginja(Ginja* ginja);
+// Makes a Ginja model's core meshes, one per layout that has indices, and model from its layouts and sections, as the
+// compile and the store's read do; with the render module stopped, none. False when out of memory.
+bool make_ginja_meshes(sl_ninja_model& model);
 
 } // namespace sonar::ninja
 

@@ -30,6 +30,9 @@ int sl_test_ninja_c(void) {
     unsigned char table[12];
     size_t table_size = 0;
     uint32_t slot_count = 0;
+    unsigned char stored[1024];
+    size_t stored_size = 0;
+    sl_ninja_model* read = NULL;
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -59,6 +62,25 @@ int sl_test_ninja_c(void) {
         sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT) {
         sl_ninja_model_release(model);
         return 8;
+    }
+    sl_ninja_model_release(model);
+    model = NULL;
+    if (sl_ninja_compile_chunk(&model_source, 0x200, SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES, &model) !=
+            SL_OK ||
+        sl_ninja_compile_version() == 0 || sl_ninja_model_write(model, NULL, 0) == 0 ||
+        sl_ninja_model_write(model, stored, sizeof stored) > sizeof stored ||
+        sl_ninja_model_get_counts(model, &counts) || counts.hidden_reads != 0) {
+        sl_ninja_model_release(model);
+        return 11;
+    }
+    stored_size = sl_ninja_model_write(model, stored, sizeof stored);
+    sl_ninja_model_release(model);
+    model = NULL;
+    if (sl_ninja_model_read(stored, stored_size, &model) != SL_OK || !model ||
+        sl_ninja_model_nodes(model, &nodes) != 1 || nodes[0].model != 0x200 ||
+        sl_ninja_model_read(stored, stored_size - 1, &read) != SL_ERROR_IO || read) {
+        sl_ninja_model_release(model);
+        return 12;
     }
     sl_ninja_model_release(model);
     if (sl_ninja_chunk_list_size(list, sizeof list, SL_NINJA_LIST_POLYGON, &list_bytes) != SL_OK || list_bytes != 6 ||

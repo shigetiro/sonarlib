@@ -491,6 +491,27 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   render flags, as `apply_ginja_material_params` and `draw_ginja_model_lists` set them. Logic ops core has no write
   for are drawn with a blend close to them, as Dolphin draws them, and counted (`logic_blends`). The result gives the
   cache and GX state the draw leaves.
+- **Every node.** Both compiles leave out a hidden node's lists (`SL_NINJA_EVAL_HIDE`), as the console's walks do.
+  With `SL_NINJA_COMPILE_ALL_NODES` they compile every node's, in the walk's order as if none were hidden, so that a
+  draw can leave out the nodes a game hides frame by frame. A static walk still leaves out a broken-off node's
+  children. Its key is not the default compile's. Where a hidden node's vertex list writes cache entries another
+  node's strips read, the console's draw without that node reads what the entries held before it, which the model
+  does not keep: the chunk compile counts those strips (`hidden_reads`). Without the flag a compile makes the same
+  model as before the flag.
+- **The store.** `sl_ninja_model_write` writes a compiled model, chunk or Ginja, as bytes an importer keeps, and
+  `sl_ninja_model_read` makes the model again from them at load, without the console's bytes. The bytes are the same
+  on every host, 32-bit or 64-bit, and in every write: every field little-endian at a fixed place, floats by their
+  bits, no pointers, no padding from memory. They begin with the magic `SLNM`, `sl_ninja_compile_version`, their
+  size, the kind, the compile's flags and the key, then the counts, the nodes, and the compile's data (the chunk
+  compile's terms, values, strips, sections, vertices, indices and joint maps; Ginja's snapshots, visits, sections
+  and the layouts' vertices and indices). Core's mesh and model, the mesh's offsets and Ginja's node ids are made
+  again by the read, not written. The read checks the bytes whole before it makes anything and never reads past
+  their size: their size must be their header's, and every count, index, range and value one a compile makes, or it
+  returns `SL_ERROR_IO`; bytes of another version return `SL_ERROR_VERSION_MISMATCH`, and the importer compiles
+  again. Read while core's render module runs, the model owns its core mesh and model as a compile's does; read
+  with the module stopped, it is data, which the draws refuse. The nodes' addresses are written as the compile read
+  them, so a model compiled from relocated bytes names the console's addresses it was compiled at; binding them to a
+  load is the importer's.
 - **The screen draws** (`sonar/kit/ninja/screen.h`). An `sl_ninja_screen` records the 2D a game draws straight to GX
   around Ninja, its sprites, fades, windows, text and lines, as core's views and frame meshes. The port's seam, which
   substitutes the game's screen draws, keeps the game's arithmetic and passes `sl_ninja_screen_draw` what GX was
@@ -522,7 +543,9 @@ What the kit draws otherwise than the console, and counts:
   (`unset_vertex_state`), and the material state is GXInit's (`unset_material_state`), where the console reads what
   an earlier draw left.
 
-The compiles and draws have been tested on models built to the console's layout. The compiles have also compiled one
+The compiles and draws have been tested on models built to the console's layout, and so has the store: every model
+the kit's tests compile, under both walks and with every node, is written and read back, and where the test runs
+the render module, drawn again, its frame compared with the compile's on the null sink. The compiles have also compiled one
 game's: Phantasy Star Online's port compiles the models of 135 of its disc's files, the chunk trees of 34 and the Ginja
 models of 101, relocated as the game relocates them, and each compiles; its test prints what each compile leaves out,
 and seven of its NPC trees leave 1,298 vertices to the CPU. The draws have not run on a game's models, and nothing has

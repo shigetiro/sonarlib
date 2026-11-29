@@ -210,6 +210,16 @@ change is listed with what callers have to do.
 - `sl_gx_projection_to_core` in `sonar/fmt/gx/projection.h`: the matrix and type a game hands `GXSetProjection` as a
   view's projection, the six values GX reads of its type with its last row added to the third for core's depth.
   `kits/ninja`'s screen draws take theirs from it, as before.
+- The Ninja kit's store, for an importer that compiles its models once: `sl_ninja_model_write` writes a compiled
+  model, chunk or Ginja, as bytes that are the same on every host, 32-bit or 64-bit, and in every write (fixed
+  little-endian fields, no pointers, no padding from memory), headed by the magic `SLNM` and
+  `sl_ninja_compile_version`; `sl_ninja_model_read` checks the bytes whole, never reading past their size, and makes a
+  model that draws as the one written did, its core mesh and model made when the render module is running.
+  `SL_ERROR_VERSION_MISMATCH` refuses the bytes of another version, which the importer compiles again. The nodes'
+  addresses are written as the compile read them. See [Kits and formats](docs/kits-and-formats.md#ninja).
+- `SL_NINJA_COMPILE_ALL_NODES`, a flag of both compiles: every node's lists are compiled, a hidden node's too, so that
+  a draw can leave out the nodes the game does not draw. `hidden_reads` is appended to `sl_ninja_model_counts`: the
+  strips that read a cache entry a hidden node wrote. A compile without the flag makes the same model as before.
 
 ### Changed
 

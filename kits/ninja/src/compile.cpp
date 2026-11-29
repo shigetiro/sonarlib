@@ -148,7 +148,6 @@ class Compiler {
     bool make_sections();
     bool add_strip(Section& section, const Strip& strip, HashMap<uint32_t, uint32_t>& local,
                    HashMap<WeldKey, uint32_t>& weld);
-    bool make_mesh();
 
     void mix(uint64_t v) { m_.key = hash_combine(m_.key, v); }
     bool fail() {
@@ -181,6 +180,8 @@ class Compiler {
     bool material_vtx_ = false;
     uint32_t cp_[cp_slots] = {};
     bool cp_set_[cp_slots] = {};
+    // With SL_NINJA_COMPILE_ALL_NODES, per value: the hidden node whose write is in its chain, none, or several.
+    Vector<uint32_t> hidden_writer_;
 
     // The build's.
     float tolerance_ = 0.0f;
@@ -194,6 +195,8 @@ class Compiler {
 sl_result Compiler::run(uint32_t address) {
     mix(m_.flags);
     if (!m_.values.push_back(Value{})) // value 0: a slot never written
+        return SL_ERROR_OUT_OF_MEMORY;
+    if ((m_.flags & SL_NINJA_COMPILE_ALL_NODES) && !hidden_writer_.push_back(none))
         return SL_ERROR_OUT_OF_MEMORY;
     const sl_result r = m_.flags & SL_NINJA_COMPILE_MODEL ? single(address) : walk(address);
     if (r != SL_OK)
@@ -273,6 +276,15 @@ void Compiler::write(uint32_t node, uint32_t index, Term term, const uint32_t* c
     if (!m_.terms.push_back(term) || !m_.values.push_back(v)) {
         fail();
         return;
+    }
+    if (m_.flags & SL_NINJA_COMPILE_ALL_NODES) {
+        uint32_t hidden = term.add && s->value != 0 ? hidden_writer_[s->value] : none;
+        if (m_.nodes[node].node.flags & SL_NINJA_EVAL_HIDE)
+            hidden = hidden == none || hidden == node ? node : hidden_by_several;
+        if (!hidden_writer_.push_back(hidden)) {
+            fail();
+            return;
+        }
     }
     s->value = static_cast<uint32_t>(m_.values.size() - 1);
     if (colour) {
@@ -542,6 +554,7 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
     const float scale = type == 0x41 ? 1.0f / 256.0f : 1.0f / 4096.0f;
     const uint32_t offset = s.path == Path::env_uv ? 2u : 0u;
     uint32_t cursor = 0;
+    bool hidden_read = false;
     if (count == 0 || (window && !data))
         ++m_.counts.unreadable;
     for (uint32_t c = 0; c < count && (data || !window) && !failed_; ++c) {
@@ -561,6 +574,7 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
         run.count = n;
         mix(static_cast<uint16_t>(stored));
         bool bad = false;
+        bool run_hidden = false;
         for (uint32_t v = 0; v < n; ++v, cursor += stride) {
             const int16_t idx = read_.s16(data + 2 * cursor);
             if (idx < 0) {
@@ -574,6 +588,10 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
             r.value = held.value;
             if (held.value == 0)
                 ++m_.counts.unwritten_reads;
+            if (!hidden_writer_.empty()) {
+                const uint32_t hidden = hidden_writer_[held.value];
+                run_hidden = run_hidden || (hidden != none && hidden != node);
+            }
             if (s.path == Path::color_textured) {
                 if (held.colour_value == 0) {
                     ++m_.counts.uncolored_reads;
@@ -607,7 +625,9 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
             return 0;
         }
         ++s.run_count;
+        hidden_read = hidden_read || run_hidden;
     }
+    m_.counts.hidden_reads += hidden_read ? 1u : 0u;
     if (!m_.strips.push_back(s)) {
         fail();
         return 0;
@@ -656,7 +676,7 @@ bool Compiler::build() {
     m_.joint_count = count + rest;
     if (needs_view_)
         m_.view_joint = m_.joint_count++;
-    if (!make_sections() || !make_mesh())
+    if (!make_sections() || !make_chunk_mesh(m_))
         return false;
     m_.reads.reset();
     m_.runs.reset();
@@ -984,15 +1004,17 @@ bool Compiler::make_sections() {
     return true;
 }
 
+} // namespace
+
 // The core mesh of the GPU sections' vertices, and the model: a CPU section draws a degenerate triangle until an
 // instance gives its frame mesh.
-bool Compiler::make_mesh() {
-    if (m_.sections.empty())
+bool make_chunk_mesh(sl_ninja_model& m) {
+    if (m.sections.empty())
         return true;
     bool weighted = false;
     uint32_t gpu_vertices = 0, gpu_indices = 0;
     bool any_cpu = false;
-    for (const Section& s : m_.sections) {
+    for (const Section& s : m.sections) {
         if (s.bits & strip_cpu) {
             any_cpu = true;
             continue;
@@ -1000,7 +1022,7 @@ bool Compiler::make_mesh() {
         gpu_vertices += s.vertex_count;
         gpu_indices += s.index_count;
         for (uint32_t i = 0; i < s.vertex_count; ++i) {
-            const Vertex& v = m_.vertices[s.first_vertex + i];
+            const Vertex& v = m.vertices[s.first_vertex + i];
             weighted = weighted || v.joint_count != 1 || v.weights[0] != 1.0f;
         }
     }
@@ -1012,12 +1034,12 @@ bool Compiler::make_mesh() {
         !indices.reserve(gpu_indices + (any_cpu ? 3u : 0u)))
         return false;
     uint32_t base = 0;
-    for (Section& s : m_.sections) {
+    for (Section& s : m.sections) {
         if (s.bits & strip_cpu)
             continue;
         s.mesh_first = static_cast<uint32_t>(indices.size());
         for (uint32_t i = 0; i < s.vertex_count; ++i) {
-            const Vertex& v = m_.vertices[s.first_vertex + i];
+            const Vertex& v = m.vertices[s.first_vertex + i];
             MeshVertex mv{};
             std::memcpy(mv.position, v.position, sizeof mv.position);
             std::memcpy(mv.normal, v.normal, sizeof mv.normal);
@@ -1030,7 +1052,7 @@ bool Compiler::make_mesh() {
             std::memcpy(bytes.data() + static_cast<size_t>(base + i) * stride, &mv, stride);
         }
         for (uint32_t i = 0; i < s.index_count; ++i)
-            if (!indices.push_back(base + m_.indices[s.first_index + i]))
+            if (!indices.push_back(base + m.indices[s.first_index + i]))
                 return false;
         base += s.vertex_count;
     }
@@ -1039,11 +1061,11 @@ bool Compiler::make_mesh() {
         for (int i = 0; i < 3; ++i)
             if (!indices.push_back(0u))
                 return false;
-        for (Section& s : m_.sections)
+        for (Section& s : m.sections)
             if (s.bits & strip_cpu)
                 s.mesh_first = degenerate;
     }
-    m_.vertex_size = stride;
+    m.vertex_size = stride;
 
     const sl_vertex_attribute attributes[] = {
         {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(MeshVertex, position)},
@@ -1074,35 +1096,33 @@ bool Compiler::make_mesh() {
         mesh.index_format = SL_INDEX_U32;
         mesh.indices = indices.data();
     }
-    m_.mesh = sl_mesh_create(&mesh);
-    if (m_.mesh.id == 0) // the render module is stopped
+    m.mesh = sl_mesh_create(&mesh);
+    if (m.mesh.id == 0) // the render module is stopped
         return true;
 
     Vector<sl_model_section> sections;
-    if (!sections.resize(m_.sections.size()))
+    if (!sections.resize(m.sections.size()))
         return false;
-    for (size_t i = 0; i < m_.sections.size(); ++i) {
-        const Section& from = m_.sections[i];
+    for (size_t i = 0; i < m.sections.size(); ++i) {
+        const Section& from = m.sections[i];
         sl_model_section& s = sections[i];
         const bool cpu = (from.bits & strip_cpu) != 0;
         s.range = sl_range{from.mesh_first, cpu ? 3u : from.index_count};
-        s.joints = m_.joint_maps.data() + from.first_joint;
+        s.joints = m.joint_maps.data() + from.first_joint;
         s.joint_count = from.joint_count;
         s.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
         s.cls = SL_DRAW_CLASS_UNKNOWN;
     }
     sl_model_desc model{};
-    model.meshes = &m_.mesh;
+    model.meshes = &m.mesh;
     model.mesh_count = 1;
     model.sections = sections.data();
     model.section_count = static_cast<uint32_t>(sections.size());
-    model.joint_count = m_.joint_count;
+    model.joint_count = m.joint_count;
     model.debug_name = "ninja chunk model";
-    m_.model = sl_model_create(&model);
+    m.model = sl_model_create(&model);
     return true;
 }
-
-} // namespace
 
 uint32_t cvt_fp2unsigned(float value) {
     const double d = static_cast<double>(value);
@@ -1205,7 +1225,7 @@ sl_result sl_ninja_compile_chunk(const sl_ninja_source* source, uint32_t address
     *out = nullptr;
     sl_ninja_source scratch;
     if (!source || !(source = SL_SIZED_READ(sl_ninja_source, source, &scratch)) || address == 0 ||
-        (flags & ~(SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL)) != 0)
+        (flags & ~sonar::ninja::compile_flags) != 0)
         return SL_ERROR_INVALID_ARGUMENT;
     auto* model = sonar::mem_new<sl_ninja_model>();
     if (!model)

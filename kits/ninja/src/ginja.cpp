@@ -813,8 +813,6 @@ bool GinjaCompiler::build() {
     if (g_.sections.empty())
         return true;
 
-    uint32_t mesh_of[ginja_layouts] = {};
-    bool stopped = false;
     for (uint32_t l = 0; l < ginja_layouts; ++l) {
         const sl_gx_vertex* from = nullptr;
         const uint32_t* indices = nullptr;
@@ -825,28 +823,12 @@ bool GinjaCompiler::build() {
         m_.counts.vertices += vertex_count;
         const uint32_t normals = l / 4;
         const bool color = (l & 2) != 0, texcoord = (l & 1) != 0;
-        sl_vertex_attribute attributes[6];
-        uint32_t attribute_count = 0;
-        uint32_t stride = 0;
-        const auto add = [&](uint32_t semantic, uint32_t format, uint32_t size) {
-            attributes[attribute_count++] = sl_vertex_attribute{static_cast<sl_vertex_semantic>(semantic),
-                                                                static_cast<sl_vertex_format>(format), stride};
-            stride += size;
-        };
-        add(SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 12);
-        if (normals >= 1)
-            add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
-        if (normals == 2) {
-            add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
-            add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
-        }
-        if (color)
-            add(SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 4);
-        if (texcoord)
-            add(SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 8);
-        Vector<uint8_t> bytes;
-        if (!bytes.resize(static_cast<size_t>(vertex_count) * stride, uint8_t{0}))
+        const uint32_t stride = ginja_stride(l);
+        Vector<uint8_t>& bytes = g_.layout_vertices[l];
+        if (!bytes.resize(static_cast<size_t>(vertex_count) * stride, uint8_t{0}) ||
+            !g_.layout_indices[l].resize(index_count))
             return fail();
+        std::memcpy(g_.layout_indices[l].data(), indices, static_cast<size_t>(index_count) * sizeof(uint32_t));
         for (uint32_t i = 0; i < vertex_count; ++i) {
             uint8_t* to = bytes.data() + static_cast<size_t>(i) * stride;
             const sl_gx_vertex& v = from[i];
@@ -869,8 +851,44 @@ bool GinjaCompiler::build() {
         mix(l);
         mix_bytes(bytes.data(), bytes.size());
         mix_bytes(indices, static_cast<size_t>(index_count) * sizeof(uint32_t));
-        if (stopped)
+    }
+    return make_ginja_meshes(m_) || fail();
+}
+
+} // namespace
+
+bool make_ginja_meshes(sl_ninja_model& m) {
+    Ginja& g = *m.ginja;
+    if (g.sections.empty())
+        return true;
+    uint32_t mesh_of[ginja_layouts] = {};
+    for (uint32_t l = 0; l < ginja_layouts; ++l) {
+        const Vector<uint32_t>& indices = g.layout_indices[l];
+        if (indices.empty())
             continue;
+        const uint32_t normals = l / 4;
+        const bool color = (l & 2) != 0, texcoord = (l & 1) != 0;
+        sl_vertex_attribute attributes[6];
+        uint32_t attribute_count = 0;
+        uint32_t stride = 0;
+        const auto add = [&](uint32_t semantic, uint32_t format, uint32_t size) {
+            attributes[attribute_count++] = sl_vertex_attribute{static_cast<sl_vertex_semantic>(semantic),
+                                                                static_cast<sl_vertex_format>(format), stride};
+            stride += size;
+        };
+        add(SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 12);
+        if (normals >= 1)
+            add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
+        if (normals == 2) {
+            add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
+            add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
+        }
+        if (color)
+            add(SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 4);
+        if (texcoord)
+            add(SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 8);
+        const auto vertex_count = static_cast<uint32_t>(g.layout_vertices[l].size() / stride);
+        const auto index_count = static_cast<uint32_t>(indices.size());
 
         sl_mesh_desc mesh{};
         mesh.vertex_count = vertex_count;
@@ -879,60 +897,54 @@ bool GinjaCompiler::build() {
         mesh.attribute_count = attribute_count;
         mesh.index_count = index_count;
         mesh.primitive = SL_PRIMITIVE_TRIANGLES;
-        mesh.vertices = bytes.data();
+        mesh.vertices = g.layout_vertices[l].data();
         mesh.debug_name = "ginja model";
         Vector<uint16_t> narrow;
         if (vertex_count <= 65536) {
             if (!narrow.resize(index_count))
-                return fail();
+                return false;
             for (uint32_t i = 0; i < index_count; ++i)
                 narrow[i] = static_cast<uint16_t>(indices[i]);
             mesh.index_format = SL_INDEX_U16;
             mesh.indices = narrow.data();
         } else {
             mesh.index_format = SL_INDEX_U32;
-            mesh.indices = indices;
+            mesh.indices = indices.data();
         }
         const sl_mesh created = sl_mesh_create(&mesh);
         if (created.id == 0) { // the render module is stopped
-            stopped = true;
-            continue;
+            for (uint32_t i = 0; i < g.mesh_count; ++i)
+                sl_mesh_release(g.meshes[i]);
+            g.mesh_count = 0;
+            return true;
         }
-        mesh_of[l] = g_.mesh_count;
-        g_.meshes[g_.mesh_count++] = created;
-    }
-    if (stopped) {
-        for (uint32_t i = 0; i < g_.mesh_count; ++i)
-            sl_mesh_release(g_.meshes[i]);
-        g_.mesh_count = 0;
-        return true;
+        mesh_of[l] = g.mesh_count;
+        g.meshes[g.mesh_count++] = created;
     }
 
     Vector<sl_model_section> sections;
-    if (!sections.resize(g_.sections.size()))
-        return fail();
-    for (size_t i = 0; i < g_.sections.size(); ++i) {
-        const GinjaSection& from = g_.sections[i];
+    if (!sections.resize(g.sections.size()))
+        return false;
+    for (size_t i = 0; i < g.sections.size(); ++i) {
+        const GinjaSection& from = g.sections[i];
         sl_model_section& s = sections[i];
         s.mesh = mesh_of[from.layout];
         s.range = sl_range{from.first_index, from.index_count};
-        s.joints = g_.node_ids.data() + from.node;
+        s.joints = g.node_ids.data() + from.node;
         s.joint_count = 1;
         s.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
         s.cls = SL_DRAW_CLASS_UNKNOWN;
     }
     sl_model_desc model{};
-    model.meshes = g_.meshes;
-    model.mesh_count = g_.mesh_count;
+    model.meshes = g.meshes;
+    model.mesh_count = g.mesh_count;
     model.sections = sections.data();
     model.section_count = static_cast<uint32_t>(sections.size());
-    model.joint_count = static_cast<uint32_t>(m_.nodes.size());
+    model.joint_count = static_cast<uint32_t>(m.nodes.size());
     model.debug_name = "ginja model";
-    g_.model = sl_model_create(&model);
+    g.model = sl_model_create(&model);
     return true;
 }
-
-} // namespace
 
 void destroy_ginja(Ginja* ginja) {
     if (!ginja)
@@ -952,7 +964,7 @@ sl_result sl_ninja_compile_ginja(const sl_ninja_source* source, uint32_t address
     *out = nullptr;
     sl_ninja_source scratch;
     if (!source || !(source = SL_SIZED_READ(sl_ninja_source, source, &scratch)) || address == 0 ||
-        (flags & ~(SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL)) != 0)
+        (flags & ~sonar::ninja::compile_flags) != 0)
         return SL_ERROR_INVALID_ARGUMENT;
     auto* model = sonar::mem_new<sl_ninja_model>();
     if (!model)

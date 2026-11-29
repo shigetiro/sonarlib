@@ -189,14 +189,26 @@ inline void polygons_end(Image& im) {
     im.align();
 }
 
-// A model compiled by sl_ninja_compile_chunk, or by compile.
+using CompileFn = sl_result (*)(const sl_ninja_source*, uint32_t, uint32_t, sl_ninja_model**);
+
+#ifdef NINJA_TEST_ROUNDTRIP
+// kit_ninja_store's (store_roundtrip.cpp): the model compiled, under both walks and with SL_NINJA_COMPILE_ALL_NODES,
+// written and read back and checked against the compile's, then *model replaced by the one read of flags.
+void roundtrip(const sl_ninja_source* source, uint32_t address, uint32_t flags, CompileFn compile,
+               sl_ninja_model** model);
+#endif
+
+// A model compiled by sl_ninja_compile_chunk, or by compile; in kit_ninja_store, the same model written and read.
 struct Compiled {
     sl_ninja_model* model = nullptr;
     sl_result result = SL_OK;
     Compiled(const sl_ninja_source* source, uint32_t address, uint32_t flags,
-             sl_result (*compile)(const sl_ninja_source*, uint32_t, uint32_t,
-                                  sl_ninja_model**) = sl_ninja_compile_chunk) {
+             CompileFn compile = sl_ninja_compile_chunk) {
         result = compile(source, address, flags, &model);
+#ifdef NINJA_TEST_ROUNDTRIP
+        if (result == SL_OK)
+            roundtrip(source, address, flags, compile, &model);
+#endif
     }
     ~Compiled() { sl_ninja_model_release(model); }
     sl_ninja_model_counts counts() const {

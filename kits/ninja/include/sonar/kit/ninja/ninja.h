@@ -342,6 +342,15 @@ SL_API void sl_ninja_sin_cos(int32_t angle, float* sine, float* cosine);
 /** sl_ninja_compile_chunk flag: the address is one NJS_CNK_MODEL (its vertex list's pointer at 0, its polygon list's at
     4), not an NJS_OBJECT: the model is one node, with all three unit flags, drawn with the root's matrix. */
 #define SL_NINJA_COMPILE_MODEL 0x2u
+/** sl_ninja_compile_chunk and sl_ninja_compile_ginja flag: every node's model is compiled, an SL_NINJA_EVAL_HIDE
+    node's too, whose lists neither walk runs without it, so that a draw can leave out the nodes the game does not draw.
+    A hidden node's lists run in the walk's order as if it were not hidden: the vertex cache and the material state
+    after them hold what they set, where the console's draw, which skips the node, holds what came before
+    (sl_ninja_model_counts.hidden_reads). The walks are otherwise the same: a static walk still leaves out the children
+    of an SL_NINJA_EVAL_BREAK node. The model's nodes all have SL_NINJA_MODEL_NODE_DRAWN when their models were read;
+    the draws draw every node's sections. With SL_NINJA_COMPILE_MODEL, whose node is not hidden, only the key differs.
+    Without the flag a compile is as it was before the flag. */
+#define SL_NINJA_COMPILE_ALL_NODES 0x4u
 
 /** A chunk model compiled for core: what an object tree's chunk lists draw, as core meshes and one core model. */
 typedef struct sl_ninja_model sl_ninja_model;
@@ -412,6 +421,10 @@ typedef struct sl_ninja_model_counts {
         them in the same draw, as if every record before them were drawn, where the console does not run the list of
         a record its blend and depth mode skips. */
     uint32_t list_writes;
+    /** With SL_NINJA_COMPILE_ALL_NODES, the chunk compile's strips that read a cache entry a hidden node's vertex list
+        wrote or added to, the strip's own node aside: drawn without that node, the console's draw reads what the slot
+        held before it, which the model does not keep. 0 without the flag, and for Ginja's compile. */
+    uint32_t hidden_reads;
 } sl_ninja_model_counts;
 
 /** Compiles the chunk models of the tree whose root NJS_OBJECT is at address, read through source, into a model at
@@ -419,12 +432,12 @@ typedef struct sl_ninja_model_counts {
     node's matrix, a weighted entry adding to what earlier nodes wrote, and each polygon list draws strips of entries
     that any node before it wrote. The compile follows the console's draw (draw_chunk_vertices_cached,
     dispatch_chunk_vertex_list, dispatch_chunk_polygon_list) in its order: the lists run as each node is visited,
-    before its children; a HIDE node's lists do not run. A 0 child or model is none, where the console's static walk
-    reads address 0, as it has no check (sl_ninja_model_counts.null_reads). A strip's entry becomes a vertex in the
-    space of the one node that wrote it, or of up to four nodes' rest poses blended by their weights, as core's
-    skinning draws it, or is summed by the CPU each draw where neither gives the console's sum. The model is pure
-    data until it is released, and owns one core mesh and model when core's render module is running and it has a
-    section to draw.
+    before its children; a HIDE node's lists do not run, but under SL_NINJA_COMPILE_ALL_NODES. A 0 child or model is
+    none, where the console's static walk reads address 0, as it has no check (sl_ninja_model_counts.null_reads). A
+    strip's entry becomes a vertex in the space of the one node that wrote it, or of up to four nodes' rest poses
+    blended by their weights, as core's skinning draws it, or is summed by the CPU each draw where neither gives the
+    console's sum. The model is pure data until it is released, and owns one core mesh and model when core's render
+    module is running and it has a section to draw.
 
     SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL out, a NULL source or one of a size the kit does not know, address 0, or
     flags other than SL_NINJA_COMPILE_*; SL_ERROR_NOT_FOUND when the root's bytes cannot be read;
@@ -770,6 +783,36 @@ typedef struct sl_ninja_ginja_result {
     transforms; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
                                      const sl_ninja_ginja_desc* desc, sl_ninja_ginja_result* result);
+
+/* ---- The store --------------------------------------------------------------------------------------------- */
+
+/** The version of what the compiles make and of the bytes sl_ninja_model_write writes: a kit whose compile of the same
+    tree would make another model, or that writes other bytes, has another, and sl_ninja_model_read refuses bytes of
+    any other. An importer keeps it with the bytes, in a package's key, and compiles again when it changes. A function,
+    not a define, so that it is the running library's. Any thread. */
+SL_API uint32_t sl_ninja_compile_version(void);
+
+/** Writes a compiled model, chunk or Ginja, as bytes into out when capacity holds them, and returns their size,
+    whether it wrote them or not; 0, writing nothing, for a NULL model, or one past the format's 4 GiB. NULL out only
+    returns the size. The bytes are the model's data, every field little-endian and every float by its bits, in a
+    fixed layout that holds no pointer and no padding from memory: the same model gives the same bytes on every host,
+    32-bit or 64-bit, and in every write. They begin with a magic, "SLNM", and sl_ninja_compile_version. Its nodes'
+    addresses are written as the compile read them; core's mesh and model, which only a load can make, are not
+    written. Pure: thread-safe, and never allocates. */
+SL_API size_t sl_ninja_model_write(const sl_ninja_model* model, void* out, size_t capacity);
+
+/** Reads a model sl_ninja_model_write wrote from data's size bytes into a model at *out, with the key, nodes, counts
+    and data of the model written, so that it draws as that model drew (sl_ninja_draw_chunk, sl_ninja_draw_ginja). The
+    bytes are checked whole before anything is made, and nothing past size is read: their size must be the one their
+    header gives, every count fit in it, and every index, range and value be one a compile makes. Like a compile's,
+    the model owns its core mesh and model when core's render module is running and it has a section to draw; read
+    with the module stopped, it is data, and the draws return SL_ERROR_NOT_INITIALIZED for it until it is read again.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL data or out; SL_ERROR_VERSION_MISMATCH for bytes with the magic of
+    another version, as a kit that compiles otherwise wrote; SL_ERROR_IO for bytes that are not a whole model:
+    truncated, of another size than their header's, or holding a count, index or value out of range;
+    SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
+SL_API sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out);
 
 SL_EXTERN_C_END
 

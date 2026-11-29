@@ -72,7 +72,7 @@ TEST_CASE("kit ninja: the compile refuses bad arguments and a root it cannot rea
     CHECK(out == nullptr);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0, 0, &out), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0x4, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0x8, &out), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0x90000, SL_NINJA_COMPILE_MODEL, &out), SL_ERROR_NOT_FOUND);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0x90000, 0, &out), SL_ERROR_NOT_FOUND);
     CHECK(out == nullptr);

@@ -28,6 +28,15 @@ constexpr uint32_t ginja_runs = 3;
 // texture coordinates 0 or not, numbered normals * 4 + color * 2 + coordinates.
 constexpr uint32_t ginja_layouts = 12;
 
+// A layout's vertex in its mesh: the position, the normals, color 0's 4 bytes, texture coordinates 0, all floats but
+// the color.
+constexpr uint32_t ginja_normal_bytes(uint32_t layout) { return layout / 4 == 2 ? 36u : layout / 4 == 1 ? 12u : 0u; }
+constexpr uint32_t ginja_stride(uint32_t layout) {
+    return 12u + ginja_normal_bytes(layout) + ((layout & 2) ? 4u : 0u) + ((layout & 1) ? 8u : 0u);
+}
+// The color's offset in it, when the layout has one.
+constexpr uint32_t ginja_color_offset(uint32_t layout) { return 12u + ginja_normal_bytes(layout); }
+
 // Snapshot::set bits: a parameter of the kind ran in the run before the record's draw, its own included.
 constexpr uint8_t snapshot_counts = 0x1;   // kind 2: the channel, generator and stage counts, and the channels
 constexpr uint8_t snapshot_blend = 0x2;    // kind 4: the blend word
@@ -79,6 +88,10 @@ struct Ginja {
     Vector<uint32_t> visit_sections;
     Vector<GinjaSection> sections;
     Vector<uint32_t> node_ids; // node_ids[i] = i: each section's one joint
+    // Per layout, empty for one no section draws with: its mesh's vertices as the mesh holds them, ginja_stride bytes
+    // each, and its triangles' indices into them.
+    Vector<uint8_t> layout_vertices[ginja_layouts];
+    Vector<uint32_t> layout_indices[ginja_layouts];
     sl_mesh meshes[ginja_layouts] = {};
     uint32_t mesh_count = 0;
     sl_model model{};

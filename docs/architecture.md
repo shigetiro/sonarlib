@@ -120,7 +120,8 @@ the decompilation wrote it:
 - `ninja` reads Sega's Ninja library and Ginja, its GameCube port, from the console's bytes: resources, GVR and GVM
   textures as `fmt_gx` levels, and object trees. It compiles a tree's chunk models into one core model, with each
   vertex in the space of the node that wrote it, and records each draw as an instance whose joints are the nodes'
-  matrices and whose materials it builds from the strips' flags and chunks. It makes no GX calls.
+  matrices and whose materials it builds from the strips' flags and chunks. A compiled model is written as bytes an
+  importer keeps and read again at load (`sl_ninja_model_write`, `sl_ninja_model_read`). It makes no GX calls.
 
 [Kits and formats](kits-and-formats.md) describes each from a port's side.
 

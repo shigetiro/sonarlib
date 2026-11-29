@@ -5,10 +5,12 @@
 // forms in JUTResFont.cpp (Animal Crossing's decompilation): stage 0 the lerp of color0 and color1 by the texel,
 // stage 1 that times the vertex color, blended by its alpha over the clear. At RGBA6 a channel keeps its top 6 bits,
 // those repeated below (render.h, sl_combiner_output). No GX front end draws here: it is no test's reference.
-// Needs a GPU.
+// Smoothed text (sl_render_set_smooth_text): at 1:1 the same pixels as unsmoothed, as the cubic meets each texel at
+// its center; at twice the size each cell's middle the same, its edges other than unsmoothed. Needs a GPU.
 #include <sonar/fmt/gx/texture.h>
 #include <sonar/kit/jsys/font.h>
 #include <sonar/kit/jsys/j2d.h>
+#include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
@@ -29,7 +31,8 @@ constexpr uint8_t clear[4] = {0x41, 0x82, 0xC3, 0xFF};
 
 class Library {
   public:
-    Library() {
+    // specialized: each shader specialized and made before the draw that asks for it, as smoothed text needs.
+    explicit Library(bool specialized = false) {
         sl_init_desc init{};
         init.app_name = "gpu-jsys-text-test";
         init.log_level = SL_LOG_ERROR;
@@ -39,6 +42,10 @@ class Library {
         desc.sink = SL_RENDER_SINK_GPU;
         desc.width = desc.height = size;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        if (specialized) {
+            REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+            REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        }
     }
     ~Library() { sl_shutdown(); }
     Library(const Library&) = delete;
@@ -63,11 +70,13 @@ uint8_t at(sl_combiner_output output, uint32_t value) {
     return static_cast<uint8_t>(six << 2 | six >> 4);
 }
 
-// A glyph: cell k of the page at (x, y) to (x + 8, y + 8) in the frame, its four corners in the vertex color.
+// A glyph: cell k of the page at (x, y) to (x + 8 * scale, y + 8 * scale) in the frame, its four corners in the
+// vertex color.
 struct Glyph {
     uint32_t cell;
     uint32_t x, y;
     uint8_t color[4];
+    uint32_t scale = 1;
 };
 
 // The kit's object at output, in a port of the whole 64 x 64 frame with the ortho of its box, as J2DOrthoGraph's.
@@ -103,7 +112,8 @@ class Text {
         page.size = page_.size();
         const sl_mat34 identity = sl_mat34_identity();
         for (const Glyph& g : glyphs) {
-            const float x0 = float(g.x), y0 = float(g.y), x1 = float(g.x + cell), y1 = float(g.y + cell);
+            const float x0 = float(g.x), y0 = float(g.y), x1 = float(g.x + cell * g.scale),
+                        y1 = float(g.y + cell * g.scale);
             const float s0 = float(g.cell % 4 * cell) / page_size, t0 = float(g.cell / 4 * cell) / page_size;
             const float s1 = s0 + float{cell} / page_size, t1 = t0 + float{cell} / page_size;
             // drawChar_scale's order: (min x, min y), (max x, min y), (max x, max y), (min x, max y).
@@ -204,5 +214,45 @@ TEST_CASE("gpu jsys text: each glyph's pixels are its cell's level, times 17, un
             std::snprintf(what, sizeof what, "%s cell %u", name_of(output), g.cell);
             CHECK_EQ(wrong_in(what, pixels, g.x, g.y, want), 0u);
         }
+    }
+}
+
+TEST_CASE("gpu jsys text: smoothed, at 1:1 the same pixels; at twice the size the same middles, other edges") {
+    Library library(true);
+    const uint8_t black[4] = {0, 0, 0, 255}, white[4] = {255, 255, 255, 255};
+    // Cells 5, 10 and 15 at 1:1 in a row; then cells 5 and 10 at twice the size, beside each other below.
+    const std::vector<Glyph> small = {
+        {5, 8, 8, {255, 255, 255, 255}}, {10, 16, 8, {255, 255, 255, 255}}, {15, 24, 8, {255, 255, 255, 255}}};
+    const std::vector<Glyph> large = {{5, 8, 24, {255, 255, 255, 255}, 2}, {10, 24, 24, {255, 255, 255, 255}, 2}};
+    for (const sl_combiner_output output : outputs) {
+        Text text(output);
+        REQUIRE_EQ(sl_render_set_smooth_text(0), SL_OK);
+        const std::vector<uint8_t> plain_small = text.draw(black, white, small);
+        const std::vector<uint8_t> plain_large = text.draw(black, white, large);
+        REQUIRE_EQ(sl_render_set_smooth_text(1), SL_OK);
+        const std::vector<uint8_t> smooth_small = text.draw(black, white, small);
+        const std::vector<uint8_t> smooth_large = text.draw(black, white, large);
+        CHECK(smooth_small == plain_small);
+        uint32_t edges = 0;
+        for (const Glyph& g : large) {
+            const uint8_t v = at(output, g.cell * 17);
+            const uint8_t want[4] = {v, v, v, 255};
+            char what[48];
+            std::snprintf(what, sizeof what, "%s cell %u, smoothed", name_of(output), g.cell);
+            // Pixels 3 to 12 of the 16 each way read only their own cell's texels by the cubic, as 1 to 14 do
+            // bilinearly: the 8 by 8 boxes at 3 and at 5 cover them.
+            for (const uint32_t o : {3u, 5u})
+                for (const uint32_t q : {3u, 5u}) {
+                    CHECK_EQ(wrong_in(what, smooth_large, g.x + o, g.y + q, want), 0u);
+                    CHECK_EQ(wrong_in(what, plain_large, g.x + o, g.y + q, want), 0u);
+                }
+            for (uint32_t py = g.y; py < g.y + 2 * cell; ++py)
+                for (uint32_t px = g.x; px < g.x + 2 * cell; ++px) {
+                    const size_t i = (size_t{py} * size + px) * 4;
+                    edges += plain_large[i] != smooth_large[i] ? 1u : 0u;
+                }
+        }
+        std::printf("  %s: %u pixels of the large glyphs smoothed other than unsmoothed\n", name_of(output), edges);
+        CHECK(edges > 0);
     }
 }

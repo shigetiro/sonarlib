@@ -22,7 +22,8 @@
 // clears on the drawn region's pixels, copies and motion vectors read from it, and dynamic resolution's clock
 // lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
 // whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
-// A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown.
+// A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown. Smoothed text
+// changes a text draw's pixels alone, and off draws as before.
 #include <sonar/dev/render.h>
 #include <sonar/endian.h>
 #include <sonar/hash.h>
@@ -6948,4 +6949,110 @@ TEST_CASE("gpu render: the sink's features are the backend's it made, and mark t
     CHECK_EQ(info.unavailable, 0);
     sl_render_shutdown();
     CHECK_EQ(sl_render_get_features(), 0u);
+}
+
+TEST_CASE("gpu render: smoothed text changes only a text draw's pixels, and off draws as before") {
+    // A 4 by 4 page drawn over the whole target, then again as a glyph over its middle half, nearer; each sampled by
+    // a combiner that passes the texel through, both magnified, so a cubic reads other values than the bilinear blend.
+    struct Vertex {
+        float x, y, z;
+        float u, v;
+    };
+    const auto square = [](float x0, float y0, float x1, float y1, float z) {
+        const Vertex v[] = {{x0, y0, z, 0, 1}, {x1, y0, z, 1, 1}, {x1, y1, z, 1, 0},
+                            {x0, y0, z, 0, 1}, {x1, y1, z, 1, 0}, {x0, y1, z, 0, 0}};
+        static const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                         {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 6;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = v;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR_ZERO;
+    s.konst_color = SL_KCSEL_K0;
+    s.konst_alpha = SL_KCSEL_K0_A;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    const sl_combiner_params params{};
+    uint8_t texels[4 * 4 * 4];
+    for (uint32_t k = 0; k < sizeof texels; ++k)
+        texels[k] = static_cast<uint8_t>((k * 97 + 31) % 256);
+
+    // The two draws' pixels and the frame's hash: smoothed text set or not before them, or set and then unset.
+    enum class Smooth { never, on, on_then_off };
+    const auto run = [&](Smooth smooth) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        if (smooth != Smooth::never)
+            REQUIRE_EQ(sl_render_set_smooth_text(1), SL_OK);
+        if (smooth == Smooth::on_then_off)
+            REQUIRE_EQ(sl_render_set_smooth_text(0), SL_OK);
+        const sl_mesh page = square(-1.0f, -1.0f, 1.0f, 1.0f, 0.5f), glyph = square(-0.5f, -0.5f, 0.5f, 0.5f, 0.25f);
+        sl_texture_desc td{};
+        td.width = td.height = 4;
+        td.format = SL_TEXTURE_RGBA8;
+        td.data = texels;
+        const sl_texture texture = sl_texture_create(&td);
+        sl_material_desc material_desc{};
+        material_desc.cull = SL_CULL_NONE;
+        material_desc.combiner = &combiner;
+        const sl_material mat = sl_material_create(&material_desc);
+        REQUIRE((texture.id != 0 && mat.id != 0));
+        sl_texture_binding binding{};
+        binding.texture = texture;
+        binding.sampler.wrap_u = binding.sampler.wrap_v = SL_WRAP_CLAMP;
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc desc = view();
+            const sl_view v = sl_frame_view(frame, &desc);
+            for (const sl_mesh m : {page, glyph}) {
+                sl_draw_desc d{};
+                d.mesh = m;
+                d.material = mat;
+                d.textures = &binding;
+                d.texture_count = 1;
+                d.combiner_params = &params;
+                d.cls = m.id == glyph.id ? SL_DRAW_CLASS_HUD : SL_DRAW_CLASS_WORLD;
+                d.flags = m.id == glyph.id ? SL_DRAW_TEXT : 0u;
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        std::vector<uint8_t> pixels(size_t{size} * size * 4);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        return std::pair{pixels, sl_render_frame_hash()};
+    };
+    const auto [before, before_hash] = run(Smooth::never);
+    const auto [smoothed, smoothed_hash] = run(Smooth::on);
+    const auto [after, after_hash] = run(Smooth::on_then_off);
+    CHECK(after == before);
+    CHECK_EQ(after_hash, before_hash);
+    CHECK_EQ(smoothed_hash, before_hash); // the frame is the same frame
+    uint32_t inside = 0, outside = 0;
+    for (uint32_t y = 0; y < size; ++y)
+        for (uint32_t x = 0; x < size; ++x) {
+            const size_t at = (size_t{y} * size + x) * 4;
+            const bool differ = std::memcmp(&before[at], &smoothed[at], 4) != 0;
+            const bool in_glyph = x >= size / 4 && x < size * 3 / 4 && y >= size / 4 && y < size * 3 / 4;
+            (in_glyph ? inside : outside) += differ ? 1u : 0u;
+        }
+    std::printf("  smoothed: %u of the glyph's %u pixels changed, %u outside it\n", inside, size * size / 4, outside);
+    CHECK(inside > 0);
+    CHECK_EQ(outside, 0u);
 }

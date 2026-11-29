@@ -155,6 +155,7 @@ class WindowSystem {
         uint32_t samples;         // sonar.video.msaa, read by its chosen name: 1, 2, 4 or 8 samples a pixel
         bool specialized_shaders; // sonar.video.specialized_shaders
         bool exact_materials;     // sonar.video.exact_materials
+        bool smooth_text;         // sonar.video.smooth_text
         bool texture_packs;       // sonar.video.texture_packs
         bool mipmaps;             // sonar.video.mipmaps
         uint32_t anisotropy;      // sonar.video.anisotropy, read by its chosen name: 0 off, or 2, 4, 8 or 16 samples
@@ -377,6 +378,7 @@ class WindowSystem {
     uint32_t samples_ = 1;                // sonar.video.msaa, as Followed has it
     bool specialized_shaders_ = true;     // sonar.video.specialized_shaders
     bool exact_materials_ = false;        // sonar.video.exact_materials
+    bool smooth_text_ = false;            // sonar.video.smooth_text
     bool texture_packs_ = false;          // sonar.video.texture_packs
     bool mipmaps_ = false;                // sonar.video.mipmaps
     uint32_t anisotropy_ = 0;             // sonar.video.anisotropy, as Followed has it

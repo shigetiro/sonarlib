@@ -97,6 +97,10 @@ struct ShaderVariant {
     // the maps at texture slot 8, after the material's 8, shadow it, its cascades in fragment uniform slot 0
     // (shadows.hpp, ShadowUniforms). 0: none.
     uint8_t shadows;
+    // A text draw's (SL_DRAW_TEXT, sonar.video.smooth_text): each direct lookup sampled by a Catmull-Rom cubic over
+    // the 4 by 4 texels around it, sixteen reads at level 0 at the texels' centers clamped to the texture, in place of
+    // the sampler's one read. Indirect lookups are read as before.
+    bool smooth_text;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 
@@ -114,8 +118,9 @@ struct LoweredShaders {
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned (2 where weighted), blended, points, gradients and floats, then
-// cover where it is not cover_none, or where lighting, made_normals, caster or shadows is not 0, and then lighting and
-// made_normals where one of the four is not 0, and then caster and shadows where one of those is not 0.
+// cover where it is not cover_none, or where lighting, made_normals, caster, shadows or smooth_text is not 0, and then
+// lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows or
+// smooth_text is not 0, and then smooth_text where it is 1.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

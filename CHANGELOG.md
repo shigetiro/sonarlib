@@ -194,6 +194,11 @@ change is listed with what callers have to do.
   color.
 - `SL_DRAW_TEXT`, a draw flag for a font's glyphs, which core passes to the sinks as given. `kits/jsys`'s glyph runs
   and `kits/ninja`'s text marks set it.
+- `sonar.video.smooth_text`, off by default, and `sl_render_set_smooth_text` in `sonar/dev/render.h`: the GPU sink's
+  native shaders read a text draw's (`SL_DRAW_TEXT`) direct lookups by a Catmull-Rom cubic of the 4 by 4 texels
+  around each, sixteen reads at level 0, in place of the console's bilinear read. A draw whose first texture a pack's
+  replacement stands in for is read as before, and so is every draw the general shader draws. Off, every pipeline
+  key, module and listed pipeline is as before.
 
 ### Changed
 

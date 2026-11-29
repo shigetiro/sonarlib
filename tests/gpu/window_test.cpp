@@ -5,9 +5,9 @@
 // and sharpening (sl_render_set_post), the overlay drawn over the letterboxed frame, each frame presented as it was
 // rendered with interpolation off, a game thread's frames that copy running their copies while the window presents a
 // third of them, the main target following the window bound to the settings: its aspect, its render scale, the post
-// chain, supersampling and specialized shaders, and a draw scale below the render scale shown where the whole target
-// is, through the blit and the post chain, with dynamic resolution following the bound window's setting, and a
-// window not bound timed once a present, and a followed window's target at its box: presented pixel for pixel,
+// chain, supersampling, specialized shaders and smoothed text, and a draw scale below the render scale shown where the
+// whole target is, through the blit and the post chain, with dynamic resolution following the bound window's setting,
+// and a window not bound timed once a present, and a followed window's target at its box: presented pixel for pixel,
 // supersampled, copied, at a draw scale below its ceiling, resized, and held at the whole scale for the goldens
 // library; and a present's main pass drawn straight into the bound window's image and its first clear as the pass's
 // load op, against the pass drawn through the main target, byte for byte. Needs a GPU, and for dynamic
@@ -1909,6 +1909,84 @@ TEST_CASE("gpu window: exact materials follow the setting") {
     CHECK_EQ(pass(other), 1u);
     CHECK(Pixels(other, width, height) == steps);
     CHECK_EQ(made(), 2u);
+}
+
+TEST_CASE("gpu window: smoothed text follows the setting, for text draws alone") {
+    constexpr uint32_t width = 96, height = 72;
+    Library lib;
+    Library::start_render();
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting setting = sl_settings_find("sonar.video.smooth_text");
+    REQUIRE(setting.id != 0);
+    CHECK_EQ(sl_settings_get_bool(setting), 0);
+
+    // One stage of konst white over the left half, drawn as text and not.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_1;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    const sl_material classic = sl_material_create(&material);
+    REQUIRE(classic.id != 0);
+    const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f);
+    const sl_view_desc main = view({0.05f, 0.1f, 0.3f, 1.0f});
+    // A port's loop, once, with the draw marked as text or not.
+    const auto pass = [&](bool text) {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_draw_desc d{};
+        d.mesh = left;
+        d.material = classic;
+        d.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        d.flags = text ? SL_DRAW_TEXT : 0u;
+        REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &main), &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    const auto made = [] {
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.pipelines_specialized;
+    };
+
+    // Off, text asks for the pipeline every draw of the material does.
+    pass(false);
+    pass(false);
+    const Pixels plain(window, width, height);
+    CHECK_PIXEL(plain, 20, 36, 255, 255, 255, 255);
+    CHECK_EQ(made(), 1u);
+    pass(true);
+    CHECK_EQ(made(), 1u);
+    // While it follows the window the sink refuses the call.
+    CHECK_EQ(sl_render_set_smooth_text(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_smooth_text(1), SL_ERROR_BUSY);
+    // On, the text draw asks for a pipeline of its own, the other draw still for the first. This stage reads no
+    // texture, so the pictures are the same.
+    REQUIRE_EQ(sl_settings_set_bool(setting, 1), SL_OK);
+    pass(false);
+    CHECK_EQ(made(), 1u);
+    pass(true);
+    pass(true);
+    CHECK_EQ(made(), 2u);
+    CHECK(Pixels(window, width, height) == plain);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    pass(true);
+    CHECK_EQ(made(), 2u);
+    CHECK(Pixels(window, width, height) == plain);
 }
 
 TEST_CASE("gpu window: supersampling multiplies the window's scale and averages down") {

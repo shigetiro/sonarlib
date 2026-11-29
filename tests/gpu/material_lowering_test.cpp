@@ -7,6 +7,7 @@
 // byte for byte. In floats, cells that fit are drawn natively in floats against GX's steps: each channel within a bound
 // each case states, and the alpha test's pixels the same where the alpha is a step or more from its reference. With
 // shadows, a floor under a caster: its shadowed pixels lit by the ambient alone, the rest as drawn without shadows.
+// Smoothed text: a page drawn as text against the cubic worked on the CPU, each channel within 1.
 // Registered again on Linux as gpu_material_lowering_lavapipe, which fails unless the device is llvmpipe.
 // Needs a GPU the sdlgpu backend can use; without one every case fails rather than skips.
 #include "render/classes.hpp"
@@ -2145,6 +2146,186 @@ TEST_CASE("material lowering: a shadow by numbers") {
             CHECK(r.brightest_deep <= 20);
         // Its frame without shadows differs from it: the shadow is drawn.
         CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
+    }
+}
+
+// ---- Smoothed text --------------------------------------------------------------------------------------------------
+
+// The page smoothed text is read from, 8 by 8 texels, drawn over a 64 by 64 target, so that each texel covers 8 by 8
+// pixels whose centers are at 1/16, 3/16 and so on to 15/16 of a texel.
+constexpr uint32_t text_page = 8, text_target = 64;
+
+std::vector<uint8_t> text_page_texels() {
+    Rng rng{0x5E7A};
+    std::vector<uint8_t> texels(size_t{text_page} * text_page * 4);
+    for (uint8_t& t : texels)
+        t = rng.byte(256);
+    return texels;
+}
+
+// The page drawn over the target by a combiner that passes its texel through, in GX's steps or in floats, the draw
+// marked as text or not, with smoothed text on or off: the target's RGBA8 rows.
+std::vector<uint8_t> draw_text_page(bool floats, bool text, bool smooth) {
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = text_target;
+    desc.height = text_target;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_exact_materials(floats ? 0 : 1), SL_OK);
+    REQUIRE_EQ(sl_render_set_smooth_text(smooth ? 1 : 0), SL_OK);
+
+    struct PageVertex {
+        float position[3];
+        float uv[2];
+    };
+    const PageVertex vertices[4] = {
+        {{-1, 1, 0}, {0, 0}}, {{1, 1, 0}, {1, 0}}, {{1, -1, 0}, {1, 1}}, {{-1, -1, 0}, {0, 1}}};
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = sizeof(PageVertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = vertices;
+    md.indices = indices;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    const std::vector<uint8_t> texels = text_page_texels();
+    sl_texture_desc td{};
+    td.width = text_page;
+    td.height = text_page;
+    td.format = SL_TEXTURE_RGBA8;
+    td.data = texels.data();
+    const sl_texture page = sl_texture_create(&td);
+    REQUIRE(page.id != 0);
+
+    // The stage's texel through, color and alpha, from the mesh's coordinates as they are.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.texture = 0;
+    stage.texcoord = 0;
+    stage.channel = SL_COLOR_ZERO;
+    sl_material_desc material_desc{};
+    material_desc.cull = SL_CULL_NONE;
+    material_desc.combiner = &combiner;
+    const sl_material material = sl_material_create(&material_desc);
+    REQUIRE(material.id != 0);
+    sl_combiner_params params{};
+
+    sl_view_desc vd{};
+    vd.camera.view = sl_mat34_identity();
+    vd.camera.projection = sl_mat44_identity();
+    vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    vd.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+    vd.clear_depth = 1.0f;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view view = sl_frame_view(frame, &vd);
+        REQUIRE(view.id != 0);
+        const sl_mat34 still = sl_mat34_identity();
+        const sl_xform xf = sl_xform_set(frame, 1, &still, 0);
+        REQUIRE(xf.id != 0);
+        sl_texture_binding binding{};
+        binding.texture = page;
+        binding.sampler.wrap_u = SL_WRAP_CLAMP;
+        binding.sampler.wrap_v = SL_WRAP_CLAMP;
+        sl_draw_desc d{};
+        d.mesh = mesh;
+        d.material = material;
+        d.xforms = &xf;
+        d.xform_count = 1;
+        d.color = {1, 1, 1, 1};
+        d.cls = SL_DRAW_CLASS_HUD;
+        d.flags = text ? SL_DRAW_TEXT : 0u;
+        d.textures = &binding;
+        d.texture_count = 1;
+        d.combiner_params = &params;
+        REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    }
+    std::vector<uint8_t> pixels(size_t{text_target} * text_target * 4);
+    REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+    return pixels;
+}
+
+// The cubic's weights at f, 0 to 1, from the texel before the sample's to the second after it.
+std::array<double, 4> cubic_weights(double f) {
+    return {f * (-0.5 + f * (1.0 - 0.5 * f)), 1.0 + f * f * (-2.5 + 1.5 * f), f * (0.5 + f * (2.0 - 1.5 * f)),
+            f * f * (-0.5 + 0.5 * f)};
+}
+
+TEST_CASE("material lowering: smoothed text by numbers") {
+    // Each pixel of the page drawn as text, smoothed, within 1 of the cubic worked on the CPU: the sixteen texels
+    // about the sample, each clamped to the page, by the weights at its offsets within its texel, then clamped to 0
+    // to 255. Unsmoothed, or smoothed but not text, the draw is the same as before.
+    const std::vector<uint8_t> texels = text_page_texels();
+    const auto texel = [&](int x, int y, size_t k) {
+        x = std::clamp(x, 0, int{text_page} - 1);
+        y = std::clamp(y, 0, int{text_page} - 1);
+        return static_cast<double>(texels[(size_t(y) * text_page + size_t(x)) * 4 + k]);
+    };
+    for (const bool floats : {false, true}) {
+        const std::vector<uint8_t> smoothed = draw_text_page(floats, true, true);
+        const std::vector<uint8_t> plain = draw_text_page(floats, true, false);
+        CHECK(draw_text_page(floats, false, true) == plain);
+        CHECK(draw_text_page(floats, false, false) == plain);
+        uint32_t off = 0, differ_plain = 0;
+        int worst = 0;
+        for (uint32_t py = 0; py < text_target; ++py)
+            for (uint32_t px = 0; px < text_target; ++px) {
+                const double sx = (px + 0.5) / text_target * text_page - 0.5,
+                             sy = (py + 0.5) / text_target * text_page - 0.5;
+                const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+                const std::array<double, 4> wx = cubic_weights(sx - ix), wy = cubic_weights(sy - iy);
+                const uint8_t* got = &smoothed[(size_t{py} * text_target + px) * 4];
+                int differ = 0;
+                std::array<int, 4> want{};
+                for (size_t k = 0; k < 4; ++k) {
+                    double sum = 0.0;
+                    for (int y = 0; y < 4; ++y)
+                        for (int x = 0; x < 4; ++x)
+                            sum += texel(ix - 1 + x, iy - 1 + y, k) * wx[size_t(x)] * wy[size_t(y)];
+                    want[k] = static_cast<int>(std::lround(std::clamp(sum, 0.0, 255.0)));
+                    differ = std::max(differ, std::abs(int{got[k]} - want[k]));
+                }
+                if (differ > 1 && off++ < 4)
+                    std::printf("  %s pixel (%u, %u): %u %u %u %u, by the cubic %d %d %d %d\n",
+                                floats ? "floats" : "GX's steps", px, py, got[0], got[1], got[2], got[3], want[0],
+                                want[1], want[2], want[3]);
+                worst = std::max(worst, differ);
+                differ_plain += std::memcmp(got, &plain[(size_t{py} * text_target + px) * 4], 4) != 0;
+            }
+        std::printf("  %s: the worst %d from the cubic, %u of %u pixels not as unsmoothed\n",
+                    floats ? "floats" : "GX's steps", worst, differ_plain, text_target * text_target);
+        CHECK_EQ(off, 0u);
+        CHECK(differ_plain > 0);
     }
 }
 

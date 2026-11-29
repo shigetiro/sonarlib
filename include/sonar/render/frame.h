@@ -231,7 +231,8 @@ typedef enum sl_draw_class {
 #define SL_DRAW_GIVES_LIGHT 0x40u
 /** The draw is text: a font's glyphs, sampled from a page of them at the size the font was drawn for. A kit states it
     where its middleware draws a font. Core passes it to the sinks as given and classes nothing by it, and a rule file
-    neither adds nor removes it. No sink reads it yet. */
+    neither adds nor removes it. The GPU sink smooths such a draw's glyphs while sl_render_set_smooth_text asks
+    (sonar/dev/render.h, sonar.video.smooth_text). */
 #define SL_DRAW_TEXT 0x80u
 /** @} */
 

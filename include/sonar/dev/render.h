@@ -391,6 +391,18 @@ SL_DEV_API sl_result sl_render_read_motion(void* out, size_t capacity, uint32_t 
    SL_ERROR_IO when the wait fails; gpu_ns is 0 after any error. Main thread. */
 SL_DEV_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
 
+/* Whether text draws (SL_DRAW_TEXT, frame.h) are smoothed, on or off; off at sl_render_init. On, a text draw that the
+   specialized shaders draw (sl_render_set_specialized_shaders) reads each of its direct lookups by a Catmull-Rom cubic
+   of the 4 by 4 texels around it, sixteen reads at level 0 at the texels' centers clamped to the texture, in place of
+   the console's bilinear read: glyphs drawn larger than their page keep sharper edges. An indirect lookup is read as
+   before, and so is a draw whose first texture a pack's replacement stands in for (sl_render_set_texture_packs), as
+   its page is not the game's. It costs the GPU sixteen reads for one on text draws alone. A change draws by the
+   general shader, unsmoothed, until the other choice's pipelines are made. Off, no pipeline changes. Where the device
+   takes no native shader the call succeeds and changes nothing. SL_ERROR_BUSY while the target follows a window,
+   whose sonar.video.smooth_text sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_smooth_text(int on);
+
 SL_EXTERN_C_END
 
 #endif

@@ -126,6 +126,7 @@ constexpr const char* supersampling = "sonar.video.supersampling";
 constexpr const char* msaa = "sonar.video.msaa";
 constexpr const char* specialized_shaders = "sonar.video.specialized_shaders";
 constexpr const char* exact_materials = "sonar.video.exact_materials";
+constexpr const char* smooth_text = "sonar.video.smooth_text";
 constexpr const char* texture_packs = "sonar.video.texture_packs";
 constexpr const char* mipmaps = "sonar.video.mipmaps";
 constexpr const char* anisotropy = "sonar.video.anisotropy";
@@ -486,6 +487,17 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             register_bool(video_key::exact_materials, "Exact materials",
                           "Computes each material's colors in the GameCube's 8-bit steps, as the original does; off "
                           "computes them in floats, which costs the GPU less and differs by a level or two",
+                          false, {.cost = cost_light});
+        if (result != SL_OK)
+            return result;
+    }
+    // Sixteen texture reads for each one a text draw makes, and on text draws alone.
+    if (!sl_settings_find(video_key::smooth_text).id) {
+        const sl_result result =
+            register_bool(video_key::smooth_text, "Smooth text",
+                          "Draws the game's text from a smooth curve through its font's pixels, where the original "
+                          "blends the nearest four: sharper letters at high resolutions; reads sixteen pixels for each "
+                          "one, on text alone",
                           false, {.cost = cost_light});
         if (result != SL_OK)
             return result;
@@ -1476,6 +1488,7 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::msaa)) ||
              same(setting, sl_settings_find(video_key::specialized_shaders)) ||
              same(setting, sl_settings_find(video_key::exact_materials)) ||
+             same(setting, sl_settings_find(video_key::smooth_text)) ||
              same(setting, sl_settings_find(video_key::texture_packs)) ||
              same(setting, sl_settings_find(video_key::mipmaps)) ||
              same(setting, sl_settings_find(video_key::anisotropy)) ||
@@ -1635,6 +1648,8 @@ void WindowSystem::apply_video_picture() {
     specialized_shaders_ = !specialized.id || sl_settings_get_bool(specialized) != 0;
     const sl_setting exact = sl_settings_find(video_key::exact_materials);
     exact_materials_ = exact.id && sl_settings_get_bool(exact) != 0;
+    const sl_setting smooth = sl_settings_find(video_key::smooth_text);
+    smooth_text_ = smooth.id && sl_settings_get_bool(smooth) != 0;
     const sl_setting packs = sl_settings_find(video_key::texture_packs);
     texture_packs_ = packs.id && sl_settings_get_bool(packs) != 0;
     const sl_setting mipmaps = sl_settings_find(video_key::mipmaps);
@@ -1731,6 +1746,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.samples = samples_;
         followed_.specialized_shaders = specialized_shaders_;
         followed_.exact_materials = exact_materials_;
+        followed_.smooth_text = smooth_text_;
         followed_.texture_packs = texture_packs_;
         followed_.mipmaps = mipmaps_;
         followed_.anisotropy = anisotropy_;

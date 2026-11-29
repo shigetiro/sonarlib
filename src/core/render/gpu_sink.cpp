@@ -109,14 +109,16 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 // combiner, and the material's state.
 // A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
 // bias passes ±2 (own_pipeline()), its material is drawn in floats, not GX's exact steps (ShaderVariant::floats), and
-// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them. A
+// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them, and its
+// direct lookups are read by a cubic, as a text draw's are with smooth text on (ShaderVariant::smooth_text). A
 // general key has none. A specialized key lit at each pixel by made normals has made_normal for its normal_format.
 constexpr uint8_t combiner_gradients = 0x80;
 constexpr uint8_t combiner_floats = 0x40;
 constexpr uint8_t combiner_pixel_lit = 0x20;
 constexpr uint8_t combiner_added_lights = 0x10; // with combiner_pixel_lit
+constexpr uint8_t combiner_smooth_text = 0x08;
 constexpr uint8_t combiner_variant_bits =
-    combiner_gradients | combiner_floats | combiner_pixel_lit | combiner_added_lights;
+    combiner_gradients | combiner_floats | combiner_pixel_lit | combiner_added_lights | combiner_smooth_text;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -1723,6 +1725,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         use_floats(!on && !exact_held_);
         return SL_OK;
     }
+    sl_result set_smooth_text(bool on) override {
+        if (following())
+            return SL_ERROR_BUSY;
+        use_smooth_text(on);
+        return SL_OK;
+    }
     sl_result set_shader_wait(bool on) override {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
@@ -1915,13 +1923,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_made_normals = 1u << 19;
     static constexpr uint32_t own_added_lights = 1u << 20;
     static constexpr uint32_t own_shadows_shift = 21, own_shadows = 3u << own_shadows_shift;
+    static constexpr uint32_t own_smooth_text = 1u << 23;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
     // normals are made, for a mesh made without a normal that was given them. A draw that receives the added lights
     // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its material lights
     // no channel. One that receives shadows (receives_shadows) has their level in own_shadows, and is lit at each
-    // pixel as the game's lights are.
+    // pixel as the game's lights are. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
+    // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
                           bool receives = false, uint32_t shadows = 0) const {
         if (!specialized_ || material.specialization == 0)
@@ -1937,10 +1947,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                 own |= own_made_normals;
         }
         own |= shadows << own_shadows_shift;
+        if (smooth_text_ && (d.flags & SL_DRAW_TEXT) && !first_texture_replaced(d))
+            own |= own_smooth_text;
         for (uint32_t t = 0; t < d.texture_count; ++t)
             if (std::fabs(texture_bias(d.textures[t].sampler.lod_bias)) > implicit_bias_limit)
                 return own | own_gradients;
         return own;
+    }
+    // Whether a pack's replacement stands in for the draw's first texture in a draw prepared now. Any thread.
+    bool first_texture_replaced(const sl_draw_desc& d) const {
+        if (!any_stand_in_.load(std::memory_order_acquire) || d.texture_count == 0 || !d.textures[0].texture.id)
+            return false;
+        const uint32_t kind = stand_in(textures_[handle_index(d.textures[0].texture.id)]);
+        return kind == stand_in_pack || kind == stand_in_pack_levels;
     }
     // A texture's bias as its draws apply it: the game's, with the texture detail's added (set_texture_detail).
     float texture_bias(float game) const { return detail_bias(game, detail_.lod_bias); }
@@ -1994,14 +2013,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                 anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
     }
     // A caster's key: its pass's general key drawn opaquely into the maps, and the draw's own pipeline unlit by pixels,
-    // as its alpha test reads the channels the vertices light.
+    // as its alpha test reads the channels the vertices light, and its textures read as the game reads them.
     static PipelineKey caster_key(PipelineKey key, uint32_t own) {
         key.target = shadow_target;
         key.blend = SL_BLEND_OPAQUE;
         key.equation = {};
         key.writes = 0;
         key.depth = 0;
-        return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows));
+        return specialized_key(
+            key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows | own_smooth_text));
     }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
@@ -2015,6 +2035,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.combiner |= combiner_pixel_lit;
         if (own & own_added_lights)
             key.combiner |= combiner_added_lights;
+        if (own & own_smooth_text)
+            key.combiner |= combiner_smooth_text;
         if (own & own_made_normals) {
             key.normal_format = made_normal;
             key.normal_offset = 0;
@@ -2105,6 +2127,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void use_floats(bool on);
     // As use_floats, for lighting_; and whether meshes made from now are given normals (make_normals_).
     void use_lighting(uint32_t flags);
+    // As use_floats, for smooth_text_.
+    void use_smooth_text(bool on);
     // Turns shadows to a level (sl_shadows), with their maps; off where the device takes no native shader or the
     // maps cannot be made. Main thread.
     void use_shadows(uint32_t level);
@@ -3111,6 +3135,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t lighting_asked_ = 0;
     bool lighting_held_off_ = false;
     std::atomic<bool> make_normals_{false};
+    // Whether text draws are smoothed where specialized shaders draw them (own_smooth_text), kept as specialized_ is,
+    // from sl_render_set_smooth_text and the window.
+    bool smooth_text_ = false;
     // The added lights: those the last present placed, or the frame last drawn unpresented, and the buffer their bins
     // go to, which the receivers' fragment programs read at storage slot 1. Main thread. The buffer is made as the
     // lights turn on and kept while they are: a present whose lights cannot be written gives each view the empty
@@ -4539,6 +4566,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
     v.shadows = key.shadows;
+    v.smooth_text = (key.combiner & combiner_smooth_text) != 0;
     return v;
 }
 
@@ -4652,6 +4680,18 @@ void GpuSink::use_floats(bool on) {
     {
         const std::lock_guard<ChangeLock> lock(change_lock_);
         floats_ = on;
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
+    ++pair_generation_;
+}
+
+void GpuSink::use_smooth_text(bool on) {
+    if (!special_ready_ || on == smooth_text_)
+        return;
+    {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        smooth_text_ = on;
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
@@ -7111,6 +7151,7 @@ void GpuSink::fit_target() {
         // And whether draws take specialized shaders, from this present.
         use_specialized(window.specialized_shaders);
         use_floats(!window.exact_materials && !exact_held_);
+        use_smooth_text(window.smooth_text);
         use_lighting(lighting_held_off_ ? 0u : window.lighting);
         use_shadows(lighting_held_off_ ? 0u : static_cast<uint32_t>(window.shadows));
     }

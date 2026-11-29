@@ -48,7 +48,7 @@ are marked unavailable (`sl_settings_set_available`). The overlay shows them dis
 
 | Settings | Unavailable when |
 |---|---|
-| `specialized_shaders`, `exact_materials`, `pixel_lighting`, `made_normals`, `added_lights` | The backend or device cannot run native shaders (SPIR-V). |
+| `specialized_shaders`, `exact_materials`, `smooth_text`, `pixel_lighting`, `made_normals`, `added_lights` | The backend or device cannot run native shaders (SPIR-V). |
 | `shadows` | The device has no native shaders or cannot draw shadow maps. |
 | `msaa` | The device draws one sample a pixel. |
 | `antialiasing`, `upscale`, `sharpen`, `sharpness` | The backend cannot run the post chain. |
@@ -179,6 +179,7 @@ the chain the bound window's settings give.
 | `sonar.video.mipmaps` | Generated mipmaps | on, off | off | free |
 | `sonar.video.anisotropy` | Anisotropic filtering | `off`, `2x`, `4x`, `8x`, `16x` | `off` | free |
 | `sonar.video.lod_bias` | LOD bias | -200 to 200 hundredths of a level | 0 | free |
+| `sonar.video.smooth_text` | Smooth text | on, off | off | light |
 
 - `sonar.video.specialized_shaders` draws each GX material with shaders of its own, which do that material's work
   alone, compiled in the background. Off draws every material with one general shader, which runs the material's
@@ -201,6 +202,12 @@ the chain the bound window's settings give.
   on surfaces seen at a slant.
 - `sonar.video.lod_bias` is added to each texture's own LOD bias, in hundredths of a level: below 0 sharper, above 0
   softer.
+- `sonar.video.smooth_text` draws text, the draws a kit marks `SL_DRAW_TEXT`, from a Catmull-Rom cubic of the 4 by 4
+  texels around each read of its font's page, where the console blends the nearest four: glyphs drawn larger than
+  their page keep sharper edges. Only the native shaders smooth it, so a text draw is drawn as before by the general
+  shader, while its own pipeline is made, and where a texture pack's replacement stands in for its page. A material's
+  indirect lookups are read as before. Its cost is sixteen texture reads for each one, on text draws alone; the band
+  is an estimate, not measured.
 
 ## Effects and lighting
 

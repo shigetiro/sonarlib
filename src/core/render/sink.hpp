@@ -443,6 +443,11 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_set_smooth_text, applied at once.
+    virtual sl_result set_smooth_text(bool on) {
+        (void)on;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Main thread: sl_render_set_lighting's flags, valid ones (render.h), applied at once.
     virtual sl_result set_lighting(uint32_t flags) {
         (void)flags;

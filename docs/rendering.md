@@ -401,6 +401,12 @@ A port must not rely on it. It draws the same picture as the native shaders in G
 general shader draws (the Exact tier); off, floats from 0 to 1 (the Presentation tier). With no window bound the module
 starts in GX's steps.
 
+`sonar.video.smooth_text`, off by default, gives a text draw (`SL_DRAW_TEXT`) native shaders of its own whose direct
+lookups read a Catmull-Rom cubic of the 4 by 4 texels around each coordinate, sixteen reads at level 0 at the texels'
+centers clamped to the texture, weighted and clamped as a texel is; in GX's steps the sum is rounded to 8 bits as a
+texel is. The sink asks for them only while specialized shaders are on and no pack's replacement stands in for the
+draw's first texture. Off, no key, pipeline or module changes.
+
 The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slpc` in the user cache folder
 (`sl_render_desc.pipeline_cache`), and makes the listed ones again at the next start, the native ones in the
 background, so later runs draw with native shaders from their first frames.
@@ -719,8 +725,8 @@ texels for the first frames after it is made.
 
 All three run through SDL_GPU. The native shaders are SPIR-V that the library writes itself, and it has no writer for
 DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back to the general shader
-([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders` and `exact_materials` change
-nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
+([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders`, `exact_materials` and
+`smooth_text` change nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
 driver but tested only on Vulkan. [Building and packaging](building.md) describes the shader build.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests; it is outside the

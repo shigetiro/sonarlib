@@ -333,6 +333,7 @@ and followed, these return `SL_ERROR_BUSY` ([Hosts without a window](video-setti
 |---|---|
 | `sl_render_set_specialized_shaders` | `sonar.video.specialized_shaders` |
 | `sl_render_set_exact_materials` | `sonar.video.exact_materials` |
+| `sl_render_set_smooth_text` | `sonar.video.smooth_text` |
 | `sl_render_set_samples` | `sonar.video.msaa` |
 | `sl_render_set_scale` | `sonar.video.render_scale`, `sonar.video.supersampling` |
 | `sl_render_set_dynamic_resolution` | `sonar.video.dynamic_resolution` |

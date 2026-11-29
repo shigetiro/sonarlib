@@ -137,6 +137,7 @@ constexpr const char* native_note = "Needs native shaders, which this GPU backen
 constexpr FeatureSetting feature_settings[] = {
     {"sonar.video.specialized_shaders", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.exact_materials", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
+    {"sonar.video.smooth_text", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.pixel_lighting", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.made_normals", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.added_lights", SL_RENDER_FEATURE_ADDED_LIGHTS, native_note},
@@ -613,6 +614,11 @@ sl_result sl_render_set_specialized_shaders(int on) {
 sl_result sl_render_set_exact_materials(int on) {
     Use r;
     return r ? r->set_exact_materials(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_smooth_text(int on) {
+    Use r;
+    return r ? r->set_smooth_text(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_lighting(uint32_t flags) {

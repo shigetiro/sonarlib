@@ -237,6 +237,9 @@ class Graph {
     Value sample_grad(uint32_t slot, Value at, Value dx, Value dy) {
         return make(Op::sample_grad, of(f32, 4), {at, dx, dy}, std::span<const uint32_t>(&slot, 1));
     }
+    Value sample_level(uint32_t slot, Value at, Value level) {
+        return make(Op::sample_level, of(f32, 4), {at, level}, std::span<const uint32_t>(&slot, 1));
+    }
     // The shadow texture at slot, which finish declares after the textures below it.
     Value sample_compare(uint32_t slot, Value at, Value reference) {
         return make(Op::sample_compare, of(f32), {at, reference}, std::span<const uint32_t>(&slot, 1));
@@ -1325,6 +1328,10 @@ class FragmentLowering {
     Value sample_fixed(uint32_t map, Value coord, Value dx, Value dy);
     Value fixed_at(uint32_t map, Value coord);
     Value fixed_texel(uint32_t map, Value sample);
+    // A direct lookup's sample under smooth_text: the Catmull-Rom cubic of the 4 by 4 texels around p, the coordinate
+    // in texels less half a texel, read at level 0 at the texels' centers clamped to the texture. Neither swizzled nor
+    // clamped, as a sample.
+    Value smooth_sample(uint32_t map, Value p);
     // A sample swizzled as its texture's format reads it, 0 to 1.
     Value texel(uint32_t map, Value sample);
     Value rgb(Value v) { return g_.construct({g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)}); }
@@ -1444,6 +1451,38 @@ Value FragmentLowering::sample_fixed(uint32_t map, Value coord) {
 Value FragmentLowering::sample_fixed(uint32_t map, Value coord, Value dx, Value dy) {
     const Value scale = g_.exp2(fword(8 + map));
     return fixed_texel(map, g_.sample_grad(map, fixed_at(map, coord), g_.mul(dx, scale), g_.mul(dy, scale)));
+}
+
+Value FragmentLowering::smooth_sample(uint32_t map, Value p) {
+    const Value dims = g_.cast(texture_dims(map), i32);
+    const Value size = g_.to(dims, f32), last = g_.sub(dims, g_.ci(1));
+    // floor(p) as int(max(p, -1) + 1) - 1, as the conversion truncates. f is taken from the same max, so it stays in
+    // 0 to 1: below -1 every tap is the first texel, as it is for floor.
+    const Value at = g_.max(p, g_.cf(-1.0f));
+    const Value i = g_.sub(g_.to(g_.add(at, g_.cf(1.0f)), i32), g_.ci(1));
+    const Value f = g_.sub(at, g_.to(i, f32));
+    std::array<std::array<Value, 4>, 2> weights{}, centers{};
+    for (uint32_t k = 0; k < 2; ++k) {
+        const Value t = g_.extract(f, k), t2 = g_.mul(t, t);
+        weights[k][0] = g_.mul(t, g_.add(g_.cf(-0.5f), g_.mul(t, g_.sub(g_.cf(1.0f), g_.mul(g_.cf(0.5f), t)))));
+        weights[k][1] = g_.add(g_.cf(1.0f), g_.mul(t2, g_.add(g_.cf(-2.5f), g_.mul(g_.cf(1.5f), t))));
+        weights[k][2] = g_.mul(t, g_.add(g_.cf(0.5f), g_.mul(t, g_.sub(g_.cf(2.0f), g_.mul(g_.cf(1.5f), t)))));
+        weights[k][3] = g_.mul(t2, g_.add(g_.cf(-0.5f), g_.mul(g_.cf(0.5f), t)));
+        const Value base = g_.extract(i, k), end = g_.extract(last, k), extent = g_.extract(size, k);
+        for (uint32_t n = 0; n < 4; ++n) {
+            const Value index = g_.clamp(g_.add(base, g_.ci(static_cast<int32_t>(n) - 1)), g_.ci(0), end);
+            centers[k][n] = g_.div(g_.add(g_.to(index, f32), g_.cf(0.5f)), extent);
+        }
+    }
+    Value sum{};
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 4; ++x) {
+            const Value tap = g_.sample_level(map, g_.construct({centers[0][x], centers[1][y]}), g_.cf(0.0f));
+            const Value part = g_.mul(tap, g_.mul(weights[0][x], weights[1][y]));
+            sum = x == 0 && y == 0 ? part : g_.add(sum, part);
+        }
+    }
+    return sum;
 }
 
 Value FragmentLowering::texel(uint32_t map, Value s) {
@@ -1719,7 +1758,10 @@ void FragmentLowering::run() {
             // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A moved
             // one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to, samples
             // at its coordinate's level before the move, as does every read in a draw whose bias passes the guard.
-            if (variant_.gradients || moved) {
+            if (variant_.smooth_text) {
+                const Value p = g_.sub(g_.div(g_.to(tevcoord, f32), g_.cf(128.0f)), g_.cf(0.5f));
+                last_texel = fixed_texel(map, smooth_sample(map, p));
+            } else if (variant_.gradients || moved) {
                 const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
                 last_texel = sample_fixed(map, tevcoord, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
             } else {
@@ -2001,7 +2043,10 @@ void FragmentLowering::run_floats() {
             const Value at = g_.mul(coords(coord), scale);
             const Value bias = fword(8 + map);
             Value s;
-            if (variant_.gradients) {
+            if (variant_.smooth_text) {
+                const Value p = g_.sub(g_.mul(at, g_.to(texture_dims(map), f32)), g_.cf(0.5f));
+                s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
+            } else if (variant_.gradients) {
                 const Value b = g_.exp2(bias);
                 s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
             } else {
@@ -3010,7 +3055,11 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
         unsigned{variant.particles}, variant.skinned ? (variant.weighted ? 2u : 1u) : 0u, unsigned{variant.blended},
         unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.caster || variant.shadows != 0) {
+    if (variant.smooth_text) {
+        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x 1", unsigned{variant.cover},
+                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
+                      unsigned{variant.shadows});
+    } else if (variant.caster || variant.shadows != 0) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x", unsigned{variant.cover},
                       unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
                       unsigned{variant.shadows});
@@ -3057,10 +3106,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
-    // then the caster and the shadows, when either is not 0.
-    uint32_t extra[5] = {cover_none, lighting_vertices, 0, 0, 0};
+    // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five.
+    uint32_t extra[6] = {cover_none, lighting_vertices, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 5 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 6 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -3073,7 +3122,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 || extra[3] > 1 ||
         extra[4] > 3 || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
-        (extras == 5 && extra[3] == 0 && extra[4] == 0)) {
+        (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1)) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -3105,6 +3154,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->made_normals = extra[2] != 0;
     variant->caster = extra[3] != 0;
     variant->shadows = static_cast<uint8_t>(extra[4]);
+    variant->smooth_text = extra[5] != 0;
     return true;
 }
 

@@ -52,14 +52,14 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[240];
+    char text[260];
     std::snprintf(text, sizeof text,
                   "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
                   "weighted %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-                  "caster %d shadows %u",
+                  "caster %d shadows %u smooth_text %d",
                   unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
                   v.particles, v.skinned, v.weighted, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows});
+                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text);
     return text;
 }
 
@@ -139,7 +139,8 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.weighted == b.weighted && a.blended == b.blended && a.points == b.points &&
            a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting &&
-           a.made_normals == b.made_normals && a.caster == b.caster && a.shadows == b.shadows;
+           a.made_normals == b.made_normals && a.caster == b.caster && a.shadows == b.shadows &&
+           a.smooth_text == b.smooth_text;
 }
 
 // The unit's corpus drawn in floats.
@@ -279,6 +280,27 @@ std::vector<Lowered> receiver_corpus() {
     return out;
 }
 
+// The smoothed text's variant: the unit's corpus's records but the casters', in GX's steps and in floats in turn, every
+// third with a cover and every fifth lit at each pixel.
+std::vector<Lowered> smooth_corpus() {
+    std::vector<Lowered> out;
+    for (Lowered& c : full_corpus()) {
+        if (c.variant.caster) {
+            continue;
+        }
+        c.variant.smooth_text = true;
+        c.variant.floats = (out.size() & 1) != 0;
+        if (out.size() % 3 == 0) {
+            c.variant.cover = cover_color;
+        }
+        if (out.size() % 5 == 0 && lights_channels(c.special) && !c.variant.particles) {
+            c.variant.lighting = lighting_pixels;
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
@@ -304,6 +326,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> weighted = weighted_corpus();
     REQUIRE(!weighted.empty());
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> smooth = smooth_corpus();
+    REQUIRE(!smooth.empty());
+    cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -1116,6 +1141,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
     std::vector<Lowered> weighted = weighted_corpus();
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> smooth = smooth_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
@@ -1177,12 +1204,28 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 1 1 1").c_str(), &special, &variant));
+    // Six fields add the smoothed text, which is then 1, after the five; a nineteenth is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 1").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_none);
+    CHECK_EQ(variant.lighting, lighting_vertices);
+    CHECK(!variant.made_normals);
+    CHECK(!variant.caster);
+    CHECK_EQ(variant.shadows, 0u);
+    CHECK(variant.smooth_text);
+    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_color);
+    CHECK_EQ(variant.shadows, 2u);
+    CHECK(variant.smooth_text);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 2").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 1").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);
     CHECK(!variant.caster);
     CHECK_EQ(variant.shadows, 0u);
+    CHECK(!variant.smooth_text);
     std::string upper = text;
     for (char& ch : upper) {
         ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;
@@ -1262,4 +1305,71 @@ TEST_CASE("a read nothing moves samples implicitly, and a moved one or a gradien
     CHECK((samples(modulated(), true) == Counts{0, 1}));
     CHECK((samples(staged(indirect_use(0, 0, 0, 1), 7, true), true) == Counts{0, 2}));
     CHECK((samples(staged(indirect_use(0, 0, 0, 0, 1), 4, true), true) == Counts{0, 2}));
+}
+
+TEST_CASE("the scenes' records write back as their lines, with the text unsmoothed") {
+    const std::string text = read_host_file(SONAR_TEST_SCENE_RECORDS);
+    REQUIRE(!text.empty());
+    uint32_t rows = 0;
+    for (size_t begin = 0; begin < text.size();) {
+        size_t end = text.find('\n', begin);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string row = text.substr(begin, end - begin);
+        begin = end + 1;
+        if (row.empty() || row[0] == '#') {
+            continue;
+        }
+        Specialization special;
+        ShaderVariant variant{};
+        REQUIRE(parse_native(row.c_str(), &special, &variant));
+        CHECK(!variant.smooth_text);
+        char back[native_text_size];
+        format_native(special, variant, back);
+        CHECK(row == back);
+        ++rows;
+    }
+    CHECK(rows > 0);
+}
+
+TEST_CASE("smoothed text reads each map sixteen times at level 0, and its indirect lookups as before") {
+    // The implicit samples, those with gradients and those at a level in s's fragment program.
+    const auto samples = [](const Specialization& s, bool gradients, bool floats, bool smooth) {
+        Lowered c{"samples", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+        c.variant.gradients = gradients;
+        c.variant.floats = floats;
+        c.variant.smooth_text = smooth;
+        LoweredPrograms programs;
+        std::array<int, 3> out{-1, -1, -1};
+        if (lower(c, &programs)) {
+            out = {0, 0, 0};
+            for (const ir::Instruction& in : programs.fragment.instructions()) {
+                out[0] += in.op == Op::sample_bias || in.op == Op::sample;
+                out[1] += in.op == Op::sample_grad;
+                out[2] += in.op == Op::sample_level;
+            }
+        }
+        return out;
+    };
+    // modulated()'s stage, its bump alpha from lookup 0 of map 1 at coordinate set 1 and then moved by matrix 1.
+    const auto staged = [](uint32_t use) {
+        Specialization s = modulated();
+        set_stages(&s, {{unit(15, 8, 10, 15), unit(7, 4, 5, 7), misc(0, 0, 7), use}});
+        s.constants[special_indirect_count] = 1;
+        s.constants[special_indirects] = indirect(1, 1);
+        return s;
+    };
+    using Counts = std::array<int, 3>;
+    for (const bool floats : {false, true}) {
+        CHECK((samples(modulated(), false, floats, false) == Counts{1, 0, 0}));
+        CHECK((samples(modulated(), false, floats, true) == Counts{0, 0, 16}));
+        CHECK((samples(modulated(), true, floats, true) == Counts{0, 0, 16}));
+        const Specialization bumped = staged(indirect_use(0, 0, 0, 1));
+        CHECK((samples(bumped, false, floats, true) == Counts{1, 0, 16}));
+        CHECK((samples(bumped, true, floats, true) == Counts{0, 1, 16}));
+        const Specialization moved = staged(indirect_use(0, 0, 0, 1, 1));
+        CHECK((samples(moved, false, floats, false)[2] == 0));
+        CHECK((samples(moved, false, floats, true) == Counts{1, 0, 16}));
+    }
 }

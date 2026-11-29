@@ -1762,6 +1762,7 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.anisotropy"), 4), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.dynamic_resolution"), 0), SL_SETTING_COST_SAVES);
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.ambient_occlusion"), 0), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.smooth_text"), 0), SL_SETTING_COST_LIGHT);
     const sl_setting bloom = find("sonar.video.bloom");
     CHECK_EQ(sl_settings_get_cost(bloom, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);

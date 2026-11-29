@@ -185,9 +185,9 @@ SL_API void sl_render_hold_end(void);
     disables its row and says why. The null sink, which draws nothing, marks none. */
 /** @{ */
 /** Native shaders, each classic material's own, which need SPIR-V: sonar.video.specialized_shaders, exact_materials,
-    pixel_lighting and made_normals. Without them every classic material draws by the general shader, an interpreter
-    that goes against the library's design: a temporary fallback, planned for removal together with its switch, call
-    and counts (sl_render_desc.max_specializations). */
+    smooth_text, pixel_lighting and made_normals. Without them every classic material draws by the general shader, an
+    interpreter that goes against the library's design: a temporary fallback, planned for removal together with its
+    switch, call and counts (sl_render_desc.max_specializations). */
 #define SL_RENDER_FEATURE_NATIVE_MATERIALS 0x01u
 #define SL_RENDER_FEATURE_ADDED_LIGHTS 0x02u       /**< sonar.video.added_lights */
 #define SL_RENDER_FEATURE_SHADOWS 0x04u            /**< sonar.video.shadows */

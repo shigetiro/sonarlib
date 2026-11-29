@@ -8,7 +8,7 @@ typedef uint32_t u32;
 int sl_test_legacy_runtime_c(void);
 void* __construct_array(void* array, void* ctor, void* dtor, u32 size, u32 n);
 void __destroy_arr(void* array, void* dtor, u32 size, u32 n);
-u32 __cvt_fp2unsigned(float value);
+u32 __cvt_fp2unsigned(double value);
 void __copy(void* to, const void* from, u32 size);
 
 static int sl_test_made;
@@ -37,7 +37,7 @@ int sl_test_legacy_runtime_c(void) {
     __destroy_arr(array, dtor_pointer, sizeof array[0], 3);
     if (sl_test_made != 0 || array[0] != -1)
         return 2;
-    if (__cvt_fp2unsigned(3000000000.0f) != 3000000000u || __cvt_fp2unsigned(-2.0f) != 0)
+    if (__cvt_fp2unsigned(3000000001.0) != 3000000001u || __cvt_fp2unsigned(-2.0) != 0)
         return 3;
     char to[4] = {0};
     __copy(to, "abc", 4);

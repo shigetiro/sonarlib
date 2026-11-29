@@ -12,6 +12,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 
 extern "C" int sl_test_legacy_runtime_c(void);
 
@@ -162,19 +163,29 @@ TEST_CASE("the global chain runs once, last registered first, and never touches 
     }
 }
 
-TEST_CASE("__cvt_fp2unsigned converts as the console did") {
-    CHECK_EQ(__cvt_fp2unsigned(-1.0f), 0u);
-    CHECK_EQ(__cvt_fp2unsigned(-0.0f), 0u);
-    CHECK_EQ(__cvt_fp2unsigned(0.5f), 0u);
-    CHECK_EQ(__cvt_fp2unsigned(3.75f), 3u);
-    CHECK_EQ(__cvt_fp2unsigned(2147483520.0f), 2147483520u);
-    CHECK_EQ(__cvt_fp2unsigned(2147483648.0f), 2147483648u);
-    CHECK_EQ(__cvt_fp2unsigned(std::bit_cast<float>(0x4f7fffffu)), 4294967040u);
-    CHECK_EQ(__cvt_fp2unsigned(4294967296.0f), 0xFFFFFFFFu);
-    CHECK_EQ(__cvt_fp2unsigned(std::numeric_limits<float>::infinity()), 0xFFFFFFFFu);
-    CHECK_EQ(__cvt_fp2unsigned(-std::numeric_limits<float>::infinity()), 0u);
-    CHECK_EQ(__cvt_fp2unsigned(std::numeric_limits<float>::quiet_NaN()), 0u);
-    CHECK_EQ(__cvt_fp2unsigned(std::bit_cast<float>(0xffc00001u)), 0u);
+TEST_CASE("__cvt_fp2unsigned converts a double as the console did") {
+    static_assert(std::is_same_v<decltype(&__cvt_fp2unsigned), uint32_t (*)(double)>);
+    CHECK_EQ(__cvt_fp2unsigned(-1.0), 0u);
+    CHECK_EQ(__cvt_fp2unsigned(-0.0), 0u);
+    CHECK_EQ(__cvt_fp2unsigned(-1e-300), 0u);
+    CHECK_EQ(__cvt_fp2unsigned(0.5), 0u);
+    CHECK_EQ(__cvt_fp2unsigned(3.75), 3u);
+    // Doubles no float holds, which a float would round up.
+    CHECK_EQ(__cvt_fp2unsigned(3.999999999), 3u);
+    CHECK_EQ(__cvt_fp2unsigned(16777217.0), 16777217u);
+    CHECK_EQ(__cvt_fp2unsigned(2147483647.5), 2147483647u);
+    CHECK_EQ(__cvt_fp2unsigned(2147483648.0), 2147483648u);
+    CHECK_EQ(__cvt_fp2unsigned(2147483648.75), 2147483648u);
+    CHECK_EQ(__cvt_fp2unsigned(3000000001.0), 3000000001u);
+    CHECK_EQ(__cvt_fp2unsigned(4294967295.0), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(4294967295.999), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(4294967296.0), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(1e300), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(std::numeric_limits<double>::infinity()), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(-std::numeric_limits<double>::infinity()), 0u);
+    // A NaN compares unordered: not below 0, and not below 2^32.
+    CHECK_EQ(__cvt_fp2unsigned(std::numeric_limits<double>::quiet_NaN()), 0xFFFFFFFFu);
+    CHECK_EQ(__cvt_fp2unsigned(std::bit_cast<double>(0xfff8000000000001ull)), 0xFFFFFFFFu);
 }
 
 TEST_CASE("__copy copies forward a byte at a time, so an overlapping copy repeats its start") {

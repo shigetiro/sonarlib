@@ -119,23 +119,18 @@ void* __register_global_object(void* object, void* dtor, void* link) {
     return object;
 }
 
-uint32_t __cvt_fp2unsigned(float value) {
-    // The comparisons are false for a NaN, as the console's are: it reaches the last branch, whose conversion the
-    // console saturated to 0x80000000 and offset to 0.
-    const double d = value;
-    if (d < 0.0) {
+uint32_t __cvt_fp2unsigned(double value) {
+    // As the console's code branches: a NaN compares unordered, which is not below 0 and not below 2^32.
+    if (value < 0.0) {
         return 0;
     }
-    if (d >= 4294967296.0) {
+    if (!(value < 4294967296.0)) {
         return 0xFFFFFFFFu;
     }
-    if (d < 2147483648.0) {
-        return static_cast<uint32_t>(static_cast<int32_t>(d));
+    if (value < 2147483648.0) {
+        return static_cast<uint32_t>(static_cast<int32_t>(value));
     }
-    if (d != d) {
-        return 0;
-    }
-    return static_cast<uint32_t>(static_cast<int32_t>(d - 2147483648.0)) + 0x80000000u;
+    return static_cast<uint32_t>(static_cast<int32_t>(value - 2147483648.0)) + 0x80000000u;
 }
 
 void* __copy(void* to, const void* from, uint32_t size) {

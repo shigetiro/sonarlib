@@ -547,7 +547,7 @@ names they already declare. They are the compiler's runtime, not sonarlib's API:
 | `__construct_array`, `__destroy_arr` | Construct `n` elements first to last with `ctor(p, 1)` and destroy them last to first with `dtor(p, -1)`. A constructor that throws leaves the elements before it destroyed. |
 | `__construct_new_array`, `__destroy_new_array` | The same, after the console's 16-byte header that holds the element size and count. The block is freed with the global `operator delete[]`, so a game that replaces it reaches its own. |
 | `__register_global_object` | Adds an object and its destructor to a chain of the library's own. The game's 12-byte link storage is never written. The chain runs, last registered first, only when the port calls `sl_legacy_run_global_destructors()`, since a GameCube game's `main` never returns. |
-| `__cvt_fp2unsigned` | The console's conversion to an unsigned 32-bit integer: 0 below 0 and for a NaN, `0xFFFFFFFF` from 2³² up. |
+| `__cvt_fp2unsigned` | The console's conversion of a double to an unsigned 32-bit integer: 0 below 0, `0xFFFFFFFF` from 2³² up and for a NaN. A unit must declare it on a double, as CodeWarrior's runtime defined it. |
 | `__copy` | Copies bytes forward, one at a time, as an overlapping copy depends on. |
 
 Sizes and counts are 32-bit, as the game passes them, and the float conversion takes a float, as the game declares

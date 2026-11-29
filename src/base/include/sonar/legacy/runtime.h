@@ -47,10 +47,11 @@ void __destroy_new_array(void* array, void* dtor);
     read or written. Any thread. */
 void* __register_global_object(void* object, void* dtor, void* link);
 
-/** The console's conversion of a floating-point value to an unsigned 32-bit integer: 0 below 0 and for a NaN,
-    0xFFFFFFFF from 2^32 up, and the value rounded toward 0 between. The game declares it on a float, so it takes one;
-    every float is exact as the double the console took. Any thread. */
-uint32_t __cvt_fp2unsigned(float value);
+/** The console's conversion of a double to an unsigned 32-bit integer: 0 below 0, 0xFFFFFFFF from 2^32 up and for a
+    NaN, and the value rounded toward 0 between. It takes a double, as CodeWarrior's runtime did. A unit that declares
+    it on a float worked on the console, whose floating-point registers hold a float as a double, but on the host passes
+    a float where this reads a double. Any thread. */
+uint32_t __cvt_fp2unsigned(double value);
 
 /** Copies `size` bytes from `from` to `to`, first to last, one at a time, and returns `to`. A null `to` or a `size` of
     0 copies nothing. Any thread. */

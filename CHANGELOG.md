@@ -9,6 +9,8 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `OSReferentSize` in the `dolphin_sdk` kit's heaps: a block's size, its cell's less the header, which the SDK's
+  heap gave; a pointer outside the arena or not on a cell's boundary logs once and gives 0.
 - `sl_import_write_entry`, appended to `sonar/import.h`: a convert adds entries it derives from the same inputs,
   each at a path of its own, beside the entry it converts. They are cached with its output, so an add that reuses
   the output gives them again without running the convert, and the provenance names them with the convert's recipe

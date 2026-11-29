@@ -5,10 +5,11 @@
    each a 32-byte header followed by its payload, every cell 32-byte aligned and a multiple of 32 bytes long.
    OSAllocFromHeap takes the first free cell large enough, first fit, and splits off the rest unless that would leave
    less than 64 bytes; OSFreeToHeap puts a cell back in the address-ordered free list and joins it with the free cells
-   beside it. The descriptors hold their lists as offsets from the descriptor array, so their size does not depend on
-   the host's pointers, and the cells' headers hold host pointers. Where the SDK only asserted (a bad handle, a pointer
-   outside the arena), the glue logs once and does nothing, or returns NULL or -1. Not thread-safe, as on the console: a
-   game calls these with interrupts disabled or from one thread.
+   beside it; OSReferentSize gives a block's bytes, its cell's less the header. The descriptors hold their lists as
+   offsets from the descriptor array, so their size does not depend on the host's pointers, and the cells' headers hold
+   host pointers. Where the SDK only asserted (a bad handle, a pointer outside the arena), the glue logs once and does
+   nothing, or returns NULL, -1 or 0. Not thread-safe, as on the console: a game calls these with interrupts disabled or
+   from one thread.
 
    Under AddressSanitizer the bytes of a heap the game did not ask for are poisoned: each free cell, each cell's header,
    and each block's bytes past the size asked for. A read or write of them is reported where it is made, as when a game
@@ -56,6 +57,8 @@ int OSSetCurrentHeap(int heap);
 void* OSAllocFromHeap(int heap, uint32_t size);
 /* void OSFreeToHeap(OSHeapHandle heap, void* ptr); */
 void OSFreeToHeap(int heap, void* ptr);
+/* u32 OSReferentSize(void* ptr); */
+uint32_t OSReferentSize(void* ptr);
 
 /* extern volatile OSHeapHandle __OSCurrHeap; the OSAlloc and OSFree macros read it. */
 extern volatile int __OSCurrHeap;
@@ -339,6 +342,20 @@ void OSFreeToHeap(int heap, void* ptr) {
     POISON(address, cell_size(c) - HEADER_SIZE);
     hd->allocated = list_put(extract(list_get(hd->allocated), c));
     hd->free = list_put(insert(list_get(hd->free), c));
+}
+
+/* The block's bytes: its cell's size less the header, a multiple of 32 bytes at least the size asked for. A pointer
+   outside the arena or not on a cell's boundary logs once and gives 0, where the SDK asserted; a pointer that is not
+   a block's, as one freed already, gives what its cell's header holds, as the SDK's did without its checks. */
+CELLS uint32_t OSReferentSize(void* ptr) {
+    uintptr_t address = (uintptr_t)ptr;
+    if (heap_array == NULL || address < arena_lo + HEADER_SIZE || address >= arena_hi ||
+        (address & (ALIGNMENT - 1u)) != 0) {
+        if (first_time(LOGGED_BAD_POINTER))
+            SL_ERROR(CHANNEL, "OSReferentSize: invalid pointer %p", ptr);
+        return 0;
+    }
+    return cell_size((const cell*)(address - HEADER_SIZE)) - HEADER_SIZE;
 }
 
 void sl_dsdk_os_alloc_shutdown(void) {

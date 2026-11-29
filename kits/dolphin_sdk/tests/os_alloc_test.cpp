@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's heaps (os_alloc.c): OSInitAlloc's layout, first fit, 32-byte alignment, coalescing, running out,
-// several heaps, the current heap, bad handles and pointers, the reset on sl_dolphin_sdk_shutdown, and, under
-// AddressSanitizer, the poison on every byte of a heap the game did not ask for.
+// several heaps, the current heap, a block's size, bad handles and pointers, the reset on sl_dolphin_sdk_shutdown,
+// and, under AddressSanitizer, the poison on every byte of a heap the game did not ask for.
 #include "sl_test.hpp"
 
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -28,6 +28,7 @@ void OSDestroyHeap(int heap);
 int OSSetCurrentHeap(int heap);
 void* OSAllocFromHeap(int heap, uint32_t size);
 void OSFreeToHeap(int heap, void* ptr);
+uint32_t OSReferentSize(void* ptr);
 extern volatile int __OSCurrHeap;
 }
 
@@ -177,6 +178,36 @@ TEST_CASE("OSSetCurrentHeap sets __OSCurrHeap and returns the one before") {
     CHECK_EQ(__OSCurrHeap, h0);
     OSInitAlloc(arena, arena_end(), 2);
     CHECK_EQ(__OSCurrHeap, -1);
+}
+
+TEST_CASE("OSReferentSize gives a block's bytes, its cell less the header") {
+    int heap = one_heap();
+    void* a = OSAllocFromHeap(heap, 1);
+    void* b = OSAllocFromHeap(heap, 33);
+    void* c = OSAllocFromHeap(heap, 64);
+    void* d = OSAllocFromHeap(heap, 0);
+    void* e = OSAllocFromHeap(heap, 200);
+    CHECK_EQ(OSReferentSize(a), 32u);
+    CHECK_EQ(OSReferentSize(b), 64u);
+    CHECK_EQ(OSReferentSize(c), 64u);
+    CHECK_EQ(OSReferentSize(d), 0u);
+    CHECK_EQ(OSReferentSize(e), 224u);
+    // A cell taken whole, as the rest would be under 64 bytes, gives the whole cell.
+    void* f = OSAllocFromHeap(heap, 32);
+    OSFreeToHeap(heap, e);
+    void* whole = OSAllocFromHeap(heap, 180);
+    CHECK_EQ(addr(whole), addr(e));
+    CHECK_EQ(OSReferentSize(whole), 224u);
+    // The last block takes what is left after f's cell, its last 32 bytes too few for a cell of their own.
+    const std::uint32_t left = static_cast<std::uint32_t>(arena_end() - static_cast<unsigned char*>(f)) - 64;
+    void* last = OSAllocFromHeap(heap, left - 40);
+    REQUIRE(last != nullptr);
+    CHECK_EQ(OSReferentSize(last), left);
+    // A pointer outside the arena or between cells' boundaries gives 0.
+    CHECK_EQ(OSReferentSize(nullptr), 0u);
+    CHECK_EQ(OSReferentSize(static_cast<unsigned char*>(a) + 4), 0u);
+    CHECK_EQ(OSReferentSize(arena_end()), 0u);
+    CHECK_EQ(OSReferentSize(arena), 0u);
 }
 
 TEST_CASE("bad handles and pointers are refused") {

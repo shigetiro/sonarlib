@@ -210,8 +210,8 @@ A port that builds sonarlib as a subdirectory also has these, which the package 
 
 - `sonar_port_read(PREFIX prefix PORT root [REWRITE pass...])` reads a port laid out as [Porting a game](porting.md)
   describes: it runs `sl_port.py configure`, writes the port's overlays and reads the decompilation's units. It needs
-  Python 3.11. With `REWRITE`, a build step runs the port's rewrite passes, `host64` and `layout`, before any unit compiles,
-  which needs libclang's Python bindings.
+  Python 3.11. With `REWRITE`, a build step runs the port's rewrite passes, `host64`, `layout` and `convert`, before any
+  unit compiles, which needs libclang's Python bindings.
 - `sonar_decomp_read_units(PREFIX prefix OBJDIFF objdiff.json)` reads a decompilation's units, their sources and the
   flags of the original build that change what the code means, from the `objdiff.json` of a decomp-toolkit project.
 - `sonar_decomp_add_units(target PREFIX prefix ROOT root [UNITS ...] [DROP_DEFINES ...])` adds those units' sources to

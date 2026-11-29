@@ -38,6 +38,13 @@ change is listed with what callers have to do.
   `[rewrite.layout] in_bounds` names the casts a review found stay in the variable, and
   `sl_port.py rewrite --faults`, the build's parse writing nothing, fails on any other cast no override replaces
   and on an `in_bounds` entry that names no cast.
+- The `convert` rewrite pass, which wraps each conversion of a floating value to an unsigned 32-bit integer in a
+  decompilation's functions in `__cvt_fp2unsigned`, as CodeWarrior's compiler called its runtime, so a value below 0
+  or past the range converts as on the console, not as x86-64. A compound assignment to a variable or a member of one
+  is written out. The pass proves each function's count against the console's calls in the decompilation's split
+  objects, inlined callees included; `[rewrite.convert] reviewed` names the functions a review found the console
+  converts another way, and `sl_port.py rewrite --faults` fails on any other count that differs, on a console's
+  function no definition matches and on a review no longer needed. The build's depfile lists the objects it read.
 - Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
   `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with
   `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` to keep the ramps' values. In Exact a frame split by changes that

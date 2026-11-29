@@ -211,14 +211,15 @@ def split_of(splits, section, address):
 
 
 class Unit:
-    """An objdiff.json unit: its name, its source from the decompilation's root ('' for none), whether it matches, and
-    its language, 'C', 'CXX', 'ASM' or ''."""
+    """An objdiff.json unit: its name, its source from the decompilation's root ('' for none), whether it matches, its
+    language, 'C', 'CXX', 'ASM' or '', and the console's object of it from the root, its target_path ('' for none)."""
 
-    def __init__(self, name, source, complete, language):
+    def __init__(self, name, source, complete, language, target=""):
         self.name = name
         self.source = source
         self.complete = complete
         self.language = language
+        self.target = target
 
     @property
     def compiles(self):
@@ -241,7 +242,7 @@ def read_units(root):
         source = metadata.get("source_path") or ""
         flags = decomp_units.read_flags((unit.get("scratch") or {}).get("c_flags", ""))
         language = decomp_units.language(source, flags["lang"]) if source else ""
-        units.append(Unit(name, source, bool(metadata.get("complete")), language))
+        units.append(Unit(name, source, bool(metadata.get("complete")), language, unit.get("target_path") or ""))
     return units
 
 

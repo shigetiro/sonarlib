@@ -49,8 +49,9 @@ Every change to the game's code takes one of three sizes:
 
 A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
 directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64` types the
-game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)), and `layout` names the fields and
-records the game reads at the console's raw offsets and sizes ([The layout pass](#the-layout-pass)).
+game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)), `layout` names the fields and
+records the game reads at the console's raw offsets and sizes ([The layout pass](#the-layout-pass)), and `convert`
+converts the game's floats to unsigned integers as the console's runtime did ([The convert pass](#the-convert-pass)).
 
 ```c
 // sonar-override: main 0x80012345 portability
@@ -118,6 +119,9 @@ command = ["python3", "gate.py"]
 | `rewrite.layout.allocators` | The game's own allocators, beside C++'s and CodeWarrior's, whose size the `layout` pass names by `sizeof` ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.aggregate_alignment` | The size and alignment of the `layout` pass's alignment rule, 32 by default, a power of two; 0 turns the rule off ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.in_bounds` | The casts of a variable's address to a larger type that a review found stay in the variable's bytes, each `<file> <function> <variable>`, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
+| `rewrite.convert.function` | The name of the console's conversion of a float to an unsigned 32-bit integer, `__cvt_fp2unsigned` by default, which the `convert` pass calls ([The convert pass](#the-convert-pass)). |
+| `rewrite.convert.include` | The header each unit with a wrapped conversion includes for it, `sonar/legacy/runtime.h` by default. |
+| `rewrite.convert.reviewed` | The functions a review found the console converts another way than the conversions the pass found, each `<file> <function> <the console's calls>`, which `rewrite --faults` passes ([The convert pass](#the-convert-pass)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -385,6 +389,7 @@ source depends on the console's sizes and sections.
 | `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout. |
 | Reads and writes of a record at a raw offset, `*(u32 *)((u8 *)p + 0x10)`, and allocations of its console size | The `layout` pass names the field or the record ([The layout pass](#the-layout-pass)); what it cannot name takes a portability edit. |
 | Buffers the console's linker placed at 32 bytes, which a disc read's DMA needs and the game may check | The `layout` pass aligns the game's arrays and records of static storage of 32 bytes or more to 32 ([The layout pass](#the-layout-pass)). |
+| Floats converted to unsigned integers, which the console's runtime gave 0 below 0 and all ones past the range | The `convert` pass calls the console's conversion where its compiler did ([The convert pass](#the-convert-pass)). |
 | Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
 
@@ -526,6 +531,67 @@ if(MG_LAYOUT)
 endif()
 ```
 
+### The convert pass
+
+C and C++ leave a conversion of a floating value to an unsigned integer undefined when the value is below 0 or past
+the type's range, and each compiler gives its own. CodeWarrior's compiler converted to an unsigned 32-bit integer by a
+call to its runtime's `__cvt_fp2unsigned`, which gives 0 below 0 and `0xFFFFFFFF` from 2³² up and for a NaN; x86-64
+gives 0 for -0.5 but `0xFFFFFFFF` for -1.5, and wraps from 2³² up. A game that converts a speed, a timer or a color
+past the range sees the console's value only through the console's conversion. `convert` makes the same call, at
+every build, so it keeps up with upstream:
+
+- **Each conversion in a function** to `unsigned int` or `unsigned long`, the console's 32 bits, implicit or by a
+  cast, is wrapped: `u32 n = f;` becomes `u32 n = __cvt_fp2unsigned(f);`, and `(u32)f` becomes
+  `(u32)__cvt_fp2unsigned(f)`.
+- **A compound assignment**, `n += f`, converts its result. Where its target reads again with no effect, a variable,
+  a parameter or a member of one, it is written out: `n = __cvt_fp2unsigned(n + (f))`.
+- **Each unit** that holds a wrapped conversion, or reads a header that does, includes `[rewrite.convert] include`,
+  `sonar/legacy/runtime.h` by default, before the line that keeps the original's line numbers.
+
+The call is the console's cost, one per conversion. A constant, which the compiler folds, is left, as the console's
+compiler folded it. The report, `sl_port/rewrite/convert.txt`, lists the conversions it leaves with why: one spelled by
+a macro, any other compound assignment, one in an override's or the port's text, which calls the conversion itself
+where its values can leave the range, and one in an initializer outside a function. Conversions to signed and to 8-
+and 16-bit integers are left: the console made those inline, by `fctiwz` to a signed 32-bit integer, as a host does,
+but for a value out of that range, which `fctiwz` saturates and x86-64 gives as `0x80000000`.
+
+The pass proves what it found against the console's code. For each function of the units the port compiles, the
+conversions it found, those it wraps and the calls the text already makes by name, must be as many as the console's
+calls to `__cvt_fp2unsigned` in that function, which the decompilation's split object of the unit holds
+(`objdiff.json`'s `target_path`), counted by its relocations. A call to an inline function, or one of internal
+linkage, that the console's object holds no copy of, brings the callee's conversions with it, as the console's compiler
+inlined them. The report lists the functions proven, those that differ, the console's functions that call the
+conversion and match no definition, the overrides with the console's calls and their own, and the functions with
+conversions that no function of the console matches, nor holds inlined. The objects come from the decompilation's
+configure; the pass fails when one is missing, and the build's depfile names each one, so a new decompilation proves
+again.
+
+A count that differs is a conversion the walk missed, or one the console's compiler made another way, as CodeWarrior's
+inliner, which evaluates an inline function's argument at each use of the parameter: `clip(u32 v)`, called with a
+float, converts it at the comparison and again at the return. Where a review finds the conversions found give the
+console's values, the port names the function in `[rewrite.convert] reviewed` as `<file> <function> <calls>`, the file
+from the decompilation's root, the function's symbol and the console's calls in it, its reason in a comment above:
+
+```toml
+[rewrite.convert]
+# clip converts its argument at its compare and at its return: twice, from one value, which the one call here gives.
+reviewed = ["src/audio/emitter.c set_parameters 2"]
+```
+
+`sl_port.py rewrite --out build/sl_port --pass convert --faults build/compile_commands.json` fails on a count that
+differs and no entry names, on a function of the console no definition matches, and on an entry that matches no
+function whose count differs, so that a review leaves once the code it reviewed changes; a port's gate runs it. The
+build prints the count and goes on. A change to `reviewed`, or to the console's objects alone, parses nothing again.
+`[rewrite.convert] function` names the conversion, for a game whose compiler's runtime spelled it otherwise. A port
+makes the pass an option and runs it on every host, since every host converts apart from the console:
+
+```cmake
+option(MG_CONVERT "Convert the game's floats to unsigned integers as the console's runtime did" ON)
+if(MG_CONVERT)
+    list(APPEND MG_REWRITE convert)
+endif()
+```
+
 ## Inline assembly and paired singles
 
 GameCube code uses PowerPC inline assembly and paired-single math, mostly in matrix libraries, fast copies and
@@ -565,7 +631,7 @@ that differ:
 |---|---|---|
 | Fused multiply-add | The original compiler fused `a * b + c` in units built with contraction on. | `sonar::legacy` turns contraction off. Where the original fused and the result matters, a portability edit calls `sl_fp_madds` or `sl_fp_madd`; `p_UNIT_name_FP_CONTRACT` says which units fused. |
 | Reciprocal estimates | `fres` and `frsqrte` return the hardware's table estimates. | `__fres` and `__frsqrte` map to `sl_fp_fres` and `sl_fp_frsqrte`, which give the hardware's bits. |
-| Float to integer | `fctiwz` saturates. | `sl_fp_fctiwz` saturates the same way, where an out-of-range cast in C is undefined. |
+| Float to integer | `fctiwz` saturates; to an unsigned 32-bit integer, the compiler calls `__cvt_fp2unsigned`. | `sl_fp_fctiwz` saturates the same way, where an out-of-range cast in C is undefined; the convert pass wraps each unsigned conversion in `__cvt_fp2unsigned` ([The convert pass](#the-convert-pass)). |
 | Single-precision multiply | A factor that holds an unrounded double is first rounded to 25 bits. | `sl_fp_muls` and its relatives do the same; the paired-single helpers use them. |
 | Math library | The game links the decompilation's own math library (MSL). | `sonar/legacy/libm.h` renames the C library's math functions to `sl_legacy_` names, so the game's calls reach MSL's code, which the port compiles. `sl_port.py libm` fails on any call into the host's math library but `fma` and `fmaf`. |
 | Denormals | A game may set the FPSCR's non-IEEE bit, which flushes them to zero. | Not reproduced: the helpers assume the bit is clear. |
@@ -587,7 +653,7 @@ names they already declare. They are the compiler's runtime, not sonarlib's API:
 | `__construct_array`, `__destroy_arr` | Construct `n` elements first to last with `ctor(p, 1)` and destroy them last to first with `dtor(p, -1)`. A constructor that throws leaves the elements before it destroyed. |
 | `__construct_new_array`, `__destroy_new_array` | The same, after the console's 16-byte header that holds the element size and count. The block is freed with the global `operator delete[]`, so a game that replaces it reaches its own. |
 | `__register_global_object` | Adds an object and its destructor to a chain of the library's own. The game's 12-byte link storage is never written. The chain runs, last registered first, only when the port calls `sl_legacy_run_global_destructors()`, since a GameCube game's `main` never returns. |
-| `__cvt_fp2unsigned` | The console's conversion of a double to an unsigned 32-bit integer: 0 below 0, `0xFFFFFFFF` from 2³² up and for a NaN. A unit must declare it on a double, as CodeWarrior's runtime defined it. |
+| `__cvt_fp2unsigned` | The console's conversion of a double to an unsigned 32-bit integer: 0 below 0, `0xFFFFFFFF` from 2³² up and for a NaN. A unit must declare it on a double, as CodeWarrior's runtime defined it. The convert pass calls it where the console's compiler did ([The convert pass](#the-convert-pass)). |
 | `__copy` | Copies bytes forward, one at a time, as an overlapping copy depends on. |
 
 Sizes and counts are 32-bit, as the game passes them, and the float conversion takes a float, as the game declares

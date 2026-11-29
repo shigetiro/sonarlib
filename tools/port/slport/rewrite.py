@@ -22,15 +22,15 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-from . import host64, layout, overlay
+from . import convert, host64, layout, overlay
 from .decomp import Error, clang_arguments
 from .manifest import write_if_changed
 
-PASSES = {host64.NAME: host64, layout.NAME: layout}
+PASSES = {host64.NAME: host64, layout.NAME: layout, convert.NAME: convert}
 FRAMEWORK = 1
 # CXTranslationUnit_KeepGoing: a missing header does not end the parse.
 _KEEP_GOING = 0x200
-_SOURCES = ("rewrite.py", "host64.py", "layout.py", "decomp.py")
+_SOURCES = ("rewrite.py", "host64.py", "layout.py", "convert.py", "decomp.py")
 
 
 def check_passes(names):
@@ -74,6 +74,12 @@ def load():
     lib.clang_TargetInfo_getPointerWidth.restype = ctypes.c_int
     lib.clang_TargetInfo_dispose.argtypes = [ctypes.c_void_p]
     lib.clang_TargetInfo_dispose.restype = None
+    lib.clang_Cursor_Evaluate.argtypes = [ci.Cursor]
+    lib.clang_Cursor_Evaluate.restype = ctypes.c_void_p
+    lib.clang_EvalResult_getKind.argtypes = [ctypes.c_void_p]
+    lib.clang_EvalResult_getKind.restype = ctypes.c_int
+    lib.clang_EvalResult_dispose.argtypes = [ctypes.c_void_p]
+    lib.clang_EvalResult_dispose.restype = None
     version = lib.clang_getClangVersion()
     version = version if isinstance(version, str) else ci._CXString.from_result(version)
     _loaded = (ci, version, _resource_dir(version))
@@ -655,6 +661,11 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
     edits = {}
     for name in passes:
         result = PASSES[name].solve(facts[name], configs[name])
+        if not check and hasattr(PASSES[name], "prove"):
+            # A pass that proves its result by the console's code: the check's parse reads the tree, whose files are
+            # not the units' sources.
+            compiled = set(sets.units)
+            PASSES[name].prove(result, port, configs[name], [unit for unit in decomp.units if unit.name in compiled])
         report.results[name] = result
         for path, found in result.edits.items():
             edits.setdefault(path, []).extend(found)
@@ -676,13 +687,29 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
             shas[original] = _digest(plan.texts[plan.overlays[original]])
         return shas[original]
 
+    # The headers a pass's edits need, its result's includes: a file holding an edit includes them first, before the
+    # line that keeps the original's numbers, and so does each unit that reads one, before any header it reads.
+    includes = [(set(edits) & set(result.edits), result.includes) for result in report.results.values()
+                if getattr(result, "includes", None)]
+    unit_set = set(sources)
+    for edited, names in includes:
+        for path in sorted(edited - unit_set):
+            if path in plan.overlays:
+                overlay_path = plan.overlays[path]
+                plan.texts[overlay_path] = (b"".join(b"#include <" + name.encode() + b">\n" for name in names) +
+                                            plan.texts[overlay_path])
     for source in sources:
         parts = []
+        read = {source}
         for path in sorted(reads_of.get(source, ())):
             original = _original(path, base_dir, decomp.root)
+            read.add(original)
             if original != source and original in plan.overlays:
                 parts.append((decomp.relative(original), text_sha(original)))
         head = b"// sonar-rewrite " + _digest(json.dumps(parts))[:16].encode() + b"\n"
+        for edited, names in includes:
+            if not edited.isdisjoint(read):
+                head += b"".join(b"#include <" + name.encode() + b">\n" for name in names)
         overlay_path = plan.overlays[source]
         plan.texts[overlay_path] = head + plan.texts[overlay_path]
     overlay.write(plan, out, folder="tree")
@@ -694,6 +721,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
     for _, data in records.values():
         for path in data[4]:
             depends.add(_original(path, base_dir, decomp.root))
+    for result in report.results.values():
+        depends.update(getattr(result, "reads", ()))
     target = os.path.join(work, f"{passes[0]}.txt")
     write_if_changed(os.path.join(work, "rewrite.d"),
                      (_escape(target) + ":" + "".join(" \\\n  " + _escape(path) for path in sorted(depends)) +

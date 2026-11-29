@@ -98,7 +98,7 @@ typedef struct sl_audio_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_audio_desc); /**< in C: SL_SIZE(sl_audio_desc) */
     sl_audio_sink sink;                               /**< where the mix goes; 0 means SL_AUDIO_SINK_NULL */
     sl_audio_tier tier;                               /**< the voice engine's fidelity; 0 means SL_AUDIO_TIER_EXACT */
-    sl_audio_pacing pacing; /**< required */
+    sl_audio_pacing pacing;                           /**< required */
     /** The console's mix rate in Hz, 8000 to 384000; 0 means 32000, the GameCube's. */
     uint32_t console_rate;
     /** Samples per audio frame at the console rate, at most 4096; 0 means 160, the GameCube's 5 ms at 32 kHz. */
@@ -121,8 +121,8 @@ typedef struct sl_audio_desc {
         128 phases of four taps, 1.15 fixed point), copied at init; for a player who dumped their own console's ROM.
         NULL: weights computed as Dolphin's free replacement ROM computes them, which the real ones resemble. */
     const int16_t* polyphase_coefs;
-    sl_audio_frame_fn frame_fn; /**< optional */
-    void* frame_user;           /**< passed to frame_fn */
+    sl_audio_frame_fn frame_fn;     /**< optional */
+    void* frame_user;               /**< passed to frame_fn */
     sl_audio_capture_fn capture_fn; /**< optional */
     void* capture_user;             /**< passed to capture_fn */
     /** With SL_AUDIO_SINK_DEVICE, the playback device by name, as sl_audio_get_device_name gives it: the first of
@@ -216,8 +216,8 @@ typedef struct sl_voice_source {
         of its own placed after it; the voice then reads on from there until an end moved there with
         sl_voice_set_loop, or stops at the data's end. */
     uint32_t loop;
-    uint32_t end;     /**< its last sample, inclusive */
-    int32_t looping;  /**< nonzero: at the end, go back to `loop`; zero: stop after `end` */
+    uint32_t end;    /**< its last sample, inclusive */
+    int32_t looping; /**< nonzero: at the end, go back to `loop`; zero: stop after `end` */
     /** Nonzero for a looping stream that the caller refills as it plays: at the loop, DSP-ADPCM loads the loop
         context's header but keeps decoding from its own history, and the loop count goes up. */
     int32_t stream;

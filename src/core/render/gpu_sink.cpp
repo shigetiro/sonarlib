@@ -64,9 +64,9 @@ constexpr gpu::Format copy_format = gpu::Format::rgba8_unorm;
 // Vulkan's guaranteed limits for a vertex binding's stride and an attribute's offset.
 constexpr uint32_t max_stride = 2048;
 
-constexpr uint8_t no_color = 0xff;        // PipelineKey::color_format for a mesh without colors
-constexpr uint8_t no_uv = 0xff;           // PipelineKey::uv_format for an untextured draw
-constexpr uint8_t no_vector = 0xff;       // PipelineKey::normal_format and the others for a mesh without one
+constexpr uint8_t no_color = 0xff;  // PipelineKey::color_format for a mesh without colors
+constexpr uint8_t no_uv = 0xff;     // PipelineKey::uv_format for an untextured draw
+constexpr uint8_t no_vector = 0xff; // PipelineKey::normal_format and the others for a mesh without one
 // PipelineKey::normal_format of a specialized key lit at each pixel by the mesh's made normals (normals.hpp), three
 // floats a vertex in vertex buffer 1, at offset 0.
 constexpr uint8_t made_normal = 0xfe;

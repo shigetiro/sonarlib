@@ -100,7 +100,7 @@ typedef struct sl_disc_info {
     uint8_t audio_streaming;
     /** The header's stream buffer size byte, as stored. */
     uint8_t stream_buffer_size;
-    char name[993]; /**< the game's name, NUL-terminated, as the header's 0x3E0 bytes hold it */
+    char name[993];       /**< the game's name, NUL-terminated, as the header's 0x3E0 bytes hold it */
     uint32_t entry_count; /**< entries in the file system table, the root included */
 } sl_disc_info;
 

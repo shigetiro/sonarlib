@@ -103,7 +103,7 @@ typedef enum sl_display_vrr {
 /** A display's information, from sl_display_get_info. */
 typedef struct sl_display_info {
     uint32_t struct_size SL_SIZE_INIT(sl_display_info); /**< in C: SL_SIZE(sl_display_info) */
-    char name[SL_DISPLAY_NAME_SIZE]; /**< UTF-8, cut to fit */
+    char name[SL_DISPLAY_NAME_SIZE];                    /**< UTF-8, cut to fit */
     /** The left edge of the display's desktop area, in screen coordinates. */
     int32_t x, y; /**< the top edge of the display's desktop area, in screen coordinates */
     /** The width of the display's desktop area, in screen coordinates. */
@@ -162,15 +162,15 @@ typedef enum sl_window_pacing {
 /** How sl_window_create opens a window. A zeroed field means its documented default. */
 typedef struct sl_window_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_window_desc); /**< in C: SL_SIZE(sl_window_desc) */
-    const char* title;       /**< UTF-8; NULL: "sonarlib" */
-    uint32_t width;          /**< the windowed size, in screen coordinates; 0: 1280 by 960 */
-    uint32_t height;         /**< 0: 960 when width is 0, else width * 3 / 4 */
-    sl_window_mode mode;     /**< default windowed */
-    sl_display display;      /**< where it opens; 0: the primary display */
-    uint32_t flags;          /**< SL_WINDOW_* */
-    sl_window_pacing pacing; /**< default VSync */
-    sl_rate frame_limit;     /**< the limiter's target rate; {0, 0}: the display's refresh rate */
-    sl_rate refresh_rate;    /**< SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
+    const char* title;                                 /**< UTF-8; NULL: "sonarlib" */
+    uint32_t width;                                    /**< the windowed size, in screen coordinates; 0: 1280 by 960 */
+    uint32_t height;                                   /**< 0: 960 when width is 0, else width * 3 / 4 */
+    sl_window_mode mode;                               /**< default windowed */
+    sl_display display;                                /**< where it opens; 0: the primary display */
+    uint32_t flags;                                    /**< SL_WINDOW_* */
+    sl_window_pacing pacing;                           /**< default VSync */
+    sl_rate frame_limit;  /**< the limiter's target rate; {0, 0}: the display's refresh rate */
+    sl_rate refresh_rate; /**< SL_WINDOW_VIRTUAL: the virtual display's; {0, 0}: 60 Hz. Else ignored */
     /** SL_WINDOW_AT_POSITION: the left edge, at most 16777216 from 0 either way. Else ignored. */
     int32_t x, y; /**< SL_WINDOW_AT_POSITION: the top edge, at most 16777216 from 0 either way. Else ignored */
 } sl_window_desc;
@@ -228,12 +228,12 @@ typedef struct sl_window_info {
     sl_rate refresh_rate;               /**< that display's, re-read whenever the window moves to another display or the
                                              display's mode changes; {0, 0} unknown */
     sl_display_vrr vrr;                 /**< that display's */
-    sl_window_pacing pacing; /**< the mode asked for */
-    sl_rate frame_limit;     /**< the limiter's rate in effect, after fallbacks; {0, 0}: none */
-    int32_t focused;         /**< nonzero while it has keyboard focus */
-    int32_t minimized;       /**< nonzero while minimized, as the platform reports it */
-    int32_t close_requested; /**< the player asked to close it; the port decides what that means */
-    int32_t present_wait;    /**< nonzero when presents wait for the display: FIFO */
+    sl_window_pacing pacing;            /**< the mode asked for */
+    sl_rate frame_limit;                /**< the limiter's rate in effect, after fallbacks; {0, 0}: none */
+    int32_t focused;                    /**< nonzero while it has keyboard focus */
+    int32_t minimized;                  /**< nonzero while minimized, as the platform reports it */
+    int32_t close_requested;            /**< the player asked to close it; the port decides what that means */
+    int32_t present_wait;               /**< nonzero when presents wait for the display: FIFO */
     /** The left edge in desktop coordinates, as the platform reports it: 0 where it does not, as on Wayland. */
     int32_t x, y;      /**< the top edge in desktop coordinates, as the platform reports it: 0 where it does not */
     int32_t maximized; /**< nonzero while maximized, as the platform reports it */

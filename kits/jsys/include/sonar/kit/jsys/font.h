@@ -38,7 +38,7 @@ SL_EXTERN_C_BEGIN
 /** A glyph's corner as JUTResFont hands it to GX. */
 typedef struct sl_jsys_glyph_vertex {
     float x /**< the font's x, before the position matrix */, y /**< its y */, z; /**< its z */
-    uint8_t color[4]; /**< red, green, blue, alpha */
+    uint8_t color[4];                                                             /**< red, green, blue, alpha */
     float s /**< on the page: 0 to 1 across its width */, t; /**< on the page: 0 to 1 across its height */
 } sl_jsys_glyph_vertex;
 

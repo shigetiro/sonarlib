@@ -39,22 +39,22 @@ SL_EXTERN_C_BEGIN
 
 /** PADStatus, field for field: 12 bytes, err at 0x0A. */
 typedef struct sl_pad_status {
-    uint16_t button; /**< PAD_BUTTON_* (sonar/input.h's SL_INPUT_GC_BUTTON_*) */
-    int8_t stick_x;  /**< main stick, right positive */
-    int8_t stick_y;  /**< main stick, up positive */
+    uint16_t button;   /**< PAD_BUTTON_* (sonar/input.h's SL_INPUT_GC_BUTTON_*) */
+    int8_t stick_x;    /**< main stick, right positive */
+    int8_t stick_y;    /**< main stick, up positive */
     int8_t substick_x; /**< C stick, right positive */
     int8_t substick_y; /**< C stick, up positive */
     uint8_t trigger_l; /**< left analog trigger, 0 to 255 */
     uint8_t trigger_r; /**< right analog trigger, 0 to 255 */
     uint8_t analog_a;  /**< analog A: always 0, as the GameCube profile has none */
     uint8_t analog_b;  /**< analog B: always 0, as the GameCube profile has none */
-    int8_t err; /**< SL_PAD_ERR_* */
+    int8_t err;        /**< SL_PAD_ERR_* */
 } sl_pad_status;
 
 /** The pad kit's set-up for sl_pad_init: which of input's views a read samples. */
 typedef struct sl_pad_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_pad_desc); /**< in C: SL_SIZE(sl_pad_desc) */
-    int32_t tick_view; /**< nonzero: SL_INPUT_VIEW_TICK; 0: SL_INPUT_VIEW_RETRACE */
+    int32_t tick_view;                              /**< nonzero: SL_INPUT_VIEW_TICK; 0: SL_INPUT_VIEW_RETRACE */
 } sl_pad_desc;
 
 /** PADInit: enables the four channels. NULL desc means every default; a second call replaces the desc. SL_OK, or

@@ -50,7 +50,7 @@ typedef struct sl_vi_pan {
 /** The VI kit's set-up for sl_vi_init: the TV format VIGetTvFormat reports. */
 typedef struct sl_vi_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_vi_desc); /**< in C: SL_SIZE(sl_vi_desc) */
-    uint32_t tv_format; /**< SL_VI_TV_*: the disc's region, as the port knows it */
+    uint32_t tv_format;                            /**< SL_VI_TV_*: the disc's region, as the port knows it */
 } sl_vi_desc;
 
 /** VIInit. NULL desc: NTSC. Black is in effect and both frame buffers are NULL, as VIInit leaves them; the retrace

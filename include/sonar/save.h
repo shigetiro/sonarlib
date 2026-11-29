@@ -98,8 +98,8 @@ typedef struct sl_save_section {
 /** A save's metadata: given to sl_save_write through sl_save_write_desc, or filled by sl_save_get_metadata. */
 typedef struct sl_save_metadata {
     uint32_t struct_size SL_SIZE_INIT(sl_save_metadata); /**< in C: SL_SIZE(sl_save_metadata) */
-    const char* port_id; /**< NULL means "" */
-    const char* build;   /**< NULL means "" */
+    const char* port_id;                                 /**< NULL means "" */
+    const char* build;                                   /**< NULL means "" */
     /** The ids of the mods in use, mod_count strings, none of them NULL; NULL when mod_count is 0. */
     const char* const* mods;
     uint32_t mod_count;    /**< entries in mods */
@@ -116,9 +116,9 @@ typedef struct sl_save_metadata {
 typedef struct sl_save_write_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_save_write_desc); /**< in C: SL_SIZE(sl_save_write_desc) */
     const char* name;                                      /**< required: the save's name (SL_SAVE_NAME_MAX_LEN) */
-    const sl_save_metadata* metadata; /**< copied by sl_save_write; NULL: none, as a zeroed one */
-    const sl_save_section* sections;  /**< the sections, copied; NULL when section_count is 0 */
-    uint32_t section_count;           /**< entries in sections, at most SL_SAVE_MAX_SECTIONS */
+    const sl_save_metadata* metadata;                      /**< copied by sl_save_write; NULL: none, as a zeroed one */
+    const sl_save_section* sections;                       /**< the sections, copied; NULL when section_count is 0 */
+    uint32_t section_count;                                /**< entries in sections, at most SL_SAVE_MAX_SECTIONS */
 } sl_save_write_desc;
 
 /** How a save loaded, filled by sl_save_load. */

@@ -55,7 +55,7 @@ typedef struct sl_emu64_stats {
     uint64_t compiles;   /**< lists compiled, again included; a transient list kept with the same commands is not */
     uint64_t recompiles; /**< of those, after a write or a changed hash */
     uint64_t vertex_holes /**< replayed: G_VTX read at replay */, list_holes; /**< transient lists, kept or compiled */
-    uint64_t cpu_draws;                /**< draws worked out on the CPU, as set_position draws them */
+    uint64_t cpu_draws;      /**< draws worked out on the CPU, as set_position draws them */
     uint64_t refused;        /**< the other failures: aborts, bounds, stack overflows, loads past 127, GX lists refused,
                                   and copies core or the copy target refused */
     uint64_t view_overflows; /**< views past max_views, the clear's view each time it is refused */
@@ -70,7 +70,7 @@ typedef struct sl_emu64_stats {
 /** How sl_emu64_create makes the object. */
 typedef struct sl_emu64_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_emu64_desc); /**< in C: SL_SIZE(sl_emu64_desc) */
-    uint32_t flags; /**< SL_EMU64_VALIDATE */
+    uint32_t flags;                                   /**< SL_EMU64_VALIDATE */
 } sl_emu64_desc;
 
 /** Makes an emu64 object with its own materials and textures objects, as emu64_init leaves them. NULL desc means

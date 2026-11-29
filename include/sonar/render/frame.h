@@ -332,10 +332,10 @@ SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_m
     the current frame's. */
 typedef struct sl_light_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_light_desc); /**< in C: SL_SIZE(sl_light_desc) */
-    sl_xform xform;                /**< a transform of this frame */
-    uint8_t color[4];              /**< RGBA8 */
-    float angle_attenuation[3];    /**< a0, a1 and a2 */
-    float distance_attenuation[3]; /**< k0, k1 and k2 */
+    sl_xform xform;                                   /**< a transform of this frame */
+    uint8_t color[4];                                 /**< RGBA8 */
+    float angle_attenuation[3];                       /**< a0, a1 and a2 */
+    float distance_attenuation[3];                    /**< k0, k1 and k2 */
 } sl_light_desc;
 
 /** Adds a light to the frame, for its draws (sl_draw_desc.lights), and returns its handle. The zero handle when the
@@ -381,10 +381,10 @@ typedef struct sl_model_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_model_desc); /**< in C: SL_SIZE(sl_model_desc) */
     const sl_mesh* meshes;                            /**< copied */
     uint32_t mesh_count;                              /**< entries in meshes; at least 1 */
-    const sl_model_section* sections; /**< copied */
-    uint32_t section_count;           /**< entries in sections; at least 1 */
-    uint32_t joint_count;             /**< the transforms each instance gives; at least 1 */
-    const char* debug_name;           /**< a name for debugging, copied: its first 31 bytes at most; NULL: none */
+    const sl_model_section* sections;                 /**< copied */
+    uint32_t section_count;                           /**< entries in sections; at least 1 */
+    uint32_t joint_count;                             /**< the transforms each instance gives; at least 1 */
+    const char* debug_name; /**< a name for debugging, copied: its first 31 bytes at most; NULL: none */
 } sl_model_desc;
 
 /** Creates a model. It holds its meshes' and materials' handles, not the resources: the sink checks them at submit,
@@ -423,11 +423,11 @@ typedef struct sl_instance_section {
 typedef struct sl_instance_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_instance_desc); /**< in C: SL_SIZE(sl_instance_desc) */
     sl_model model;                                      /**< a live model */
-    const sl_xform* joints;              /**< transforms of this frame */
-    uint32_t joint_count;                /**< the model's */
-    const sl_instance_section* sections; /**< NULL, or one per section */
-    sl_anchor anchor;                    /**< as sl_draw_desc.anchor, for each of its draws */
-    uint64_t id;                         /**< its identity, as sl_frame_instance says */
+    const sl_xform* joints;                              /**< transforms of this frame */
+    uint32_t joint_count;                                /**< the model's */
+    const sl_instance_section* sections;                 /**< NULL, or one per section */
+    sl_anchor anchor;                                    /**< as sl_draw_desc.anchor, for each of its draws */
+    uint64_t id;                                         /**< its identity, as sl_frame_instance says */
 } sl_instance_desc;
 
 /** Adds an instance of a model in a view of this frame: one draw per section not skipped, in section order, each as
@@ -527,7 +527,7 @@ typedef enum sl_copy_format {
     frame, where the copy's view places the frame, and past the display's edge its edge column. */
 typedef struct sl_copy_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_copy_desc); /**< in C: SL_SIZE(sl_copy_desc) */
-    sl_view view;       /**< runs after this view's draws, before the next view's */
+    sl_view view;                                    /**< runs after this view's draws, before the next view's */
     sl_rect source;     /**< in logical pixels of the view's target, as above; zero width: the frame */
     sl_texture texture; /**< an SL_TEXTURE_COPY_TARGET texture at least the copy's size, written from its top left:
                              the source's, or with SL_COPY_FLAG_HALF half of it, rounded down */

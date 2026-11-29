@@ -148,7 +148,7 @@ typedef struct sl_os_thread_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_os_thread_desc); /**< in C: SL_SIZE(sl_os_thread_desc) */
     sl_os_thread_fn entry; /**< required for sl_os_thread_create; ignored by sl_os_thread_attach */
     void* arg;             /**< passed to entry */
-    int32_t priority; /**< larger runs first; 0 is a valid priority and the default */
+    int32_t priority;      /**< larger runs first; 0 is a valid priority and the default */
     /** Host stack size; 0 means sl_os_desc.stack_size. sonarlib sizes every game thread's stack: kits pass 0 and
         ignore the stack memory and size the game passes, which are too small for native code. */
     size_t stack_size;
@@ -174,7 +174,7 @@ typedef struct sl_os_thread_info {
     int32_t base_priority;       /**< as set */
     uint32_t suspend_count;      /**< suspends not yet resumed; nonzero keeps the thread from running */
     int32_t interrupts_disabled; /**< nonzero while the thread keeps interrupts disabled (sl_os_irq_disable) */
-    const char* name; /**< valid until the thread is destroyed */
+    const char* name;            /**< valid until the thread is destroyed */
 } sl_os_thread_info;
 
 /** Creates a game thread that has not started; its host thread exists and waits. Returns the zero handle when not
@@ -273,9 +273,9 @@ typedef void (*sl_os_irq_fn)(void* user);
 /** Describes an interrupt source for sl_os_irq_create. */
 typedef struct sl_os_irq_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_os_irq_desc); /**< in C: SL_SIZE(sl_os_irq_desc) */
-    sl_os_irq_fn fn; /**< required */
-    void* user;      /**< passed to fn */
-    const char* name; /**< copied, up to 31 bytes; NULL is an empty name */
+    sl_os_irq_fn fn;                                   /**< required */
+    void* user;                                        /**< passed to fn */
+    const char* name;                                  /**< copied, up to 31 bytes; NULL is an empty name */
 } sl_os_irq_desc;
 
 /** An interrupt source: the retrace, audio-frame, disc and card sources are each one. Pending raises are delivered
@@ -330,7 +330,7 @@ typedef enum sl_os_block {
 /** Describes a message queue for sl_os_queue_create. */
 typedef struct sl_os_queue_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_os_queue_desc); /**< in C: SL_SIZE(sl_os_queue_desc) */
-    uint32_t capacity; /**< messages; 0 means 1 */
+    uint32_t capacity;                                   /**< messages; 0 means 1 */
     /** Storage for `capacity` messages, owned by the caller, such as the array a game passes with its queue; NULL
         makes the queue allocate its own. The messages then sit where the game put them, for state dumps. It must
         stay valid until the queue is destroyed. */
@@ -427,9 +427,9 @@ typedef void (*sl_os_alarm_fn)(void* user, sl_os_alarm alarm);
 /** Describes an alarm for sl_os_alarm_create. */
 typedef struct sl_os_alarm_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_os_alarm_desc); /**< in C: SL_SIZE(sl_os_alarm_desc) */
-    sl_os_alarm_fn fn; /**< required */
-    void* user;        /**< passed to fn */
-    const char* name;  /**< copied, up to 31 bytes; NULL is an empty name */
+    sl_os_alarm_fn fn;                                   /**< required */
+    void* user;                                          /**< passed to fn */
+    const char* name;                                    /**< copied, up to 31 bytes; NULL is an empty name */
 } sl_os_alarm_desc;
 
 /** An alarm, not yet armed. Returns the zero handle when not started, when `desc` or its fn is NULL, or when no
@@ -522,9 +522,9 @@ typedef enum sl_os_font_encoding {
     the game boots and saves them when they change. Zero fields mean their defaults. */
 typedef struct sl_os_settings {
     uint32_t struct_size SL_SIZE_INIT(sl_os_settings); /**< in C: SL_SIZE(sl_os_settings) */
-    sl_os_language language;           /**< also picks the language of a PAL disc */
-    sl_os_sound_mode sound_mode;       /**< default stereo */
-    sl_os_toggle progressive_scan;     /**< default off */
+    sl_os_language language;                           /**< also picks the language of a PAL disc */
+    sl_os_sound_mode sound_mode;                       /**< default stereo */
+    sl_os_toggle progressive_scan;                     /**< default off */
     sl_os_toggle component_cable;      /**< default on: games check it before offering progressive scan */
     sl_os_toggle pal60;                /**< EuRGB60; default off */
     sl_os_font_encoding font_encoding; /**< follows the disc's region; default ANSI */
@@ -569,7 +569,7 @@ SL_API sl_result sl_os_settings_bind(void);
 /** Describes a hot reset for sl_os_reset. */
 typedef struct sl_os_reset_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_os_reset_desc); /**< in C: SL_SIZE(sl_os_reset_desc) */
-    uint32_t code;      /**< the game's reset code, read back at the next boot */
+    uint32_t code;                                       /**< the game's reset code, read back at the next boot */
     const void* region; /**< memory a hot reset keeps, such as a game's reset buffer; NULL when region_size is 0 */
     size_t region_size; /**< at most SL_OS_RESET_REGION_MAX */
 } sl_os_reset_desc;

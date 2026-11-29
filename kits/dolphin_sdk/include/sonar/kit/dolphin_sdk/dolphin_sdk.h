@@ -24,11 +24,11 @@ SL_EXTERN_C_BEGIN
     functions use. */
 typedef struct sl_dolphin_sdk_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_dolphin_sdk_desc); /**< in C: SL_SIZE(sl_dolphin_sdk_desc) */
-    uint32_t main_memory_size; /**< 0: the console's 24 MB */
-    uint32_t aram_size;        /**< 0: the console's 16 MB */
-    const char* disc;          /**< the disc's mount, a package or a directory, such as "game:"; NULL: "game:" */
-    uint32_t tv_format;        /**< the SDK's VI_NTSC to VI_EURGB60 (SL_VI_TV_*) */
-    int32_t pad_tick_view;     /**< PADInit's pad kit: nonzero reads SL_INPUT_VIEW_TICK, 0 SL_INPUT_VIEW_RETRACE */
+    uint32_t main_memory_size;                              /**< 0: the console's 24 MB */
+    uint32_t aram_size;                                     /**< 0: the console's 16 MB */
+    const char* disc;      /**< the disc's mount, a package or a directory, such as "game:"; NULL: "game:" */
+    uint32_t tv_format;    /**< the SDK's VI_NTSC to VI_EURGB60 (SL_VI_TV_*) */
+    int32_t pad_tick_view; /**< PADInit's pad kit: nonzero reads SL_INPUT_VIEW_TICK, 0 SL_INPUT_VIEW_RETRACE */
 } sl_dolphin_sdk_desc;
 
 /** A DSP microcode a kit runs on the host for the middleware that drove it. The glue's DSP library hands it the tasks

@@ -358,10 +358,10 @@ class WindowSystem {
     bool quit_ = false;
     uint64_t input_generation_ = 0;
     PumpRule pump_rule_;
-    uint32_t wants_ = 0;                                    // the route's wants as last read
-    uint32_t mods_ = 0;                                     // the modifier keys held: bit n is HID usage 224 + n
-    bool fullscreen_keys_ = true;                           // no SL_WINDOW_INIT_NO_FULLSCREEN_KEYS
-    sl_window_input_fn hook_ = nullptr;                     // sl_window_set_input_hook's
+    uint32_t wants_ = 0;                // the route's wants as last read
+    uint32_t mods_ = 0;                 // the modifier keys held: bit n is HID usage 224 + n
+    bool fullscreen_keys_ = true;       // no SL_WINDOW_INIT_NO_FULLSCREEN_KEYS
+    sl_window_input_fn hook_ = nullptr; // sl_window_set_input_hook's
     void* hook_user_ = nullptr;
     sl_window bound_ = {0};                                 // settings_bind's window
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window

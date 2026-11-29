@@ -399,11 +399,11 @@ typedef enum sl_input_key {
 /** A device for sl_input_device_add. */
 typedef struct sl_input_device_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_input_device_desc); /**< in C: SL_SIZE(sl_input_device_desc) */
-    sl_input_device_kind kind; /**< required */
-    uint32_t caps;             /**< SL_INPUT_DEVICE_* */
-    uint64_t backend_id;       /**< the backend's own id for the device, handed back to it in callbacks */
-    uint64_t persistent_id;    /**< the same for one physical device across reconnects, such as a hash of its GUID
-                                    and serial; 0: none, so a reconnect is a new device */
+    sl_input_device_kind kind;                               /**< required */
+    uint32_t caps;                                           /**< SL_INPUT_DEVICE_* */
+    uint64_t backend_id;    /**< the backend's own id for the device, handed back to it in callbacks */
+    uint64_t persistent_id; /**< the same for one physical device across reconnects, such as a hash of its GUID
+                                 and serial; 0: none, so a reconnect is a new device */
 } sl_input_device_desc;
 
 /** What an sl_input_event reports; each kind of device reports its own. */
@@ -437,10 +437,10 @@ typedef struct sl_input_backend {
 /** How sl_input_init starts the input module. A zeroed field means its documented default. */
 typedef struct sl_input_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_input_desc); /**< in C: SL_SIZE(sl_input_desc) */
-    uint32_t port_count;      /**< 1 to SL_INPUT_MAX_PORTS; 0: 4 */
-    sl_input_profile profile; /**< every port's profile; 0: GameCube */
-    uint32_t event_capacity;  /**< profile events in flight from the main side to the game side; 0: 4096 */
-    uint32_t keyboard_port;   /**< the port keyboards and mice join; 0: port 0; SL_INPUT_PORT_NONE: none */
+    uint32_t port_count;                              /**< 1 to SL_INPUT_MAX_PORTS; 0: 4 */
+    sl_input_profile profile;                         /**< every port's profile; 0: GameCube */
+    uint32_t event_capacity;         /**< profile events in flight from the main side to the game side; 0: 4096 */
+    uint32_t keyboard_port;          /**< the port keyboards and mice join; 0: port 0; SL_INPUT_PORT_NONE: none */
     const sl_input_backend* backend; /**< copied by sl_input_init; NULL: the window system's gamepads */
 } sl_input_desc;
 
@@ -647,9 +647,9 @@ typedef struct sl_input_replay_info {
     uint32_t struct_size SL_SIZE_INIT(sl_input_replay_info); /**< in C: SL_SIZE(sl_input_replay_info) */
     uint32_t version;                                        /**< the recording format's version */
     uint32_t port_count;                                     /**< the ports recorded */
-    int32_t has_program;                 /**< the fields to build_id_size are zero without */
-    uint32_t library_version;            /**< sl_get_version of the library that recorded it */
-    char app[SL_INPUT_REPLAY_NAME_SIZE]; /**< NUL-terminated */
+    int32_t has_program;                                     /**< the fields to build_id_size are zero without */
+    uint32_t library_version;                                /**< sl_get_version of the library that recorded it */
+    char app[SL_INPUT_REPLAY_NAME_SIZE];                     /**< NUL-terminated */
     /** The port's version, from sl_init_desc; NUL-terminated. */
     char port_version[SL_INPUT_REPLAY_NAME_SIZE];
     /** The package version, from sl_init_desc; NUL-terminated. */

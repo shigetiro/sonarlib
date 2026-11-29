@@ -127,7 +127,7 @@ typedef enum sl_gx_tex_filter {
 /** A texture map's texture and sampling, as its BP registers hold them (TX_SETMODE0 and 1, TX_SETIMAGE0 to 3 and
     TX_SETTLUT). */
 typedef struct sl_gx_texmap {
-    uint32_t address;       /**< the first level's physical address in main memory */
+    uint32_t address; /**< the first level's physical address in main memory */
     /** The first level's width in texels, 1 to SL_GX_TEXTURE_MAX_SIZE. */
     uint32_t width, height; /**< the first level's height in texels, 1 to SL_GX_TEXTURE_MAX_SIZE */
     uint32_t tmem_even;     /**< a preloaded texture's TMEM addresses, in bytes: its even levels' */

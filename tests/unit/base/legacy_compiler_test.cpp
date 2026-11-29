@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// sonar/legacy/compiler.h, forced into this file, legacy_compiler_c.c and legacy_fortify_c.c by sonar::legacy, as into a
-// port's game units: CodeWarrior's extensions and intrinsics with the console's results.
+// sonar/legacy/compiler.h, forced into this file, legacy_compiler_c.c and legacy_fortify_c.c by sonar::legacy, as into
+// a port's game units: CodeWarrior's extensions and intrinsics with the console's results.
 #include <sonar/legacy/types.h>
 
 #include "sl_test.hpp"

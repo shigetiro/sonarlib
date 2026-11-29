@@ -99,7 +99,7 @@ SL_API int sl_ui_is_visible(void);
 /** What sl_ui_frame builds a frame for. A zeroed field means its documented default. */
 typedef struct sl_ui_frame_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_ui_frame_desc); /**< in C: SL_SIZE(sl_ui_frame_desc) */
-    float delta_seconds; /**< since the last sl_ui_frame; 0 or less means 1/60 */
+    float delta_seconds;                                 /**< since the last sl_ui_frame; 0 or less means 1/60 */
     /** The viewport's width, in the units mouse positions use: the window's screen coordinates. 0 means the
         window's width (sl_window_info.width), and is an error without a window. */
     uint32_t width;

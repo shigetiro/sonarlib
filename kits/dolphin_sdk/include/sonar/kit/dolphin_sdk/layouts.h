@@ -190,17 +190,17 @@ typedef struct sl_dolphin_sdk_card_stat {
 /** GXRenderModeObj, of which VIConfigure reads vi_tv_mode, fb_width and xfb_height. layout_check.h checks its size
     and those three fields. */
 typedef struct sl_dolphin_sdk_gx_render_mode_obj {
-    uint32_t vi_tv_mode; /**< VITVMode: the format times 4, plus VI_INTERLACE, VI_NON_INTERLACE or VI_PROGRESSIVE */
-    uint16_t fb_width;   /**< the frame buffer's width in pixels */
-    uint16_t efb_height; /**< the embedded frame buffer's height in lines */
-    uint16_t xfb_height; /**< the external frame buffer's height in lines */
-    uint16_t vi_x_origin; /**< where the VI starts the picture on screen, in its pixels from the left */
-    uint16_t vi_y_origin; /**< where the VI starts the picture on screen, in lines from the top */
-    uint16_t vi_width;    /**< the picture's width on screen, in the VI's pixels */
-    uint16_t vi_height;   /**< the picture's height on screen, in lines */
-    uint32_t xfb_mode; /**< VIXFBMode */
-    uint8_t field_rendering;       /**< nonzero when each frame renders one field */
-    uint8_t aa;                    /**< nonzero for the anti-aliased mode */
+    uint32_t vi_tv_mode;     /**< VITVMode: the format times 4, plus VI_INTERLACE, VI_NON_INTERLACE or VI_PROGRESSIVE */
+    uint16_t fb_width;       /**< the frame buffer's width in pixels */
+    uint16_t efb_height;     /**< the embedded frame buffer's height in lines */
+    uint16_t xfb_height;     /**< the external frame buffer's height in lines */
+    uint16_t vi_x_origin;    /**< where the VI starts the picture on screen, in its pixels from the left */
+    uint16_t vi_y_origin;    /**< where the VI starts the picture on screen, in lines from the top */
+    uint16_t vi_width;       /**< the picture's width on screen, in the VI's pixels */
+    uint16_t vi_height;      /**< the picture's height on screen, in lines */
+    uint32_t xfb_mode;       /**< VIXFBMode */
+    uint8_t field_rendering; /**< nonzero when each frame renders one field */
+    uint8_t aa;              /**< nonzero for the anti-aliased mode */
     uint8_t sample_pattern[12][2]; /**< the anti-aliasing sample positions, x and y, three for each of four pixels */
     uint8_t vfilter[7];            /**< the vertical filter's coefficients for copies to the external frame buffer */
 } sl_dolphin_sdk_gx_render_mode_obj;
@@ -210,18 +210,18 @@ typedef struct sl_dolphin_sdk_gx_render_mode_obj {
 typedef struct sl_dolphin_sdk_arq_request {
     struct sl_dolphin_sdk_arq_request* next; /**< the next request in its queue, which ARQPostRequest links */
     uintptr_t owner;                         /**< the game's tag for the request, as ARQPostRequest was given it */
-    uint32_t type;     /**< 0: main memory to ARAM; 1: ARAM to main memory */
-    uint32_t priority; /**< 0: low; 1: high */
-    uintptr_t source;  /**< where the copy reads: a main memory address for type 0, an ARAM offset for type 1 */
-    uintptr_t dest;    /**< where the copy writes: an ARAM offset for type 0, a main memory address for type 1 */
-    uint32_t length;   /**< the bytes to copy */
+    uint32_t type;                           /**< 0: main memory to ARAM; 1: ARAM to main memory */
+    uint32_t priority;                       /**< 0: low; 1: high */
+    uintptr_t source; /**< where the copy reads: a main memory address for type 0, an ARAM offset for type 1 */
+    uintptr_t dest;   /**< where the copy writes: an ARAM offset for type 0, a main memory address for type 1 */
+    uint32_t length;  /**< the bytes to copy */
     void (*callback)(uintptr_t request); /**< ARQCallback, given the request's address */
 } sl_dolphin_sdk_arq_request;
 
 /** DSPTaskInfo: a task for the DSP, which DSPAddTask puts on the task list. layout_check.h checks its size and
     state, flags, iram_mmem_addr, iram_length, dram_mmem_addr, dram_length, the callbacks, next and prev. */
 typedef struct sl_dolphin_sdk_dsp_task_info {
-    uint32_t state; /**< 0: init; 1: running; 2: yielded; 3: done */
+    uint32_t state;                            /**< 0: init; 1: running; 2: yielded; 3: done */
     uint32_t priority;                         /**< its place on the task list, which keeps lower numbers first */
     uint32_t flags;                            /**< 1: on the task list; 2: canceled, so that its next yield ends it */
     uint16_t* iram_mmem_addr;                  /**< the task's code in main memory, for the DSP's instruction RAM */

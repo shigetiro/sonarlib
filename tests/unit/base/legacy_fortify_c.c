@@ -15,7 +15,7 @@ struct sl_test_fortify_mail {
 static struct sl_test_fortify_mail sl_test_fortify_mail_box;
 
 __attribute__((noinline)) static void sl_test_fortify_fill(struct sl_test_fortify_mail* mail, const char* name,
-                                                          size_t count) {
+                                                           size_t count) {
     strncpy(mail->name, name, count);
 }
 

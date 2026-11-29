@@ -78,13 +78,13 @@ typedef struct sl_post_desc {
     allocated then. max_views, max_xforms and max_lights are at most 1048575: more is taken as that. */
 typedef struct sl_render_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /**< in C: SL_SIZE(sl_render_desc) */
-    uint32_t max_meshes;       /**< live and pending release at once; 0: 4096 */
-    uint32_t max_materials;    /**< 0: 4096 */
-    uint32_t max_textures;     /**< 0: 4096 */
-    uint32_t max_models;       /**< live and pending release at once; 0: 4096 */
-    uint32_t max_views;        /**< per frame; 0: 16 */
-    uint32_t max_draws;        /**< per frame; 0: 4096 */
-    uint32_t max_xforms;       /**< per frame; 0: 4096 */
+    uint32_t max_meshes;                               /**< live and pending release at once; 0: 4096 */
+    uint32_t max_materials;                            /**< 0: 4096 */
+    uint32_t max_textures;                             /**< 0: 4096 */
+    uint32_t max_models;                               /**< live and pending release at once; 0: 4096 */
+    uint32_t max_views;                                /**< per frame; 0: 16 */
+    uint32_t max_draws;                                /**< per frame; 0: 4096 */
+    uint32_t max_xforms;                               /**< per frame; 0: 4096 */
     uint32_t max_xform_refs;   /**< per frame: the transforms all draws name together; 0: 2 * max_draws */
     uint32_t max_texture_refs; /**< per frame: the texture bindings all draws make together; 0: max_draws */
     /** per frame: sl_xform_snap and sl_owner_snap calls, and sl_owner_forget calls between submits; 0: 256 */
@@ -98,7 +98,7 @@ typedef struct sl_render_desc {
     uint32_t max_lights;     /**< per frame: sl_frame_light calls; 0: 256 */
     uint32_t max_light_refs; /**< per frame: the lights all draws name together; 0: 2 * max_draws */
     sl_render_sink sink;     /**< what draws the frames; 0: the null sink */
-    sl_gpu_backend backend; /**< the GPU sink's */
+    sl_gpu_backend backend;  /**< the GPU sink's */
     /** The main target's width in logical pixels, which the null sink checks copies against too: on the GPU sink, times
         render_scale, at most 16384; 0: 640 */
     uint32_t width, height; /**< the main target's height in logical pixels, as width; 0: 480 */

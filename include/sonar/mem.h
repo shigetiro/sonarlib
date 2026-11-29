@@ -34,7 +34,7 @@ typedef enum sl_mem_arena_kind {
 /** Describes an arena for sl_mem_arena_create. */
 typedef struct sl_mem_arena_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_mem_arena_desc); /**< in C: SL_SIZE(sl_mem_arena_desc) */
-    size_t size; /**< required: the bytes the game's heaps are carved from, already scaled */
+    size_t size;            /**< required: the bytes the game's heaps are carved from, already scaled */
     sl_mem_arena_kind kind; /**< the console memory it stands in for; 0 means SL_MEM_ARENA_OTHER */
     /** Guard bytes before and after the usable range, filled with a pattern that sl_mem_arena_check verifies; 0
         means none. Rounded up to 64. */
@@ -48,12 +48,12 @@ typedef struct sl_mem_arena_desc {
 /** An arena's layout and use, filled by sl_mem_arena_get_info. */
 typedef struct sl_mem_arena_info {
     uint32_t struct_size SL_SIZE_INIT(sl_mem_arena_info); /**< in C: SL_SIZE(sl_mem_arena_info) */
-    void* base; /**< first usable byte, 64-byte aligned */
-    size_t size;            /**< usable bytes, as the descriptor gave them */
-    sl_mem_arena_kind kind; /**< the console memory it stands in for */
-    size_t guard_size;      /**< guard bytes before and after the usable range, rounded up to 64; 0 means none */
-    uint32_t heap_count;    /**< heaps registered in it */
-    const char* name;       /**< the arena's name, owned by the arena and valid until it is destroyed */
+    void* base;                                           /**< first usable byte, 64-byte aligned */
+    size_t size;                                          /**< usable bytes, as the descriptor gave them */
+    sl_mem_arena_kind kind;                               /**< the console memory it stands in for */
+    size_t guard_size;   /**< guard bytes before and after the usable range, rounded up to 64; 0 means none */
+    uint32_t heap_count; /**< heaps registered in it */
+    const char* name;    /**< the arena's name, owned by the arena and valid until it is destroyed */
 } sl_mem_arena_info;
 
 /** The one large block the game's own heap code runs inside, allocated through sl_mem_alloc. Arenas are listed in
@@ -82,9 +82,9 @@ SL_API sl_result sl_mem_arena_check(sl_mem_arena arena);
 /** Describes a heap for sl_mem_heap_register. */
 typedef struct sl_mem_heap_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_mem_heap_desc); /**< in C: SL_SIZE(sl_mem_heap_desc) */
-    void* base;           /**< required: inside the arena */
-    size_t size;          /**< required: as scaled */
-    size_t original_size; /**< the size the console game asked for; 0 means size */
+    void* base;                                          /**< required: inside the arena */
+    size_t size;                                         /**< required: as scaled */
+    size_t original_size;                                /**< the size the console game asked for; 0 means size */
     /** Guard bytes sonarlib owns right after the heap, inside the arena; 0 means none. */
     size_t guard_size;
     const char* name; /**< copied, up to 31 bytes; NULL is an empty name */

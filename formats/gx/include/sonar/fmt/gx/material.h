@@ -385,11 +385,11 @@ typedef enum sl_gx_ind_wrap {
 
 /** A TEV stage's use of an indirect lookup: GXSetTevIndirect. */
 typedef struct sl_gx_tev_indirect {
-    uint8_t ind_stage;      /**< 0 to 3 */
-    uint8_t format;         /**< sl_gx_ind_format */
-    uint8_t bias;           /**< sl_gx_ind_bias */
-    uint8_t bump_alpha;     /**< sl_gx_ind_alpha */
-    uint8_t matrix;         /**< sl_gx_ind_mtx; the others up to 15 are kept as written */
+    uint8_t ind_stage;  /**< 0 to 3 */
+    uint8_t format;     /**< sl_gx_ind_format */
+    uint8_t bias;       /**< sl_gx_ind_bias */
+    uint8_t bump_alpha; /**< sl_gx_ind_alpha */
+    uint8_t matrix;     /**< sl_gx_ind_mtx; the others up to 15 are kept as written */
     /** How the S coordinate wraps: sl_gx_ind_wrap; 7 is kept as written. */
     uint8_t wrap_s, wrap_t; /**< how the T coordinate wraps, the same way */
     uint8_t add_prev;       /**< 1 to add the previous stage's coordinate */
@@ -420,21 +420,21 @@ typedef struct sl_gx_tev_combiner {
         sl_gx_tev_alpha_arg in an alpha combiner. */
     uint8_t a, b, c, d;
     /** @} */
-    uint8_t op;         /**< sl_gx_tev_op */
-    uint8_t bias;       /**< sl_gx_tev_bias; 0 for a comparison */
-    uint8_t scale;      /**< sl_gx_tev_scale; 0 for a comparison */
-    uint8_t clamp;      /**< 1 to clamp the result to 0 to 255 */
-    uint8_t dest;       /**< sl_gx_tev_reg */
+    uint8_t op;    /**< sl_gx_tev_op */
+    uint8_t bias;  /**< sl_gx_tev_bias; 0 for a comparison */
+    uint8_t scale; /**< sl_gx_tev_scale; 0 for a comparison */
+    uint8_t clamp; /**< 1 to clamp the result to 0 to 255 */
+    uint8_t dest;  /**< sl_gx_tev_reg */
 } sl_gx_tev_combiner;
 
 /** A TEV stage: its combiners, the texture and rasterized color they read, its konst selections and swap tables,
     and its use of an indirect lookup. */
 typedef struct sl_gx_tev_stage {
     /** The color combiner. */
-    sl_gx_tev_combiner color, alpha;  /**< the alpha combiner */
-    uint8_t texmap;                   /**< 0 to 7, or SL_GX_TEXMAP_NULL */
-    uint8_t texcoord;                 /**< 0 to 7 */
-    uint8_t channel;                  /**< sl_gx_channel */
+    sl_gx_tev_combiner color, alpha; /**< the alpha combiner */
+    uint8_t texmap;                  /**< 0 to 7, or SL_GX_TEXMAP_NULL */
+    uint8_t texcoord;                /**< 0 to 7 */
+    uint8_t channel;                 /**< sl_gx_channel */
     /** What the color combiner's KONST input reads: sl_gx_konst_sel. */
     uint8_t konst_color, konst_alpha; /**< what the alpha combiner's reads: sl_gx_konst_sel, not a whole color */
     /** The swap table the rasterized color goes through, 0 to 3. */
@@ -463,10 +463,10 @@ typedef struct sl_gx_material {
     uint8_t alpha_comp0, alpha_ref0, alpha_op, alpha_comp1, alpha_ref1;
     /** @} */
 
-    uint8_t blend_mode;               /**< sl_gx_blend_mode */
+    uint8_t blend_mode; /**< sl_gx_blend_mode */
     /** The source's blend factor: sl_gx_blend_factor. */
-    uint8_t blend_src, blend_dst;     /**< the destination's: sl_gx_blend_factor */
-    uint8_t logic_op;                 /**< sl_gx_logic_op */
+    uint8_t blend_src, blend_dst; /**< the destination's: sl_gx_blend_factor */
+    uint8_t logic_op;             /**< sl_gx_logic_op */
     /** 1 when the framebuffer's color is written. */
     uint8_t color_write, alpha_write; /**< 1 when its alpha is written */
     uint8_t dither;                   /**< 1 when the color is dithered (GXSetDither) */
@@ -479,14 +479,14 @@ typedef struct sl_gx_material {
         depth_write 1 when depth is written. */
     uint8_t depth_test, depth_func, depth_write;
     /** @} */
-    uint8_t early_depth;                         /**< 1 when the depth test runs before texturing */
-    uint8_t depth_freeze;                        /**< 1 when triangles take a reference triangle's depth slope */
-    uint8_t pixel_format;                        /**< sl_gx_pixel_format */
-    uint8_t depth_format;                        /**< the compressed depth format of RGB565_Z16: 0 linear to 3 far */
+    uint8_t early_depth;  /**< 1 when the depth test runs before texturing */
+    uint8_t depth_freeze; /**< 1 when triangles take a reference triangle's depth slope */
+    uint8_t pixel_format; /**< sl_gx_pixel_format */
+    uint8_t depth_format; /**< the compressed depth format of RGB565_Z16: 0 linear to 3 far */
     /** What a depth texture does: sl_gx_ztex_op. */
-    uint8_t ztex_op, ztex_format;                /**< its format: sl_gx_ztex_format */
-    uint8_t fog_type;                            /**< sl_gx_fog_type; 1, 3, 8, 9 and 11 are kept as written */
-    uint8_t fog_range;                           /**< 1 when fog is adjusted across the screen's width */
+    uint8_t ztex_op, ztex_format; /**< its format: sl_gx_ztex_format */
+    uint8_t fog_type;             /**< sl_gx_fog_type; 1, 3, 8, 9 and 11 are kept as written */
+    uint8_t fog_range;            /**< 1 when fog is adjusted across the screen's width */
 
     /** The vertex side, from the XF registers, which count generators and channels apart from the BP's. The
         generators and channels past their counts are zeroed. This is the generator count, 0 to 15, of which GX

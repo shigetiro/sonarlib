@@ -134,7 +134,7 @@ TEST_CASE("pacer: a frame that showed nothing holds the next to the refresh rate
     CHECK_EQ(fake.sleeps, 1u);
     sl_window_frame_record r[1];
     REQUIRE_EQ(pacer.records(r, 1), 3u); // three held, the latest written
-    CHECK_EQ(r[0].wait_ns, 9 * ms); // the frame that waited
+    CHECK_EQ(r[0].wait_ns, 9 * ms);      // the frame that waited
     // Shown again: no wait.
     fake.time.advance(1 * ms);
     pacer.presented(fake.time.now(), fake.time.now(), 1.0f, true);

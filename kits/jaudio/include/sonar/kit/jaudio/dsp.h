@@ -52,7 +52,7 @@ typedef enum sl_jaudio_dsp_source {
 
 /** One of a channel's mixing destinations. */
 typedef struct sl_jaudio_dsp_mix {
-    uint16_t bus; /**< SL_JAUDIO_DSP_BUS_* or another of the microcode's buffers; 0 for none */
+    uint16_t bus;           /**< SL_JAUDIO_DSP_BUS_* or another of the microcode's buffers; 0 for none */
     int16_t target_volume;  /**< the volume the frame ramps to, 1.15; while end_requested, half the current one */
     int16_t current_volume; /**< ramped to the target over a frame, 1.15 */
     uint16_t reserved;      /**< not read */

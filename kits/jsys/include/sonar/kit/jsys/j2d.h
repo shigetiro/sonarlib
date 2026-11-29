@@ -48,13 +48,13 @@ typedef enum sl_jsys_j2d_blend {
 /** A quad's corner or a line's vertex as J2D hands it to GX. */
 typedef struct sl_jsys_j2d_vertex {
     float x /**< J2D's x, before the position matrix */, y /**< its y */, z; /**< its z */
-    uint8_t color[4]; /**< red, green, blue, alpha */
+    uint8_t color[4];                                                        /**< red, green, blue, alpha */
 } sl_jsys_j2d_vertex;
 
 /** The object's counts since create, from sl_jsys_j2d_get_stats. */
 typedef struct sl_jsys_j2d_stats {
     uint32_t struct_size SL_SIZE_INIT(sl_jsys_j2d_stats); /**< in C: SL_SIZE(sl_jsys_j2d_stats) */
-    uint64_t draws; /**< quads and lines recorded */
+    uint64_t draws;                                       /**< quads and lines recorded */
     /** quads, lines and glyphs drawn into a port of no area, or before any projection: nothing recorded */
     uint64_t empty;
     /** core refused a quad's or lines' view, mesh or draw, a run's, or a glyph's page as a texture */

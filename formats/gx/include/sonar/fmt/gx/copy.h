@@ -41,7 +41,7 @@ typedef enum sl_gx_copy_kind {
 /** A copy to a texture. */
 typedef struct sl_gx_copy {
     uint32_t struct_size SL_SIZE_INIT(sl_gx_copy); /**< in C: SL_SIZE(sl_gx_copy) */
-    uint32_t address;       /**< the texture's GameCube address: BP 0x4B's 24 bits times 32 */
+    uint32_t address;                              /**< the texture's GameCube address: BP 0x4B's 24 bits times 32 */
     /** The texture's width in texels: the source's, halved with SL_COPY_FLAG_HALF, rounding down. */
     uint32_t width, height; /**< the texture's height, the same way */
     uint32_t read_format;   /**< the sl_gx_texture_format (texture.h) a texture map reads the copy back as, whose

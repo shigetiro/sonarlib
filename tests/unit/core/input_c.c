@@ -21,7 +21,8 @@ int sl_test_input_c(void) {
         sl_shutdown();
         return 1;
     }
-    sl_input_device_desc device_desc = {SL_SIZE(sl_input_device_desc), .kind = SL_INPUT_DEVICE_GAMEPAD, .backend_id = 7, .persistent_id = 7};
+    sl_input_device_desc device_desc = {SL_SIZE(sl_input_device_desc), .kind = SL_INPUT_DEVICE_GAMEPAD, .backend_id = 7,
+                                        .persistent_id = 7};
     sl_input_device pad = sl_input_device_add(&device_desc, 0);
     sl_input_event press = {
         .time_ns = 5, .type = SL_INPUT_EVENT_GAMEPAD_BUTTON, .code = SL_INPUT_GAMEPAD_SOUTH, .value = 1};

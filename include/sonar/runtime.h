@@ -89,7 +89,7 @@ typedef struct sl_runtime_desc {
 /** A tick as sl_tick_wait and the loop's tick callback give it. */
 typedef struct sl_tick_info {
     uint32_t struct_size SL_SIZE_INIT(sl_tick_info); /**< in C: SL_SIZE(sl_tick_info) */
-    uint64_t index;       /**< counting from 0 */
+    uint64_t index;                                  /**< counting from 0 */
     uint64_t sim_time_ns; /**< the tick's start in simulation time, which excludes paused and dropped time */
     uint64_t elapsed_ns;  /**< simulation time since the previous tick's start; 0 for tick 0 */
     uint64_t deadline_ns; /**< the tick's scheduled start on the runtime's clock: its input deadline */

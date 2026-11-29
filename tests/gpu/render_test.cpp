@@ -1349,6 +1349,7 @@ class Target {
         REQUIRE_EQ(sl_render_read_pixels(data_.data(), data_.size(), 0), SL_OK);
     }
     uint32_t width() const { return width_; }
+    uint32_t height() const { return height_; }
     const std::vector<uint8_t>& bytes() const { return data_; }
     Rgba at(uint32_t x, uint32_t y) const {
         const uint8_t* p = &data_[(size_t{y} * width_ + x) * 4];
@@ -3760,16 +3761,84 @@ TEST_CASE("gpu render: 2D views stand at the display's edges and scale about the
     present_views();
     check({0, 450, 40, 480}, {1080, 0, 1120, 30}, {540, 225, 580, 255}, {0, 345, 40, 375}, 50);
 
-    // Refused, with nothing changed: a scale outside 50 to 100.
+    // Refused, with nothing changed: a scale outside 50 to 150.
     CHECK_EQ(sl_render_set_ui_scale(49), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_render_set_ui_scale(101), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_set_ui_scale(151), SL_ERROR_INVALID_ARGUMENT);
     present_views();
     check({0, 450, 40, 480}, {1080, 0, 1120, 30}, {540, 225, 580, 255}, {0, 345, 40, 375}, 50);
+
+    // At 150 the corners grow about the display's corners, the views' and the draw's, while the centered 2D stays
+    // at the game's size.
+    REQUIRE_EQ(sl_render_set_ui_scale(150), SL_OK);
+    present_views();
+    check({0, 390, 120, 480}, {1000, 0, 1120, 90}, {520, 210, 600, 270}, {0, 75, 120, 165}, 150);
 
     // 100 is the game's size again.
     REQUIRE_EQ(sl_render_set_ui_scale(100), SL_OK);
     present_views();
     check({0, 420, 80, 480}, {1040, 0, 1120, 60}, {520, 210, 600, 270}, {0, 210, 80, 270}, 100);
+}
+
+TEST_CASE("gpu render: at 150 a corner's 2D grows about its corner inside a 2x frame") {
+    Library640 lib;
+    REQUIRE_EQ(sl_render_set_scale(2), SL_OK); // 1280 x 960, at 4:3
+    const sl_material opaque = material();
+    // A quarter of a view's frame, its top-left: columns 0 to 320, rows 0 to 240. The whole frame.
+    const sl_mesh quarter = quad(-1.0f, 0.0f, 0.0f, 1.0f, 0.5f);
+    const sl_mesh whole = quad(-1.0f, -1.0f, 1.0f, 1.0f, 0.5f);
+    const Rgba green{0, 255, 0, 255}, blue{0, 0, 255, 255}, red{255, 0, 0, 255};
+    // A stretched view of the world that clears grey, then a 2D view of an anchor with one rectangle.
+    const auto present_view = [&](uint32_t anchor, sl_mesh mesh, sl_vec4 color) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view_desc world = anchored(SL_ANCHOR_STRETCH, {}, {0.5f, 0.5f, 0.5f, 1});
+        (void)sl_frame_view(frame, &world);
+        sl_view_desc desc = view(SL_VIEW_2D);
+        desc.anchor = static_cast<sl_anchor>(anchor);
+        const sl_view id = sl_frame_view(frame, &desc);
+        REQUIRE(id.id != 0);
+        draw(frame, id, {mesh, opaque, color});
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    };
+    struct Box {
+        uint32_t x0, y0, x1, y1;
+    };
+    // The target's pixels that are `color` outside the box, or are not inside it.
+    const auto misplaced = [](Rgba color, Box box) {
+        const Target t;
+        REQUIRE_EQ(t.width(), 1280u);
+        REQUIRE_EQ(t.height(), 960u);
+        uint32_t count = 0;
+        for (uint32_t y = 0; y < t.height(); ++y)
+            for (uint32_t x = 0; x < t.width(); ++x) {
+                const bool inside = x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1;
+                count += near(t.at(x, y), color, 0) != inside;
+            }
+        return count;
+    };
+
+    // At 100 the quarter is the frame's top-left quarter, 640 x 480 pixels.
+    present_view(SL_ANCHOR_LEFT | SL_ANCHOR_TOP, quarter, {0, 1, 0, 1});
+    CHECK_EQ(misplaced(green, {0, 0, 640, 480}), 0u);
+
+    // At 150, about the top-left corner: columns 0 to 960 and rows 0 to 720 of the 2x frame.
+    REQUIRE_EQ(sl_render_set_ui_scale(150), SL_OK);
+    present_view(SL_ANCHOR_LEFT | SL_ANCHOR_TOP, quarter, {0, 1, 0, 1});
+    CHECK_EQ(misplaced(green, {0, 0, 960, 720}), 0u);
+    sl_target_layout layout{};
+    REQUIRE_EQ(sl_render_get_target_layout(&layout), SL_OK);
+    CHECK_EQ(layout.ui_scale, 150u);
+    // About the bottom-right corner the frame begins 320 columns and 240 rows before the display's: its viewport
+    // and scissor reach past the target's top-left, and the scissor is held inside it. The quarter is drawn in the
+    // target's top-left 320 x 240 pixels, the whole frame over all of it.
+    present_view(SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM, quarter, {0, 0, 1, 1});
+    CHECK_EQ(misplaced(blue, {0, 0, 320, 240}), 0u);
+    present_view(SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM, whole, {1, 0, 0, 1});
+    CHECK_EQ(misplaced(red, {0, 0, 1280, 960}), 0u);
+    // Centered, the quarter stays at the game's size.
+    present_view(SL_ANCHOR_CENTER, quarter, {0, 1, 0, 1});
+    CHECK_EQ(misplaced(green, {0, 0, 640, 480}), 0u);
 }
 
 TEST_CASE("gpu render: the display's aspect ratio is checked, and set at init too") {

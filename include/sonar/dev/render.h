@@ -341,16 +341,18 @@ SL_DEV_API sl_result sl_render_set_dynamic_resolution(uint64_t target_ns);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_aspect(uint32_t width, uint32_t height);
 
-/* Sets the GPU sink's UI scale, 50 to 100 percent, from the start of the next sl_render_present: how large the
+/* Sets the GPU sink's UI scale, 50 to 150 percent, from the start of the next sl_render_present: how large the
    game's 2D is drawn, 100, the default, being the game's own size. A view of the game's 2D (SL_VIEW_2D) anchored
-   center, left or right draws its logical frame that much smaller about the point its anchor holds: the frame's
-   left edge, middle column or right edge, and its top, middle or bottom row (sl_anchor). A draw anchored left or
-   right in a stretched view scales the same way. Nothing else is scaled, and the scale does not depend on the
-   display's shape. Below 100 a texel of the 2D covers no whole number of pixels and is drawn by its material's own
-   filter, and a copy of a 2D view still reads the logical frame where the view stands at 100. It stops at 100: a
-   layout made for the frame's height has no room to grow on a display of that height. The target is not made
-   again, and frames and their hashes do not change.
-   SL_ERROR_INVALID_ARGUMENT outside 50 to 100; SL_ERROR_BUSY while the target follows a window, whose
+   center, left or right draws its logical frame at that scale about the point its anchor holds: the frame's left
+   edge, middle column or right edge, and its top, middle or bottom row (sl_anchor). A draw anchored left or right in
+   a stretched view scales the same way. Above 100 only what stands at a corner grows, anchored left or right and
+   top or bottom, the HUD a game sets in a display's corner; the rest stays at 100, the game's size, as a layout made
+   for the frame's height has no room to grow on a display of that height. Nothing else is scaled, and the scale does
+   not depend on the display's shape. Away from 100 a texel of the 2D covers no whole number of pixels and is drawn
+   by its material's own filter, and a copy of a 2D view still reads the logical frame where the view stands at 100.
+   What a grown corner places past the display is cut at the target's edge. The target is not made again, and frames
+   and their hashes do not change.
+   SL_ERROR_INVALID_ARGUMENT outside 50 to 150; SL_ERROR_BUSY while the target follows a window, whose
    sonar.video.ui_scale sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_ui_scale(uint32_t percent);

@@ -197,6 +197,13 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- `sonar.video.ui_scale` and `sl_render_set_ui_scale` take 50 to 150 percent; 101 to 150 were refused before, so
+  this is a minor release's change. Above 100 only what stands at a corner grows about its corner: a 2D view
+  (`SL_VIEW_2D`), or a draw in a stretched view, anchored `SL_ANCHOR_LEFT` or `SL_ANCHOR_RIGHT` and
+  `SL_ANCHOR_TOP` or `SL_ANCHOR_BOTTOM`. Everything else is drawn at 100. At 100 and below nothing changes: frames,
+  their hashes and the shaders are as before. A port that registers its own range for the setting has it held to 50
+  to 150. A placed scissor is held inside the target, and in the 2D layer inside the window's picture, so a grown
+  corner is cut at the edge. Callers need no change.
 - `kits/ninja`'s screen draws give each view the id of its kind, SL_VIEW_2D or not, its anchor and whether its
   projection is orthographic, with its order among the frame's views of that kind, so a view pairs with the last
   frame's of its kind when the game's 2D changes its order; past 16 kinds in a frame a view has the id 0, as before.

@@ -2320,9 +2320,11 @@ TEST_CASE("window: the 2D settings") {
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
     CHECK_EQ(std::strcmp(info.label, "UI scale"), 0);
-    CHECK_EQ(std::strcmp(info.help, "The size of menus, text and HUD, in percent of the game's own"), 0);
+    CHECK_EQ(std::strcmp(info.help, "The size of menus, text and HUD, in percent of the game's own; above 100 only "
+                                    "the HUD in the corners grows"),
+             0);
     CHECK_EQ(info.min_int, int64_t{50});
-    CHECK_EQ(info.max_int, int64_t{100});
+    CHECK_EQ(info.max_int, int64_t{150});
     CHECK_EQ(sl_settings_get_int(scale), int64_t{100});
 
     // What the bound window's frames record of it for the GPU sink.
@@ -2336,6 +2338,17 @@ TEST_CASE("window: the 2D settings") {
     REQUIRE_EQ(sl_settings_set_int(scale, 75), SL_OK);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.ui_scale, 100u);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 75u);
+    // Up to 150, for the HUD at the corners, and no further.
+    REQUIRE_EQ(sl_settings_set_int(scale, 150), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.ui_scale, 150u);
+    CHECK_EQ(sl_settings_set_int(scale, 151), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_get_int(scale), int64_t{150});
+    REQUIRE_EQ(sl_settings_set_int(scale, 75), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.ui_scale, 75u);
@@ -2374,7 +2387,7 @@ TEST_CASE("window: the 2D settings") {
     REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.ui_scale"), 400), SL_OK);
     present_frame(again);
     REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.ui_scale, 100u);
+    CHECK_EQ(followed.ui_scale, 150u);
     sl_shutdown();
 }
 

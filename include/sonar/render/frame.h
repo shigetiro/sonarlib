@@ -128,7 +128,8 @@ typedef enum sl_anchor {
 #define SL_VIEW_CLEAR_DEPTH 0x2u /**< clears its depth to clear_depth, as SL_VIEW_CLEAR_COLOR clears color */
 /** The view is of the game's 2D: its menus, text and HUD, laid out against the screen and not seen through a camera. A
     kit sets it on the views of its middleware's 2D. The GPU sink draws such a view's logical frame at the UI scale
-    (sonar.video.ui_scale, window.h) about its anchor, one anchored left or right against the display's edge: its
+    (sonar.video.ui_scale, window.h) about its anchor, above 100 only one anchored at a corner, one anchored left or
+    right against the display's edge: its
     viewport and scissor are placed so, and its projection is as given, so all it draws scales together, and views of
     one anchor stay in register. Without the flag a view is the game's frame as it drew it, at its size, a left or right
     one against the display's edge. On a view anchored SL_ANCHOR_STRETCH the flag does nothing. For a view of either

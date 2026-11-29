@@ -150,7 +150,8 @@ constexpr uint32_t pacing_count = std::size(pacing_names);
 constexpr int64_t max_frame_limit = 1000;
 constexpr int64_t max_render_scale = 16; // sl_render_set_scale's
 constexpr int64_t min_ui_scale = 50;     // sl_render_set_ui_scale's, in percent
-constexpr int64_t max_ui_scale = 100;
+constexpr int64_t max_ui_scale = 150;    // of what stands at a corner; the rest stops at the game's size
+constexpr int64_t game_ui_scale = 100;   // the default, the game's own size
 // The picture's choices, read by name (read_choice): each list is its enum's values in order, the first its default.
 constexpr const char* antialiasing_names[] = {"off", "smaa", "smaa_ultra"};
 constexpr const char* upscale_names[] = {"bilinear", "point", "sharp_bilinear", "area", "bicubic", "fsr1"};
@@ -421,8 +422,9 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     }
     if (!sl_settings_find(video_key::ui_scale).id) {
         const sl_result result = register_int(video_key::ui_scale, "UI scale",
-                                              "The size of menus, text and HUD, in percent of the game's own",
-                                              max_ui_scale, min_ui_scale, max_ui_scale, {.unit = "%"});
+                                              "The size of menus, text and HUD, in percent of the game's own; "
+                                              "above 100 only the HUD in the corners grows",
+                                              game_ui_scale, min_ui_scale, max_ui_scale, {.unit = "%"});
         if (result != SL_OK)
             return result;
     }
@@ -1609,7 +1611,7 @@ void WindowSystem::apply_video_resolution() {
     dynamic_resolution_ = dynamic.id && sl_settings_get_bool(dynamic) != 0;
     const sl_setting ui = sl_settings_find(video_key::ui_scale);
     ui_scale_ = ui.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ui), min_ui_scale, max_ui_scale))
-                      : max_ui_scale;
+                      : static_cast<uint32_t>(game_ui_scale);
 }
 
 void WindowSystem::apply_video_picture() {

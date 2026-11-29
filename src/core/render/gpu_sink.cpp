@@ -2377,24 +2377,23 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // stretched view's is the centered one, and a view of the game's 2D has it where it stands at a UI scale of 100.
     Place frame_place(const sl_view_desc& view) const {
         const bool stretched = anchor_column(raw(view.anchor)) == SL_ANCHOR_STRETCH;
-        return render::place(display(max_ui_scale), stretched ? uint32_t{SL_ANCHOR_CENTER} : raw(view.anchor),
+        return render::place(display(game_ui_scale), stretched ? uint32_t{SL_ANCHOR_CENTER} : raw(view.anchor),
                              !stretched && (view.flags & SL_VIEW_2D) != 0);
     }
-    // Where the display's logical pixels land in a target being drawn: column c of the display_width_ at
-    // x0 + c * x_num / x_den, row r at y0 + r * y_num / y_den. The main target's are its drawn region's, scale_
-    // pixels a side at a whole scale's ceiling; a window's 2D layer takes the place of the main target letterboxed
-    // in it.
-    struct Mapping {
-        int64_t x0 = 0, y0 = 0;
-        int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
-        bool operator==(const Mapping&) const = default;
-    };
+    // Where the display's logical pixels land in a target being drawn (render/place.hpp): the main target's are its
+    // drawn region's, scale_ pixels a side at a whole scale's ceiling, held to the target; a window's 2D layer takes
+    // the place of the main target letterboxed in it, held to that box.
     // The region drawn_width() x drawn_height() at the top-left, each fraction reduced: at a whole scale's ceiling
     // {0, 0, scale_, 1, scale_, 1}.
     Mapping main_mapping() const {
         const uint32_t w = drawn_width(draw_scale_), h = drawn_height(draw_scale_);
         const uint32_t g = std::gcd(w, display_width_), k = std::gcd(h, height_);
-        return {0, 0, w / g, display_width_ / g, h / k, height_ / k};
+        return {.x_num = w / g,
+                .x_den = display_width_ / g,
+                .y_num = h / k,
+                .y_den = height_ / k,
+                .bound_x1 = target_width_,
+                .bound_y1 = target_height_};
     }
     // The main target's region drawn at a draw scale, at its top-left: the display at n sixteenths of a pixel, and at
     // the ceiling the whole target.
@@ -2410,7 +2409,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return static_cast<double>(map.y0) +
                at.row(y) * static_cast<double>(map.y_num) / static_cast<double>(map.y_den);
     }
-    // Columns x0 to x1 and rows y0 to y1 of the logical size, at a place, mapped: outward to whole pixels.
+    // Columns x0 to x1 and rows y0 to y1 of the logical size, at a place, mapped: outward to whole pixels, inside
+    // the mapping's bounds (placed_rect).
     gpu::Rect columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;
     // Whether present() and draw_layer() draw the view: one the checks at submit did not report.
     static bool drawable(const sl_view_desc& view);
@@ -2639,9 +2639,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     mutable std::mutex layout_mutex_;
     sl_target_layout layout_{};
     // The game's 2D's UI scale in percent, as the latest present placed it.
-    uint32_t ui_scale_ = max_ui_scale;
+    uint32_t ui_scale_ = game_ui_scale;
     // What the next present takes for it: sl_render_set_ui_scale's, or the last a followed window gave.
-    uint32_t asked_ui_scale_ = max_ui_scale;
+    uint32_t asked_ui_scale_ = game_ui_scale;
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
@@ -6443,16 +6443,9 @@ static gpu::Rect covered_pixels(const gpu::Viewport& vp, const gpu::Rect& scisso
 }
 
 gpu::Rect GpuSink::columns(const Place& at, const Mapping& map, int64_t x0, int64_t y0, int64_t x1, int64_t y1) const {
-    // In whole numbers: a place's columns and rows in 200ths of a logical pixel, which a UI scale's are whole in,
-    // and a stretched view's columns in display columns times width_.
-    const int64_t a = at.stretched ? x0 * display_width_ : at.column200(x0);
-    const int64_t b = at.stretched ? x1 * display_width_ : at.column200(x1);
-    const int64_t x_den = map.x_den * (at.stretched ? int64_t{width_} : 200), y_den = map.y_den * 200;
-    const int64_t left = map.x0 + a * map.x_num / x_den, right = map.x0 + (b * map.x_num + x_den - 1) / x_den;
-    const int64_t top = map.y0 + at.row200(y0) * map.y_num / y_den,
-                  bottom = map.y0 + (at.row200(y1) * map.y_num + y_den - 1) / y_den;
-    return {static_cast<int32_t>(left), static_cast<int32_t>(top), static_cast<int32_t>(right - left),
-            static_cast<int32_t>(bottom - top)};
+    const PixelRect r = placed_rect(display(ui_scale_), at, map, x0, y0, x1, y1);
+    return {static_cast<int32_t>(r.x), static_cast<int32_t>(r.y), static_cast<int32_t>(r.width),
+            static_cast<int32_t>(r.height)};
 }
 
 void GpuSink::apply_columns(Mat44& clip, const DrawPlace& to) {
@@ -8649,7 +8642,16 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
         return;
     // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
     // the window's command buffer copies before its pass.
-    const Mapping map{box.x, box.y, box.width, display_width_, box.height, height_};
+    const Mapping map{.x0 = box.x,
+                      .y0 = box.y,
+                      .x_num = box.width,
+                      .x_den = display_width_,
+                      .y_num = box.height,
+                      .y_den = height_,
+                      .bound_x0 = box.x,
+                      .bound_y0 = box.y,
+                      .bound_x1 = box.x + box.width,
+                      .bound_y1 = box.y + box.height};
     Records& r = layer_records_;
     const SkinRefs& refs = skin_refs_[layer_current_->slot];
     const auto record = [&] {

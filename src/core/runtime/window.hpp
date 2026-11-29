@@ -147,7 +147,7 @@ class WindowSystem {
         uint32_t width, height; // in pixels: the last the window had while it has none, as when minimized; 0 if never
         bool widescreen;        // sonar.video.widescreen
         uint32_t render_scale;  // sonar.video.render_scale, 0 to 16: 0 follows the window's size
-        uint32_t ui_scale;      // sonar.video.ui_scale, in percent, 50 to 100
+        uint32_t ui_scale;      // sonar.video.ui_scale, in percent, 50 to 150
         // sonar.video.antialiasing, sonar.video.upscale and sonar.video.sharpen, each read by its chosen name, and
         // sonar.video.sharpness over 100.
         sl_post_desc post;

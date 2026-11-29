@@ -13,7 +13,9 @@
 namespace sonar::render {
 
 constexpr uint32_t min_ui_scale = 50; // percent
-constexpr uint32_t max_ui_scale = 100;
+constexpr uint32_t max_ui_scale = 150;
+// The game's own size, which only what stands at a corner is drawn past.
+constexpr uint32_t game_ui_scale = 100;
 constexpr uint32_t max_size = 16384; // the main target's largest side, which every backend can make
 
 // An anchor's column, SL_ANCHOR_CENTER to SL_ANCHOR_STRETCH in a valid one, and its rows.
@@ -23,6 +25,11 @@ constexpr uint32_t anchor_rows = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM;
 constexpr bool anchor_valid(uint32_t anchor) {
     return anchor_column(anchor) <= SL_ANCHOR_STRETCH && !(anchor & ~(0xFu | anchor_rows)) &&
            (anchor & anchor_rows) != anchor_rows;
+}
+// Whether a valid anchor is a corner: left or right, and top or bottom.
+constexpr bool anchor_corner(uint32_t anchor) {
+    const uint32_t column = anchor_column(anchor);
+    return (column == SL_ANCHOR_LEFT || column == SL_ANCHOR_RIGHT) && (anchor & anchor_rows) != 0;
 }
 
 // The logical width of a display of aspect ratio aspect_width : aspect_height at the logical height: the logical
@@ -81,6 +88,12 @@ struct Display {
     uint32_t ui_scale = 100;        // percent, min_ui_scale to max_ui_scale
 };
 
+// The UI scale what is placed by an anchor takes: the display's at a corner, and elsewhere at most the game's own size,
+// so that centered menus and dialogs never grow past the console's share of the height, nor edges into the corners.
+constexpr uint32_t anchor_ui_scale(const Display& on, uint32_t anchor) {
+    return anchor_corner(anchor) ? on.ui_scale : std::min(on.ui_scale, game_ui_scale);
+}
+
 // Where a view's logical frame stands on the display. Stretched, its columns are the display's over the logical
 // width as wide. Otherwise the frame is drawn at `percent` about a point of it held on the display, each given
 // doubled so that a middle is whole: a logical column x is drawn at the display's column
@@ -112,8 +125,8 @@ struct Place {
 };
 
 // The place of a view of a valid anchor: a left or right one against the display's edge, a centered one in its
-// middle. A view of the game's 2D (SL_VIEW_2D) is drawn at the UI scale about its anchor's column and row. Any other
-// is at its size, its rows where they are.
+// middle. A view of the game's 2D (SL_VIEW_2D) is drawn at the UI scale about its anchor's column and row, above 100
+// only at a corner (anchor_ui_scale). Any other is at its size, its rows where they are.
 constexpr Place place(const Display& on, uint32_t anchor, bool two_d) {
     const uint32_t column = anchor_column(anchor);
     Place at;
@@ -131,7 +144,7 @@ constexpr Place place(const Display& on, uint32_t anchor, bool two_d) {
     }
     if (!two_d)
         return at;
-    at.percent = on.ui_scale;
+    at.percent = anchor_ui_scale(on, anchor);
     // The display adds no rows, so a row is held where it is.
     at.held_y2 = at.pivot_y2 = (anchor & SL_ANCHOR_TOP)      ? 0
                                : (anchor & SL_ANCHOR_BOTTOM) ? 2 * int64_t{on.height}
@@ -151,8 +164,8 @@ struct DrawPlace {
 
 // The place of a draw of a valid anchor in a stretched view. Centered, it is the widened projection's: its shape
 // kept, in the viewport's middle. Left or right, it keeps its shape at the UI scale against that edge of the
-// widened viewport, which is the display's where the viewport is the frame's whole width. The scale holds the
-// viewport's top, middle or bottom row, as the anchor's row says.
+// widened viewport, which is the display's where the viewport is the frame's whole width, above 100 only at a corner
+// (anchor_ui_scale). The scale holds the viewport's top, middle or bottom row, as the anchor's row says.
 constexpr DrawPlace draw_place(const Display& on, uint32_t anchor) {
     const uint32_t column = anchor_column(anchor);
     DrawPlace to;
@@ -166,17 +179,52 @@ constexpr DrawPlace draw_place(const Display& on, uint32_t anchor) {
     if (column == SL_ANCHOR_CENTER)
         return to;
     const bool left = column == SL_ANCHOR_LEFT;
-    if (on.ui_scale == 100) {
+    const uint32_t percent = anchor_ui_scale(on, anchor);
+    if (percent == 100) {
         to.b = left ? a - 1.0f : 1.0f - a;
         return to;
     }
-    const float s = static_cast<float>(on.ui_scale) / 100.0f;
+    const float s = static_cast<float>(percent) / 100.0f;
     to.a = a * s;
     to.b = left ? to.a - 1.0f : 1.0f - to.a;
     to.rows = true;
     to.s = s;
     to.r = (anchor & SL_ANCHOR_TOP) ? 1.0f - s : (anchor & SL_ANCHOR_BOTTOM) ? s - 1.0f : 0.0f;
     return to;
+}
+
+// Where the display's logical pixels land in a target being drawn: column c of the display at x0 + c * x_num / x_den,
+// row r at y0 + r * y_num / y_den. What is placed in it is held to columns bound_x0 to bound_x1 and rows bound_y0 to
+// bound_y1, the pixels the display covers there.
+struct Mapping {
+    int64_t x0 = 0, y0 = 0;
+    int64_t x_num = 1, x_den = 1, y_num = 1, y_den = 1;
+    int64_t bound_x0 = 0, bound_y0 = 0, bound_x1 = INT32_MAX, bound_y1 = INT32_MAX;
+    bool operator==(const Mapping&) const = default;
+};
+
+// Pixels of a target: columns x to x + width, rows y to y + height.
+struct PixelRect {
+    int64_t x = 0, y = 0, width = 0, height = 0;
+    bool operator==(const PixelRect&) const = default;
+};
+
+// Columns x0 to x1 and rows y0 to y1 of the logical size, at a place on a display, mapped: outward to whole pixels,
+// then held to the mapping's bounds, which a corner drawn above 100 runs past on its far sides. A scissor must lie
+// in its target: Vulkan refuses one that begins before it. In whole numbers: a place's columns and rows in 200ths of
+// a logical pixel, which a UI scale's are whole in, and a stretched view's columns in display columns times the
+// logical width.
+constexpr PixelRect placed_rect(const Display& on, const Place& at, const Mapping& map, int64_t x0, int64_t y0,
+                                int64_t x1, int64_t y1) {
+    const int64_t a = at.stretched ? x0 * on.columns : at.column200(x0);
+    const int64_t b = at.stretched ? x1 * on.columns : at.column200(x1);
+    const int64_t x_den = map.x_den * (at.stretched ? int64_t{on.width} : 200), y_den = map.y_den * 200;
+    const int64_t left = map.x0 + a * map.x_num / x_den, right = map.x0 + (b * map.x_num + x_den - 1) / x_den;
+    const int64_t top = map.y0 + at.row200(y0) * map.y_num / y_den,
+                  bottom = map.y0 + (at.row200(y1) * map.y_num + y_den - 1) / y_den;
+    const int64_t l = std::clamp(left, map.bound_x0, map.bound_x1), r = std::clamp(right, l, map.bound_x1);
+    const int64_t t = std::clamp(top, map.bound_y0, map.bound_y1), u = std::clamp(bottom, t, map.bound_y1);
+    return {l, t, r - l, u - t};
 }
 
 } // namespace sonar::render

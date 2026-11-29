@@ -5721,6 +5721,157 @@ TEST_CASE("a 2D view's place on the display") {
     CHECK(!render::anchor_valid(0x80000000u | right));
 }
 
+TEST_CASE("the HUD at the corners above 100") {
+    // Numbers alone: a logical 640 x 480 on 1120 columns, at the UI scale's whole range.
+    namespace render = sonar::render;
+    using render::Display;
+    using render::DrawPlace;
+    using render::Mapping;
+    using render::PixelRect;
+    using render::Place;
+    const uint32_t center = SL_ANCHOR_CENTER, left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT;
+    const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM, stretch = SL_ANCHOR_STRETCH;
+    CHECK_EQ(render::min_ui_scale, 50u);
+    CHECK_EQ(render::max_ui_scale, 150u);
+
+    struct Point {
+        double x, y;
+    };
+    const auto check = [](const Place& at, Point logical, Point drawn) {
+        CHECK(!at.stretched);
+        CHECK_EQ(at.column200(static_cast<int64_t>(logical.x)), static_cast<int64_t>(drawn.x * 200.0));
+        CHECK_EQ(at.row200(static_cast<int64_t>(logical.y)), static_cast<int64_t>(drawn.y * 200.0));
+        CHECK_EQ(at.column(logical.x), drawn.x);
+        CHECK_EQ(at.row(logical.y), drawn.y);
+    };
+
+    // A corner is a side and a row; an edge, the middle, a stretched anchor and a row alone are not.
+    for (const uint32_t column : {left, right})
+        for (const uint32_t row : {top, bottom})
+            CHECK(render::anchor_corner(column | row));
+    for (const uint32_t anchor : {left, right, center, center | top, center | bottom, stretch, stretch | top})
+        CHECK(!render::anchor_corner(anchor));
+
+    // To 100 every anchor takes the scale, as before there was more.
+    for (uint32_t scale = render::min_ui_scale; scale <= 100; ++scale) {
+        const Display on{640, 480, 1120, scale};
+        for (const uint32_t column : {center, left, right})
+            for (const uint32_t row : {uint32_t{0}, top, bottom}) {
+                CHECK_EQ(render::anchor_ui_scale(on, column | row), scale);
+                CHECK_EQ(render::place(on, column | row, true).percent, scale);
+            }
+    }
+
+    // At 150 a 2D view at a corner is drawn about the display's corner, half again as large: its far edges past the
+    // display's, at a right corner before the display's left edge.
+    const Display wide{640, 480, 1120, 150};
+    CHECK_EQ(render::place(wide, left | top, true).percent, 150u);
+    check(render::place(wide, left | top, true), {0, 0}, {0, 0});
+    check(render::place(wide, left | top, true), {640, 480}, {960, 720});
+    check(render::place(wide, right | bottom, true), {640, 480}, {1120, 480});
+    check(render::place(wide, right | bottom, true), {0, 0}, {160, -240});
+    check(render::place(wide, right | top, true), {0, 0}, {160, 0});
+    check(render::place(wide, right | top, true), {640, 480}, {1120, 720});
+    check(render::place(wide, left | bottom, true), {0, 0}, {0, -240});
+    check(render::place(wide, left | bottom, true), {640, 480}, {960, 480});
+    // Between, by the same rule.
+    check(render::place({640, 480, 1120, 125}, left | top, true), {640, 480}, {800, 600});
+    // Everything else is drawn at 100: the middle, at the display's middle, an edge's middle row against the edge.
+    for (const uint32_t anchor : {center, center | top, center | bottom, left, right}) {
+        const Place held = render::place(wide, anchor, true);
+        const Place game = render::place({640, 480, 1120, 100}, anchor, true);
+        CHECK_EQ(held.percent, 100u);
+        for (const int64_t at : {int64_t{0}, int64_t{37}, int64_t{640}}) {
+            CHECK_EQ(held.column200(at), game.column200(at));
+            CHECK_EQ(held.row200(at), game.row200(at));
+        }
+    }
+    check(render::place(wide, center, true), {0, 0}, {240, 0});
+    check(render::place(wide, right, true), {640, 480}, {1120, 480});
+    // A view that is not 2D stays at its size, a corner's too.
+    check(render::place(wide, right | bottom, false), {0, 0}, {480, 0});
+    CHECK(render::place(wide, stretch | top, true).stretched);
+
+    // A draw in a stretched view at a corner is scaled about the corner of the widened viewport, x from -1 to 1 and
+    // y from 1 down to -1: its corner's edges stay and the far ones move inward by half again the frame's share.
+    const auto x_of = [](const DrawPlace& to, float x) { return to.a * x + to.b; };
+    const auto y_of = [](const DrawPlace& to, float y) { return to.rows ? to.s * y + to.r : y; };
+    const DrawPlace left_bottom = render::draw_place(wide, left | bottom);
+    CHECK(!left_bottom.stretched);
+    CHECK(left_bottom.rows);
+    CHECK_EQ(left_bottom.s, 1.5f);
+    CHECK(std::fabs(x_of(left_bottom, -1.0f) - -1.0f) < 1e-6f);
+    CHECK(std::fabs(x_of(left_bottom, 1.0f) - (960.0f / 560.0f - 1.0f)) < 1e-6f); // column 960 of 1120
+    CHECK(std::fabs(y_of(left_bottom, -1.0f) - -1.0f) < 1e-6f);
+    CHECK(std::fabs(y_of(left_bottom, 1.0f) - 2.0f) < 1e-6f); // row -240
+    const DrawPlace right_top = render::draw_place(wide, right | top);
+    CHECK(std::fabs(x_of(right_top, 1.0f) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(x_of(right_top, -1.0f) - (160.0f / 560.0f - 1.0f)) < 1e-6f); // column 160
+    CHECK(std::fabs(y_of(right_top, 1.0f) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(y_of(right_top, -1.0f) - -2.0f) < 1e-6f); // row 720
+    // An edge's middle row in a stretched view is held at 100, against the edge; the middle is the projection's.
+    const DrawPlace edge = render::draw_place(wide, left);
+    const DrawPlace edge_game = render::draw_place({640, 480, 1120, 100}, left);
+    CHECK(!edge.rows);
+    CHECK_EQ(edge.a, edge_game.a);
+    CHECK_EQ(edge.b, edge_game.b);
+    const DrawPlace middle = render::draw_place(wide, center | bottom);
+    CHECK(!middle.rows);
+    CHECK_EQ(middle.a, 640.0f / 1120.0f);
+    CHECK_EQ(middle.b, 0.0f);
+    // To 100 a draw's place is the scale's, at a corner or an edge.
+    for (const uint32_t scale : {50u, 75u, 100u})
+        for (const uint32_t anchor : {left, left | top, right | bottom}) {
+            const DrawPlace to = render::draw_place({640, 480, 1120, scale}, anchor);
+            CHECK_EQ(to.rows, scale != 100);
+            if (to.rows)
+                CHECK_EQ(to.s, static_cast<float>(scale) / 100.0f);
+        }
+}
+
+TEST_CASE("a placed scissor stays inside its target") {
+    namespace render = sonar::render;
+    using render::Display;
+    using render::Mapping;
+    using render::PixelRect;
+    const uint32_t left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT, top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    const auto rect = [](const Display& on, uint32_t anchor, const Mapping& map, int64_t x0, int64_t y0, int64_t x1,
+                         int64_t y1) {
+        return render::placed_rect(on, render::place(on, anchor, true), map, x0, y0, x1, y1);
+    };
+    // A 2x target of 1120 x 480 logical pixels: 2240 x 960.
+    const Mapping twice{0, 0, 2, 1, 2, 1, 0, 0, 2240, 960};
+    const Display wide{640, 480, 1120, 150};
+    // The far sides of a corner's frame run past the display, and are held to the target.
+    CHECK((rect(wide, left | top, twice, 0, 0, 640, 480) == PixelRect{0, 0, 1920, 960}));
+    CHECK((rect(wide, right | bottom, twice, 0, 0, 640, 480) == PixelRect{320, 0, 1920, 960}));
+    CHECK((rect(wide, left | top, twice, 0, 0, 320, 240) == PixelRect{0, 0, 960, 720}));
+    // A display no wider than the frame: a right corner's frame begins 320 columns before it, and a scissor wholly
+    // outside is empty at the target's edge.
+    const Display narrow{640, 480, 640, 150};
+    const Mapping once{0, 0, 1, 1, 1, 1, 0, 0, 640, 480};
+    CHECK((rect(narrow, right | bottom, once, 0, 0, 640, 480) == PixelRect{0, 0, 640, 480}));
+    CHECK((rect(narrow, right | bottom, once, 0, 0, 320, 480) == PixelRect{0, 0, 160, 480}));
+    CHECK((rect(narrow, right | bottom, once, 0, 0, 100, 100) == PixelRect{0, 0, 0, 0}));
+    CHECK((rect(narrow, right | bottom, once, 600, 400, 640, 480) == PixelRect{580, 360, 60, 120}));
+    // A window's layer: the display letterboxed at 10, 20 at 1.5 pixels a logical pixel, held to that box.
+    const Mapping box{10, 20, 3, 2, 3, 2, 10, 20, 10 + 1680, 20 + 720};
+    CHECK((rect(wide, left | top, box, 0, 0, 640, 480) == PixelRect{10, 20, 1440, 720}));
+    CHECK((rect(wide, right | top, box, 0, 0, 640, 480) == PixelRect{250, 20, 1440, 720}));
+    // To 100 nothing reaches the bounds: the rectangles are as unheld, a stretched view's across the display.
+    for (const uint32_t scale : {50u, 75u, 100u}) {
+        const Display on{640, 480, 1120, scale};
+        for (const uint32_t anchor : {left | top, right | bottom, uint32_t{SL_ANCHOR_CENTER}, right}) {
+            const render::Place at = render::place(on, anchor, true);
+            const int64_t x0 = at.column200(0) * 2 / 200, x1 = (at.column200(640) * 2 + 199) / 200;
+            const int64_t y0 = at.row200(0) * 2 / 200, y1 = (at.row200(480) * 2 + 199) / 200;
+            CHECK((rect(on, anchor, twice, 0, 0, 640, 480) == PixelRect{x0, y0, x1 - x0, y1 - y0}));
+        }
+    }
+    CHECK((render::placed_rect(wide, render::place(wide, SL_ANCHOR_STRETCH, true), twice, 0, 0, 640, 480) ==
+           PixelRect{0, 0, 2240, 960}));
+}
+
 TEST_CASE("the scale a window asks for") {
     // Numbers alone again: a logical frame 480 rows tall, whose size allows a scale of 16 at most, and a display
     // whose columns fit a target at any of them unless a check says otherwise.

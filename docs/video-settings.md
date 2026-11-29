@@ -35,7 +35,7 @@ keeps it as the port registered it:
 - The choice settings `sonar.video.antialiasing`, `upscale`, `sharpen`, `msaa`, `anisotropy`, `bloom` and `shadows`
   are read by their choices' names, so a port may list fewer choices, in another order or with another default. A
   name the library does not know is read as off, and as bilinear for `sonar.video.upscale`.
-- A number outside the library's range is held to the nearest end of it: the UI scale to 50 to 100, the LOD bias to
+- A number outside the library's range is held to the nearest end of it: the UI scale to 50 to 150, the LOD bias to
   -200 to 200, the sharpness to 1 to 100 and supersampling to 1 to 4.
 
 For example, a port that wants multisampling on by default registers `sonar.video.msaa` with the default `4x` before
@@ -119,7 +119,7 @@ the overlay shows no cost for it.
 | `sonar.video.render_scale` | Render scale | 0 to 16 ×; 0 shows as "Window" | 0 | heavy |
 | `sonar.video.dynamic_resolution` | Dynamic resolution | on, off | off | saves |
 | `sonar.video.supersampling` | Supersampling | 1 to 4 × | 1 | heavy |
-| `sonar.video.ui_scale` | UI scale | 50% to 100% | 100% | none |
+| `sonar.video.ui_scale` | UI scale | 50% to 150% | 100% | none |
 
 - `sonar.video.widescreen` widens the game's 3D to the window's shape. Off keeps the logical size's shape, the
   console's 4:3, with bars at the sides of a wider window.
@@ -130,6 +130,8 @@ the overlay shows no cost for it.
 - `sonar.video.supersampling` draws the game at this many times the window's resolution a side and averages it down.
   1 is off.
 - `sonar.video.ui_scale` is the size of the game's 2D (its menus, text and HUD) in percent of the game's own.
+  Above 100 only the HUD in the display's corners grows; menus and text in the middle and at the edges stay at the
+  game's size.
 
 [How the picture follows the window](#how-the-picture-follows-the-window) gives the details of each.
 
@@ -311,9 +313,9 @@ drawn region for each window's present.
 ### The game's 2D
 
 Each present places the game's 2D views (`SL_VIEW_2D`) on the display the window's size gives: left- and
-right-anchored views at the display's edges, and every view scaled by `sonar.video.ui_scale`. With widescreen off no
-columns are added, so every element is at its place on the console, and the UI scale still applies. See
-[Rendering](rendering.md) for how a port marks its 2D views and anchors.
+right-anchored views at the display's edges, and every view scaled by `sonar.video.ui_scale`, above 100 only the
+views at the corners. With widescreen off no columns are added, so every element is at its place on the console, and
+the UI scale still applies. See [Rendering](rendering.md) for how a port marks its 2D views and anchors.
 
 ### When the GPU cannot make the target
 

@@ -537,7 +537,7 @@ JSystem and emu64 kits mark their middleware's 2D themselves ([Kits and formats]
 ### The game's 2D and the UI scale
 
 A view flagged `SL_VIEW_2D` is the game's 2D. The GPU sink draws its logical frame at the UI scale
-(`sonar.video.ui_scale`, 50 to 100 percent) about the point its anchor holds:
+(`sonar.video.ui_scale`, 50 to 150 percent) about the point its anchor holds:
 
 - the left edge at the display's left edge for `SL_ANCHOR_LEFT`, the middle column at the display's middle for
   `SL_ANCHOR_CENTER`, and the right edge at the display's right edge for `SL_ANCHOR_RIGHT`;
@@ -547,6 +547,11 @@ The viewport and scissor are moved and scaled while the projection stays as give
 together, and views of one anchor stay in register: a menu's orthographic view, its rectangles and the views of its
 models. On a stretched view the flag does nothing. A draw anchored left or right in a stretched view, HUD drawn in a
 view of the world, scales the same way against the display's edge.
+
+Above 100 only what stands at a corner grows: a view or draw anchored `SL_ANCHOR_LEFT` or `SL_ANCHOR_RIGHT` and
+`SL_ANCHOR_TOP` or `SL_ANCHOR_BOTTOM`, the HUD a game sets in the display's corners. Everything else is drawn at 100,
+as a layout made for the frame's height has no room to grow on a display of that height. What a grown corner places
+past the display is cut at the target's edge, and in the 2D layer at the edge of the window's picture.
 
 At 100 every element is at the game's size; with widescreen off every element is at its place on the console, and the
 UI scale still applies. A 2D view's clear covers its scaled canvas only, and scaled 2D has no filter of its own: it is

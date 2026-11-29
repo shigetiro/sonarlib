@@ -1454,6 +1454,54 @@ TEST_CASE("gpu window: the 2D follows the settings") {
     pass();
     corner(2340, 1210, 2326, 1190); // the columns 818 to 898 and the rows 420 to 480: x 2332 on, y 1197 on
 
+    // At 150, from the next present, the corners grow half again about the window's bottom right corner: at 21:9
+    // the main target's rectangle from column 1000 and row 390, the layer's rows 210 to 300; and again after a
+    // re-fit to 4:3, from column 520.
+    REQUIRE_EQ(sl_window_set_size(window, 1120, 480), SL_OK);
+    pass();
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 150), SL_OK);
+    check(1120, {1040, 420, 1120, 480}, {1040, 300, 1120, 360}, 100);
+    pass();
+    check(1120, {1000, 390, 1120, 480}, {1000, 210, 1120, 300}, 150);
+    REQUIRE_EQ(sl_window_set_size(window, 640, 480), SL_OK);
+    pass();
+    check(640, {520, 390, 640, 480}, {520, 210, 640, 300}, 150);
+    CHECK_EQ(sl_render_set_ui_scale(150), SL_ERROR_BUSY);
+
+    // In the narrow window the view's frame begins 320 columns and 240 rows before the window's top-left, and its
+    // scissors are held inside the target and the window's box: the main target's view cut to the frame's top-left
+    // quarter draws the columns 0 to 160 and rows 0 to 120, the layer's cut to the bottom-right quarter the rest of
+    // the window from column 160 and row 120.
+    const sl_mesh whole = quad(-1.0f, -1.0f, 1.0f, 1.0f);
+    const auto pass_cut = [&] {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc world = view({0.5f, 0.5f, 0.5f, 1.0f});
+        world.anchor = SL_ANCHOR_STRETCH;
+        (void)sl_frame_view(frame, &world);
+        for (const uint32_t target : {uint32_t{SL_TARGET_MAIN}, uint32_t{SL_TARGET_LAYER}}) {
+            const bool main = target == SL_TARGET_MAIN;
+            sl_view_desc hud = view({}, target);
+            hud.flags = SL_VIEW_2D;
+            hud.anchor = static_cast<sl_anchor>(SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM);
+            hud.scissor = main ? sl_rect{0, 0, 320, 240} : sl_rect{320, 240, 320, 240};
+            const sl_view v = sl_frame_view(frame, &hud);
+            REQUIRE(v.id != 0);
+            draw(frame, v, whole, material, main ? sl_vec4{0, 0, 1, 1} : sl_vec4{0, 1, 0, 1});
+        }
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    pass_cut();
+    check(640, {0, 0, 160, 120}, {160, 120, 640, 480}, 150);
+    REQUIRE_EQ(sl_settings_set_int(ui_scale, 100), SL_OK);
+    pass();
+    check(640, {560, 420, 640, 480}, {560, 300, 640, 360}, 100);
+    REQUIRE_EQ(sl_window_set_size(window, 2560, 1369), SL_OK);
+    pass();
+
     // While it follows the window the sink refuses the call, and with the window gone it keeps what it followed
     // last until a port asks again.
     REQUIRE_EQ(sl_settings_set_int(ui_scale, 50), SL_OK);

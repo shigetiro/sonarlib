@@ -21,13 +21,33 @@
    Draws are batched. Runs are recorded when they close: a draw whose view, material, texture, sampler and kind of
    primitive, triangles or lines, are the open run's joins it, and a draw whose view alone is the last recorded view's
    records into that view. Every draw keeps its place in the order. The view is the main target, an identity view
-   matrix, the game's projection, viewport and scissor, id 0 (so it matches by place) and no clear; its frame mesh of
-   position, color and texture coordinate is id 0, drawn white, SL_DRAW_CLASS_UNKNOWN, as triangles or lines.
+   matrix, the game's projection, viewport and scissor and no clear; its frame mesh of position, color and texture
+   coordinate is id 0, drawn white, as triangles or lines.
+
+   A view's id is its kind's: SL_VIEW_2D or not, its anchor and whether its projection is orthographic, under the
+   kit's owner, with its order among the frame's views of that kind. So a view pairs with the last frame's of its
+   kind, as the game adds or drops others. Past 16 kinds in a frame a view has the id 0, and core pairs it by its
+   place, counted in views_over.
+
    The fill rule is the JSystem kit's (jsys/j2d.h): a draw of four vertices of quads, a fan or a strip, in a view that
    spans the frame's width (sl_view_spans_width), whose corners, through the position matrix, the projection and the
    viewport, make an axis-aligned rectangle that, clipped to the viewport, covers every pixel center of the frame, is a
    fade or a clear. Its view and draw are anchored SL_ANCHOR_STRETCH and the view is not SL_VIEW_2D, so it covers a
-   wider display. Every other view is the game's 2D, SL_VIEW_2D anchored SL_ANCHOR_CENTER, its draws anchored at 0.
+   wider display, whatever the state's marks.
+
+   Every other draw is placed by the state's marks, which say what the console's 4:3 frame cannot. A seam sets them
+   where it knows what the game draws:
+   - SL_NINJA_SCREEN_AUTOMATIC, the game's 2D: a view SL_VIEW_2D, anchored by anchor, SL_ANCHOR_CENTER at 0, and
+     drawn at the UI scale about its anchor, its draws anchored at 0 and SL_DRAW_CLASS_HUD. With SL_ANCHOR_STRETCH the
+     view is stretched and not SL_VIEW_2D, its draws anchored SL_ANCHOR_STRETCH: a bar the console's width wide spans
+     a wider display, as a fill does.
+   - SL_NINJA_SCREEN_OVER_SCENE, drawn over the 3D at the places the scene's projection gives, such as a lens flare:
+     a view stretched and not SL_VIEW_2D, so its projection widens as the scene's does, its draws anchored by anchor:
+     at 0 where the widened projection puts them, left or right against that edge.
+   - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
+   Draws of other marks are of other runs. Fills and draws over the scene are SL_DRAW_CLASS_UNKNOWN, for core to
+   class. Marks of 0 are the game's 2D centered, as before the marks were.
+
    A line is one pixel of the main target wide, as core's lines are, whatever GXSetLineWidth set.
 
    Whoever records into the frame by other means calls sl_ninja_screen_flush first, so that the frame keeps the order
@@ -60,6 +80,14 @@ typedef enum sl_ninja_screen_primitive {
     SL_NINJA_SCREEN_LINES = 4,          /**< GX_LINES: each two vertices a line */
     SL_NINJA_SCREEN_LINE_STRIP = 5 /**< GX_LINESTRIP: each vertex after the first ends a line from the one before */
 } sl_ninja_screen_primitive;
+
+/** What a draw is, for its place on a display of another shape than the console's (sl_ninja_screen_state.kind). */
+typedef enum sl_ninja_screen_kind {
+    /** The fill rule, else the game's 2D, anchored by the state's anchor (the file's comment) */
+    SL_NINJA_SCREEN_AUTOMATIC = 0,
+    /** Over the 3D, at a place the scene's projection gives: a stretched view, its draws anchored by the anchor */
+    SL_NINJA_SCREEN_OVER_SCENE = 1
+} sl_ninja_screen_kind;
 
 /** A vertex as the game hands it to GX: position, RGBA8 color and texture coordinate. */
 typedef struct sl_ninja_screen_vertex {
@@ -96,7 +124,10 @@ typedef struct sl_ninja_screen_state {
     uint8_t alpha_compare[2];   /**< GXSetAlphaCompare's compares, sl_gx_compare */
     uint8_t alpha_reference[2]; /**< their references */
     uint8_t alpha_op;           /**< how they combine, sl_gx_alpha_op */
-    uint8_t reserved[3];        /**< 0 */
+    /** The seam's marks (the file's comment), which GX does not have; 0 in each is the game's 2D centered. */
+    uint8_t anchor; /**< an sl_anchor: of the game's 2D view, or of the draws over the scene; 0: centered */
+    uint8_t kind;   /**< an sl_ninja_screen_kind */
+    uint8_t text;   /**< 1: the draw is a font's glyphs, drawn with SL_DRAW_TEXT */
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */
@@ -106,10 +137,11 @@ typedef struct sl_ninja_screen_stats {
     /** draws that draw nothing, recorded as nothing: a viewport or scissor of no area, triangles under GX_CULL_ALL, a
         depth test that passes nothing, or a blend that changes nothing and writes no depth */
     uint64_t empty;
-    uint64_t refused;  /**< runs core refused a material, view, mesh or draw for */
-    uint64_t runs;     /**< runs recorded: frame meshes and their draws */
-    uint64_t views;    /**< views recorded */
-    uint64_t vertices; /**< frame mesh vertices recorded, three a triangle and two a line */
+    uint64_t refused;    /**< runs core refused a material, view, mesh or draw for */
+    uint64_t runs;       /**< runs recorded: frame meshes and their draws */
+    uint64_t views;      /**< views recorded */
+    uint64_t vertices;   /**< frame mesh vertices recorded, three a triangle and two a line */
+    uint64_t views_over; /**< views recorded with the id 0, past the 16 kinds of a frame that have ids */
 } sl_ninja_screen_stats;
 
 /** How sl_ninja_screen_create makes the object. */
@@ -129,7 +161,9 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
 
 /** Draws count vertices of primitive in the state, as GXBegin and the vertices after it drew them. SL_OK when taken
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
-    or vertices, an unsized state, a state field out of GX's range, an unknown primitive, more than 65535 vertices, or
+    or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
+    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_OVER_SCENE, a text mark
+    past 1, an unknown primitive, more than 65535 vertices, or
     a count the primitive does not take: quads in fours, triangles in threes, lines in twos, a strip or fan of fewer
     than three or a line strip of fewer than two. SL_ERROR_BUSY, counted in refused, when core refuses the open run
     this draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY, nothing taken, when the kit cannot hold

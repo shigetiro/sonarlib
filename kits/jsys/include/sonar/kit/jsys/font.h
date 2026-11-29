@@ -9,10 +9,10 @@
    same port make a run, which the kit holds and records only when it closes: one view, as a J2D quad's (the game's
    2D, SL_VIEW_2D anchored SL_ANCHOR_CENTER, never the fill rule), one frame mesh with id 0 of position, color and
    texture coordinates, four vertices and six 16-bit indices a glyph, and one draw in the font's material, white,
-   SL_DRAW_CLASS_UNKNOWN, anchored at 0, with the page's texture in slot 0. The run closes when a J2D quad or lines
-   is drawn, when the port or the colors change, when a glyph comes on another page (by its data pointer, format and
-   size) or for another frame, when it holds 16384 glyphs, and at sl_jsys_j2d_flush and sl_jsys_j2d_end_frame. It
-   must close before its frame is submitted.
+   SL_DRAW_CLASS_UNKNOWN, SL_DRAW_TEXT, anchored at 0, with the page's texture in slot 0. The run closes when a J2D quad
+   or lines is drawn, when the port or the colors change, when a glyph comes on another page (by its data pointer,
+   format and size) or for another frame, when it holds 16384 glyphs, and at sl_jsys_j2d_flush and
+   sl_jsys_j2d_end_frame. It must close before its frame is submitted.
 
    The material is setGX(color0, color1)'s two stages, at the object's output: stage 0 gives the lerp of the colors
    by the page's texel, black at 0 and white at 255, in color and alpha (C0, C1, TEXC and A0, A1, TEXA, the colors in

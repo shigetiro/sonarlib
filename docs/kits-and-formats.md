@@ -502,7 +502,12 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   times the vertex color or the vertex color alone, with the blend, depth and alpha test mapped as the Ginja draw maps
   them, one mapping for both. Draws batch: a draw of the open run's view, material, texture, sampler and kind joins
   it, and a run of the last recorded view records into it. A quad that covers the frame is a fill anchored
-  `SL_ANCHOR_STRETCH`, by the JSystem kit's rule; every other view is `SL_VIEW_2D`, so it scales with the UI. The port
+  `SL_ANCHOR_STRETCH`, by the JSystem kit's rule; every other view is `SL_VIEW_2D`, so it scales with the UI, centered
+  unless the seam marks it. The state's marks say what the console's 4:3 frame cannot: an `anchor` puts the game's 2D
+  against an edge or a corner of a wider display, or with `SL_ANCHOR_STRETCH` stretches it across, as a cutscene's
+  bars; the kind `SL_NINJA_SCREEN_OVER_SCENE` draws in a stretched view whose projection widens as the scene's does,
+  for what the game places by the scene's projection, as a lens flare; and `text` marks a font's glyphs with
+  `SL_DRAW_TEXT`. Each view's id is its kind's, so it pairs with the last frame's of its kind. The port
   calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws
   that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 

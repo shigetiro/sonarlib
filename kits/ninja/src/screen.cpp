@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The screen's draws (ninja/screen.h): a game's 2D, as it hands GX its vertices, recorded as core's views and frame
 // meshes. Each draw's vertices are transformed by the state's position matrix and expanded to triangles or lines into
-// the open run; a run is recorded when a draw of another view, material, texture, sampler or kind closes it, under
-// the last recorded view when it is the run's. Materials are the GX state as a Ginja key of one stage, through the
+// the open run; a run is recorded when a draw of another view, material, texture, sampler, kind or marks closes it,
+// under the last recorded view when it is the run's. A view's id is its kind's, with its order among the frame's views
+// of that kind. Materials are the GX state as a Ginja key of one stage, through the
 // draw object's cache (draw.hpp), so the screen and the models map GX's pixel state alike (pixel.cpp).
 #include "draw.hpp"
 
@@ -25,6 +26,10 @@ using sonar::ninja::Gx;
 constexpr uint32_t max_vertices = 65535;
 constexpr uint32_t max_run = 3 * 65536;
 
+// The views' ids (screen.h): the owner, "njscreen", and the kinds a frame gives ids.
+constexpr uint64_t view_owner = 0x6e6a73637265656eull;
+constexpr uint32_t max_view_kinds = 16;
+
 bool same_view(const sl_view_desc& a, const sl_view_desc& b) {
     return std::memcmp(&a.camera, &b.camera, sizeof a.camera) == 0 &&
            std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0 &&
@@ -35,12 +40,19 @@ bool same_binding(const sl_texture_binding& a, const sl_texture_binding& b) {
     return a.texture.id == b.texture.id && std::memcmp(&a.sampler, &b.sampler, sizeof a.sampler) == 0;
 }
 
-// The fields GX takes, each in its range.
+// An anchor core takes: a column of the four, and the top or bottom row or neither.
+bool anchor_taken(uint32_t anchor) {
+    constexpr uint32_t rows = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM;
+    return (anchor & 0xFu) <= SL_ANCHOR_STRETCH && !(anchor & ~(0xFu | rows)) && (anchor & rows) != rows;
+}
+
+// The fields GX takes, each in its range, and the marks.
 bool valid(const sl_ninja_screen_state& s) {
     return s.orthographic <= 1 && s.blend_mode <= SL_GX_BM_SUBTRACT && s.blend_source <= 7 &&
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
-           s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR;
+           s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
+           s.kind <= SL_NINJA_SCREEN_OVER_SCENE && s.text <= 1;
 }
 
 // The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
@@ -123,9 +135,36 @@ sl_mat44 core_projection(const sl_ninja_screen_state& s) {
     return c;
 }
 
-// The state's view: the game's 2D, centered, or a fill's, stretched. The scissor box offset moves both the viewport
-// and the scissor; GX keeps it even.
-sl_view_desc view_of(const sl_ninja_screen_state& s, bool stretch) {
+// How a draw is placed (screen.h): a fill, the game's 2D by its anchor, or over the scene.
+enum class Place : uint8_t { fill, game_2d, over_scene };
+
+Place place_of(const sl_ninja_screen_state& s, bool fills) {
+    if (fills)
+        return Place::fill;
+    return s.kind == SL_NINJA_SCREEN_OVER_SCENE ? Place::over_scene : Place::game_2d;
+}
+
+// The view's anchor and flags, and its draws' anchor.
+struct Placed {
+    sl_anchor view;
+    uint32_t flags;
+    sl_anchor draws;
+};
+
+Placed placed(const sl_ninja_screen_state& s, Place place) {
+    const sl_anchor mark = static_cast<sl_anchor>(s.anchor);
+    switch (place) {
+    case Place::fill: return {SL_ANCHOR_STRETCH, 0u, SL_ANCHOR_STRETCH};
+    case Place::over_scene: return {SL_ANCHOR_STRETCH, 0u, mark};
+    case Place::game_2d: break;
+    }
+    if ((s.anchor & 0xFu) == SL_ANCHOR_STRETCH)
+        return {mark, 0u, SL_ANCHOR_STRETCH};
+    return {mark, SL_VIEW_2D, SL_ANCHOR_CENTER};
+}
+
+// The state's view, placed. The scissor box offset moves both the viewport and the scissor; GX keeps it even.
+sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed) {
     const float ox = static_cast<float>(s.scissor_offset_x & ~1), oy = static_cast<float>(s.scissor_offset_y & ~1);
     sl_view_desc d{};
     d.target = SL_TARGET_MAIN;
@@ -137,8 +176,8 @@ sl_view_desc view_of(const sl_ninja_screen_state& s, bool stretch) {
     d.scissor = s.scissor;
     d.scissor.x -= s.scissor_offset_x & ~1;
     d.scissor.y -= s.scissor_offset_y & ~1;
-    d.flags = stretch ? 0u : SL_VIEW_2D;
-    d.anchor = stretch ? SL_ANCHOR_STRETCH : SL_ANCHOR_CENTER;
+    d.flags = placed.flags;
+    d.anchor = placed.view;
     return d;
 }
 
@@ -248,7 +287,7 @@ struct sl_ninja_screen {
     uint32_t frame_width = 0, frame_height = 0;
     sl_ninja_screen_stats stats{};
 
-    // The open run: the vertices of one view, material, texture and kind, recorded when it closes.
+    // The open run: the vertices of one view, material, texture, kind and marks, recorded when it closes.
     struct Run {
         bool open = false;
         sl_frame* frame = nullptr;
@@ -256,8 +295,19 @@ struct sl_ninja_screen {
         GinjaKey key{};
         sl_texture_binding binding{};
         bool lines = false;
+        Place place = Place::game_2d;
+        sl_anchor anchor = SL_ANCHOR_CENTER; // the draws'
+        bool text = false;
         sonar::Vector<sl_ninja_screen_vertex> vertices;
     } run;
+
+    // The frame's view kinds (screen.h), each its key and the views of it so far; reset each frame.
+    struct ViewKind {
+        uint32_t key;
+        uint32_t count;
+    };
+    ViewKind view_kinds[max_view_kinds]{};
+    uint32_t view_kind_count = 0;
 
     // The last view recorded, which a run of the same view records into.
     bool viewed = false;
@@ -290,12 +340,39 @@ struct sl_ninja_screen {
         return r;
     }
 
+    // Starts the next frame's view kinds.
+    void end_frame() { view_kind_count = 0; }
+
   private:
+    // Adds the run's view with its kind's id (screen.h). Past max_view_kinds kinds it has the id 0, counted in
+    // views_over; a view core refuses takes no place in its kind's order.
+    sl_view add_view(sl_frame* frame, sl_view_desc d) {
+        const sl_mat44& p = d.camera.projection;
+        const bool orthographic = p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f;
+        const uint32_t key = (orthographic ? 1u : 0u) | ((d.flags & SL_VIEW_2D) ? 2u : 0u) |
+                             (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8;
+        uint32_t k = 0;
+        while (k < view_kind_count && view_kinds[k].key != key)
+            ++k;
+        if (k == view_kind_count && k < max_view_kinds)
+            view_kinds[view_kind_count++] = ViewKind{key, 0};
+        const bool named = k < view_kind_count;
+        d.id = named ? sl_id_make(view_owner + key, view_kinds[k].count) : 0;
+        const sl_view v = sl_frame_view(frame, &d);
+        if (v.id != 0) {
+            if (named)
+                ++view_kinds[k].count;
+            else
+                ++stats.views_over;
+        }
+        return v;
+    }
+
     sl_result record_run() {
         sl_frame* frame = run.frame;
         if (!viewed || view_frame != frame || !same_view(view_desc, run.view)) {
             viewed = false;
-            const sl_view v = sl_frame_view(frame, &run.view);
+            const sl_view v = add_view(frame, run.view);
             if (v.id == 0)
                 return SL_ERROR_BUSY;
             viewed = true;
@@ -327,8 +404,10 @@ struct sl_ninja_screen {
         d.mesh = mesh;
         d.material = material;
         d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
-        d.cls = SL_DRAW_CLASS_UNKNOWN;
-        d.anchor = run.view.anchor == SL_ANCHOR_STRETCH ? SL_ANCHOR_STRETCH : SL_ANCHOR_CENTER;
+        d.cls =
+            run.place == Place::game_2d && (run.view.flags & SL_VIEW_2D) ? SL_DRAW_CLASS_HUD : SL_DRAW_CLASS_UNKNOWN;
+        d.flags = run.text ? SL_DRAW_TEXT : 0u;
+        d.anchor = run.anchor;
         if (run.binding.texture.id != 0) {
             d.textures = &run.binding;
             d.texture_count = 1;
@@ -383,11 +462,16 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         return SL_OK;
     }
 
-    sl_view_desc view = view_of(s, false);
-    if (count == 4 &&
+    // The fill rule first, by the view's area alone, then the marks.
+    const bool fills =
+        count == 4 &&
         (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP) &&
-        fills_frame(view, s.position, vertices, screen->frame_width, screen->frame_height))
-        view = view_of(s, true);
+        fills_frame(view_of(s, placed(s, Place::game_2d)), s.position, vertices, screen->frame_width,
+                    screen->frame_height);
+    const Place place = place_of(s, fills);
+    const Placed where = placed(s, place);
+    const sl_view_desc view = view_of(s, where);
+    const bool text = s.text != 0;
     sl_texture_binding binding{};
     if (textured) {
         binding.texture = s.texture;
@@ -398,9 +482,9 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     sl_result result = SL_OK;
     sl_ninja_screen::Run& run = screen->run;
     const uint32_t n = expanded(p, count);
-    if (run.open &&
-        (run.frame != frame || run.lines != lines || !(run.key == key) || !same_binding(run.binding, binding) ||
-         !same_view(run.view, view) || run.vertices.size() + n > max_run))
+    if (run.open && (run.frame != frame || run.lines != lines || !(run.key == key) ||
+                     !same_binding(run.binding, binding) || !same_view(run.view, view) || run.place != place ||
+                     run.anchor != where.draws || run.text != text || run.vertices.size() + n > max_run))
         result = screen->close_run();
     if (!run.open) {
         if (!run.vertices.reserve(n))
@@ -411,6 +495,9 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         run.key = key;
         run.binding = binding;
         run.lines = lines;
+        run.place = place;
+        run.anchor = where.draws;
+        run.text = text;
     }
     const size_t at = run.vertices.size();
     if (!run.vertices.resize(at + n)) {
@@ -445,6 +532,7 @@ void sl_ninja_screen_end_frame(sl_ninja_screen* screen) {
     if (!screen)
         return;
     (void)screen->flush();
+    screen->end_frame();
     sl_ninja_draw_advance(screen->draw);
 }
 

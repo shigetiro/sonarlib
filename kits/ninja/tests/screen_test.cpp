@@ -195,7 +195,7 @@ TEST_CASE("kit ninja screen: a textured quad is a 2D view of GX's camera, its tw
     CHECK_EQ(v.target, SL_TARGET_MAIN);
     CHECK_EQ(v.flags, SL_VIEW_2D);
     CHECK_EQ(static_cast<int>(v.anchor), SL_ANCHOR_CENTER);
-    CHECK_EQ(v.id, 0u);
+    CHECK(v.id != 0); // its kind's, the first of it
     const sl_mat34 eye = sl_mat34_identity();
     CHECK(std::memcmp(&v.camera.view, &eye, sizeof(sl_mat34)) == 0);
     // GX's ortho with row 3, 0 0 0 1, added to row 2: depth -1/100 and 1 - 1.
@@ -227,7 +227,8 @@ TEST_CASE("kit ninja screen: a textured quad is a 2D view of GX's camera, its tw
     const sl_draw_desc& d = r.draws[0].desc;
     CHECK_EQ(d.color.x, 1.0f);
     CHECK_EQ(d.color.w, 1.0f);
-    CHECK_EQ(static_cast<int>(d.cls), SL_DRAW_CLASS_UNKNOWN);
+    CHECK_EQ(static_cast<int>(d.cls), SL_DRAW_CLASS_HUD);
+    CHECK_EQ(d.flags, 0u);
     CHECK_EQ(static_cast<int>(d.anchor), SL_ANCHOR_CENTER);
     REQUIRE_EQ(d.texture_count, 1u);
     CHECK_EQ(d.textures[0].texture.id, t.texture.id);
@@ -275,6 +276,7 @@ TEST_CASE("kit ninja screen: a textured quad is a 2D view of GX's camera, its tw
     CHECK_EQ(st.vertices, 6u);
     CHECK_EQ(st.empty, 0u);
     CHECK_EQ(st.refused, 0u);
+    CHECK_EQ(st.views_over, 0u);
     CHECK_EQ(problems(), 0u);
 }
 
@@ -501,6 +503,173 @@ TEST_CASE("kit ninja screen: a quad that covers the frame is a stretched fill, a
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: an anchor places the game's 2D view against its edge, its draws HUD") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    draw_quad(f, s, quad(10, 10, 100, 40)); // view 1: centered
+    s.anchor = SL_ANCHOR_LEFT | SL_ANCHOR_TOP;
+    draw_quad(f, s, quad(10, 10, 100, 40)); // view 2: TWindowSimpleStatus's corner
+    s.anchor = SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM;
+    draw_quad(f, s, quad(500, 400, 630, 470)); // view 3: TWindowActionPalette's
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 3u);
+    const int anchors[3] = {SL_ANCHOR_CENTER, SL_ANCHOR_LEFT | SL_ANCHOR_TOP, SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM};
+    REQUIRE_EQ(r.draw_count, 3u);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_EQ(r.views[i].flags, SL_VIEW_2D);
+        CHECK_EQ(static_cast<int>(r.views[i].anchor), anchors[i]);
+        CHECK_EQ(static_cast<int>(r.draws[i].desc.cls), SL_DRAW_CLASS_HUD);
+        CHECK_EQ(static_cast<int>(r.draws[i].desc.anchor), SL_ANCHOR_CENTER); // a 2D view's draws are its own
+    }
+    // Views of three kinds, each the first of its kind.
+    CHECK(r.views[0].id != r.views[1].id);
+    CHECK(r.views[1].id != r.views[2].id);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a stretch mark stretches what covers part of the frame, as a fill") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.anchor = SL_ANCHOR_STRETCH;
+    draw_quad(f, s, quad(0, 0, 640, 70)); // TCineCtrl's top bar
+    draw_quad(f, s, quad(0, 410, 640, 480));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.views[0].flags, 0u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.frame_meshes[0].vertex_count, 12u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_STRETCH);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.cls), SL_DRAW_CLASS_UNKNOWN);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: the fill rule wins over the marks") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.anchor = SL_ANCHOR_RIGHT;
+    s.kind = SL_NINJA_SCREEN_OVER_SCENE;
+    draw_quad(f, s, quad(0, 0, 640, 480));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.views[0].flags, 0u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_STRETCH);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: over the scene is a stretched view, its draws anchored by the mark") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.kind = SL_NINJA_SCREEN_OVER_SCENE;
+    draw_quad(f, s, quad(300, 200, 340, 240)); // a flare where the scene's projection puts it
+    s.anchor = SL_ANCHOR_RIGHT | SL_ANCHOR_TOP;
+    draw_quad(f, s, quad(560, 10, 630, 80)); // another run of the same view
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.views[0].flags, 0u);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(r.draws[0].view.id, r.draws[1].view.id);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_CENTER);
+    CHECK_EQ(static_cast<int>(r.draws[1].desc.anchor), SL_ANCHOR_RIGHT | SL_ANCHOR_TOP);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.cls), SL_DRAW_CLASS_UNKNOWN);
+    const sl_ninja_screen_stats st = f.stats();
+    CHECK_EQ(st.runs, 2u);
+    CHECK_EQ(st.views, 1u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a text mark gives its draws SL_DRAW_TEXT, in runs of their own") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.text = 1;
+    draw_quad(f, s, quad(0, 0, 8, 12));
+    draw_quad(f, s, quad(8, 0, 16, 12)); // the same run
+    s.text = 0;
+    draw_quad(f, s, quad(16, 0, 24, 12)); // a window's frame: a run of its own, in the same view
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(r.draws[0].desc.flags, SL_DRAW_TEXT);
+    CHECK_EQ(r.frame_meshes[0].vertex_count, 12u);
+    CHECK_EQ(r.draws[1].desc.flags, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a view's id is its kind's order, the same from frame to frame") {
+    Fixture f;
+    sl_ninja_screen_state centered = base_state(), corner = base_state();
+    corner.anchor = SL_ANCHOR_LEFT | SL_ANCHOR_TOP;
+    // Frame 1: centered, corner, centered. Frame 2: the corner first, a centered view dropped.
+    draw_quad(f, centered, quad(0, 0, 1, 1));
+    draw_quad(f, corner, quad(0, 0, 1, 1));
+    draw_quad(f, centered, quad(0, 0, 1, 1));
+    sl_resolved_frame r1;
+    f.present(r1);
+    REQUIRE_EQ(r1.view_count, 3u);
+    const uint64_t first = r1.views[0].id, second = r1.views[2].id, left = r1.views[1].id;
+    CHECK(first != 0);
+    CHECK(second != 0);
+    CHECK(first != second);
+    CHECK(left != first);
+    CHECK(left != second);
+    f.frame = sl_frame_begin();
+    REQUIRE(f.frame != nullptr);
+    draw_quad(f, corner, quad(0, 0, 1, 1));
+    draw_quad(f, centered, quad(0, 0, 1, 1));
+    sl_resolved_frame r2;
+    f.present(r2);
+    REQUIRE_EQ(r2.view_count, 2u);
+    CHECK_EQ(r2.views[0].id, left);
+    CHECK_EQ(r2.views[1].id, first);
+    CHECK_EQ(f.stats().views_over, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: past 16 kinds of view in a frame a view has the id 0, counted") {
+    Fixture f(32); // room for 18 views
+    // Nine anchors of the game's 2D, each with GX's orthographic projection and with a perspective one: 18 kinds.
+    const uint8_t columns[3] = {SL_ANCHOR_CENTER, SL_ANCHOR_LEFT, SL_ANCHOR_RIGHT};
+    const uint8_t rows[3] = {0, SL_ANCHOR_TOP, SL_ANCHOR_BOTTOM};
+    for (int perspective = 0; perspective < 2; ++perspective)
+        for (const uint8_t column : columns)
+            for (const uint8_t row : rows) {
+                sl_ninja_screen_state s = base_state();
+                if (perspective) {
+                    s.orthographic = 0;
+                    s.projection = sl_mat44{};
+                    s.projection.m[0][0] = 1.5f;
+                    s.projection.m[1][1] = 2.0f;
+                    s.projection.m[2][2] = -0.5f;
+                    s.projection.m[2][3] = -1.5f;
+                }
+                s.anchor = static_cast<uint8_t>(column | row);
+                const sl_ninja_screen_vertex tri[3] = {vertex(0, 0, -2), vertex(1, 0, -2), vertex(0, 1, -2)};
+                REQUIRE_EQ(sl_ninja_screen_draw(f.screen, f.frame, &s, SL_NINJA_SCREEN_TRIANGLES, tri, 3), SL_OK);
+            }
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 18u);
+    for (uint32_t i = 0; i < 16; ++i) {
+        CHECK(r.views[i].id != 0);
+        for (uint32_t j = 0; j < i; ++j)
+            CHECK(r.views[i].id != r.views[j].id);
+    }
+    CHECK_EQ(r.views[16].id, 0u);
+    CHECK_EQ(r.views[17].id, 0u);
+    const sl_ninja_screen_stats st = f.stats();
+    CHECK_EQ(st.views, 18u);
+    CHECK_EQ(st.views_over, 2u);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: GX's blend modes, depth and alpha test as core's") {
     Fixture f;
     sl_ninja_screen_state s = base_state();
@@ -656,6 +825,13 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.cull = 4; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.alpha_compare[1] = 8; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.alpha_op = 4; }), SL_ERROR_INVALID_ARGUMENT);
+    // The marks: a column past SL_ANCHOR_STRETCH, a bit of no row, both rows; a kind and a text mark past theirs.
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = 4; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = 0x40; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM; }),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 2; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     sl_result unknown[2] = {SL_OK, SL_OK};
     sl_test_ninja_screen_unknown_primitive(f.screen, f.frame, &base, many, unknown);
     CHECK_EQ(unknown[0], SL_ERROR_INVALID_ARGUMENT);

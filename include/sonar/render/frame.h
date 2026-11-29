@@ -228,6 +228,10 @@ typedef enum sl_draw_class {
     box. A kit may state it; core also sets it on the draws it classes that are additive effects whose material lights
     no channel, and a rule file's +gives_light sets it. */
 #define SL_DRAW_GIVES_LIGHT 0x40u
+/** The draw is text: a font's glyphs, sampled from a page of them at the size the font was drawn for. A kit states it
+    where its middleware draws a font. Core passes it to the sinks as given and classes nothing by it, and a rule file
+    neither adds nor removes it. No sink reads it yet. */
+#define SL_DRAW_TEXT 0x80u
 /** @} */
 
 /** Most textures one draw binds. */

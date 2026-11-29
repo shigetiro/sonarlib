@@ -133,6 +133,7 @@ sl_result sl_jsys_j2d::record_run() {
     draw.material = font;
     draw.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
     draw.cls = SL_DRAW_CLASS_UNKNOWN;
+    draw.flags = SL_DRAW_TEXT;
     draw.textures = &binding;
     draw.texture_count = 1;
     draw.combiner_params = &params;

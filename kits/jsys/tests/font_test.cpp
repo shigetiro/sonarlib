@@ -259,6 +259,7 @@ TEST_CASE("kit jsys font: a glyph is a 2D view, a mesh of its four corners and a
     CHECK_EQ(d.color.z, 1.0f);
     CHECK_EQ(d.color.w, 1.0f);
     CHECK_EQ(static_cast<int>(d.cls), SL_DRAW_CLASS_UNKNOWN);
+    CHECK_EQ(d.flags, SL_DRAW_TEXT); // a font's glyphs
     CHECK_EQ(static_cast<int>(d.anchor), 0);
     CHECK_EQ(d.xform_count, 0u);
     REQUIRE_EQ(d.texture_count, 1u);

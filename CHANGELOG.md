@@ -177,8 +177,21 @@ change is listed with what callers have to do.
   extraData moved to follow its data, and each pool entry has room for all the runtime reads of it. The console's
   buffers are only read, and the samples stay as they are. `sl_musyx_sdir_entry` in `sonar/kit/musyx/layouts.h` is
   the host's `SynthSDirData`, which `layout_check.h` checks with the SYNTH group.
+- Marks on `kits/ninja`'s screen draws, in the three bytes `sl_ninja_screen_state` reserved, so the struct's size and
+  offsets are as before: `anchor`, the `sl_anchor` of the game's 2D view, or of draws over the scene; `kind`,
+  `SL_NINJA_SCREEN_AUTOMATIC` or `SL_NINJA_SCREEN_OVER_SCENE`, the latter a stretched view whose projection widens as
+  the scene's does; and `text`, for a font's glyphs. Each is 0 for the game's 2D centered, as before. A seam marks
+  what the console's 4:3 frame cannot say: a HUD at a corner of a wider display, bars across it, a flare over the 3D.
+  `views_over` is appended to `sl_ninja_screen_stats`.
+- `SL_DRAW_TEXT`, a draw flag for a font's glyphs, which core passes to the sinks as given. `kits/jsys`'s glyph runs
+  and `kits/ninja`'s text marks set it.
 
 ### Changed
+
+- `kits/ninja`'s screen draws give each view the id of its kind, SL_VIEW_2D or not, its anchor and whether its
+  projection is orthographic, with its order among the frame's views of that kind, so a view pairs with the last
+  frame's of its kind when the game's 2D changes its order; past 16 kinds in a frame a view has the id 0, as before.
+  Their draws in the game's 2D views are `SL_DRAW_CLASS_HUD`, the class core already found for them.
 
 - `string` names no structure in a schema, since it is a pointer's target: a schema with a `struct string` renames
   it.

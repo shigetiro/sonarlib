@@ -9,7 +9,8 @@
 _Static_assert(offsetof(sl_ninja_screen_state, anchor) == offsetof(sl_ninja_screen_state, alpha_op) + 1, "anchor");
 _Static_assert(offsetof(sl_ninja_screen_state, kind) == offsetof(sl_ninja_screen_state, alpha_op) + 2, "kind");
 _Static_assert(offsetof(sl_ninja_screen_state, text) == offsetof(sl_ninja_screen_state, alpha_op) + 3, "text");
-_Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1, "the kinds");
+_Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1 && SL_NINJA_SCREEN_EDGES == 2,
+               "the kinds");
 
 int sl_test_ninja_screen_c(void);
 void sl_test_ninja_screen_unknown_primitive(sl_ninja_screen* screen, sl_frame* frame,

@@ -18,7 +18,8 @@ change is listed with what callers have to do.
   the frame's left or right edge. On a wider display its viewport and scissor reach the display's sides, a vertex
   within one logical pixel of the frame's edge is drawn at the display's edge and one past it moves as far as the
   edge does; every other vertex is placed as without the flag. The GPU sink draws such a view through a vertex shader
-  variant of its own; a view without the flag draws through the same shaders' bytes as before.
+  variant of its own; a view without the flag draws through the same shaders' bytes as before. The Ninja kit's
+  `SL_NINJA_SCREEN_EDGES` kind marks its view with it.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

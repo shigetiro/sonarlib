@@ -540,8 +540,12 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   unless the seam marks it. The state's marks say what the console's 4:3 frame cannot: an `anchor` puts the game's 2D
   against an edge or a corner of a wider display, or with `SL_ANCHOR_STRETCH` stretches it across, as a cutscene's
   bars; the kind `SL_NINJA_SCREEN_OVER_SCENE` draws in a stretched view whose projection widens as the scene's does,
-  for what the game places by the scene's projection, as a lens flare; and `text` marks a font's glyphs with
-  `SL_DRAW_TEXT`. Each view's id is its kind's, so it pairs with the last frame's of its kind. The port
+  for what the game places by the scene's projection, as a lens flare; the kind `SL_NINJA_SCREEN_EDGES` draws the
+  game's 2D as the automatic kind does, its view `SL_VIEW_EDGES` as well, for a menu's rules and bars that reach the
+  frame's edges and so reach the display's ([Rendering](rendering.md#a-views-edges)), though with `SL_ANCHOR_STRETCH`
+  it is stretched without the flag, and a fill is a fill whatever the kind; and `text` marks a font's glyphs with
+  `SL_DRAW_TEXT`. A kind past `SL_NINJA_SCREEN_EDGES` is refused. Each view's id is its kind's, its flags among them,
+  so it pairs with the last frame's of its kind. The port
   calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws
   that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 

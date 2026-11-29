@@ -53,7 +53,7 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_OVER_SCENE && s.text <= 1;
+           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1;
 }
 
 // The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
@@ -130,7 +130,8 @@ Place place_of(const sl_ninja_screen_state& s, bool fills) {
     return s.kind == SL_NINJA_SCREEN_OVER_SCENE ? Place::over_scene : Place::game_2d;
 }
 
-// The view's anchor and flags, and its draws' anchor.
+// The view's anchor and flags, and its draws' anchor: the game's 2D SL_VIEW_2D, and SL_VIEW_EDGES as well for the
+// edges' kind, unless stretched.
 struct Placed {
     sl_anchor view;
     uint32_t flags;
@@ -146,7 +147,7 @@ Placed placed(const sl_ninja_screen_state& s, Place place) {
     }
     if ((s.anchor & 0xFu) == SL_ANCHOR_STRETCH)
         return {mark, 0u, SL_ANCHOR_STRETCH};
-    return {mark, SL_VIEW_2D, SL_ANCHOR_CENTER};
+    return {mark, s.kind == SL_NINJA_SCREEN_EDGES ? SL_VIEW_2D | SL_VIEW_EDGES : SL_VIEW_2D, SL_ANCHOR_CENTER};
 }
 
 // The state's view, placed. The scissor box offset moves both the viewport and the scissor; GX keeps it even.
@@ -336,7 +337,7 @@ struct sl_ninja_screen {
         const sl_mat44& p = d.camera.projection;
         const bool orthographic = p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f;
         const uint32_t key = (orthographic ? 1u : 0u) | ((d.flags & SL_VIEW_2D) ? 2u : 0u) |
-                             (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8;
+                             ((d.flags & SL_VIEW_EDGES) ? 4u : 0u) | (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8;
         uint32_t k = 0;
         while (k < view_kind_count && view_kinds[k].key != key)
             ++k;

@@ -24,10 +24,10 @@
    matrix, the game's projection, viewport and scissor and no clear; its frame mesh of position, color and texture
    coordinate is id 0, drawn white, as triangles or lines.
 
-   A view's id is its kind's: SL_VIEW_2D or not, its anchor and whether its projection is orthographic, under the
-   kit's owner, with its order among the frame's views of that kind. So a view pairs with the last frame's of its
-   kind, as the game adds or drops others. Past 16 kinds in a frame a view has the id 0, and core pairs it by its
-   place, counted in views_over.
+   A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
+   orthographic, under the kit's owner, with its order among the frame's views of that kind. So a view pairs with the
+   last frame's of its kind, as the game adds or drops others. Past 16 kinds in a frame a view has the id 0, and core
+   pairs it by its place, counted in views_over.
 
    The fill rule is the JSystem kit's (jsys/j2d.h): a draw of four vertices of quads, a fan or a strip, in a view that
    spans the frame's width (sl_view_spans_width), whose corners, through the position matrix, the projection and the
@@ -44,6 +44,10 @@
    - SL_NINJA_SCREEN_OVER_SCENE, drawn over the 3D at the places the scene's projection gives, such as a lens flare:
      a view stretched and not SL_VIEW_2D, so its projection widens as the scene's does, its draws anchored by anchor:
      at 0 where the widened projection puts them, left or right against that edge.
+   - SL_NINJA_SCREEN_EDGES, the game's 2D whose content reaches the frame's left or right edge, a rule or a bar with
+     no artwork: as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well (frame.h), so on a wider display what
+     reaches the frame's edge reaches the display's, and the rest is placed as the automatic kind's. With
+     SL_ANCHOR_STRETCH the view is stretched, as the automatic kind's, without the flag.
    - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
    Draws of other marks are of other runs. Fills and draws over the scene are SL_DRAW_CLASS_UNKNOWN, for core to
    class. Marks of 0 are the game's 2D centered, as before the marks were.
@@ -86,7 +90,9 @@ typedef enum sl_ninja_screen_kind {
     /** The fill rule, else the game's 2D, anchored by the state's anchor (the file's comment) */
     SL_NINJA_SCREEN_AUTOMATIC = 0,
     /** Over the 3D, at a place the scene's projection gives: a stretched view, its draws anchored by the anchor */
-    SL_NINJA_SCREEN_OVER_SCENE = 1
+    SL_NINJA_SCREEN_OVER_SCENE = 1,
+    /** The game's 2D, as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well */
+    SL_NINJA_SCREEN_EDGES = 2
 } sl_ninja_screen_kind;
 
 /** A vertex as the game hands it to GX: position, RGBA8 color and texture coordinate. */
@@ -162,7 +168,7 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
 /** Draws count vertices of primitive in the state, as GXBegin and the vertices after it drew them. SL_OK when taken
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
-    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_OVER_SCENE, a text mark
+    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_EDGES, a text mark
     past 1, an unknown primitive, more than 65535 vertices, or
     a count the primitive does not take: quads in fours, triangles in threes, lines in twos, a strip or fan of fewer
     than three or a line strip of fewer than two. SL_ERROR_BUSY, counted in refused, when core refuses the open run

@@ -585,6 +585,37 @@ TEST_CASE("kit ninja screen: over the scene is a stretched view, its draws ancho
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: the edges' kind is the game's 2D with SL_VIEW_EDGES, of a view kind of its own") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    draw_quad(f, s, quad(300, 200, 340, 240)); // view 1: the automatic kind's
+    s.kind = SL_NINJA_SCREEN_EDGES;
+    draw_quad(f, s, quad(396, 32, 640, 34)); // view 2: a rule to the right edge
+    s.anchor = SL_ANCHOR_STRETCH;
+    draw_quad(f, s, quad(0, 0, 640, 64)); // view 3: a bar, stretched without the flag
+    s.anchor = 0;
+    draw_quad(f, s, quad(0, 0, 640, 480)); // a fill: view 3's, which is the fills' too
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK_EQ(r.views[0].flags, SL_VIEW_2D);
+    CHECK_EQ(r.views[1].flags, SL_VIEW_2D | SL_VIEW_EDGES);
+    CHECK_EQ(static_cast<int>(r.views[1].anchor), SL_ANCHOR_CENTER);
+    CHECK_EQ(r.views[2].flags, 0u);
+    CHECK_EQ(static_cast<int>(r.views[2].anchor), SL_ANCHOR_STRETCH);
+    REQUIRE_EQ(r.draw_count, 4u);
+    CHECK_EQ(r.draws[3].view.id, r.draws[2].view.id);
+    CHECK_EQ(static_cast<int>(r.draws[1].desc.anchor), SL_ANCHOR_CENTER); // anchored 0, as a 2D view's draws are
+    CHECK_EQ(static_cast<int>(r.draws[1].desc.cls), SL_DRAW_CLASS_HUD);
+    CHECK_EQ(static_cast<int>(r.draws[2].desc.anchor), SL_ANCHOR_STRETCH);
+    CHECK_EQ(static_cast<int>(r.draws[3].desc.anchor), SL_ANCHOR_STRETCH);
+    // The edges' view is a kind of its own: the first of it, its id apart from the automatic kind's first.
+    CHECK(r.views[1].id != 0);
+    CHECK(r.views[1].id != r.views[0].id);
+    CHECK_EQ(f.stats().views_over, 0u);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: a text mark gives its draws SL_DRAW_TEXT, in runs of their own") {
     Fixture f;
     sl_ninja_screen_state s = base_state();
@@ -830,7 +861,7 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = 0x40; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM; }),
              SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 2; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 3; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     sl_result unknown[2] = {SL_OK, SL_OK};
     sl_test_ninja_screen_unknown_primitive(f.screen, f.frame, &base, many, unknown);

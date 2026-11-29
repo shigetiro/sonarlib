@@ -12,11 +12,11 @@ unsigned long cvt_c_long(f64 value)
     return n;
 }
 
-/* Conversions to a signed and to a narrow integer, which the console made inline, as a host does: left. */
+/* Conversions to a narrow and to a signed integer, which the console made by fctiwz. */
 int cvt_c_signed(f32 value)
 {
     u16 narrow = value;
-    return (int)value + narrow;
+    return (int)value - narrow;
 }
 
 /* A compound assignment to a parameter, written out. */

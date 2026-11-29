@@ -159,6 +159,18 @@ static inline double sl_fp_detail_fcti(double x, int nearest) {
 static inline double sl_fp_fctiw(double x) { return sl_fp_detail_fcti(x, 1); }
 
 static inline double sl_fp_fctiwz(double x) { return sl_fp_detail_fcti(x, 0); }
+
+/** The integer fctiwz gives for x: x rounded toward zero, a NaN or a value below INT32_MIN INT32_MIN, a value above
+    INT32_MAX INT32_MAX. CodeWarrior converted a float to a signed integer of 32 bits or fewer, or to an unsigned one
+    of 8 or 16 bits, by fctiwz and kept the integer's low bits, so `(type)sl_fp_fctiwz_i32(x)` gives the console's
+    value for every x, where the host's conversion is undefined out of the type's range. Any thread. */
+static inline int32_t sl_fp_fctiwz_i32(double x) {
+    if (x != x || x <= -2147483648.0)
+        return INT32_MIN;
+    if (x >= 2147483647.0)
+        return INT32_MAX;
+    return (int32_t)x;
+}
 /** @} */
 
 /** stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or

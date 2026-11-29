@@ -397,6 +397,7 @@ TEST_CASE("fctiw rounds to nearest even and fctiwz truncates, saturating as the 
         const int before = ::sonar::test::case_failures();
         CHECK_EQ(fctiw_bits(c.x), c.fctiw);
         CHECK_EQ(fctiwz_bits(c.x), c.fctiwz);
+        CHECK_EQ(static_cast<uint32_t>(sl_fp_fctiwz_i32(c.x)), static_cast<uint32_t>(c.fctiwz));
         if (::sonar::test::case_failures() != before)
             std::printf("    at %.17g\n", c.x);
     }
@@ -414,6 +415,19 @@ TEST_CASE("fctiw rounds to nearest even and fctiwz truncates, saturating as the 
     }
     std::fesetround(saved);
 #endif
+}
+
+TEST_CASE("sl_fp_fctiwz_i32's low bits are the console's conversion to a narrow integer") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // CodeWarrior's u8 and s16 conversions: fctiwz, then the low byte or halfword stored.
+    CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(-1.34)), 0xffu);
+    CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(300.9)), 44u);
+    CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(nan)), 0u);
+    CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(1e10)), 0xffu);
+    CHECK_EQ(static_cast<int16_t>(sl_fp_fctiwz_i32(54192.0)), static_cast<int16_t>(0xd3b0));
+    CHECK_EQ(static_cast<int16_t>(sl_fp_fctiwz_i32(-1e10)), 0);
+    CHECK_EQ(static_cast<uint16_t>(sl_fp_fctiwz_i32(-2.5)), 0xfffeu);
+    CHECK_EQ(sl_fp_fctiwz_i32(-0.0), 0);
 }
 
 TEST_CASE("stfiwx stores the low word of the register's image") {

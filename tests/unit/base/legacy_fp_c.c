@@ -26,6 +26,8 @@ int sl_test_legacy_fp_c(void) {
     sl_fp_stfiwx(&word, sl_fp_fctiwz(2147483648.0));
     if (word != INT32_MAX)
         return 8;
+    if (sl_fp_fctiwz_i32(-1e10) != INT32_MIN || (uint8_t)sl_fp_fctiwz_i32(-1.34) != 0xffu)
+        return 8;
     if (sl_fp_from_words(0x43300000u, 0x80000000u) != 4503601774854144.0)
         return 9;
     if (sl_fp_madd(2.0, 3.0, 1.0) != 7.0 || sl_fp_msub(2.0, 3.0, 1.0) != 5.0 || sl_fp_nmadd(2.0, 3.0, 1.0) != -7.0 ||

@@ -1287,9 +1287,10 @@ def host64_workspace(case):
     return fixture_workspace(case, HOST64, HOST64_SPLITS, HOST64_TABLE, HOST64_SYMBOLS)
 
 
-def compile_commands(ws, out, extra=()):
+def compile_commands(ws, out, extra=(), cxx_extra=()):
     """compile_commands.json, as CMake writes it, for each unit the port compiles: from its file in out's tree/ where
-    sl_port.cmake points it there, from the decompilation's otherwise. Returns its path and its entries."""
+    sl_port.cmake points it there, from the decompilation's otherwise, with extra's flags and a C++ unit's with
+    cxx_extra's too. Returns its path and its entries."""
     variables = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())
     includes = [f"-I{d}" for d in variables["FX_PORT_INCLUDE_DIRS"].split(";")]
     objdiff = json.loads(read(os.path.join(ws.decomp, "objdiff.json")))
@@ -1300,8 +1301,8 @@ def compile_commands(ws, out, extra=()):
         source = variables.get(f"FX_UNIT_{name}_OVERLAY") or sources[name]
         cxx = source.endswith(".cpp")
         entries.append({"directory": ws.root, "file": source,
-                        "arguments": ["c++" if cxx else "cc", *extra, *([] if cxx else ["-std=gnu17"]), *includes,
-                                      "-DFIXTURE=1", "-c", source, "-o", source + ".o"]})
+                        "arguments": ["c++" if cxx else "cc", *extra, *(cxx_extra if cxx else ["-std=gnu17"]),
+                                      *includes, "-DFIXTURE=1", "-c", source, "-o", source + ".o"]})
     path = os.path.join(ws.root, "compile_commands.json")
     write(path, json.dumps(entries, indent=2))
     return path, entries
@@ -1770,8 +1771,8 @@ class Neighbors(unittest.TestCase):
 
 def ppc_object(path, functions=None):
     """A big-endian 32-bit PowerPC ELF object, as a decompilation's split writes the console's: functions,
-    {symbol: [each symbol it calls, a call each]}, in .text, each call an R_PPC_REL24 relocation. None, an object with
-    no sections."""
+    {symbol: [each symbol it calls, a call each, or FCTIWZ, a fctiwz instruction]}, in .text, each call an
+    R_PPC_REL24 relocation. None, an object with no sections."""
     sections = []  # (name, type, link, info, entsize, data)
     if functions is not None:
         strings = bytearray(b"\0")
@@ -1787,6 +1788,9 @@ def ppc_object(path, functions=None):
         for symbol, called in functions.items():
             start = len(text)
             for target in called:
+                if target == FCTIWZ:
+                    text += b"\xfc\x00\x00\x1e"  # fctiwz f0, f0
+                    continue
                 calls.append((len(text), target))
                 text += b"\x48\x00\x00\x01"  # bl, its target the relocation's
             text += b"\x4e\x80\x00\x20"  # blr
@@ -1825,14 +1829,19 @@ CONVERT_SPLITS = ("\nmain/convert.cpp:\n\t.text       start:0x80003F00 end:0x800
                   "\nmain/convert_c.c:\n\t.text       start:0x80003F80 end:0x80004000\n")
 CONVERT_SYMBOLS = "cvt_overridden__Ff = .text:0x80003F60; // type:function size:0x20 scope:global\n"
 CVT = "__cvt_fp2unsigned"
+FCTIWZ = "fctiwz"
 CONVERT_CONSOLE = {
     "main/convert.o": {"cvt_return__Ff": [CVT], "cvt_casts__Fd": [CVT] * 3, "cvt_constant__Fv": [],
-                       "cvt_macro__Ff": [CVT], "cvt_compound__FUifPUi": [CVT] * 3, "add__9CvtHolderFf": [CVT],
+                       "cvt_macro__Ff": [CVT], "cvt_compound__FUlfPUl": [CVT] * 3, "add__9CvtHolderFf": [CVT],
                        "scaled__9CvtHolderCFf": [CVT], "cvt_by_name__Fd": [CVT], "cvt_inlined__Ff": [CVT] * 2,
-                       "cvt_reviewed__Ff": [CVT] * 2, "cvt_overridden__Ff": [CVT], "cvt_gone__Ff": [CVT]},
-    "main/convert_c.o": {"cvt_c_return": [CVT], "cvt_c_long": [CVT], "cvt_c_signed": [], "cvt_c_compound": [CVT]}}
+                       "cvt_reviewed__Ff": [CVT] * 2, "cvt_overridden__Ff": [CVT], "cvt_gone__Ff": [CVT],
+                       "cvt_signed__FfPl": [FCTIWZ] * 7, "cvt_abs__Ff": [FCTIWZ] * 3,
+                       "cvt_braced__FfP8CvtColor": [FCTIWZ] * 3 + [CVT], "cvt_floor_reviewed__Ff": [FCTIWZ] * 2},
+    "main/convert_c.o": {"cvt_c_return": [CVT], "cvt_c_long": [CVT], "cvt_c_signed": [FCTIWZ] * 2,
+                         "cvt_c_compound": [CVT]}}
 CONVERT_TABLE = ('\n[rewrite.convert]\nreviewed = ["src/main/convert.cpp cvt_reviewed__Ff 2", '
-                 '"src/main/convert.cpp cvt_return__Ff 3"]\n')
+                 '"src/main/convert.cpp cvt_return__Ff 3"]\n'
+                 'fctiwz_reviewed = ["src/main/convert.cpp cvt_floor_reviewed__Ff 2"]\n')
 CONVERT_MAIN = """#include <stdio.h>
 
 #include "game/convert.h"
@@ -1844,6 +1853,13 @@ struct CvtHolder {
     void add(f32 value);
 };
 
+struct CvtColor {
+    u8 r, g;
+    s16 level;
+    f32 scale;
+    u32 count;
+};
+
 u32 cvt_return(f32 value);
 u32 cvt_casts(f64 value);
 u32 cvt_compound(u32 start, f32 value, u32 *out);
@@ -1851,8 +1867,13 @@ u32 cvt_by_name(f64 value);
 u32 cvt_inlined(f32 value);
 u32 cvt_reviewed(f32 value);
 u32 cvt_overridden(f32 value);
+void cvt_signed(f32 value, s32 *out);
+s32 cvt_abs(f32 value);
+void cvt_braced(f32 value, CvtColor *out);
+s32 cvt_floor_reviewed(f32 value);
 extern "C" u32 cvt_c_return(f32 value);
 extern "C" unsigned long cvt_c_long(f64 value);
+extern "C" int cvt_c_signed(f32 value);
 extern "C" u32 cvt_c_compound(u32 n, f32 value);
 
 // The console's runtime conversion: 0 below 0, all ones from 2^32 up and for a NaN.
@@ -1869,11 +1890,20 @@ int main()
     u32 out = 5;
     CvtHolder holder = {2.0f, 7};
     holder.add(-1.0f);
+    // fctiwz saturates at 2^31, where x86-64 gives 0x80000000; a narrow integer keeps the low bits.
+    s32 signs[7];
+    cvt_signed(3e9f, signs);
+    CvtColor color;
+    cvt_braced(3e9f, &color);
+    int fctiwz = signs[0] == -1 && signs[1] == 255 && signs[2] == -1 && signs[3] == 2147483647 &&
+                 signs[4] == 2147483647 && signs[5] == 1 && signs[6] == 1500000000 && cvt_abs(3e9f) == 2147483647 &&
+                 color.r == 255 && color.g == 255 && color.level == -1 && color.count == 3000000000u &&
+                 cvt_floor_reviewed(3e9f) == 2147483647 && cvt_c_signed(3e9f) == 2147418112;
     int ok = cvt_return(-1.5f) == 0 && cvt_return(5e9f) == 0xFFFFFFFFu && cvt_casts(-1.0) == 0 &&
              cvt_compound(10, -20.0f, &out) == 10 && holder.total == 0 && holder.scaled(-3.0f) == 0 &&
              cvt_by_name(-2.0) == 0 && cvt_inlined(-1.0f) == 0 && cvt_reviewed(-1.0f) == 0 &&
              cvt_overridden(-1.0f) == 0 && cvt_c_return(-1.5f) == 0 && cvt_c_long(6e9) == 0xFFFFFFFFu &&
-             cvt_c_compound(100, -2.0f) == 0;
+             cvt_c_compound(100, -2.0f) == 0 && fctiwz;
     printf("convert %d\\n", ok);
     return 0;
 }
@@ -1882,7 +1912,8 @@ int main()
 
 class Convert(unittest.TestCase):
     """The convert rewrite pass: each conversion of a float to an unsigned 32-bit integer wrapped in the console's
-    runtime conversion, each function's count proven by the console's calls in its unit's object."""
+    runtime conversion, and each to a signed or narrow integer in fctiwz's, each function's counts proven by the
+    console's calls and fctiwz instructions in its unit's object."""
 
     def prepared(self, table=CONVERT_TABLE):
         ws = fixture_workspace(self, CONVERT, CONVERT_SPLITS, table, CONVERT_SYMBOLS)
@@ -1893,17 +1924,22 @@ class Convert(unittest.TestCase):
         for unit in json.loads(read(os.path.join(ws.decomp, "objdiff.json")))["units"]:
             target = unit["target_path"]
             ppc_object(os.path.join(ws.decomp, target), CONVERT_CONSOLE.get(target.split("/obj/", 1)[1]))
-        commands, entries = compile_commands(ws, out, [f"-I{os.path.join(SONARLIB, 'src', 'base', 'include')}"])
+        # A port's C++ narrows in braces, as the console's compiler allowed.
+        commands, entries = compile_commands(ws, out, [f"-I{os.path.join(SONARLIB, 'src', 'base', 'include')}"],
+                                             ["-Wno-narrowing"])
         return ws, out, commands, entries
 
     def test_edits_compile_and_run(self):
         ws, out, commands, entries = self.prepared()
         result = ws.ok(self, "rewrite", "--out", out, "--pass", "convert", commands)
-        self.assertRegex(result.stdout, r"sl_port: rewrite convert: \d+ edits in 3 files, 2 sites left")
+        # The fixture's three files, and the shared fixture's Actor::scale(float), its object holding no function.
+        self.assertRegex(result.stdout, r"sl_port: rewrite convert: \d+ edits in 4 files, 2 sites left")
         self.assertIn("sl_port: rewrite: 2 faults, which --faults fails on, listed in ", result.stdout)
         unit = read(os.path.join(out, "tree", "src/main/convert.cpp")).decode()
-        # Every unit holding a wrapped conversion, or reading a header that does, declares it first.
-        self.assertRegex(unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n#line 1 ")
+        # Every unit holding a wrapped conversion, or reading a header that does, declares the conversions first.
+        heads = (r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n#include <sonar/legacy/fp\.h>\n"
+                 r"#line 1 ")
+        self.assertRegex(unit, heads)
         for text in ("    return __cvt_fp2unsigned(value);\n",
                      "    return (u32)__cvt_fp2unsigned(value) + static_cast<u32>(__cvt_fp2unsigned(value * 2.0)) + "
                      "u32(__cvt_fp2unsigned(value * 3.0));\n",
@@ -1911,41 +1947,64 @@ class Convert(unittest.TestCase):
                      "    n = __cvt_fp2unsigned(n + (value));\n", "    n = __cvt_fp2unsigned(n - (value * 0.5f));\n",
                      "    *out += value;\n", "    total = __cvt_fp2unsigned(total * (value));\n",
                      "    return __cvt_fp2unsigned(value * scale);\n",
-                     "    return cvt_clip(__cvt_fp2unsigned(value * 2.0f));\n"):
+                     "    return cvt_clip(__cvt_fp2unsigned(value * 2.0f));\n",
+                     "    s16 half = sl_fp_fctiwz_i32(value * 2.0f);\n",
+                     "    half = sl_fp_fctiwz_i32(half + (value));\n",
+                     "    out[1] = (u8)sl_fp_fctiwz_i32(value);\n",
+                     "    out[2] = static_cast<s8>(sl_fp_fctiwz_i32(value));\n",
+                     "    long wide = sl_fp_fctiwz_i32(value);\n", "    out[3] = (s32)wide;\n",
+                     "    out[4] = (s32)sl_fp_fctiwz_i32(value);\n", "    bool set = value;\n",
+                     "    out[6] = sl_fp_fctiwz_i32(value * 0.5f);\n", "    return (s32)sl_fp_fctiwz_i32(value);\n",
+                     # The macro's argument is edited once for its three conversions, which prove cvt_abs.
+                     "    return CVT_ABS((s32)sl_fp_fctiwz_i32(value));\n",
+                     "    const CvtColor color = {sl_fp_fctiwz_i32(value * 255.0f), sl_fp_fctiwz_i32(value), "
+                     "(s16)sl_fp_fctiwz_i32(value), value, __cvt_fp2unsigned(value)};\n"):
             self.assertIn(text, unit)
         c_unit = read(os.path.join(out, "tree", "src/main/convert_c.c")).decode()
-        self.assertRegex(c_unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n#line 1 ")
+        self.assertRegex(c_unit, heads)
         for text in ("    return __cvt_fp2unsigned(value);\n", "    unsigned long n = __cvt_fp2unsigned(value);\n",
-                     "    u16 narrow = value;\n", "    return (int)value + narrow;\n",
+                     "    u16 narrow = sl_fp_fctiwz_i32(value);\n",
+                     "    return (int)sl_fp_fctiwz_i32(value) - narrow;\n",
                      "    n = __cvt_fp2unsigned(n / (value));\n"):
             self.assertIn(text, c_unit)
+        # Each file holding conversions reads the headers of their kinds alone: the header converts only to unsigned,
+        # and actor.cpp only by fctiwz, so it never reads the runtime's declarations.
         header = read(os.path.join(out, "tree", "include/game/convert.h")).decode()
-        self.assertTrue(header.startswith("#include <sonar/legacy/runtime.h>\n"), header[:200])
+        self.assertTrue(header.startswith("#include <sonar/legacy/runtime.h>\n#line 1 "), header[:200])
+        actor = read(os.path.join(out, "tree", "src/main/actor.cpp")).decode()
+        self.assertRegex(actor, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/fp\.h>\n#line 1 ")
         self.assertIn("    return __cvt_fp2unsigned(value);\n", header)
         report = read(os.path.join(out, "rewrite", "convert.txt")).decode()
-        for line in ("  compound assignments written out: 4\n", "  conversions called by name: 2\n",
-                     "  conversions wrapped: 15\n", "  functions proven: 11\n"):
+        for line in ("  __cvt_fp2unsigned: compound assignments written out: 4\n",
+                     "  __cvt_fp2unsigned: conversions called by name: 2\n",
+                     "  __cvt_fp2unsigned: conversions wrapped: 16\n", "  __cvt_fp2unsigned: functions proven: 12\n",
+                     "  fctiwz: compound assignments written out: 1\n", "  fctiwz: conversions wrapped: 15\n",
+                     "  fctiwz: functions proven: 4\n"):
             self.assertIn(line, report)
-        self.assertRegex(report, r"conversions left as they are: 2\n  src/main/convert\.cpp:\d+: in a macro\n"
-                                 r"  src/main/convert\.cpp:\d+: in a compound assignment\n")
-        self.assertRegex(report, r"src/main/convert\.cpp:\d+: cvt_reviewed__Ff: the console's 2, 1 wrapped, 0 called "
-                                 r"by name: src/main/convert\.cpp cvt_reviewed__Ff 2\n")
-        self.assertIn("[rewrite.convert] reviewed entries that match no function whose count differs, by its name and the "
-                      "console's calls: 1\n"
-                      "  port.toml: src/main/convert.cpp cvt_return__Ff 3\n", report)
-        self.assertRegex(report, r"functions of the console that call the conversion and match no definition: 1\n"
-                                 r"  src/main/convert\.cpp:\d+: cvt_gone__Ff: the console's 1; no definition\n")
-        self.assertRegex(report, r"functions the port overrides, by the console's calls and the override's: 1\n"
-                                 r"  override/cvt_overridden\.cpp:\d+: cvt_overridden__Ff: the console's 1, 0 wrapped, "
-                                 r"1 called by name\n")
+        self.assertRegex(report, r"conversions left as they are: 2\n  src/main/convert\.cpp:\d+: __cvt_fp2unsigned: in "
+                                 r"a macro\n  src/main/convert\.cpp:\d+: __cvt_fp2unsigned: in a compound assignment\n")
+        self.assertRegex(report, r"src/main/convert\.cpp:\d+: cvt_reviewed__Ff: __cvt_fp2unsigned: the console's 2, 1 "
+                                 r"wrapped, 0 called by name: src/main/convert\.cpp cvt_reviewed__Ff 2\n")
+        self.assertRegex(report, r"src/main/convert\.cpp:\d+: cvt_floor_reviewed__Ff: fctiwz: the console's 2, 1 "
+                                 r"wrapped, 0 called by name: src/main/convert\.cpp cvt_floor_reviewed__Ff 2\n")
+        self.assertIn("[rewrite.convert] reviewed and fctiwz_reviewed entries that match no function whose count "
+                      "differs, by its name and the console's count: 1\n"
+                      "  port.toml: reviewed: src/main/convert.cpp cvt_return__Ff 3\n", report)
+        self.assertRegex(report, r"functions of the console that convert and match no definition: 1\n"
+                                 r"  src/main/convert\.cpp:\d+: cvt_gone__Ff: __cvt_fp2unsigned: the console's 1; no "
+                                 r"definition\n")
+        self.assertRegex(report, r"functions the port overrides, by the console's count and the override's: 1\n"
+                                 r"  override/cvt_overridden\.cpp:\d+: cvt_overridden__Ff: __cvt_fp2unsigned: the "
+                                 r"console's 1, 0 wrapped, 1 called by name\n")
         self.assertRegex(report, r"functions with conversions found that no function of the console matches, nor "
-                                 r"holds inlined: 1\n  src/main/convert\.cpp:\d+: cvt_absent: 1 wrapped, 0 called by "
-                                 r"name\n")
+                                 r"holds inlined: 2\n  src/main/actor\.cpp:\d+: Actor::scale: fctiwz: 1 wrapped, 0 "
+                                 r"called by name\n  src/main/convert\.cpp:\d+: cvt_absent: __cvt_fp2unsigned: 1 "
+                                 r"wrapped, 0 called by name\n")
         # --faults fails on the function no definition matches and the stale entry.
         result = ws.fails(self, "rewrite --faults failed: 2 faults", "rewrite", "--out", out, "--pass", "convert",
                           "--faults", commands)
-        self.assertRegex(result.stdout, r"src/main/convert\.cpp:\d+: convert: functions of the console that call the "
-                                        r"conversion and match no definition: cvt_gone__Ff")
+        self.assertRegex(result.stdout, r"src/main/convert\.cpp:\d+: convert: functions of the console that convert "
+                                        r"and match no definition: cvt_gone__Ff: __cvt_fp2unsigned")
         # A new object of the console's proves again without a parse: once it holds no cvt_gone, an entry that names
         # cvt_return's one call is stale still, as cvt_return's count is proven and needs no review.
         functions = dict(CONVERT_CONSOLE["main/convert.o"])
@@ -1975,18 +2034,35 @@ class Convert(unittest.TestCase):
         main = os.path.join(ws.root, "main.cpp")
         write(main, CONVERT_MAIN)
         program = os.path.join(ws.root, "convert_run")
-        result = subprocess.run([cxx, f"-I{os.path.join(ws.decomp, 'include')}", "-o", program, main, *objects],
+        result = subprocess.run([cxx, f"-I{os.path.join(ws.decomp, 'include')}",
+                                 f"-I{os.path.join(SONARLIB, 'src', 'base', 'include')}", "-o", program, main,
+                                 *objects],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "convert 1\n")
 
     def test_unproven_without_review(self):
         ws, out, commands, _ = self.prepared("\n[rewrite.convert]\n")
-        result = ws.fails(self, "rewrite --faults failed: 2 faults", "rewrite", "--out", out, "--pass", "convert",
+        result = ws.fails(self, "rewrite --faults failed: 3 faults", "rewrite", "--out", out, "--pass", "convert",
                           "--faults", commands)
         self.assertRegex(result.stdout, r"src/main/convert\.cpp:\d+: convert: functions whose conversions found are "
-                                        r"not the console's calls: cvt_reviewed__Ff: the console's 2, 1 wrapped, 0 "
-                                        r"called by name\n")
+                                        r"not the console's: cvt_reviewed__Ff: __cvt_fp2unsigned: the console's 2, 1 "
+                                        r"wrapped, 0 called by name\n")
+        self.assertRegex(result.stdout, r"src/main/convert\.cpp:\d+: convert: functions whose conversions found are "
+                                        r"not the console's: cvt_floor_reviewed__Ff: fctiwz: the console's 2, 1 "
+                                        r"wrapped, 0 called by name\n")
+
+    def test_fctiwz_left_out(self):
+        # An empty fctiwz_function leaves the conversions to signed and narrow integers as they are, unproven.
+        ws, out, commands, _ = self.prepared('\n[rewrite.convert]\nfctiwz_function = ""\n')
+        ws.ok(self, "rewrite", "--out", out, "--pass", "convert", commands)
+        result = ws.fails(self, "rewrite --faults failed: 2 faults", "rewrite", "--out", out, "--pass", "convert",
+                          "--faults", commands)
+        self.assertNotIn("fctiwz", result.stdout)
+        c_unit = read(os.path.join(out, "tree", "src/main/convert_c.c")).decode()
+        self.assertRegex(c_unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n#line 1 ")
+        self.assertIn("    u16 narrow = value;\n", c_unit)
+        self.assertIn("    return (int)value - narrow;\n", c_unit)
 
     def test_missing_object_and_bad_entry(self):
         ws, out, commands, _ = self.prepared("\n[rewrite.convert]\n")
@@ -1996,6 +2072,9 @@ class Convert(unittest.TestCase):
         write(ws.path("port.toml"), read(ws.path("port.toml")) + b'reviewed = ["src/main/convert.cpp cvt_return__Ff"]\n')
         ws.fails(self, "rewrite.convert.reviewed entry 'src/main/convert.cpp cvt_return__Ff' is not '<file> <function> "
                        "<calls>'", "rewrite", "--out", out, "--pass", "convert", commands)
+        ws.edit("port.toml", 'reviewed = ["src/main/convert.cpp cvt_return__Ff"]', 'fctiwz_reviewed = ["a b c"]')
+        ws.fails(self, "rewrite.convert.fctiwz_reviewed entry 'a b c' is not '<file> <function> <fctiwz>'", "rewrite",
+                 "--out", out, "--pass", "convert", commands)
 
 
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")

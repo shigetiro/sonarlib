@@ -83,6 +83,58 @@ u32 cvt_reviewed(f32 value)
     return cvt_clip(value * 2.0f);
 }
 
+/* An overload the console's name tells apart by its s32, which CodeWarrior mangled as its long: l. */
+void cvt_signed(f32 value, f32 *out)
+{
+    *out = value;
+}
+
+/* Conversions to signed and to 8 or 16 bits, which the console made by fctiwz: implicit ones, casts, a compound
+   assignment and one to long, the console's 32 bits. One to bool, a comparison, is left. */
+void cvt_signed(f32 value, s32 *out)
+{
+    s16 half = value * 2.0f;
+    half += value;
+    out[0] = half;
+    out[1] = (u8)value;
+    out[2] = static_cast<s8>(value);
+    long wide = value;
+    out[3] = (s32)wide;
+    out[4] = (s32)value;
+    bool set = value;
+    out[5] = set;
+    out[6] = value * 0.5f;
+}
+
+/* A macro that expands its argument three times, so the console converted it three times: one edit. */
+#define CVT_ABS(x) ((x) < 0 ? -(x) : (x))
+
+s32 cvt_abs(f32 value)
+{
+    return CVT_ABS((s32)value);
+}
+
+/* A braced initializer, whose elements C++ converts to their fields' types without the casts libclang shows in C. */
+struct CvtColor {
+    u8 r, g;
+    s16 level;
+    f32 scale;
+    u32 count;
+};
+
+void cvt_braced(f32 value, CvtColor *out)
+{
+    const CvtColor color = {value * 255.0f, value, (s16)value, value, value};
+    *out = color;
+}
+
+/* A function whose console's code holds a fctiwz its text does not spell, as an inline function of a header outside
+   the decompilation gives one: reviewed. */
+s32 cvt_floor_reviewed(f32 value)
+{
+    return (s32)value;
+}
+
 /* A function the console's object does not hold. */
 u32 cvt_absent(f32 value)
 {

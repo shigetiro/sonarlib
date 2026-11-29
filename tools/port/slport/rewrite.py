@@ -687,17 +687,20 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
             shas[original] = _digest(plan.texts[plan.overlays[original]])
         return shas[original]
 
-    # The headers a pass's edits need, its result's includes: a file holding an edit includes them first, before the
-    # line that keeps the original's numbers, and so does each unit that reads one, before any header it reads.
-    includes = [(set(edits) & set(result.edits), result.includes) for result in report.results.values()
-                if getattr(result, "includes", None)]
+    # The headers a pass's edits need, its result's includes by the file holding the edits: that file includes them
+    # first, before the line that keeps the original's numbers, and so does each unit that reads it, before any
+    # header it reads.
+    includes = {}
+    for result in report.results.values():
+        for path, names in getattr(result, "includes", {}).items():
+            if path in edits:
+                includes.setdefault(path, []).extend(name for name in names if name not in includes.get(path, ()))
     unit_set = set(sources)
-    for edited, names in includes:
-        for path in sorted(edited - unit_set):
-            if path in plan.overlays:
-                overlay_path = plan.overlays[path]
-                plan.texts[overlay_path] = (b"".join(b"#include <" + name.encode() + b">\n" for name in names) +
-                                            plan.texts[overlay_path])
+    for path in sorted(set(includes) - unit_set):
+        if path in plan.overlays:
+            overlay_path = plan.overlays[path]
+            plan.texts[overlay_path] = (b"".join(b"#include <" + name.encode() + b">\n" for name in includes[path]) +
+                                        plan.texts[overlay_path])
     for source in sources:
         parts = []
         read = {source}
@@ -707,9 +710,10 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True):
             if original != source and original in plan.overlays:
                 parts.append((decomp.relative(original), text_sha(original)))
         head = b"// sonar-rewrite " + _digest(json.dumps(parts))[:16].encode() + b"\n"
-        for edited, names in includes:
-            if not edited.isdisjoint(read):
-                head += b"".join(b"#include <" + name.encode() + b">\n" for name in names)
+        names = []
+        for path in sorted(read & set(includes)):
+            names.extend(name for name in includes[path] if name not in names)
+        head += b"".join(b"#include <" + name.encode() + b">\n" for name in names)
         overlay_path = plan.overlays[source]
         plan.texts[overlay_path] = head + plan.texts[overlay_path]
     overlay.write(plan, out, folder="tree")

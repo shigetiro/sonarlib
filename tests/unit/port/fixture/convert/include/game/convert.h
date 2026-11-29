@@ -1,10 +1,8 @@
 #ifndef GAME_CONVERT_H
 #define GAME_CONVERT_H
 
-typedef unsigned short u16;
-typedef unsigned int u32;
-typedef float f32;
-typedef double f64;
+/* The console's typedefs at fixed width, as a port reads them: its s32 and u32 are the console's long. */
+#include <sonar/legacy/types.h>
 
 #ifdef __cplusplus
 extern "C" {

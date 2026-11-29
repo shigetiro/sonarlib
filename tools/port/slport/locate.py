@@ -147,26 +147,57 @@ def _class_name(ci, cursor):
     return written if len(names) == 1 else f"Q{len(names)}{written}"
 
 
+# The typedefs sonar/legacy/types.h declares int for, which the console's types.h declared long, as its mangling has
+# them: a port's s32 parameter is the console's l.
+_CONSOLE_LONG = {"s32": "l", "u32": "Ul"}
+_TYPES_H = os.path.join("sonar", "legacy", "types.h")
+
+
+def _unsugared(ci, type):
+    """A type without its typedefs and elaborations, its compounds' parts still written as they were, and the code
+    of the console's long where one of its typedefs is sonar/legacy/types.h's s32 or u32; else None."""
+    kinds = ci.TypeKind
+    long = None
+    while type.kind in (kinds.TYPEDEF, kinds.ELABORATED):
+        if type.kind == kinds.ELABORATED:
+            type = type.get_named_type()
+            continue
+        declaration = type.get_declaration()
+        if long is None and declaration.spelling in _CONSOLE_LONG:
+            file = declaration.location.file
+            if file is not None and os.path.normpath(file.name).endswith(os.sep + _TYPES_H):
+                long = _CONSOLE_LONG[declaration.spelling]
+        type = declaration.underlying_typedef_type
+    return type, long
+
+
 def _type_code(ci, type, top=False):
     """One type as CodeWarrior mangles it; a parameter's own const and volatile (top) are not part of it."""
-    type = type.get_canonical()
+    canonical = type.get_canonical()
     kinds = ci.TypeKind
     prefix = ""
     if not top:
-        prefix = ("C" if type.is_const_qualified() else "") + ("V" if type.is_volatile_qualified() else "")
+        prefix = ("C" if canonical.is_const_qualified() else "") + ("V" if canonical.is_volatile_qualified() else "")
     builtins = _builtins(ci)
-    if type.kind in builtins:
-        return prefix + builtins[type.kind]
-    if type.kind == kinds.POINTER:
-        return prefix + "P" + _type_code(ci, type.get_pointee())
-    if type.kind == kinds.LVALUEREFERENCE:
-        return prefix + "R" + _type_code(ci, type.get_pointee())
-    if type.kind == kinds.CONSTANTARRAY:
-        return prefix + f"A{type.get_array_size()}_" + _type_code(ci, type.get_array_element_type())
-    if type.kind == kinds.FUNCTIONPROTO:
-        return prefix + "F" + _parameter_codes(ci, type) + "_" + _type_code(ci, type.get_result())
-    if type.kind in (kinds.RECORD, kinds.ENUM):
-        return prefix + _class_name(ci, type.get_declaration())
+    if canonical.kind in builtins:
+        _, long = _unsugared(ci, type)
+        if long and canonical.kind in (kinds.INT, kinds.UINT):
+            return prefix + long
+        return prefix + builtins[canonical.kind]
+    # A compound's parts are taken from the type as written, so each keeps its typedefs.
+    written, _ = _unsugared(ci, type)
+    if written.kind != canonical.kind:
+        written = canonical
+    if canonical.kind == kinds.POINTER:
+        return prefix + "P" + _type_code(ci, written.get_pointee())
+    if canonical.kind == kinds.LVALUEREFERENCE:
+        return prefix + "R" + _type_code(ci, written.get_pointee())
+    if canonical.kind == kinds.CONSTANTARRAY:
+        return prefix + f"A{canonical.get_array_size()}_" + _type_code(ci, written.get_array_element_type())
+    if canonical.kind == kinds.FUNCTIONPROTO:
+        return prefix + "F" + _parameter_codes(ci, written) + "_" + _type_code(ci, written.get_result())
+    if canonical.kind in (kinds.RECORD, kinds.ENUM):
+        return prefix + _class_name(ci, canonical.get_declaration())
     raise _Unwritten
 
 
@@ -179,11 +210,12 @@ def _parameter_codes(ci, function_type):
 
 def _signature(ci, cursor):
     """A definition's parameters as CodeWarrior mangles them, or None where one's type has no such form here."""
-    type = cursor.type.get_canonical()
-    if type.kind != ci.TypeKind.FUNCTIONPROTO:
+    type = cursor.type
+    if type.get_canonical().kind != ci.TypeKind.FUNCTIONPROTO:
         return None
+    written, _ = _unsugared(ci, type)
     try:
-        return _parameter_codes(ci, type)
+        return _parameter_codes(ci, written if written.kind == ci.TypeKind.FUNCTIONPROTO else type.get_canonical())
     except _Unwritten:
         return None
 

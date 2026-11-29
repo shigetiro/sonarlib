@@ -429,6 +429,22 @@ add_test(NAME seam_audit
 It exits with 0 when nothing is unlisted, called or stale, 1 otherwise and 2 on wrong arguments or an input it cannot
 read.
 
+## The format test
+
+`sonar_add_format_test`, a CMake function of a build with sonarlib as a subdirectory, adds a test that every C and C++
+file git tracks in the port's source directory is as clang-format writes it, by the port's `.clang-format`. Files
+under `third_party/` and paths matching an `EXCLUDE` regular expression are left out, such as code kept as the
+decompilation writes it:
+
+```cmake
+sonar_add_format_test(format EXCLUDE "^decomp/" "^override/")
+```
+
+Releases of clang-format lay some lines out differently, so the test checks with the major version in
+`SONAR_CLANG_FORMAT_MAJOR`, 23 by default. Without that version, or outside a git checkout, the function adds no test
+and says why at configure. `sonar_format_test_command` gives the test's command instead, for a port that registers its
+tests its own way.
+
 ## sonarlib's own tests
 
 This section is for contributors. Every test of sonarlib belongs to a tier, and a build runs the tiers named in

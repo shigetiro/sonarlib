@@ -32,7 +32,9 @@ Before sending a change, make sure that:
 ## Code style
 
 - C11 for the public headers and C sources, C++20 inside the library.
-- Format with the repository's `.clang-format`: 4-space indents, 120 columns. `.editorconfig` covers the other files.
+- Format with the repository's `.clang-format`, by clang-format 23: 4-space indents, 120 columns. The `repo_format`
+  test fails on a file clang-format would change (`clang-format -i FILE` fixes it); with no clang-format 23 found, the
+  test is not added. `.editorconfig` covers the other files.
 - Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`.
 - A comment says what the code does and why, in the present tense. Comments do not refer to plans, tickets, dates,
   people or how the code used to be: put that in the commit message.

@@ -593,6 +593,11 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     sl_add_test(repo_hygiene TIER unit COMMAND "${CMAKE_COMMAND}" -DGIT=${GIT_EXECUTABLE}
                 -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -P "${PROJECT_SOURCE_DIR}/cmake/scripts/hygiene.cmake")
 endif()
+# Every C and C++ file is as clang-format writes it (cmake/SonarDevTools.cmake).
+sonar_format_test_command(format_command)
+if(format_command)
+    sl_add_test(repo_format TIER unit COMMAND ${format_command})
+endif()
 
 # A port's build from a decompilation's units (cmake/SonarDecomp.cmake), on a fixture objdiff.json. Reading one needs
 # Python 3, as the decompilations' own builds do.

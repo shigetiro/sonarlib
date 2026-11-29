@@ -1581,6 +1581,98 @@ class Layout(unittest.TestCase):
         ws.fails(self, "port.toml: rewrite.layout.allocators", "check")
 
 
+# The layout pass's alignment rule's fixture: a C++ unit and a C unit defining aggregates of static storage, and the
+# program that checks each the rule aligns is at 32 bytes.
+ALIGN = os.path.join(FIXTURE, "align")
+ALIGN_SPLITS = ("\nmain/align.cpp:\n\t.text       start:0x80003C00 end:0x80003D00\n"
+                "\nmain/align_c.c:\n\t.text       start:0x80003D00 end:0x80003E00\n")
+ALIGN_MAIN = """#include <stdio.h>
+
+int align_run(void);
+int align_c_run(void);
+
+int main(void)
+{
+    printf("align %d %d\\n", align_run(), align_c_run());
+    return 0;
+}
+"""
+ALIGNED = "__attribute__((aligned(32)))"
+
+
+class Alignment(unittest.TestCase):
+    """The layout pass's rule for static storage: an aggregate of 32 bytes or more aligned to 32, as GCC aligns it."""
+
+    def prepared(self, table="\n[rewrite.layout]\n"):
+        ws = fixture_workspace(self, ALIGN, ALIGN_SPLITS, table)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, entries = compile_commands(ws, out)
+        return ws, out, commands, entries
+
+    def test_aggregates_aligned(self):
+        ws, out, commands, entries = self.prepared()
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite layout: 12 edits in 2 files, 0 sites left", result.stdout)
+        unit = read(os.path.join(out, "tree", "src/main/align.cpp")).decode()
+        # Just past each declarator: before its initializer, its arguments or its braces, and of a declaration's two
+        # only the larger's.
+        for text in (f"u8 align_buffer[0x40] {ALIGNED};\n", f"AlignRecord align_record {ALIGNED} = {{{{1}}}};\n",
+                     f"u32 align_count, align_pair[0x10] {ALIGNED};\n",
+                     f"void (*align_handlers[8])(void) {ALIGNED} = {{align_none}};\n",
+                     f"u32 AlignTable::table[0x10] {ALIGNED} = {{2}};\n", f"AlignObject align_object {ALIGNED} (3);\n",
+                     f"AlignRecord align_braced {ALIGNED} {{{{4}}}};\n", f"u8 inner[0x40] {ALIGNED};\n",
+                     f"    static u8 local[0x40] {ALIGNED};\n",
+                     f"template <class T> u8 AlignHeld<T>::bytes[0x40] {ALIGNED};\n", "u8 align_small[0x10];\n",
+                     "u8 align_own[0x40] ATTRIBUTE_ALIGN(8);\n", "extern u8 align_extern[0x40];\n",
+                     "ALIGN_DEFINE(align_macro);\n", "template <class T> T AlignHeld<T>::held[0x10];\n"):
+            self.assertIn(text, unit)
+        c_unit = read(os.path.join(out, "tree", "src/main/align_c.c")).decode()
+        for text in (f"u8 align_c_buffer[0x40] {ALIGNED};\n", f"static u8 align_c_static[0x40] {ALIGNED} = {{1}};\n",
+                     "extern u8 align_c_extern[0x40];\n"):
+            self.assertIn(text, c_unit)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("  aggregates aligned: 12\n", report)
+        self.assertIn("aggregates of static storage the alignment rule leaves as they are: 2\n", report)
+        self.assertRegex(report, r"src/main/align\.cpp:\d+: align_macro: 0x40 bytes, in a macro\n")
+        self.assertRegex(report, r"src/main/align\.cpp:\d+: held: 0x40 bytes, a template's, which each instantiation "
+                                 r"sizes\n")
+        # Built by the host's compiler, each is at 32 bytes, as GCC places them without the rule and Clang only with it.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cc or not cxx or sys.platform == "win32":
+            return
+        objects = []
+        for entry in entries:
+            source = entry["file"]
+            if not source.endswith(("/src/main/align.cpp", "/src/main/align_c.c")):
+                continue
+            command = [cxx, "-Werror", "-Wno-invalid-offsetof"] if source.endswith(".cpp") else [cc, "-Werror"]
+            result = subprocess.run([*command, *entry["arguments"][1:]], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+            objects.append(source + ".o")
+        self.assertEqual(len(objects), 2)
+        main = os.path.join(ws.root, "main.c")
+        write(main, ALIGN_MAIN)
+        subprocess.run([cc, "-c", main, "-o", main + ".o"], check=True)
+        program = os.path.join(ws.root, "align_run")
+        result = subprocess.run([cxx, "-o", program, main + ".o", *objects], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "align 1 1\n")
+
+    def test_rule_off(self):
+        ws, out, commands, _ = self.prepared("\n[rewrite.layout]\naggregate_alignment = 0\n")
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite layout: 0 edits in 0 files, 0 sites left", result.stdout)
+        self.assertNotIn("aligned(", read(os.path.join(out, "tree", "src/main/align.cpp")).decode())
+
+    def test_alignment_a_power_of_two(self):
+        ws = fixture_workspace(self, ALIGN, ALIGN_SPLITS, "\n[rewrite.layout]\naggregate_alignment = 32\n")
+        ws.edit("port.toml", "aggregate_alignment = 32", "aggregate_alignment = 24")
+        ws.fails(self, "port.toml: rewrite.layout.aggregate_alignment must be 0 or a power of two", "check")
+        ws.edit("port.toml", "aggregate_alignment = 24", 'aggregate_alignment = "32"')
+        ws.fails(self, "port.toml: rewrite.layout.aggregate_alignment must be 0 or a power of two", "check")
+
+
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")
 class Build(unittest.TestCase):
     def run_ok(self, *args):

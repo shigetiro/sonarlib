@@ -22,7 +22,8 @@ _SCHEMA = {
     "sdk": {"units": [str], "later": [str]},
 }
 # [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
-_REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]}, "layout": {"allocators": [str]}}
+_REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]},
+            "layout": {"allocators": [str], "aggregate_alignment": int}}
 _REQUIRED = {"port": ("name", "prefix"), "decomp": ("path", "config", "configure")}
 
 
@@ -101,7 +102,10 @@ def load_manifest(root):
                 raise Error(f"port.toml: unknown key rewrite.{name}.{key}")
             if kind is str and not isinstance(value, str):
                 raise Error(f"port.toml: rewrite.{name}.{key} must be a string")
-            if kind is not str:
+            if kind is int and (not isinstance(value, int) or isinstance(value, bool) or value < 0
+                                or value & (value - 1)):
+                raise Error(f"port.toml: rewrite.{name}.{key} must be 0 or a power of two")
+            if kind is not str and kind is not int:
                 value = _strings(value, f"rewrite.{name}.{key}")
         rewrite[name] = dict(entries)
     for table, entries in data.items():

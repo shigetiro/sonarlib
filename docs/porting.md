@@ -116,6 +116,7 @@ command = ["python3", "gate.py"]
 | `rewrite.host64.unsigned`, `rewrite.host64.signed` | The names of the address types the `host64` pass spells, `uaddr` and `saddr` by default. The port declares them. |
 | `rewrite.host64.keep` | The decompilation's files, by pattern from its root, that `host64` reports and does not edit. |
 | `rewrite.layout.allocators` | The game's own allocators, beside C++'s and CodeWarrior's, whose size the `layout` pass names by `sizeof` ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.aggregate_alignment` | The size and alignment of the `layout` pass's alignment rule, 32 by default, a power of two; 0 turns the rule off ([The layout pass](#the-layout-pass)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -382,6 +383,7 @@ source depends on the console's sizes and sections.
 | Big-endian data an interpreter walks, whose fields the importer cannot find | It stays in the console's bytes, and each read goes through `sl_load_be16` and its relatives in `sonar/endian.h`. |
 | `u32` variables, fields and parameters that hold pointers | The `host64` pass widens them ([The host64 pass](#the-host64-pass)). Where the field is in a file, the importer widens the layout. |
 | Reads and writes of a record at a raw offset, `*(u32 *)((u8 *)p + 0x10)`, and allocations of its console size | The `layout` pass names the field or the record ([The layout pass](#the-layout-pass)); what it cannot name takes a portability edit. |
+| Buffers the console's linker placed at 32 bytes, which a disc read's DMA needs and the game may check | The `layout` pass aligns the game's arrays and records of static storage of 32 bytes or more to 32 ([The layout pass](#the-layout-pass)). |
 | Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
 
@@ -472,6 +474,18 @@ allocate, or of more than one record to an allocator of more than one argument. 
 means the decompilation has a function on the wrong class, and one beyond the record that the record is declared short;
 both are for the decompilation to fix. The report, `sl_port/rewrite/layout.txt`, lists each with its file and line, and
 the records with a vtable pointer at the offset the pass placed it.
+
+The pass also aligns the game's data as the console's linker placed it. Every definition of static storage in the
+decompilation's text, a global, a class's static member or a static local, whose type is an array or a record of at
+least `aggregate_alignment` bytes on the host, 32 by default, and aligned below that takes
+`__attribute__((aligned(32)))` just past its declarator: `u8 buffer[0x800];` becomes
+`u8 buffer[0x800] __attribute__((aligned(32)));`. The game's code may hand such a buffer to what needs 32 bytes, as a
+disc read's DMA does, and check it, as Phantasy Star Online's ADX reads do. GCC aligns these itself on x86-64, so the
+rule moves nothing there; Clang aligns them to 16 at most. A variable aligned by an attribute of its own keeps it, as
+GCC keeps it, and an override aligns its own. The report lists, as aggregates the rule leaves, a declaration spelled by
+a macro and a class template's static member whose type the template's arguments give, which each instantiation sizes;
+such a variable takes a portability edit where its code needs the alignment. `aggregate_alignment = 0` turns the rule
+off. The pass's edits are made at every build, so `--check`, which fails on any edit, is for `host64` alone.
 
 `__builtin_offsetof` of a class that is not standard-layout makes GCC and Clang warn `-Winvalid-offsetof`; the class
 has no virtual base, so the offset is the one their ABIs give, and `sonar_decomp_add_units` adds

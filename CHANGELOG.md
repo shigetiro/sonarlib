@@ -24,6 +24,11 @@ change is listed with what callers have to do.
   offset over the element's size, and an allocator's size of whole records becomes `sizeof`. It lays records out as
   CodeWarrior did, and reports the offsets it leaves and the sizes of whole records it cannot name, given to a function
   not known to allocate. `[rewrite.layout] allocators` in port.toml names the game's own allocators. `sonar_decomp_add_units` adds `-Wno-invalid-offsetof` to C++ units when a port runs it.
+- The `layout` pass aligns each of the decompilation's definitions of static storage whose type is an array or a
+  record of 32 bytes or more to 32, as GCC aligns them on x86-64 and the console's linker placed them, so Clang's
+  build gives a disc read's buffer the alignment the game checks. A variable aligned by an attribute of its own keeps
+  it; one spelled by a macro, and a class template's static member that each instantiation sizes, are listed.
+  `[rewrite.layout] aggregate_alignment` sets the size, and 0 turns the rule off.
 - Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
   `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with
   `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` to keep the ramps' values. In Exact a frame split by changes that

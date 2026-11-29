@@ -9,6 +9,13 @@ CodeWarrior's rules for the GameCube and Wii. A size in the console's bytes of a
 allocator, becomes sizeof; one given to any other function is listed, and so is an array of them given to an
 allocator of more than one argument.
 
+Every definition of static storage whose type is an aggregate, an array or a record, of at least
+`aggregate_alignment` bytes on the host and aligned below that, is aligned to it, as GCC aligns such data on x86-64
+and Clang does not: the console's linker placed the game's buffers at 32 bytes, and its code may hand them to what
+needs that, as a disc read's DMA does. A variable aligned by an attribute of its own keeps it, as GCC keeps it. The
+attribute goes just past the variable's declarator, where it aligns that variable alone; a declaration spelled by a
+macro is listed.
+
 An offset inside a scalar field, at the vtable pointer, in padding or beyond the record stays as it is and is
 listed: no name says on the host what it says on the console, so the decompilation's text is what to fix.
 
@@ -21,16 +28,19 @@ import os
 import re
 
 NAME = "layout"
-VERSION = 1
-# The port's own allocators, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
-# the whole record its result is cast to a pointer to is that record's size.
-DEFAULTS = {"allocators": []}
+VERSION = 2
+# allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
+# the whole record its result is cast to a pointer to is that record's size. aggregate_alignment: the size in the host's
+# bytes from which an aggregate of static storage is aligned to it, as GCC aligns them; 0 turns the rule off.
+DEFAULTS = {"allocators": [], "aggregate_alignment": 32}
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
 CHECKED = ()
 CHECK_FLAGS = []
 
 _INT = re.compile(rb"\s*(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)[uUlL]*\s*")
 _TOKEN = re.compile(rb"(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)[uUlL]*\b")
+# The tokens that end a variable's declarator: its initializer's, an attribute's or an asm label's.
+_DECLARATOR_ENDS = ("=", "{", ",", ";", "__attribute__", "asm", "__asm", "__asm__")
 _ALIGNED = re.compile(rb"aligned\s*\(\s*(0[xX][0-9a-fA-F]+|[0-9]+)\s*\)")
 
 
@@ -65,6 +75,10 @@ class Walk:
                       K.CXX_FUNCTIONAL_CAST_EXPR, K.CXX_CONST_CAST_EXPR}
         self.add_op = ci.BinaryOperator.Add
         self.cxx = ctx.language == "c++"
+        self.storage = ci.StorageClass
+        self.rule = ctx.config["aggregate_alignment"]
+        self.attribute = f"__attribute__((aligned({self.rule})))".encode()
+        self.null = ctx.lib.clang_getNullCursor()
         self.facts = None
         self.tmpl = False
         self.emitted = {}
@@ -393,6 +407,92 @@ class Walk:
             self.facts.append(("SIZE", where[0], where[1], span[1], span[2], key, self.spelling(rt, e.type),
                                lit[0], call.spelling, len(arguments)))
 
+    # static storage
+
+    def defines(self, cursor):
+        """Whether a variable's declaration defines it: in C also a tentative definition, which defines the variable
+        where its unit has no other, as without -fcommon."""
+        if cursor.is_definition():
+            return True
+        return not self.cxx and cursor.storage_class in (self.storage.NONE, self.storage.STATIC)
+
+    def variable(self, cursor):
+        """A definition of static storage of an aggregate the rule aligns: its fact, with the attribute and where it goes,
+        or why it cannot go there."""
+        if not self.rule or not self.defines(cursor):
+            return
+        t = cursor.type.get_canonical()
+        if t.kind not in (self.T.CONSTANTARRAY, self.T.RECORD):
+            return
+        # A template's static member whose type the template's arguments give has no size here; its instantiations,
+        # which libclang gives as members of the template's specializations, each have their own, as GCC aligns them.
+        size = t.get_size()
+        if size < self.rule or t.get_align() >= self.rule:
+            return
+        if any(child.kind == self.K.ALIGNED_ATTR for child in cursor.get_children()):
+            return
+        file, offset, spelled = self.at(cursor.location)
+        if file is None:
+            return
+        where = self.ctx.origin(file, offset)
+        if where is None or where[0] != "decomp":
+            return  # the port's own text or an override's, aligned as its author writes it
+        # A name a macro's argument spells is in the macro's expansion, which libclang's location says.
+        spelled = spelled and cursor.location.offset == offset
+        end = found = None
+        if self.specialized(cursor.semantic_parent):
+            # The template's text, which an attribute would align at every size: the template's own declaration aligns
+            # it where its type is the same in each.
+            reason = "a template's, which each instantiation sizes"
+        elif not spelled or (end := self.declarator_end(cursor, file, offset)) is None:
+            reason = "in a macro"
+        elif (found := self.ctx.origin(file, end[0])) is None or found[0] != "decomp":
+            reason = "in an override's text"
+        else:
+            reason = None
+        if reason is not None:
+            self.facts.append(("ALIGN", where[1], where[2], None, None, cursor.spelling, size, reason))
+            return
+        at, before = end
+        if not before:
+            text = b" " + self.attribute
+        elif self.ctx.data(file)[at - 1:at].isspace():
+            text = self.attribute + b" "
+        else:
+            text = b" " + self.attribute + b" "  # after a name or a bracket, which the attribute would join
+        self.facts.append(("ALIGN", where[1], where[2], found[2], text, cursor.spelling, size, None))
+
+    def specialized(self, cursor):
+        """Whether a cursor is a specialization of a class template."""
+        if cursor is None or cursor.kind not in self.records:
+            return False
+        found = self.ctx.lib.clang_getSpecializedCursorTemplate(cursor)
+        return found is not None and found != self.null
+
+    def declarator_end(self, cursor, file, name):
+        """(offset, before) just past a variable's declarator, its name at offset name of file: before where the offset
+        is a token's, its initializer's or an attribute's, else at the declaration's end; or None where a macro spells
+        the end."""
+        depth = 0
+        last = None
+        for token in cursor.get_tokens():
+            token_file, offset = self.ctx.file_location(token.location)
+            if token_file is None or offset < name or self.ctx.name(token_file) != file:
+                continue
+            text = token.spelling
+            if last is not None:
+                if depth <= 0 and (text in _DECLARATOR_ENDS or (text == "(" and last in (cursor.spelling, "]"))):
+                    return offset, True
+                if text in ("(", "["):
+                    depth += 1
+                elif text in (")", "]"):
+                    depth -= 1
+            last = text
+        end_file, end, spelled = self.at(cursor.extent.end)
+        if end_file != file or not spelled:
+            return None
+        return end, False
+
     # the walk
 
     def run(self, tu):
@@ -427,6 +527,8 @@ class Walk:
                     if child.kind == K.COMPOUND_STMT or (child.kind.is_expression() and k == K.CONSTRUCTOR):
                         self.visit(child)
                 self.tmpl = saved
+        elif k == K.VAR_DECL:
+            self.variable(cursor)
         elif k in self.records or k in self.templates:
             saved = self.tmpl
             self.tmpl = self.tmpl or k in self.templates
@@ -450,6 +552,8 @@ class Walk:
                 self.subscript(e)
             elif k in self.casts:
                 self.sized(e)
+            elif k == K.VAR_DECL and e.storage_class == self.storage.STATIC:
+                self.variable(e)
             elif k in (K.LAMBDA_EXPR,):
                 pass
             stack.extend(reversed(list(e.get_children())))
@@ -675,7 +779,8 @@ def _designator(path):
 class Result:
     SECTIONS = (("left", "raw offsets left as they are"),
                 ("sizes", "sizes in the console's bytes of whole records, left as they are"),
-                ("vptrs", "records with a vtable pointer, as the console lays them out"))
+                ("vptrs", "records with a vtable pointer, as the console lays them out"),
+                ("unaligned", "aggregates of static storage the alignment rule leaves as they are"))
 
     def __init__(self):
         self.edits = {}
@@ -683,12 +788,14 @@ class Result:
         self.left = []  # (file, offset, reason)
         self.sizes = []  # (file, offset, record, size, call)
         self.vptrs = []  # (file, offset, record, vptr, size)
+        self.unaligned = []  # (file, offset, variable, reason)
 
 
 def solve(facts, conf):
     records = {}
     sites = {}
     sizes = {}
+    aligns = {}
     for fact in facts:
         if fact[0] == "REC":
             records.setdefault(fact[1], fact)
@@ -696,6 +803,11 @@ def solve(facts, conf):
             sites.setdefault((fact[1], fact[2], fact[3]), fact)
         elif fact[0] == "SIZE":
             sizes.setdefault((fact[1], fact[2], fact[3]), fact)
+        elif fact[0] == "ALIGN":
+            # A template's text, aligned by its own declaration, is also an instantiation's, which is listed.
+            found = aligns.get((fact[1], fact[2]))
+            if found is None or (found[3] is None and fact[3] is not None):
+                aligns[(fact[1], fact[2])] = fact
     layouts = _Layouts(records)
     result = Result()
     counts = result.counts
@@ -755,6 +867,17 @@ def solve(facts, conf):
         # the host's records may outgrow, which no rule here can name.
         size = f"{value:#x}" if count == 1 else f"{value:#x}, {count} records"
         result.sizes.append((file, offset, spelling or lay["name"], size, call))
+    placed = set()
+    for where in sorted(aligns):
+        _, file, offset, at, text, name, size, reason = aligns[where]
+        if reason is not None:
+            result.unaligned.append((file, offset, name, f"{size:#x} bytes, {reason}"))
+            continue
+        if (file, at) in placed:
+            continue
+        placed.add((file, at))
+        edits.setdefault(file, []).append((at, at, text))
+        counts["aggregates aligned"] = counts.get("aggregates aligned", 0) + 1
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)

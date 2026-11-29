@@ -24,8 +24,7 @@ namespace sonar::ninja {
 namespace {
 
 constexpr uint32_t magic = 0x4D4E4C53u; // "SLNM", as its bytes are read little-endian
-constexpr uint32_t header_size = 32;
-constexpr uint32_t count_words = 24; // sl_ninja_model_counts after struct_size
+constexpr uint32_t count_words = 24;    // sl_ninja_model_counts after struct_size
 constexpr uint32_t kind_chunk = 0, kind_ginja = 1;
 constexpr uint32_t node_bytes = 72, matrix_bytes = 48, term_bytes = 40, value_bytes = 16, strip_bytes = 36,
                    section_bytes = 56, vertex_bytes = 80, snapshot_bytes = 136, visit_bytes = 20,

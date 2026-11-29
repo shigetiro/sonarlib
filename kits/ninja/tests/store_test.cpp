@@ -46,7 +46,7 @@ uint64_t fnv(const std::vector<uint8_t>& bytes) {
 }
 
 void put32(std::vector<uint8_t>& bytes, size_t at, uint32_t v) {
-    for (int i = 0; i < 4; ++i)
+    for (size_t i = 0; i < 4; ++i)
         bytes[at + i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
@@ -493,7 +493,7 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
     CHECK_EQ(bytes[8] | bytes[9] << 8, static_cast<int>(bytes.size()));
     CHECK_EQ(bytes[16], static_cast<uint8_t>(SL_NINJA_COMPILE_MODEL));
     uint64_t key = 0;
-    for (int i = 7; i >= 0; --i)
+    for (size_t i = 8; i-- > 0;)
         key = key << 8 | bytes[24 + i];
     CHECK_EQ(key, sl_ninja_model_key(c.model));
 }

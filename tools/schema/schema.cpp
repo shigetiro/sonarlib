@@ -224,13 +224,14 @@ class Parser {
     }
     bool malformed() { return fail("malformed line"); }
 
-    // struct <Name> size <n> type "<ctype>" [same] [order be|le], the last two in either order
+    // struct <Name> size <n> type "<ctype>" [same] [order be|le] [align <n>], the last three in any order
     bool structure() {
         if (tokens_.size() < 6 || tokens_[0] != "struct" || tokens_[2] != "size" || tokens_[4] != "type")
             return malformed();
         bool same = false;
         bool ordered = false;
         Order order = Order::big;
+        uint64_t align = 0;
         for (size_t i = 6; i < tokens_.size(); ++i) {
             if (tokens_[i] == "same" && !same) {
                 same = true;
@@ -238,6 +239,10 @@ class Parser {
                        (tokens_[i + 1] == "be" || tokens_[i + 1] == "le")) {
                 ordered = true;
                 order = tokens_[++i] == "le" ? Order::little : Order::big;
+            } else if (tokens_[i] == "align" && align == 0 && i + 1 < tokens_.size() &&
+                       parse_number(tokens_[i + 1], align) && align != 0 && (align & (align - 1)) == 0 &&
+                       align <= 0x10000) {
+                ++i;
             } else {
                 return malformed();
             }
@@ -251,7 +256,8 @@ class Parser {
         if (find_struct(name))
             return fail("structure " + std::string(name) + " is named twice");
         current_ =
-            Struct{line_, std::string(name), size, std::string(type.substr(1, type.size() - 2)), {}, same, order};
+            Struct{line_, std::string(name),           size, std::string(type.substr(1, type.size() - 2)), {}, same,
+                   order, static_cast<uint32_t>(align)};
         members_.clear();
         ranges_.clear();
         open_ = true;
@@ -1408,6 +1414,9 @@ class Writer {
         return false;
     }
 
+    // A structure's console alignment: its lines', raised to the one its `align` word declares.
+    uint32_t console_align(const Struct& s) const { return std::max(console_align(s.fields), s.align); }
+
     // The largest natural console alignment of the lines' elements: a scalar's size, a ptr's 4, a structure's own,
     // a bits field's container's, a union's lines'.
     uint32_t console_align(const std::vector<Field>& fields) const {
@@ -1419,7 +1428,7 @@ class Writer {
                 for (const Case& c : f.cases)
                     a = std::max(a, console_align(c.fields));
             } else if (f.type == Type::structure) {
-                a = console_align(schema_.structs[f.structure].fields);
+                a = console_align(schema_.structs[f.structure]);
             } else {
                 a = static_cast<uint32_t>(builtin_size(f.type));
             }
@@ -1464,8 +1473,8 @@ class Writer {
         }
         put("");
         put("const sl_schema_type " + name(s, "type") + " = {\"" + s.name + "\", UINT64_C(" + std::to_string(s.size) +
-            "), " + std::to_string(console_align(s.fields)) + "u, sizeof(" + s.type + "), " + macro_ + "ALIGNOF(" +
-            s.type + "), " + name(s, "from_host") + ", " + (ptrs ? name(s, "visit_host") : "NULL") + "};");
+            "), " + std::to_string(console_align(s)) + "u, sizeof(" + s.type + "), " + macro_ + "ALIGNOF(" + s.type +
+            "), " + name(s, "from_host") + ", " + (ptrs ? name(s, "visit_host") : "NULL") + "};");
     }
 
     // Each ptr line's target levels, an array named for its line, each level's `next` the one after it.
@@ -1689,7 +1698,8 @@ std::string describe(const Schema& schema) {
     std::string out;
     for (const Struct& s : schema.structs) {
         out += "struct " + s.name + " line " + std::to_string(s.line) + " size " + std::to_string(s.size) + " type \"" +
-               s.type + "\"" + (s.same ? " same" : "") + (s.order == Order::little ? " order le" : "") + "\n";
+               s.type + "\"" + (s.same ? " same" : "") + (s.order == Order::little ? " order le" : "") +
+               (s.align ? " align " + std::to_string(s.align) : "") + "\n";
         describe_fields(schema, s.fields, "    ", out);
     }
     return out;

@@ -91,4 +91,13 @@ typedef struct walk_inside {
     walk_leaf* all;
 } walk_inside;
 
+typedef struct walk_block {
+    uint8_t bytes[16];
+} walk_block;
+
+typedef struct walk_blocks {
+    uint32_t count;
+    walk_block* blocks;
+} walk_blocks;
+
 #endif

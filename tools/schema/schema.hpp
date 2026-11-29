@@ -94,6 +94,7 @@ struct Struct {
     std::vector<Field> fields;
     bool same; // the port's type has the console's layout, which the generated source asserts
     Order order = Order::big;
+    uint32_t align = 0; // the console alignment the `align` word declares, or 0: its fields' alone
 };
 
 struct Schema {

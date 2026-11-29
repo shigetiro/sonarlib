@@ -499,6 +499,8 @@ TEST_CASE("the type descriptions give each structure's console and host sizes, i
     CHECK_EQ(walk_Node_type.host_size, sizeof(walk_node));
     CHECK_EQ(walk_Node_type.host_align, alignof(walk_node));
     CHECK_EQ(walk_Shape_type.console_align, 4u);
+    CHECK_EQ(walk_Block_type.console_align, 16u); // its `align`, over its bytes' 1
+    CHECK_EQ(walk_Blocks_type.console_align, 4u);
     CHECK_EQ(walk_Holder_type.host_size, sizeof(walk_holder));
 
     // Through the description: converted, then visited.
@@ -1035,6 +1037,18 @@ TEST_CASE("the coverage check names the slot, pointer or byte it fails at") {
         CHECK_EQ(walked(r.desc(node)).c_str(), "OK");
         r.u8(0x15, 1);
         CHECK_EQ(walked(r.desc(node)).c_str(), "UNCOVERED_BYTE at 0x14 - -");
+    }
+    // A gap before a structure its schema aligns at 16: zeros pad up to its 16, which its bytes alone would not.
+    {
+        Region r(0x20);
+        r.be32(0x00, 1);
+        r.ptr(0x04, 0x10);
+        r.u8(0x10, 0xAB);
+        r.u8(0x1F, 0xCD);
+        const sl_schema_target blocks = root_of(walk_Blocks_type);
+        CHECK_EQ(walked(r.desc(blocks)).c_str(), "OK");
+        r.u8(0x0C, 1);
+        CHECK_EQ(walked(r.desc(blocks)).c_str(), "UNCOVERED_BYTE at 0x8 - -");
     }
     // Bytes after the last object: zeros pad only up to the end's alignment.
     {

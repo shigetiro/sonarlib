@@ -199,6 +199,9 @@ change is listed with what callers have to do.
   around each, sixteen reads at level 0, in place of the console's bilinear read. A draw whose first texture a pack's
   replacement stands in for is read as before, and so is every draw the general shader draws. Off, every pipeline
   key, module and listed pipeline is as before.
+- `align N` on a schema's `struct` line, N a power of two, for a structure the console placed wider than its
+  fields need, such as a Ginja display list at 32 bytes: a walk takes up to N less one zero bytes before it, or before
+  the first of an array of it, as padding. N need not divide the structure's size. `--describe` prints it.
 
 ### Changed
 

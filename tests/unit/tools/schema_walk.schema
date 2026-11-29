@@ -1,6 +1,6 @@
 # The console layouts tools_schema walks (schema_walk_test.cpp) into schema_walk.h's structures: pointers that name
 # their targets, every count form, a little-endian structure, a union, arrays of ptr fields, a structure with ptrs
-# inside another, two extents side by side and a pointer into an array.
+# inside another, two extents side by side, a pointer into an array and a structure aligned wider than its fields.
 struct Leaf size 8 type "walk_leaf"
     u32  id      0x00
     u16  value   0x04       # 0x06 to 0x07 are padding
@@ -91,4 +91,14 @@ struct Inside size 0x0C type "walk_inside"
     ptr  middle  0x00 -> Leaf
     u16  count   0x04
     ptr  all     0x08 -> Leaf [by count]
+end
+
+# A block the console aligned at 16, wider than its bytes need: the zeros before one are padding up to 16.
+struct Block size 0x10 type "walk_block" align 16
+    u8   bytes[0x10] 0x00 bytes
+end
+
+struct Blocks size 8 type "walk_blocks"
+    u32  count   0x00
+    ptr  blocks  0x04 -> Block [by count]
 end

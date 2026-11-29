@@ -425,7 +425,7 @@ path, identifiers joined by `.`, and may end in counts such as `[4]` or `[2][8]`
 A structure is a `struct` line, the lines of its fields, and `end`:
 
 ```text
-struct NAME size SIZE type "CTYPE" [same] [order le]
+struct NAME size SIZE type "CTYPE" [same] [order le] [align N]
     ...
 end
 ```
@@ -434,9 +434,13 @@ end
 `struct`, `union`, `case`, `else`) or `string`. `SIZE` is the console size in bytes, and `CTYPE` the port's C type.
 `same` asserts that the port's type has the console's layout, which the generated source checks at compile time.
 `order le` marks a structure whose console bytes are little-endian: its fields and bits members are read and written
-in that order, and a structure field in its own structure's order. `order be`, big-endian, is the default. `same` and
-`order` may come in either order. A structure must be declared before a field uses it; a pointer's target may be
-declared anywhere.
+in that order, and a structure field in its own structure's order. `order be`, big-endian, is the default. `align N`
+raises the structure's console alignment to `N`, a power of two, for data the console placed at a wider alignment
+than its fields need, such as a display list at 32 bytes: a walk then takes the zeros before it, or before the first
+of an array of it, as padding ([Pointer targets](#pointer-targets)). `N` need not divide `SIZE`: an array's later
+elements follow at `SIZE` bytes. A structure's console alignment is otherwise the largest of its fields'. `same`,
+`order` and `align` may come in any order. A structure must be declared before a field uses it; a pointer's target may
+be declared anywhere.
 
 | Line | Meaning |
 |---|---|

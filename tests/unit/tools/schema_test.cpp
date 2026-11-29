@@ -1360,6 +1360,50 @@ TEST_CASE("each error in a structure's order names its line") {
     }
 }
 
+TEST_CASE("a structure's align raises its console alignment, and a bad one names its line") {
+    for (const char* line :
+         {"struct A size 0x10 type \"a\" align 16", "struct A size 0x10 type \"a\" align 1",
+          "struct A size 0x10 type \"a\" same align 0x10 order le", "struct A size 0x10 type \"a\" align 2 same"}) {
+        CHECK_EQ(error_of(std::string(line) + "\n"
+                                              "    u32 x 0\n"
+                                              "end\n")
+                     .c_str(),
+                 "ok");
+    }
+    for (const char* line : {"struct A size 0x10 type \"a\" align", "struct A size 0x10 type \"a\" align 0",
+                             "struct A size 0x10 type \"a\" align 3", "struct A size 0x10 type \"a\" align x",
+                             "struct A size 0x10 type \"a\" align 4 align 4"}) {
+        CHECK_EQ(error_of("\n" + std::string(line) +
+                          "\n"
+                          "    u32 x 0\n"
+                          "end\n")
+                     .c_str(),
+                 "2: malformed line");
+    }
+    // An alignment wider than the size places the structure, or the first of an array of it.
+    CHECK_EQ(error_of("struct A size 0x0C type \"a\" align 32\n"
+                      "    u32 x 0\n"
+                      "end\n")
+                 .c_str(),
+             "ok");
+
+    // A structure field takes its structure's alignment; its holder's type description shows it.
+    const char* text = "struct Block size 0x20 type \"x_block\" align 32\n"
+                       "    u8 bytes[0x20] 0 bytes\n"
+                       "end\n"
+                       "struct Outer size 0x40 type \"x_outer\"\n"
+                       "    Block block 0x20\n"
+                       "    ptr next 0 -> Outer\n"
+                       "end\n";
+    sonar::schema::Schema schema;
+    sonar::schema::Error error;
+    REQUIRE(sonar::schema::parse(text, schema, error));
+    CHECK(sonar::schema::describe(schema).find("struct Block line 1 size 32 type \"x_block\" align 32\n") == 0);
+    const sonar::schema::Output output = sonar::schema::generate(schema, "x", "x.h", {"x_types.h"});
+    CHECK(output.source.find("{\"Block\", UINT64_C(32), 32u, sizeof(x_block)") != std::string::npos);
+    CHECK(output.source.find("{\"Outer\", UINT64_C(64), 32u, sizeof(x_outer)") != std::string::npos);
+}
+
 TEST_CASE("targets, counts and order are described, and only a schema with a target gets walks") {
     const char* text = "struct Link size 8 type \"x_link\" order le\n"
                        "    s16 id 0\n"

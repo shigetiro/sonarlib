@@ -1352,6 +1352,10 @@ class Host64(unittest.TestCase):
                      "void *addr_id_wrap(u32 id)\n", "u32 addr_id_unwrap(void *p)\n",
                      "    addr_id_seen = (u32)(uaddr)p;\n", "    addr_id_held = (uaddr)p;\n"):
             self.assertIn(text, ids)
+        # A global and a parameter that one unit declares as integers and another as pointers hold addresses, though
+        # the first unit never reads them as addresses.
+        for text in ("\nuaddr addr_id_table;\n", "int addr_id_put(uaddr p)\n"):
+            self.assertIn(text, ids)
         raw = read(os.path.join(tree, "src/main/addr_raw.c")).decode()
         self.assertIn("__UINTPTR_TYPE__ addr_raw_of(void *p)\n", raw)
         self.assertIn("    return (__UINTPTR_TYPE__)p;\n", raw)

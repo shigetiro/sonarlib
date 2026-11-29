@@ -11,10 +11,11 @@ declaration to the integer. Values: None, ('P', site) a pointer cast to an integ
 type's integer, ('R', slot) a slot's read, ('A', values) a sum, a mask, a join or a conditional of them, ('S', left,
 right) a difference.
 
-A slot widens when an address reaches it and something uses it as one. Reached: a seed, a flow of a pointer cast or
-an address type's read, and an integer cast to a pointer whose value carries no reached slot. Used: a seed, a value
-stored into an integer as wide as a pointer or given where a variadic callee reads an address (fact N), and the terms
-of an integer cast to a pointer; a use carries back through flows to the slots the value came from, but not through a
+A slot widens when an address reaches it and something uses it as one. Reached: a seed, a slot another declaration
+types as a pointer at its depth (fact PTR), a flow of a pointer cast or an address type's read, and an integer cast to
+a pointer whose value carries no reached slot. Used: a seed, a slot declared elsewhere as a pointer, a value stored
+into an integer as wide as a pointer or given where a variadic callee reads an address (fact N), and the terms of an
+integer cast to a pointer; a use carries back through flows to the slots the value came from, but not through a
 slot the pass cannot retype. A variadic callee reads an address by its literal format's %s, %p and %n (the literal
 given, or a constant's), by each of a scanf's, and by every argument where its format is not a literal.
 """
@@ -24,7 +25,7 @@ import re
 from fnmatch import fnmatchcase
 
 NAME = "host64"
-VERSION = 1
+VERSION = 2
 DEFAULTS = {"unsigned": "uaddr", "signed": "saddr", "keep": []}
 # The slot reasons that hide some of a class's uses from the walk: such a class may be used as an address.
 UNSEEN = ("declared outside the decompilation", "its function is defined outside the decompilation",
@@ -302,9 +303,12 @@ class Walk:
         self.facts.append(fact)
 
     def declare(self, cursor, key, kind, t, extra_reason=""):
-        """Records a declaration of a narrow slot: its type's specifier's span, where it can be retyped."""
+        """Records a declaration of a narrow slot: its type's specifier's span, where it can be retyped. Of a global's,
+        a field's, a parameter's or a result's declaration, it also records each depth where its type is a pointer."""
         if key is None:
             return None
+        if key[0] in ("U", "P", "R"):
+            self.pointer_depths(key, t)
         base, depth = self.strip(t)
         if not self.narrow(base):
             return None
@@ -321,6 +325,23 @@ class Walk:
         reason = extra_reason or self.reason_at(origin_kind, original)
         self.add("D", slot, kind, original, begin, end, cursor.spelling, base.kind in self.signed, reason)
         return slot
+
+    def pointer_depths(self, key, t):
+        """Records each depth of t, counted as strip counts it, where t is a pointer: another declaration of the same
+        name that types it as a narrow integer there declares an address's storage."""
+        t = t.get_canonical()
+        if t.kind in self.refs:
+            t = t.get_pointee().get_canonical()
+        depth = 0
+        while True:
+            if t.kind == self.T.POINTER:
+                self.add("PTR", key + (depth,))
+                t = t.get_pointee().get_canonical()
+            elif t.kind in self.arrays:
+                t = t.element_type.get_canonical()
+            else:
+                return
+            depth += 1
 
     def specifier(self, cursor, t):
         """(kind, original, begin, end) of the specifier that spells declaration cursor's base integer type, or a
@@ -1271,6 +1292,7 @@ def solve(facts, conf):
     sinks = []
     joins = []
     seeds = []
+    pointer_declared = set()
     pointer_sites = []
     integer_sites = []
     left = []
@@ -1291,6 +1313,8 @@ def solve(facts, conf):
             joins.append((canon(fact[1]), canon(fact[2])))
         elif kind == "Q":
             seeds.append(canon(fact[1]))
+        elif kind == "PTR":
+            pointer_declared.add(canon(fact[1]))
         elif kind == "DEF":
             defined.add(families.find(fact[1]))
         elif kind == "T":
@@ -1306,6 +1330,11 @@ def solve(facts, conf):
         elif kind == "VIS":
             known = visible.get((fact[1], fact[2]))
             visible[(fact[1], fact[2])] = fact[3] if known is None else max(known, fact[3])
+
+    # A slot one declaration types as a narrow integer and another as a pointer, as where one unit defines a global as
+    # a u32 and another declares it extern as a pointer, holds an address: the second unit's stores write a pointer's
+    # bytes into it.
+    declared_pointers = sorted(slot for slot in pointer_declared if slot in records)
 
     # A pointer cast that stays narrow (to a small type, or in a macro's text) gives a narrow value.
     stuck = {f[1] for f in pointer_sites if f[3] or f[7] or f[6] is None or (f[2] and f[5] is None)}
@@ -1413,6 +1442,8 @@ def solve(facts, conf):
 
         for slot in seeds:
             reach(slot, "an address's storage")
+        for slot in declared_pointers:
+            reach(slot, "declared elsewhere as a pointer")
         spread()
         # An integer cast to a pointer holds an address that may come by a way the walk does not see (a raw write,
         # another declaration of the name): when no term of it is reached, every term is.
@@ -1435,7 +1466,7 @@ def solve(facts, conf):
                 used.add(root)
                 work.append(root)
 
-        for slot in seeds:
+        for slot in seeds + declared_pointers:
             use(slot)
         for v in sinks:
             for slot in roots(v):

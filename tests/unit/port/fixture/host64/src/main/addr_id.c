@@ -41,3 +41,12 @@ void addr_id_store(void *p)
     addr_id_held = (u32)p;
     addr_id_out = addr_id_held;
 }
+
+/* Defined as integers, and declared as pointers in addr_use.c, which stores addresses in them: they hold addresses,
+   though nothing here reads them as addresses. */
+u32 addr_id_table;
+
+int addr_id_put(u32 p)
+{
+    return p != 0;
+}

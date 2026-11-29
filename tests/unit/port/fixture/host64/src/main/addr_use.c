@@ -1,5 +1,9 @@
 #include "game/addr.h"
 
+/* Defined in addr_id.c as integers. */
+extern char *addr_id_table;
+int addr_id_put(void *p);
+
 int addr_run(void *p)
 {
     Slot slot;
@@ -19,5 +23,8 @@ int addr_run(void *p)
     ok &= addr_print(p);
     ok &= addr_text(p);
     ok &= addr_class_print(p);
+    addr_id_table = p;
+    ok &= addr_id_table == p;
+    ok &= addr_id_put(p);
     return ok;
 }

@@ -12,8 +12,9 @@ import tempfile
 from . import decomp as dc
 from .decomp import Error
 from .locate import idle, locate, take
-from .manifest import empty_lock, lock_text, parse_override, read_override, read_shadow, write_if_changed
-from .port import check, entry_of, include_path, run_configure, sha256
+from .manifest import (empty_lock, lock_text, parse_override, read_override, read_shadow, split_first_line,
+                       write_if_changed)
+from .port import check, entry_of, include_path, original_header, run_configure, sha256
 
 MARKERS = (b"<<<<<<< ", b"=======", b">>>>>>> ")
 
@@ -44,6 +45,15 @@ def line_ended(data):
     """The text with a newline at its end: an override's file ends in one, its original's definition does not, and
     without it a change to the definition's last line would always conflict."""
     return data if data.endswith(b"\n") else data + b"\n"
+
+
+def definition(data):
+    """An override's definition: its text without the note the port wrote before it, the lines of // comments and
+    the blank lines after the tag's line, with a newline at its end."""
+    lines = line_ended(data).splitlines(keepends=True)
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith(b"//")):
+        lines.pop(0)
+    return b"".join(lines)
 
 
 def resolve_commit(root, manifest, ref):
@@ -169,18 +179,23 @@ def plan(port, old, new, tree, resolved):
             base = dc.show(decomp.root, old, entry["source"])[entry["begin"]:entry["end"]]
             merged, conflicts = merge(line_ended(text), line_ended(base), line_ended(located.text), labels_for(file))
             whole = tag.line().encode() + merged
+            how = f"merged    {file}: its original changed"
             if conflicts:
                 taken = _resolved(resolved, file)
                 if taken is None:
                     result.conflicts[os.path.basename(file)] = whole
                     continue
-                taken_tag, _ = parse_override(taken, file)
+                taken_tag, merged = parse_override(taken, file)
                 if (taken_tag.module, taken_tag.address_text) != (tag.module, tag.address_text):
                     raise Error(f"the resolved {os.path.basename(file)} is tagged for another function")
                 whole = taken
-                result.report.append(f"resolved  {file}")
-            else:
-                result.report.append(f"merged    {file}: its original changed")
+                how = f"resolved  {file}"
+            # The decompilation now does what the override did: the override goes, and the original compiles.
+            if definition(merged) == line_ended(located.text):
+                result.writes[file] = None
+                result.report.append(f"retired   {file}: its original at {new[:12]} now reads as it does")
+                continue
+            result.report.append(how)
             result.writes[file] = whole
         result.lock["overrides"].append(entry_of(file, tag, located, newd))
 
@@ -206,15 +221,23 @@ def plan(port, old, new, tree, resolved):
             base = dc.git_bytes(decomp.root, "cat-file", "blob", entry["base"])
             merged, conflicts = merge(text, base, theirs, labels_for(file))
             whole = f"// sonar-shadow: {kind}\n".encode() + merged
+            how = f"merged    {new_file}: its original changed"
             if conflicts:
                 taken = _resolved(resolved, new_file)
                 if taken is None:
                     result.conflicts[os.path.basename(new_file)] = whole
                     continue
                 whole = taken
-                result.report.append(f"resolved  {new_file}")
-            else:
-                result.report.append(f"merged    {new_file}: its original changed")
+                _, merged = split_first_line(taken)
+                how = f"resolved  {new_file}"
+            # The decompilation's header now reads as the shadow: the shadow goes, where the same include then reaches
+            # the original. A stand-in's shadow stays: without it the host's header is included.
+            if (definition(merged) == definition(theirs) and found[0] in manifest.include
+                    and original_header(manifest, newd, found[1]) == original):
+                result.writes[file] = None
+                result.report.append(f"retired   {file}: its original at {new[:12]} now reads as it does")
+                continue
+            result.report.append(how)
         if new_file != file:
             result.report.append(f"renamed   {file} -> {new_file}, as its original was")
             if whole is None:

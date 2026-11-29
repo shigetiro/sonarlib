@@ -17,6 +17,9 @@ change is listed with what callers have to do.
 - `SL_CW_CTOR(name)` in `sonar/legacy/compiler.h`, which runs a `.ctors` entry's function before `main`. A port's
   overlay rewrites each `__declspec(section ".ctors") [static|extern] void *const name = ...;` to use it, on the same
   line; any other `.ctors` form and any `.dtors` entry fail the configure, but in a unit the port does not compile.
+- `sl_port.py update` retires the edits the decompilation's new commit makes: an override whose merged or resolved
+  definition reads as its new original, the note before it aside, and a shadow that reads as its new original,
+  but a stand-in's, are deleted and reported as `retired`.
 - `sl_port.py census` lists the compiled units the console's `.ctors` table ran that have no host initializer, and,
   as a warning, those with a host initializer the console had not.
 - The `layout` rewrite pass, which names the fields and records a decompilation reads at the console's raw offsets

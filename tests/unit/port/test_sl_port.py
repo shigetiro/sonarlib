@@ -1026,6 +1026,31 @@ class Update(unittest.TestCase):
         self.assertEqual(read(ws.path("override/calc_value.c")).decode(), text)
         ws.fails(self, "is not a folder", "update", "--resolved", ws.path("nowhere"))
 
+    def test_override_retired(self):
+        # The decompilation makes the override's change: the override, its note before the definition aside, reads
+        # as the new original, and goes.
+        ws = workspace(self)
+        ws.edit("override/calc_value.c", " change\n", " change\n// The port's note.\n\n")
+        b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(20) + BONUS_VALUE;")])
+        out = self.update(ws).stdout
+        self.assertIn(f"  retired   override/calc_value.c: its original at {b[:12]} now reads as it does\n", out)
+        self.assertNotIn("merged    override/calc_value.c", out)
+        self.passed(ws, b)
+        self.assertFalse(os.path.exists(ws.path("override/calc_value.c")))
+        self.assertNotIn("override/calc_value.c", [e["file"] for e in ws.lock()["overrides"]])
+
+    def test_conflict_resolved_to_original_retires(self):
+        # The decompilation makes the change its own way, and the conflict is resolved by taking its text.
+        ws = workspace(self)
+        b = ws.commit("B", edits=[("src/main/calc.c", "helper(10) + BONUS_VALUE;", "helper(10 + 10) + BONUS_VALUE;")])
+        ws.fails(self, "1 merge conflicts", "update")
+        write(ws.path(".sl_port/update/calc_value.c"),
+              TAG_CALC_VALUE + "int calc_value(void)\n{\n    return helper(10 + 10) + BONUS_VALUE;\n}\n")
+        out = self.update(ws, "--resolved", ws.path(".sl_port/update")).stdout
+        self.assertIn(f"  retired   override/calc_value.c: its original at {b[:12]} now reads as it does\n", out)
+        self.passed(ws, b)
+        self.assertFalse(os.path.exists(ws.path("override/calc_value.c")))
+
     def test_gate_fails(self):
         ws = workspace(self)
         a = ws.head()
@@ -1084,6 +1109,15 @@ class Update(unittest.TestCase):
         self.assertEqual(header, "// sonar-shadow: change\n" + read(os.path.join(
             ws.decomp, "include/game/bonus.h")).decode().replace("BONUS_VALUE 100", "BONUS_VALUE 200"))
         self.assertIn("BONUS_STEP 2", header)
+
+    def test_shadowed_header_retired(self):
+        ws = workspace(self)
+        b = ws.commit("B", edits=[("include/game/bonus.h", "BONUS_VALUE 100", "BONUS_VALUE 200")])
+        out = self.update(ws).stdout
+        self.assertIn(f"  retired   include/game/bonus.h: its original at {b[:12]} now reads as it does\n", out)
+        self.passed(ws, b)
+        self.assertFalse(os.path.exists(ws.path("include/game/bonus.h")))
+        self.assertEqual(ws.lock()["headers"], [])
 
     def test_shadowed_stand_in(self):
         # The console's include/libc/stdio.h, which <stdio.h> reached on the console: the shadow at include/stdio.h

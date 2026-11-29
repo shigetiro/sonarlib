@@ -9,6 +9,13 @@ change is listed with what callers have to do.
 
 ### Added
 
+- The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
+  walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
+  finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address
+  (`sl_ninja_binding_find_node`), counts the nodes bound at a model address (`sl_ninja_bindings_model_count`), and
+  unbinds every root in a range of memory in their order, calling the port back for each (`sl_ninja_bindings_unbind`),
+  so a port binds the models its importer compiled when the game loads their bytes and unbinds them when it frees
+  them, a free costing a search, not a walk.
 - `OSReferentSize` in the `dolphin_sdk` kit's heaps: a block's size, its cell's less the header, which the SDK's
   heap gave; a pointer outside the arena or not on a cell's boundary logs once and gives 0.
 - `sl_import_write_entry`, appended to `sonar/import.h`: a convert adds entries it derives from the same inputs,

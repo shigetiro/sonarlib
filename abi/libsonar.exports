@@ -394,6 +394,14 @@ sl_net_tcp_finish
 sl_net_tcp_listen
 sl_net_udp_open
 sl_net_watch
+sl_ninja_binding_find_node
+sl_ninja_bindings_bind
+sl_ninja_bindings_create
+sl_ninja_bindings_destroy
+sl_ninja_bindings_find
+sl_ninja_bindings_get_counts
+sl_ninja_bindings_model_count
+sl_ninja_bindings_unbind
 sl_ninja_buffer_memory
 sl_ninja_chunk_at
 sl_ninja_chunk_list_size

@@ -814,6 +814,115 @@ SL_API size_t sl_ninja_model_write(const sl_ninja_model* model, void* out, size_
     SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
 SL_API sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out);
 
+/* ---- The bindings ----------------------------------------------------------------------------------------------- */
+
+/** The compiled models a port has bound to the addresses a game draws them from: a game loads its models into memory,
+    relocates them and draws each tree by its root's address and each node by its model's, so a port that compiled
+    them at import binds each tree's root, with the walk it was compiled for, to its compiled model, and each node's
+    model address to the node's index in it, and unbinds them when the game frees their memory. Bindings are kept in
+    the order of their roots' addresses, so an unbind of a range of memory costs a search for its first binding and
+    then the bindings it holds, not a walk of the table; a find by root or by a model's address is a search too.
+    Addresses are the game's own, as wide as the host's pointers, or the console's 32 bits: the table only compares
+    them. It does not own the models it binds: the port releases a model when nothing binds it, as the unbinds' calls
+    tell it.
+
+    Not thread-safe: one thread at a time, as for every table of the kit. A port whose game loads, draws and frees on
+    several threads calls the table under the lock that runs them one at a time, as a Dolphin SDK game's threads run
+    under the dolphin_os kit's, interrupts' handlers included. The table creates no core resource, and every call is
+    on what the port gives it. Allocates in sl_ninja_bindings_create and sl_ninja_bindings_bind. */
+typedef struct sl_ninja_bindings sl_ninja_bindings;
+
+/** One node of a bound tree: the address its model is at, and its index in the compiled model's nodes
+    (sl_ninja_model_nodes). */
+typedef struct sl_ninja_binding_node {
+    uint64_t model;    /**< the address of the node's model; never 0 */
+    uint32_t index;    /**< the node's index in the compiled model */
+    uint32_t reserved; /**< 0 */
+} sl_ninja_binding_node;
+
+/** One binding, as the table keeps it: read-only, and kept until it is unbound or the table destroyed. */
+typedef struct sl_ninja_binding {
+    uint64_t root;                      /**< the address of the tree's root, or of the one model a MODEL compile made */
+    const sl_ninja_model* model;        /**< the compiled model bound */
+    const sl_ninja_binding_node* nodes; /**< the nodes given, in the order of their models' addresses, then indices */
+    uint32_t node_count;                /**< entries in nodes */
+    /** The walk the model was compiled for: 0 for the static walk, SL_NINJA_COMPILE_MOTION for the motion walks, or
+        SL_NINJA_COMPILE_MODEL for one model alone. */
+    uint32_t walk;
+    void* user; /**< the port's, as the bind gave it */
+} sl_ninja_binding;
+
+/** What sl_ninja_bindings_bind binds: a root with the walk it was compiled for, to a compiled model, and each node of
+    the model that has a model of its own, by that model's address. */
+typedef struct sl_ninja_binding_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_binding_desc); /**< in C: SL_SIZE(sl_ninja_binding_desc) */
+    /** 0 for the static walk, SL_NINJA_COMPILE_MOTION for the motion walks, or SL_NINJA_COMPILE_MODEL for one model
+        alone, as the model was compiled: a root bound under each walk is two bindings. */
+    uint32_t walk;
+    uint64_t root;                      /**< the address of the tree's root NJS_OBJECT, or of the model alone; not 0 */
+    const sl_ninja_model* model;        /**< the compiled model; not NULL */
+    const sl_ninja_binding_node* nodes; /**< the nodes that have a model; NULL with no count */
+    uint32_t node_count;                /**< entries in nodes */
+    uint32_t reserved;                  /**< 0 */
+    void* user;                         /**< the port's, given back by the finds and the unbinds' calls */
+} sl_ninja_binding_desc;
+
+/** What a table holds, and what it has done. */
+typedef struct sl_ninja_bindings_counts {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_bindings_counts); /**< in C: SL_SIZE(sl_ninja_bindings_counts) */
+    uint32_t bindings;                                           /**< bindings held */
+    uint32_t nodes;                                              /**< nodes over the bindings held */
+    uint32_t model_addresses;                                    /**< distinct model addresses the nodes are at */
+    uint64_t bound;                                              /**< bindings bound since the table was created */
+    uint64_t unbound;                                            /**< bindings unbound since then */
+} sl_ninja_bindings_counts;
+
+/** Called for each binding an unbind removes, before it goes, with the context the unbind was given: the port
+    releases what the binding's user holds. It must not call the table. */
+typedef void (*sl_ninja_unbound_fn)(const sl_ninja_binding* binding, void* context);
+
+/** Creates an empty table; NULL when out of memory. Allocates. */
+SL_API sl_ninja_bindings* sl_ninja_bindings_create(void);
+/** Destroys a table and its bindings, calling nothing: the port releases what it bound first. NULL is ignored. */
+SL_API void sl_ninja_bindings_destroy(sl_ninja_bindings* bindings);
+
+/** Binds desc's root under its walk to its model, and each of its nodes' model addresses to the node, so that
+    sl_ninja_bindings_find finds it by its root and sl_ninja_bindings_model_count counts its nodes by their models'
+    addresses; its nodes are kept in the order of their models' addresses, then their indices. A model several nodes
+    draw is given once for each of them. When out is not NULL, *out is the binding.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL table or desc, a desc of a size the kit does not know, a walk other than
+    0, SL_NINJA_COMPILE_MOTION or SL_NINJA_COMPILE_MODEL, a root of 0, a NULL model, NULL nodes with a count, a node at
+    address 0 or with an index past the model's nodes, or a reserved field other than 0; SL_ERROR_BUSY when the root is
+    bound under the walk already: unbind it first; SL_ERROR_OUT_OF_MEMORY. On failure nothing is bound and *out is
+    NULL. Allocates. */
+SL_API sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_binding_desc* desc,
+                                        const sl_ninja_binding** out);
+
+/** The binding of root under walk (0, SL_NINJA_COMPILE_MOTION or SL_NINJA_COMPILE_MODEL); NULL when there is none, or
+    for a NULL table. A search of the table by its roots' order. */
+SL_API const sl_ninja_binding* sl_ninja_bindings_find(const sl_ninja_bindings* bindings, uint64_t root, uint32_t walk);
+
+/** The nodes of a binding whose model is at model: their count, with *first the index in binding->nodes of the first,
+    the rest after it, in the order of their indices. 0, with *first 0, when no node's model is there, or for a NULL
+    binding. NULL first only returns the count. A search of the binding's nodes. Pure. */
+SL_API uint32_t sl_ninja_binding_find_node(const sl_ninja_binding* binding, uint64_t model, uint32_t* first);
+
+/** The nodes of every binding whose model is at model: 0 when nothing binds a model there, as for a model a game
+    draws that no load bound. 0 for a NULL table. */
+SL_API uint32_t sl_ninja_bindings_model_count(const sl_ninja_bindings* bindings, uint64_t model);
+
+/** Unbinds every binding whose root is in [start, start + size), as when the game frees that memory or loads other
+    bytes into it, calling unbound, when it is not NULL, for each before it goes, in the order of their roots. Returns
+    the count unbound; 0 for a NULL table or a size of 0. A range that passes the address space's end ends there. A
+    search for the range's first binding, then the bindings in it. */
+SL_API uint32_t sl_ninja_bindings_unbind(sl_ninja_bindings* bindings, uint64_t start, uint64_t size,
+                                         sl_ninja_unbound_fn unbound, void* context);
+
+/** Writes the table's counts into out. SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL table or out, or an out of a size
+    the kit does not know. */
+SL_API sl_result sl_ninja_bindings_get_counts(const sl_ninja_bindings* bindings, sl_ninja_bindings_counts* out);
+
 SL_EXTERN_C_END
 
 #endif

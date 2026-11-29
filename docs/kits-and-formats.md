@@ -511,7 +511,20 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   again. Read while core's render module runs, the model owns its core mesh and model as a compile's does; read
   with the module stopped, it is data, which the draws refuse. The nodes' addresses are written as the compile read
   them, so a model compiled from relocated bytes names the console's addresses it was compiled at; binding them to a
-  load is the importer's.
+  load is the port's, by the bindings.
+- **The bindings.** An `sl_ninja_bindings` table holds the compiled models a port has bound to the addresses a game
+  loaded their bytes at, so that a draw finds its model by the address it is handed and never reads the bytes.
+  `sl_ninja_bindings_bind` binds a root, the tree's `NJS_OBJECT` or the one model a `SL_NINJA_COMPILE_MODEL`
+  compile made, under the walk it was compiled for (static, motion or model alone), to the compiled model, with each
+  node's model address and its index in the model; `sl_ninja_bindings_find` finds a binding by root and walk,
+  `sl_ninja_binding_find_node` a binding's nodes by a model's address, and `sl_ninja_bindings_model_count` the nodes
+  of every binding at one, which is 0 for a model a game draws that nothing bound. `sl_ninja_bindings_unbind`
+  unbinds every root in a range of memory, as when the game frees it or loads other bytes into it, and calls the port
+  back for each, which releases the model when nothing else binds it: the table does not own models. The table keeps
+  its roots in their addresses' order, so a find and an unbind of a range are a search, never a walk of the table.
+  It is not thread-safe: a port calls it from one thread at a time, as a Dolphin SDK game's threads, which run one at
+  a time under the `dolphin_os` kit's lock. The format the importer keeps the models and their places in is the
+  port's.
 - **The screen draws** (`sonar/kit/ninja/screen.h`). An `sl_ninja_screen` records the 2D a game draws straight to GX
   around Ninja, its sprites, fades, windows, text and lines, as core's views and frame meshes. The port's seam, which
   substitutes the game's screen draws, keeps the game's arithmetic and passes `sl_ninja_screen_draw` what GX was

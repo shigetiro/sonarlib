@@ -33,6 +33,12 @@ int sl_test_ninja_c(void) {
     unsigned char stored[1024];
     size_t stored_size = 0;
     sl_ninja_model* read = NULL;
+    sl_ninja_bindings* bindings = NULL;
+    sl_ninja_binding_node binding_node = {0x200, 0, 0};
+    sl_ninja_binding_desc binding_desc = {SL_SIZE(sl_ninja_binding_desc), SL_NINJA_COMPILE_MODEL, 0x200};
+    const sl_ninja_binding* binding = NULL;
+    sl_ninja_bindings_counts binding_counts = {SL_SIZE(sl_ninja_bindings_counts)};
+    uint32_t first = 99;
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -82,6 +88,21 @@ int sl_test_ninja_c(void) {
         sl_ninja_model_release(model);
         return 12;
     }
+    bindings = sl_ninja_bindings_create();
+    binding_desc.model = model;
+    binding_desc.nodes = &binding_node;
+    binding_desc.node_count = 1;
+    if (!bindings || sl_ninja_bindings_bind(bindings, &binding_desc, &binding) != SL_OK || !binding ||
+        sl_ninja_bindings_find(bindings, 0x200, SL_NINJA_COMPILE_MODEL) != binding ||
+        sl_ninja_binding_find_node(binding, 0x200, &first) != 1 || first != 0 ||
+        sl_ninja_bindings_model_count(bindings, 0x200) != 1 ||
+        sl_ninja_bindings_get_counts(bindings, &binding_counts) || binding_counts.bindings != 1 ||
+        sl_ninja_bindings_unbind(bindings, 0x200, 1, NULL, NULL) != 1) {
+        sl_ninja_bindings_destroy(bindings);
+        sl_ninja_model_release(model);
+        return 13;
+    }
+    sl_ninja_bindings_destroy(bindings);
     sl_ninja_model_release(model);
     if (sl_ninja_chunk_list_size(list, sizeof list, SL_NINJA_LIST_POLYGON, &list_bytes) != SL_OK || list_bytes != 6 ||
         sl_ninja_chunk_list_to_host(list, sizeof list, SL_NINJA_LIST_POLYGON, NULL) != SL_OK ||

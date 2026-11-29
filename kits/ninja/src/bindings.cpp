@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The bindings (sl_ninja_bindings_*): compiled models bound to the addresses a game draws them from. The table keeps
+// its bindings by their roots' order in one sorted list, so a find by root and an unbind of a range of memory are a
+// search, and the unbind then takes the run of bindings in the range at once; each binding keeps its nodes by their
+// models' order, so a find by a model's address in a binding is a search too, and a count by model address over every
+// binding is one map's lookup. Each binding is its own allocation, so the pointers the table gives out stay until it
+// is unbound.
+#include <sonar/kit/ninja/ninja.h>
+
+#include <sonar/base/hash_map.hpp>
+#include <sonar/base/memory.hpp>
+#include <sonar/base/sized.h>
+#include <sonar/base/vector.hpp>
+
+#include <algorithm>
+
+namespace {
+
+struct Binding {
+    sl_ninja_binding binding{};
+    sonar::Vector<sl_ninja_binding_node> nodes;
+};
+
+// One entry of the roots' list, in the order of root, then walk.
+struct Root {
+    uint64_t root = 0;
+    uint32_t walk = 0;
+    Binding* binding = nullptr;
+};
+
+bool before(const Root& entry, uint64_t root, uint32_t walk) {
+    return entry.root < root || (entry.root == root && entry.walk < walk);
+}
+
+bool node_before(const sl_ninja_binding_node& a, const sl_ninja_binding_node& b) {
+    return a.model < b.model || (a.model == b.model && a.index < b.index);
+}
+
+bool valid_walk(uint32_t walk) {
+    return walk == 0 || walk == SL_NINJA_COMPILE_MOTION || walk == SL_NINJA_COMPILE_MODEL;
+}
+
+} // namespace
+
+struct sl_ninja_bindings {
+    sonar::Vector<Root> roots;
+    sonar::HashMap<uint64_t, uint32_t> models; // the nodes bound at each model address
+    uint32_t nodes = 0;
+    uint64_t bound = 0;
+    uint64_t unbound = 0;
+
+    size_t lower(uint64_t root, uint32_t walk) const {
+        const Root* at = std::lower_bound(roots.begin(), roots.end(), root,
+                                          [walk](const Root& entry, uint64_t key) { return before(entry, key, walk); });
+        return static_cast<size_t>(at - roots.begin());
+    }
+
+    // Takes a binding's nodes out of the models' counts.
+    void forget(const Binding& binding) {
+        for (const sl_ninja_binding_node& node : binding.nodes) {
+            uint32_t* count = models.find(node.model);
+            SL_ASSERT(count && *count > 0);
+            if (count && --*count == 0)
+                models.erase(node.model);
+        }
+        nodes -= static_cast<uint32_t>(binding.nodes.size());
+    }
+};
+
+extern "C" {
+
+sl_ninja_bindings* sl_ninja_bindings_create(void) { return sonar::mem_new<sl_ninja_bindings>(); }
+
+void sl_ninja_bindings_destroy(sl_ninja_bindings* bindings) {
+    if (!bindings)
+        return;
+    for (Root& entry : bindings->roots)
+        sonar::mem_delete(entry.binding);
+    sonar::mem_delete(bindings);
+}
+
+sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_binding_desc* desc,
+                                 const sl_ninja_binding** out) {
+    if (out)
+        *out = nullptr;
+    sl_ninja_binding_desc scratch;
+    if (!bindings || !desc || !(desc = SL_SIZED_READ(sl_ninja_binding_desc, desc, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!valid_walk(desc->walk) || desc->root == 0 || !desc->model || (!desc->nodes && desc->node_count) ||
+        desc->reserved != 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint32_t model_nodes = sl_ninja_model_nodes(desc->model, nullptr);
+    for (uint32_t i = 0; i < desc->node_count; ++i) {
+        const sl_ninja_binding_node& node = desc->nodes[i];
+        if (node.model == 0 || node.index >= model_nodes || node.reserved != 0)
+            return SL_ERROR_INVALID_ARGUMENT;
+    }
+    const size_t at = bindings->lower(desc->root, desc->walk);
+    if (at < bindings->roots.size() && bindings->roots[at].root == desc->root && bindings->roots[at].walk == desc->walk)
+        return SL_ERROR_BUSY;
+    if (bindings->nodes > UINT32_MAX - desc->node_count)
+        return SL_ERROR_OUT_OF_MEMORY;
+
+    // Everything that allocates first, so that nothing is bound when it fails.
+    Binding* binding = sonar::mem_new<Binding>();
+    if (!binding || !binding->nodes.assign(desc->nodes, desc->node_count) ||
+        !bindings->roots.reserve(bindings->roots.size() + 1) ||
+        !bindings->models.reserve(bindings->models.size() + desc->node_count)) {
+        sonar::mem_delete(binding);
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    std::sort(binding->nodes.begin(), binding->nodes.end(), node_before);
+    binding->binding.root = desc->root;
+    binding->binding.model = desc->model;
+    binding->binding.nodes = binding->nodes.data();
+    binding->binding.node_count = desc->node_count;
+    binding->binding.walk = desc->walk;
+    binding->binding.user = desc->user;
+
+    // The reserves leave room, so neither the insert nor the counts can fail.
+    Root entry;
+    entry.root = desc->root;
+    entry.walk = desc->walk;
+    entry.binding = binding;
+    (void)bindings->roots.emplace_back(entry);
+    std::rotate(bindings->roots.begin() + at, bindings->roots.end() - 1, bindings->roots.end());
+    for (const sl_ninja_binding_node& node : binding->nodes)
+        ++*bindings->models.try_emplace(node.model, 0u).value;
+    bindings->nodes += desc->node_count;
+    ++bindings->bound;
+    if (out)
+        *out = &binding->binding;
+    return SL_OK;
+}
+
+const sl_ninja_binding* sl_ninja_bindings_find(const sl_ninja_bindings* bindings, uint64_t root, uint32_t walk) {
+    if (!bindings)
+        return nullptr;
+    const size_t at = bindings->lower(root, walk);
+    if (at == bindings->roots.size() || bindings->roots[at].root != root || bindings->roots[at].walk != walk)
+        return nullptr;
+    return &bindings->roots[at].binding->binding;
+}
+
+uint32_t sl_ninja_binding_find_node(const sl_ninja_binding* binding, uint64_t model, uint32_t* first) {
+    if (first)
+        *first = 0;
+    if (!binding)
+        return 0;
+    const sl_ninja_binding_node* begin = binding->nodes;
+    const sl_ninja_binding_node* end = begin + binding->node_count;
+    const sl_ninja_binding_node* lo = std::lower_bound(
+        begin, end, model, [](const sl_ninja_binding_node& node, uint64_t key) { return node.model < key; });
+    const sl_ninja_binding_node* hi = std::upper_bound(
+        lo, end, model, [](uint64_t key, const sl_ninja_binding_node& node) { return key < node.model; });
+    if (lo != hi && first)
+        *first = static_cast<uint32_t>(lo - begin);
+    return static_cast<uint32_t>(hi - lo);
+}
+
+uint32_t sl_ninja_bindings_model_count(const sl_ninja_bindings* bindings, uint64_t model) {
+    if (!bindings)
+        return 0;
+    const uint32_t* count = bindings->models.find(model);
+    return count ? *count : 0;
+}
+
+uint32_t sl_ninja_bindings_unbind(sl_ninja_bindings* bindings, uint64_t start, uint64_t size,
+                                  sl_ninja_unbound_fn unbound, void* context) {
+    if (!bindings || size == 0)
+        return 0;
+    const uint64_t last = size - 1 > UINT64_MAX - start ? UINT64_MAX : start + (size - 1);
+    const size_t first = bindings->lower(start, 0);
+    size_t end = first;
+    while (end < bindings->roots.size() && bindings->roots[end].root <= last)
+        ++end;
+    if (end == first)
+        return 0;
+    for (size_t i = first; i < end; ++i) {
+        Binding* binding = bindings->roots[i].binding;
+        if (unbound)
+            unbound(&binding->binding, context);
+        bindings->forget(*binding);
+        sonar::mem_delete(binding);
+    }
+    const size_t count = end - first;
+    std::move(bindings->roots.begin() + end, bindings->roots.end(), bindings->roots.begin() + first);
+    (void)bindings->roots.resize(bindings->roots.size() - count);
+    bindings->unbound += count;
+    return static_cast<uint32_t>(count);
+}
+
+sl_result sl_ninja_bindings_get_counts(const sl_ninja_bindings* bindings, sl_ninja_bindings_counts* out) {
+    if (!bindings || !out || !SL_SIZED_CHECK(sl_ninja_bindings_counts, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_ninja_bindings_counts counts{};
+    counts.bindings = static_cast<uint32_t>(bindings->roots.size());
+    counts.nodes = bindings->nodes;
+    counts.model_addresses = static_cast<uint32_t>(bindings->models.size());
+    counts.bound = bindings->bound;
+    counts.unbound = bindings->unbound;
+    return SL_SIZED_WRITE(sl_ninja_bindings_counts, out, counts) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+}
+
+} // extern "C"

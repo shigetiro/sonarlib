@@ -1127,3 +1127,92 @@ TEST_CASE("each of a derived entry's refusals fails its write, the later writes 
     const std::map<std::string, std::string> expected{{"b.bin", ""}, {"two.bin", "x"}};
     CHECK(package.entries == expected);
 }
+
+namespace {
+
+// A convert that writes its input, and derives `path` of `first`'s bytes and then of `second`'s.
+struct Shared {
+    const char* runs_as;
+    const char* path;
+    const char* first;
+    const char* second;
+};
+
+sl_result share(void* user, const void* const* inputs, const size_t* sizes, sl_import_output* out) {
+    const auto& shared = *static_cast<const Shared*>(user);
+    ++runs[shared.runs_as];
+    sl_result result = sl_import_write_entry(out, shared.path, shared.first, std::strlen(shared.first));
+    if (result == SL_OK)
+        result = sl_import_write(out, inputs[0], sizes[0]);
+    return result != SL_OK ? result
+                           : sl_import_write_entry(out, shared.path, shared.second, std::strlen(shared.second));
+}
+
+} // namespace
+
+TEST_CASE("a derived entry at an earlier one's path with its bytes is that entry, kept once, and with others refused") {
+    TempDir tmp("derived-shared");
+    const Sources sources = make_sources(tmp);
+    Shared forest_shared{"forest", "models/shared.bin", "same", "same"};
+    Shared banner_shared{"banner", "models/shared.bin", "same", "same"};
+    const sl_import_entry forest{"stage/forest.bin", forest_input, 1, "share", 1, share, &forest_shared};
+    const sl_import_entry banner{"banner.bin", banner_input, 1, "share", 1, share, &banner_shared};
+    runs.clear();
+    const sl_import_stats stats = import(sources.image, tmp / "a.slpack", tmp / "cache", {forest, banner});
+    CHECK_EQ(stats.entries, 3u);
+    CHECK_EQ(stats.converted, 2u);
+    const std::string good = read_host_file(tmp / "a.slpack");
+    const Package first = read_package(tmp / "a.slpack");
+    const std::map<std::string, std::string> expected{{"banner.bin", as_string(disc_bytes(), 0x5000, 0x20)},
+                                                      {"models/shared.bin", "same"},
+                                                      {"stage/forest.bin", as_string(disc_bytes(), 0x5110, 0x20)}};
+    CHECK(first.entries == expected);
+    // Its provenance is the first add's, and the package names it once.
+    const std::string line = "entry\tmodels/shared.bin\tshare\t1\n";
+    CHECK_EQ(line_after(first.provenance, line).rfind("input\tData/Forest.ARC\t16\t32\t", 0), 0u);
+    CHECK_EQ(first.provenance.find(line, first.provenance.find(line) + 1), std::string::npos);
+    // Each convert's cache keeps it, once: the converts' files and one derived file each.
+    CHECK_EQ(count_files(tmp / "cache"), size_t{4});
+
+    // Reused, the same package; the second add reused alone gives it too; and the first converted again beside the
+    // second reused, the same entries.
+    runs.clear();
+    CHECK_EQ(import(sources.directory, tmp / "b.slpack", tmp / "cache", {forest, banner}).reused, 2u);
+    CHECK(runs.empty());
+    CHECK(read_host_file(tmp / "b.slpack") == good);
+    const sl_import_stats alone = import(sources.image, tmp / "c.slpack", tmp / "cache", {banner});
+    CHECK_EQ(alone.reused, 1u);
+    CHECK_EQ(alone.entries, 2u);
+    CHECK(read_package(tmp / "c.slpack").entries.at("models/shared.bin") == "same");
+    const sl_import_entry forest_again{"stage/forest.bin", forest_input, 1, "share", 2, share, &forest_shared};
+    const sl_import_stats mixed = import(sources.image, tmp / "d.slpack", tmp / "cache", {forest_again, banner});
+    CHECK_EQ(mixed.converted, 1u);
+    CHECK_EQ(mixed.reused, 1u);
+    CHECK(read_package(tmp / "d.slpack").entries == expected);
+
+    // Refused: other bytes, written or reused; another spelling of the path; and other bytes in the same convert.
+    Shared other{"other", "models/shared.bin", "else", "else"};
+    Shared spelled{"spelled", "Models/shared.bin", "same", "same"};
+    Shared twice{"twice", "models/shared.bin", "same", "else"};
+    const sl_import_entry other_entry{"banner.bin", banner_input, 1, "share", 1, share, &other};
+    const sl_import_entry spelled_entry{"banner.bin", banner_input, 1, "share", 1, share, &spelled};
+    const sl_import_entry twice_entry{"stage/forest.bin", forest_input, 1, "share", 1, share, &twice};
+    const std::string output = tmp / "e.slpack";
+    for (const sl_import_entry* refused : {&other_entry, &spelled_entry}) {
+        sl_import* imp = begin_import(sources.image, output, tmp / "fresh");
+        CHECK_EQ(sl_import_add(imp, &forest), SL_OK);
+        CHECK_EQ(sl_import_add(imp, refused), SL_ERROR_INVALID_ARGUMENT);
+        sl_import_abort(imp);
+    }
+    CHECK_EQ(import(sources.image, tmp / "f.slpack", tmp / "other", {other_entry}).converted, 1u);
+    runs.clear();
+    sl_import* imp = begin_import(sources.image, output, tmp / "other");
+    CHECK_EQ(sl_import_add(imp, &forest), SL_OK);
+    CHECK_EQ(sl_import_add(imp, &other_entry), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(runs["other"], 0);
+    sl_import_abort(imp);
+    imp = begin_import(sources.image, output, tmp / "twice");
+    CHECK_EQ(sl_import_add(imp, &twice_entry), SL_ERROR_INVALID_ARGUMENT);
+    sl_import_abort(imp);
+    CHECK(!host_exists(output));
+}

@@ -79,8 +79,9 @@ typedef struct sl_import_entry {
 typedef struct sl_import_stats {
     /** @name Counts */
     /** @{ */
-    /** The entries in the package, those the converts derived among them; and of the adds, those converted and
-        those reused from the cache, each counted once with the entries its convert derived. A copy is neither. */
+    /** The entries in the package, those the converts derived among them, a path several derived once; and of the
+        adds, those converted and those reused from the cache, each counted once with the entries its convert
+        derived. A copy is neither. */
     uint32_t entries, converted, reused;
     /** @} */
     uint64_t package_size; /**< the package's size in bytes */
@@ -100,10 +101,11 @@ SL_API sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out);
     directory, or one with a directory equal so to an earlier entry's path; a path or found input path with a byte
     below 0x20; a missing convert; a bad recipe; NULL inputs with an input_count; an input with a NULL path; an input
     range past its file's end; an entry an earlier run's convert derived, reused, whose path an earlier entry's
-    refuses so. SL_ERROR_NOT_FOUND for a missing input file, or one that is a directory. SL_ERROR_IO when reading an
-    input fails. A failed convert's result, or a failed write's when the convert returned SL_OK. The host's error when
-   the cache file cannot be written; SL_ERROR_OUT_OF_MEMORY when memory runs out. The inputs and the output are not kept
-   past the call. Any thread, one call at a time per import. */
+    refuses so, unless an earlier add derived it as sl_import_write_entry keeps once. SL_ERROR_NOT_FOUND for a missing
+   input file, or one that is a directory. SL_ERROR_IO when reading an input fails. A failed convert's result, or a
+   failed write's when the convert returned SL_OK. The host's error when the cache file cannot be written;
+   SL_ERROR_OUT_OF_MEMORY when memory runs out. The inputs and the output are not kept past the call. Any thread, one
+   call at a time per import. */
 SL_API sl_result sl_import_add(sl_import* imp, const sl_import_entry* entry);
 /** Appends size bytes at data to the entry being converted; data may be NULL when size is 0. Inside a convert, with
     its out. SL_ERROR_INVALID_ARGUMENT for a NULL out, or NULL data with a size. SL_ERROR_OUT_OF_MEMORY when memory
@@ -201,10 +203,13 @@ SL_API sl_result sl_import_add_copy(sl_import* imp, const char* path, const sl_i
     the same inputs, such as a part of its output that a reader finds by a name of its own. data may be NULL when
     size is 0. Inside a convert, with its out. The entry is cached with the convert's output, so an add that reuses
     the output gives the entry again without running the convert, and the provenance names it with the convert's
-    recipe and inputs. SL_ERROR_INVALID_ARGUMENT for a NULL out; NULL data with a size; a NULL path, or one that
-    sl_import_add refuses for an entry's, the entry being converted and those its convert derived before counting as
-    earlier entries. SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails the add, and every later write to the
-    same out, by this function or sl_import_write, returns it again. On the convert's thread. */
+    recipe and inputs. A path a derived entry before it holds, spelled the same, with the same bytes, is that entry,
+    as with a name a reader finds by the bytes' hash: the package holds it once, with the first one's provenance. An
+    earlier add's entry is compared by its size and XXH3-64. The convert's cache keeps it all the same, so an import
+    that reuses this add alone gives it too. SL_ERROR_INVALID_ARGUMENT for a NULL out; NULL data with a size; a NULL
+    path, or one that sl_import_add refuses for an entry's, the entry being converted and those its convert derived
+    before counting as earlier entries. SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails the add, and every
+   later write to the same out, by this function or sl_import_write, returns it again. On the convert's thread. */
 SL_API sl_result sl_import_write_entry(sl_import_output* out, const char* path, const void* data, size_t size);
 
 SL_EXTERN_C_END

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <map>
 #include <new>
 #include <set>
 #include <stdexcept>
@@ -222,6 +223,7 @@ struct Added {
 // An entry a convert wrote beside its own, by sl_import_write_entry.
 struct Derived {
     std::string path; // as the package holds it
+    uint64_t hash;    // the bytes' XXH3-64
     std::vector<uint8_t> bytes;
 };
 
@@ -235,6 +237,7 @@ struct sl_import_output {
     const sl_import* import = nullptr;
     PathClaims claims;
     std::vector<Derived> derived;
+    std::map<std::string, size_t> derived_at; // each derived entry's folded path: its index in derived
 };
 
 struct sl_import {
@@ -257,7 +260,8 @@ struct sl_import {
     std::vector<uint32_t> table_files;                    // an image's: each table entry's file, or no_file
 
     std::vector<Added> entries;
-    PathClaims claims; // the entries' paths and their directories, folded
+    PathClaims claims;                        // the entries' paths and their directories, folded
+    std::map<std::string, size_t> derived_at; // each derived entry's folded path: its index in entries
     sl_result failure = SL_OK;
     uint32_t converted = 0;
     uint32_t reused = 0;
@@ -271,10 +275,11 @@ struct sl_import {
     sl_result add(const sl_import_entry& entry);
     sl_result add_copy(const char* path, const sl_import_input& input);
     sl_result finish(sl_import_stats* stats);
-    sl_result entry_path(const char* text, std::string& path, std::string& folded_path,
-                         const PathClaims* pending = nullptr) const;
+    sl_result parse_path(const char* text, std::string& path, std::string& folded_path) const;
+    bool holds_derived(const std::string& path, const std::string& folded_path, uint64_t size, uint64_t hash) const;
 
   private:
+    sl_result entry_path(const char* text, std::string& path, std::string& folded_path) const;
     sl_result open_image(const char* source);
     sl_result open_directory(const char* source);
     sl_result locate_in_directory(const char* path, uint32_t& file) const;
@@ -518,10 +523,9 @@ sl_result sl_import::find_input(const sl_import_input& input, uint32_t& file, ui
     return SL_OK;
 }
 
-// An entry's path as the package holds it, and that folded: refused when fs would refuse it, when it has a byte below
-// 0x20, or when it would be both a file and a directory with an entry's path, or with a path `pending` claims.
-sl_result sl_import::entry_path(const char* text, std::string& path, std::string& folded_path,
-                                const PathClaims* pending) const {
+// An entry's path as the package holds it, and that folded: refused when fs would refuse it or when it has a byte below
+// 0x20.
+sl_result sl_import::parse_path(const char* text, std::string& path, std::string& folded_path) const {
     if (!text)
         return SL_ERROR_INVALID_ARGUMENT;
     const std::string virtual_path = std::string("package:") + text;
@@ -530,9 +534,25 @@ sl_result sl_import::entry_path(const char* text, std::string& path, std::string
         return SL_ERROR_INVALID_ARGUMENT;
     path.assign(parsed.rel, parsed.rel_size);
     folded_path = folded(path);
-    if (claims.refuses(folded_path) || (pending && pending->refuses(folded_path)))
-        return SL_ERROR_INVALID_ARGUMENT;
     return has_control(path) ? SL_ERROR_INVALID_ARGUMENT : SL_OK;
+}
+
+// An entry's path, as parse_path gives it, refused too when it would be both a file and a directory with an entry's.
+sl_result sl_import::entry_path(const char* text, std::string& path, std::string& folded_path) const {
+    const sl_result result = parse_path(text, path, folded_path);
+    if (result != SL_OK)
+        return result;
+    return claims.refuses(folded_path) ? SL_ERROR_INVALID_ARGUMENT : SL_OK;
+}
+
+// Whether an earlier add derived an entry at path, spelled so, of size bytes whose XXH3-64 is hash.
+bool sl_import::holds_derived(const std::string& path, const std::string& folded_path, uint64_t size,
+                              uint64_t hash) const {
+    const auto at = derived_at.find(folded_path);
+    if (at == derived_at.end())
+        return false;
+    const Added& earlier = entries[at->second];
+    return earlier.path == path && earlier.size == size && earlier.hash == hash;
 }
 
 // Reads a converted or derived entry's cache file, checked against its add: SL_ERROR_IO when it changed.
@@ -605,7 +625,7 @@ sl_result sl_import::store_converted(const sl_import_entry& entry, const std::st
     std::vector<uint8_t> file;
     for (size_t i = 0; i < convert_output.derived.size(); ++i) {
         Derived& made = convert_output.derived[i];
-        const uint64_t hash = sl_hash_xxh3(made.bytes.data(), made.bytes.size(), 0);
+        const uint64_t hash = made.hash;
         Added one{made.path,
                   made.bytes.size(),
                   hash,
@@ -742,22 +762,34 @@ sl_result sl_import::add(const sl_import_entry& entry) {
         ++converted;
     }
 
-    // 6. The derived entries' paths, checked again for a reused file's: an earlier entry of this run may hold one.
+    // 6. The derived entries' paths, checked again for a reused file's: an earlier entry of this run may hold one. One
+    // an earlier add derived, with the same bytes, is that entry, kept once.
     PathClaims pending;
     pending.claim(folded_path);
     std::vector<std::string> derived_folded(derived.size());
+    std::vector<bool> shared(derived.size());
     for (size_t i = 0; i < derived.size(); ++i) {
         std::string derived_path;
-        result = entry_path(derived[i].path.c_str(), derived_path, derived_folded[i], &pending);
+        result = parse_path(derived[i].path.c_str(), derived_path, derived_folded[i]);
         if (result != SL_OK)
             return result;
+        if (pending.refuses(derived_folded[i]))
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (claims.refuses(derived_folded[i])) {
+            if (!holds_derived(derived_path, derived_folded[i], derived[i].size, derived[i].hash))
+                return SL_ERROR_INVALID_ARGUMENT;
+            shared[i] = true;
+        }
         pending.claim(derived_folded[i]);
     }
 
     claims.claim(folded_path);
     entries.push_back(std::move(added));
     for (size_t i = 0; i < derived.size(); ++i) {
+        if (shared[i])
+            continue;
         claims.claim(derived_folded[i]);
+        derived_at.emplace(derived_folded[i], entries.size());
         entries.push_back(std::move(derived[i]));
     }
     return SL_OK;
@@ -974,15 +1006,29 @@ sl_result sl_import_write_entry(sl_import_output* out, const char* path, const v
     try {
         std::string normalized;
         std::string folded_path;
+        const sl_import& imp = *out->import;
         sl_result result = SL_ERROR_INVALID_ARGUMENT;
         if (data || !size)
-            result = out->import->entry_path(path, normalized, folded_path, &out->claims);
-        if (result == SL_OK) {
-            const auto* bytes = static_cast<const uint8_t*>(data);
-            out->derived.push_back(Derived{std::move(normalized), std::vector<uint8_t>(bytes, bytes + size)});
-            out->claims.claim(folded_path);
+            result = imp.parse_path(path, normalized, folded_path);
+        if (result != SL_OK)
+            return out->failure = result;
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        // The same path and bytes as an earlier write of this convert's: that entry, kept once.
+        const auto earlier = out->derived_at.find(folded_path);
+        if (earlier != out->derived_at.end()) {
+            const Derived& made = out->derived[earlier->second];
+            if (made.path == normalized && made.bytes.size() == size &&
+                std::equal(bytes, bytes + size, made.bytes.begin()))
+                return SL_OK;
+            return out->failure = SL_ERROR_INVALID_ARGUMENT;
         }
-        out->failure = result;
+        const uint64_t hash = sl_hash_xxh3(data, size, 0);
+        if (out->claims.refuses(folded_path) ||
+            (imp.claims.refuses(folded_path) && !imp.holds_derived(normalized, folded_path, size, hash)))
+            return out->failure = SL_ERROR_INVALID_ARGUMENT;
+        out->derived_at.emplace(folded_path, out->derived.size());
+        out->derived.push_back(Derived{std::move(normalized), hash, std::vector<uint8_t>(bytes, bytes + size)});
+        out->claims.claim(folded_path);
     } catch (const std::bad_alloc&) { out->failure = SL_ERROR_OUT_OF_MEMORY; } catch (const std::length_error&) {
         out->failure = SL_ERROR_OUT_OF_MEMORY;
     }

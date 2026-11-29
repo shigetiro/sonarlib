@@ -13,7 +13,7 @@ change is listed with what callers have to do.
   each at a path of its own, beside the entry it converts. They are cached with its output, so an add that reuses
   the output gives them again without running the convert, and the provenance names them with the convert's recipe
   and inputs. A port finds a part of a converted file by a name the part gives, such as its hash, without an index
-  of its own.
+  of its own. A part several files share, at the same path with the same bytes, is one entry.
 - `sl-capture compare --region NAME,X,Y,W,H,ANCHOR` compares only the rectangles of the game's picture it names, each
   at the place its anchor, `left`, `center` or `right`, gives a draw in a wider display's frame, so a port's HUD at the
   display's sides is checked against its run at the console's size.

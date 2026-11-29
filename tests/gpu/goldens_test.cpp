@@ -257,7 +257,7 @@ TEST_CASE("gpu goldens: each scene is its first matching frame, read back before
                                                  "title scene=1 port:tick=3 ref:tick=99  # the ref key is skipped\n"
                                                  "\n"
                                                  "menu\tscene=0x2\r\n"
-                                                 "both scene=2\n");
+                                                 "both scene=2 sides=any  # a compare's note, not a key\n");
     Library lib;
     const Resources resources;
     const std::string out = (dir / "out").string();
@@ -443,7 +443,7 @@ TEST_CASE("gpu goldens: open, frame and serve refuse what they cannot do") {
     CHECK_EQ(sl_goldens_open(good.c_str(), nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_goldens_open((dir / "missing.txt").string().c_str(), out.c_str()), SL_ERROR_IO);
     for (const char* bad : {"title scene\n", "title scene=\n", "title scene=zz\n", "title scene=100000000\n",
-                            "title =1\n", "ok scene=1\ntitle ref:scene\n"}) {
+                            "title =1\n", "ok scene=1\ntitle ref:scene\n", "title scene=1 sides=all\n"}) {
         const std::string path = write_scenes(dir, bad, "bad.txt");
         CHECK_EQ(sl_goldens_open(path.c_str(), out.c_str()), SL_ERROR_IO);
     }

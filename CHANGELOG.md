@@ -20,6 +20,9 @@ change is listed with what callers have to do.
   edge does; every other vertex is placed as without the flag. The GPU sink draws such a view through a vertex shader
   variant of its own; a view without the flag draws through the same shaders' bytes as before. The Ninja kit's
   `SL_NINJA_SCREEN_EDGES` kind marks its view with it.
+- `sl-capture compare --uniform-rows` fails a scene whose added columns on a side are not one color along each row,
+  for a wider run whose rules reach the display's sides; a scene whose line gives `sides=any` has its added columns
+  left unchecked by it and by `--uniform-sides`, which the port's goldens skip as not a key.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

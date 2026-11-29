@@ -333,6 +333,15 @@ TEST_CASE("dolphin: arguments and inputs it refuses") {
     write_host_file("scenes.txt", "s counter=3\ns counter=4\n");
     r = capture(counter_args("0"));
     CHECK_EQ(r.err.c_str(), "sl-capture: scenes.txt: line 2: scene s is named twice\n");
+    // sides=any is a compare's note, not a key: a scene needs a key besides, and gives it once.
+    write_host_file("scenes.txt", "s counter=3\nt sides=any\n");
+    r = capture(counter_args("0"));
+    CHECK_EQ(r.status, 2);
+    CHECK_EQ(r.err.c_str(), "sl-capture: scenes.txt: line 2: scene t gives no key\n");
+    write_host_file("scenes.txt", "s counter=3 sides=any sides=any\n");
+    r = capture(counter_args("0"));
+    CHECK_EQ(r.status, 2);
+    CHECK_EQ(r.err.c_str(), "sl-capture: scenes.txt: line 1: scene s gives sides=any twice\n");
     write_host_file("scenes.txt", "# none\n");
     r = capture(counter_args("0"));
     CHECK_EQ(r.err.c_str(), "sl-capture: scenes.txt: no scenes\n");
@@ -771,6 +780,80 @@ TEST_CASE("compare: a wider run of the port against its run at the console's siz
     r = capture({"compare", "--port-reference", "nowhere", "--port", "port", "--scenes", "spot.txt"});
     CHECK_EQ(r.status, 2);
     CHECK_EQ(r.err.c_str(), "sl-capture: nowhere/scenes.tsv: cannot read\n");
+}
+
+TEST_CASE("compare: a wider run's sides one color along each row, and a scene whose sides are any") {
+    TempDir dir("compare_rows");
+    InDir in(dir);
+    // The reference run's scenes, 40 x 10, and the wider run's, 8 columns added: in its sides a rule of one color along
+    // row 3 on the left, one along rows 6 and 7 on the right, and black elsewhere.
+    const Image base = pattern(40, 10);
+    Image ruled{48, 10, std::vector<uint8_t>(48 * 10 * 3)};
+    for (int y = 0; y < 10; ++y) {
+        std::memcpy(ruled.at(4, y), base.rgb.data() + static_cast<size_t>(y * 40) * 3, 40 * 3);
+        for (int x = 0; x < 4; ++x) {
+            if (y == 3)
+                ruled.at(x, y)[0] = 200;
+            if (y == 6 || y == 7)
+                ruled.at(44 + x, y)[1] = 100;
+        }
+    }
+    // The same with one pixel along a rule's row of another color, and with a picture in the sides.
+    Image broken = ruled;
+    broken.at(2, 3)[0] = 199;
+    Image pictured = ruled;
+    for (int y = 0; y < 10; ++y)
+        for (int x = 44; x < 48; ++x)
+            pictured.at(x, y)[2] = static_cast<uint8_t>((x - 44) * 10 + y);
+    std::string reference_scenes, port_scenes, scenes;
+    auto scene = [&](const std::string& name, int frame, const Image& ref, const Image& port, const char* more) {
+        save_ppm("ref/" + name + ".ppm", ref);
+        save_ppm("port/" + name + ".ppm", port);
+        reference_scenes += name + "\t" + std::to_string(frame) + "\t0\t0\t40\t10\n";
+        port_scenes += name + "\t" + std::to_string(frame + 1) + "\t0\t0\t40\t10\n";
+        scenes += name + " k=1" + more + "\n";
+    };
+    scene("ruled", 1, base, ruled, "");
+    scene("broken", 3, base, broken, "");
+    scene("pictured", 5, base, pictured, "");
+    scene("sparkles", 7, base, pictured, " sides=any");
+    write_host_file("ref/scenes.tsv", reference_scenes);
+    write_host_file("port/scenes.tsv", port_scenes);
+    write_host_file("scenes.txt", scenes);
+    const std::vector<std::string> base_args = {"compare",    "--port-reference", "ref", "--port",  "port", "--scenes",
+                                                "scenes.txt", "--added",          "8",   "--share", "0"};
+
+    // Each row of each side one color passes; a row with another color in it fails, and a picture fails; a scene of
+    // sides=any has its middle compared alone.
+    Result r = capture(plus(base_args, {"--uniform-rows"}));
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(),
+             "sl-capture: scene ruled port 2 reference 1 largest 0 differing 0.000000\n"
+             "sl-capture: scene broken port 4 reference 3 largest 0 differing 0.000000\n"
+             "sl-capture: scene broken added columns are not one color along a row: 2 3 is c70000, not c80000\n"
+             "sl-capture: scene pictured port 6 reference 5 largest 0 differing 0.000000\n"
+             "sl-capture: scene pictured added columns are not one color along a row: 45 0 is 00000a, not 000000\n"
+             "sl-capture: scene sparkles port 8 reference 7 largest 0 differing 0.000000\n"
+             "sl-capture: scene sparkles added columns not checked: sides=any\n"
+             "sl-capture: scenes 4 passed 2 failed 2\n");
+    // --uniform-sides fails the rules, which are not the first pixel's color, but not the scene of sides=any.
+    r = capture(plus(base_args, {"--uniform-sides"}));
+    CHECK_EQ(r.status, 1);
+    CHECK(contains(r.out, "sl-capture: scene ruled added columns are not one color: 0 3 is c80000, not 000000\n"));
+    CHECK(contains(r.out, "sl-capture: scene sparkles added columns not checked: sides=any\n"));
+    CHECK(contains(r.out, "sl-capture: scenes 4 passed 1 failed 3\n"));
+
+    // --uniform-rows needs added columns, and goes with neither --uniform-sides nor --region.
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"compare", "--port-reference", "ref", "--port", "port", "--scenes", "scenes.txt", "--uniform-rows"},
+             plus(base_args, {"--uniform-rows", "--uniform-sides"}),
+             plus(base_args, {"--uniform-rows", "--region", "status,2,1,6,3,left"})}) {
+        r = capture(args);
+        CHECK_EQ(r.status, 2);
+        CHECK_EQ(r.out.c_str(), "");
+        CHECK(contains(r.err, "usage: sl-capture dolphin"));
+    }
 }
 
 TEST_CASE("compare: regions of the game's picture, each at its anchor's place in a wider frame") {

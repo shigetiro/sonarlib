@@ -7,7 +7,8 @@
    Scenes. A scenes file names the frames captured, one scene a line, `<name> <key>=<hex> ...`, '#' to the line's
    end a comment, as sl-capture reads it. A scene is the first frame whose keys hold every value its
    line gives. `port:<key>=<hex>` applies to the port only, so it is read here; `ref:<key>=<hex>` applies to the
-   reference only, so it is skipped. A key a frame does not have matches nothing.
+   reference only, so it is skipped. A key a frame does not have matches nothing. `sides=any` is not a key: it tells
+   sl-capture compare not to check the scene's added columns, so it is skipped too.
 
    Frames. The game thread hands each frame's keys to sl_goldens_frame, after the frame's sl_frame_submit and before
    the next. A frame that is the first to match a scene waits there while the main thread, in sl_goldens_serve,

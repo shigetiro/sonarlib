@@ -173,6 +173,9 @@ sl_result parse_scenes(Goldens& g, std::string_view text) {
         if (!scene.name.assign(name))
             return SL_ERROR_OUT_OF_MEMORY;
         for (std::string_view token = next_token(line); !token.empty(); token = next_token(line)) {
+            // sl-capture compare's note that the scene's added columns are not checked, not a key.
+            if (token == "sides=any")
+                continue;
             constexpr std::string_view ref = "ref:", port = "port:";
             const bool reference = token.substr(0, ref.size()) == ref;
             if (reference)

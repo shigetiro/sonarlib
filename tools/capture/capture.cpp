@@ -43,8 +43,8 @@ constexpr std::string_view usage =
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
     "       sl-capture compare (--reference DIR | --port-reference DIR) --port DIR --scenes FILE [--threshold N]\n"
-    "                          [--share FRACTION] [--added COLUMNS [--uniform-sides | --region "
-    "NAME,X,Y,W,H,ANCHOR...]]\n"
+    "                          [--share FRACTION] [--added COLUMNS [--uniform-sides | --uniform-rows |\n"
+    "                          --region NAME,X,Y,W,H,ANCHOR...]]\n"
     "\n"
     "dolphin runs Dolphin headless on FILE with no input, its frame dumps on, and MemoryWatcher reading each\n"
     "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two). Each change of\n"
@@ -58,7 +58,9 @@ constexpr std::string_view usage =
     "RGB channel difference: a scene fails when more than FRACTION (default 0.01) of its pixels differ by more\n"
     "than N (default 16). --added COLUMNS, an even count, is for frames of a display wider than the game's: each\n"
     "SCENE.ppm is that many columns wider than its line in scenes.tsv, and its middle is what is compared;\n"
-    "--uniform-sides fails a scene whose added columns are not all one color. --region compares only its\n"
+    "--uniform-sides fails a scene whose added columns are not all one color; --uniform-rows, one whose added\n"
+    "columns on a side are not one color along each row, as a clear's and a rule's are; a scene whose line gives\n"
+    "sides=any is not checked by either, and only its middle is compared. --region compares only its\n"
     "rectangles of the game's picture, X, Y, W and H in its pixels, each moved by its ANCHOR, left, center or\n"
     "right, by none, half or all of the added columns, as a draw anchored to that side of the display is: a\n"
     "region fails as a scene does, and when the reference shows it in one color. --port-reference DIR compares\n"
@@ -220,10 +222,12 @@ struct Key {
     uint32_t value = 0;
 };
 
-// A scene's keys on each side: the shared ones and the side's own.
+// A scene's keys on each side: the shared ones and the side's own. sides_any: its line gives sides=any, so its added
+// columns are not checked (--uniform-sides, --uniform-rows).
 struct Scene {
     std::string name;
     std::vector<Key> reference, port;
+    bool sides_any = false;
 };
 
 bool parse_scenes(std::string_view text, std::vector<Scene>& out, std::string& error) {
@@ -254,12 +258,16 @@ bool parse_scenes(std::string_view text, std::vector<Scene>& out, std::string& e
                 error = where + "scene " + scene.name + " is named twice";
                 return false;
             }
-        if (parts.size() < 2) {
-            error = where + "scene " + scene.name + " gives no key";
-            return false;
-        }
         for (size_t i = 1; i < parts.size(); ++i) {
             std::string_view word = parts[i];
+            if (word == "sides=any") {
+                if (scene.sides_any) {
+                    error = where + "scene " + scene.name + " gives sides=any twice";
+                    return false;
+                }
+                scene.sides_any = true;
+                continue;
+            }
             bool reference = true, port = true;
             if (word.substr(0, 4) == "ref:") {
                 port = false;
@@ -280,6 +288,10 @@ bool parse_scenes(std::string_view text, std::vector<Scene>& out, std::string& e
                 scene.reference.push_back(key);
             if (port)
                 scene.port.push_back(key);
+        }
+        if (scene.reference.empty() && scene.port.empty()) {
+            error = where + "scene " + scene.name + " gives no key";
+            return false;
         }
         out.push_back(std::move(scene));
     }
@@ -1266,10 +1278,32 @@ std::string sides_off_color(const Image& frame, uint32_t width) {
     return "";
 }
 
+// The first pixel of a frame's added columns, an even count half on each side of its middle `width` wide, that is not
+// the color of its side's first pixel in its row, as "<x> <y> is <rgb>, not <rgb>"; "" when each side's every row is
+// one color.
+std::string rows_off_color(const Image& frame, uint32_t width) {
+    const uint32_t left = (frame.width - width) / 2;
+    for (uint32_t y = 0; y < frame.height; ++y)
+        for (const uint32_t start : {0u, left + width}) {
+            const uint8_t* row = frame.rgb.data() + size_t{y} * frame.width * 3;
+            const uint8_t* first = row + size_t{start} * 3;
+            for (uint32_t x = start; x < start + left; ++x) {
+                const uint8_t* p = row + size_t{x} * 3;
+                if (std::memcmp(p, first, 3) != 0) {
+                    char text[64];
+                    std::snprintf(text, sizeof text, "%u %u is %02x%02x%02x, not %02x%02x%02x", x, y, p[0], p[1], p[2],
+                                  first[0], first[1], first[2]);
+                    return text;
+                }
+            }
+        }
+    return "";
+}
+
 int compare_command(int argc, const char* const* argv, std::string& out, std::string& err) {
     std::string reference, port_reference, port, scenes_path;
     uint32_t threshold = 16, added = 0;
-    bool uniform_sides = false;
+    bool uniform_sides = false, uniform_rows = false;
     double share = 0.01;
     std::vector<Region> regions;
     for (int i = 1; i < argc; ++i) {
@@ -1281,6 +1315,8 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             port_reference = argv[++i];
         else if (arg == "--uniform-sides")
             uniform_sides = true;
+        else if (arg == "--uniform-rows")
+            uniform_rows = true;
         else if (arg == "--port" && has_value)
             port = argv[++i];
         else if (arg == "--scenes" && has_value)
@@ -1319,13 +1355,19 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
         err += "sl-capture: --added needs an even count of columns, half on each side\n" + std::string(usage);
         return 2;
     }
-    if (uniform_sides && added == 0) {
-        err += "sl-capture: --uniform-sides needs --added's columns\n" + std::string(usage);
+    const char* const sides = uniform_sides ? "--uniform-sides" : "--uniform-rows";
+    if (uniform_sides && uniform_rows) {
+        err += "sl-capture: --uniform-sides and --uniform-rows are two checks of the added columns: give one\n" +
+               std::string(usage);
         return 2;
     }
-    if (uniform_sides && !regions.empty()) {
-        err += "sl-capture: --uniform-sides cannot go with --region, whose anchored draws reach the added columns\n" +
-               std::string(usage);
+    if ((uniform_sides || uniform_rows) && added == 0) {
+        err += "sl-capture: " + std::string(sides) + " needs --added's columns\n" + std::string(usage);
+        return 2;
+    }
+    if ((uniform_sides || uniform_rows) && !regions.empty()) {
+        err += "sl-capture: " + std::string(sides) +
+               " cannot go with --region, whose anchored draws reach the added columns\n" + std::string(usage);
         return 2;
     }
     std::vector<Scene> scenes;
@@ -1470,10 +1512,18 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
                     out += "sl-capture: cannot write " + diff_path + "\n";
             }
         }
-        if (uniform_sides) {
+        if ((uniform_sides || uniform_rows) && scene.sides_any)
+            out += head + "added columns not checked: sides=any\n";
+        else if (uniform_sides) {
             const std::string off = sides_off_color(mine, width);
             if (!off.empty()) {
                 out += head + "added columns are not one color: " + off + "\n";
+                ok = false;
+            }
+        } else if (uniform_rows) {
+            const std::string off = rows_off_color(mine, width);
+            if (!off.empty()) {
+                out += head + "added columns are not one color along a row: " + off + "\n";
                 ok = false;
             }
         }

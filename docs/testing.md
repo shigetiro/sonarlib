@@ -309,6 +309,17 @@ holds while every draw of the game keeps to its 4:3 picture and the frame clears
 
 ```sh
 sl-capture compare --port-reference port_frames --port wide_frames --scenes scenes.txt --added 480 \
+    --threshold 8 --share 0 --uniform-rows
+```
+
+Once a port marks its rules and bars `SL_VIEW_EDGES`, they reach the display's sides, so the sides are no longer one
+color. `--uniform-rows` fails a scene whose added columns on a side are not one color along each row, as the clear's
+and a rule's are, which a picture in the sides is not. A scene whose line in the scenes file gives `sides=any`, as one
+whose effects reach past the frame, has neither `--uniform-sides` nor `--uniform-rows` checked, and only its middle is
+compared. `sides=any` is not a key: the port's goldens skip it.
+
+```sh
+sl-capture compare --port-reference port_frames --port wide_frames --scenes scenes.txt --added 480 \
     --threshold 8 --share 0 --region status,0,0,256,117,left --region palette,400,330,240,150,right
 ```
 
@@ -317,8 +328,8 @@ its middle. `--region NAME,X,Y,W,H,ANCHOR` compares only the rectangles it names
 game's picture, found in the wider frame at the place its anchor gives a draw, `left` at its own X, `center` half the
 added columns to its right and `right` all of them. A region fails as a scene does, when it is not inside the game's
 picture, and when the reference shows it in one color, as such a region would match a frame that drew nothing there.
-A failed region's difference is written as `SCENE_NAME_diff.png`. `--region` does not go with `--uniform-sides`, since
-the anchored draws are in the added columns.
+A failed region's difference is written as `SCENE_NAME_diff.png`. `--region` does not go with `--uniform-sides` or
+`--uniform-rows`, since the anchored draws are in the added columns.
 
 ## Frame captures
 

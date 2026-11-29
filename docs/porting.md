@@ -154,6 +154,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `headers --out dir compile_commands.json` | Preprocesses each unit the port compiles, and fails on any that reaches a stand-in. |
 | `libm [--nm nm] object...` | Fails when an object calls the host's math library, but for `fma` and `fmaf`. |
 | `sdk [--nm nm] library...` | Lists each SDK function the game calls that no library or object given defines, but `[sdk] later`'s. |
+| `declarations --reviewed file --out dir sarif` | Fails on each warning of GCC's LTO link of the game, `-Wlto-type-mismatch`'s and `-Wodr`'s, that the reviewed list does not name, and on each entry no warning matches ([Declarations that disagree](#declarations-that-disagree)). `sonar_port_declarations`'s test runs it. |
 | `census [--target t] [--nm nm] [--json file] build_dir` | Builds the game's library, `name_game` by default, past failures, and lists the units that fail, each name nothing defines, and the units whose static initializers differ from the console's. Linux, GCC or Clang. |
 
 Each command exits 1 with a message at its first failure; `census` exits 0 whatever fails.
@@ -621,6 +622,56 @@ if(MG_CONVERT)
     list(APPEND MG_REWRITE convert)
 endif()
 ```
+
+### Declarations that disagree
+
+A decompilation declares a function or a variable in each unit that uses it, often as its caller's decompiler wrote
+it, and a unit's declaration can disagree with the definition in another: a parameter missing, a narrow return read
+as a word, a struct by value read as its address, words read as a struct's bytes. On the console the disagreement
+often changed nothing, since CodeWarrior passed a struct by value as a copy's address and a callee's value filled its
+register; on a 64-bit little-endian host it can change a value. GCC's LTO link compares each name's declarations
+across every unit, which no compiler of one unit can: `sonar_port_declarations` adds the link and a test that fails on
+any disagreement a review has not read.
+
+```cmake
+sonar_port_declarations(NAME mg_declarations TARGETS mygame_game mygame_seam
+                        REVIEWED "${CMAKE_CURRENT_SOURCE_DIR}/tests/declarations.toml")
+```
+
+With GCC 15 or later, the targets' units compile with GCC's LTO bytecode beside their code, `-flto -ffat-lto-objects`,
+and the programs that link them link that code, without LTO. The target `mg_declarations_link`
+joins the bytecode in a relocatable link, four jobs by default and `JOBS` to change it, with `-Wlto-type-mismatch` and
+`-Wodr`, and writes its diagnostics as SARIF; no program comes of it. The test `mg_declarations_link` builds it, and
+the test `mg_declarations` runs `sl_port.py declarations` on what it wrote. By another compiler, the test is there and
+skipped. A game of 1,600 units joins in about 3 seconds at four jobs, at a peak of 0.8 GiB.
+
+Each warning is keyed by its kind, the name it quotes first and the files it and its notes are in: a file under the
+port by its path there, one of the overlay tree by the decompilation's path it stands for. No line is in the key, so
+an edit that moves a declaration leaves its entry as it was. The reviewed list holds an entry for each:
+
+```toml
+[[reviewed]]
+warning = "lto-type-mismatch"
+name = "is_ready"
+files = ["decomp/src/main/ready.c", "decomp/src/ui/menu.cpp"]
+reason = "menu.cpp reads an s32 where the definition returns u8: the upper bits are undefined on the host."
+fixed_by = ["override/menu_open.cpp"]
+
+[[reviewed]]
+warning = "odr"
+name = "struct MenuList"
+files = ["decomp/include/ui/MenuList.h", "decomp/src/net/packets.cpp"]
+count = 3
+reason = "packets.cpp's specializations hold the entries as bytes, at the header's offsets and sizes."
+```
+
+`reason` is required. `fixed_by` names the port's files that give the host the original's value, when the
+disagreement changes one: an override that calls through the definition's own type, or a `host64` rewrite; each file
+must exist. `count`, when more than one warning has the entry's key, as GCC gives one for each of a template's
+specializations, is how many. The test fails on a warning no entry names, with the entry it would take, and on an
+entry no warning matches, or fewer than its count: once the decompilation agrees with itself, its entry leaves the
+list. A fixed disagreement keeps its entry while the decompilation's declarations still disagree, as the override's
+call through the definition's type leaves them.
 
 ## Inline assembly and paired singles
 

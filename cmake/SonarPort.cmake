@@ -99,3 +99,60 @@ macro(sonar_port_read)
     unset(_sonar_port_edits)
     unset(_sonar_port_head)
 endmacro()
+
+# sonar_port_declarations(NAME <test> TARGETS <target>... REVIEWED <file> [JOBS <n>])
+#
+# The test <test>: no declaration of a name in one of the targets' units disagrees with another's, but those the
+# reviewed list names (sl_port.py declarations). With GCC 15 or later, each target's units compile with GCC's LTO
+# bytecode beside their code (-flto -ffat-lto-objects), and each program that links one links that code
+# without LTO (-fno-lto, as the targets' usage requirement). The target <test>_link, out of the build's default, joins
+# their bytecode in a relocatable LTO link, JOBS jobs at once (default 4), with -Wlto-type-mismatch and -Wodr, writing
+# the link's diagnostics to <test>.sarif and no program. The test <test>_link builds it and <test> reads that file. By
+# another compiler, <test> is there and skipped: GCC's LTO is what compares the units' declarations. The targets are
+# OBJECT libraries, or static ones, whose objects are what their programs link.
+function(sonar_port_declarations)
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAME;REVIEWED;JOBS" "TARGETS")
+    if(NOT arg_NAME OR NOT arg_TARGETS OR NOT arg_REVIEWED)
+        message(FATAL_ERROR "sonar_port_declarations: NAME, TARGETS and REVIEWED are required")
+    endif()
+    if(NOT arg_JOBS)
+        set(arg_JOBS 4)
+    endif()
+    get_filename_component(reviewed "${arg_REVIEWED}" ABSOLUTE)
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+       OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+        add_test(NAME ${arg_NAME} COMMAND "${CMAKE_COMMAND}" -E echo
+                 "${arg_NAME}: skipped, GCC 15 or later's LTO compares the declarations, and this build is "
+                 "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+        set_tests_properties(${arg_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION "${arg_NAME}: skipped, ")
+        return()
+    endif()
+    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+    set(objects "")
+    foreach(target IN LISTS arg_TARGETS)
+        target_compile_options(${target} PRIVATE -flto -ffat-lto-objects)
+        target_link_options(${target} INTERFACE -fno-lto)
+        list(APPEND objects "$<TARGET_OBJECTS:${target}>")
+    endforeach()
+    # The objects by a response file, as a game's are too many for one command line.
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/${arg_NAME}")
+    file(GENERATE OUTPUT "${dir}/objects.rsp" CONTENT "\"$<JOIN:${objects},\"\n\">\"\n")
+    set(sarif "${dir}/${arg_NAME}.sarif")
+    add_custom_command(OUTPUT "${sarif}"
+                       COMMAND "${CMAKE_COMMAND}" -E rm -f "${sarif}"
+                       COMMAND "${CMAKE_CXX_COMPILER}" -r -flinker-output=rel -nostdlib -flto=${arg_JOBS}
+                               -Wlto-type-mismatch -Wodr -fdiagnostics-add-output=sarif:file=${sarif}
+                               "@${dir}/objects.rsp" -o "${dir}/joined.o"
+                       COMMAND "${CMAKE_COMMAND}" -E rm -f "${dir}/joined.o"
+                       DEPENDS ${arg_TARGETS} ${objects} "${dir}/objects.rsp"
+                       WORKING_DIRECTORY "${dir}"
+                       COMMENT "Joining the bytecode of ${arg_TARGETS} by GCC's LTO for ${arg_NAME}"
+                       VERBATIM)
+    add_custom_target(${arg_NAME}_link DEPENDS "${sarif}")
+    add_test(NAME ${arg_NAME}_link COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target ${arg_NAME}_link)
+    set_tests_properties(${arg_NAME}_link PROPERTIES FIXTURES_SETUP ${arg_NAME}_sarif)
+    set(tool "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/port/sl_port.py")
+    add_test(NAME ${arg_NAME} COMMAND "${Python3_EXECUTABLE}" "${tool}" --port "${CMAKE_CURRENT_SOURCE_DIR}"
+             declarations --reviewed "${reviewed}" --out "${CMAKE_CURRENT_BINARY_DIR}/sl_port" "${sarif}")
+    set_tests_properties(${arg_NAME} PROPERTIES FIXTURES_REQUIRED ${arg_NAME}_sarif)
+endfunction()

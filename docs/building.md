@@ -217,6 +217,9 @@ A port that builds sonarlib as a subdirectory also has these, which the package 
 - `sonar_decomp_add_units(target PREFIX prefix ROOT root [UNITS ...] [DROP_DEFINES ...])` adds those units' sources to
   a target, each with its own flags and C units as `gnu17`, and an overlay in place of a unit's source where the port
   has one.
+- `sonar_port_declarations(NAME test TARGETS target... REVIEWED file [JOBS n])` adds a test that the targets'
+  units agree on each name's declarations but those a reviewed list names, by GCC 15's LTO link of their
+  bytecode, and skips it by another compiler ([Declarations that disagree](porting.md#declarations-that-disagree)).
 - `sonar_add_shaders(target SOURCES ...)` compiles a port's own HLSL shaders as the library's are compiled.
 - `sonar_profile_training(name [PREPARE ...] COMMAND ...)` adds a training run to a profile-guided build, and
   `sonar_profile_train_with(tests...)` puts tests already added into the training.

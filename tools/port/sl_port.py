@@ -25,6 +25,9 @@
                              no object calls the host's math library, but fma and fmaf; it reads no port
   sdk [--nm <nm>] <library>...
                              each SDK function the game calls that no library or object defines, but [sdk] later's
+  declarations --reviewed <file> --out <dir> <sarif>
+                             each warning of GCC's LTO link of the port's units, -Wlto-type-mismatch's and -Wodr's,
+                             in the reviewed list, and each entry of the list a warning's (sonar_port_declarations)
   census [--target <target>] [--nm <nm>] [--json <file>] <build dir>
                              build the game's library going on past failures: the units that compile and fail,
                              each name its objects use that nothing defines, the units whose console static
@@ -49,6 +52,7 @@ from slport import cwnames, overlay, rewrite  # noqa: E402
 from slport.census import census  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport.decomp import Error, parse_address  # noqa: E402
+from slport.declarations import check_declarations  # noqa: E402
 from slport.headers import check_headers  # noqa: E402
 from slport.libm import check_libm  # noqa: E402
 from slport.locate import locate  # noqa: E402
@@ -274,6 +278,18 @@ def command_sdk(port, args):
         raise Error(f"{len(missing)} of the {len(missing) + present} SDK functions the game calls are not defined")
 
 
+def command_declarations(port, args):
+    found, entries = check_declarations(args.sarif, args.reviewed, port.manifest.root, args.out)
+    counts = {}
+    for item in found:
+        counts[item.kind] = counts.get(item.kind, 0) + 1
+    fixed = sum(1 for entry in entries if entry.fixed_by)
+    detail = ", ".join(f"{kind} {counts[kind]}" for kind in sorted(counts))
+    print(f"sl_port: declarations passed, {len(found)} warning{'' if len(found) == 1 else 's'} of GCC's LTO"
+          + (f" ({detail})" if detail else "") + f", each in the reviewed list's {len(entries)} entries, "
+          f"{fixed} of them fixed by the port")
+
+
 def command_census(args):
     port = Port(args.port)
     target = args.target or port.manifest.name + "_game"
@@ -341,6 +357,10 @@ def main(argv):
     sub = commands.add_parser("sdk")
     sub.add_argument("--nm", default="nm")
     sub.add_argument("libraries", nargs="+", metavar="library")
+    sub = commands.add_parser("declarations")
+    sub.add_argument("--reviewed", required=True, metavar="file")
+    sub.add_argument("--out", required=True, metavar="dir")
+    sub.add_argument("sarif")
     sub = commands.add_parser("census", description="Builds the game's library from the build directory, going on "
                               "past failures, and prints the units that compile and fail and the names nothing "
                               "defines. Linux's ELF objects by GCC or Clang only.")
@@ -349,7 +369,7 @@ def main(argv):
     sub.add_argument("--json", metavar="file", help="write the census as JSON")
     sub.add_argument("build", metavar="build_dir")
     for name in ("configure", "rewrite", "check", "lock", "update", "new", "shadow", "show", "status", "headers",
-                 "libm", "sdk", "census"):
+                 "libm", "sdk", "census", "declarations"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:

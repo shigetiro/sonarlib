@@ -2077,6 +2077,153 @@ class Convert(unittest.TestCase):
                  "--out", out, "--pass", "convert", commands)
 
 
+def gcc_lto(cxx):
+    """The host's C or C++ compiler when it is GCC 15 or later, whose LTO link writes SARIF; else None."""
+    found = host_compiler(cxx)
+    if not found:
+        return None
+    result = subprocess.run([found, "-dumpfullversion"], capture_output=True, text=True)
+    banner = subprocess.run([found, "--version"], capture_output=True, text=True).stdout
+    if result.returncode != 0 or "clang" in banner.lower() or "Free Software Foundation" not in banner:
+        return None
+    major = result.stdout.strip().split(".")[0]
+    return found if major.isdigit() and int(major) >= 15 else None
+
+
+# A SARIF file as GCC 16's LTO link writes it: -Wodr's notes as the warning's related locations, -Wlto-type-mismatch's
+# as results of their own, and a warning of another kind, which the check leaves alone.
+def sarif_location(path, line, text=None):
+    found = {"physicalLocation": {"artifactLocation": {"uri": path}, "region": {"startLine": line}}}
+    if text is not None:
+        found["message"] = {"text": text}
+    return found
+
+
+def sarif(port, out):
+    tree = os.path.join(out, "tree", "src", "main", "calc.c")
+    actor = os.path.join(port, "decomp", "src", "main", "actor.cpp")
+    obj = os.path.join(port, "decomp", "src", "r_obj", "r_obj.cpp")
+    results = [
+        {"ruleId": "-Wodr", "level": "warning", "message": {"text": "type \u2018struct Twin\u2019 violates the C++ One "
+                                                                     "Definition Rule"},
+         "locations": [sarif_location(actor, 3)],
+         "relatedLocations": [sarif_location(obj, 5, "a different type is defined in another translation unit"),
+                              sarif_location(actor, 3, "the first difference of corresponding definitions is field "
+                                                       "\u2018a\u2019")]},
+        {"ruleId": "note", "level": "note", "message": {"text": "type \u2018int\u2019 should match type \u2018long "
+                                                                "int\u2019"},
+         "locations": [sarif_location(actor, 3)]},
+        {"ruleId": "-Wlto-type-mismatch", "level": "warning",
+         "message": {"text": "type of \u2018calc_add\u2019 does not match original declaration"},
+         "locations": [sarif_location(actor, 9)]},
+        {"ruleId": "note", "level": "note", "message": {"text": "type mismatch in parameter 2"},
+         "locations": [sarif_location(tree, 4)]},
+        {"ruleId": "note", "level": "note", "message": {"text": "\u2018calc_add\u2019 was previously declared here"},
+         "locations": [sarif_location(tree, 4)]},
+        {"ruleId": "-Wunused-variable", "level": "warning", "message": {"text": "unused variable \u2018x\u2019"},
+         "locations": [sarif_location(obj, 2)]},
+        {"ruleId": "note", "level": "note", "message": {"text": "declared here"},
+         "locations": [sarif_location(os.path.join(port, "override", "calc_value.c"), 2)]},
+    ]
+    return json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "GNU GIMPLE"}},
+                                                     "results": results}]})
+
+
+TWIN = ('warning = "odr"\nname = "struct Twin"\n'
+        'files = ["decomp/src/main/actor.cpp", "decomp/src/r_obj/r_obj.cpp"]\n')
+CALC_ADD = ('warning = "lto-type-mismatch"\nname = "calc_add"\n'
+            'files = ["decomp/src/main/calc.c", "decomp/src/main/actor.cpp"]\n')
+
+
+class Declarations(unittest.TestCase):
+    """sl_port.py declarations on the SARIF of GCC's LTO link: each warning keyed by its kind, name and files as the
+    port names them, against the reviewed list."""
+
+    def setUp(self):
+        self.ws = workspace(self)
+        self.out = self.ws.path("build/sl_port")
+        self.sarif = self.ws.path("build/declarations.sarif")
+        write(self.sarif, sarif(self.ws.port, self.out))
+        self.reviewed = self.ws.path("tests/declarations.toml")
+
+    def check(self, entries):
+        write(self.reviewed, "".join(f"[[reviewed]]\n{entry}\n" for entry in entries))
+        return ("declarations", "--reviewed", self.reviewed, "--out", self.out, self.sarif)
+
+    def test_listed_passes(self):
+        result = self.ws.ok(self, *self.check([TWIN + 'reason = "dead"\n',
+                                               CALC_ADD + 'reason = "fixed"\nfixed_by = ["override/calc_value.c"]\n']))
+        self.assertEqual(result.stdout, "sl_port: declarations passed, 2 warnings of GCC's LTO (lto-type-mismatch 1, "
+                                        "odr 1), each in the reviewed list's 2 entries, 1 of them fixed by the port\n")
+
+    def test_not_listed_fails(self):
+        result = self.ws.fails(self, "1 warning of GCC's LTO not in", *self.check([TWIN + 'reason = "dead"\n']))
+        self.assertIn("  decomp/src/main/actor.cpp:9: type of \u2018calc_add\u2019 does not match original "
+                      "declaration [lto-type-mismatch]\n    decomp/src/main/calc.c:4: type mismatch in parameter 2\n",
+                      result.stderr)
+        self.assertIn('    the entry: warning = "lto-type-mismatch", name = "calc_add", files = '
+                      '["decomp/src/main/actor.cpp", "decomp/src/main/calc.c"]', result.stderr)
+        self.assertIn("and 0 entries stale", result.stderr)
+
+    def test_stale_fails(self):
+        other = TWIN.replace("r_obj/r_obj.cpp", "main/calc.c")
+        result = self.ws.fails(self, "and 1 entry stale", *self.check([
+            TWIN + 'reason = "dead"\n', CALC_ADD + 'reason = "fixed"\n', other + 'reason = "moved"\n']))
+        self.assertIn("  stale: odr struct Twin in decomp/src/main/actor.cpp, decomp/src/main/calc.c, which no warning "
+                      "matches", result.stderr)
+
+    def test_entries_checked(self):
+        self.ws.fails(self, "reviewed entry 1 (struct Twin): a reason is required", *self.check([TWIN]))
+        self.ws.fails(self, "fixed_by names override/none.c, which the port does not have",
+                      *self.check([TWIN + 'reason = "r"\nfixed_by = ["override/none.c"]\n']))
+        self.ws.fails(self, "warning must be one of lto-type-mismatch, odr",
+                      *self.check([TWIN.replace('"odr"', '"lto"') + 'reason = "r"\n']))
+        self.ws.fails(self, "has keys no entry takes: line", *self.check([TWIN + 'reason = "r"\nline = 3\n']))
+        self.ws.fails(self, "is listed twice", *self.check([TWIN + 'reason = "r"\n', TWIN + 'reason = "s"\n']))
+        self.ws.fails(self, "count must be the number of warnings", *self.check([TWIN + 'reason = "r"\ncount = 1\n']))
+
+    def test_count(self):
+        # Two warnings with one key, as GCC gives one for each of a template's specializations: the entry's count says
+        # how many, and one more or one fewer fails.
+        with open(self.sarif, encoding="utf-8") as file:
+            data = json.load(file)
+        results = data["runs"][0]["results"]
+        results.extend(results[:2])  # struct Twin's warning and its note
+        write(self.sarif, json.dumps(data))
+        add = CALC_ADD + 'reason = "r"\n'
+        self.ws.ok(self, *self.check([TWIN + 'reason = "r"\ncount = 2\n', add]))
+        self.ws.fails(self, "1 warning of GCC's LTO not in", *self.check([TWIN + 'reason = "r"\n', add]))
+        result = self.ws.fails(self, "and 1 entry stale", *self.check([TWIN + 'reason = "r"\ncount = 3\n', add]))
+        self.assertIn("which 2 of its 3 warnings match", result.stderr)
+
+    def test_gcc_link(self):
+        # GCC's own link of three units that disagree, in the SARIF it writes, read as the check reads it.
+        cc, cxx = gcc_lto(False), gcc_lto(True)
+        if not cc or not cxx:
+            self.skipTest("GCC 15 or later is not the host's compiler")
+        folder = os.path.join(self.ws.root, "lto")
+        sources = {"a.c": "void reset(int *p);\nint table[4];\nint use_a(void) { reset(0); return table[0]; }\n",
+                   "b.c": "extern short table[8];\nvoid reset(void) {}\nshort use_b(void) { return table[1]; }\n",
+                   "c.cpp": "struct Twin { int a; virtual int get(); };\nint Twin::get() { return a; }\n",
+                   "d.cpp": "struct Twin { long a; virtual int get(); };\nint twin(Twin *t) { return t->get(); }\n"}
+        objects = []
+        for name, text in sources.items():
+            write(os.path.join(folder, name), text)
+            objects.append(os.path.join(folder, name + ".o"))
+            subprocess.run([cxx if name.endswith(".cpp") else cc, "-O2", "-flto", "-ffat-lto-objects", "-c", "-o",
+                            objects[-1], os.path.join(folder, name)], check=True)
+        out = os.path.join(folder, "found.sarif")
+        subprocess.run([cxx, "-r", "-flinker-output=rel", "-nostdlib", "-flto=1", "-Wlto-type-mismatch", "-Wodr",
+                        f"-fdiagnostics-add-output=sarif:file={out}", *objects, "-o",
+                        os.path.join(folder, "joined.o")], check=True, capture_output=True)
+        from slport.declarations import read_sarif
+        found = sorted((item.kind, item.name, tuple(os.path.basename(f) for f in item.files))
+                       for item in read_sarif(out, self.ws.port, self.out))
+        self.assertEqual(found, [("lto-type-mismatch", "reset", ("a.c", "b.c")),
+                                 ("lto-type-mismatch", "table", ("a.c", "b.c")),
+                                 ("odr", "struct Twin", ("c.cpp", "d.cpp"))])
+
+
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")
 class Build(unittest.TestCase):
     def run_ok(self, *args):

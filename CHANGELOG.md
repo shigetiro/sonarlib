@@ -49,6 +49,12 @@ change is listed with what callers have to do.
   functions a review found the console converts another way, and `sl_port.py rewrite --faults` fails on any other
   count that differs, on a console's function no definition matches and on a review no longer needed. Each file
   includes the declarations of the kinds it converts by alone. The build's depfile lists the objects it read.
+- `sonar_port_declarations`, a port's test that its units agree on each name's declarations: GCC 15's LTO link of
+  the targets' bytecode, `-Wlto-type-mismatch` and `-Wodr`, written as SARIF, checked by `sl_port.py declarations`
+  against a reviewed list of TOML entries, each with its reason, the port's files that fix it when it changes a
+  value, and a count when warnings share a key. A warning not listed fails, and so does an entry no warning
+  matches. The targets compile with fat LTO objects and their programs link without LTO; by another compiler the
+  test is skipped.
 - `sl_fp_fctiwz_i32` in `sonar/legacy/fp.h`: the integer `fctiwz` gives for a double, saturated as the hardware does.
 - Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
   `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with

@@ -317,6 +317,7 @@ void hwSetVolume(s32 v, u8 table, f32 vol, u32 pan, s32 span, f32 auxa, f32 auxb
         auxa = 1.0f;
     if (auxb >= 1.0f)
         auxb = 1.0f;
+    /* A stream's first volume comes before its voice's first hwStart, with the studio salInitDspCtrl set (bug 17). */
     salCalcVolume(table, &vi, vol, pan, (u32)span, auxa, auxb, (dsp_vptr->flags & 0x80000000u) != 0,
                   dspStudio[dsp_vptr->studio].type == SND_STUDIO_TYPE_DPL2);
     il = vol16(vi.volL);

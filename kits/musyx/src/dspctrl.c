@@ -37,7 +37,8 @@
    Changed:
    - an unknown compression type's addresses are 0, where the original's were whatever was left (bug 6);
    - salInitDspCtrl checks the block and patch list allocations (bug 7);
-   - the sort's list holds 256 voices, where the original's 64 could overflow (bug 9).
+   - the sort's list holds 256 voices, where the original's 64 could overflow (bug 9);
+   - salInitDspCtrl sets each voice's studio to 0, where the original left what the heap held (bug 17).
 
    Adapted from pso-decomp (https://github.com/zeroz41/pso-decomp, commit af26353e60, MIT, copyright 2026 zeroz41
    and all pso-decomp contributors): src/musyx/runtime/hw_dspctrl.c. Its notice is in internal.h. */
@@ -114,6 +115,9 @@ u32 salInitDspCtrl(u8 numVoices, u8 numStudios, u32 defaultStudioDPL2) {
                         dspVoice[i].itdBuffer = (void*)itdPtr;
                         itdPtr += SL_MX_ITD_BYTES_PER_VOICE;
                         dspVoice[i].virtualSampleID = 0xFFFFFFFF;
+                        /* Changed: the original left it as the heap held it, and hwSetVolume reads it before the
+                           voice's first hwStart sets it (bug 17). */
+                        dspVoice[i].studio = 0;
                         for (j = 0; j < 5; ++j) {
                             dspVoice[i].changed[j] = 0;
                         }

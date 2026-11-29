@@ -30,6 +30,10 @@ void sl_test_musyx_game_reset(void) {
         dspDLSVolTab[i] = (f32)i / 128.0f;
 }
 
+void sl_test_musyx_game_fill_heap(u8 byte) { memset(heap, byte, sizeof heap); }
+
+u8 sl_test_musyx_voice_studio(s32 v) { return dspVoice[v].studio; }
+
 /* Rounded up to 32 bytes, as MusyX's heap hands memory out; never freed. */
 f32* salMalloc(s32 bytes) {
     const u32 size = ((u32)bytes + 31u) & ~31u;

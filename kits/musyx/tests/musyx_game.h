@@ -66,6 +66,10 @@ extern sl_test_musyx_seen sl_test_musyx_game;
 
 /* Clears what the fake saw, sndActive and its heap. */
 void sl_test_musyx_game_reset(void);
+/* Fills the heap's bytes with byte, as a heap that was not zeroed holds what was there. */
+void sl_test_musyx_game_fill_heap(uint8_t byte);
+/* The studio voice v's block holds, which hwSetVolume reads. */
+uint8_t sl_test_musyx_voice_studio(int32_t v);
 
 SL_EXTERN_C_END
 

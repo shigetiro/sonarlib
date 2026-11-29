@@ -2,7 +2,8 @@
 // The MusyX layer under its MusyX names, with a fake rest of MusyX (musyx_game.c): the kit's set-up and its limits,
 // hwInit's start of core audio and the frame's passes in interrupt context, the ARAM's zero buffer and samples, a
 // PCM16 voice that plays, loops, reports its position and ends with its message, the aux callbacks on their three
-// buffers, studio inputs and unheard studios counted, a port's own audio, and hwInit's failure as the original's.
+// buffers, studio inputs and unheard studios counted, a port's own audio, hwInit's failure as the original's, and each
+// voice's first studio.
 #include <sonar/audio.h>
 #include <sonar/dev/audio.h>
 #include <sonar/kit/musyx/layouts.h>
@@ -269,6 +270,22 @@ TEST_CASE("a failed hwInit returns -1 and leaves interrupts disabled, as the ori
     const int was = sl_os_irq_disable();
     CHECK_EQ(was, 0);
     sl_os_irq_restore(was);
+}
+
+TEST_CASE("each voice starts on studio 0, whatever the heap held, which a stream's first volume reads (bug 17)") {
+    Library library;
+    REQUIRE(library.started);
+    Os os;
+    REQUIRE(os.attached);
+
+    // 0xBE, AddressSanitizer's fill of a new block: as a studio, past the table's 8.
+    sl_test_musyx_game_fill_heap(0xBE);
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    for (int32_t v = 0; v < 16; ++v)
+        CHECK_EQ(sl_test_musyx_voice_studio(v), 0);
+    // The other cases' heap as it was, zeroed.
+    sl_test_musyx_game_fill_heap(0);
 }
 
 TEST_CASE("a PCM16 voice plays from ARAM after the zero buffer, loops, and reports where it is") {

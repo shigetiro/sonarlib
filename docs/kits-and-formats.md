@@ -417,6 +417,7 @@ layer.
 | 14 | `aramStoreData` | It transfers a sample's length rounded up to 32 bytes, reading up to 31 bytes past the sample. | It copies the sample's bytes and zeros the rest of the block |
 | 15 | `aramStoreData` | It never checks the room left, so samples can run into the stream buffers or past the ARAM. | Kept; a transfer past the ARAM is not copied, and is counted and logged |
 | 16 | `salBuildCommandList` | When the frame's voices overrun the DSP's cycle budget, it sends message 1 to each voice it drops, a voice it had just ended with message 0 included. | Kept |
+| 17 | `salInitDspCtrl`, `hwSetVolume` | It never sets a voice's studio, which `hwSetVolume` reads to choose Pro Logic II's volumes. MusyX's stream code sets a stream's first volume before the voice's first `hwStart`, so it reads the studio table at whatever the heap held, past the table's end on a heap that was not zeroed. | Each voice starts on studio 0 |
 
 What the kit does differently from the console, apart from bugs:
 

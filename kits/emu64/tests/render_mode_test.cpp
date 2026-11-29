@@ -474,8 +474,9 @@ TEST_CASE("kit emu64: fog's values are the console's, to their bits") {
              // so a is A / -2^31 = 8 / -2^31.
              {orthographic(-34359738368.0f, 1.0f), {SL_FOG_LINEAR, 0xB1800000u, 0, HALF, 31}},
              // B = inf / inf and A = inf * 0 / ...: the console's default NaN, positive (0x7FC00000; x86's is
-             // negative). B is not positive, so it keeps its exponent and a magnitude of 0.
-             {perspective(0.0f, INFINITY), {SL_FOG_LINEAR, 0x7FC00000u, 0x40800000u, 0, 1}},
+             // negative). B is not positive, so it keeps its exponent; the runtime converts its magnitude, a NaN, to
+             // all ones, of which the register keeps 24 bits.
+             {perspective(0.0f, INFINITY), {SL_FOG_LINEAR, 0x7FC00000u, 0x40800000u, 0xFFFFFFu, 1}},
              // A NaN in the matrix carries through, its sign flipped by the negation, its low 12 bits dropped by the
              // register; NaN depths are unequal, so not degenerate.
              {projection(1, 1.0f, from_bits(0xFFC12345u), -3.0f, 1.0f),

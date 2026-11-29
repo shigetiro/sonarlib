@@ -7,6 +7,7 @@
 
 #include <sonar/legacy/fp.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -123,10 +124,12 @@ void set_fog(sl_combiner_desc* combiner, sl_combiner_params* params, uint32_t ty
     if (params) {
         params->fog_a = fog_register(sl_fp_divs(a, static_cast<float>(shift_one(exponent + 1))));
         params->fog_c = fog_register(c);
-        // Below 2^24 from a mantissa; the runtime's conversion to unsigned (__cvt_fp2unsigned) gives 0 for the rest,
-        // negative or a NaN.
+        // Below 2^24 from a mantissa. The runtime's conversion to unsigned (__cvt_fp2unsigned) gives 0 below 0 and
+        // all ones for a NaN, of which GXSetFog keeps the register's 24 bits.
         const float magnitude = sl_fp_muls(8.388638e6f, b);
-        params->fog_b_magnitude = magnitude > 0.0f ? static_cast<uint32_t>(magnitude) : 0;
+        params->fog_b_magnitude = magnitude > 0.0f        ? static_cast<uint32_t>(magnitude)
+                                  : std::isnan(magnitude) ? 0xFFFFFFu
+                                                          : 0u;
         params->fog_b_shift = static_cast<uint8_t>((exponent + 1) & 31);
         params->fog_color[0] = static_cast<uint8_t>(color >> 24);
         params->fog_color[1] = static_cast<uint8_t>(color >> 16);

@@ -10,11 +10,16 @@ allocator, becomes sizeof; one given to any other function is listed, and so is 
 allocator of more than one argument.
 
 Every definition of static storage whose type is an aggregate, an array or a record, of at least
-`aggregate_alignment` bytes on the host and aligned below that, is aligned to it, as GCC aligns such data on x86-64
-and Clang does not: the console's linker placed the game's buffers at 32 bytes, and its code may hand them to what
-needs that, as a disc read's DMA does. A variable aligned by an attribute of its own keeps it, as GCC keeps it. The
-attribute goes just past the variable's declarator, where it aligns that variable alone; a declaration spelled by a
-macro is listed.
+`aggregate_alignment` bytes on the host as the decompilation declares it, before host64 widens it, and aligned below
+that, is aligned to it, as GCC aligns such data on x86-64 and Clang does not: the console's linker placed the game's
+buffers at 32 bytes, and its code may hand them to what needs that, as a disc read's DMA does. A variable aligned by an
+attribute of its own keeps it, as GCC keeps it. The attribute goes just past the variable's declarator, where it
+aligns that variable alone; a declaration spelled by a macro is listed.
+
+Each cast in a function's body of a variable's address, or of an array that decays to it, to a pointer to a type
+larger than the variable is listed: on the host it reads past the variable, where the console's linker had placed its
+neighbors. One `in_bounds` names, which a review found stays in the variable, is listed apart; the others, and an
+entry that names no cast, are the faults rewrite --faults fails on.
 
 An offset inside a scalar field, at the vtable pointer, in padding or beyond the record stays as it is and is
 listed: no name says on the host what it says on the console, so the decompilation's text is what to fix.
@@ -27,12 +32,18 @@ and finds, for each site, the field at its offset.
 import os
 import re
 
+from .decomp import Error
+
 NAME = "layout"
 VERSION = 2
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
 # the whole record its result is cast to a pointer to is that record's size. aggregate_alignment: the size in the host's
 # bytes from which an aggregate of static storage is aligned to it, as GCC aligns them; 0 turns the rule off.
-DEFAULTS = {"allocators": [], "aggregate_alignment": 32}
+# in_bounds: the casts of a variable's address to a larger type that a review found stay in the variable's bytes, each
+# '<file> <function> <variable>', the file from the decompilation's root.
+DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": []}
+# The keys only the solve reads, which a parse's facts do not depend on.
+SOLVE_KEYS = ("in_bounds",)
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
 CHECKED = ()
 CHECK_FLAGS = []
@@ -47,6 +58,9 @@ _ALIGNED = re.compile(rb"aligned\s*\(\s*(0[xX][0-9a-fA-F]+|[0-9]+)\s*\)")
 def config(table):
     out = dict(DEFAULTS)
     out.update(table or {})
+    for entry in out["in_bounds"]:
+        if len(entry.split()) != 3:
+            raise Error(f"port.toml: rewrite.layout.in_bounds entry {entry!r} is not '<file> <function> <variable>'")
     return out
 
 
@@ -81,6 +95,7 @@ class Walk:
         self.null = ctx.lib.clang_getNullCursor()
         self.facts = None
         self.tmpl = False
+        self.function = None  # the function whose body the walk is in
         self.emitted = {}
 
     # places
@@ -407,6 +422,62 @@ class Walk:
             self.facts.append(("SIZE", where[0], where[1], span[1], span[2], key, self.spelling(rt, e.type),
                                lit[0], call.spelling, len(arguments)))
 
+    def neighbor(self, cast):
+        """A cast of a variable's address, or of an array that decays to it, to a pointer to a type larger than the
+        variable: the code reads past the variable through it, as CodeWarrior's code reaches the globals its linker
+        placed after one from that one's address. The host need not place them there."""
+        K, T = self.K, self.T
+        t = cast.type.get_canonical()
+        if t.kind != T.POINTER:
+            return
+        size = t.get_pointee().get_canonical().get_size()
+        if size <= 0:
+            return
+        e = self.operand(cast)
+        # Through a cast to a pointer to bytes or void on the way, as (T *)(u8 *)&x.
+        while e is not None and (e := self.inner(e)).kind in self.casts:
+            through = e.type.get_canonical()
+            if through.kind != T.POINTER or through.get_pointee().get_canonical().kind not in self.bytes:
+                return
+            e = self.operand(e)
+        if e is None:
+            return
+        address = e.kind == K.UNARY_OPERATOR
+        if address:
+            # An address-of, the one unary operator whose result points to its operand's type.
+            children = list(e.get_children())
+            if len(children) != 1 or e.type.get_canonical().kind != T.POINTER:
+                return
+            pointee = e.type.get_canonical().get_pointee().get_canonical()
+            e = self.inner(children[0])
+            if pointee != e.type.get_canonical():
+                return
+        if e.kind != K.DECL_REF_EXPR or e.referenced is None or e.referenced.kind != K.VAR_DECL:
+            return
+        variable = e.referenced.type.get_canonical()
+        if not address and variable.kind != T.CONSTANTARRAY:
+            return  # the value of a pointer, not a variable's address
+        own = variable.get_size()
+        if own <= 0 or size <= own:
+            return
+        file, offset, _ = self.at(cast.extent.start)
+        where = self.ctx.origin(file, offset) if file is not None else None
+        if where is None or where[0] != "decomp":
+            return  # an override's text or the port's, which reads as its author writes it
+        self.facts.append(("NEIGHBOR", where[1], where[2], e.referenced.spelling, own, t.get_pointee().spelling, size,
+                           self.ctx.relative(where[1]).replace(os.sep, "/"), self.qualified(self.function)))
+
+    def qualified(self, cursor):
+        """A function's name with its classes' and namespaces', as C++ spells it; an anonymous one's left out."""
+        if cursor is None:
+            return "?"
+        names = []
+        while cursor is not None and cursor.kind != self.K.TRANSLATION_UNIT:
+            if cursor.spelling and cursor.kind not in (self.K.LINKAGE_SPEC, self.K.UNEXPOSED_DECL):
+                names.append(cursor.spelling)
+            cursor = cursor.semantic_parent
+        return "::".join(reversed(names))
+
     # static storage
 
     def defines(self, cursor):
@@ -417,8 +488,8 @@ class Walk:
         return not self.cxx and cursor.storage_class in (self.storage.NONE, self.storage.STATIC)
 
     def variable(self, cursor):
-        """A definition of static storage of an aggregate the rule aligns: its fact, with the attribute and where it goes,
-        or why it cannot go there."""
+        """A definition of static storage of an aggregate the rule aligns: its fact, with the attribute and where it
+        goes, or why it cannot go there."""
         if not self.rule or not self.defines(cursor):
             return
         t = cursor.type.get_canonical()
@@ -473,21 +544,24 @@ class Walk:
         """(offset, before) just past a variable's declarator, its name at offset name of file: before where the offset
         is a token's, its initializer's or an attribute's, else at the declaration's end; or None where a macro spells
         the end."""
+        # The parentheses and brackets open from the declaration's first token, so that those a declarator opens before
+        # its name, as (*name[4])(int, int) does, close before its end.
         depth = 0
         last = None
         for token in cursor.get_tokens():
             token_file, offset = self.ctx.file_location(token.location)
-            if token_file is None or offset < name or self.ctx.name(token_file) != file:
+            if token_file is None or self.ctx.name(token_file) != file:
                 continue
             text = token.spelling
-            if last is not None:
-                if depth <= 0 and (text in _DECLARATOR_ENDS or (text == "(" and last in (cursor.spelling, "]"))):
-                    return offset, True
-                if text in ("(", "["):
-                    depth += 1
-                elif text in (")", "]"):
-                    depth -= 1
-            last = text
+            if last is not None and depth <= 0 and (text in _DECLARATOR_ENDS or
+                                                    (text == "(" and last in (cursor.spelling, "]"))):
+                return offset, True
+            if text in ("(", "["):
+                depth += 1
+            elif text in (")", "]"):
+                depth -= 1
+            if offset >= name:
+                last = text
         end_file, end, spelled = self.at(cursor.extent.end)
         if end_file != file or not spelled:
             return None
@@ -521,12 +595,13 @@ class Walk:
         k = cursor.kind
         if k in self.functions:
             if cursor.is_definition():
-                saved = self.tmpl
+                saved, function = self.tmpl, self.function
                 self.tmpl = self.tmpl or k == K.FUNCTION_TEMPLATE
+                self.function = cursor
                 for child in cursor.get_children():
                     if child.kind == K.COMPOUND_STMT or (child.kind.is_expression() and k == K.CONSTRUCTOR):
                         self.visit(child)
-                self.tmpl = saved
+                self.tmpl, self.function = saved, function
         elif k == K.VAR_DECL:
             self.variable(cursor)
         elif k in self.records or k in self.templates:
@@ -552,6 +627,7 @@ class Walk:
                 self.subscript(e)
             elif k in self.casts:
                 self.sized(e)
+                self.neighbor(e)
             elif k == K.VAR_DECL and e.storage_class == self.storage.STATIC:
                 self.variable(e)
             elif k in (K.LAMBDA_EXPR,):
@@ -780,7 +856,13 @@ class Result:
     SECTIONS = (("left", "raw offsets left as they are"),
                 ("sizes", "sizes in the console's bytes of whole records, left as they are"),
                 ("vptrs", "records with a vtable pointer, as the console lays them out"),
-                ("unaligned", "aggregates of static storage the alignment rule leaves as they are"))
+                ("unaligned", "aggregates of static storage the alignment rule leaves as they are"),
+                ("neighbors", "casts of a variable's address to a pointer to a larger type, which read past it"),
+                ("in_bounds", "such casts [rewrite.layout] in_bounds names, which a review found stay in the variable"),
+                ("stale", "[rewrite.layout] in_bounds entries that name no such cast"))
+    # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, and a
+    # review of a cast the decompilation no longer has.
+    FAULTS = ("neighbors", "stale")
 
     def __init__(self):
         self.edits = {}
@@ -789,6 +871,9 @@ class Result:
         self.sizes = []  # (file, offset, record, size, call)
         self.vptrs = []  # (file, offset, record, vptr, size)
         self.unaligned = []  # (file, offset, variable, reason)
+        self.neighbors = []  # (file, offset, variable, what it is read as, its in_bounds entry)
+        self.in_bounds = []  # the same
+        self.stale = []  # (None, 0, the entry)
 
 
 def solve(facts, conf):
@@ -796,6 +881,7 @@ def solve(facts, conf):
     sites = {}
     sizes = {}
     aligns = {}
+    neighbors = {}
     for fact in facts:
         if fact[0] == "REC":
             records.setdefault(fact[1], fact)
@@ -808,6 +894,8 @@ def solve(facts, conf):
             found = aligns.get((fact[1], fact[2]))
             if found is None or (found[3] is None and fact[3] is not None):
                 aligns[(fact[1], fact[2])] = fact
+        elif fact[0] == "NEIGHBOR":
+            neighbors.setdefault((fact[1], fact[2]), fact)
     layouts = _Layouts(records)
     result = Result()
     counts = result.counts
@@ -878,6 +966,19 @@ def solve(facts, conf):
         placed.add((file, at))
         edits.setdefault(file, []).append((at, at, text))
         counts["aggregates aligned"] = counts.get("aggregates aligned", 0) + 1
+    reviewed = {tuple(entry.split()): entry for entry in conf["in_bounds"]}
+    named = set()
+    for where in sorted(neighbors):
+        _, file, offset, name, own, spelling, size, relative, function = neighbors[where]
+        key = (relative, function, name)
+        entry = (file, offset, name, f"{own:#x} bytes, read as {spelling} of {size:#x}", " ".join(key))
+        if key in reviewed:
+            named.add(key)
+            result.in_bounds.append(entry)
+        else:
+            result.neighbors.append(entry)
+    for key in sorted(set(reviewed) - named):
+        result.stale.append((None, 0, reviewed[key]))
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)

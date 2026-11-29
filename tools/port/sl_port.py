@@ -5,9 +5,10 @@
   configure --out <dir> [--rewrite <pass>]...
                              the decompilation's configure where needed, check, then the overlays and sl_port.cmake;
                              with passes, the rewrite step writes the overlays
-  rewrite --out <dir> --pass <pass>... [--jobs <n>] [--check] <compile_commands.json>
+  rewrite --out <dir> --pass <pass>... [--jobs <n>] [--check | --faults] <compile_commands.json>
                              the build's step: each unit's overlay with every pass's edits, from libclang's parse;
-                             with --check, fail if a pass would edit or a diagnostic it removes is left
+                             with --check, fail if a pass would edit or a diagnostic it removes is left; with
+                             --faults, the build's parse alone, writing no overlay, fail if a pass lists a fault
   check                      the pin, the decompilation untouched, and each edit against the lock
   lock [--repin]             locate each edit at the decompilation's HEAD and write port.lock
   update [<commit-ish>] [--dry-run] [--resolved <dir>]
@@ -91,7 +92,8 @@ def command_configure(port, args):
 
 def command_rewrite(port, args):
     passes = list(dict.fromkeys(args.passes))
-    report = rewrite.run(port, args.out, passes, os.path.abspath(args.commands), args.jobs, args.check)
+    report = rewrite.run(port, args.out, passes, os.path.abspath(args.commands), args.jobs, args.check,
+                         write=not args.faults)
     for name in passes:
         result = report.results[name]
         edits = sum(len(found) for found in result.edits.values())
@@ -105,6 +107,20 @@ def command_rewrite(port, args):
                   f"file{'' if files == 1 else 's'}, {len(result.left)} site{'' if len(result.left) == 1 else 's'} "
                   f"left; parsed {report.parsed} of {report.units} units")
     if not args.check:
+        faults = rewrite.fault_list(report, port.decomp, port.manifest)
+        if args.faults:
+            for fault in faults[:200]:
+                print(fault)
+            if len(faults) > 200:
+                print(f"... and {len(faults) - 200} more")
+            if faults:
+                raise Error(f"rewrite --faults failed: {len(faults)} fault{'' if len(faults) == 1 else 's'}")
+            print("sl_port: rewrite --faults passed")
+        elif faults:
+            reports = ", ".join(os.path.join(args.out, "rewrite", f"{name}.txt") for name in passes
+                                if getattr(report.results[name], "FAULTS", ()))
+            print(f"sl_port: rewrite: {len(faults)} fault{'' if len(faults) == 1 else 's'}, which --faults fails "
+                  f"on, listed in {reports}")
         return
     failures = []
     for name in passes:
@@ -293,7 +309,9 @@ def main(argv):
     sub.add_argument("--out", required=True)
     sub.add_argument("--pass", dest="passes", action="append", required=True, metavar="pass")
     sub.add_argument("--jobs", type=int, help="the parses at once (default: the host's processors, up to 8)")
-    sub.add_argument("--check", action="store_true")
+    modes = sub.add_mutually_exclusive_group()
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--faults", action="store_true")
     sub.add_argument("commands", metavar="compile_commands.json")
     commands.add_parser("check")
     sub = commands.add_parser("lock")

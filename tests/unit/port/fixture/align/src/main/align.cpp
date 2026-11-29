@@ -1,14 +1,14 @@
 #include "game/align.h"
 
-static void align_none(void) {}
+static void align_none(u32, u32) {}
 
-/* Each aligned to 32 by the rule: a buffer, a record, the larger of a declaration's two, an array of function pointers,
- * a class's table, objects constructed from an argument and from braces, one in a namespace, and below, a function's
- * own. */
+/* Each aligned to 32 by the rule: a buffer, a record, the larger of a declaration's two, an array of function pointers
+ * of two parameters, a class's table, objects constructed from an argument and from braces, one in a namespace, and
+ * below, a function's own. */
 u8 align_buffer[0x40];
 AlignRecord align_record = {{1}};
 u32 align_count, align_pair[0x10];
-void (*align_handlers[8])(void) = {align_none};
+void (*align_handlers[8])(u32, u32) = {align_none};
 u32 AlignTable::table[0x10] = {2};
 AlignObject align_object(3);
 AlignRecord align_braced{{4}};

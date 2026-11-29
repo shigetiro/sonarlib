@@ -117,6 +117,7 @@ command = ["python3", "gate.py"]
 | `rewrite.host64.keep` | The decompilation's files, by pattern from its root, that `host64` reports and does not edit. |
 | `rewrite.layout.allocators` | The game's own allocators, beside C++'s and CodeWarrior's, whose size the `layout` pass names by `sizeof` ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.aggregate_alignment` | The size and alignment of the `layout` pass's alignment rule, 32 by default, a power of two; 0 turns the rule off ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.in_bounds` | The casts of a variable's address to a larger type that a review found stay in the variable's bytes, each `<file> <function> <variable>`, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -135,7 +136,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | Command | What it does |
 |---|---|
 | `configure --out dir [--rewrite pass]...` | Runs the decompilation's configure where needed and `check`, then writes the overlays and `sl_port.cmake`. With passes, it checks that libclang loads and leaves the overlays to `rewrite`. The build runs it. |
-| `rewrite --out dir --pass pass... [--jobs n] [--check] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. The build runs it without `--check`. |
+| `rewrite --out dir --pass pass... [--jobs n] [--check \| --faults] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. `--faults` parses them as the build does, writes no unit's file and no report, and fails where a pass lists a fault, as `layout` lists a read past a variable. The build runs it without either. |
 | `check` | Proves the decompilation is at the pin and unmodified, and each edit's base is the lock's. |
 | `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
 | `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. Conflicts go to `.sl_port/update`, which `--resolved` then names; a failed gate puts the resolved merges back there. Without a commit it refuses to move the pin back, when the branch is behind it. |
@@ -477,15 +478,40 @@ the records with a vtable pointer at the offset the pass placed it.
 
 The pass also aligns the game's data as the console's linker placed it. Every definition of static storage in the
 decompilation's text, a global, a class's static member or a static local, whose type is an array or a record of at
-least `aggregate_alignment` bytes on the host, 32 by default, and aligned below that takes
-`__attribute__((aligned(32)))` just past its declarator: `u8 buffer[0x800];` becomes
+least `aggregate_alignment` bytes on the host as the decompilation declares it, 32 by default, and aligned below that
+takes `__attribute__((aligned(32)))` just past its declarator: `u8 buffer[0x800];` becomes
 `u8 buffer[0x800] __attribute__((aligned(32)));`. The game's code may hand such a buffer to what needs 32 bytes, as a
 disc read's DMA does, and check it, as Phantasy Star Online's ADX reads do. GCC aligns these itself on x86-64, so the
 rule moves nothing there; Clang aligns them to 16 at most. A variable aligned by an attribute of its own keeps it, as
 GCC keeps it, and an override aligns its own. The report lists, as aggregates the rule leaves, a declaration spelled by
 a macro and a class template's static member whose type the template's arguments give, which each instantiation sizes;
-such a variable takes a portability edit where its code needs the alignment. `aggregate_alignment = 0` turns the rule
-off. The pass's edits are made at every build, so `--check`, which fails on any edit, is for `host64` alone.
+such a variable takes a portability edit where its code needs the alignment. The size is the type's before `host64`
+widens it: an array of 32-bit slots that `host64` widens to the size, a table of addresses and not a buffer, keeps the
+host's alignment, where GCC aligns it to 32 as well. `aggregate_alignment = 0` turns the rule off. The pass's edits
+are made at every build, so `--check`, which fails on any edit, is for `host64` alone.
+
+The pass lists each cast, in a function of the decompilation's text, of a variable's address or of an array that
+decays to it to a pointer to a type larger than the variable: `(Pair *)&first_half` or `(Date *)&local`, and through a
+pointer to bytes on the way, `(Date *)(u8 *)&local`. The console's linker placed a unit's globals one after another,
+and the game's code reaches those after a global through its address, as Phantasy Star Online's loading screen reads
+a table of texture names as a record of the names and the vertices after them; a local given as a larger record is
+written past. The host places neither there, so each such access is out of bounds. A cast of a pointer's value is not
+listed, as no variable's size bounds it, and neither is one in an override's text or the port's, which reads as its
+author writes it. A port fixes each with an override that reads the bytes the console read. Where a review finds the
+code stays in the variable's bytes, as a function of a class called on a local that touches only its first field, the
+port names the cast in `[rewrite.layout] in_bounds` as `<file> <function> <variable>`, the file from the
+decompilation's root and the function with its classes, its reason in a comment above:
+
+```toml
+[rewrite.layout]
+# Menu::reset clears the first word alone, the label's.
+in_bounds = ["src/game/menu.cpp Menu::open label"]
+```
+
+The report lists the casts and the reviewed ones apart. `sl_port.py rewrite --out build/sl_port --pass layout --faults
+build/compile_commands.json` fails on each cast neither an override nor `in_bounds` takes, and on an `in_bounds`
+entry that names no cast, so that a review leaves with the code it reviewed; a port's gate runs it. The build prints
+the count and goes on. A change to `in_bounds` alone parses nothing again.
 
 `__builtin_offsetof` of a class that is not standard-layout makes GCC and Clang warn `-Winvalid-offsetof`; the class
 has no virtual base, so the offset is the one their ABIs give, and `sonar_decomp_add_units` adds

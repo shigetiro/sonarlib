@@ -27,8 +27,14 @@ change is listed with what callers have to do.
 - The `layout` pass aligns each of the decompilation's definitions of static storage whose type is an array or a
   record of 32 bytes or more to 32, as GCC aligns them on x86-64 and the console's linker placed them, so Clang's
   build gives a disc read's buffer the alignment the game checks. A variable aligned by an attribute of its own keeps
-  it; one spelled by a macro, and a class template's static member that each instantiation sizes, are listed.
-  `[rewrite.layout] aggregate_alignment` sets the size, and 0 turns the rule off.
+  it; one spelled by a macro, and a class template's static member that each instantiation sizes, are listed. The
+  size is the type's as the decompilation declares it, before `host64` widens it. `[rewrite.layout]
+  aggregate_alignment` sets the size, and 0 turns the rule off.
+- The `layout` pass lists each cast of a variable's address, or of an array that decays to it, to a pointer to a
+  larger type, which on the host reads past the variable where the console's linker had placed its neighbors.
+  `[rewrite.layout] in_bounds` names the casts a review found stay in the variable, and
+  `sl_port.py rewrite --faults`, the build's parse writing nothing, fails on any other cast no override replaces
+  and on an `in_bounds` entry that names no cast.
 - Audio changes within a frame, as the console's DSP took a voice's updates at a millisecond of its frame:
   `sl_voice_set_params_at`, `sl_voice_start_at` and `sl_voice_stop_at` at a console sample of the next frame, with
   `SL_VOICE_KEEP_VOLUME` and `SL_VOICE_KEEP_SENDS` to keep the ramps' values. In Exact a frame split by changes that

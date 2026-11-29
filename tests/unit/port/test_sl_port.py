@@ -1619,7 +1619,7 @@ class Alignment(unittest.TestCase):
         # only the larger's.
         for text in (f"u8 align_buffer[0x40] {ALIGNED};\n", f"AlignRecord align_record {ALIGNED} = {{{{1}}}};\n",
                      f"u32 align_count, align_pair[0x10] {ALIGNED};\n",
-                     f"void (*align_handlers[8])(void) {ALIGNED} = {{align_none}};\n",
+                     f"void (*align_handlers[8])(u32, u32) {ALIGNED} = {{align_none}};\n",
                      f"u32 AlignTable::table[0x10] {ALIGNED} = {{2}};\n", f"AlignObject align_object {ALIGNED} (3);\n",
                      f"AlignRecord align_braced {ALIGNED} {{{{4}}}};\n", f"u8 inner[0x40] {ALIGNED};\n",
                      f"    static u8 local[0x40] {ALIGNED};\n",
@@ -1671,6 +1671,66 @@ class Alignment(unittest.TestCase):
         ws.fails(self, "port.toml: rewrite.layout.aggregate_alignment must be 0 or a power of two", "check")
         ws.edit("port.toml", "aggregate_alignment = 24", 'aggregate_alignment = "32"')
         ws.fails(self, "port.toml: rewrite.layout.aggregate_alignment must be 0 or a power of two", "check")
+
+
+NEIGHBOR = os.path.join(FIXTURE, "neighbor")
+NEIGHBOR_SPLITS = "\nmain/neighbor.cpp:\n\t.text       start:0x80003E00 end:0x80003F00\n"
+NEIGHBOR_SYMBOLS = "neighbor_overridden = .text:0x80003E80; // type:function size:0x40 scope:global\n"
+NEIGHBOR_TABLE = ('\n[rewrite.layout]\nin_bounds = ["src/main/neighbor.cpp neighbor_member word", '
+                  '"src/main/neighbor.cpp neighbor_gone word"]\n')
+# (variable, its bytes, the record it is read as, the function the cast is in) of each cast the census lists.
+NEIGHBORS = (("first_half", "0x10", "NeighborPair", "neighbor_global"),
+             ("first_half", "0x10", "NeighborPair", "neighbor_array"),
+             ("date", "0x4", "NeighborDate", "neighbor_through"),
+             ("local", "0x4", "NeighborPair", "NeighborBox::peek"))
+
+
+class Neighbors(unittest.TestCase):
+    """The layout pass's census of casts of a variable's address to a pointer to a larger type, which read past it,
+    and rewrite --faults."""
+
+    def test_census(self):
+        ws = fixture_workspace(self, NEIGHBOR, NEIGHBOR_SPLITS, NEIGHBOR_TABLE, NEIGHBOR_SYMBOLS)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, _ = compile_commands(ws, out)
+        # --faults parses as the build does and writes neither the tree nor the reports.
+        result = ws.fails(self, "rewrite --faults failed: 5 faults", "rewrite", "--out", out, "--pass", "layout",
+                          "--faults", commands)
+        self.assertFalse(os.path.exists(os.path.join(out, "tree", "src/main/neighbor.cpp")))
+        self.assertFalse(os.path.exists(os.path.join(out, "rewrite", "layout.txt")))
+        for name, own, record, function in NEIGHBORS:
+            self.assertRegex(result.stdout, rf"src/main/neighbor\.cpp:\d+: layout: casts of a variable's address to a "
+                                            rf"pointer to a larger type, which read past it: {name}: {own} bytes, read "
+                                            rf"as {record} of 0x[0-9a-f]+: src/main/neighbor\.cpp {function} {name}\n")
+        self.assertIn("port.toml: layout: [rewrite.layout] in_bounds entries that name no such cast: "
+                      "src/main/neighbor.cpp neighbor_gone word\n", result.stdout)
+        # The build lists them and goes on.
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite: 5 faults, which --faults fails on, listed in ", result.stdout)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("casts of a variable's address to a pointer to a larger type, which read past it: 4\n", report)
+        self.assertRegex(report, r"such casts \[rewrite.layout\] in_bounds names, which a review found stay in the "
+                                 r"variable: 1\n  src/main/neighbor\.cpp:\d+: word: 0x4 bytes, read as NeighborBox of "
+                                 r"0x8: src/main/neighbor\.cpp neighbor_member word\n")
+        # Neither the cast to a smaller type, nor the pointer's value, nor the override's text.
+        for left in ("neighbor_smaller", "neighbor_pointer", "neighbor_overridden", "second_half"):
+            self.assertNotIn(left, report)
+        # Reviewed, each passes; and a change to in_bounds alone parses nothing again.
+        entries = ", ".join(f'"src/main/neighbor.cpp {function} {name}"' for name, _, _, function in NEIGHBORS)
+        ws.edit("port.toml", '"src/main/neighbor.cpp neighbor_gone word"', entries)
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", "--faults", commands)
+        self.assertRegex(result.stdout, r"parsed 0 of \d+ units")
+        self.assertIn("sl_port: rewrite --faults passed", result.stdout)
+
+    def test_entry_has_three_parts(self):
+        ws = fixture_workspace(self, NEIGHBOR, NEIGHBOR_SPLITS, "\n[rewrite.layout]\n", NEIGHBOR_SYMBOLS)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, _ = compile_commands(ws, out)
+        write(ws.path("port.toml"), read(ws.path("port.toml")) + b'in_bounds = ["src/main/neighbor.cpp word"]\n')
+        ws.fails(self, "rewrite.layout.in_bounds entry 'src/main/neighbor.cpp word' is not '<file> <function> "
+                       "<variable>'", "rewrite", "--out", out, "--pass", "layout", commands)
 
 
 @unittest.skipUnless(os.environ.get("SL_TEST_CMAKE"), "SL_TEST_CMAKE and the compilers are given by ctest")

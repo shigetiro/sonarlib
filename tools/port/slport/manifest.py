@@ -23,7 +23,7 @@ _SCHEMA = {
 }
 # [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
 _REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]},
-            "layout": {"allocators": [str], "aggregate_alignment": int}}
+            "layout": {"allocators": [str], "aggregate_alignment": int, "in_bounds": [str]}}
 _REQUIRED = {"port": ("name", "prefix"), "decomp": ("path", "config", "configure")}
 
 

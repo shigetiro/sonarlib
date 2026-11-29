@@ -532,9 +532,9 @@ class Report:
     diagnostics: list = field(default_factory=list)
 
 
-def run(port, out, passes, commands, jobs=None, check=False):
+def run(port, out, passes, commands, jobs=None, check=False, write=True):
     """The rewrite step: the tree with every pass's edits, its reports and its depfile; with check, what would fail
-    the check, writing nothing but the cache."""
+    the check, and without write, the build's results, each writing nothing but the cache and the base view."""
     check_passes(passes)
     ci, clang_version, resource = load()
     manifest, decomp, lock = port.manifest, port.decomp, port.lock
@@ -548,7 +548,10 @@ def run(port, out, passes, commands, jobs=None, check=False):
 
     here = os.path.dirname(os.path.abspath(__file__))
     own = b"".join(open(os.path.join(here, name), "rb").read() for name in _SOURCES)
-    version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(configs, sort_keys=True),
+    # A pass's keys only its solve reads leave the parse's facts as they are.
+    walked = {name: {key: value for key, value in configs[name].items()
+                     if key not in getattr(PASSES[name], "SOLVE_KEYS", ())} for name in passes}
+    version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(walked, sort_keys=True),
                       "check" if check else "build",
                       json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])))
     if check:
@@ -655,7 +658,7 @@ def run(port, out, passes, commands, jobs=None, check=False):
         report.results[name] = result
         for path, found in result.edits.items():
             edits.setdefault(path, []).extend(found)
-    if check:
+    if check or not write:
         return report
 
     reads_of = {}
@@ -739,6 +742,8 @@ class _Lines:
 
 
 def _place(lines, path, offset, decomp, manifest):
+    if path is None:
+        return "port.toml"  # an entry of the pass's table, not a place in a file
     if path.startswith(decomp.root + os.sep):
         shown = decomp.relative(path)
     elif path.startswith(manifest.root + os.sep):
@@ -754,6 +759,18 @@ def place_list(result, decomp, manifest):
     return {name: sorted({(_place(lines, entry[0], entry[1], decomp, manifest),) + tuple(entry[2:])
                           for entry in getattr(result, name)})
             for name, _ in result.SECTIONS}
+
+
+def fault_list(report, decomp, manifest):
+    """Each pass's entries in the sections its results name FAULTS, as 'file:line: title: entry', in order."""
+    out = []
+    for name, result in report.results.items():
+        places = place_list(result, decomp, manifest)
+        titles = dict(result.SECTIONS)
+        for key in getattr(result, "FAULTS", ()):
+            out += [f"{entry[0]}: {name}: {titles[key]}: " + ": ".join(str(part) for part in entry[1:])
+                    for entry in places[key]]
+    return out
 
 
 def _report_text(name, report, decomp, manifest):

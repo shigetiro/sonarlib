@@ -9,6 +9,9 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sl-capture compare --region NAME,X,Y,W,H,ANCHOR` compares only the rectangles of the game's picture it names, each
+  at the place its anchor, `left`, `center` or `right`, gives a draw in a wider display's frame, so a port's HUD at the
+  display's sides is checked against its run at the console's size.
 - `sonar_legacy_runtime`, CodeWarrior's runtime helpers for the host, which `sonar::legacy` links:
   `__construct_array`, `__construct_new_array`, `__destroy_arr`, `__destroy_new_array`, `__register_global_object`,
   `__cvt_fp2unsigned` and `__copy`, with C linkage and 32-bit sizes, declared in `sonar/legacy/runtime.h`. The global

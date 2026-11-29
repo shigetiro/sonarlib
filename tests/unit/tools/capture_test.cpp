@@ -772,3 +772,68 @@ TEST_CASE("compare: a wider run of the port against its run at the console's siz
     CHECK_EQ(r.status, 2);
     CHECK_EQ(r.err.c_str(), "sl-capture: nowhere/scenes.tsv: cannot read\n");
 }
+
+TEST_CASE("compare: regions of the game's picture, each at its anchor's place in a wider frame") {
+    TempDir dir("compare_regions");
+    InDir in(dir);
+    // The reference, 40 x 10, black but for three patches: one the game anchors left, one right and one centered. The
+    // wider run, 8 columns added, has each patch where a draw of that anchor lands: none, all and half of the 8 to its
+    // right.
+    const Image patch = pattern(6, 3);
+    auto put = [&](Image& image, int left, int top) {
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 6; ++x)
+                std::memcpy(image.at(left + x, top + y), patch.rgb.data() + static_cast<size_t>(y * 6 + x) * 3, 3);
+    };
+    Image ref{40, 10, std::vector<uint8_t>(40 * 10 * 3)};
+    Image wide{48, 10, std::vector<uint8_t>(48 * 10 * 3)};
+    put(ref, 2, 1);
+    put(wide, 2, 1);
+    put(ref, 30, 6);
+    put(wide, 38, 6);
+    put(ref, 16, 2);
+    put(wide, 20, 2);
+    save_ppm("ref/hud.ppm", ref);
+    save_ppm("port/hud.ppm", wide);
+    write_host_file("ref/scenes.tsv", "hud\t3\t0\t0\t40\t10\n");
+    write_host_file("port/scenes.tsv", "hud\t4\t0\t0\t40\t10\n");
+    write_host_file("scenes.txt", "hud k=1\n");
+    const std::vector<std::string> base = {"compare",    "--port-reference", "ref", "--port",  "port", "--scenes",
+                                           "scenes.txt", "--added",          "8",   "--share", "0"};
+
+    Result r = capture(plus(base, {"--region", "status,2,1,6,3,left", "--region", "palette,30,6,6,3,right", "--region",
+                                   "name,16,2,6,3,center"}));
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.out.c_str(), "sl-capture: scene hud region status port 4 reference 3 at 2 largest 0 differing 0.000000\n"
+                            "sl-capture: scene hud region palette port 4 reference 3 at 38 largest 0 differing "
+                            "0.000000\n"
+                            "sl-capture: scene hud region name port 4 reference 3 at 20 largest 0 differing 0.000000\n"
+                            "sl-capture: scenes 1 passed 1 failed 0\n");
+
+    // A region at another anchor than its draw's, one the reference shows in one color, and one past the game's
+    // picture each fail; only the first writes a picture of its difference.
+    r = capture(plus(base, {"--region", "palette,30,6,6,3,center", "--region", "clear,0,8,4,2,left", "--region",
+                            "past,38,0,6,3,left"}));
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 1);
+    CHECK(contains(r.out, "sl-capture: scene hud region palette port 4 reference 3 at 34 largest "));
+    CHECK(contains(r.out, "sl-capture: scene hud region clear is one color in the reference, so it shows nothing to "
+                          "find\n"));
+    CHECK(contains(r.out, "sl-capture: scene hud region past is not inside the game's 40 x 10\n"));
+    CHECK(contains(r.out, "sl-capture: scenes 1 passed 0 failed 1\n"));
+    CHECK(std::filesystem::exists("port/hud_palette_diff.png"));
+    CHECK(!std::filesystem::exists("port/hud_clear_diff.png"));
+
+    // A region with fields missing, of no size or an anchor not known, and regions with --uniform-sides.
+    for (const std::vector<std::string>& more :
+         std::vector<std::vector<std::string>>{{"--region", "status,2,1,6"},
+                                               {"--region", "status,2,1,0,3,left"},
+                                               {"--region", "status,2,1,6,3,up"},
+                                               {"--region", "bad/name,2,1,6,3,left"},
+                                               {"--region", "status,2,1,6,3,left", "--uniform-sides"}}) {
+        r = capture(plus(base, more));
+        CHECK_EQ(r.status, 2);
+        CHECK(contains(r.err, "usage: sl-capture dolphin"));
+    }
+}

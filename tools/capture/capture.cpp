@@ -43,7 +43,8 @@ constexpr std::string_view usage =
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
     "       sl-capture compare (--reference DIR | --port-reference DIR) --port DIR --scenes FILE [--threshold N]\n"
-    "                          [--share FRACTION] [--added COLUMNS [--uniform-sides]]\n"
+    "                          [--share FRACTION] [--added COLUMNS [--uniform-sides | --region "
+    "NAME,X,Y,W,H,ANCHOR...]]\n"
     "\n"
     "dolphin runs Dolphin headless on FILE with no input, its frame dumps on, and MemoryWatcher reading each\n"
     "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two). Each change of\n"
@@ -57,9 +58,12 @@ constexpr std::string_view usage =
     "RGB channel difference: a scene fails when more than FRACTION (default 0.01) of its pixels differ by more\n"
     "than N (default 16). --added COLUMNS, an even count, is for frames of a display wider than the game's: each\n"
     "SCENE.ppm is that many columns wider than its line in scenes.tsv, and its middle is what is compared;\n"
-    "--uniform-sides fails a scene whose added columns are not all one color. --port-reference DIR compares with\n"
-    "another run of the port instead of Dolphin's: its scenes.tsv and SCENE.ppm, each frame its line's size,\n"
-    "the scene by its name.\n"
+    "--uniform-sides fails a scene whose added columns are not all one color. --region compares only its\n"
+    "rectangles of the game's picture, X, Y, W and H in its pixels, each moved by its ANCHOR, left, center or\n"
+    "right, by none, half or all of the added columns, as a draw anchored to that side of the display is: a\n"
+    "region fails as a scene does, and when the reference shows it in one color. --port-reference DIR compares\n"
+    "with another run of the port instead of Dolphin's: its scenes.tsv and SCENE.ppm, each frame its line's\n"
+    "size, the scene by its name.\n"
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
@@ -1162,6 +1166,84 @@ bool parse_port_scenes(std::string_view text, std::map<std::string, PortScene>& 
     return true;
 }
 
+// A rectangle of the game's picture that compare looks at on its own (--region), at its place in a wider frame by its
+// anchor: `shift` halves of the added columns to its right, 0 for left, 1 for center and 2 for right.
+struct Region {
+    std::string name;
+    uint32_t x = 0, y = 0, width = 0, height = 0, shift = 0;
+};
+
+// "NAME,X,Y,W,H,ANCHOR", its size not zero and its anchor left, center or right.
+bool parse_region(std::string_view text, Region& out) {
+    std::vector<std::string_view> parts;
+    for (size_t start = 0;;) {
+        const size_t comma = text.find(',', start);
+        parts.push_back(text.substr(start, comma == std::string_view::npos ? comma : comma - start));
+        if (comma == std::string_view::npos)
+            break;
+        start = comma + 1;
+    }
+    if (parts.size() != 6 || !valid_scene(parts[0]) || !parse_decimal(parts[1], out.x) ||
+        !parse_decimal(parts[2], out.y) || !parse_decimal(parts[3], out.width) ||
+        !parse_decimal(parts[4], out.height) || out.width == 0 || out.height == 0)
+        return false;
+    if (parts[5] == "left")
+        out.shift = 0;
+    else if (parts[5] == "center")
+        out.shift = 1;
+    else if (parts[5] == "right")
+        out.shift = 2;
+    else
+        return false;
+    out.name = parts[0];
+    return true;
+}
+
+// Two frames' rectangles, `width` x `height` from row `top`, from column `mine_x` of the port's and `ref_x` of the
+// reference's, compared pixel by pixel by the largest RGB channel difference: the largest, the pixels past
+// `threshold`, and a picture of the rectangle, each pixel its difference in gray or red past the threshold.
+struct Difference {
+    uint32_t largest = 0;
+    uint64_t differing = 0;
+    Image picture;
+};
+
+Difference difference(const Image& mine, uint32_t mine_x, const Image& ref, uint32_t ref_x, uint32_t top,
+                      uint32_t width, uint32_t height, uint32_t threshold) {
+    Difference out;
+    out.picture.width = width;
+    out.picture.height = height;
+    out.picture.rgb.resize(size_t{width} * height * 3);
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t* a = mine.rgb.data() + (size_t{top + y} * mine.width + mine_x + x) * 3;
+            const uint8_t* b = ref.rgb.data() + (size_t{top + y} * ref.width + ref_x + x) * 3;
+            uint32_t d = 0;
+            for (uint32_t c = 0; c < 3; ++c)
+                d = std::max(d, static_cast<uint32_t>(a[c] > b[c] ? a[c] - b[c] : b[c] - a[c]));
+            out.largest = std::max(out.largest, d);
+            uint8_t* pixel = out.picture.rgb.data() + (size_t{y} * width + x) * 3;
+            if (d > threshold) {
+                ++out.differing;
+                pixel[0] = 255;
+                pixel[1] = pixel[2] = 0;
+            } else {
+                pixel[0] = pixel[1] = pixel[2] = static_cast<uint8_t>(d);
+            }
+        }
+    return out;
+}
+
+// Whether a frame's rectangle, `width` x `height` from (`left`, `top`), is all one color.
+bool one_color(const Image& frame, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
+    const uint8_t* first = frame.rgb.data() + (size_t{top} * frame.width + left) * 3;
+    for (uint32_t y = top; y < top + height; ++y)
+        for (uint32_t x = left; x < left + width; ++x)
+            if (std::memcmp(frame.rgb.data() + (size_t{y} * frame.width + x) * 3, first, 3) != 0)
+                return false;
+    return true;
+}
+
 // The first pixel of a frame's added columns, an even count half on each side of its middle `width` wide, that is not
 // the color of the frame's first, as "<x> <y> is <rgb>, not <rgb>"; "" when every one is that color.
 std::string sides_off_color(const Image& frame, uint32_t width) {
@@ -1189,6 +1271,7 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
     uint32_t threshold = 16, added = 0;
     bool uniform_sides = false;
     double share = 0.01;
+    std::vector<Region> regions;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const bool has_value = i + 1 < argc;
@@ -1206,7 +1289,16 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
             ++i;
         else if (arg == "--added" && has_value && parse_decimal(argv[i + 1], added))
             ++i;
-        else if (arg == "--share" && has_value) {
+        else if (arg == "--region" && has_value) {
+            Region region;
+            if (!parse_region(argv[++i], region)) {
+                err += "sl-capture: --region needs NAME,X,Y,W,H,ANCHOR, its size not zero and its anchor left, center "
+                       "or right, not '" +
+                       std::string(argv[i]) + "'\n" + std::string(usage);
+                return 2;
+            }
+            regions.push_back(region);
+        } else if (arg == "--share" && has_value) {
             char* end = nullptr;
             share = std::strtod(argv[++i], &end);
             if (end == argv[i] || *end != '\0' || !(share >= 0.0 && share <= 1.0)) {
@@ -1229,6 +1321,11 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
     }
     if (uniform_sides && added == 0) {
         err += "sl-capture: --uniform-sides needs --added's columns\n" + std::string(usage);
+        return 2;
+    }
+    if (uniform_sides && !regions.empty()) {
+        err += "sl-capture: --uniform-sides cannot go with --region, whose anchored draws reach the added columns\n" +
+               std::string(usage);
         return 2;
     }
     std::vector<Scene> scenes;
@@ -1328,41 +1425,50 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
                 continue;
             }
         }
-        Image diff;
-        diff.width = width;
-        diff.height = height;
-        diff.rgb.resize(size_t{width} * height * 3);
-        uint32_t largest = 0;
-        uint64_t differing = 0;
-        for (uint32_t y = 0; y < height; ++y)
-            for (uint32_t x = 0; x < width; ++x) {
-                const uint8_t* a = mine.rgb.data() + (size_t{y} * mine.width + left + x) * 3;
-                const uint8_t* b = ref.rgb.data() + (size_t{y} * ref.width + x + column) * 3;
-                uint32_t d = 0;
-                for (uint32_t c = 0; c < 3; ++c)
-                    d = std::max(d, static_cast<uint32_t>(a[c] > b[c] ? a[c] - b[c] : b[c] - a[c]));
-                largest = std::max(largest, d);
-                uint8_t* pixel = diff.rgb.data() + (size_t{y} * width + x) * 3;
-                if (d > threshold) {
-                    ++differing;
-                    pixel[0] = 255;
-                    pixel[1] = pixel[2] = 0;
-                } else {
-                    pixel[0] = pixel[1] = pixel[2] = static_cast<uint8_t>(d);
-                }
-            }
-        const uint64_t pixels = uint64_t{width} * height;
-        const double fraction = pixels == 0 ? 0.0 : static_cast<double>(differing) / static_cast<double>(pixels);
-        char line[128];
-        std::snprintf(line, sizeof line, "port %u reference %u largest %u differing %.6f", port_scene->second.frame,
-                      reference_number, largest, fraction);
-        out += head + line + "\n";
+        char line[160];
         bool ok = true;
-        if (fraction > share) {
-            ok = false;
-            const std::string diff_path = port + "/" + scene.name + "_diff.png";
-            if (!save_png(diff_path, diff))
-                out += "sl-capture: cannot write " + diff_path + "\n";
+        // Without regions, the frame's middle, `width` wide, the game's picture.
+        if (regions.empty()) {
+            const Difference d = difference(mine, left, ref, column, 0, width, height, threshold);
+            const uint64_t pixels = uint64_t{width} * height;
+            const double fraction = pixels == 0 ? 0.0 : static_cast<double>(d.differing) / static_cast<double>(pixels);
+            std::snprintf(line, sizeof line, "port %u reference %u largest %u differing %.6f", port_scene->second.frame,
+                          reference_number, d.largest, fraction);
+            out += head + line + "\n";
+            if (fraction > share) {
+                ok = false;
+                const std::string diff_path = port + "/" + scene.name + "_diff.png";
+                if (!save_png(diff_path, d.picture))
+                    out += "sl-capture: cannot write " + diff_path + "\n";
+            }
+        }
+        // Each region, in the game's picture, at its anchor's place in the port's frame.
+        for (const Region& region : regions) {
+            const std::string at = head + "region " + region.name + " ";
+            if (uint64_t{region.x} + region.width > width || uint64_t{region.y} + region.height > height) {
+                out += at + "is not inside the game's " + decimal(width) + " x " + decimal(height) + "\n";
+                ok = false;
+                continue;
+            }
+            if (one_color(ref, column + region.x, region.y, region.width, region.height)) {
+                out += at + "is one color in the reference, so it shows nothing to find\n";
+                ok = false;
+                continue;
+            }
+            const uint32_t mine_x = added / 2 * region.shift + region.x;
+            const Difference d =
+                difference(mine, mine_x, ref, column + region.x, region.y, region.width, region.height, threshold);
+            const double fraction =
+                static_cast<double>(d.differing) / (static_cast<double>(region.width) * region.height);
+            std::snprintf(line, sizeof line, "port %u reference %u at %u largest %u differing %.6f",
+                          port_scene->second.frame, reference_number, mine_x, d.largest, fraction);
+            out += at + line + "\n";
+            if (fraction > share) {
+                ok = false;
+                const std::string diff_path = port + "/" + scene.name + "_" + region.name + "_diff.png";
+                if (!save_png(diff_path, d.picture))
+                    out += "sl-capture: cannot write " + diff_path + "\n";
+            }
         }
         if (uniform_sides) {
             const std::string off = sides_off_color(mine, width);

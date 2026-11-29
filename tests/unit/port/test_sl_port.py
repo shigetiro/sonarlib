@@ -1260,13 +1260,15 @@ CHECK_ERRORS = ("-Werror=int-to-pointer-cast", "-Werror=pointer-to-int-cast", "-
 
 def fixture_workspace(case, fixture, splits, table, symbols=""):
     """A workspace whose decompilation has a fixture's units, at main/ with splits' ranges, and its port the fixture's
-    overrides and a rewrite pass's table."""
+    overrides, its port/ files and a rewrite pass's table."""
     ws = workspace(case)
     files = {}
     for directory, _, names in os.walk(fixture):
         for name in names:
             relative = os.path.relpath(os.path.join(directory, name), fixture)
-            if not relative.startswith("override"):
+            if relative.startswith("port" + os.sep):
+                write(ws.path(relative[len("port" + os.sep):]), read(os.path.join(fixture, relative)))
+            elif not relative.startswith("override"):
                 files[relative] = read(os.path.join(fixture, relative)).decode()
     for name, extra in (("splits.txt", splits), ("symbols.txt", symbols)):
         relative = f"config/GFXE01/{name}"
@@ -2084,7 +2086,8 @@ PUNS_SYMBOLS = ("pun_union__FUc = .text:0x80003720; // type:function size:0x20 s
                 "pun_overridden__FUi = .text:0x80003740; // type:function size:0x20 scope:global\n"
                 "pun_static = .text:0x80003800; // type:function size:0x20 scope:local\n"
                 "pun_c_union = .text:0x80003820; // type:function size:0x20 scope:global\n")
-PUNS_TABLE = '\n[puns]\ncopies = ["pun_copy4"]\nhost_order = ["PunHostColor", "PunRgba"]\n'
+PUNS_TABLE = ('\n[puns]\ncopies = ["pun_copy4"]\nhost_order = ["PunHostColor", "PunRgba"]\n'
+              '\n[puns.macros]\nPUN_HI = "the fixture\'s: its word order is the host\'s"\n')
 # Each pun of the fixture: its pattern, function, types, ordinal, place and unit with its address.
 PUNS_CPP, PUNS_C = "decomp/src/main/puns.cpp", "decomp/src/main/puns_c.c"
 PUNS_FOUND = (
@@ -2114,6 +2117,26 @@ PUNS_FOUND = (
      "fixture/main/puns_c fixture .text:0x80003820"),
     ("union", "pun_c_union()", "PunColor.word u32 against c", 1, f"{PUNS_C}:13",
      "fixture/main/puns_c fixture .text:0x80003820"),
+    # A parameter followed into its function: a callee that reads its bytes at another width, at each call, and one
+    # called with a pointer that shows no object, at its own cast.
+    ("cast", "pun_word_any(u8 *) [src/main/puns.cpp]", "u32 from u8", 1, f"{PUNS_CPP}:89",
+     "fixture/main/puns no symbol"),
+    ("index", "pun_callers(u32, u8 *, f32)", "u8 from u32 through pun_byte_of", 1, f"{PUNS_CPP}:122",
+     "fixture/main/puns no symbol"),
+    ("cast", "pun_callers(u32, u8 *, f32)", "u32 from u16[4] through pun_forward", 1, f"{PUNS_CPP}:123",
+     "fixture/main/puns no symbol"),
+    ("copy", "pun_callers(u32, u8 *, f32)", "u32 from u16[4] by memcpy through pun_read_word", 1, f"{PUNS_CPP}:126",
+     "fixture/main/puns no symbol"),
+    # A callee not defined, and one that stores what it is given: the argument's conversion.
+    ("cast", "pun_callers(u32, u8 *, f32)", "u8 from u32", 1, f"{PUNS_CPP}:127", "fixture/main/puns no symbol"),
+    ("cast", "pun_callers(u32, u8 *, f32)", "u8 from u32", 2, f"{PUNS_CPP}:128", "fixture/main/puns no symbol"),
+    # A macro [puns] macros does not name; the one it names is none.
+    ("cast", "pun_macros(double)", "u32 from double", 1, f"{PUNS_CPP}:153", "fixture/main/puns no symbol"),
+    # A byte parameter's own subscript, named by the callee's spelling; a class read back as itself or its base is none.
+    ("index", "pun_shapes(PunShape *, u32)", "u8 from u32 through pun_byte_at", 1, f"{PUNS_CPP}:186",
+     "fixture/main/puns no symbol"),
+    # A seam: the port's own unit.
+    ("index", "pun_seam(u32 *)", "u8 from u32", 1, "seam/pun_seam.cpp:6", "port no symbol"),
 )
 
 
@@ -2134,7 +2157,15 @@ class Puns(unittest.TestCase):
         ws = fixture_workspace(self, PUNS, PUNS_SPLITS, PUNS_TABLE, PUNS_SYMBOLS)
         out = os.path.join(ws.root, "out")
         ws.ok(self, "configure", "--out", out)
-        commands, _ = compile_commands(ws, out)
+        commands, entries = compile_commands(ws, out)
+        # The port's own units: a seam, which the check walks, and a test, which it does not.
+        model = next(entry for entry in entries if entry["file"].endswith(".cpp"))
+        for name in ("seam/pun_seam.cpp", "tests/pun_test.cpp"):
+            source = ws.path(name)
+            arguments = [source if arg == model["file"] else source + ".o" if arg == model["file"] + ".o" else arg
+                         for arg in model["arguments"]]
+            entries.append({"directory": ws.root, "file": source, "arguments": arguments})
+        write(commands, json.dumps(entries, indent=2))
         return ws, out, commands
 
     def check(self, ws, out, commands, entries):
@@ -2161,6 +2192,30 @@ class Puns(unittest.TestCase):
         for name in ("pun_none", "PunFloat", "PunHostColor", "PunPixel", "PunRgba", "pun_copy4(void *"):
             self.assertNotIn(name, result.stdout)
 
+    def test_parameters_followed(self):
+        ws, out, commands = self.prepared()
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
+        # Callees whose calls all show the object they read back at its own type, or pass on to one; a write of 0 and
+        # of 0xFFFFFFFF to a union; a macro [puns] macros names; and the port's tests.
+        for name in ("pun_word_of", "pun_byte_of(", "pun_forward(", "pun_read_word(", "pun_keep(", "pun_copy4(void",
+                     "PunMask", "pun_test", "pun_shape_tag", "pun_shape_word", "PunShape from", "PunBase from"):
+            self.assertNotIn(name, result.stdout)
+        self.assertNotIn(f"{PUNS_CPP}:124", result.stdout)
+        self.assertNotIn(f"{PUNS_CPP}:125", result.stdout)
+        report = read(os.path.join(out, "rewrite", "puns.txt")).decode()
+        self.assertIn("exempt, by [puns] macros: PUN_HI 1\n", report)
+
+    def test_units_named(self):
+        ws, out, commands = self.prepared()
+        write(ws.path("port.toml"), read(ws.path("port.toml")).decode().replace(
+            '[puns.macros]', 'units = []\n\n[puns.macros]').encode())
+        result = ws.fails(self, f"puns failed: {len(PUNS_FOUND) - 1} findings", *self.check(ws, out, commands, []))
+        self.assertNotIn("pun_seam", result.stdout)
+        write(ws.path("port.toml"), read(ws.path("port.toml")).decode().replace(
+            'PUN_HI = "the fixture\'s: its word order is the host\'s"', 'PUN_HI = " "').encode())
+        ws.fails(self, "port.toml: puns.macros must be a table of names, each with its reason",
+                 *self.check(ws, out, commands, []))
+
     def test_override_walked(self):
         ws, out, commands = self.prepared()
         result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
@@ -2172,11 +2227,11 @@ class Puns(unittest.TestCase):
     def test_listed_passes(self):
         ws, out, commands = self.prepared()
         result = ws.ok(self, *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
-        self.assertEqual(result.stdout, "sl_port: puns passed, 18 findings (cast 5, index 5, copy 2, union 6), each in "
-                                        f"the safe list; parsed 5 of 5 units; the report: "
+        self.assertEqual(result.stdout, "sl_port: puns passed, 27 findings (cast 10, index 8, copy 3, union 6), each in "
+                                        f"the safe list; parsed 6 of 6 units; the report: "
                                         f"{os.path.relpath(os.path.join(out, 'rewrite', 'puns.txt'))}\n")
         again = ws.ok(self, *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
-        self.assertIn("parsed 0 of 5 units", again.stdout)
+        self.assertIn("parsed 0 of 6 units", again.stdout)
 
     def test_stale_fails(self):
         ws, out, commands = self.prepared()

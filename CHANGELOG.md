@@ -23,6 +23,14 @@ change is listed with what callers have to do.
 - `sl-capture compare --uniform-rows` fails a scene whose added columns on a side are not one color along each row,
   for a wider run whose rules reach the display's sides; a scene whose line gives `sides=any` has its added columns
   left unchecked by it and by `--uniform-sides`, which the port's goldens skip as not a key.
+- `sl_port.py puns` follows a byte or `void *` parameter into its function, over every unit: a call is judged by how
+  the callee reads what it passes, so a callee that reads back the type its callers give, or a base of it, is no
+  finding though the type's own members overlap, and a call whose callee reads its bytes at another width is one,
+  "through" the callee. A union's write of a constant whose bytes are all one (`0`, `0xFFFFFFFF`) is no access.
+  `[puns.macros]` names the macros a port has made the host's, each with its reason, whose text is no finding, and
+  `[puns] units` the port's directories whose own units the check walks too: `seam`, `adapter` and `importer` by
+  default. A port's safe list follows the findings: entries of the calls it now judges by their callees go, and the
+  seams' findings come in.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

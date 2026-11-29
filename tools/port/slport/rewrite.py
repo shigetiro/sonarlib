@@ -168,31 +168,36 @@ def _digest(*parts):
     return hasher.hexdigest()
 
 
-def read_commands(path, tree, decomp, base, version, resource, check_flags, mapped=True):
+def read_commands(path, tree, decomp, base, version, resource, check_flags, mapped=True, port_units=()):
     """A Job for each command in compile_commands.json whose file is in tree/: with mapped, its file and include
     directories as the base view's. Unmapped, for --check, a command whose file is the decompilation's own is one too,
-    as a build without passes compiles it."""
+    as a build without passes compiles it, and so is one whose file is under a directory of port_units, the port's
+    own, as it is."""
     try:
         with open(path) as file:
             entries = json.load(file)
     except (OSError, ValueError) as error:
         raise Error(f"cannot read {path}: {error}")
     base_dir = os.path.join(os.path.dirname(tree), "base")
+    units = tuple(os.path.normpath(folder) + os.sep for folder in port_units)
     jobs = {}
     for entry in entries:
         directory = entry.get("directory", "")
         file = os.path.normpath(os.path.join(directory, entry.get("file", "")))
+        own = False
         if file.startswith(tree + os.sep):
             rel = os.path.relpath(file, tree)
         elif not mapped and file.startswith(decomp.root + os.sep):
             rel = os.path.relpath(file, decomp.root)
+        elif not mapped and units and file.startswith(units):
+            rel, own = file, True
         else:
             continue
         args = entry.get("arguments") or shlex.split(entry.get("command", ""))
         if not args:
             continue
         language = _language(args, file)
-        source = decomp.path(rel)
+        source = file if own else decomp.path(rel)
         rest = clang_arguments(directory, args, file, ())
         if mapped:
             rest = [_map_path(arg, tree, base_dir) for arg in rest]
@@ -546,10 +551,12 @@ class Report:
     diagnostics: list = field(default_factory=list)
 
 
-def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_name=None, configs=None):
+def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_name=None, configs=None,
+        port_units=()):
     """The rewrite step: the tree with every pass's edits, its reports and its depfile; with check, what would fail
     the check, and without write, the build's results, each writing nothing but the cache and the base view. An
-    analysis (ANALYSES) runs only as a check's, with the configs and the cache name its command gives."""
+    analysis (ANALYSES) runs only as a check's, with the configs and the cache name its command gives, and walks the
+    units of the port's directories port_units too."""
     analyses = [name for name in passes if name in ANALYSES]
     check_passes([name for name in passes if name not in ANALYSES])
     if analyses and (not check or len(analyses) != len(passes) or cache_name is None):
@@ -589,7 +596,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         roots = [(base_dir, "base"), (decomp.root, "decomp"), (manifest.root, "port")]
         checked = set()
         flags = []
-    all_jobs = read_commands(commands, tree, decomp, base, version, resource, flags, mapped=not check)
+    all_jobs = read_commands(commands, tree, decomp, base, version, resource, flags, mapped=not check,
+                             port_units=port_units if check else ())
 
     cache = Cache(os.path.join(work, "cache", cache_name or ("check.sqlite" if check else "build.sqlite")))
     known = cache.units([job.key for job in all_jobs])

@@ -5,7 +5,8 @@ width than they were written, which give the console's value on a big-endian CPU
 them. The check reports; it never edits.
 
 It walks the code the build compiles: each unit as the build's tree holds it, after the rewrite passes, with an
-override's body where the override replaces the original's. A finding is one of four patterns:
+override's body where the override replaces the original's, and the port's own units of [puns] units (seam/, adapter/
+and importer/ by default) as they are. A finding is one of four patterns:
 
   cast    a pointer cast, explicit (C's, static_cast, reinterpret_cast) or an implicit conversion, between types whose
           bytes do not line up: a character type and a wider scalar, two scalars of other widths, or an aggregate
@@ -17,7 +18,15 @@ override's body where the override replaces the original's. A finding is one of 
           whose bytes do not line up.
   union   a member of a union read or written whose bytes overlap those of another member the program also reads or
           writes, of another width. A union the port declares host-order ([puns] host_order, by its name) is exempt,
-          and so is a member of a type it names: the port has laid it out for the host's order.
+          and so is a member of a type it names: the port has laid it out for the host's order. A write of a constant
+          whose bytes are all one (0, -1, a float's 0.0) is no access: it reads the same in either order.
+
+A byte or void pointer parameter is followed into its function: a call passing a pointer to one is judged by how the
+callee reads it (its casts, subscripts and copies of it, and those of the functions it passes it on to, by their USRs
+over every unit, up to _DEPTH calls), against the object the argument points into. The callee's own reads are findings
+where one of its calls passes a pointer that shows no object, or no call is seen; a call to a function not seen
+defined, or whose parameter's bytes it stores, returns or passes to a function pointer, is judged by the argument's
+conversion. A finding whose text a macro of [puns] macros spells is none; the report counts them by macro.
 
 Two types' bytes line up when each scalar of one, at its offset, meets a scalar of the other of the same offset and
 size, or none: an int and a float of a size do; a u32 and a u8 at its offset do not. A bit-field is its bytes. A
@@ -30,25 +39,30 @@ the findings a review read as safe, each with its reason; a finding neither fixe
 does an entry no finding matches.
 
 What the walk does not see: a value that reaches another type through a variable of void * or a pointer stored and
-read back, a function's parameters (each call's argument types are its caller's), a template's instantiations (its
-definition's types are dependent), a cast spelled by an expression no type here describes, and the port's own units
-(seams, adapters, tests), which are not the decompilation's.
+read back, a parameter's bytes a callee stores or returns (its calls are judged by their conversions), a parameter the
+function moves (it is read at any offset), a template's parameters and instantiations (its definition's types are
+dependent), a cast spelled by an expression no type here describes, and the port's units outside [puns] units (its
+tests).
 """
 
 import ctypes
 import json
 import os
+import re
 import tomllib
 
 from . import locate
 from .decomp import Error, format_address
 
 NAME = "puns"
-VERSION = 1
+VERSION = 2
 # copies: the port's copy helpers, by name, whose first argument is the destination and second the source; host_order:
-# the types, by name, whose layout the port declares in the host's order; skip: directories whose port files are not
-# the port's own (a build directory's fetched dependencies), which puns sets.
-DEFAULTS = {"copies": [], "host_order": [], "skip": []}
+# the types, by name, whose layout the port declares in the host's order; macros: the macros, by name, each with its
+# reason, whose text the port has made the host's, as fdlibm's __HI under __LITTLE_ENDIAN; skip: directories whose
+# port files are not the port's own (a build directory's fetched dependencies), which puns sets.
+DEFAULTS = {"copies": [], "host_order": [], "macros": {}, "skip": []}
+# The port's directories whose units the check walks beside the decompilation's, by the port layout's convention.
+UNITS = ("seam", "adapter", "importer")
 SOLVE_KEYS = ()
 CHECKED = ()
 CHECK_FLAGS = []
@@ -56,11 +70,15 @@ CHECK_FLAGS = []
 SOURCES = ("puns.py", "locate.py")
 PATTERNS = ("cast", "index", "copy", "union")
 _COPIES = ("memcpy", "memmove", "__memcpy", "__builtin_memcpy", "__builtin_memmove")
+# The functions that write one byte everywhere they write: no order of bytes changes what they leave.
+_FILLS = ("memset", "__memset", "__builtin_memset", "bzero")
 # The bytes of a window a finding compares, at most.
 _WINDOW = 4096
 # libclang's CXUnaryOperatorKind and CXEvalResultKind.
-_ADDR_OF, _DEREF = 5, 6
-_EVAL_INT = 1
+_POST_INC, _POST_DEC, _PRE_INC, _PRE_DEC, _ADDR_OF, _DEREF = 1, 2, 3, 4, 5, 6
+_EVAL_INT, _EVAL_FLOAT = 1, 2
+# How far a byte or void pointer parameter is followed into the callees it is passed on to.
+_DEPTH = 8
 
 
 def config(table):
@@ -69,6 +87,10 @@ def config(table):
     for key in ("copies", "host_order", "skip"):
         if not isinstance(out[key], list) or not all(isinstance(item, str) and item for item in out[key]):
             raise Error(f"port.toml: puns.{key} must be a list of names")
+    macros = out["macros"]
+    if not isinstance(macros, dict) or not all(isinstance(name, str) and name and isinstance(reason, str) and
+                                               reason.strip() for name, reason in macros.items()):
+        raise Error("port.toml: puns.macros must be a table of macro names, each with its reason")
     return out
 
 
@@ -87,6 +109,8 @@ def _bind(ci, lib):
     lib.clang_getPresumedLocation.restype = None
     lib.clang_EvalResult_getAsLongLong.argtypes = [ctypes.c_void_p]
     lib.clang_EvalResult_getAsLongLong.restype = ctypes.c_longlong
+    lib.clang_EvalResult_getAsDouble.argtypes = [ctypes.c_void_p]
+    lib.clang_EvalResult_getAsDouble.restype = ctypes.c_double
     _bound = True
 
 
@@ -143,6 +167,7 @@ class Walk:
         conf = ctx.config
         self.copies = set(_COPIES) | set(conf["copies"])
         self.host_order = set(conf["host_order"])
+        self.macros = set(conf["macros"])
         self.skip = tuple(os.path.normpath(path) + os.sep for path in conf["skip"])
         self.facts = None
         self.function = None
@@ -152,6 +177,15 @@ class Walk:
         self.full_leaves = {}
         self.uniform = {}
         self.opaque_names = {}
+        self.defines = {}
+        # The function walked: its keys, a callee's USR and those of the methods it overrides; its byte and void
+        # pointer parameters and the local pointers that hold one, each (parameter's index, offset in bytes or None).
+        self.keys = None
+        self.params = {}
+        # The expression source() ended at, where it ended at a pointer: what a parameter's use is found by.
+        self.base = None
+        # The member accesses an assignment writes a constant to whose bytes are the same in either order.
+        self.symmetric = set()
 
     # places
 
@@ -407,13 +441,14 @@ class Walk:
         k = cursor.kind
         if k in self.functions:
             if cursor.is_definition():
-                saved = self.tmpl, self.function
+                saved = self.tmpl, self.function, self.keys, self.params
                 self.tmpl = self.tmpl or k == K.FUNCTION_TEMPLATE
                 self.function = self.identity(cursor, "function")
+                self.enter(cursor)
                 for child in cursor.get_children():
                     if child.kind == K.COMPOUND_STMT or child.kind.is_expression():
                         self.visit(child)
-                self.tmpl, self.function = saved
+                self.tmpl, self.function, self.keys, self.params = saved
         elif k == K.VAR_DECL:
             if any(child.kind.is_expression() for child in cursor.get_children()):
                 saved = self.function
@@ -451,6 +486,192 @@ class Walk:
                            self.ctx.source, kind))
         return where
 
+    def enter(self, cursor):
+        """A function's keys and its byte and void pointer parameters, which the walk follows into it from its
+        callers; the fact that it is defined, which tells a call to it from one to code the walk does not see."""
+        self.keys, self.params = None, {}
+        if self.tmpl:
+            return
+        index = 0
+        for child in cursor.get_children():
+            if child.kind != self.K.PARM_DECL:
+                continue
+            if self.byte_pointer(child.type):
+                self.params[child.hash] = (index, 0)
+            index += 1
+        if not self.params:
+            return
+        usr = cursor.get_usr()
+        if not usr:
+            self.params = {}
+            return
+        keys = [usr]
+        if cursor.kind == self.K.CXX_METHOD:
+            keys += [found for found in self.ctx.overridden(cursor) if found and found not in keys]
+        self.keys = tuple(keys)
+        if self.facts is not None:
+            self.facts.append(("D", self.keys))
+
+    def byte_pointer(self, t):
+        """Whether a type is a pointer to a character type or to void: what a function takes a value's bytes by."""
+        t = t.get_canonical()
+        if t.kind != self.T.POINTER:
+            return False
+        pointee = t.get_pointee().get_canonical()
+        return pointee.kind == self.T.VOID or pointee.kind in self.chars
+
+    def followed(self, e):
+        """(the parameter's index, the offset in bytes or None) where e names a byte or void pointer parameter of the
+        function walked, or a local pointer that holds one; else None."""
+        if e is None or not self.params or e.kind != self.K.DECL_REF_EXPR:
+            return None
+        found = e.referenced
+        return None if found is None else self.params.get(found.hash)
+
+    def reaches(self, e):
+        """followed() of the pointer e is, through parentheses, casts, conversions and constant or other offsets,
+        reading nothing: (index, offset or None)."""
+        K = self.K
+        offset = 0
+        for _ in range(64):
+            if e is None:
+                return None
+            k = e.kind
+            if k == K.PAREN_EXPR or k == K.UNEXPOSED_EXPR or k in self.casts:
+                found = self.children(e)
+                e = found[-1] if found else None
+                continue
+            if k == K.BINARY_OPERATOR and e.binary_operator in (self.ci.BinaryOperator.Add,
+                                                                self.ci.BinaryOperator.Sub):
+                found = [child for child in self.children(e) if child.type.get_canonical().kind == self.T.POINTER]
+                e = found[0] if len(found) == 1 else None
+                offset = None
+                continue
+            at = self.followed(e)
+            if at is None:
+                return None
+            return at[0], None if offset is None or at[1] is None else at[1] + offset
+        return None
+
+    def escape(self, at):
+        """A parameter's bytes reach code the walk does not follow: stored, returned, or passed where no callee is
+        known. Its callers' arguments are judged as the casts they hold too."""
+        if self.facts is not None and self.keys is not None:
+            self.facts.append(("E", self.keys, at[0]))
+
+    def macro(self, cursor):
+        """The macro of [puns] macros whose definition spells the start of cursor's text, or None."""
+        if not self.macros:
+            return None
+        file, offset = self.ctx.spelling_location(cursor.extent.start)
+        if not file:
+            return None
+        path = self.ctx.name(file)
+        found = self.defines.get(path)
+        if found is None:
+            found = _defines(self.ctx.data(path), self.macros)
+            self.defines[path] = found
+        for start, end, name in found:
+            if start <= offset < end:
+                return name
+        return None
+
+    def exempt(self, cursor):
+        """Whether a macro the port has made the host's spells cursor: the fact of it, for the report, if so."""
+        name = self.macro(cursor)
+        if name is None:
+            return False
+        if self.facts is not None and self.function is not None:
+            self.facts.append(("X", name, self.place(cursor)))
+        return True
+
+    def same_bytes(self, e, size):
+        """Whether e is a constant whose size bytes are all one value, as 0, -1 and 0x01010101 are, or a float's
+        zero, or an initializer list of zeros: the same bytes whichever order they are read in."""
+        if self.tmpl or e is None or size <= 0:
+            return False
+        if e.kind == self.K.INIT_LIST_EXPR:
+            return all(self.zero(child) for child in self.children(e))
+        found = self.lib.clang_Cursor_Evaluate(e)
+        if not found:
+            return False
+        try:
+            kind = self.lib.clang_EvalResult_getKind(found)
+            if kind == _EVAL_INT:
+                value = self.lib.clang_EvalResult_getAsLongLong(found) & ((1 << (8 * size)) - 1)
+                return len(set(value.to_bytes(size, "little"))) == 1
+            if kind == _EVAL_FLOAT:
+                value = self.lib.clang_EvalResult_getAsDouble(found)
+                return value == 0.0 and str(value)[0] != "-"
+            return False
+        finally:
+            self.lib.clang_EvalResult_dispose(found)
+
+    def zero(self, e):
+        """Whether an initializer's element is all zero bytes: a list of them fills the rest with zeros too."""
+        if e.kind == self.K.INIT_LIST_EXPR:
+            return all(self.zero(child) for child in self.children(e))
+        found = self.lib.clang_Cursor_Evaluate(e)
+        if not found:
+            return False
+        try:
+            kind = self.lib.clang_EvalResult_getKind(found)
+            if kind == _EVAL_INT:
+                return self.lib.clang_EvalResult_getAsLongLong(found) == 0
+            if kind == _EVAL_FLOAT:
+                value = self.lib.clang_EvalResult_getAsDouble(found)
+                return value == 0.0 and str(value)[0] != "-"
+            return False
+        finally:
+            self.lib.clang_EvalResult_dispose(found)
+
+    def null(self, e):
+        """Whether an argument is a null pointer: no bytes go to the callee."""
+        K = self.K
+        for _ in range(64):
+            if e.kind in (K.CXX_NULL_PTR_LITERAL_EXPR, K.GNU_NULL_EXPR):
+                return True
+            if e.kind == K.INTEGER_LITERAL:
+                return self.integer(e) == 0
+            if e.kind == K.PAREN_EXPR or e.kind == K.UNEXPOSED_EXPR or e.kind in self.casts:
+                found = self.children(e)
+                if not found:
+                    return False
+                e = found[-1]
+                continue
+            return False
+        return False
+
+    def element(self, t):
+        """The leaves of one object of type t, at most a window's."""
+        t = t.get_canonical()
+        key = t.spelling
+        found = self.full_leaves.get(("element", key))
+        if found is None:
+            out = []
+            self.leaves(t, 0, 0, min(max(1, t.get_size()), _WINDOW), out)
+            found = tuple(sorted(set(out)))
+            self.full_leaves[("element", key)] = found
+        return found
+
+    def shown(self, found):
+        """What a caller's argument shows of the object a callee reads: (whether it repeats, its leaves, its size or
+        None, its type's size), or None where it shows none: a null pointer, void, or a byte pointer that is no
+        object's, whose bytes the callee's reads are its own to judge."""
+        t, size, offset = found
+        if self.unknown(t):
+            return None
+        whole = t.get_canonical().get_size()
+        if size is None and t.get_canonical().kind in self.chars:
+            return None
+        if size is not None or t.get_canonical().kind == self.T.RECORD:
+            lo = max(0, offset or 0)
+            out = []
+            self.leaves(t, 0, 0, min(lo, _WINDOW), out)
+            self.leaves(t, 0, lo, lo + 2 * _WINDOW, out)
+            return False, tuple(sorted(set(out))), size, whole
+        return True, self.element(t), size, whole
+
     def visit(self, root):
         """Each expression under root, parents first; with whether it is the object a member access or a subscript
         of an array continues from."""
@@ -466,8 +687,11 @@ class Walk:
                 if k == K.ARRAY_SUBSCRIPT_EXPR:
                     self.mark(kids[0] if kids else None, kids[1] if len(kids) > 1 else None)
             elif k == K.UNARY_OPERATOR:
-                if self.unary(e) == _DEREF:
+                operator = self.unary(e)
+                if operator == _DEREF:
                     self.mark(self.only(e), None, deref=True)
+                elif operator in (_POST_INC, _POST_DEC, _PRE_INC, _PRE_DEC) and self.params:
+                    self.moved(self.only(e))
             elif k == K.CALL_EXPR:
                 self.call(e)
             elif k in self.casts:
@@ -476,6 +700,23 @@ class Walk:
                 self.cast(e, explicit=False)
             elif k == K.VAR_DECL:
                 self.initializer(e)
+                self.alias(e)
+            elif k == K.BINARY_OPERATOR and e.binary_operator == self.ci.BinaryOperator.Assign:
+                found = self.children(e)
+                if len(found) == 2:
+                    if self.same_bytes(found[1], found[0].type.get_canonical().get_size()):
+                        self.symmetric.add(self.strip(found[0]).hash)
+                    if self.params:
+                        self.assigned(found[0], found[1])
+            elif k == K.COMPOUND_ASSIGNMENT_OPERATOR and self.params:
+                found = self.children(e)
+                if found:
+                    self.moved(found[0])
+            elif k == K.RETURN_STMT and self.params:
+                found = self.children(e)
+                at = self.reaches(found[0]) if found else None
+                if at is not None:
+                    self.escape(at)
             for index in range(len(kids) - 1, -1, -1):
                 child = kids[index]
                 flag = False
@@ -490,8 +731,63 @@ class Walk:
                 stack.append((child, flag))
 
     def emit(self, pattern, types, cursor):
-        if self.facts is not None and self.function is not None:
+        if self.facts is not None and self.function is not None and not self.exempt(cursor):
             self.facts.append(("P", pattern, types, self.place(cursor), self.function))
+
+    def read(self, cursor, at, t, extent, pattern, fallback, how=""):
+        """A read of a parameter's bytes as type t, over extent from the parameter's offset at: what its callers'
+        arguments are judged by, and fallback the finding where no caller shows what it passes."""
+        if self.facts is None or self.function is None or self.keys is None or self.exempt(cursor):
+            return
+        index, offset = at
+        step = t.get_canonical().get_size()
+        if step <= 0:
+            return
+        self.facts.append(("R", self.keys, index, self.written(t), self.element(t), step,
+                           t.get_canonical().kind in self.chars, extent, offset, pattern, fallback, how,
+                           self.place(cursor), self.function))
+
+    def assigned(self, target, value):
+        """An assignment in a function whose byte or void pointer parameters the walk follows: one to a local that
+        held one moves it; a parameter's bytes stored anywhere else reach code the walk does not follow."""
+        self.moved(target)
+        at = self.reaches(value)
+        if at is None:
+            return
+        inner = self.strip(target)
+        found = inner.referenced if inner.kind == self.K.DECL_REF_EXPR else None
+        if found is not None and found.kind in (self.K.VAR_DECL, self.K.PARM_DECL) and \
+                found.semantic_parent is not None and found.semantic_parent.kind in self.functions and \
+                self.byte_pointer(found.type):
+            self.params[found.hash] = (at[0], None)
+            return
+        self.escape(at)
+
+    def moved(self, target):
+        """A parameter, or a local holding one, the function moves: its offset is no longer known."""
+        if target is None:
+            return
+        inner = self.strip(target)
+        if inner.kind != self.K.DECL_REF_EXPR or inner.referenced is None:
+            return
+        found = self.params.get(inner.referenced.hash)
+        if found is not None:
+            self.params[inner.referenced.hash] = (found[0], None)
+
+    def alias(self, var):
+        """A local byte or void pointer initialized from a parameter the walk follows: the parameter's bytes too."""
+        if not self.params or not self.byte_pointer(var.type):
+            return
+        found = [child for child in var.get_children() if child.kind.is_expression()]
+        if len(found) != 1:
+            return
+        shown = self.source(found[0])
+        if shown is None:
+            return
+        at = self.followed(self.base)
+        if at is not None:
+            index, offset = at
+            self.params[var.hash] = (index, None if offset is None or shown[2] is None else offset + shown[2])
 
     # casts and copies
 
@@ -516,6 +812,22 @@ class Walk:
             offset = None if value is None else (value if e.binary_operator == self.ci.BinaryOperator.Add
                                                  else -value)
             e = self.strip(pointer)
+        if e.kind == self.K.UNARY_OPERATOR and self.unary(e) in (_POST_INC, _POST_DEC, _PRE_INC, _PRE_DEC):
+            inner = self.only(e)
+            if inner is None:
+                return
+            e = self.strip(inner)
+            offset = None
+        at = self.followed(e)
+        if at is not None:
+            pointee = e.type.get_pointee()
+            if pointee.kind == self.T.INVALID:
+                pointee = e.type.get_canonical().get_pointee()
+            if pointee.get_canonical().kind in self.chars:
+                value = 0 if deref else self.integer(index)
+                extent = ("any",) if value is None or offset is None else ("at", value + offset)
+                self.read(e, at, pointee, extent, "index", None)
+            return
         if e.kind not in self.casts:
             return
         if deref:
@@ -530,6 +842,7 @@ class Walk:
         parentheses, casts, conversions and constant offsets; None where the pointer is no object's."""
         K, T = self.K, self.T
         offset = 0
+        self.base = None
         for _ in range(64):
             k = e.kind
             if k == K.PAREN_EXPR:
@@ -612,6 +925,7 @@ class Walk:
         pointer = e.type.get_canonical()
         if pointer.kind != T.POINTER:
             return None
+        self.base = e
         pointee = e.type.get_pointee()
         if pointee.kind == T.INVALID:
             pointee = pointer.get_pointee()
@@ -685,12 +999,29 @@ class Walk:
         found = self.source(child)
         if found is None:
             return
-        self.pun(e, e.type.get_pointee(), found, self.marks.get(e.hash, "none"))
+        target, mark = e.type.get_pointee(), self.marks.get(e.hash, "none")
+        at = self.followed(self.base)
+        if at is not None:
+            # A conversion of a parameter's pointer that keeps its type, as to const, reads nothing of it.
+            if not self.unknown(target) and not self.same(target, found[0]):
+                char = target.get_canonical().kind in self.chars
+                extent = ("none",) if mark == "none" else ("any",) if mark is None else ("at", mark)
+                fallback = self.pun_types(target, found, mark)
+                self.read(e, (at[0], None if at[1] is None or found[2] is None else at[1] + found[2]), target,
+                          extent, "index" if mark != "none" and char else "cast", fallback)
+            return
+        self.pun(e, target, found, mark)
 
     def pun(self, e, target, found, mark):
+        found = self.pun_types(target, found, mark)
+        if found is not None:
+            self.emit(found[0], found[1], e)
+
+    def pun_types(self, target, found, mark):
+        """(pattern, types) where a pointer to target reads the object found shows at another width, else None."""
         source, size, offset = found
         if self.unknown(target) or self.unknown(source) or self.same(target, source):
-            return
+            return None
         step = target.get_canonical().get_size()
         whole = source.get_canonical().get_size()
         char = target.get_canonical().kind in self.chars
@@ -709,29 +1040,77 @@ class Walk:
             hi = lo + step
         hi = min(hi, lo + _WINDOW)
         if hi <= lo:
-            return
+            return None
         mine = self.tiled(target, start, lo, hi)
         theirs = self.side(source, size, 0, lo, hi)
         if _conflict(mine, theirs) is None:
-            return
+            return None
         pattern = "index" if mark != "none" and char else "cast"
-        self.emit(pattern, f"{self.written(target)} from {self.written(source)}", e)
+        return pattern, f"{self.written(target)} from {self.written(source)}"
 
     def call(self, e):
         callee = e.referenced
         name = callee.spelling if callee is not None else e.spelling
-        if name not in self.copies:
+        if name in self.copies:
+            self.copy(e, name)
+        elif callee is not None and callee.kind in self.functions and name not in _FILLS and not self.tmpl:
+            self.arguments(e, callee)
+        elif self.params and (callee is None or callee.kind not in self.functions) and name not in _FILLS:
+            for arg in e.get_arguments():
+                at = self.reaches(arg) if arg is not None else None
+                if at is not None:
+                    self.escape(at)
+
+    def callee_name(self, callee):
+        scope = callee.semantic_parent
+        outer = self.qualified(scope) if scope is not None and scope.kind != self.K.TRANSLATION_UNIT else ""
+        return f"{outer}::{callee.spelling}" if outer else callee.spelling
+
+    def arguments(self, e, callee):
+        """Each argument a call passes as a byte or void pointer: what it shows of its object, judged in the solve
+        by how the callee reads the parameter; or the parameter of the function walked it passes on."""
+        params = [child for child in callee.get_arguments()]
+        if not params or self.facts is None or self.function is None:
             return
+        usr = callee.get_usr()
+        if not usr:
+            return
+        name = self.callee_name(callee)
+        for index, (arg, param) in enumerate(zip(e.get_arguments(), params)):
+            if arg is None or param is None or not self.byte_pointer(param.type) or self.null(arg):
+                continue
+            found = self.source(arg)
+            at = self.followed(self.base) if found is not None else None
+            if at is not None:
+                offset = None if at[1] is None or found[2] is None else at[1] + found[2]
+                self.facts.append(("W", self.keys, at[0], usr, index, offset))
+                continue
+            shown = self.shown(found) if found is not None else None
+            # The finding where the callee is not followed: the argument's own conversion, as its cast reads it.
+            pointee = arg.type.get_pointee()
+            if pointee.get_canonical().kind not in self.chars:
+                pointee = param.type.get_pointee()
+            fallback = None
+            if found is not None and pointee.get_canonical().kind in self.chars:
+                fallback = self.pun_types(pointee, found, "none")
+            if fallback is not None and self.exempt(arg):
+                fallback = None
+            self.facts.append(("A", usr, index, shown, None if found is None else found[2],
+                               None if found is None else self.written(found[0]), fallback, name,
+                               self.place(arg), self.function))
+
+    def copy(self, e, name):
         args = list(e.get_arguments())
         if len(args) < 2 or args[0] is None or args[1] is None:
             return
-        destination, source = self.source(args[0]), self.source(args[1])
+        destination = self.source(args[0])
+        d_at = self.followed(self.base) if destination is not None else None
+        source = self.source(args[1])
+        s_at = self.followed(self.base) if source is not None else None
         if destination is None or source is None:
             return
         d_type, d_size, d_offset = destination
         s_type, s_size, s_offset = source
-        if self.unknown(d_type) or self.unknown(s_type) or self.same(d_type, s_type):
-            return
         count = self.integer(args[2]) if len(args) > 2 and args[2] is not None else None
         if count is None or count <= 0:
             known = [size - (offset or 0) for size, offset in ((d_size, d_offset), (s_size, s_offset))
@@ -741,13 +1120,32 @@ class Walk:
         count = min(count, _WINDOW)
         if count <= 0:
             return
-        d_start = d_offset if d_offset is not None else 0
-        s_start = s_offset if s_offset is not None else 0
-        mine = [(o - d_start, n) for o, n in self.side(d_type, d_size, 0, d_start, d_start + count)]
-        theirs = [(o - s_start, n) for o, n in self.side(s_type, s_size, 0, s_start, s_start + count)]
-        if _conflict(mine, theirs) is None:
+        found = None
+        if not (self.unknown(d_type) or self.unknown(s_type) or self.same(d_type, s_type)):
+            d_start = d_offset if d_offset is not None else 0
+            s_start = s_offset if s_offset is not None else 0
+            mine = [(o - d_start, n) for o, n in self.side(d_type, d_size, 0, d_start, d_start + count)]
+            theirs = [(o - s_start, n) for o, n in self.side(s_type, s_size, 0, s_start, s_start + count)]
+            if _conflict(mine, theirs) is not None:
+                found = ("copy", f"{self.written(d_type)} from {self.written(s_type)} by {name}")
+        if (d_at is None) != (s_at is None):
+            # One end is a parameter the walk follows: the copy reads its bytes as the other end's type, or writes
+            # them from it, which its callers' arguments are judged by.
+            if s_at is not None:
+                at, offset, other, start = s_at, s_offset, d_type, d_offset
+            else:
+                at, offset, other, start = d_at, d_offset, s_type, s_offset
+            if not self.unknown(other):
+                place = (at[0], None if at[1] is None or offset is None else at[1] + offset)
+                self.read(e, place, other, ("bytes", count, start or 0), "copy", found, f" by {name}")
             return
-        self.emit("copy", f"{self.written(d_type)} from {self.written(s_type)} by {name}", e)
+        if d_at is not None and s_at is not None:
+            # From one parameter's bytes to another's: what the bytes meet is the callers' to show, not the walk's.
+            self.escape(d_at)
+            self.escape(s_at)
+            return
+        if found is not None:
+            self.emit(found[0], found[1], e)
 
     # unions
 
@@ -904,17 +1302,18 @@ class Walk:
                         context[3] += "[]"
                     else:
                         context[3] += "[]"
-        if not contexts:
+        if not contexts or self.exempt(top):
             return
         final = top.type
         where = self.place(top)
+        symmetric = top.hash in self.symmetric
         for key, label, member, text, offsets in contexts:
             out = []
             for offset in sorted(offsets)[:_WINDOW]:
                 self.leaves(final, offset, offset, offset + max(1, final.get_canonical().get_size()), out)
             if self.facts is not None and self.function is not None:
                 self.facts.append(("U", key, label, member, text, self.written(final), tuple(sorted(set(out))),
-                                   where, self.function))
+                                   where, self.function, symmetric))
 
     def member_name(self, member):
         """A union's member by its name, or an unnamed one by its type and its place in the union."""
@@ -939,28 +1338,104 @@ class Walk:
         if not fields:
             return
         first = fields[0]
+        if self.exempt(var):
+            return
         out = []
-        self.leaves(first.type, 0, 0, max(1, first.type.get_canonical().get_size()), out)
+        size = first.type.get_canonical().get_size()
+        self.leaves(first.type, 0, 0, max(1, size), out)
         name = self.member_name(first)
+        lists = [child for child in var.get_children() if child.kind == self.K.INIT_LIST_EXPR]
+        values = self.children(lists[0]) if lists else []
+        symmetric = len(values) <= 1 and (not values or self.same_bytes(values[0], size))
         if self.facts is not None and self.function is not None:
             self.facts.append(("U", union[0], union[1], name, name + " (initializer)", self.written(first.type),
-                               tuple(sorted(set(out))), self.place(var), self.function))
+                               tuple(sorted(set(out))), self.place(var), self.function, symmetric))
 
 
-def _conflict(mine, theirs):
-    """A pair of leaves, one of each side, that overlap with another offset or size; None where none do."""
+def _conflict(mine, theirs, shared=False):
+    """A pair of leaves, one of each side, that overlap with another offset or size; None where none do. Shared, a
+    pair whose leaves both sides hold is none: the overlap of one type's own members (a union's, a bitfield's), which
+    a read of that type, or of a base of it, meets in the object it reads."""
     if not mine or not theirs:
         return None
     cover = {}
     for leaf in mine:
         for at in range(leaf[0], leaf[0] + leaf[1]):
             cover.setdefault(at, set()).add(leaf)
+    held = (set(mine), set(theirs)) if shared else None
     for leaf in theirs:
         for at in range(leaf[0], leaf[0] + leaf[1]):
             for other in cover.get(at, ()):
-                if other != leaf:
+                if other != leaf and not (held and other in held[1] and leaf in held[0]):
                     return other, leaf
     return None
+
+
+def _window(extent, char, offset, step, size, whole):
+    """(where the reading type's objects start, the bytes [lo, hi) compared) for a read of a pointer's bytes: one
+    object of the reading type, all the object's bytes for a character type, an element of them, any of them where
+    the element or the offset is not constant, or a copy's count; None where it compares none."""
+    start = offset if offset is not None else 0
+    kind = extent[0]
+    if kind == "none":
+        lo = start
+        hi = (size if size is not None else start + whole) if char else start + step
+    elif kind == "any" or offset is None:
+        lo, hi, start = 0, size if size is not None else max(step, whole) * 2, 0
+    elif kind == "bytes":
+        lo, hi = start, start + extent[1]
+    else:
+        lo = start + extent[1] * step
+        hi = lo + step
+    hi = min(hi, lo + _WINDOW)
+    return (start, lo, hi) if hi > lo else None
+
+
+def _tiles(leaves, step, start, lo, hi):
+    """The leaves in [lo, hi) of objects of one object's leaves, step bytes apart from start, either way."""
+    out = []
+    if step <= 0:
+        return out
+    first = (lo - start) // step
+    last = (hi - start + step - 1) // step
+    if (last - first) * step > 2 * _WINDOW:
+        last = first + max(1, 2 * _WINDOW // step)
+    for index in range(first, last):
+        base = start + index * step
+        for offset, length in leaves:
+            if base + offset < hi and base + offset + length > lo:
+                out.append((base + offset, length))
+    return out
+
+
+def _judge(read, shown, offset):
+    """Whether a callee's read of a parameter's bytes meets the bytes a caller's argument shows at another width."""
+    leaves, step, char, extent = read
+    tile, theirs, size, whole = shown
+    window = _window(extent, char, offset, step, size, whole)
+    if window is None:
+        return False
+    start, lo, hi = window
+    shift = extent[2] if extent[0] == "bytes" and offset is not None else 0
+    mine = _tiles(leaves, step, start - shift, lo, hi)
+    if tile:
+        theirs = _tiles(theirs, whole, 0, lo, hi)
+    else:
+        theirs = [leaf for leaf in theirs if leaf[0] < hi and leaf[0] + leaf[1] > lo]
+    return _conflict(mine, theirs, shared=True) is not None
+
+
+def _defines(text, names):
+    """[(start, end, name)] of the definitions in a file's text of the macros names lists, each over its lines."""
+    found = []
+    for match in _DEFINE.finditer(text):
+        name = match.group(1).decode()
+        if name in names:
+            found.append((match.start(), match.end(), name))
+    return found
+
+
+_DEFINE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[^\n]*\\\r?\n)*[^\n]*", re.M)
 
 
 # The solve
@@ -975,28 +1450,123 @@ class Result:
         self.left = []
         self.functions = {}  # place: its fact
         self.findings = []  # (pattern, types, place, function's place)
+        self.exempt = {}  # a macro of [puns] macros: the places its text would be a finding at
 
 
 def solve(facts, conf):
     result = Result()
     seen = set()
     unions = {}
+    done = set()
+    defined = set()
+    reads = {}  # (callee's key, parameter's index): its reads
+    forwards = {}  # (callee's key, parameter's index): [(the callee it passes it to, that parameter, offset)]
+    escaped = set()  # (callee's key, parameter's index): its bytes reach code the walk does not follow
+    callers = {}  # (callee's key, parameter's index): [whether the caller shows its object, or the parameter]
+    arguments = []
+    own = []
+
+    def add(pattern, types, place, function):
+        key = (pattern, types, place)
+        if key not in seen:
+            seen.add(key)
+            result.findings.append((pattern, types, place, function))
+
     for fact in facts:
         kind = fact[0]
         if kind == "F":
             result.functions.setdefault(fact[1], fact)
         elif kind == "P":
-            key = fact[1:4]
-            if key not in seen:
-                seen.add(key)
-                result.findings.append((fact[1], fact[2], fact[3], fact[4]))
+            add(fact[1], fact[2], fact[3], fact[4])
         elif kind == "U":
             accesses = unions.setdefault(fact[1], {})
             accesses.setdefault((fact[3], fact[4], fact[5], fact[7]), fact)
+        elif kind == "X":
+            result.exempt.setdefault(fact[1], set()).add(fact[2])
+        elif fact in done:
+            continue
+        else:
+            done.add(fact)
+            if kind == "D":
+                defined.update(fact[1])
+            elif kind == "R":
+                own.append(fact)
+                for key in fact[1]:
+                    reads.setdefault((key, fact[2]), []).append(fact)
+            elif kind == "W":
+                _, keys, index, usr, to, offset = fact
+                for key in keys:
+                    forwards.setdefault((key, index), []).append((usr, to, offset))
+                callers.setdefault((usr, to), []).append((keys, index))
+            elif kind == "A":
+                arguments.append(fact)
+                callers.setdefault((fact[1], fact[2]), []).append(fact[3] is not None)
+            elif kind == "E":
+                escaped.update((key, fact[2]) for key in fact[1])
+
+    effective = {}
+
+    def reach(key, depth=0, visiting=frozenset()):
+        """(a parameter's reads, its own and those of the parameters it is passed on to, each with its offset;
+        whether its bytes reach code the walk does not follow: a callee not defined, or one stored or returned)."""
+        if depth == 0 and key in effective:
+            return effective[key]
+        out = [(fact, 0) for fact in reads.get(key, ())]
+        unseen = key in escaped
+        for usr, to, offset in forwards.get(key, ()):
+            if usr not in defined or depth >= _DEPTH:
+                unseen = True
+                continue
+            if (usr, to) in visiting or (usr, to) == key:
+                continue
+            found, deeper = reach((usr, to), depth + 1, visiting | {key})
+            unseen = unseen or deeper
+            for fact, extra in found:
+                out.append((fact, None if offset is None or extra is None else offset + extra))
+        if depth == 0:
+            effective[key] = out, unseen
+        return out, unseen
+
+    def shown(keys, index, depth=0, visiting=frozenset()):
+        """Whether every call of a parameter, and there is one, shows the object it passes, or passes on a
+        parameter whose calls do."""
+        found = [caller for key in keys for caller in callers.get((key, index), ())]
+        if not found or depth > _DEPTH:
+            return False
+        for caller in found:
+            if caller is True:
+                continue
+            if caller is False or (caller[0], caller[1]) in visiting or \
+                    not shown(caller[0], caller[1], depth + 1, visiting | {(keys, index)}):
+                return False
+        return True
+
+    # A call to a function the walk saw defined is judged by how the callee reads what it passes; another, or one
+    # passing a byte pointer that is no object's, is judged as the cast it holds, and the callee's reads as theirs.
+    for fact in arguments:
+        _, usr, index, object_, offset, written, fallback, name, place, function = fact
+        if usr not in defined:
+            if fallback is not None:
+                add(fallback[0], fallback[1], place, function)
+            continue
+        found, unseen = reach((usr, index))
+        if unseen and fallback is not None:
+            add(fallback[0], fallback[1], place, function)
+        if object_ is None:
+            continue
+        for read, extra in found:
+            _, _, _, read_type, leaves, step, char, extent, at, pattern, _, how, _, _ = read
+            total = None if offset is None or extra is None or at is None else offset + extra + at
+            if _judge((leaves, step, char, extent), object_, total):
+                add(pattern, f"{read_type} from {written}{how} through {name}", place, function)
+    for read in own:
+        fallback = read[10]
+        if fallback is not None and not shown(read[1], read[2]):
+            add(fallback[0], fallback[1], read[12], read[13])
     # An access's types name the union's other members whose accesses' bytes its bytes do not line up with: not their
-    # paths, so another access of one leaves its key.
+    # paths, so another access of one leaves its key. A write of a constant whose bytes are all one is no access here.
     for key, accesses in unions.items():
-        found = list(accesses.values())
+        found = [access for access in accesses.values() if not access[9]]
         for access in found:
             against = sorted({other[3] for other in found
                               if other[3] != access[3] and _conflict(access[6], other[6]) is not None})
@@ -1226,6 +1796,8 @@ def finish(port, result, out):
                 address = "no symbol"
         if not unit:
             unit = index.units.get(original) or index.units.get(walker, "")
+        if not unit and original.startswith(port.manifest.root + os.sep):
+            unit = "port"
         names[where] = (key, unit, address or "-")
         return names[where]
 
@@ -1273,9 +1845,12 @@ def entry_text(item):
             f"{ordinal}reason = \"...\"")
 
 
-def report_text(report, findings, stale, safe):
+def report_text(report, findings, stale, safe, exempt=None):
     out = [f"# sl_port.py puns: the byte-order puns in the code the build compiles, each fixed or listed in {safe}.",
            "", f"units: {report.units}, parsed this time: {report.parsed}"]
+    if exempt:
+        out.append("exempt, by [puns] macros: " + ", ".join(f"{name} {len(places)}"
+                                                           for name, places in sorted(exempt.items())))
     if report.errors:
         out.append(f"units libclang parsed with errors: {len(report.errors)}")
         out += [f"  {error}" for error in report.errors]
@@ -1316,9 +1891,11 @@ def check(port, out, commands, safe, jobs=None):
     entries = read_safe(safe)
     manifest = port.manifest
     conf = config({"copies": manifest.puns_copies, "host_order": manifest.puns_host_order,
-                   "skip": skip_dirs(commands, manifest.root)})
+                   "macros": manifest.puns_macros, "skip": skip_dirs(commands, manifest.root)})
+    units = [os.path.join(manifest.root, folder) for folder in
+             (UNITS if manifest.puns_units is None else manifest.puns_units)]
     report = rewrite.run(port, out, [NAME], commands, jobs, check=True, cache_name="puns.sqlite",
-                         configs={NAME: conf})
+                         configs={NAME: conf}, port_units=units)
     result = report.results[NAME]
     findings = finish(port, result, out)
     new, stale = compare(findings, entries)
@@ -1327,5 +1904,5 @@ def check(port, out, commands, safe, jobs=None):
     path = os.path.join(work, "puns.txt")
     shown = os.path.relpath(safe, manifest.root) if os.path.abspath(safe).startswith(manifest.root + os.sep) else safe
     with open(path, "w") as file:
-        file.write(report_text(report, findings, stale, shown))
+        file.write(report_text(report, findings, stale, shown, result.exempt))
     return report, findings, new, stale, path

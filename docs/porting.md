@@ -125,7 +125,7 @@ command = ["python3", "gate.py"]
 | `rewrite.convert.fctiwz_function` | The function that gives the integer the console's `fctiwz` gave, `sl_fp_fctiwz_i32` by default, which the `convert` pass calls for each conversion to a signed or narrow integer; empty leaves those as they are. |
 | `rewrite.convert.fctiwz_include` | The header each file with such a wrapped conversion includes for it, `sonar/legacy/fp.h` by default. |
 | `rewrite.convert.fctiwz_reviewed` | The functions a review found the console converts by `fctiwz` another way, each `<file> <function> <the console's fctiwz>`, which `rewrite --faults` passes. |
-| `puns.copies`, `puns.host_order` | The game's copy helpers, by name, destination first, which `sl_port.py puns` reads as copies, and the unions and structures the port declares in the host's order, by name, whose members' reads are no `union` finding ([Byte-order puns](#byte-order-puns)). |
+| `puns.copies`, `puns.host_order`, `puns.units`, `puns.macros` | The game's copy helpers, by name, destination first, which `sl_port.py puns` reads as copies; the unions and structures the port declares in the host's order, by name, whose members' reads are no `union` finding; the port's directories whose own units it walks too (`seam`, `adapter` and `importer` by default); and the macros the port has made the host's, a table of each one's name and reason, whose text is no finding ([Byte-order puns](#byte-order-puns)). |
 | `gate.command` | The command that must pass before `update` keeps a new pin. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
@@ -691,10 +691,12 @@ sonar_port_puns(NAME mg_puns SAFE "${CMAKE_CURRENT_SOURCE_DIR}/tests/puns.toml" 
 
 The test runs `sl_port.py puns` on the build's `compile_commands.json`, which `CMAKE_EXPORT_COMPILE_COMMANDS` writes.
 It parses each unit as the build compiles it, its file in the rewrite's tree, with the overrides' bodies in place of
-their originals, `JOBS` at once (the host's processors by default, up to 8), into a cache of its own in the build's
+their originals, and the port's own units under `seam/`, `adapter/` and `importer/` as they are, since a seam reads
+the game's structures too (`[puns] units` names other directories, `units = []` none; `tests/` is not walked), `JOBS`
+at once (the host's processors by default, up to 8), into a cache of its own in the build's
 `sl_port/rewrite/`, so a run parses only the units that changed since the last. Without libclang or the commands, the
-test is skipped. A game of 1,600 units parses in about 4 minutes at one job, at a peak of 0.3 GiB, and is checked
-again in about 3 seconds when no unit changed.
+test is skipped. A game of 1,700 units, its seams' among them, parses in about 4.5 minutes at one job, at a peak of
+0.45 GiB, and is checked again in about 3 seconds when no unit changed.
 
 A finding is one of four patterns:
 
@@ -709,17 +711,46 @@ Two types' bytes line up when each scalar of one meets, at its offset, a scalar 
 none: an `int` and a `float` of a size do, a `u32` and the `u8` at its offset do not. A bit-field is its bytes. A
 pointer is not compared; the `host64` pass has those.
 
+A byte or `void *` parameter is followed into its function. A call that passes a pointer to one is judged by how the
+callee reads it, its casts, subscripts and copies of the parameter and those of the functions it passes it on to, up
+to 8 calls deep, against the object the argument points into:
+
+```c
+static u32 word_of(const u8 *data) { return *(const u32 *)data; }
+static u8 byte_of(const void *data) { return ((const u8 *)data)[3]; }
+
+word_of((const u8 *)&word);  /* no finding: the callee reads the word it is given */
+byte_of(&word);              /* index, "u8 from u32 through byte_of": the callee reads its byte 3 */
+```
+
+A callee's own reads are findings only where one of its calls passes a pointer that shows no object, a `u8 *`
+variable or a `void *` one, or the walk sees no call of it. A call to a function the walk does not see defined, or
+whose parameter's bytes the callee stores, returns or passes to a function pointer, is judged by its argument's
+conversion, as a cast. The calls are joined by the functions' USRs over every unit, so a callee in another unit is
+followed as one in the caller's is; a virtual call reads as each override the walk sees. A parameter the function
+assigns or moves is read at any offset. A callee that reads back the type its callers pass, or a base of it, is no
+finding, though the type's own members overlap, as a union's or a bit-field's do: only an overlap one side has and
+the other does not is a pun.
+
+A union's write of a constant whose bytes are all one, `0`, `0xFFFFFFFF`, `0x01010101`, a float's `0.0` or an
+initializer of zeros, reads the same in either order: it is no access another member's accesses meet.
+
 The manifest names what the port has laid out for the host:
 
 ```toml
 [puns]
 copies = ["copy4"]            # the game's copy helpers, by name: the destination first, the source second
 host_order = ["ColorBytes"]   # the unions and structures the port declares in the host's order, by name
+units = ["seam", "adapter", "importer"]  # the port's directories whose units are walked too: the default
+
+[puns.macros]                 # the macros the port has made the host's, each with its reason
+__HI = "fdlibm.h picks the high word by __LITTLE_ENDIAN, which sonar/legacy/libm.h defines on such a host"
 ```
 
 A union `host_order` names, and a member whose type it names, is no `union` finding: the port has ordered it for the
 host, as a shadowed header that declares a color's bytes `{b, g, r, a}` on a little-endian host does. A cast or copy
-between such a type and its bytes in memory order still is.
+between such a type and its bytes in memory order still is. A finding whose text a macro of `[puns.macros]` spells,
+in its definition, is none: the report counts them by macro.
 
 Each finding is keyed by its function, its qualified name and parameters and, for a static function, its source; its
 pattern; its types; and its ordinal among the findings of that key in the function, in the order of their places. No
@@ -742,9 +773,10 @@ value is fixed by a portability override that builds the console's value by valu
 and `a << 24 | r << 16 | g << 8 | b` for a word of its bytes.
 
 What the check cannot see: a value that reaches another type through a variable of `void *` or a pointer stored and
-read back, a pointer passed to a function that reads it at another type, a template's instantiations, whose
-definition's types are dependent, the port's own units, and a pun only a run shows, as bytes the game's code fills at
-one type and another reads at another.
+read back, a parameter's bytes the callee stores or returns, which leaves its calls judged by their conversions, a
+template's parameters and instantiations, whose definition's types are dependent, the port's units in other
+directories than `[puns] units` names, and a pun only a run shows, as bytes the game's code fills at one type and
+another reads at another.
 
 ## Inline assembly and paired singles
 

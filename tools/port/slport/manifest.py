@@ -20,8 +20,9 @@ _SCHEMA = {
     "units": {"replace": [str], "leave_out": [str]},
     "gate": {"command": [str]},
     "sdk": {"units": [str], "later": [str]},
-    # sl_port.py puns: the port's copy helpers, and the types it lays out in the host's order, by name.
-    "puns": {"copies": [str], "host_order": [str]},
+    # sl_port.py puns: the port's copy helpers, and the types it lays out in the host's order, by name; the port's
+    # directories whose units it walks too; the macros the port has made the host's, each with its reason.
+    "puns": {"copies": [str], "host_order": [str], "units": [str], "macros": "reasons"},
 }
 # [rewrite.<pass>]: each rewrite pass's keys (rewrite.py, D54).
 _REWRITE = {"host64": {"unsigned": str, "signed": str, "keep": [str]},
@@ -52,6 +53,8 @@ class Manifest:
     rewrite: dict = field(default_factory=dict)  # a rewrite pass's name: its table in [rewrite]
     puns_copies: list = field(default_factory=list)  # the port's copy helpers, for sl_port.py puns
     puns_host_order: list = field(default_factory=list)  # the types the port lays out in the host's order
+    puns_units: list = None  # the port's directories whose units puns walks; None: the layout's (puns.UNITS)
+    puns_macros: dict = field(default_factory=dict)  # the macros the port has made the host's: each one's reason
 
     @property
     def decomp(self):
@@ -129,6 +132,11 @@ def load_manifest(root):
                     raise Error(f"port.toml: {where} must be a string")
             elif kind == "commands":
                 value = _commands(value, where)
+            elif kind == "reasons":
+                if not isinstance(value, dict) or not all(isinstance(name, str) and name and isinstance(reason, str)
+                                                          and reason.strip() for name, reason in value.items()):
+                    raise Error(f"port.toml: {where} must be a table of names, each with its reason")
+                value = dict(value)
             else:
                 value = _strings(value, where)
             values[where] = value
@@ -159,6 +167,8 @@ def load_manifest(root):
         rewrite=rewrite,
         puns_copies=values.get("puns.copies", []),
         puns_host_order=values.get("puns.host_order", []),
+        puns_units=values.get("puns.units"),
+        puns_macros=values.get("puns.macros", {}),
     )
 
 

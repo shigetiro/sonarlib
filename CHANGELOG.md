@@ -220,6 +220,9 @@ change is listed with what callers have to do.
 - `SL_NINJA_COMPILE_ALL_NODES`, a flag of both compiles: every node's lists are compiled, a hidden node's too, so that
   a draw can leave out the nodes the game does not draw. `hidden_reads` is appended to `sl_ninja_model_counts`: the
   strips that read a cache entry a hidden node wrote. A compile without the flag makes the same model as before.
+- `sl_anchor_of_rect` in `sonar/render/frame.h`: the anchor nearest a rectangle in a logical frame, by the thirds of
+  the frame its center is in, for a kit that marks a HUD window by where the game placed it on the console's frame: a
+  corner's window against the display's corner, a middle one centered.
 
 ### Changed
 

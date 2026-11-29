@@ -541,6 +541,10 @@ where a middleware gives a view no more than a projection, a viewport and a scis
 - `sl_view_spans_width(view, width)` says whether a view's viewport and scissor reach both sides of the logical width,
   whatever its projection. A kit uses it to stretch what covers the frame from edge to edge, such as a fade's
   rectangle, across a wider display.
+- `sl_anchor_of_rect(x, y, width, height, frame_width, frame_height)` gives the anchor nearest a rectangle, by the
+  thirds of the frame its center is in: `SL_ANCHOR_LEFT` or `SL_ANCHOR_RIGHT` in the side thirds, joined with
+  `SL_ANCHOR_TOP` or `SL_ANCHOR_BOTTOM` in the top or bottom third. A kit or port marks a HUD window by it where the
+  game places the window by a position on the console's frame, so a status in a corner keeps to the display's corner.
 
 A port marks through its kit only the few elements only the game knows, such as a clock that belongs in a corner. The
 JSystem and emu64 kits mark their middleware's 2D themselves ([Kits and formats](kits-and-formats.md)).

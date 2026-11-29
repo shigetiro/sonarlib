@@ -177,6 +177,19 @@ SL_API int sl_view_spans_width(const sl_view_desc* view, uint32_t width);
     with or without the render module. */
 SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width);
 
+/** The anchor nearest a rectangle laid out in a logical frame frame_width by frame_height pixels, x and y its top left
+    corner: the rule a kit marks a piece of its middleware's 2D by, a HUD window or a gauge, when the game places it by
+    a position on the console's frame and says no more of where it belongs. The rectangle's center is read against the
+    frame in thirds. In the left third it is SL_ANCHOR_LEFT, in the right third SL_ANCHOR_RIGHT, and between them, at
+    either line too, SL_ANCHOR_CENTER. In the top third that is joined with SL_ANCHOR_TOP, in the bottom third with
+    SL_ANCHOR_BOTTOM, and between them it is the middle row. So a status in a corner keeps to the display's corner, a
+    bar along the bottom's middle stays in the middle, and a window in the middle of the frame stays centered. A
+    negative width or height reads the rectangle from x and y the other way. SL_ANCHOR_CENTER for a frame of no width
+    or height, and for a value that is not a finite number. It reads only its arguments. Any thread, with or without
+    the render module. */
+SL_API sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_t frame_width,
+                                   uint32_t frame_height);
+
 /** The ids of a frame's views by their kind: the ids a recorder gives its views so that each pairs with the last
     frame's view of the same kind, and a view the game adds or drops moves no view of another kind to its place.
     A view's kind is its tag, its target, whether its projection is orthographic (its last row's first three columns

@@ -18,6 +18,7 @@
 #include <sonar/settings.h>
 
 #include <atomic>
+#include <cmath>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -594,6 +595,21 @@ sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width) {
     if (p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f)
         return SL_ANCHOR_CENTER;
     return sl_view_spans_width(view, width) ? SL_ANCHOR_STRETCH : SL_ANCHOR_CENTER;
+}
+
+sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_t frame_width, uint32_t frame_height) {
+    if (!frame_width || !frame_height)
+        return SL_ANCHOR_CENTER;
+    // In double, so that a center of two floats near their limit stays finite and exact enough to compare.
+    const double cx = double{x} + double{width} / 2, cy = double{y} + double{height} / 2;
+    if (!std::isfinite(cx) || !std::isfinite(cy))
+        return SL_ANCHOR_CENTER;
+    const double w = frame_width, h = frame_height;
+    // Compared as 3 * center against the frame, so the thirds' lines are exact for integer frames.
+    const unsigned left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT, top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    const unsigned column = 3 * cx < w ? left : 3 * cx > 2 * w ? right : unsigned{SL_ANCHOR_CENTER};
+    const unsigned row = 3 * cy < h ? top : 3 * cy > 2 * h ? bottom : 0u;
+    return static_cast<sl_anchor>(column | row);
 }
 
 sl_result sl_render_get_samples(uint32_t* samples) {

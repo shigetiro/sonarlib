@@ -5632,6 +5632,48 @@ TEST_CASE("a view's anchor on a wider display") {
     CHECK_EQ(sl_view_spans_width(&flat_view, 0), 0);
 }
 
+TEST_CASE("a rectangle's nearest anchor") {
+    const auto of = [](float x, float y, float w, float h) {
+        return static_cast<int>(sl_anchor_of_rect(x, y, w, h, 640, 480));
+    };
+    const int left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT, center = SL_ANCHOR_CENTER;
+    const int top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    // The corners, the edges' middles and the middle, by the center's third of each axis.
+    CHECK_EQ(of(16, 16, 200, 80), left | top);
+    CHECK_EQ(of(424, 400, 200, 64), right | bottom);
+    CHECK_EQ(of(440, 16, 184, 120), right | top);
+    CHECK_EQ(of(16, 380, 160, 84), left | bottom);
+    CHECK_EQ(of(170, 420, 300, 40), center | bottom);
+    CHECK_EQ(of(16, 200, 100, 80), left);
+    CHECK_EQ(of(220, 160, 200, 160), center);
+    // The thirds' lines are the middle's: on a frame of 600 by 480, a center at column 200 or 400, or row 160 or 320.
+    const auto of_600 = [](float x, float y) { return static_cast<int>(sl_anchor_of_rect(x, y, 0, 0, 600, 480)); };
+    CHECK_EQ(of_600(200, 160), center);
+    CHECK_EQ(of_600(400, 320), center);
+    CHECK_EQ(of_600(199.5f, 159.5f), left | top);
+    CHECK_EQ(of_600(400.5f, 320.5f), right | bottom);
+    CHECK_EQ(of(212, 158, 0, 0), left | top);
+    CHECK_EQ(of(428, 322, 0, 0), right | bottom);
+    // A negative size reads the other way from x and y: the same rectangle as from its other corner.
+    CHECK_EQ(of(624, 464, -200, -64), right | bottom);
+    CHECK_EQ(of(216, 96, -200, -80), left | top);
+    // Past the frame, a rectangle keeps to the side it is on.
+    CHECK_EQ(of(-100, -50, 40, 20), left | top);
+    CHECK_EQ(of(700, 500, 40, 20), right | bottom);
+    // Nothing to place against, and values that are not finite.
+    CHECK_EQ(static_cast<int>(sl_anchor_of_rect(16, 16, 200, 80, 0, 480)), center);
+    CHECK_EQ(static_cast<int>(sl_anchor_of_rect(16, 16, 200, 80, 640, 0)), center);
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(of(nan, 16, 200, 80), center);
+    CHECK_EQ(of(16, 16, inf, 80), center);
+    CHECK_EQ(of(inf, 16, -inf, 80), center);
+    // Two floats near their limit, whose float sum would overflow, still have a finite center.
+    CHECK_EQ(of(3e38f, 16, 3e38f, 80), right | top);
+    // The frame is the caller's: the bottom right's rectangle of 640 by 480 is in the left third of 1920 by 1080, and
+    // in its middle row.
+    CHECK_EQ(static_cast<int>(sl_anchor_of_rect(424, 400, 200, 64, 1920, 1080)), left);
+}
+
 TEST_CASE("a 2D view's place on the display") {
     // Numbers alone: no render module runs here. A logical 640 x 480, which a 21:9 display shows on 1120 columns.
     namespace render = sonar::render;

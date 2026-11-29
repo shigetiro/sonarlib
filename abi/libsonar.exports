@@ -202,6 +202,7 @@ sl_gx_mesh_builder_destroy
 sl_gx_mesh_builder_indices
 sl_gx_mesh_builder_vertices
 sl_gx_native_target
+sl_gx_projection_to_core
 sl_gx_register_bp_write
 sl_gx_register_state_init
 sl_gx_register_xf_write
@@ -640,6 +641,10 @@ sl_vi_configure_pan
 sl_vi_current_frame_buffer
 sl_vi_dtv_status
 sl_view_default_anchor
+sl_view_ids_begin
+sl_view_ids_create
+sl_view_ids_destroy
+sl_view_ids_next
 sl_view_snap
 sl_view_spans_width
 sl_vi_flush

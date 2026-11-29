@@ -202,6 +202,14 @@ change is listed with what callers have to do.
 - `align N` on a schema's `struct` line, N a power of two, for a structure the console placed wider than its
   fields need, such as a Ginja display list at 32 bytes: a walk takes up to N less one zero bytes before it, or before
   the first of an array of it, as padding. N need not divide the structure's size. `--describe` prints it.
+- `sl_view_ids` in `sonar/render/frame.h` (`sl_view_ids_create`, `sl_view_ids_destroy`, `sl_view_ids_begin`,
+  `sl_view_ids_next`): the ids of a frame's views by their kind, its target, orthographic or not, `SL_VIEW_2D` or not,
+  its anchor and a recorder's tag, with the count of that kind before it in the frame, under the recorder's owner;
+  past 16 kinds in a frame a view has the id 0. It is emu64's scheme, which the kit now takes from core with the same
+  ids.
+- `sl_gx_projection_to_core` in `sonar/fmt/gx/projection.h`: the matrix and type a game hands `GXSetProjection` as a
+  view's projection, the six values GX reads of its type with its last row added to the third for core's depth.
+  `kits/ninja`'s screen draws take theirs from it, as before.
 
 ### Changed
 

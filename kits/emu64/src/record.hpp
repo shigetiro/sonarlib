@@ -56,8 +56,10 @@ class Recorder final : public Visitor {
         const void* texels;
     };
 
-    // On a frame being recorded and the textures the replay's materials set up, which outlive it.
-    Recorder(sl_frame* frame, sl_emu64_textures* textures);
+    // On a frame being recorded and the textures the replay's materials set up, which outlive it, with the counts of
+    // the task's views (sl_view_ids) the kit keeps from task to task; with none, the recorder makes its own.
+    Recorder(sl_frame* frame, sl_emu64_textures* textures, sl_view_ids* view_ids = nullptr);
+    ~Recorder();
     Recorder(const Recorder&) = delete;
     Recorder& operator=(const Recorder&) = delete;
 
@@ -155,13 +157,9 @@ class Recorder final : public Visitor {
     uint32_t view_mark_ = 0;
     bool view_scene_ = false;
     float widening_ = 1.0f;
-    // The task's views by kind (add_view): each kind's key and how many views of it the task has added.
-    struct ViewKind {
-        uint32_t key, count;
-    };
-    static constexpr uint32_t max_view_kinds = 16;
-    ViewKind view_kinds_[max_view_kinds]{};
-    uint32_t view_kind_count_ = 0;
+    // The task's views by kind (add_view), begun under the kit's owner when the task starts.
+    sl_view_ids* own_view_ids_;
+    sl_view_ids* view_ids_;
     // The copy clear, until its view is added.
     bool clear_pending_ = false;
     sl_vec4 clear_color_{};

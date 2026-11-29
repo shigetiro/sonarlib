@@ -177,6 +177,30 @@ SL_API int sl_view_spans_width(const sl_view_desc* view, uint32_t width);
     with or without the render module. */
 SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width);
 
+/** The ids of a frame's views by their kind: the ids a recorder gives its views so that each pairs with the last
+    frame's view of the same kind, and a view the game adds or drops moves no view of another kind to its place.
+    A view's kind is its tag, its target, whether its projection is orthographic (its last row's first three columns
+    are 0), whether it is SL_VIEW_2D, and its anchor. Its id is sl_id_make of the owner plus the kind's key and the
+    count of views of that kind before it in the frame. Up to 16 kinds a frame have ids; a view of a kind past them
+    has the id 0, which core pairs by its place. A recorder holds one, begins it each frame and asks it for each view's
+    id before sl_frame_view; one thread at a time. It needs no render module. */
+typedef struct sl_view_ids sl_view_ids;
+
+/** Creates the counts of a frame's views, begun with the owner 0; NULL when out of memory. Any thread. */
+SL_API sl_view_ids* sl_view_ids_create(void);
+/** Frees the counts. NULL is ignored. */
+SL_API void sl_view_ids_destroy(sl_view_ids* ids);
+/** Starts a frame: no kinds and no counts, the ids under `owner`, a recorder's own constant, such as a few letters
+    of its name in bytes. A kind's key is below 2^54 and added to the owner before sl_id_make, so the sums of two
+    owners more than 2^54 apart never meet. NULL is ignored. */
+SL_API void sl_view_ids_begin(sl_view_ids* ids, uint64_t owner);
+/** The id of the next view of view's kind under its tag: the recorder's own class of the view, such as a clear, a
+    scene or a split screen's tile. It counts the view, so the next of its kind has the next id: call it once per
+    view, before sl_frame_view. A view the frame refuses stays counted: core refuses a view only when the frame is not
+    being recorded or is full, and then every later one too. 0 for a NULL ids or view, a view whose struct_size is
+    wrong, and a view of a kind past the frame's 16. */
+SL_API uint64_t sl_view_ids_next(sl_view_ids* ids, const sl_view_desc* view, uint32_t tag);
+
 /** @name sl_xform_set flags */
 /** @{ */
 #define SL_XFORM_LERP 0x1u /**< blend the matrix element by element instead of decomposed: for shear */

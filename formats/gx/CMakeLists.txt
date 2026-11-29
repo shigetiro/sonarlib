@@ -2,7 +2,7 @@
 # GX formats: display lists, textures, meshes, materials, copies and FIFO logs, and the texture cache. Depends on
 # base, and on core for the texture cache's native textures and the copies' descriptions.
 add_library(sonar_fmt_gx STATIC src/copy.cpp src/dff.cpp src/display_list.cpp src/material.cpp src/mesh.cpp
-    src/pack_name.cpp src/texture.cpp src/texture_cache.cpp)
+    src/pack_name.cpp src/projection.cpp src/texture.cpp src/texture_cache.cpp)
 add_library(sonar::fmt_gx ALIAS sonar_fmt_gx)
 target_include_directories(sonar_fmt_gx PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                               "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
@@ -17,6 +17,8 @@ if(SONAR_BUILD_TESTS)
     sl_add_test(fmt_gx_material TIER unit SOURCES tests/material_test.cpp tests/material_c.c
         LIBRARIES sonar::fmt_gx)
     sl_add_test(fmt_gx_mesh TIER unit SOURCES tests/mesh_test.cpp tests/mesh_c.c LIBRARIES sonar::fmt_gx)
+    sl_add_test(fmt_gx_projection TIER unit SOURCES tests/projection_test.cpp tests/projection_c.c
+        LIBRARIES sonar::fmt_gx)
     sl_add_test(fmt_gx_texture TIER unit SOURCES tests/texture_test.cpp tests/texture_c.c LIBRARIES sonar::fmt_gx)
     sl_add_test(fmt_gx_texture_cache TIER unit SOURCES tests/texture_cache_test.cpp tests/texture_cache_c.c
         LIBRARIES sonar::fmt_gx)

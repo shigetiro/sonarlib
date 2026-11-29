@@ -11,6 +11,7 @@
 #include <sonar/base/sized.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/fmt/gx/material.h>
+#include <sonar/fmt/gx/projection.h>
 #include <sonar/kit/ninja/screen.h>
 
 #include <cstddef>
@@ -113,25 +114,10 @@ uint32_t source_of(uint32_t primitive, uint32_t i) {
     }
 }
 
-// GXSetProjection's six values of its type, with GX's row 3 added to row 2 for core's depth.
+// GXSetProjection's six values of its type, with GX's row 3 added to row 2 for core's depth (formats/gx).
 sl_mat44 core_projection(const sl_ninja_screen_state& s) {
-    const sl_mat44& p = s.projection;
     sl_mat44 c{};
-    c.m[0][0] = p.m[0][0];
-    c.m[1][1] = p.m[1][1];
-    c.m[2][2] = p.m[2][2];
-    c.m[2][3] = p.m[2][3];
-    if (s.orthographic) { // row 3 is 0 0 0 1
-        c.m[0][3] = p.m[0][3];
-        c.m[1][3] = p.m[1][3];
-        c.m[2][3] += 1.0f;
-        c.m[3][3] = 1.0f;
-    } else { // row 3 is 0 0 -1 0
-        c.m[0][2] = p.m[0][2];
-        c.m[1][2] = p.m[1][2];
-        c.m[2][2] -= 1.0f;
-        c.m[3][2] = -1.0f;
-    }
+    sl_gx_projection_to_core(s.projection.m, s.orthographic, &c);
     return c;
 }
 

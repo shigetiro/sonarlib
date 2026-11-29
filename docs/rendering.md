@@ -169,7 +169,8 @@ run after them.
   ([The 2D layer](#the-2d-layer)).
 - **The camera.** `sl_camera` holds the view matrix, an `sl_mat34` in the GameCube `Mtx` layout, and the projection,
   an `sl_mat44` laid out as `Mtx44`. Clip space has y up and depth from 0 near to w far. GX's projection gives depth
-  from -w to 0, so a port adds the projection's row 3 to its row 2 before it records the camera.
+  from -w to 0, so a port adds the projection's row 3 to its row 2 before it records the camera, as
+  `sl_gx_projection_to_core` (`formats/gx`) does from the matrix and type the game hands `GXSetProjection`.
 - **Viewports and scissors** are in logical pixels of the target, from its top-left corner, as GX's are. A viewport
   of zero width or height is the whole target; a scissor of zero width is none.
 - **Clears.** `SL_VIEW_CLEAR_COLOR` and `SL_VIEW_CLEAR_DEPTH` clear before the view's draws, inside its viewport and
@@ -177,7 +178,10 @@ run after them.
   target at far depth, so the first view need not clear.
 - **Identity.** A view's `id` matches it with the previous frame's view to blend the camera. With 0, a view matches
   the view at its place among the frame's views when both are alike: the same target, both orthographic or both not,
-  and both 2D or neither. A port that adds or drops views from frame to frame gives them ids.
+  and both 2D or neither. A port that adds or drops views from frame to frame gives them ids. `sl_view_ids` gives a
+  view its kind's: its target, orthographic or not, 2D or not, its anchor and the recorder's tag, with the count of
+  that kind before it in the frame, so each view pairs with the last frame's of its kind (`sl_view_ids_begin` each
+  frame, `sl_view_ids_next` before each `sl_frame_view`).
 - **The anchor** and `SL_VIEW_2D` say where the view goes on a display wider than the game's
   ([Widescreen and anchors](#widescreen-and-anchors)).
 
@@ -429,6 +433,7 @@ A kit meets GX state as data: the display lists and register writes its middlewa
 - `sl_gx_material_decode` and `sl_gx_material_params_decode` turn that state into a material and its per-draw
   values, laid out as the combiner's;
 - `sl_gx_copy_decode` turns a copy's registers into an `sl_copy_desc`;
+- `sl_gx_projection_to_core` turns the matrix and type a game hands `GXSetProjection` into a view's projection;
 - `sl_gx_texture_cache_get` makes textures from GX texture data, and `sl_gx_sampler` maps GX's sampling to an
   `sl_sampler_desc`.
 

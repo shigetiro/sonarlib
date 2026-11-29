@@ -68,6 +68,7 @@ add_library(sonar_core STATIC
     render/texture_levels.cpp
     render/texture_pack.cpp
     render/user_files.cpp
+    render/view_ids.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp

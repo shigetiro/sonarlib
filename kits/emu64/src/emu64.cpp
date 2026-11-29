@@ -52,6 +52,16 @@ struct Materials {
     sl_emu64_materials* materials;
 };
 
+// The counts of a task's views by kind (core's sl_view_ids), freed by their destructor.
+struct ViewIds {
+    ViewIds() : ids(sl_view_ids_create()) {}
+    ~ViewIds() { sl_view_ids_destroy(ids); }
+    ViewIds(const ViewIds&) = delete;
+    ViewIds& operator=(const ViewIds&) = delete;
+
+    sl_view_ids* ids;
+};
+
 } // namespace
 
 uint64_t sl_emu64_part(uint64_t owner, uint32_t part) { return sl_id_make(owner, part); }
@@ -68,6 +78,7 @@ struct sl_emu64 {
     StaticRanges ranges;
     ProgramCache cache;
     Replay replay;
+    ViewIds view_ids;
     sonar::Vector<uint64_t> forgets; // the owners the next task forgets, in the order queued
     sonar::Vector<uint64_t> snaps;   // the owners the next task's frame snaps, in the order queued
     bool snap_all = false;           // the next task's frame snaps everything
@@ -88,7 +99,7 @@ sl_emu64* sl_emu64_create(const sl_emu64_desc* desc) {
     sl_emu64* emu = sonar::mem_new<sl_emu64>(flags);
     if (!emu)
         return nullptr;
-    if (!emu->textures.textures || !emu->materials.materials) {
+    if (!emu->textures.textures || !emu->materials.materials || !emu->view_ids.ids) {
         sonar::mem_delete(emu);
         return nullptr;
     }
@@ -145,7 +156,7 @@ void sl_emu64_task(sl_emu64* emu, sl_frame* frame, const sl_emu64_gfx* gfx) {
     emu->cache.begin_task();
 
     // emu64_taskstart.
-    Recorder recorder(frame, emu->textures.textures);
+    Recorder recorder(frame, emu->textures.textures, emu->view_ids.ids);
     recorder.set_widening(sl_render_get_widening());
     recorder.set_memory(emu->memory, emu->memory_user);
     if (emu->clears)

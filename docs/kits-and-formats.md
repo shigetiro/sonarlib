@@ -617,7 +617,7 @@ port's importer and tools use them as kits and seam files do.
 
 | Format | Target | Headers | What it reads |
 |---|---|---|---|
-| GX | `sonar::fmt_gx` | `sonar/fmt/gx/texture.h`, `display_list.h`, `mesh.h`, `material.h`, `copy.h`, `texture_cache.h` | GX's textures, display lists, register state, materials and copies |
+| GX | `sonar::fmt_gx` | `sonar/fmt/gx/texture.h`, `display_list.h`, `mesh.h`, `material.h`, `copy.h`, `texture_cache.h`, `projection.h` | GX's textures, display lists, register state, materials, copies and projections |
 | Disc | `sonar::fmt_disc` | `sonar/fmt/disc/disc.h` | GameCube disc images |
 | Card | `sonar::fmt_card` | `sonar/fmt/card/card.h` | Memory card images and their files |
 | PRS | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` | Sega's LZ compression |

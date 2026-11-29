@@ -227,9 +227,14 @@ bool ordinal_id(bool owned, uint64_t owner, uint64_t ordinal, uint64_t end, uint
 
 bool operator==(const JointKey& a, const JointKey& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
-Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures) : frame_(frame), textures_(textures) {
+Recorder::Recorder(sl_frame* frame, sl_emu64_textures* textures, sl_view_ids* view_ids)
+    : frame_(frame), textures_(textures), own_view_ids_(view_ids ? nullptr : sl_view_ids_create()),
+      view_ids_(view_ids ? view_ids : own_view_ids_) {
+    sl_view_ids_begin(view_ids_, view_owner);
     (void)scopes_.emplace_back(); // the frame's; without it, every event is dropped
 }
+
+Recorder::~Recorder() { sl_view_ids_destroy(own_view_ids_); }
 
 void Recorder::set_widening(float widening) { widening_ = widening > 1.0f ? widening : 1.0f; }
 
@@ -326,28 +331,18 @@ bool Recorder::append_view(const sl_mat34& camera, const float (&p)[4][4], uint8
     return add_view(d, view_scene_ ? ViewClass::scene : ViewClass::other, view_);
 }
 
-// Adds a view with its id (emu64.h): its kind's, the class, the target, whether its projection is orthographic,
-// SL_VIEW_2D and the anchor, under the kit's owner, and its order among the task's views of that kind. So a view the
-// game adds or drops moves no view of another kind to its place. Past max_view_kinds kinds a view has none, and core
-// pairs it by its place. False, counted in views_over, when core refuses it, which takes no place in the order.
+// Adds a view with its id (emu64.h), by core's sl_view_ids: its kind's, the class as the tag, the target, whether its
+// projection is orthographic, SL_VIEW_2D and the anchor, under the kit's owner, and its order among the task's views
+// of that kind. So a view the game adds or drops moves no view of another kind to its place. Past sl_view_ids' kinds a
+// view has none, and core pairs it by its place. False, counted in views_over, when core refuses it: the frame is
+// full, and refuses every later view too.
 bool Recorder::add_view(sl_view_desc& d, ViewClass c, sl_view& out) {
-    const sl_mat44& p = d.camera.projection;
-    const bool orthographic = p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f;
-    const uint32_t key = static_cast<uint32_t>(c) | (orthographic ? 4u : 0u) | ((d.flags & SL_VIEW_2D) ? 8u : 0u) |
-                         (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8 | (d.target & 0xFFu) << 16;
-    uint32_t k = 0;
-    while (k < view_kind_count_ && view_kinds_[k].key != key)
-        ++k;
-    if (k == view_kind_count_ && k < max_view_kinds)
-        view_kinds_[view_kind_count_++] = ViewKind{key, 0};
-    d.id = k < view_kind_count_ ? sl_id_make(view_owner + key, view_kinds_[k].count) : 0;
+    d.id = sl_view_ids_next(view_ids_, &d, static_cast<uint32_t>(c));
     out = sl_frame_view(frame_, &d);
     if (out.id == 0) {
         ++counts_.views_over;
         return false;
     }
-    if (k < view_kind_count_)
-        ++view_kinds_[k].count;
     return true;
 }
 

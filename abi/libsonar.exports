@@ -237,6 +237,7 @@ sl_import_source_find
 sl_import_source_read
 sl_import_verify
 sl_import_write
+sl_import_write_entry
 sl_init_versioned
 sl_input_begin_retrace
 sl_input_begin_tick

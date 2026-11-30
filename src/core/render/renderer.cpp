@@ -39,7 +39,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            mesh_particles.resize(caps.frame_meshes) &&
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
            light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms) &&
-           labels.resize(caps.draws);
+           labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -48,6 +48,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
     owner_snap_count = 0;
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
+    morph_weight_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
@@ -131,6 +132,34 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     case SL_INDEX_U32: return desc.index_count > 0 && (!desc.indices || valid_indices(desc));
     }
     return false;
+}
+
+// A valid mesh's morph targets: at most SL_MESH_MAX_MORPH_TARGETS, with position deltas, and normal deltas only
+// where it has a FLOAT3 normal; a FLOAT3 position at a multiple of 4 bytes in a stride of such, as the GPU sink
+// reads it in words; known flags; every delta finite. None is valid.
+bool valid_morph(const sl_mesh_desc& desc) {
+    if (desc.morph_target_count == 0)
+        return desc.morph_flags == 0;
+    if (desc.morph_target_count > SL_MESH_MAX_MORPH_TARGETS || !desc.morph_positions ||
+        (desc.morph_flags & ~uint32_t{SL_MESH_MORPH_NORMALIZE}) != 0)
+        return false;
+    // The targets of a mesh with terms move its terms, whose positions and normals are their own; else they move the
+    // vertices' FLOAT3 position and normal, which morph.comp reads as words.
+    const auto float3 = [&desc](sl_vertex_semantic semantic) {
+        const sl_vertex_attribute* a = mesh_attribute(desc.attributes, desc.attribute_count, semantic);
+        return a && a->format == SL_VERTEX_FLOAT3 && a->offset % 4 == 0;
+    };
+    if (!desc.term_starts && (desc.vertex_stride % 4 != 0 || !float3(SL_VERTEX_POSITION) ||
+                              (desc.morph_normals && !float3(SL_VERTEX_NORMAL))))
+        return false;
+    const uint64_t count =
+        uint64_t{desc.morph_target_count} * (desc.term_starts ? desc.term_count : desc.vertex_count) * 3;
+    if (count > UINT32_MAX / sizeof(float))
+        return false;
+    for (uint64_t i = 0; i < count; ++i)
+        if (!std::isfinite(desc.morph_positions[i]) || (desc.morph_normals && !std::isfinite(desc.morph_normals[i])))
+            return false;
+    return true;
 }
 
 // A combiner unit: inputs below 16 (color) or 8 (alpha), an operation GX names, and a comparison without bias or
@@ -314,8 +343,18 @@ bool zero_or_of_frame(const Frame& f, uint32_t id, uint32_t count) {
     return id == 0 || frame_number(f, id, count) != 0;
 }
 
-// Whether sl_frame_draw takes a draw's texture bindings, texture matrices and lights in frame f. Its view and
-// transforms are checked apart.
+// Whether a draw's or an instance's morph weights are taken: at most SL_MESH_MAX_MORPH_TARGETS, each finite.
+bool valid_weights(const float* weights, uint32_t count) {
+    if (count > SL_MESH_MAX_MORPH_TARGETS || (count && !weights))
+        return false;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!std::isfinite(weights[i]))
+            return false;
+    return true;
+}
+
+// Whether sl_frame_draw takes a draw's texture bindings, texture matrices, lights and morph weights in frame f. Its
+// view and transforms are checked apart.
 bool valid_references(const Frame& f, const sl_draw_desc& desc) {
     bool valid = (desc.texture_count == 0 || desc.textures) && desc.texture_count <= SL_DRAW_MAX_TEXTURES &&
                  (desc.texture_xform_count == 0 || desc.texture_xforms) &&
@@ -327,7 +366,7 @@ bool valid_references(const Frame& f, const sl_draw_desc& desc) {
     // As is a light's: it adds nothing.
     for (uint32_t i = 0; valid && i < desc.light_count; ++i)
         valid = zero_or_of_frame(f, desc.lights[i].id, f.light_count);
-    return valid;
+    return valid && valid_weights(desc.morph_weights, desc.morph_weight_count);
 }
 
 // Whether an instance leaves section s out.
@@ -351,6 +390,8 @@ sl_draw_desc section_draw(const Model& model, uint32_t s, const sl_instance_desc
     d.texture_count = section.texture_count;
     d.combiner_params = section.combiner_params;
     d.anchor = desc.anchor;
+    d.morph_weights = desc.morph_weights;
+    d.morph_weight_count = desc.morph_weight_count;
     if (desc.cls != SL_DRAW_CLASS_UNKNOWN)
         d.cls = desc.cls;
     d.flags |= desc.flags;
@@ -421,7 +462,10 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
            (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0) &&
            (!a.texture_xform_count ||
             std::memcmp(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count) == 0) &&
-           (!a.light_count || std::memcmp(a.lights, b.lights, sizeof(sl_light) * a.light_count) == 0);
+           (!a.light_count || std::memcmp(a.lights, b.lights, sizeof(sl_light) * a.light_count) == 0) &&
+           a.morph_weight_count == b.morph_weight_count &&
+           (!a.morph_weight_count ||
+            std::memcmp(a.morph_weights, b.morph_weights, sizeof(float) * a.morph_weight_count) == 0);
 }
 
 uint64_t state_hash(const sl_draw_desc& d) {
@@ -435,6 +479,9 @@ uint64_t state_hash(const sl_draw_desc& d) {
         h = sl_hash_xxh3(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
     if (d.light_count)
         h = sl_hash_xxh3(d.lights, sizeof(sl_light) * d.light_count, h);
+    // A draw without weights hashes as before they were.
+    if (d.morph_weight_count)
+        h = sl_hash_xxh3(d.morph_weights, sizeof(float) * d.morph_weight_count, h ^ d.morph_weight_count);
     return h;
 }
 
@@ -627,6 +674,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     caps_.lights = std::min(or_default(desc.max_lights, 256), handle_index_mask);
     caps_.light_refs = or_default(desc.max_light_refs,
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
+    caps_.morph_weights = or_default(desc.max_morph_weights, 4096);
     snap_distance_ = desc.snap_distance;
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
@@ -713,7 +761,7 @@ void Renderer::shutdown() {
 // ---- Resources ------------------------------------------------------------------------------------------------
 
 sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
-    if (!valid_mesh(desc))
+    if (!valid_mesh(desc) || !valid_morph(desc))
         return {0};
     collect();
     // For captures and the scene's classes, the vertices then the indices, zero where they are NULL, as the GPU sink
@@ -741,6 +789,18 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
         if (desc.term_count)
             std::memcpy(terms.data(), desc.terms, sizeof(sl_mesh_term) * desc.term_count);
     }
+    // And its morph targets' deltas, a vertex's or with terms a term's: the positions', then the normals' or none.
+    const uint32_t targets = desc.morph_target_count;
+    const float* morph_normals = targets ? desc.morph_normals : nullptr;
+    Vector<float> morph;
+    if (targets && (capture_frames_ || classes_wanted())) {
+        const size_t deltas = size_t{targets} * (desc.term_starts ? desc.term_count : desc.vertex_count) * 3;
+        if (!morph.resize(morph_normals ? 2 * deltas : deltas))
+            return {0};
+        std::memcpy(morph.data(), desc.morph_positions, deltas * sizeof(float));
+        if (morph_normals)
+            std::memcpy(morph.data() + deltas, morph_normals, deltas * sizeof(float));
+    }
     const uint32_t id = resources_.meshes.create();
     if (!id)
         return {0};
@@ -758,11 +818,16 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     copy_name(m.name, desc.debug_name);
+    m.morph_target_count = targets;
+    m.morph_flags = targets ? desc.morph_flags : 0;
+    m.morph_normals = morph_normals != nullptr;
+    m.morph = std::move(morph);
     if (!highest_joint(desc, m.highest_joint, m.element_joints)) {
         (void)resources_.meshes.destroy(id);
         return {0};
     }
-    sink_->mesh_created(id, m, desc.vertices, desc.indices, desc.term_starts, desc.term_count ? desc.terms : nullptr);
+    sink_->mesh_created(id, m, desc.vertices, desc.indices, desc.term_starts, desc.term_count ? desc.terms : nullptr,
+                        targets ? desc.morph_positions : nullptr, morph_normals);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }
@@ -1162,11 +1227,12 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
     const uint64_t ref_count = uint64_t{desc.xform_count} + desc.texture_xform_count;
     if (frame->draw_count == caps_.draws || ref_count > caps_.xform_refs - frame->ref_count ||
         desc.texture_count > caps_.texture_refs - frame->texture_ref_count ||
-        desc.light_count > caps_.light_refs - frame->light_ref_count) {
+        desc.light_count > caps_.light_refs - frame->light_ref_count ||
+        desc.morph_weight_count > caps_.morph_weights - frame->morph_weight_count) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
-    store_draw(frame, view, desc, nullptr, {});
+    store_draw(frame, view, desc, nullptr, {}, false);
     return SL_OK;
 }
 
@@ -1178,6 +1244,7 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
                  desc.joint_count == model->joint_count && desc.joints;
     for (uint32_t i = 0; valid && i < desc.joint_count; ++i)
         valid = frame_number(*frame, desc.joints[i].id, frame->xform_count) != 0;
+    valid = valid && valid_weights(desc.morph_weights, desc.morph_weight_count);
     // Each section's draw is checked as sl_frame_draw checks one, and what they take of the frame is added up, so
     // the instance is recorded whole or not at all.
     const uint32_t section_count = valid ? static_cast<uint32_t>(model->sections.size()) : 0;
@@ -1198,9 +1265,19 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     }
     if (draws > caps_.draws - frame->draw_count || refs > caps_.xform_refs - frame->ref_count ||
         textures > caps_.texture_refs - frame->texture_ref_count ||
-        lights > caps_.light_refs - frame->light_ref_count) {
+        lights > caps_.light_refs - frame->light_ref_count ||
+        (draws && desc.morph_weight_count > caps_.morph_weights - frame->morph_weight_count)) {
         count_overflow();
         return SL_ERROR_BUSY;
+    }
+    // The weights, once for all its draws.
+    sl_instance_desc stored = desc;
+    stored.morph_weights = nullptr;
+    if (draws && desc.morph_weight_count) {
+        stored.morph_weights = frame->morph_weights.data() + frame->morph_weight_count;
+        std::memcpy(frame->morph_weights.data() + frame->morph_weight_count, desc.morph_weights,
+                    sizeof(float) * desc.morph_weight_count);
+        frame->morph_weight_count += desc.morph_weight_count;
     }
     uint64_t id = desc.id;
     if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
@@ -1213,15 +1290,16 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
             continue;
         // A section drawn from its own mesh names the joints of its range; one an instance gives a mesh, that mesh's.
         const bool own_mesh = !desc.sections || desc.sections[s].mesh.id == 0;
-        store_draw(frame, view, section_draw(*model, s, desc), model->sections[s].joints,
-                   {id, desc.model.id, s, instance, own_mesh ? model->highest_joints[s] : DrawInstance::mesh_joints});
+        store_draw(frame, view, section_draw(*model, s, stored), model->sections[s].joints,
+                   {id, desc.model.id, s, instance, own_mesh ? model->highest_joints[s] : DrawInstance::mesh_joints},
+                   true);
         ++frame->instance_draws;
     }
     return SL_OK;
 }
 
 void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, const uint32_t* joint_map,
-                          const DrawInstance& from) {
+                          const DrawInstance& from, bool weights_stored) {
     sl_xform* refs = frame->refs.data() + frame->ref_count;
     if (joint_map) {
         for (uint32_t n = 0; n < desc.xform_count; ++n)
@@ -1249,6 +1327,13 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
         params = &frame->combiner_params[frame->draw_count];
         *params = *desc.combiner_params;
     }
+    const float* weights = desc.morph_weights;
+    if (desc.morph_weight_count && !weights_stored) {
+        float* to = frame->morph_weights.data() + frame->morph_weight_count;
+        std::memcpy(to, desc.morph_weights, sizeof(float) * desc.morph_weight_count);
+        frame->morph_weight_count += desc.morph_weight_count;
+        weights = to;
+    }
     frame->draw_instances[frame->draw_count] = from;
     frame->labels[frame->draw_count] = frame->label;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
@@ -1259,6 +1344,7 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     d.desc.combiner_params = params;
     d.desc.texture_xforms = desc.texture_xform_count ? texture_refs : nullptr;
     d.desc.lights = desc.light_count ? lights : nullptr;
+    d.desc.morph_weights = desc.morph_weight_count ? weights : nullptr;
 }
 
 sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
@@ -1284,7 +1370,9 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
     if (!recording(frame))
         return {0};
-    bool valid = valid_mesh(desc) && desc.vertices && (!desc.index_count || desc.indices) && !desc.term_starts;
+    // A frame mesh has no terms and no morph targets.
+    bool valid = valid_mesh(desc) && desc.vertices && (!desc.index_count || desc.indices) && !desc.term_starts &&
+                 desc.morph_target_count == 0 && desc.morph_flags == 0;
     for (uint32_t a = 0; valid && a < desc.attribute_count; ++a)
         valid = desc.attributes[a].semantic != SL_VERTEX_JOINTS; // a frame mesh has no joints or terms
     if (!valid) {
@@ -1348,6 +1436,7 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
     m.vertices = vertices;
     m.indices = index_bytes ? indices : nullptr;
     m.debug_name = nullptr;
+    m.morph_positions = m.morph_normals = nullptr;
     frame->mesh_ids[i] = id;
     return {i + 1};
 }

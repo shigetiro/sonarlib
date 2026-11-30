@@ -100,6 +100,13 @@ struct Mesh {
     // them; empty otherwise.
     Vector<uint32_t> term_starts;
     Vector<sl_mesh_term> term_list;
+    // Its morph targets (sl_mesh_desc.morph_target_count), their flags, and whether they have normal deltas.
+    uint32_t morph_target_count = 0;
+    uint32_t morph_flags = 0;
+    bool morph_normals = false;
+    // As data is kept, its targets' deltas: morph_target_count * vertex_count position deltas of 3 floats, or
+    // morph_target_count * term_count with terms, then as many normal deltas where it has them; empty otherwise.
+    Vector<float> morph;
     // While classes are wanted, the shapes of the ranges drawn, by first then count.
     Vector<MeshShape> shapes;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
@@ -293,9 +300,11 @@ class RenderSink {
     // Game thread. Destroyed only once no frame the sink may still see refers to the resource. A mesh's data, when
     // not null, is read during the call only: vertex_count * vertex_stride bytes of vertices, and index_count
     // indices of index_format; with Mesh::terms, vertex_count + 1 term starts and term_count terms, the terms null
-    // when there are none.
+    // when there are none; with morph targets, morph_target_count * vertex_count position deltas of 3 floats, or
+    // morph_target_count * term_count with terms, and as many normal deltas or NULL.
     virtual void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
-                              const uint32_t* term_starts, const sl_mesh_term* terms) = 0;
+                              const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
+                              const float* morph_normals) = 0;
     virtual void mesh_destroyed(uint32_t id) = 0;
     virtual void material_created(uint32_t id, const Material& material) = 0;
     virtual void material_destroyed(uint32_t id) = 0;

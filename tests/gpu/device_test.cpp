@@ -83,8 +83,8 @@ TEST_CASE("gpu: device and caps") {
     CHECK(!caps.logic_ops);
     CHECK(!caps.geometry_shaders);
     CHECK(caps.depth_clamp);
-    // SDL_GPU declares every renderer feature, the eight SL_RENDER_FEATURE_* bits.
-    CHECK_EQ(caps.render_features, 0xffu);
+    // SDL_GPU declares every renderer feature, the nine SL_RENDER_FEATURE_* bits.
+    CHECK_EQ(caps.render_features, 0x1ffu);
     CHECK(device->supports_format(gpu::Format::rgba8_unorm, gpu::TextureType::tex2d,
                                   gpu::texture_sampler | gpu::texture_color_target));
     close(device);

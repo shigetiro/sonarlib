@@ -26,7 +26,10 @@ int sl_test_ninja_c(void) {
                                 .matrix_count = 1,
                                 .drawn_nodes = drawn,
                                 .cls = SL_DRAW_CLASS_CHARACTER,
-                                .draw_flags = SL_DRAW_CASTS_SHADOWS};
+                                .draw_flags = SL_DRAW_CASTS_SHADOWS,
+                                .morph = NULL,
+                                .morph_weights = NULL,
+                                .morph_weight_count = 0};
     sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
     sl_view view = {0};
     sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc),
@@ -51,6 +54,11 @@ int sl_test_ninja_c(void) {
     const sl_ninja_binding* binding = NULL;
     sl_ninja_bindings_counts binding_counts = {SL_SIZE(sl_ninja_bindings_counts)};
     uint32_t first = 99;
+    const sl_ninja_model* keys[1] = {NULL};
+    sl_ninja_morph* morph = NULL;
+    sl_ninja_morph_desc morph_desc = {SL_SIZE(sl_ninja_morph_desc), .keys = keys, .key_count = 1,
+                                      .flags = SL_NINJA_MORPH_NORMALIZE, .moved_nodes = NULL};
+    sl_ninja_morph_counts morph_counts = {SL_SIZE(sl_ninja_morph_counts)};
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -77,6 +85,19 @@ int sl_test_ninja_c(void) {
         sl_ninja_model_release(model);
         return 7;
     }
+    /* A morph: none of a NULL base, and none with the render module stopped. */
+    keys[0] = model;
+    if (sl_ninja_morph_create(&morph_desc, &morph) != SL_ERROR_INVALID_ARGUMENT || morph ||
+        sl_ninja_morph_get_counts(NULL, &morph_counts) != SL_ERROR_INVALID_ARGUMENT) {
+        sl_ninja_model_release(model);
+        return 14;
+    }
+    morph_desc.base = model;
+    if (sl_ninja_morph_create(&morph_desc, &morph) != SL_ERROR_NOT_INITIALIZED || morph) {
+        sl_ninja_model_release(model);
+        return 15;
+    }
+    sl_ninja_morph_destroy(NULL);
     sl_ninja_ginja_state_default(&ginja.start);
     if (ginja.start.texture != -1 || ginja.start.depth_compare != SL_GX_LEQUAL || ginja.start.material[0] != 255 ||
         sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT ||

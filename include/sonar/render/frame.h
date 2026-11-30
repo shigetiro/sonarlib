@@ -343,6 +343,12 @@ typedef struct sl_draw_desc {
         n. A zero handle, or an entry past the count, adds nothing to a channel or to an emboss generator. Copied. */
     const sl_light* lights;
     uint32_t light_count; /**< at most SL_COMBINER_MAX_LIGHTS */
+    /** The mesh's morph targets' weights (sl_mesh_desc.morph_target_count), entry n target n's, each finite. A weight
+        past the mesh's targets, and every weight of a mesh without targets, is ignored; a target past the count is
+        weighed 0. The weights of this frame are drawn at each present between its tick and the next: they do not
+        blend between frames. Copied; NULL only with a count of 0. A desc of the size before this field gives none. */
+    const float* morph_weights;
+    uint32_t morph_weight_count; /**< at most SL_MESH_MAX_MORPH_TARGETS */
 } sl_draw_desc;
 
 /** Begins the frame to record, and returns it. NULL when the module is stopped or a frame is already being recorded. It
@@ -404,10 +410,11 @@ SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
     for a NULL desc, a frame that is not the one being recorded, NULL included, a view not of this frame, xform_count
     without xforms, a zero transform or one not of this frame, texture_count without textures or above
     SL_DRAW_MAX_TEXTURES, texture_xform_count without texture_xforms or above 2 * SL_COMBINER_MAX_TEXGENS, a texture
-    matrix not of this frame, light_count without lights or above SL_COMBINER_MAX_LIGHTS, or a light not of this frame;
-    each refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow, when the frame's draws,
-    transform, texture or light references are full. Meshes, materials, textures and ranges are checked by the sink at
-    submit. Game thread. */
+    matrix not of this frame, light_count without lights or above SL_COMBINER_MAX_LIGHTS, a light not of this frame,
+    or morph_weight_count without morph_weights, above SL_MESH_MAX_MORPH_TARGETS or with a weight not finite; each
+    refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow, when the frame's draws,
+    transform, texture, light references or morph weights are full. Meshes, materials, textures and ranges are
+    checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /** A model: meshes and sections made once, which each frame records instances of. sl_model_create makes it and
@@ -491,6 +498,10 @@ typedef struct sl_instance_desc {
         the size before this field, keeps the section's. */
     sl_draw_class cls;
     uint32_t flags; /**< SL_DRAW_* added to each of its draws' flags, to those of the section and instance section */
+    /** Each of its draws' morph weights, as sl_draw_desc.morph_weights, for the morph targets of its sections' meshes.
+        Copied once for all its draws; NULL only with a count of 0. A desc of the size before this field gives none. */
+    const float* morph_weights;
+    uint32_t morph_weight_count; /**< at most SL_MESH_MAX_MORPH_TARGETS */
 } sl_instance_desc;
 
 /** Adds an instance of a model in a view of this frame: one draw per section not skipped, in section order, each as
@@ -505,10 +516,10 @@ typedef struct sl_instance_desc {
    frame. sl_owner_forget and sl_owner_snap stop an owner's instances matching. SL_ERROR_NOT_INITIALIZED when the module
    is stopped. SL_ERROR_INVALID_ARGUMENT for a NULL desc, a frame that is not the one being recorded, NULL included, a
    view not of this frame, a zero, stale or released model, a joint_count other than the model's, NULL joints, a zero
-   joint or one not of this frame, and an instance section's texture, texture matrix or light counts or handles
-   sl_frame_draw refuses; each refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow and
-   recording nothing of it, when its draws do not fit in the frame's draws, transform, texture or light references. Game
-   thread. */
+   joint or one not of this frame, morph weights sl_frame_draw refuses, and an instance section's texture, texture
+   matrix or light counts or handles sl_frame_draw refuses; each refusal but a NULL desc counts as a problem.
+   SL_ERROR_BUSY, counted as an overflow and recording nothing of it, when its draws do not fit in the frame's draws,
+   transform, texture, light references or morph weights. Game thread. */
 SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc);
 
 /** Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing. The

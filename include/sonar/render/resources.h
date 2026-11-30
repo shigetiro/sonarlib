@@ -114,7 +114,18 @@ typedef struct sl_mesh_term {
     that joint's normal matrix, in place of the mesh's position and normal; and its binormal and tangent are the sum
     of each term's weight times them taken by its joint's normal matrix. A vertex without terms is at the origin of
     world space, and a mesh with terms is never given made normals (SL_LIGHTING_MADE_NORMALS). Terms let each joint
-    take its own position and normal, and a vertex sum any number of joints. */
+    take its own position and normal, and a vertex sum any number of joints.
+
+    A mesh may have morph targets: per target, a position delta for each vertex, or for each term of a mesh with terms,
+    and, optionally, a normal delta. A draw of it (sl_draw_desc.morph_weights, sl_instance_desc.morph_weights) gives
+    each target a weight, and each vertex, or term, is then drawn from its position plus the sum, target by target, of
+    its weight times its delta, and so its normal, before its joints take it to world space. With
+    SL_MESH_MORPH_NORMALIZE, a normal so summed whose length is not 0 is scaled to length 1 where a target of nonzero
+    weight has a nonzero normal delta for its vertex or term; any other keeps its normal as given. Without terms, morph
+    targets need a FLOAT3 position at an offset and a stride that are multiples of 4, triangles, lines or points, and,
+    with normal deltas, a FLOAT3 normal at a multiple of 4: else the desc is invalid. A frame mesh (sl_frame_mesh) has
+    none. A renderer without SL_RENDER_FEATURE_MORPH draws a mesh's vertices and terms as given, whatever the
+    weights. */
 typedef struct sl_mesh_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_mesh_desc); /**< in C: SL_SIZE(sl_mesh_desc) */
     uint32_t vertex_count;                           /**< at least 1 */
@@ -132,7 +143,22 @@ typedef struct sl_mesh_desc {
     const uint32_t* term_starts;
     const sl_mesh_term* terms; /**< term_count terms, or NULL with none; read during sl_mesh_create alone */
     uint32_t term_count;       /**< 0 without term_starts */
+    /** Each target's position deltas, target by target: morph_target_count * vertex_count deltas of 3 floats, or
+        morph_target_count * term_count with terms, each finite, added to the vertex's or term's position by the
+        target's weight; NULL only with no targets. Copied. A desc of the size before this field has no targets. */
+    const float* morph_positions;
+    /** The same for the normal, or NULL: the normal is not morphed. Copied. */
+    const float* morph_normals;
+    uint32_t morph_target_count; /**< 0 to SL_MESH_MAX_MORPH_TARGETS */
+    uint32_t morph_flags;        /**< SL_MESH_MORPH_*; 0 with no targets */
 } sl_mesh_desc;
+
+/** Most morph targets one mesh has, and so most weights a draw gives. */
+#define SL_MESH_MAX_MORPH_TARGETS 64
+
+/** sl_mesh_desc.morph_flags: a normal that a target of nonzero weight moves, whose length is not 0, is scaled to
+    length 1. */
+#define SL_MESH_MORPH_NORMALIZE 0x1u
 
 /** How a fragment's color c meets the target's d: OPAQUE replaces it, ALPHA gives c * c.a + d * (1 - c.a), ADD
     c * c.a + d, MULTIPLY c * d, and CUSTOM the material's blend_equation. */

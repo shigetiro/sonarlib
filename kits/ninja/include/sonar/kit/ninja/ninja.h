@@ -484,6 +484,75 @@ SL_API sl_result sl_ninja_model_get_counts(const sl_ninja_model* model, sl_ninja
 SL_API uint32_t sl_ninja_pose(const sl_ninja_model* model, const sl_ninja_node* nodes, const sl_mat34* root,
                               sl_mat34* out, uint32_t capacity);
 
+/* ---- Morphs ----------------------------------------------------------------------------------------------------- */
+
+/** A compiled chunk model's shapes as morph targets: the base model and keys of the same tree, each key a target a
+    draw weighs (sl_ninja_chunk_desc.morph_weights), as a game that writes a weighted sum of models' vertex records
+    into a model's own draws it. */
+typedef struct sl_ninja_morph sl_ninja_morph;
+
+/** sl_ninja_morph_desc.flags: a normal that a key of nonzero weight turns is made unit length again where it is not
+    0, as a blend that normalizes the records it sums leaves it (SL_MESH_MORPH_NORMALIZE): a write's in a CPU section,
+    a part's in the core meshes. Any other normal is drawn as compiled. */
+#define SL_NINJA_MORPH_NORMALIZE 0x1u
+
+/** What a morph is made of. */
+typedef struct sl_ninja_morph_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_morph_desc); /**< in C: SL_SIZE(sl_ninja_morph_desc) */
+    /** A chunk compile's model, which the morph draws in place of: it outlives the morph. */
+    const sl_ninja_model* base;
+    /** The keys, chunk compiles of trees of the base's nodes: key n is target n, read only by the create. Their nodes
+        pair with the base's in the walk's order, node i with node i, as a blend pairs tables of the trees' nodes; a
+        node past the other tree's last pairs with none. */
+    const sl_ninja_model* const* keys;
+    uint32_t key_count; /**< 1 to SL_MESH_MAX_MORPH_TARGETS */
+    uint32_t flags;     /**< SL_NINJA_MORPH_* */
+    /** The nodes whose writes the keys move, a bit a node in the base's node order (sl_ninja_model_nodes), node n's
+        bit n % 32 of word n / 32; NULL for every node. Any other node's writes draw as the base's, as a blend that
+        writes some nodes alone leaves the rest. */
+    const uint32_t* moved_nodes;
+} sl_ninja_morph_desc;
+
+/** What a morph moves, and where it draws otherwise than a draw of a key's compile would. */
+typedef struct sl_ninja_morph_counts {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_morph_counts); /**< in C: SL_SIZE(sl_ninja_morph_counts) */
+    uint32_t keys;                                            /**< the targets */
+    uint32_t vertices;                                        /**< vertices of the base's core meshes a key moves */
+    uint32_t cpu_vertices; /**< vertices of the base's CPU sections, which each draw sums from the moved writes */
+    /** Key nodes whose writes do not match the base's node's, in number, record type, slot, weighting or matrix
+        layout, summed over the keys, a node that writes and pairs with none among them: their writes do not move the
+        base's. */
+    uint32_t unmatched_nodes;
+    /** Vertices of the base's core meshes with a part a key's moves cannot follow: a node's writes whose weights add
+        up to 0, which the compile leaves out, though a key moves one; or several writes of one node in one part whose
+        normals a key turns under SL_NINJA_MORPH_NORMALIZE, made unit length as their sum rather than each. Each is
+        moved by its parts' moves, near what the key's own writes draw. */
+    uint32_t spread_vertices;
+    /** Weighted writes whose weight in a key differs from the base's, summed over the keys: each is drawn at the
+        base's weight. */
+    uint32_t weight_changes;
+} sl_ninja_morph_counts;
+
+/** Makes a morph of desc's base and keys into *out: for each key, the move of each of the base's writes, of the
+    nodes desc.moved_nodes names, that the key's node writes alike (the same number of writes, each of the same record
+    type, slot, weighting and layout), the key's position and normal less the base's; and from them, the move of each
+    part of each vertex of the base's core meshes (sl_ninja_compile_chunk), a node's writes summed as one part by their
+    weighted mean move: core meshes and a model of the base's sections with a morph target per key. A draw of
+    the morph at weights w (sl_ninja_chunk_desc.morph) draws the base with each write at its position plus the sum of
+    w[n] times key n's move, and so its normal; weights that add up to 1 draw the weighted sum of the keys' writes. The
+    CPU sections sum the moved writes each draw. The morph reads nothing of the keys after the create.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL desc or out, a desc of a size the kit does not know, a NULL or Ginja
+    base or key, a key_count of 0 or above SL_MESH_MAX_MORPH_TARGETS, or flags other than SL_NINJA_MORPH_*;
+    SL_ERROR_NOT_INITIALIZED when the render module is stopped or the base has no core model; SL_ERROR_OUT_OF_MEMORY.
+    *out is NULL on failure. Allocates. Game thread: it creates core resources. */
+SL_API sl_result sl_ninja_morph_create(const sl_ninja_morph_desc* desc, sl_ninja_morph** out);
+/** Releases a morph and its core resources. NULL is ignored. Game thread. */
+SL_API void sl_ninja_morph_destroy(sl_ninja_morph* morph);
+/** Writes the morph's counts into out. SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL morph or out, or an out of a size
+    the kit does not know. */
+SL_API sl_result sl_ninja_morph_get_counts(const sl_ninja_morph* morph, sl_ninja_morph_counts* out);
+
 /* ---- The chunk draw --------------------------------------------------------------------------------------------- */
 
 /** What draws compiled chunk and Ginja models into core's frames: a material cache, and what a draw reuses. One per
@@ -614,6 +683,14 @@ typedef struct sl_ninja_chunk_desc {
     sl_draw_class cls;
     /** SL_DRAW_* added to each of the instance's draws (sl_instance_desc.flags), as sl_frame_draw takes a draw's. */
     uint32_t draw_flags;
+    /** A morph of the model (sl_ninja_morph_create, its base the model) drawn at morph_weights: weight n key n's. NULL:
+        the model as compiled, as a desc of the size before this field. A renderer without SL_RENDER_FEATURE_MORPH
+        draws the core meshes' vertices unmoved; the CPU sections, which the draw sums itself, move on every renderer,
+        as frame captures move the core meshes'. */
+    const sl_ninja_morph* morph;
+    /** The keys' weights, each finite; a key past the count weighs 0. NULL only with a count of 0. */
+    const float* morph_weights;
+    uint32_t morph_weight_count; /**< at most the morph's keys; 0 without a morph */
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -640,16 +717,18 @@ typedef struct sl_ninja_chunk_result {
     the view joint's the view's inverse; each section's lighting, combiner, blend, depth and alpha test as the strips'
     flags, the chunks before them and the desc set them, through a material the draw keeps; the sections the pass
     leaves out skipped, and those of the nodes drawn_nodes leaves out; each section the CPU sums made a frame mesh in
-    eye space from the matrices; and the instance's class and flags desc.cls and draw_flags. The draw has been tested
-    on models built to the console's layout, not on a game's.
+    eye space from the matrices; and the instance's class and flags desc.cls and draw_flags. With desc.morph, the
+    instance is of the morph's core model at desc.morph_weights, and the CPU sections sum the writes moved by them.
+    The draw has been tested on models built to the console's layout, not on a game's.
 
     A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
 
     SL_OK, with result written when it is not NULL; SL_ERROR_INVALID_ARGUMENT for a NULL draw, frame, model or desc, a
     desc or result of a size the kit does not know, matrix_count other than the model's nodes, NULL matrices, NULL
     lights with a light_count, more than 8 lights, textures NULL with a count, a pass, flags or ginja_flags bit the kit
-    does not know, a cull past SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, or a view with no
-    inverse; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
+    does not know, a cull past SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a view with no
+    inverse, a morph of another base, morph weights without a morph, NULL with a count, past the morph's keys or not
+    finite; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
     compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's transforms or frame
     meshes; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,

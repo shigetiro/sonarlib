@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the render headers, render.h and render_capture.h, are valid C, and a C caller can record,
-   submit and present a frame and cache materials. */
+   submit and present a frame, cache materials and draw a mesh's morph targets by weights. */
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/dev/render_capture.h>
@@ -161,6 +161,26 @@ int sl_test_render_c(void) {
          resolved.draws[0].desc.cls == SL_DRAW_CLASS_CHARACTER &&
          (resolved.draws[0].desc.flags & SL_DRAW_CASTS_SHADOWS) != 0;
     sl_model_release(model);
+    /* The triangle with one morph target, lifting each vertex by 1 in y, drawn at a weight of a half: the null sink
+       draws no morphs, and the weights are copied with the draw. */
+    const float lift[9] = {0, 1, 0, 0, 1, 0, 0, 1, 0};
+    sl_mesh_desc morph_desc = mesh_desc;
+    morph_desc.morph_positions = lift;
+    morph_desc.morph_target_count = 1;
+    sl_mesh morph = sl_mesh_create(&morph_desc);
+    float half = 0.5f;
+    sl_draw_desc morphed = {SL_SIZE(sl_draw_desc), .mesh = morph,          .material = material,
+                            .color = {1, 1, 1, 1}, .morph_weights = &half, .morph_weight_count = 1};
+    frame = sl_frame_begin();
+    view = sl_frame_view(frame, &model_view);
+    ok = ok && morph.id != 0 && (sl_render_get_features() & SL_RENDER_FEATURE_MORPH) == 0 && frame &&
+         sl_frame_draw(frame, view, &morphed) == SL_OK && sl_frame_submit(frame) == SL_OK;
+    half = 2.0f;
+    sl_render_get_stats(&stats);
+    ok = ok && stats.problems == 4 && sl_render_present_resolved(1.0f, &resolved) == SL_OK &&
+         resolved.draw_count == 1 && resolved.draws[0].desc.morph_weight_count == 1 &&
+         resolved.draws[0].desc.morph_weights && resolved.draws[0].desc.morph_weights[0] == 0.5f;
+    sl_mesh_release(morph);
     /* The effects: the null sink draws none, and a tuning is refused out of range first. */
     sl_effects_tuning tuning = {SL_SIZE(sl_effects_tuning), .bloom_threshold = 0.7f, .occlusion_radius = 0.5f};
     ok = ok && sl_render_set_bloom((sl_bloom)77) == SL_ERROR_INVALID_ARGUMENT &&

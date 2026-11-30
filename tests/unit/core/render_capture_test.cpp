@@ -575,6 +575,174 @@ TEST_CASE("a draw with terms captures each vertex as the sum of its terms, each 
     }
 }
 
+TEST_CASE("a draw's morph weights move each term of a mesh with terms before the terms are summed") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The view, joints and terms of the case above, and one target: it moves terms 0 to 2 by (2, 0, 0) and turns
+    // term 1's normal by (0, 0, 2), at weight 0.5, with SL_MESH_MORPH_NORMALIZE:
+    //   v0: 0.5 of joint 0 at (2, 0, 0), normal (0, 0, 1), and 0.5 of joint 1 at (3, 0, 0), normal (1, 0, 1) at unit
+    //       length: 0.5 (6, 0, 0) + 0.5 (0, 3, 0) = (3, 1.5, 0); its normal 0.5 (0, 0, 1) + 0.5 (0, 0.7071, 0.7071)
+    //   v1: 1 of joint 1 at (1, 1, 0), and -0.25 of joint 0 at the origin, unmoved: (-1, 1, 0) - (1, 0, 0) = (-2, 1,
+    //   0);
+    //       its normal 0.75 (0, 0, 1), as no target turns it
+    //   v2, no terms: the origin, and no normal
+    sl_view_desc vd{};
+    vd.camera.view = Mat34(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -8);
+    vd.camera.projection = Mat44(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0);
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    struct Vertex {
+        float position[3];
+        float normal[3];
+    };
+    const Vertex vertices[3] = {
+        {{100, 100, 100}, {1, 0, 0}}, {{100, 100, 100}, {1, 0, 0}}, {{100, 100, 100}, {1, 0, 0}}};
+    const sl_vertex_attribute attributes[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    const uint32_t starts[4] = {0, 2, 5, 5};
+    const sl_mesh_term terms[5] = {{0, 0.5f, {1, 0, 0}, {0, 0, 1}},
+                                   {1, 0.5f, {2, 0, 0}, {1, 0, 0}},
+                                   {1, 1.0f, {0, 1, 0}, {0, 0, 1}},
+                                   {7, 0.0f, {9, 9, 9}, {9, 9, 9}},
+                                   {0, -0.25f, {0, 0, 0}, {0, 0, 1}}};
+    const float positions[5 * 3] = {2, 0, 0, 2, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0};
+    const float normals[5 * 3] = {0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    sl_mesh_desc md{};
+    md.vertex_count = 3;
+    md.vertex_stride = sizeof(Vertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.vertices = vertices;
+    md.term_starts = starts;
+    md.terms = terms;
+    md.term_count = 5;
+    md.morph_positions = positions;
+    md.morph_normals = normals;
+    md.morph_target_count = 1;
+    md.morph_flags = SL_MESH_MORPH_NORMALIZE;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    const sl_material material = plain_material();
+    REQUIRE(material.id != 0);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 joint0(1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0), joint1(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0);
+    const sl_xform joints[2] = {sl_xform_set(f, 0, &joint0, 0), sl_xform_set(f, 0, &joint1, 0)};
+    const float weight = 0.5f;
+    sl_draw_desc d = draw_desc(mesh, material, joints);
+    d.xform_count = 2;
+    d.morph_weights = &weight;
+    d.morph_weight_count = 1;
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    const Capture a(sl_capture_take());
+    REQUIRE(a.get());
+    REQUIRE_EQ(a->triangle_count, 1u);
+    CHECK_EQ(a->skipped, 0u);
+    const sl_capture_triangle& t = a->triangles[0];
+    const float clip[3][4] = {{3, 1.5f, 1, 8}, {-2, 1, 1, 8}, {0, 0, 1, 8}};
+    const float half = std::sqrt(0.5f);
+    const float length = std::sqrt(0.5f * half * 0.5f * half + (0.5f + 0.5f * half) * (0.5f + 0.5f * half));
+    const float normal[3][3] = {{0, 0.5f * half / length, (0.5f + 0.5f * half) / length}, {0, 0, 1}, {0, 0, 0}};
+    for (uint32_t v = 0; v < 3; ++v) {
+        for (int k = 0; k < 4; ++k)
+            CHECK_NEAR(t.v[v].clip[k], clip[v][k], 1e-5f);
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(t.v[v].normal[k], normal[v][k], 1e-5f);
+    }
+}
+
+TEST_CASE("a draw's morph weights move its vertices' positions and normals as the GPU sink's morphs move them") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The triangle with normals (0, 0, 1), but v1's (0, 1.2, 1.6), not of length 1, and two targets: target 0 moves
+    // every vertex by (1, 0, 0) and v0's normal by (1, 0, 0); target 1 moves v1 by (0, 2, 0).
+    struct Vertex {
+        float position[3];
+        float normal[3];
+    };
+    const Vertex vertices[3] = {{{0, 0, 0}, {0, 0, 1}}, {{1, 0, 0}, {0, 1.2f, 1.6f}}, {{0, 1, 0}, {0, 0, 1}}};
+    const float positions[2 * 9] = {1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0};
+    const float normals[2 * 9] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const sl_vertex_attribute attributes[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    sl_mesh_desc md{};
+    md.vertex_count = 3;
+    md.vertex_stride = sizeof(Vertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.vertices = vertices;
+    const sl_mesh plain = sl_mesh_create(&md);
+    md.morph_positions = positions;
+    md.morph_normals = normals;
+    md.morph_target_count = 2;
+    md.morph_flags = SL_MESH_MORPH_NORMALIZE;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    REQUIRE(plain.id != 0);
+    const sl_material material = plain_material();
+    // A third weight, past the mesh's targets, is ignored.
+    const float weights[3] = {0.5f, 0.25f, 9.0f};
+    const auto capture = [&](sl_mesh drawn, uint32_t count) {
+        return capture_frame([&](sl_frame* f, sl_view view, sl_xform xf) {
+            sl_draw_desc d = draw_desc(drawn, material, &xf);
+            d.morph_weights = weights;
+            d.morph_weight_count = count;
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        });
+    };
+    const auto check = [](const sl_capture* c, const float (&clip)[3][3], const float (&normal)[3][3]) {
+        REQUIRE(c);
+        REQUIRE_EQ(c->triangle_count, 1u);
+        for (uint32_t v = 0; v < 3; ++v)
+            for (int k = 0; k < 3; ++k) {
+                CHECK_NEAR(c->triangles[0].v[v].clip[k], clip[v][k], 1e-6f);
+                CHECK_NEAR(c->triangles[0].v[v].normal[k], normal[v][k], 1e-6f);
+            }
+    };
+    const float length = std::sqrt(1.25f);
+    const float moved[3][3] = {{0.5f, 0, 0}, {1.5f, 0.5f, 0}, {0.5f, 1, 0}};
+    const float turned[3][3] = {{0.5f / length, 0, 1 / length}, {0, 0.6f, 0.8f}, {0, 0, 1}};
+    const float rest[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const float up[3][3] = {{0, 0, 1}, {0, 0.6f, 0.8f}, {0, 0, 1}};
+    {
+        const Capture a(capture(mesh, 3));
+        check(a.get(), moved, turned);
+    }
+    {
+        // Without weights, and a mesh without targets whatever the weights: the vertices as given.
+        const Capture b(capture(mesh, 0));
+        check(b.get(), rest, up);
+        const Capture c(capture(plain, 3));
+        check(c.get(), rest, up);
+    }
+    {
+        // The normal before the view's normalizing, as texture coordinates (its x and y): v0's, which target 0
+        // turns, at length 1; v1's, which no target turns, as given, though target 1 moves its position.
+        sl_combiner_desc by_normal = one_stage_combiner();
+        by_normal.texgen_count = 1;
+        by_normal.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_NORMAL, 0, 0, 0, 0};
+        const sl_material normal_material = combiner_material(by_normal);
+        REQUIRE(normal_material.id != 0);
+        const Capture d(capture_frame([&](sl_frame* f, sl_view view, sl_xform xf) {
+            sl_draw_desc dd = draw_desc(mesh, normal_material, &xf);
+            dd.morph_weights = weights;
+            dd.morph_weight_count = 2;
+            CHECK_EQ(sl_frame_draw(f, view, &dd), SL_OK);
+        }));
+        REQUIRE(d.get());
+        REQUIRE_EQ(d->triangle_count, 1u);
+        const sl_capture_triangle& t = d->triangles[0];
+        CHECK_EQ(t.v[0].texcoord[0][0], 0.5f / length);
+        CHECK_EQ(t.v[0].texcoord[0][1], 0.0f);
+        CHECK_EQ(t.v[1].texcoord[0][0], 0.0f);
+        CHECK_EQ(t.v[1].texcoord[0][1], 1.2f);
+        CHECK_EQ(t.v[2].texcoord[0][1], 0.0f);
+        sl_material_release(normal_material);
+    }
+}
+
 TEST_CASE("captures name their first difference by field, triangle, vertex and index") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

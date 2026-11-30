@@ -516,6 +516,19 @@ struct MeshMirror {
     // a storage buffer of weights shared with other meshes; null when it has none.
     gpu::Buffer* weights = nullptr;
     uint32_t first_weight = 0;
+    // Bytes into normals of its first vertex's made normal: a morphed draw's mirror, whose vertices start at 0 of their
+    // own buffer, finds its mesh's made normals at the mesh's base vertex; 0 for any other.
+    uint32_t normals_offset = 0;
+    // A retained mesh's morph targets (sl_mesh_desc.morph_target_count), where the sink morphs: a storage buffer of
+    // its vertices as given, or with terms its weights buffer's rows (mesh_terms), then each target's position
+    // deltas, then each target's normal deltas when it has them, as morph.comp reads them. Null when it has none, or
+    // they could not be copied and it draws as given.
+    gpu::Buffer* morph = nullptr;
+    uint32_t morph_targets = 0;
+    uint32_t morph_flags = 0;  // SL_MESH_MORPH_*
+    uint32_t vertex_count = 0; // a mesh with morph targets'
+    uint32_t term_count = 0;   // a mesh with morph targets and terms'
+    bool morph_normals = false;
     // Game thread: a retained mesh's shared buffers and its ranges' sizes in bytes, given back when it is destroyed.
     SharedBuffer* vertex_block = nullptr;
     SharedBuffer* index_block = nullptr;
@@ -1734,7 +1747,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
 
     void destroy() override { mem_delete(this); }
     void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
-                      const uint32_t* term_starts, const sl_mesh_term* terms) override;
+                      const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
+                      const float* morph_normals) override;
     void mesh_destroyed(uint32_t id) override;
     void material_created(uint32_t id, const Material& material) override;
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
@@ -2314,6 +2328,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return mesh.id <= s.count ? s.meshes[mesh.id - 1] : no_mesh_;
     }
     void mirror_frame_meshes(const Frame& frame);
+    // A draw's mesh: its morphed mirror when the frame morphs it (morph_frame), else mesh_mirror's.
+    const MeshMirror& draw_mirror(const Frame& frame, uint32_t draw) const {
+        const MorphSlot& s = morph_slots_[frame.slot];
+        if (s.count && s.draw_mirrors[draw])
+            return s.mirrors[s.draw_mirrors[draw] - 1];
+        return mesh_mirror(frame, frame.draws[draw].desc.mesh);
+    }
+    // Game thread: the frame's morphed draws, each mesh and weights once, at places in the slot's buffer. Nothing when
+    // the frame gives no weights.
+    void morph_frame(const Frame& frame);
+    // The frame's morphs into its slot's buffer, once a frame, before anything draws it. Main thread.
+    void run_morphs(gpu::CommandBuffer* cmd, const Frame& frame);
     // Preparation worker: a frame's copies, in one command buffer and copy pass begun by the first that has something
     // to copy, and submitted by prepare after the last.
     struct WorkerCopy {
@@ -2384,6 +2410,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // them, for the copy to its range of weights, zeros where weights is empty. Game thread.
     bool stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
                     uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights);
+    // Stages a mesh's vertices, or with terms its weights buffer's rows, then its morph targets' position deltas and
+    // normal deltas, three floats an element (a vertex, or a term), for the copy to its morph buffer. Game thread.
+    bool stage_morph(const MeshMirror& m, const void* data, uint32_t data_bytes, uint32_t elements,
+                     const float* positions, const float* normals);
     // A range of size bytes at a multiple of align in one of the pool's shared buffers, adding one when none has
     // room. Null when no buffer can be made. Game thread.
     SharedBuffer* place(PoolKind kind, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset);
@@ -3011,6 +3041,34 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
     };
     FrameMeshes frame_meshes_[frame_slots];
+    // A frame's morphed draws, by its slot (morph_frame): a mirror for each mesh and weights the frame draws, which
+    // its draws use in place of the mesh's, its vertices, or with terms its weights' rows, at a place of the slot's
+    // buffer that run_morphs fills once for the frame. Made at submit, so preparation sees them.
+    struct MorphRun {
+        gpu::Buffer* source = nullptr; // the mesh's morph buffer
+        uint32_t out_word = 0;         // its vertices' or rows' first word in data
+        uint32_t first_pair = 0;       // in pairs: (target, weight's bits)
+        uint32_t pair_count = 0;
+        // Its elements, vertices or terms, as MorphPush has them.
+        uint32_t element_count = 0, stride_words = 0, position_word = 0, normal_word = 0, flags = 0, normals_from = 0;
+        uint32_t head_words = 0;
+        const float* weights = nullptr; // the draw's, for telling a mesh's runs apart
+        uint32_t weight_count = 0;
+        uint32_t mesh = 0; // its handle id
+    };
+    struct MorphSlot {
+        Vector<MeshMirror> mirrors; // by run
+        Vector<MorphRun> runs;
+        Vector<uint32_t> pairs;        // two words a pair
+        Vector<uint32_t> draw_mirrors; // by draw: its run + 1, or 0 when it draws its mesh
+        uint32_t count = 0;            // runs; 0 when the frame morphs nothing
+        gpu::Buffer* data = nullptr;
+        uint32_t capacity = 0; // bytes
+        uint64_t serial = 0;   // the frame run into data; main thread
+    };
+    MorphSlot morph_slots_[frame_slots];
+    gpu::ComputePipeline* morph_pipeline_ = nullptr; // morph.comp; null where the sink does not morph
+    std::atomic<bool> morph_logged_{false};
     // The previous records of the particles of the pair presented last (sl_resolved_frame.previous_frame_meshes), at
     // the places their sets have in the current frame's slot buffer: copied at the pair's first present. Main thread.
     struct PreviousParticles {
@@ -3376,6 +3434,11 @@ GpuSink::~GpuSink() {
     }
     device_->release(blending_.pipeline);
     device_->release(blending_.rows_pipeline);
+    device_->release(morph_pipeline_);
+    for (MorphSlot& s : morph_slots_)
+        device_->release(s.data);
+    for (MeshMirror& m : meshes_)
+        device_->release(m.morph);
     device_->release(blending_.inputs);
     device_->release(blending_.inputs_transfer);
     for (gpu::Buffer* b : blending_.transforms)
@@ -3577,6 +3640,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (!ready)
             SL_WARN("render", "the GPU sink cannot blend on the GPU: the presenter blends on the CPU");
     }
+    // Morph targets at their weights, where the device runs compute (SL_RENDER_FEATURE_MORPH); elsewhere each mesh
+    // draws its vertices as given.
+    if (device_->caps().compute && (device_->caps().render_features & gpu::feature_morph) != 0) {
+        if (const sl_shader_blob_set* set = sl_shader_blob_library_find(&builtin_shaders, "morph.comp"))
+            morph_pipeline_ = gpu::create_compute_pipeline(*device_, *set);
+        if (!morph_pipeline_)
+            SL_WARN("render", "the GPU sink cannot morph: meshes with morph targets draw their vertices as given");
+    }
     special_ready_ =
         (device_->caps().shader_formats & gpu::shader_spirv) != 0 && specializations_.resize(specialization_slots_) &&
         special_index_.resize(size_t{2} * specialization_slots_) &&
@@ -3633,7 +3704,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 // ---- Resources (game thread) ------------------------------------------------------------------------------------
 
 void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
-                           const uint32_t* term_starts, const sl_mesh_term* terms) {
+                           const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
+                           const float* morph_normals) {
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
@@ -3714,6 +3786,33 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     }
     if (made.normals)
         normals_made_.fetch_add(1, std::memory_order_relaxed);
+    // Its morph targets, where the sink morphs: its vertices, or with terms its weights' rows, and their deltas in a
+    // buffer of their own, which the frames that give it weights morph from. Without them it draws as given.
+    const bool termed = made.layout.weights == key_terms;
+    if (mesh.morph_target_count && morph_positions && (features_ & SL_RENDER_FEATURE_MORPH) != 0 &&
+        (!termed || !weights.empty())) {
+        const uint32_t elements = termed ? mesh.term_count : mesh.vertex_count;
+        const uint64_t data_bytes = termed ? uint64_t{made.weights_bytes} : vertex_bytes;
+        const uint64_t deltas =
+            uint64_t{elements} * 3 * mesh.morph_target_count * (morph_normals ? 2u : 1u) * sizeof(float);
+        const uint64_t size = data_bytes + deltas;
+        if (size <= UINT32_MAX)
+            made.morph =
+                device_->create_buffer({gpu::buffer_compute_read, static_cast<uint32_t>(size), "morph targets"});
+        made.morph_targets = mesh.morph_target_count;
+        made.morph_flags = mesh.morph_flags;
+        made.vertex_count = mesh.vertex_count;
+        made.term_count = termed ? mesh.term_count : 0u;
+        made.morph_normals = morph_normals != nullptr;
+        if (!made.morph || !stage_morph(made, termed ? static_cast<const void*>(weights.data()) : vertices,
+                                        static_cast<uint32_t>(data_bytes), elements, morph_positions, morph_normals)) {
+            SL_WARN("render", "mesh \"%s\"'s morph targets could not be copied to the GPU: it draws as given",
+                    mesh.name);
+            device_->release(made.morph);
+            made.morph = nullptr;
+            made.morph_targets = 0;
+        }
+    }
     m = made;
 }
 
@@ -3726,6 +3825,7 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
               gone.index_bytes);
     give_back(gone.weights_block, gone.first_weight * weight_bytes, gone.weights_bytes);
+    device_->release(gone.morph); // freed once the GPU is done with it
 }
 
 SharedBuffer* GpuSink::place(PoolKind kind, uint32_t key, uint32_t size, uint32_t align, uint32_t& offset) {
@@ -4046,6 +4146,30 @@ bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t 
                                     m.base_vertex * 3u * uint32_t{sizeof(float)}, normal_bytes})) ||
         (weights_bytes && !staged_.copies.push_back({m.id, from + weights_from, nullptr, m.weights, 0, 0, 0,
                                                      m.first_weight * weight_bytes, weights_bytes}))) {
+        (void)staged_.copies.resize(copies);
+        (void)staged_.bytes.resize(start);
+        return false;
+    }
+    return true;
+}
+
+bool GpuSink::stage_morph(const MeshMirror& m, const void* data, uint32_t data_bytes, uint32_t elements,
+                          const float* positions, const float* normals) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
+    const uint32_t delta_bytes = elements * 3u * m.morph_targets * uint32_t{sizeof(float)};
+    const uint32_t size = data_bytes + delta_bytes * (normals ? 2u : 1u);
+    if (!grow_staged(size))
+        return false;
+    uint8_t* bytes = staged_.bytes.data() + start;
+    if (data)
+        std::memcpy(bytes, data, data_bytes);
+    else
+        std::memset(bytes, 0, data_bytes);
+    std::memcpy(bytes + data_bytes, positions, delta_bytes);
+    if (normals)
+        std::memcpy(bytes + data_bytes + delta_bytes, normals, delta_bytes);
+    if (!staged_.copies.push_back({m.id, static_cast<uint32_t>(start), nullptr, m.morph, 0, 0, 0, 0, size})) {
         (void)staged_.copies.resize(copies);
         (void)staged_.bytes.resize(start);
         return false;
@@ -5450,7 +5574,8 @@ static_assert(gpu::feature_native_materials == SL_RENDER_FEATURE_NATIVE_MATERIAL
                   gpu::feature_shadows == SL_RENDER_FEATURE_SHADOWS && gpu::feature_msaa == SL_RENDER_FEATURE_MSAA &&
                   gpu::feature_post == SL_RENDER_FEATURE_POST && gpu::feature_bloom == SL_RENDER_FEATURE_BLOOM &&
                   gpu::feature_ambient_occlusion == SL_RENDER_FEATURE_AMBIENT_OCCLUSION &&
-                  gpu::feature_dynamic_resolution == SL_RENDER_FEATURE_DYNAMIC_RESOLUTION,
+                  gpu::feature_dynamic_resolution == SL_RENDER_FEATURE_DYNAMIC_RESOLUTION &&
+                  gpu::feature_morph == SL_RENDER_FEATURE_MORPH,
               "the backends' feature bits are the renderer's");
 
 void GpuSink::find_features(bool post_made, bool effects_made) {
@@ -5475,6 +5600,8 @@ void GpuSink::find_features(bool post_made, bool effects_made) {
     }
     if (caps.query_beside_submit && clock_)
         made |= SL_RENDER_FEATURE_DYNAMIC_RESOLUTION;
+    if (morph_pipeline_)
+        made |= SL_RENDER_FEATURE_MORPH;
     features_ = caps.render_features & made;
     const uint32_t declared_only = caps.render_features & ~made;
     if (declared_only)
@@ -5721,6 +5848,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
+    morph_frame(frame);
     stage_levels(resources);
     // Pipelines are claimed, made and listed apart from a change of the main target's samples, which makes them
     // again: one made here is of the count before the change or of the count after it, never between.
@@ -5960,6 +6088,164 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         SL_WARN("render", "the GPU sink's frame meshes are not drawn: %s", problem);
 }
 
+// The uniforms of one mesh's morph (morph.comp's Morph): its layout in words, its place in the slot's buffer, and its
+// weights as (target, weight's bits) pairs, the weights of 0 and those past its targets left out. Its elements are
+// its vertices, or with terms its terms' two rows each after head_words of its vertices' rows (mesh_terms).
+struct MorphPush {
+    uint32_t element_count, stride_words, position_word, normal_word, out_word, pair_count, flags, normals_from;
+    uint32_t head_words, unused[3];
+    uint32_t pairs[2 * SL_MESH_MAX_MORPH_TARGETS];
+};
+constexpr uint32_t morph_group = 64;        // threads a group
+constexpr uint32_t morph_no_normal = ~0u;   // MorphPush::normal_word when the targets carry no normals
+constexpr uint32_t morph_least = 64u << 10; // the slot buffer's least size
+constexpr uint32_t term_words = 8;          // a term's two rows (mesh_terms)
+
+// The threads one run's dispatch needs: one an element, and one a head row (4 words).
+uint32_t morph_threads(uint32_t element_count, uint32_t head_words) { return std::max(element_count, head_words / 4u); }
+
+void GpuSink::morph_frame(const Frame& frame) {
+    MorphSlot& s = morph_slots_[frame.slot];
+    s.count = 0;
+    if (!frame.morph_weight_count || !morph_pipeline_)
+        return;
+    s.runs.clear();
+    s.pairs.clear();
+    s.mirrors.clear();
+    s.draw_mirrors.clear();
+    bool ok = s.draw_mirrors.resize(frame.draw_count);
+    uint64_t words = 0;
+    for (uint32_t d = 0; ok && d < frame.draw_count; ++d) {
+        const sl_draw_desc& desc = frame.draws[d].desc;
+        if (!frame.draw_ok[d] || !desc.morph_weight_count || is_frame_mesh(desc.mesh.id))
+            continue;
+        const MeshMirror& mesh = meshes_[handle_index(desc.mesh.id)];
+        const bool termed = mesh.layout.weights == key_terms;
+        const uint32_t elements = termed ? mesh.term_count : mesh.vertex_count;
+        const uint32_t head_words = termed ? mesh.vertex_count * 4u : 0u;
+        // A mesh of more vertices or terms than one dispatch reaches draws as given.
+        if (!mesh.morph || !mesh.vertices || (termed && !mesh.weights) ||
+            (uint64_t{morph_threads(elements, head_words)} + morph_group - 1) / morph_group > 65535)
+            continue;
+        // The draws of one mesh at the same weights share its run: an instance's sections share one copy of them,
+        // and the newest run is tried first.
+        const auto same = [&](const MorphRun& run) {
+            return run.mesh == desc.mesh.id && run.weight_count == desc.morph_weight_count &&
+                   (run.weights == desc.morph_weights ||
+                    std::memcmp(run.weights, desc.morph_weights, sizeof(float) * run.weight_count) == 0);
+        };
+        uint32_t found = 0;
+        for (size_t r = s.runs.size(); r-- > 0 && !found;)
+            if (same(s.runs[r]))
+                found = static_cast<uint32_t>(r) + 1;
+        if (!found) {
+            // A term's position at word 2 of its rows and its normal at word 5 (mesh_terms).
+            const uint32_t stride_words = termed ? term_words : mesh.layout.stride / 4u;
+            MorphRun run;
+            run.source = mesh.morph;
+            run.out_word = static_cast<uint32_t>(words);
+            run.first_pair = static_cast<uint32_t>(s.pairs.size() / 2);
+            run.element_count = elements;
+            run.stride_words = stride_words;
+            run.head_words = head_words;
+            run.position_word = termed ? 2u : mesh.layout.position_offset / 4u;
+            run.normal_word = !mesh.morph_normals ? morph_no_normal : termed ? 5u : mesh.layout.normal_offset / 4u;
+            run.flags = mesh.morph_flags;
+            run.normals_from = head_words + elements * stride_words + elements * 3u * mesh.morph_targets;
+            run.weights = desc.morph_weights;
+            run.weight_count = desc.morph_weight_count;
+            run.mesh = desc.mesh.id;
+            for (uint32_t t = 0; ok && t < std::min(desc.morph_weight_count, mesh.morph_targets); ++t) {
+                uint32_t bits = 0;
+                std::memcpy(&bits, &desc.morph_weights[t], sizeof bits);
+                if (desc.morph_weights[t] != 0.0f) {
+                    ok = s.pairs.push_back(t) && s.pairs.push_back(bits);
+                    ++run.pair_count;
+                }
+            }
+            // Each mesh's vertices or rows at a multiple of 16 bytes. A term mesh's mirror keeps its vertices and
+            // reads its rows from the slot's buffer, the rows' first at out_word (weights_place).
+            words = (words + head_words + uint64_t{elements} * stride_words + 3) & ~uint64_t{3};
+            MeshMirror mirror = mesh;
+            if (termed) {
+                mirror.first_weight = run.out_word / 4u;
+            } else {
+                mirror.vertex_offset = run.out_word * 4u;
+                mirror.base_vertex = 0;
+                mirror.normals_offset = mesh.base_vertex * 3u * uint32_t{sizeof(float)};
+            }
+            mirror.morph = nullptr;
+            mirror.vertex_block = mirror.index_block = mirror.weights_block = nullptr;
+            ok = ok && s.runs.push_back(run) && s.mirrors.push_back(mirror);
+            found = static_cast<uint32_t>(s.runs.size());
+        }
+        s.draw_mirrors[d] = found;
+    }
+    const char* problem = ok ? nullptr : "out of memory";
+    if (ok && words * 4 > s.capacity) {
+        device_->release(s.data);
+        s.data = nullptr;
+        s.capacity = 0;
+        if (words * 4 <= (uint64_t{1} << 30)) {
+            const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(words * 4), morph_least));
+            s.data =
+                device_->create_buffer({gpu::buffer_vertex | gpu::buffer_graphics_storage | gpu::buffer_compute_write,
+                                        capacity, "morphed vertices"});
+            s.capacity = s.data ? capacity : 0;
+        }
+        if (!s.data)
+            problem = "could not have a buffer";
+    }
+    if (problem) {
+        if (!morph_logged_.exchange(true, std::memory_order_relaxed))
+            SL_WARN("render", "the GPU sink could not morph a frame's meshes (%s): they draw as given", problem);
+        return;
+    }
+    for (MeshMirror& mirror : s.mirrors)
+        (mirror.layout.weights == key_terms ? mirror.weights : mirror.vertices) = s.data;
+    s.count = static_cast<uint32_t>(s.runs.size());
+}
+
+void GpuSink::run_morphs(gpu::CommandBuffer* cmd, const Frame& frame) {
+    MorphSlot& s = morph_slots_[frame.slot];
+    if (!s.count || s.serial == frame.serial)
+        return;
+    const gpu::WriteBufferBinding write{s.data, false};
+    gpu::ComputePass* pass = device_->begin_compute_pass(cmd, &write, 1);
+    if (!pass) {
+        if (!morph_logged_.exchange(true, std::memory_order_relaxed))
+            SL_WARN("render", "the GPU sink could not morph a frame's meshes: they draw unmorphed");
+        return;
+    }
+    device_->bind_pipeline(pass, morph_pipeline_);
+    gpu::Buffer* bound = nullptr;
+    MorphPush push{};
+    for (uint32_t r = 0; r < s.count; ++r) {
+        const MorphRun& run = s.runs[r];
+        if (run.source != bound) {
+            device_->bind_storage_buffers(pass, 0, &run.source, 1);
+            bound = run.source;
+        }
+        push.element_count = run.element_count;
+        push.stride_words = run.stride_words;
+        push.head_words = run.head_words;
+        push.position_word = run.position_word;
+        push.normal_word = run.normal_word;
+        push.out_word = run.out_word;
+        push.pair_count = run.pair_count;
+        push.flags = run.flags;
+        push.normals_from = run.normals_from;
+        std::memcpy(push.pairs, &s.pairs[size_t{run.first_pair} * 2], sizeof(uint32_t) * 2 * run.pair_count);
+        // The pairs in whole rows of two.
+        const uint32_t size = offsetof(MorphPush, pairs) + (run.pair_count + 1) / 2 * 4u * uint32_t{sizeof(uint32_t)};
+        device_->push_uniforms(cmd, gpu::ShaderStage::compute, 0, &push, size);
+        device_->dispatch(pass, (morph_threads(run.element_count, run.head_words) + morph_group - 1) / morph_group, 1,
+                          1);
+    }
+    device_->end_compute_pass(pass);
+    s.serial = frame.serial;
+}
+
 gpu::CopyPass* GpuSink::worker_pass(WorkerCopy& copy) {
     if (!copy.cmd && (copy.cmd = device_->acquire_command_buffer()))
         copy.pass = device_->begin_copy_pass(copy.cmd);
@@ -6052,15 +6338,12 @@ void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved
 bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
     SkinRefs& s = skin_refs_[frame.slot];
     s.count = 0;
-    const auto skinned = [&](uint32_t d) {
-        return frame.draw_ok[d] && skinned_key(mesh_mirror(frame, frame.draws[d].desc.mesh).layout);
-    };
+    const auto skinned = [&](uint32_t d) { return frame.draw_ok[d] && skinned_key(draw_mirror(frame, d).layout); };
     const bool counts_base = device_->caps().vertex_index_counts_base;
     uint32_t count = 0;
     for (uint32_t d = 0; d < frame.draw_count; ++d)
         if (skinned(d))
-            count += frame.draws[d].desc.xform_count +
-                     (mesh_mirror(frame, frame.draws[d].desc.mesh).layout.weights ? 1u : 0u);
+            count += frame.draws[d].desc.xform_count + (draw_mirror(frame, d).layout.weights ? 1u : 0u);
     if (count == 0)
         return false;
     const char* problem = nullptr;
@@ -6089,7 +6372,7 @@ bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
             if (!skinned(d))
                 continue;
             const sl_draw_desc& draw = frame.draws[d].desc;
-            const MeshMirror& mesh = mesh_mirror(frame, draw.mesh);
+            const MeshMirror& mesh = draw_mirror(frame, d);
             if (mesh.layout.weights)
                 mapped[n++] = weights_place(mesh, counts_base);
             s.starts[d] = n;
@@ -6235,7 +6518,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         if (head == k + frame.batch[k])
             continue;
         const sl_draw_desc& d = frame.draws[order[head]].desc;
-        const MeshMirror& mesh = mesh_mirror(frame, d.mesh);
+        const MeshMirror& mesh = draw_mirror(frame, order[head]);
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
         if (!mesh.vertices)
             continue;
@@ -7534,6 +7817,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             rescale_copy_targets(cmd, frame, current);
         if (presented)
             copy_previous_particles(cmd, frame);
+        run_morphs(cmd, current);
         if (gpu) {
             // The pair's template, recorded at its first present and again when what it holds changes, then the
             // present's own rows and the dispatch that blends the records and the transforms at its alpha. The
@@ -7583,9 +7867,10 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
         held = presented && hold;
         began = held || record_main_pass(cmd, nullptr, 0, 0);
-        if (!began)
+        if (!began) {
             device_->cancel(cmd);
-        else
+            morph_slots_[current.slot].serial = 0; // its morphs went with it
+        } else
             drawn_scale_ = draw_scale_; // the pass clears the whole target
     }
     if (!began) {
@@ -8693,7 +8978,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 bindings[1] = previous_vertices(mesh);
                 vertex_count = 3;
             } else if (entry.made_normals) {
-                bindings[1] = {mesh.normals, 0};
+                bindings[1] = {mesh.normals, mesh.normals_offset};
                 vertex_count = 3;
             }
             bool differs = vertex_count != bound_vertex_count;
@@ -8820,6 +9105,7 @@ void GpuSink::draw_layer(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t
     // cmd (submitted).
     if (!record_staged(cmd))
         return;
+    run_morphs(cmd, *layer_current_);
     // The letterbox holds display_width_ x height_ logical pixels. The layer's views write their own records, which
     // the window's command buffer copies before its pass.
     const Mapping map{.x0 = box.x,

@@ -123,6 +123,7 @@ constexpr Expected expected_shaders[] = {
     {"mesh_uv_skin_terms_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 5, 0, 0, 0, {0, 0, 0}}},
     {"mesh_uv_skin_weights.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 4, 0, 0, 0, {0, 0, 0}}},
     {"mesh_uv_skin_weights_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 5, 0, 0, 0, {0, 0, 0}}},
+    {"morph.comp", SL_SHADER_BLOB_COMPUTE, {0, 0, 1, 1, 0, 1, {64, 1, 1}}},
     {"particles.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 1, 0, 0, {0, 0, 0}}},
     {"particles_combiner.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 1, 0, 0, {0, 0, 0}}},
     {"particles_combiner_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 1, 0, 0, {0, 0, 0}}},

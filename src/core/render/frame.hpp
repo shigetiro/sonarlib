@@ -46,6 +46,7 @@ struct Capacities {
     uint32_t frame_mesh_bytes = 1u << 20;
     uint32_t lights = 256;
     uint32_t light_refs = 8192;
+    uint32_t morph_weights = 4096;
 };
 
 // Where each frame mesh's data starts in the frame's mesh_data: vertices, then indices, each at a multiple of this.
@@ -149,11 +150,12 @@ struct sl_frame {
     uint32_t copy_count = 0;
     uint32_t light_count = 0;
     uint32_t light_ref_count = 0;
-    uint32_t mesh_count = 0;      // frame meshes
-    uint32_t mesh_data_bytes = 0; // of mesh_data
-    uint32_t instance_count = 0;  // sl_frame_instance calls recorded
-    uint32_t instance_draws = 0;  // draws they recorded
-    uint32_t normal_count = 0;    // transforms given a normal matrix (sl_xform_set_normal)
+    uint32_t mesh_count = 0;         // frame meshes
+    uint32_t mesh_data_bytes = 0;    // of mesh_data
+    uint32_t instance_count = 0;     // sl_frame_instance calls recorded
+    uint32_t instance_draws = 0;     // draws they recorded
+    uint32_t normal_count = 0;       // transforms given a normal matrix (sl_xform_set_normal)
+    uint32_t morph_weight_count = 0; // of morph_weights
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
     sonar::Vector<uint8_t> cut; // per view: sl_view_snap
@@ -162,7 +164,8 @@ struct sl_frame {
     sonar::Vector<sl_mat34> normals;
     sonar::Vector<uint8_t> has_normal;
     // desc.xforms points into refs, desc.texture_xforms into refs just after them, desc.textures into texture_refs,
-    // desc.lights into light_refs, and desc.combiner_params into combiner_params at the draw's own index.
+    // desc.lights into light_refs, desc.combiner_params into combiner_params at the draw's own index, and
+    // desc.morph_weights into morph_weights, an instance's draws sharing its weights.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
     // Per draw: the label current when it was recorded (sl_frame_label), for captures alone.
@@ -174,6 +177,7 @@ struct sl_frame {
     sonar::Vector<sl_copy_desc> copies;
     sonar::Vector<sl_light_desc> lights;
     sonar::Vector<sl_light> light_refs;
+    sonar::Vector<float> morph_weights;
     sonar::Vector<uint64_t> snaps;       // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> owner_snaps; // owner prefixes (the id >> 24), from sl_owner_snap
     sonar::Vector<uint64_t> forgets;     // owner prefixes, from sl_owner_forget before submit

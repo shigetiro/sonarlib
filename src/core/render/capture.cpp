@@ -41,6 +41,13 @@ struct Source {
     // A mesh with terms' kept starts and terms (sink.hpp, Mesh::term_starts); null without them.
     const uint32_t* term_starts = nullptr;
     const sl_mesh_term* terms = nullptr;
+    uint32_t term_count = 0;
+    // A retained mesh's morph targets (Mesh::morph): their count, flags and deltas, and whether they move normals.
+    // The deltas are per vertex, or per term with terms.
+    uint32_t morph_targets = 0;
+    uint32_t morph_flags = 0;
+    bool morph_normals = false;
+    const float* morph = nullptr;
 };
 
 // The mesh draw d of f names; false when it has none, which the sink's checks have refused already.
@@ -76,6 +83,13 @@ bool find_source(const Frame& f, const Resources& resources, uint32_t id, Source
     if (m->terms && !m->term_starts.empty()) {
         s.term_starts = m->term_starts.data();
         s.terms = m->term_list.data();
+        s.term_count = m->term_count;
+    }
+    if (!m->morph.empty()) {
+        s.morph_targets = m->morph_target_count;
+        s.morph_flags = m->morph_flags;
+        s.morph_normals = m->morph_normals;
+        s.morph = m->morph.data();
     }
     return true;
 }
@@ -305,6 +319,38 @@ void store_color(uint8_t (&out)[4], const Vec4& v) {
     out[3] = to_byte(v.w);
 }
 
+// Element e's position and normal moved by the draw's morph weights, as morph.comp.hlsl moves them: each target's
+// delta times its weight added in turn, a weight past the mesh's targets or of zero skipped, and the normal made
+// unit length again where the mesh asks and it is not zero. Normals move only where the targets have them. The
+// elements are the vertices, or the terms of a mesh with terms.
+void morph_element(const Source& s, const sl_draw_desc& d, uint32_t e, Vec3& position, Vec3& normal) {
+    const uint32_t count = s.term_starts ? s.term_count : s.vertex_count;
+    const size_t deltas = size_t{s.morph_targets} * count * 3;
+    for (uint32_t t = 0; t < d.morph_weight_count && t < s.morph_targets; ++t) {
+        const float w = d.morph_weights[t];
+        if (w == 0.0f)
+            continue;
+        const float* p = s.morph + (size_t{t} * count + e) * 3;
+        position += Vec3{p[0], p[1], p[2]} * w;
+    }
+    if (!s.morph_normals)
+        return;
+    bool moved = false;
+    for (uint32_t t = 0; t < d.morph_weight_count && t < s.morph_targets; ++t) {
+        const float w = d.morph_weights[t];
+        if (w == 0.0f)
+            continue;
+        const float* n = s.morph + deltas + (size_t{t} * count + e) * 3;
+        moved = moved || n[0] != 0.0f || n[1] != 0.0f || n[2] != 0.0f;
+        normal += Vec3{n[0], n[1], n[2]} * w;
+    }
+    if ((s.morph_flags & SL_MESH_MORPH_NORMALIZE) != 0 && moved) {
+        const float length_squared = dot(normal, normal);
+        if (length_squared > 0.0f)
+            normal = normal / std::sqrt(length_squared);
+    }
+}
+
 // Vertex v of the draw, as the GPU sink's vertex shader writes it out (mesh.hlsli, main), with the coordinates
 // divided by q where projected. A vertex past the mesh's reads zero bytes.
 sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
@@ -313,8 +359,10 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
     const Frame& f = *e.frame;
     const sl_draw_desc& d = *e.d;
 
-    const Vec3 model_position = fetch(vertex, e.position).xyz();
-    const Vec3 model_normal = e.normal.present ? fetch(vertex, e.normal).xyz() : Vec3{};
+    Vec3 model_position = fetch(vertex, e.position).xyz();
+    Vec3 model_normal = e.normal.present ? fetch(vertex, e.normal).xyz() : Vec3{};
+    if (s.morph && d.morph_weight_count && vertex && !s.term_starts)
+        morph_element(s, d, v, model_position, model_normal);
     const Vec3 model_binormal = e.binormal.present ? fetch(vertex, e.binormal).xyz() : Vec3{};
     const Vec3 model_tangent = e.tangent.present ? fetch(vertex, e.tangent).xyz() : Vec3{};
 
@@ -325,8 +373,9 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
     if (e.skinned && e.termed) {
         // The sum, its terms in order, of each term of nonzero weight's position taken by its joint's transform, its
         // normal by that joint's normal matrix, and the vertex's binormal and tangent by it, times its weight, as
-        // mesh.hlsli's MESH_TERMS sums them. A joint past the draw's transforms, which the sink's checks refuse, is
-        // the identity.
+        // mesh.hlsli's MESH_TERMS sums them, each term's position and normal first moved by the draw's morph weights
+        // where the mesh has targets. A joint past the draw's transforms, which the sink's checks refuse, is the
+        // identity.
         const uint32_t first = s.term_starts && v < s.vertex_count ? s.term_starts[v] : 0u;
         const uint32_t end = s.term_starts && v < s.vertex_count ? s.term_starts[v + 1] : 0u;
         for (uint32_t t = first; t < end; ++t) {
@@ -335,11 +384,13 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
                 continue;
             const uint32_t id = term.joint < d.xform_count ? d.xforms[term.joint].id : 0u;
             const Mat34 world = xform_world(f, id), world_normal = xform_normal(f, id);
-            position +=
-                transform_point(world, Vec3{term.position[0], term.position[1], term.position[2]}) * term.weight;
+            Vec3 term_position{term.position[0], term.position[1], term.position[2]};
+            Vec3 term_normal{term.normal[0], term.normal[1], term.normal[2]};
+            if (s.morph && d.morph_weight_count)
+                morph_element(s, d, t, term_position, term_normal);
+            position += transform_point(world, term_position) * term.weight;
             if (e.normal.present)
-                normal +=
-                    transform_vector(world_normal, Vec3{term.normal[0], term.normal[1], term.normal[2]}) * term.weight;
+                normal += transform_vector(world_normal, term_normal) * term.weight;
             binormal += transform_vector(world_normal, model_binormal) * term.weight;
             tangent += transform_vector(world_normal, model_tangent) * term.weight;
         }

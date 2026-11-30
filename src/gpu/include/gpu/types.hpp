@@ -74,6 +74,7 @@ inline constexpr uint32_t feature_post = 0x10;
 inline constexpr uint32_t feature_bloom = 0x20;
 inline constexpr uint32_t feature_ambient_occlusion = 0x40;
 inline constexpr uint32_t feature_dynamic_resolution = 0x80;
+inline constexpr uint32_t feature_morph = 0x100;
 
 // What a device can do. A feature the backend lacks is reported here and never emulated silently, so callers
 // choose the workaround.

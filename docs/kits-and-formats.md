@@ -524,6 +524,27 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   node's strips read, the console's draw without that node reads what the entries held before it, which the model
   does not keep: the chunk compile counts those strips (`hidden_reads`). Without the flag a compile makes the same
   model as before the flag.
+- **Morphs.** A game that writes a weighted sum of several models' vertex records into one model's, as a character's
+  proportions blended from a thin, a tall and a wide shape, draws it by `sl_ninja_morph_create`: the base model and
+  keys, chunk compiles of trees of the same nodes, each key a morph target. Their nodes pair in the walk's order, node
+  i with node i, as such a blend pairs tables of the trees' nodes, and a node past the other tree's last pairs with
+  none. For each of the base's writes that the key's node writes alike (the same number of writes, each of the same
+  record type, slot, weighting and layout), the key's position and normal less the base's is its move; `moved_nodes`
+  limits the moves to the nodes the game writes.
+  Each part of a vertex of the base's core meshes, as the compile makes it, moves by its writes' moves: a node's writes
+  summed as one part by their weighted mean move, a part of one write by that write's move, and a part of the view joint
+  not at all, so a vertex of several nodes moves as the console's sum of the moved writes does. The base's core meshes
+  are made again with a target per key, built once: a rigid vertex's delta in the rigid mesh, and each term's in the
+  terms mesh, which core morphs before it sums them; a mesh no key moves takes no targets. A chunk desc's `morph` and
+  `morph_weights` then draw the base at those weights on the GPU, through core's morph targets
+  ([Rendering](rendering.md#morph-targets)), with no pass over the vertices on the CPU and no read of the game's bytes;
+  a CPU section sums its moved writes each draw. Weights that add up to 1 draw the weighted sum of the keys' writes.
+  With `SL_NINJA_MORPH_NORMALIZE` a normal a key of nonzero weight turns is made unit length again. The morph's counts
+  (`sl_ninja_morph_get_counts`) say what draws otherwise than a key's own compile would: key nodes that do not write
+  alike (`unmatched_nodes`), whose writes do not move; vertices with a part its moves cannot follow, a node's writes
+  whose weights add up to 0, which the compile leaves out, or several writes in one part whose normals a key turns under
+  `SL_NINJA_MORPH_NORMALIZE`, made unit length as their sum rather than each (`spread_vertices`); and weighted writes
+  whose weight a key changes, drawn at the base's (`weight_changes`).
 - **The textures a model reads.** `sl_ninja_model_textures` gives the indices into the texture list that a compiled
   model's strips, or its Ginja records' texture parameters, bind, each once. A draw reads the list's entries at those
   indices, and at its start state's texture where a strip or record binds none, and no others, so a port can fill

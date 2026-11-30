@@ -4137,7 +4137,7 @@ const sl_vec4 white = {1.0f, 1.0f, 1.0f, 1.0f};
 bool same_color(const sl_vec4& a, const sl_vec4& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
 // Whether two resolved draws are recorded the same: view, mesh, range, material, transforms, textures, values,
-// class, flags, anchor, texture matrices and lights.
+// class, flags, anchor, texture matrices, lights and morph weights.
 bool same_draw(const sl_resolved_draw& a, const sl_resolved_draw& b) {
     const sl_draw_desc& x = a.desc;
     const sl_draw_desc& y = b.desc;
@@ -4146,7 +4146,7 @@ bool same_draw(const sl_resolved_draw& a, const sl_resolved_draw& b) {
                 x.texture_count == y.texture_count && same_color(x.color, y.color) &&
                 (x.combiner_params == nullptr) == (y.combiner_params == nullptr) && x.cls == y.cls &&
                 x.flags == y.flags && x.anchor == y.anchor && x.texture_xform_count == y.texture_xform_count &&
-                x.light_count == y.light_count;
+                x.light_count == y.light_count && x.morph_weight_count == y.morph_weight_count;
     for (uint32_t i = 0; same && i < x.xform_count; ++i)
         same = x.xforms[i].id == y.xforms[i].id;
     for (uint32_t i = 0; same && i < x.texture_count; ++i)
@@ -4155,6 +4155,8 @@ bool same_draw(const sl_resolved_draw& a, const sl_resolved_draw& b) {
         same = x.texture_xforms[i].id == y.texture_xforms[i].id;
     for (uint32_t i = 0; same && i < x.light_count; ++i)
         same = x.lights[i].id == y.lights[i].id;
+    for (uint32_t i = 0; same && i < x.morph_weight_count; ++i)
+        same = x.morph_weights[i] == y.morph_weights[i];
     return same &&
            (!x.combiner_params || std::memcmp(x.combiner_params, y.combiner_params, sizeof *x.combiner_params) == 0);
 }
@@ -4512,6 +4514,196 @@ TEST_CASE("an instance's class replaces its sections', its flags add to theirs, 
     CHECK_EQ(r.draws[7].desc.cls, SL_DRAW_CLASS_UNKNOWN);
     CHECK_EQ(r.draws[12].desc.cls, SL_DRAW_CLASS_CHARACTER);
     CHECK_EQ(r.draws[13].desc.flags, 0u);
+}
+
+TEST_CASE("a mesh's morph targets are checked as it is made, and draws' and instances' weights are copied and hashed") {
+    sl_render_desc rd = Library::hashing();
+    rd.max_morph_weights = 6;
+    Library lib(rd);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The cube with two targets, position and normal deltas each.
+    std::vector<float> positions(2 * 24 * 3, 0.25f), normals(2 * 24 * 3, -0.5f);
+    const auto morph_desc = [&] {
+        sl_mesh_desc d = cube_desc();
+        d.morph_positions = positions.data();
+        d.morph_normals = normals.data();
+        d.morph_target_count = 2;
+        d.morph_flags = SL_MESH_MORPH_NORMALIZE;
+        return d;
+    };
+    const auto made = [&](void (*change)(sl_mesh_desc&)) {
+        sl_mesh_desc d = morph_desc();
+        change(d);
+        const sl_mesh m = sl_mesh_create(&d);
+        if (m.id)
+            sl_mesh_release(m);
+        return m.id != 0;
+    };
+    CHECK(made([](sl_mesh_desc&) {}));
+    CHECK(made([](sl_mesh_desc& d) { d.morph_normals = nullptr; }));
+    CHECK(made([](sl_mesh_desc& d) { d.morph_flags = 0; }));
+    // Refused: too many targets, no position deltas, an unknown flag, flags without targets.
+    CHECK(!made([](sl_mesh_desc& d) { d.morph_target_count = SL_MESH_MAX_MORPH_TARGETS + 1; }));
+    CHECK(!made([](sl_mesh_desc& d) { d.morph_positions = nullptr; }));
+    CHECK(!made([](sl_mesh_desc& d) { d.morph_flags = 2; }));
+    CHECK(!made([](sl_mesh_desc& d) {
+        d.morph_target_count = 0;
+        d.morph_positions = d.morph_normals = nullptr;
+    }));
+    // A position not of three floats, normal deltas without a normal of three floats, and a stride not of words.
+    static const sl_vertex_attribute packed[] = {{SL_VERTEX_POSITION, SL_VERTEX_SNORM16X4, 0},
+                                                 {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    static const sl_vertex_attribute no_normal[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    CHECK(!made([](sl_mesh_desc& d) { d.attributes = packed; }));
+    CHECK(!made([](sl_mesh_desc& d) {
+        d.attributes = no_normal;
+        d.attribute_count = 1;
+    }));
+    CHECK(made([](sl_mesh_desc& d) {
+        d.attributes = no_normal;
+        d.attribute_count = 1;
+        d.morph_normals = nullptr;
+    }));
+    CHECK(!made([](sl_mesh_desc& d) { d.vertex_stride = 26; }));
+    // A delta not finite.
+    positions[100] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!made([](sl_mesh_desc&) {}));
+    positions[100] = 0.25f;
+    normals[143] = std::numeric_limits<float>::infinity();
+    CHECK(!made([](sl_mesh_desc&) {}));
+    CHECK(made([](sl_mesh_desc& d) { d.morph_normals = nullptr; }));
+    normals[143] = -0.5f;
+    // A caller built before the targets: its struct ends before them, and the bytes past it are not read.
+    {
+        sl_mesh_desc old = morph_desc();
+        old.struct_size = offsetof(sl_mesh_desc, morph_positions);
+        old.morph_target_count = SL_MESH_MAX_MORPH_TARGETS + 1;
+        const sl_mesh m = sl_mesh_create(&old);
+        CHECK(m.id != 0);
+        sl_mesh_release(m);
+    }
+    const sl_mesh_desc md = morph_desc();
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    const sl_material material = make_material();
+
+    // One draw with weights; the frame's hash covers them, and a frame without weights hashes as before them.
+    auto record = [&](const float* weights, uint32_t count, sl_resolved_frame* resolved, uint32_t size = 0) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 at = place(1, 2, 3);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0);
+        sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        d.morph_weights = weights;
+        d.morph_weight_count = count;
+        if (size)
+            d.struct_size = size;
+        const sl_result result = sl_frame_draw(f, view, &d);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        const uint64_t hash = sl_render_frame_hash();
+        if (resolved)
+            REQUIRE_EQ(sl_render_present_resolved(1.0f, resolved), SL_OK);
+        return result == SL_OK ? hash : 0;
+    };
+    float weights[3] = {0.5f, -1.0f, 2.0f};
+    sl_resolved_frame r;
+    const uint64_t none = record(nullptr, 0, &r);
+    REQUIRE(none != 0);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.morph_weight_count, 0u);
+    CHECK(r.draws[0].desc.morph_weights == nullptr);
+    const uint64_t first = record(weights, 2, &r);
+    REQUIRE(first != 0);
+    CHECK(first != none);
+    REQUIRE_EQ(r.draws[0].desc.morph_weight_count, 2u);
+    REQUIRE(r.draws[0].desc.morph_weights != nullptr);
+    CHECK(r.draws[0].desc.morph_weights != weights); // copied
+    CHECK_EQ(r.draws[0].desc.morph_weights[0], 0.5f);
+    CHECK_EQ(r.draws[0].desc.morph_weights[1], -1.0f);
+    CHECK_EQ(record(weights, 2, nullptr), first);
+    CHECK(record(weights, 3, nullptr) != first);
+    weights[1] = -0.75f;
+    CHECK(record(weights, 2, nullptr) != first);
+    // A desc of the size before the weights gives none, whatever follows it.
+    CHECK_EQ(record(weights, 2, nullptr, offsetof(sl_draw_desc, morph_weights)), none);
+    CHECK_EQ(stats().problems, 0u);
+    // Refused: a count without weights, more than SL_MESH_MAX_MORPH_TARGETS, a weight not finite.
+    CHECK_EQ(record(nullptr, 1, nullptr), 0u);
+    float many[SL_MESH_MAX_MORPH_TARGETS + 1] = {};
+    CHECK_EQ(record(many, SL_MESH_MAX_MORPH_TARGETS + 1, nullptr), 0u);
+    weights[2] = std::numeric_limits<float>::infinity();
+    CHECK_EQ(record(weights, 3, nullptr), 0u);
+    CHECK_EQ(stats().problems, 3u);
+    // A frame mesh has no morph targets.
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        static const float vertices[24 * 6] = {};
+        static const uint16_t indices[36] = {};
+        sl_mesh_desc fd = morph_desc();
+        fd.vertices = vertices;
+        fd.indices = indices;
+        CHECK_EQ(sl_frame_mesh(f, SL_ID(1, 0), &fd).id, 0u);
+        fd.morph_positions = fd.morph_normals = nullptr;
+        fd.morph_target_count = 0;
+        fd.morph_flags = 0;
+        CHECK(sl_frame_mesh(f, SL_ID(1, 0), &fd).id != 0);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    }
+    CHECK_EQ(stats().problems, 4u);
+
+    // The frame's weights are max_morph_weights, 6: an instance's count once for all its draws, and a draw past
+    // them is an overflow.
+    const Figure fig;
+    const sl_model model = fig.create();
+    REQUIRE(model.id != 0);
+    {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        sl_xform j[3], mapped[3];
+        set_joints(f, j);
+        const float four[4] = {0.125f, 0.25f, 0.5f, 1.0f};
+        sl_instance_desc id = instance_desc(model, j);
+        id.morph_weights = four;
+        id.morph_weight_count = 4;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        sl_draw_desc base[3];
+        fig.draws(j, mapped, base);
+        base[0].morph_weights = four;
+        base[0].morph_weight_count = 2;
+        CHECK_EQ(sl_frame_draw(f, view, &base[0]), SL_OK);
+        CHECK_EQ(stats().overflows, 0u);
+        CHECK_EQ(sl_frame_draw(f, view, &base[0]), SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_ERROR_BUSY);
+        CHECK_EQ(stats().overflows, 2u);
+        // An instance with a weight not finite is refused whole.
+        const float bad[2] = {1.0f, std::numeric_limits<float>::quiet_NaN()};
+        id.morph_weights = bad;
+        id.morph_weight_count = 2;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_ERROR_INVALID_ARGUMENT);
+        // Without weights, an instance takes none of the frame's.
+        id.morph_weights = nullptr;
+        id.morph_weight_count = 0;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, 7u);
+        for (uint32_t i = 0; i < 3; ++i) {
+            REQUIRE_EQ(r.draws[i].desc.morph_weight_count, 4u);
+            CHECK(r.draws[i].desc.morph_weights == r.draws[0].desc.morph_weights); // one copy
+            CHECK_EQ(r.draws[i].desc.morph_weights[3], 1.0f);
+            CHECK_EQ(r.draws[4 + i].desc.morph_weight_count, 0u);
+        }
+        CHECK_EQ(r.draws[3].desc.morph_weight_count, 2u);
+        CHECK_EQ(r.draws[3].desc.morph_weights[1], 0.25f);
+    }
+    CHECK_EQ(stats().problems, 5u);
+    sl_model_release(model);
+    sl_mesh_release(mesh);
 }
 
 TEST_CASE("instances with ids match by id, model and section, whatever order they are recorded in") {

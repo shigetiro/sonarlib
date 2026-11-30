@@ -1025,6 +1025,15 @@ bool make_chunk_mesh(sl_ninja_model& m) {
     sort_textures(m.textures);
     if (m.sections.empty())
         return true;
+    return make_chunk_core(m, nullptr, m.meshes, m.mesh_count, m.model, m.sections.data());
+}
+
+bool make_chunk_core(const sl_ninja_model& m, const MeshMorph* morph, sl_mesh* meshes, uint32_t& made_count,
+                     sl_model& core, Section* placed) {
+    made_count = 0;
+    core = sl_model{};
+    if (m.sections.empty())
+        return true;
     // [0] the rigid sections', [1] the terms'.
     uint32_t vertex_counts[2] = {}, index_counts[2] = {}, term_count = 0;
     bool any_cpu = false;
@@ -1053,20 +1062,39 @@ bool make_chunk_mesh(sl_ninja_model& m) {
 
     Vector<RigidVertex> rigid_vertices;
     Vector<TermsVertex> terms_vertices;
-    Vector<uint32_t> starts, local;
+    Vector<uint32_t> starts, local, section_mesh, section_first;
     Vector<sl_mesh_term> terms;
     Vector<uint32_t> indices[2];
     if (!rigid_vertices.reserve(vertex_counts[0]) || !terms_vertices.reserve(vertex_counts[1]) ||
         !starts.reserve(vertex_counts[1] + 1u) || !terms.reserve(term_count) ||
         !indices[0].reserve(index_counts[0] + 3u) || !indices[1].reserve(index_counts[1] + 3u) ||
-        !local.resize(m.joint_count, none))
+        !local.resize(m.joint_count, none) || !section_mesh.resize(m.sections.size(), 0u) ||
+        !section_first.resize(m.sections.size(), 0u))
         return false;
-    for (Section& s : m.sections) {
+    // A morph's targets of each mesh: its rigid vertices' deltas, each its part's, and its terms', each its part's.
+    const uint32_t targets = morph ? morph->targets : 0u;
+    const size_t part_total = m.parts.size();
+    const uint32_t elements[2] = {vertex_counts[0], term_count};
+    Vector<float> deltas[2][2]; // [kind][positions, normals]
+    for (int k = 0; k < 2 && targets; ++k)
+        if (!deltas[k][0].resize(size_t{targets} * elements[k] * 3, 0.0f) ||
+            (morph->normals && !deltas[k][1].resize(size_t{targets} * elements[k] * 3, 0.0f)))
+            return false;
+    const auto gather = [&](int k, uint32_t element, uint32_t part) {
+        for (uint32_t t = 0; t < targets; ++t) {
+            const size_t from = (t * part_total + part) * 3, to = (size_t{t} * elements[k] + element) * 3;
+            std::memcpy(deltas[k][0].data() + to, morph->positions + from, sizeof(float) * 3);
+            if (morph->normals)
+                std::memcpy(deltas[k][1].data() + to, morph->normals + from, sizeof(float) * 3);
+        }
+    };
+    for (size_t at = 0; at < m.sections.size(); ++at) {
+        const Section& s = m.sections[at];
         if (s.bits & strip_cpu)
             continue;
         const int k = drawn_by_terms(m, s) ? 1 : 0;
-        s.mesh = mesh_of[k];
-        s.mesh_first = static_cast<uint32_t>(indices[k].size());
+        section_mesh[at] = mesh_of[k];
+        section_first[at] = static_cast<uint32_t>(indices[k].size());
         const auto base = static_cast<uint32_t>(k ? terms_vertices.size() : rigid_vertices.size());
         for (uint32_t j = 0; j < s.joint_count; ++j)
             local[m.joint_maps[s.first_joint + j]] = j;
@@ -1080,6 +1108,8 @@ bool make_chunk_mesh(sl_ninja_model& m) {
                 std::memcpy(rv.colour, v.colour, sizeof rv.colour);
                 std::memcpy(rv.uv, v.uv, sizeof rv.uv);
                 rv.joints[0] = static_cast<uint8_t>(local[parts[0].joint]);
+                if (targets)
+                    gather(0, static_cast<uint32_t>(rigid_vertices.size()), v.first_part);
                 if (!rigid_vertices.push_back(rv))
                     return false;
                 continue;
@@ -1100,6 +1130,8 @@ bool make_chunk_mesh(sl_ninja_model& m) {
                 t.weight = parts[p].weight;
                 std::memcpy(t.position, parts[p].position, sizeof t.position);
                 std::memcpy(t.normal, parts[p].normal, sizeof t.normal);
+                if (targets)
+                    gather(1, static_cast<uint32_t>(terms.size()), v.first_part + p);
                 if (!terms.push_back(t))
                     return false;
             }
@@ -1123,12 +1155,17 @@ bool make_chunk_mesh(sl_ninja_model& m) {
             if (!indices[k].push_back(0u))
                 return false;
         if (any_cpu && k == first_kind)
-            for (Section& s : m.sections)
-                if (s.bits & strip_cpu) {
-                    s.mesh = 0;
-                    s.mesh_first = degenerate;
+            for (size_t at = 0; at < m.sections.size(); ++at)
+                if (m.sections[at].bits & strip_cpu) {
+                    section_mesh[at] = 0;
+                    section_first[at] = degenerate;
                 }
     }
+    if (placed)
+        for (size_t at = 0; at < m.sections.size(); ++at) {
+            placed[at].mesh = section_mesh[at];
+            placed[at].mesh_first = section_first[at];
+        }
 
     static const sl_vertex_attribute rigid_attributes[] = {
         {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(RigidVertex, position)},
@@ -1146,12 +1183,18 @@ bool make_chunk_mesh(sl_ninja_model& m) {
     Vector<uint16_t> narrow;
     if (!narrow.resize(std::max(indices[0].size(), indices[1].size())))
         return false;
+    const auto release = [&] {
+        for (uint32_t i = 0; i < made_count; ++i)
+            sl_mesh_release(meshes[i]);
+        made_count = 0;
+    };
     for (int k = 0; k < 2; ++k) {
         if (mesh_of[k] == none)
             continue;
         sl_mesh_desc mesh{};
         mesh.primitive = SL_PRIMITIVE_TRIANGLES;
-        mesh.debug_name = k ? "ninja chunk model terms" : "ninja chunk model";
+        mesh.debug_name = k ? (targets ? "ninja chunk morph terms" : "ninja chunk model terms")
+                            : (targets ? "ninja chunk morph" : "ninja chunk model");
         if (k == 0) {
             mesh.vertex_count = static_cast<uint32_t>(rigid_vertices.size());
             mesh.vertex_stride = sizeof(RigidVertex);
@@ -1168,40 +1211,51 @@ bool make_chunk_mesh(sl_ninja_model& m) {
             mesh.terms = terms.empty() ? nullptr : terms.data();
             mesh.term_count = static_cast<uint32_t>(terms.size());
         }
+        // A mesh whose deltas are all 0 takes no targets, and its draws' weights are ignored.
+        bool moves = false;
+        for (int c = 0; c < 2 && !moves; ++c)
+            for (size_t i = 0; i < deltas[k][c].size() && !moves; ++i)
+                moves = deltas[k][c][i] != 0.0f;
+        if (moves) {
+            mesh.morph_positions = deltas[k][0].data();
+            mesh.morph_normals = deltas[k][1].empty() ? nullptr : deltas[k][1].data();
+            mesh.morph_target_count = targets;
+            mesh.morph_flags = morph->flags;
+        }
         set_indices(mesh, indices[k], narrow);
         const sl_mesh made = sl_mesh_create(&mesh);
         if (made.id == 0) { // the render module is stopped
-            for (uint32_t i = 0; i < m.mesh_count; ++i)
-                sl_mesh_release(m.meshes[i]);
-            m.mesh_count = 0;
+            release();
             return true;
         }
-        m.meshes[mesh_of[k]] = made;
-        m.mesh_count = mesh_of[k] + 1 > m.mesh_count ? mesh_of[k] + 1 : m.mesh_count;
+        meshes[mesh_of[k]] = made;
+        made_count = mesh_of[k] + 1 > made_count ? mesh_of[k] + 1 : made_count;
     }
 
     Vector<sl_model_section> sections;
-    if (!sections.resize(m.sections.size()))
+    if (!sections.resize(m.sections.size())) {
+        release();
         return false;
+    }
     for (size_t i = 0; i < m.sections.size(); ++i) {
         const Section& from = m.sections[i];
         sl_model_section& s = sections[i];
         const bool cpu = (from.bits & strip_cpu) != 0;
-        s.mesh = from.mesh;
-        s.range = sl_range{from.mesh_first, cpu ? 3u : from.index_count};
+        s.mesh = section_mesh[i];
+        s.range = sl_range{section_first[i], cpu ? 3u : from.index_count};
         s.joints = m.joint_maps.data() + from.first_joint;
         s.joint_count = from.joint_count;
         s.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
         s.cls = SL_DRAW_CLASS_UNKNOWN;
     }
     sl_model_desc model{};
-    model.meshes = m.meshes;
-    model.mesh_count = m.mesh_count;
+    model.meshes = meshes;
+    model.mesh_count = made_count;
     model.sections = sections.data();
     model.section_count = static_cast<uint32_t>(sections.size());
     model.joint_count = m.joint_count;
-    model.debug_name = "ninja chunk model";
-    m.model = sl_model_create(&model);
+    model.debug_name = targets ? "ninja chunk morph" : "ninja chunk model";
+    core = sl_model_create(&model);
     return true;
 }
 
@@ -1239,6 +1293,38 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 
 bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
               Vector<uint32_t>& chain) {
+    return evaluate(model, value, matrices, position, normal, chain, nullptr);
+}
+
+// Write t's position and normal moved by moves' weights times its keys' moves, its normal made unit length again
+// under normalize, as a blend that normalizes its sums writes it.
+static void move_term(const TermMoves& moves, uint32_t t, const Term& term, float position[3], float normal[3]) {
+    std::memcpy(position, term.position, sizeof term.position);
+    std::memcpy(normal, term.normal, sizeof term.normal);
+    if (t >= moves.term_count || !moves.moved[t])
+        return;
+    bool turned = false; // a key of nonzero weight turns the normal, as the core morph's NORMALIZE asks
+    for (uint32_t n = 0; n < moves.weight_count; ++n) {
+        const float w = moves.weights[n];
+        if (w == 0.0f)
+            continue;
+        const float* d = moves.deltas + (static_cast<size_t>(n) * moves.term_count + t) * 6;
+        turned = turned || d[3] != 0.0f || d[4] != 0.0f || d[5] != 0.0f;
+        for (int c = 0; c < 3; ++c) {
+            position[c] += w * d[c];
+            normal[c] += w * d[3 + c];
+        }
+    }
+    if (moves.normalize && turned) {
+        const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+        if (length > 0.0f)
+            for (int c = 0; c < 3; ++c)
+                normal[c] /= length;
+    }
+}
+
+bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
+              Vector<uint32_t>& chain, const TermMoves* moves) {
     for (int c = 0; c < 3; ++c)
         position[c] = normal[c] = 0.0f;
     if (value >= model.values.size())
@@ -1257,29 +1343,37 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
         sl_mat34 a;
         layout_matrix(matrices[t.node], t.layout, a);
         float p[3], n[3];
+        float tp[3], tn[3];
+        const float* at = t.position;
+        const float* turned = t.normal;
+        if (moves) {
+            move_term(*moves, chain[i], t, tp, tn);
+            at = tp;
+            turned = tn;
+        }
         switch (t.kind) {
         case Kind::pos_normal:
-            paired_point(a, t.position, p);
-            paired_vector(a, t.normal, n);
+            paired_point(a, at, p);
+            paired_vector(a, turned, n);
             for (int c = 0; c < 3; ++c) {
                 position[c] = flush(p[c]);
                 normal[c] = flush(n[c]);
             }
             break;
         case Kind::weighted:
-            paired_point(a, t.position, p);
-            paired_vector(a, t.normal, n);
+            paired_point(a, at, p);
+            paired_vector(a, turned, n);
             for (int c = 0; c < 3; ++c) {
                 position[c] = flush(t.add ? std::fmaf(p[c], t.weight, position[c]) : p[c] * t.weight);
                 normal[c] = flush(t.add ? std::fmaf(n[c], t.weight, normal[c]) : n[c] * t.weight);
             }
             break;
         case Kind::pos_normal_colour:
-            plain_point(a, t.position, position);
-            plain_vector(a, t.normal, normal);
+            plain_point(a, at, position);
+            plain_vector(a, turned, normal);
             break;
         case Kind::colour:
-            plain_point(a, t.position, position);
+            plain_point(a, at, position);
             normal[0] = 0.0f;
             normal[1] = 1.0f;
             normal[2] = 0.0f;

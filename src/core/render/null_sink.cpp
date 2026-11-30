@@ -337,6 +337,11 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         for (uint32_t i = 0; i < f.owner_snap_count; ++i)
             w.u64(f.owner_snaps[i]);
     }
+    // Only a frame with morph weights has this, so the hash of a frame without them does not depend on them.
+    for (uint32_t d = 0; f.morph_weight_count && d < f.draw_count; ++d) {
+        w.u32(f.draws[d].desc.morph_weight_count);
+        w.floats(f.draws[d].desc.morph_weights, f.draws[d].desc.morph_weight_count);
+    }
     w.flush();
     return sl_hash_digest(&state);
 }

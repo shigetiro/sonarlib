@@ -144,6 +144,9 @@ typedef struct sl_render_desc {
         the backend's own, 2 on SDL_GPU. Fewer show each frame sooner after the input it answers; more keep a busy
         GPU fed. A backend that cannot set it keeps its own, which sl_render_init logs. */
     uint32_t frames_in_flight;
+    /** per frame: the morph weights all draws give together (sl_draw_desc.morph_weights), an instance's once; 0: 4096.
+        A desc of the size before this field takes 4096. */
+    uint32_t max_morph_weights;
 } sl_render_desc;
 
 /** Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
@@ -196,6 +199,8 @@ SL_API void sl_render_hold_end(void);
 #define SL_RENDER_FEATURE_BLOOM 0x20u              /**< sonar.video.bloom */
 #define SL_RENDER_FEATURE_AMBIENT_OCCLUSION 0x40u  /**< sonar.video.ambient_occlusion */
 #define SL_RENDER_FEATURE_DYNAMIC_RESOLUTION 0x80u /**< sonar.video.dynamic_resolution: GPU timing beside submits */
+/** Morph targets (sl_mesh_desc.morph_target_count) drawn by their weights; without it, meshes as given. */
+#define SL_RENDER_FEATURE_MORPH 0x100u
 /** @} */
 /** The running sink's SL_RENDER_FEATURE_* bits: 0 on the null sink and while stopped. Any thread. */
 SL_API uint32_t sl_render_get_features(void);

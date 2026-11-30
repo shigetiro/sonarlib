@@ -428,6 +428,9 @@ sl_ninja_model_read
 sl_ninja_model_release
 sl_ninja_model_textures
 sl_ninja_model_write
+sl_ninja_morph_create
+sl_ninja_morph_destroy
+sl_ninja_morph_get_counts
 sl_ninja_node_transform
 sl_ninja_pof0_read
 sl_ninja_pof0_write

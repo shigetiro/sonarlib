@@ -289,9 +289,10 @@ class Renderer {
     // The frame being recorded, when `frame` is it; counts a refused call otherwise.
     bool recording(const Frame* frame);
     // Copies a checked draw that fits into the frame being recorded, from the instance `from`. With a joint map, the
-    // draw's transform n is desc.xforms[joint_map[n]].
+    // draw's transform n is desc.xforms[joint_map[n]]. With weights_stored, its morph weights are in the frame's
+    // already, as an instance's.
     void store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, const uint32_t* joint_map,
-                    const DrawInstance& from);
+                    const DrawInstance& from, bool weights_stored);
     // Copies a checked frame mesh into the frame being recorded, with its id: the handle, or the zero handle counted
     // as an overflow.
     sl_mesh store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);

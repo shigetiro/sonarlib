@@ -84,8 +84,8 @@ Direct3D 12 or Metal. Only its Vulkan driver is tested. There is no OpenGL backe
 
 `sl_render_get_features` returns what the running sink can draw beyond the game's own frames, as
 `SL_RENDER_FEATURE_*` bits: native materials, added lights, shadows, multisampling, the post chain, bloom, ambient
-occlusion and dynamic resolution. The null sink returns 0. A video setting that needs a missing feature stays stored,
-but the overlay shows it as unavailable and says why
+occlusion, dynamic resolution and morph targets. The null sink returns 0. A video setting that needs a missing feature
+stays stored, but the overlay shows it as unavailable and says why
 ([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).
 
 ### Threads
@@ -110,6 +110,7 @@ Every frame slot is allocated at `sl_render_init`, so recording allocates nothin
 | `max_xforms` | 4096 | Transforms a frame |
 | `max_xform_refs`, `max_texture_refs`, `max_light_refs` | 2 × draws, draws, 2 × draws | Handles all draws name together |
 | `max_lights` | 256 | Lights a frame |
+| `max_morph_weights` | 4096 | Morph weights all draws give together, an instance's once |
 | `max_copies` | 64 | Copies a frame |
 | `max_frame_meshes`, `max_frame_mesh_bytes` | 256, 1 MiB | Meshes a frame owns, and their data |
 | `max_snaps` | 256 | Snap and forget calls a frame |
@@ -215,6 +216,8 @@ Snaps (`sl_xform_snap`, `sl_owner_snap`, `sl_view_snap` for a camera cut, `sl_fr
 - **Class and flags.** `cls` and the `SL_DRAW_*` flags tell the enhancements what a draw is
   ([Draw classes and rule files](#draw-classes-and-rule-files)).
 - **Anchor.** In a stretched view, where the draw goes on a wider display.
+- **Morph weights.** `morph_weights`, one for each of the mesh's morph targets in order
+  ([Morph targets](#morph-targets)).
 
 `SL_DRAW_ORDER_INDEPENDENT` marks a draw that may be drawn in any order among the order-independent draws recorded next
 to it in its view, such as opaque draws that test and write depth. The GPU sink draws such a run's draws that differ
@@ -237,15 +240,16 @@ its middleware's data, one call for a whole model. `sl_model_create` takes the m
 range, material, textures, joint map, color, combiner values, class and flags) and the number of joints each instance
 gives. `sl_frame_instance` records one draw per section, in section order. An `sl_instance_section` array can change any
 section for that instance: skip it, or give its own material, color, combiner values, textures, texture matrices, lights
-or a frame mesh. An instance's `id`, or `SL_ID(owner, n)` inside an owner, matches each of its draws with the previous
-frame's draw of the same instance and section, whatever order instances are recorded in.
+or a frame mesh. The instance's `morph_weights` go to each of its draws, stored once. An instance's `id`, or
+`SL_ID(owner, n)` inside an owner, matches each of its draws with the previous frame's draw of the same instance and
+section, whatever order instances are recorded in.
 
 ### Frame meshes and particles
 
 Geometry the game writes every tick, such as trails, weather or debug lines, goes into the frame instead of a mesh:
 `sl_frame_mesh(frame, id, &desc)` copies the vertices and indices and returns a handle for this frame only. The
 presenter blends its vertices with the previous frame's mesh of the same id and layout. A frame mesh cannot have
-joints.
+joints or morph targets.
 
 `sl_frame_particles(frame, id, particles, count)` adds a particle set: one camera-facing quad for each `sl_particle`,
 with its own id, position, rotation, size and color. Each particle blends with the one of the same id in the previous
@@ -322,6 +326,40 @@ GPU sink keeps each vertex's first term and count, then each term as two 16-byte
 use, so a vertex costs its terms' reads; frame captures sum them the same way. A mesh with terms is never given made
 normals. Terms with joints or weights, on lines or points, or with a joint above 255 make the desc invalid. The Ninja
 kit draws its chunk models' summed vertices this way ([kits-and-formats.md](kits-and-formats.md)).
+
+#### Morph targets
+
+A mesh may carry morph targets, for a shape the game blends from several, such as a character's proportions: for each
+target a position delta for every vertex, or for every term of a mesh with terms (`morph_positions`, target after
+target, three floats an element) and, optionally, a normal delta the same way (`morph_normals`), up to
+`SL_MESH_MAX_MORPH_TARGETS` (64) targets. Each draw gives the targets' weights (`sl_draw_desc.morph_weights`, or
+`sl_instance_desc.morph_weights` for every draw of an instance), and each vertex, or each term, is drawn from
+
+- its position plus Σ wₜ·Δpₜ, target by target in order, before its joints and weights, or its term's joint, take it
+  to world space;
+- its normal plus Σ wₜ·Δnₜ where the mesh has normal deltas, then, with `SL_MESH_MORPH_NORMALIZE`, scaled to length 1
+  unless its length is 0, where a target of nonzero weight has a nonzero normal delta for the vertex: a vertex no
+  weighed target moves keeps its normal bit for bit, as a game that blends only the records it changes does.
+
+A term mesh's terms are morphed before they are summed, so a vertex summed from several joints moves by each term's
+own delta in that term's joint.
+
+The weights are used as given, of any sign. A target past the weights given is weighed 0, a weight past the mesh's
+targets is ignored, and a draw without weights draws the mesh as given. The weights of a frame are drawn at every
+present until the next frame: they do not blend between frames, and motion vectors do not carry a vertex's movement from
+one weight to the next. Made normals (`sonar.video.made_normals`) and the scene's classes come from the vertices as
+given.
+
+Without terms, the mesh needs a `FLOAT3` position at an offset and a stride that are multiples of 4, and with normal
+deltas a `FLOAT3` normal at a multiple of 4; every delta must be finite. Else the desc is invalid, as is a weight count
+above 64, a count without weights, or a weight not finite in a draw. A frame mesh has no morph targets.
+
+The GPU sink keeps a morphed mesh's vertices, or its term rows, and deltas in a storage buffer of their own. Each frame
+that gives weights runs a compute pass once for each mesh and set of weights it draws, writing the morphed vertices or
+term rows into a buffer of the frame's slot, which those draws bind in place of the mesh's; a frame without weights
+runs nothing, and a mesh without targets draws exactly as before. It needs compute shaders: `SL_RENDER_FEATURE_MORPH`
+says the sink morphs, and a sink without it draws every mesh's vertices and terms as given. Frame captures morph the
+same way on the CPU.
 
 ### Textures
 

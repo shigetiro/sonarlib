@@ -261,7 +261,7 @@ sl_result sl_render_init(const sl_render_desc* desc) {
         return SL_ERROR_NOT_INITIALIZED;
     // The desc whole, its post chain too, which the renderer reads during init alone.
     sl_render_desc scratch;
-    if (desc && !(desc = SL_SIZED_READ(sl_render_desc, desc, &scratch)))
+    if (desc && !(desc = SL_SIZED_READ_GROWN(sl_render_desc, max_morph_weights, desc, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_render_desc resolved = desc ? *desc : sl_render_desc{};
     sl_post_desc post_scratch;
@@ -313,7 +313,9 @@ void sl_render_hold_end(void) {
 sl_mesh sl_mesh_create(const sl_mesh_desc* desc) {
     Use r;
     sl_mesh_desc scratch;
-    return r && desc && (desc = SL_SIZED_READ(sl_mesh_desc, desc, &scratch)) ? r->mesh_create(*desc) : sl_mesh{0};
+    return r && desc && (desc = SL_SIZED_READ_GROWN(sl_mesh_desc, morph_positions, desc, &scratch))
+               ? r->mesh_create(*desc)
+               : sl_mesh{0};
 }
 
 void sl_mesh_release(sl_mesh mesh) {
@@ -389,8 +391,9 @@ sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc)
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_draw_desc scratch;
-    return desc && (desc = SL_SIZED_READ(sl_draw_desc, desc, &scratch)) ? r->draw(frame, view, *desc)
-                                                                        : SL_ERROR_INVALID_ARGUMENT;
+    return desc && (desc = SL_SIZED_READ_GROWN(sl_draw_desc, morph_weights, desc, &scratch))
+               ? r->draw(frame, view, *desc)
+               : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc) {
@@ -405,8 +408,9 @@ sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_des
 sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
     Use r;
     sl_mesh_desc scratch;
-    return r && desc && (desc = SL_SIZED_READ(sl_mesh_desc, desc, &scratch)) ? r->frame_mesh(frame, id, *desc)
-                                                                             : sl_mesh{0};
+    return r && desc && (desc = SL_SIZED_READ_GROWN(sl_mesh_desc, morph_positions, desc, &scratch))
+               ? r->frame_mesh(frame, id, *desc)
+               : sl_mesh{0};
 }
 
 sl_mesh sl_frame_particles(sl_frame* frame, uint64_t id, const sl_particle* particles, uint32_t count) {

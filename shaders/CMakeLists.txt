@@ -137,6 +137,7 @@ STORAGE_SOURCES
     mesh_uv_skin_terms_motion.vert.hlsl
     mesh_uv_skin_weights.vert.hlsl
     mesh_uv_skin_weights_motion.vert.hlsl
+    morph.comp.hlsl
     particles.vert.hlsl
     particles_combiner.vert.hlsl
     particles_combiner_motion.vert.hlsl

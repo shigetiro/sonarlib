@@ -170,6 +170,21 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
               Vector<uint32_t>& chain);
 
+// A morph's moves of a model's writes at a draw's weights (morph.cpp): write t's position and normal moved by the sum
+// of weights[n] times key n's move, deltas[(n * term_count + t) * 6], position then normal; a moved normal made unit
+// length again where it is not 0 under normalize.
+struct TermMoves {
+    const float* deltas = nullptr;
+    const uint8_t* moved = nullptr; // per write: 1 where a key moves it
+    uint32_t term_count = 0;
+    const float* weights = nullptr;
+    uint32_t weight_count = 0;
+    bool normalize = false;
+};
+// The same, each write first moved by moves when it is not NULL.
+bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matrices, float position[3], float normal[3],
+              Vector<uint32_t>& chain, const TermMoves* moves);
+
 // The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
 bool invert(const sl_mat34& a, sl_mat34& out);
 
@@ -178,6 +193,21 @@ bool invert(const sl_mat34& a, sl_mat34& out);
 // bind: one mesh of the rigid sections' vertices, each by its part's joint, and one of the other GPU sections', each
 // by its parts as terms; with the render module stopped, no mesh or model. False when out of memory.
 bool make_chunk_mesh(sl_ninja_model& model);
+// A chunk model's morph targets (morph.cpp): target by target, each of the model's parts' position delta, three
+// floats, and so its normal delta.
+struct MeshMorph {
+    const float* positions = nullptr;
+    const float* normals = nullptr; // NULL: normals not morphed
+    uint32_t targets = 0;
+    uint32_t flags = 0; // SL_MESH_MORPH_*
+};
+// Makes the core meshes, as make_chunk_mesh lays them out, into meshes, two at most, and their count, and the core
+// model of a chunk model's sections, with morph's targets when it is not NULL, each rigid vertex its part's deltas and
+// each term its part's; a mesh whose deltas are all 0 takes none. Writes each section's mesh and mesh_first to placed
+// when it is not NULL, the model's sections end to end. With the render module stopped, no mesh or model. False when
+// out of memory.
+bool make_chunk_core(const sl_ninja_model& model, const MeshMorph* morph, sl_mesh* meshes, uint32_t& mesh_count,
+                     sl_model& core, Section* placed);
 // Sorts a model's texture indices and leaves each once.
 void sort_textures(Vector<uint32_t>& indices);
 

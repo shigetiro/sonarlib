@@ -1902,6 +1902,136 @@ TEST_CASE("gpu render: a mesh with weights draws each vertex by its joints' tran
     }
 }
 
+TEST_CASE("gpu render: a mesh's morph targets draw at each draw's weights as its vertices moved on the CPU, rigid and "
+          "by weights, frame after frame") {
+    // A square 0.125 a side about the origin, drawn by indices, with two targets: target 0 moves every vertex by
+    // (0.25, 0, 0) and target 1 its top two by (0, 0.25, 0). And the same square by joints 0 and 1 at weights 0.5 and
+    // 0.5, whose one target moves every vertex by (0, -0.25, 0). Each frame draws the rigid square four times, twice
+    // at the same weights and once without, and the weighted one once; the reference draws meshes of the vertices so
+    // moved, made on the CPU. Every sum is exact and every edge is on a pixel's edge.
+    constexpr float h = 0.0625f;
+    const std::vector<uint16_t> indices = {0, 1, 2, 0, 2, 3};
+    std::vector<WeightVertex> square;
+    for (const auto& c : {std::array<float, 2>{-h, -h}, {h, -h}, {h, h}, {-h, h}})
+        square.push_back({c[0], c[1], 0.5f, {0, 1, 0, 0}, {0.5f, 0.5f, 0.0f, 0.0f}});
+    const float rigid_deltas[2 * 4 * 3] = {0.25f, 0, 0, 0.25f, 0, 0, 0.25f, 0,     0, 0.25f, 0,     0,
+                                           0,     0, 0, 0,     0, 0, 0,     0.25f, 0, 0,     0.25f, 0};
+    const float weighted_deltas[4 * 3] = {0, -0.25f, 0, 0, -0.25f, 0, 0, -0.25f, 0, 0, -0.25f, 0};
+    // Per frame, the rigid square's two sets of weights and the weighted square's weight.
+    struct Weights {
+        float rigid[2][2];
+        float weighted;
+    };
+    const Weights frames[2] = {{{{1.0f, 0.0f}, {0.5f, 1.0f}}, 1.0f}, {{{0.0f, 1.0f}, {1.0f, 1.0f}}, 0.5f}};
+    const auto make = [&](const std::vector<WeightVertex>& v, uint32_t attributes, const float* deltas,
+                          uint32_t targets) {
+        static const sl_vertex_attribute all[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12},
+                                                  {SL_VERTEX_WEIGHTS, SL_VERTEX_FLOAT4, 16}};
+        sl_mesh_desc desc{};
+        desc.vertex_count = static_cast<uint32_t>(v.size());
+        desc.vertex_stride = sizeof(WeightVertex);
+        desc.attributes = all;
+        desc.attribute_count = attributes;
+        desc.vertices = v.data();
+        desc.index_format = SL_INDEX_U16;
+        desc.index_count = static_cast<uint32_t>(indices.size());
+        desc.indices = indices.data();
+        desc.morph_positions = deltas;
+        desc.morph_target_count = targets;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    // The square's vertices moved by `deltas` of `targets` targets at `weights`.
+    const auto moved = [&](const float* deltas, uint32_t targets, const float* weights) {
+        std::vector<WeightVertex> v = square;
+        for (uint32_t t = 0; t < targets; ++t)
+            for (size_t i = 0; i < v.size(); ++i) {
+                const float* d = deltas + (t * v.size() + i) * 3;
+                v[i].x += weights[t] * d[0];
+                v[i].y += weights[t] * d[1];
+                v[i].z += weights[t] * d[2];
+            }
+        return v;
+    };
+    const auto run = [&](bool morphed) {
+        Library lib;
+        REQUIRE((sl_render_get_features() & SL_RENDER_FEATURE_MORPH) != 0);
+        const sl_material m = material();
+        const sl_mesh rigid = make(square, 1, rigid_deltas, 2), weighted = make(square, 3, weighted_deltas, 1);
+        std::vector<std::vector<uint8_t>> shown;
+        for (const Weights& w : frames) {
+            sl_mesh made[3] = {rigid, rigid, weighted};
+            if (!morphed) {
+                made[0] = make(moved(rigid_deltas, 2, w.rigid[0]), 1, nullptr, 0);
+                made[1] = make(moved(rigid_deltas, 2, w.rigid[1]), 1, nullptr, 0);
+                made[2] = make(moved(weighted_deltas, 1, &w.weighted), 3, nullptr, 0);
+            }
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            sl_draw_desc d{};
+            d.material = m;
+            d.color = {1, 1, 1, 1};
+            d.xform_count = 1;
+            const auto at = [&](float x, float y) {
+                const Mat34 place = Mat34::from_translation(Vec3{x, y, 0.0f});
+                return sl_xform_set(frame, 0, &place, 0);
+            };
+            // At (-0.5, 0.5) and (-0.5, -0.5) the first weights, at (0, 0.5) the second, and at (0, -0.5) none.
+            const struct {
+                float x, y;
+                uint32_t mesh;
+                const float* weights;
+            } rigid_draws[4] = {{-0.5f, 0.5f, 0, w.rigid[0]},
+                                {0.0f, 0.5f, 1, w.rigid[1]},
+                                {-0.5f, -0.5f, 0, w.rigid[0]},
+                                {0.0f, -0.5f, 3, nullptr}};
+            for (const auto& r : rigid_draws) {
+                const sl_xform x = at(r.x, r.y);
+                d.xforms = &x;
+                d.mesh = r.mesh == 3 ? rigid : made[r.mesh];
+                d.morph_weights = morphed ? r.weights : nullptr;
+                d.morph_weight_count = morphed && r.weights ? 2 : 0;
+                REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            }
+            // The weighted square by joints at (0.25, 0) and (0.75, 0): at (0.5, 0).
+            const sl_xform joints[2] = {at(0.25f, 0.0f), at(0.75f, 0.0f)};
+            d.xforms = joints;
+            d.xform_count = 2;
+            d.mesh = made[2];
+            d.morph_weights = morphed ? &w.weighted : nullptr;
+            d.morph_weight_count = morphed ? 1 : 0;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+            std::vector<uint8_t> pixels(size_t{size} * size * 4);
+            REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+            shown.push_back(std::move(pixels));
+            if (!morphed)
+                for (const sl_mesh mesh : made)
+                    sl_mesh_release(mesh);
+        }
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.problems, 0u);
+        return shown;
+    };
+    const std::vector<std::vector<uint8_t>> morphed = run(true), reference = run(false);
+    REQUIRE_EQ(morphed.size(), 2u);
+    REQUIRE_EQ(reference.size(), 2u);
+    for (size_t f = 0; f < 2; ++f)
+        CHECK(morphed[f] == reference[f]);
+    // By hand, x at pixel 32 + 32x and y at row 32 - 32y: in the first frame the square at (-0.5, 0.5) moved right
+    // by 0.25, from pixels 14 to 17 to pixels 22 to 25, and the weighted one at (0.5, 0) down by 0.25, from rows 30
+    // to 33 to rows 38 to 41.
+    const auto lit = [&](uint32_t x, uint32_t y) { return morphed[0][(size_t{y} * size + x) * 4] == 255; };
+    CHECK((lit(22, 16) && lit(25, 16) && !lit(21, 16) && !lit(26, 16) && !lit(15, 16)));
+    CHECK((lit(48, 38) && lit(48, 41) && !lit(48, 33) && !lit(48, 42)));
+}
+
 TEST_CASE("gpu render: a lit mesh with weights is lit as a rigid mesh of its vertices and normals blended on the CPU, "
           "general and specialized") {
     // A square 0.5 a side around the origin, its normals 0, -0.5, 0.75, between joint 0, a quarter turn about z, and
@@ -2331,6 +2461,189 @@ TEST_CASE("gpu render: a lit mesh with terms is lit as a rigid mesh of its terms
         CHECK(at(39, 36) > 100);
         CHECK_EQ(at(28, 30), 0);
         CHECK_EQ(at(46, 30), 0);
+    }
+}
+
+TEST_CASE("gpu render: a lit mesh with terms and morph targets draws at a draw's weights as its terms' points and "
+          "normals moved on the CPU, frame after frame") {
+    // The lit square by terms of the case above, with two targets: target 0 moves every term's point by (0.125, 0, 0)
+    // and its normal by (0, 0.25, 0), target 1 the points of joint 1's terms by (0, 0.0625, 0). Each frame draws it at
+    // its weights after a mesh with terms and a target of its own, out of view at weight 1, so the square's rows are
+    // not the first the frame morphs. The reference draws meshes of the square's terms so moved, made on the CPU, by
+    // the same joints. Every sum is exact.
+    struct Vertex {
+        float position[3];
+        float normal[3];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    const sl_mat34 joint0 = {{{0, -1, 0, 0}, {1, 0, 0, 0}, {0, 0, 1, 0.5f}}};
+    const sl_mat34 joint1 = {{{1, 0, 0, 0.25f}, {0, 1, 0, 0}, {0, 0, 1, 0.5f}}};
+    const float corners[4][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {0.25f, 0.25f}, {-0.25f, 0.25f}};
+    std::vector<uint32_t> starts(1, 0);
+    std::vector<sl_mesh_term> terms;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const float w = 0.25f * static_cast<float>(i);
+        const float x = corners[i][0], y = corners[i][1];
+        terms.push_back({0, 1.0f - w, {x, y, 0}, {0, -0.5f, 0.75f}});
+        terms.push_back({1, w, {x + 0.125f, y, 0}, {0, 0.5f, 0.75f}});
+        terms.push_back({1, 0.0f, {0.5f, 0.5f, 0.5f}, {1, 0, 0}});
+        starts.push_back(static_cast<uint32_t>(terms.size()));
+    }
+    const size_t count = terms.size();
+    std::vector<float> positions(2 * count * 3, 0.0f), normals(2 * count * 3, 0.0f);
+    for (size_t t = 0; t < count; ++t) {
+        positions[t * 3] = 0.125f;
+        normals[t * 3 + 1] = 0.25f;
+        if (terms[t].joint == 1)
+            positions[(count + t) * 3 + 1] = 0.0625f;
+    }
+    // The square's terms moved by the targets at `weights`, target by target.
+    const auto moved = [&](const float* weights) {
+        std::vector<sl_mesh_term> out = terms;
+        for (uint32_t target = 0; target < 2; ++target)
+            for (size_t t = 0; t < count; ++t)
+                for (int k = 0; k < 3; ++k) {
+                    out[t].position[k] += weights[target] * positions[(target * count + t) * 3 + k];
+                    out[t].normal[k] += weights[target] * normals[(target * count + t) * 3 + k];
+                }
+        return out;
+    };
+    const Vertex own[4] = {{{100, 100, 100}, {1, 0, 0}},
+                           {{100, 100, 100}, {1, 0, 0}},
+                           {{100, 100, 100}, {1, 0, 0}},
+                           {{100, 100, 100}, {1, 0, 0}}};
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    const auto square = [&](const std::vector<sl_mesh_term>& by, bool targets) {
+        sl_mesh_desc desc{};
+        desc.vertex_count = 4;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = own;
+        desc.index_format = SL_INDEX_U16;
+        desc.index_count = 6;
+        desc.indices = indices;
+        desc.term_starts = starts.data();
+        desc.terms = by.data();
+        desc.term_count = static_cast<uint32_t>(by.size());
+        if (targets) {
+            desc.morph_positions = positions.data();
+            desc.morph_normals = normals.data();
+            desc.morph_target_count = 2;
+        }
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    // The mesh out of view: a triangle of one term each, by joint 1 at (50, 50, 0), its target moving them along x.
+    const auto out_of_view = [&]() {
+        const uint32_t pad_starts[4] = {0, 1, 2, 3};
+        const sl_mesh_term pad[3] = {
+            {1, 1.0f, {50, 50, 0}, {0, 0, 1}}, {1, 1.0f, {51, 50, 0}, {0, 0, 1}}, {1, 1.0f, {50, 51, 0}, {0, 0, 1}}};
+        const float pad_deltas[9] = {1, 0, 0, 1, 0, 0, 1, 0, 0};
+        sl_mesh_desc desc{};
+        desc.vertex_count = 3;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = own;
+        desc.term_starts = pad_starts;
+        desc.terms = pad;
+        desc.term_count = 3;
+        desc.morph_positions = pad_deltas;
+        desc.morph_target_count = 1;
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 10;
+        params.material[0][k] = 255;
+    }
+    const float frames_weights[2][2] = {{1.0f, 0.5f}, {0.5f, 1.0f}};
+    const auto run = [&](bool morphed) {
+        Library lib;
+        REQUIRE((sl_render_get_features() & SL_RENDER_FEATURE_MORPH) != 0);
+        sl_material_desc md{};
+        md.combiner = &combiner;
+        const sl_material lit = sl_material_create(&md);
+        REQUIRE(lit.id != 0);
+        const sl_mesh targets = square(terms, true), pad = out_of_view();
+        std::vector<std::vector<uint8_t>> shown;
+        for (const auto& weights : frames_weights) {
+            const sl_mesh drawn = morphed ? targets : square(moved(weights), false);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const sl_xform joints[2] = {sl_xform_set(frame, 0, &joint0, 0), sl_xform_set(frame, 0, &joint1, 0)};
+            constexpr float far = 100000.0f;
+            const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0.28f * far}, {0, 0, 1, 0.5f + 0.96f * far}}};
+            sl_light_desc ld{};
+            ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+            ld.color[0] = 201;
+            ld.color[1] = 101;
+            ld.color[2] = 51;
+            ld.color[3] = 255;
+            const sl_light light = sl_frame_light(frame, &ld);
+            REQUIRE(light.id != 0);
+            sl_draw_desc d{};
+            d.material = lit;
+            d.color = {1, 1, 1, 1};
+            d.xforms = joints;
+            d.xform_count = 2;
+            d.combiner_params = &params;
+            d.lights = &light;
+            d.light_count = 1;
+            const float one = 1.0f;
+            d.mesh = pad;
+            d.morph_weights = &one;
+            d.morph_weight_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            d.mesh = drawn;
+            d.morph_weights = morphed ? weights : nullptr;
+            d.morph_weight_count = morphed ? 2 : 0;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+            shown.push_back(target_pixels());
+            if (!morphed)
+                sl_mesh_release(drawn);
+        }
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        CHECK_EQ(stats.problems, 0u);
+        return shown;
+    };
+    const std::vector<std::vector<uint8_t>> morphed = run(true), reference = run(false);
+    REQUIRE_EQ(morphed.size(), 2u);
+    REQUIRE_EQ(reference.size(), 2u);
+    for (size_t f = 0; f < 2; ++f)
+        CHECK(morphed[f] == reference[f]);
+    // The frames differ by their weights, and each shows the lit square: some 60 to 75 of the 64 by 64 pixels, each
+    // of them lit past 100.
+    CHECK(morphed[0] != morphed[1]);
+    for (const std::vector<uint8_t>& pixels : morphed) {
+        uint32_t covered = 0, lit = 0;
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            covered += pixels[i] > 0 ? 1u : 0u;
+            lit += pixels[i] > 100 ? 1u : 0u;
+        }
+        CHECK(covered > 40u);
+        CHECK_EQ(lit, covered);
     }
 }
 
@@ -7321,13 +7634,14 @@ TEST_CASE("gpu render: the sink's features are the backend's it made, and mark t
     render.width = render.height = size;
     REQUIRE_EQ(sl_render_init(&render), SL_OK);
     // SDL_GPU declares every feature; a device that takes SPIR-V makes the native shaders', and every device the
-    // post chain's and the effects'.
+    // post chain's, the effects' and, running compute, the morph targets'.
     const uint32_t features = sl_render_get_features();
-    CHECK_EQ(features & ~uint32_t{0xff}, 0u);
+    CHECK_EQ(features & ~uint32_t{0x1ff}, 0u);
     CHECK((features & SL_RENDER_FEATURE_NATIVE_MATERIALS) != 0);
     CHECK((features & SL_RENDER_FEATURE_ADDED_LIGHTS) != 0);
     CHECK((features & SL_RENDER_FEATURE_POST) != 0);
     CHECK((features & SL_RENDER_FEATURE_BLOOM) != 0);
+    CHECK((features & SL_RENDER_FEATURE_MORPH) != 0);
     sl_setting_info info{};
     REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
     CHECK_EQ(info.unavailable, 0);

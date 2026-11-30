@@ -25,6 +25,25 @@ change is listed with what callers have to do.
   term's own point and normal times its weight, any number of them, in place of joints and weights. The GPU sink draws
   such a mesh through vertex shader variants of its own and frame captures sum them the same way; a mesh without terms
   draws through the same shaders' bytes as before. A desc of the size before the fields has no terms.
+- Morph targets, appended to `sonar/render/resources.h`, `frame.h` and `device.h`: `sl_mesh_desc` takes each target's
+  position deltas and optional normal deltas (`morph_positions`, `morph_normals`, `morph_target_count` up to
+  `SL_MESH_MAX_MORPH_TARGETS`, 64, and `morph_flags` with `SL_MESH_MORPH_NORMALIZE`), and `sl_draw_desc` and
+  `sl_instance_desc` take the targets' weights (`morph_weights`, `morph_weight_count`), an instance's stored once for
+  all its draws; `sl_render_desc.max_morph_weights` bounds a frame's weights, 4096 by default. Each vertex, or each term
+  of a mesh with terms, is drawn from its position plus each target's weight times its delta, and so its normal, made
+  unit length again with the flag; a mesh with terms morphs each term before they are summed. The GPU sink morphs on the
+  GPU, once a frame for each mesh and set of weights it draws, by a compute shader of its own (`morph.comp`); a frame
+  without weights runs nothing, and a mesh without targets draws through the same shaders' bytes as before.
+  `SL_RENDER_FEATURE_MORPH` says the sink morphs; without compute shaders it does not, and meshes draw as given. Frame
+  captures and their hashes morph and count the weights the same way. Weights do not blend between frames.
+- Ninja morphs, appended to `sonar/kit/ninja/ninja.h`: `sl_ninja_morph_create`, `sl_ninja_morph_destroy` and
+  `sl_ninja_morph_get_counts` make a chunk model's shapes into morph targets, a key a target, for a game that writes a
+  weighted sum of models' vertex records into one model, and `sl_ninja_chunk_desc` takes `morph`, `morph_weights` and
+  `morph_weight_count` to draw it at those weights on core's morph targets: each part of a vertex, as the compile makes
+  it, moved by its writes' moves, a rigid vertex in the rigid mesh and a part in the terms mesh. A mesh no key moves
+  takes no targets. `sl_ninja_morph_desc.moved_nodes` limits the moves to the nodes the game writes, and
+  `SL_NINJA_MORPH_NORMALIZE` makes a moved normal unit length again. A chunk desc of the size before the fields draws as
+  before.
 - `sl_port.py puns` and `sonar_port_puns(NAME SAFE [JOBS])`, a check of a port's byte-order puns: each place the
   code the build compiles reads a value's bytes at another width than they were written, by a pointer cast, a byte
   of a wider value, a copy or a union's member, keyed by its function, pattern, types and ordinal. The test fails on

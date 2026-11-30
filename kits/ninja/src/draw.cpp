@@ -5,11 +5,13 @@
 // the desc, and each section takes the state its first strip draws with: its lighting, combiner, blend, depth and
 // alpha test, through one material per distinct state. Joints take the console's eye-space matrices to core's world.
 #include "draw.hpp"
+#include "morph.hpp"
 
 #include <sonar/base/memory.hpp>
 #include <sonar/base/sized.h>
 #include <sonar/fmt/gx/material.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 
@@ -120,10 +122,24 @@ void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
 
 namespace {
 
+// A morph of the model, and weights of its keys, each finite; or neither.
+bool valid_morph(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
+    if (!d.morph)
+        return !d.morph_weights && d.morph_weight_count == 0;
+    if (d.morph->base != &model || (!d.morph_weights && d.morph_weight_count != 0) ||
+        d.morph_weight_count > d.morph->key_count)
+        return false;
+    for (uint32_t n = 0; n < d.morph_weight_count; ++n)
+        if (!std::isfinite(d.morph_weights[n]))
+            return false;
+    return true;
+}
+
 bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
     const uint32_t fog_function = d.fog & 7u;
-    return d.matrices && d.matrix_count == model.nodes.size() && (d.textures || d.texture_count == 0) &&
-           (d.lights || d.light_count == 0) && d.light_count <= SL_COMBINER_MAX_LIGHTS && d.cull <= SL_GX_CULL_ALL &&
+    return valid_morph(model, d) && d.matrices && d.matrix_count == model.nodes.size() &&
+           (d.textures || d.texture_count == 0) && (d.lights || d.light_count == 0) &&
+           d.light_count <= SL_COMBINER_MAX_LIGHTS && d.cull <= SL_GX_CULL_ALL &&
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
            (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0;
 }
@@ -339,8 +355,21 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             SL_SIZED_WRITE_GROWN(sl_ninja_chunk_result, hidden_sections, result, out);
         return SL_OK;
     }
-    if (!sl_render_is_initialized() || model->model.id == 0)
+    const sl_model core = d.morph ? d.morph->model : model->model;
+    if (!sl_render_is_initialized() || core.id == 0)
         return SL_ERROR_NOT_INITIALIZED;
+    // The CPU sections' moves: a morph's at the weights.
+    TermMoves moves;
+    const TermMoves* moving = nullptr;
+    if (d.morph && !d.morph->moved.empty() && d.morph_weight_count != 0) {
+        moves.deltas = d.morph->term_deltas.data();
+        moves.moved = d.morph->moved.data();
+        moves.term_count = static_cast<uint32_t>(d.morph->moved.size());
+        moves.weights = d.morph_weights;
+        moves.weight_count = d.morph_weight_count;
+        moves.normalize = (d.morph->flags & SL_NINJA_MORPH_NORMALIZE) != 0;
+        moving = &moves;
+    }
 
     // Each section's material, and what leaves it undrawn.
     if (!draw->materials.resize(section_count) || !draw->sections.resize(section_count) ||
@@ -468,7 +497,7 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             const Vertex& from = model->vertices[section.first_vertex + v];
             CpuVertex& to = draw->vertices[v];
             float n[3];
-            if (!evaluate(*model, from.value, d.matrices, to.position, n, draw->chain))
+            if (!evaluate(*model, from.value, d.matrices, to.position, n, draw->chain, moving))
                 return SL_ERROR_OUT_OF_MEMORY;
             for (int c = 0; c < 3; ++c)
                 to.normal[c] = normal ? n[c] : 0.0f;
@@ -512,7 +541,11 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     sl_instance_desc instance{};
     instance.struct_size = sizeof instance;
-    instance.model = model->model;
+    instance.model = core;
+    if (d.morph) {
+        instance.morph_weights = d.morph_weights;
+        instance.morph_weight_count = d.morph_weight_count;
+    }
     instance.joints = draw->joints.data();
     instance.joint_count = model->joint_count;
     instance.sections = draw->sections.data();

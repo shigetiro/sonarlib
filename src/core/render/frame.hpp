@@ -82,12 +82,16 @@ struct OwnerEntry {
 };
 
 // The instance that recorded a draw (sl_frame_instance), and which of its model's sections the draw is: all 0 for a
-// plain draw.
+// plain draw, its highest_joint mesh_joints.
 struct DrawInstance {
+    static constexpr uint32_t mesh_joints = UINT32_MAX;
     uint64_t id;       // the instance's; 0: none
     uint32_t model;    // its model's handle
     uint32_t section;  // the section's index in the model
     uint32_t instance; // the frame's instances counted from 1, which tells two instances of one id apart
+    // The highest joint the draw's vertices name, for a model's section drawn from its own mesh: its range's
+    // (Model::highest_joints); mesh_joints for any other draw, whose mesh's highest joint counts (Mesh::highest_joint).
+    uint32_t highest_joint = mesh_joints;
 };
 
 // A draw of an instance with an id, for matching by merge-join: its instance's id, model and section, then the draw.

@@ -57,6 +57,9 @@ struct Model {
     Vector<uint32_t> joints;
     Vector<sl_combiner_params> combiner_params;
     uint32_t joint_count = 0;
+    // Per section: the highest joint its range's vertices name, as Mesh::highest_joint counts them, or
+    // DrawInstance::mesh_joints when its mesh kept none at the model's creation.
+    Vector<uint32_t> highest_joints;
     char name[debug_name_max] = {};
     // Once released, as a mesh: frames up to last_serial were begun before the release.
     bool released = false;

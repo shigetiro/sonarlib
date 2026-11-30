@@ -85,6 +85,10 @@ struct Mesh {
     // The highest joint its vertices name: SL_VERTEX_JOINTS' x, or with weights each joint of nonzero weight; 0
     // without joints or with NULL vertices.
     uint32_t highest_joint = 0;
+    // With joints and vertices, the highest joint each element names, as highest_joint counts them: each index's
+    // vertex's, or each vertex's without indices; for a model's sections' ranges (Model::highest_joints). Empty
+    // otherwise.
+    Vector<uint8_t> element_joints;
     // With SL_RENDER_CAPTURE_FRAMES or while the scene's classes are wanted, its vertices, then its indices, as
     // sl_mesh_create read them, zero where they were NULL; empty otherwise. For captures and classes alone: sinks
     // have the data at mesh_created.

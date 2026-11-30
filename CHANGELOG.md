@@ -303,6 +303,10 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A model's section drawn from its own mesh was checked against the mesh's highest joint, so sections of one skinned
+  mesh that each had a map of their own joints alone, as a compiled Ninja chunk model's, counted a problem and drew
+  nothing. Each section now needs more transforms than the highest joint its range's vertices name, which the model
+  finds at its creation; a plain draw still needs more than the mesh's.
 - `sl_port.py update` lost merges resolved in its own `.sl_port/update` folder when the gate then failed. It now puts
   them back there. Its conflict message names that folder after `--resolved`.
 - `sl_port.py update` without a commit moved the pin back when port.toml's branch was behind it, as when the pin is

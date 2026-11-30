@@ -4199,6 +4199,77 @@ TEST_CASE("an instance records the draws its sections give, as sl_frame_draw rec
     CHECK_EQ(r.draws[0].desc.combiner_params->konst[0][0], 7);
 }
 
+TEST_CASE("a model's section needs a transform for each joint its range names, not each its mesh's") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    // The first two corners name joint 0, the others joint 2; indices 0 to 2 name corners 0 and 1 alone, 3 to 5
+    // corners 2 and 3. The mesh's highest joint is 2.
+    struct Vertex {
+        float position[3];
+        uint8_t joints[4];
+    };
+    const Vertex vertices[4] = {
+        {{0, 0, 0}, {0, 0, 0, 0}}, {{1, 0, 0}, {0, 0, 0, 0}}, {{1, 1, 0}, {2, 0, 0, 0}}, {{0, 1, 0}, {2, 0, 0, 0}}};
+    const uint16_t indices[6] = {0, 1, 1, 2, 3, 3};
+    const sl_vertex_attribute attributes[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12}};
+    sl_mesh_desc md = quad_desc();
+    md.vertex_stride = sizeof(Vertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.vertices = vertices;
+    md.indices = indices;
+    md.debug_name = "two parts";
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    // Section 0 draws the first part by a map of one joint; section 1 the second by three, from index 3 to the end;
+    // section 2 the second by two, which joint 2 is beyond: the one problem.
+    const uint32_t one[1] = {1}, three[3] = {0, 1, 2}, two[2] = {2, 0};
+    sl_model_section s[3]{};
+    s[0].range = {0, 3};
+    s[0].joints = one;
+    s[0].joint_count = 1;
+    s[1].range = {3, 0};
+    s[1].joints = three;
+    s[1].joint_count = 3;
+    s[2].range = {3, 3};
+    s[2].joints = two;
+    s[2].joint_count = 2;
+    for (sl_model_section& section : s)
+        section.material = material;
+    sl_model_desc desc{};
+    desc.meshes = &mesh;
+    desc.mesh_count = 1;
+    desc.sections = s;
+    desc.section_count = 3;
+    desc.joint_count = 3;
+    desc.debug_name = "two parts";
+    const sl_model model = sl_model_create(&desc);
+    REQUIRE(model.id != 0);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3];
+    set_joints(f, j);
+    const sl_instance_desc id = instance_desc(model, j);
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK); // draws 0 to 2
+    // A plain draw of the mesh still needs one past the mesh's highest joint.
+    sl_draw_desc d = draw_desc(mesh, material, j, 1);
+    d.range = {0, 3};
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 3: problem 2
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(f->draw_ok[0], uint8_t{1});
+    CHECK_EQ(f->draw_ok[1], uint8_t{1});
+    CHECK_EQ(f->draw_ok[2], uint8_t{0});
+    CHECK_EQ(f->draw_ok[3], uint8_t{0});
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
+    CHECK_EQ(stats().problems, 2u);
+    CHECK_EQ(stats().frames_invalid, 1u);
+}
+
 TEST_CASE("each instance override replaces its own field, and a skipped section draws nothing") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

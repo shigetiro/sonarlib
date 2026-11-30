@@ -309,7 +309,8 @@ typedef struct sl_draw_desc {
     /** The draw's transforms in this frame: one for a rigid mesh, one per joint for a mesh with joints, whose vertex
         is drawn by entry x of its joints, or with weights by the entries its weights blend. A mesh with joints needs
         more than its highest joint, counting only joints of nonzero weight where it has weights: else the sink counts
-        a problem and skips the draw. Copied. */
+        a problem and skips the draw. A model's section drawn from its own mesh needs more than the highest its
+        range's vertices name (sl_model_section.joints). Copied. */
     const sl_xform* xforms;
     uint32_t xform_count; /**< entries in xforms */
     sl_vec4 color;        /**< a constant color for the material, used as given */
@@ -422,9 +423,12 @@ typedef struct sl_model_section {
     sl_material material;               /**< 0: every instance gives one */
     const sl_texture_binding* textures; /**< at most SL_DRAW_MAX_TEXTURES. Copied. */
     uint32_t texture_count;             /**< entries in textures */
-    const uint32_t* joints; /**< draw transform n is the instance's joints[joints[n]]; NULL: the instance's joints */
-    uint32_t joint_count;   /**< entries in joints; with joints and 0, the draw has no transforms */
-    sl_vec4 color;          /**< as sl_draw_desc's */
+    /** Draw transform n is the instance's joints[joints[n]]; NULL: the instance's joints. Its draw needs more
+        transforms than the highest joint its range's vertices name, as sl_draw_desc.xforms counts them, which the
+        model finds at its creation: sections of one mesh can each have a map of their own joints alone. */
+    const uint32_t* joints;
+    uint32_t joint_count;                      /**< entries in joints; with joints and 0, the draw has no transforms */
+    sl_vec4 color;                             /**< as sl_draw_desc's */
     const sl_combiner_params* combiner_params; /**< Copied; NULL: none */
     sl_draw_class cls;                         /**< as sl_draw_desc's */
     uint32_t flags;                            /**< SL_DRAW_* */

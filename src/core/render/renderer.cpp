@@ -147,23 +147,67 @@ bool valid_lighting(const sl_combiner_lighting& l) {
 }
 
 // The highest joint a valid mesh's vertices name (Mesh::highest_joint): each vertex's x, or with weights each joint
-// of nonzero weight. 0 without joints or vertices.
-uint32_t highest_joint(const sl_mesh_desc& desc) {
+// of nonzero weight. 0 without joints or vertices. With joints and vertices, each element's into elements
+// (Mesh::element_joints): each index's vertex's, or each vertex's unindexed, NULL indices naming vertex 0; false
+// when memory for them runs out.
+bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>& elements) {
+    highest = 0;
+    elements.clear();
     const sl_vertex_attribute* joints = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_JOINTS);
     if (!joints || !desc.vertices)
-        return 0;
+        return true;
     const sl_vertex_attribute* weights = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_WEIGHTS);
-    uint32_t highest = 0;
+    Vector<uint8_t> vertex_joints;
+    if (!vertex_joints.resize(desc.vertex_count))
+        return false;
     for (uint32_t v = 0; v < desc.vertex_count; ++v) {
         const auto* vertex = static_cast<const uint8_t*>(desc.vertices) + size_t{v} * desc.vertex_stride;
         float w[4] = {1.0f, 0.0f, 0.0f, 0.0f};
         if (weights)
             vertex_weights(vertex + weights->offset, raw(weights->format), w);
+        uint8_t high = 0;
         for (uint32_t i = 0; i < 4; ++i)
             if (w[i] != 0.0f)
-                highest = std::max<uint32_t>(highest, vertex[joints->offset + i]);
+                high = std::max(high, vertex[joints->offset + i]);
+        vertex_joints[v] = high;
+        highest = std::max<uint32_t>(highest, high);
     }
-    return highest;
+    if (raw(desc.index_format) == SL_INDEX_NONE) {
+        elements = std::move(vertex_joints);
+        return true;
+    }
+    if (!elements.resize(desc.index_count))
+        return false;
+    const auto* bytes = static_cast<const unsigned char*>(desc.indices);
+    for (uint32_t i = 0; i < desc.index_count; ++i) {
+        uint32_t index = 0;
+        if (bytes && raw(desc.index_format) == SL_INDEX_U16) {
+            uint16_t v;
+            std::memcpy(&v, bytes + size_t{i} * 2, 2);
+            index = v;
+        } else if (bytes) {
+            std::memcpy(&index, bytes + size_t{i} * 4, 4);
+        }
+        elements[i] = vertex_joints[index]; // below vertex_count: valid_mesh checked
+    }
+    return true;
+}
+
+// The highest joint the elements of range name in the mesh of handle id, or DrawInstance::mesh_joints when the mesh
+// kept none (no joints, NULL vertices or a stale handle) or the range lies outside it.
+uint32_t range_joint(const HandlePool<Mesh, 256>& meshes, uint32_t id, sl_range range) {
+    const Mesh* mesh = meshes.get(id);
+    if (!mesh || mesh->element_joints.empty())
+        return DrawInstance::mesh_joints;
+    const uint64_t total = mesh->element_joints.size();
+    const uint64_t first = range.first;
+    const uint64_t count = range.count ? range.count : (first < total ? total - first : 0);
+    if (count == 0 || first + count > total)
+        return DrawInstance::mesh_joints;
+    uint8_t high = 0;
+    for (uint64_t e = first; e < first + count; ++e)
+        high = std::max(high, mesh->element_joints[e]);
+    return high;
 }
 
 } // namespace
@@ -678,7 +722,10 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     copy_name(m.name, desc.debug_name);
-    m.highest_joint = highest_joint(desc);
+    if (!highest_joint(desc, m.highest_joint, m.element_joints)) {
+        (void)resources_.meshes.destroy(id);
+        return {0};
+    }
     sink_->mesh_created(id, m, desc.vertices, desc.indices);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -876,6 +923,13 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
         }
     }
     m.joint_count = desc.joint_count;
+    if (!m.highest_joints.resize(desc.section_count)) {
+        (void)models_.destroy(id);
+        return {0};
+    }
+    for (uint32_t s = 0; s < desc.section_count; ++s)
+        m.highest_joints[s] =
+            range_joint(resources_.meshes, desc.meshes[desc.sections[s].mesh].id, desc.sections[s].range);
     copy_name(m.name, desc.debug_name);
     live_models_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -1121,8 +1175,10 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     for (uint32_t s = 0; s < section_count; ++s) {
         if (skipped(desc, s))
             continue;
+        // A section drawn from its own mesh names the joints of its range; one an instance gives a mesh, that mesh's.
+        const bool own_mesh = !desc.sections || desc.sections[s].mesh.id == 0;
         store_draw(frame, view, section_draw(*model, s, desc), model->sections[s].joints,
-                   {id, desc.model.id, s, instance});
+                   {id, desc.model.id, s, instance, own_mesh ? model->highest_joints[s] : DrawInstance::mesh_joints});
         ++frame->instance_draws;
     }
     return SL_OK;

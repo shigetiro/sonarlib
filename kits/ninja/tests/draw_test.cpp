@@ -953,7 +953,7 @@ TEST_CASE("kit ninja: a draw's class and flags reach each of its draws, and a de
     sl_ninja_chunk_desc old = chunk_desc(c.model, matrices);
     old.struct_size = offsetof(sl_ninja_chunk_desc, drawn_nodes);
     old.drawn_nodes = &none;
-    old.cls = static_cast<sl_draw_class>(77);
+    old.cls = SL_DRAW_CLASS_HUD; // past the size: unread
     sl_ninja_chunk_result out{};
     out.struct_size = offsetof(sl_ninja_chunk_result, hidden_sections);
     out.hidden_sections = 55;

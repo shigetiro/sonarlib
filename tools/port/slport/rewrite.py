@@ -331,6 +331,11 @@ class Worker:
         kind, original, _ = self.classify(os.path.normpath(path))
         return None if kind == "other" else original
 
+    def override(self, path):
+        """Whether a file of the port's is one of its overrides, whose text a pass may edit in a copy the tree
+        holds (overlay.COPIES), or, in a check's parse of the tree, such a copy."""
+        return path in self.env["overrides"] or path.startswith(self.env["copies"])
+
     def relative(self, original):
         return os.path.relpath(original, self.env["relative_to"])
 
@@ -582,9 +587,11 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(walked, sort_keys=True),
                       "check" if check else "build",
                       json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])))
+    copies = os.path.join(tree, overlay.COPIES)
     if check:
         base = overlay.Plan()
-        roots = [(tree, "decomp"), (decomp.root, "decomp"), (manifest.root, "port")]
+        # The tree's copies of the overrides a pass edited are the port's text, as the overrides are.
+        roots = [(copies, "port"), (tree, "decomp"), (decomp.root, "decomp"), (manifest.root, "port")]
         checked = set()
         flags = []
         for name in passes:
@@ -615,9 +622,10 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         if cache.current(cache.read_set(reads), skip=main):
             valid.add(key)
 
+    overrides = {os.path.join(manifest.root, entry["file"]) for entry in lock["overrides"]}
     env = {"roots": roots, "maps": base.maps, "valid": valid, "version": version, "passes": list(passes),
            "configs": configs, "decomp": decomp.root, "relative_to": tree if check else decomp.root,
-           "checked": checked}
+           "checked": checked, "overrides": overrides, "copies": copies + os.sep}
     count = jobs or min(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1,
                         8)
     report = Report(units=len(all_jobs))
@@ -699,24 +707,29 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     for job in all_jobs:
         if job.key in records:
             reads_of.setdefault(job.source, set()).update(records[job.key][1][4])
+    # The edits of an override are made in a copy of it the tree holds; the port's other files stay as they are.
+    port_edits = {}
     for path in list(edits):
         if not path.startswith(decomp.root + os.sep):
-            del edits[path]
-    plan = overlay.plan(manifest, decomp, lock, out, folder="tree", extra=edits, units=sources)
+            found = edits.pop(path)
+            if path in overrides:
+                port_edits[path] = found
+    plan = overlay.plan(manifest, decomp, lock, out, folder="tree", extra=edits, units=sources, port=port_edits)
     shas = {}
 
     def text_sha(original):
         if original not in shas:
-            shas[original] = _digest(plan.texts[plan.overlays[original]])
+            shas[original] = _digest(plan.texts[plan.overlays.get(original) or plan.copies[original]])
         return shas[original]
 
     # The headers a pass's edits need, its result's includes by the file holding the edits: that file includes them
     # first, before the line that keeps the original's numbers, and so does each unit that reads it, before any
-    # header it reads.
+    # header it reads. An override's copy, which an overlay includes where the definition was, in whatever scope
+    # that is, leaves them to the units that read it.
     includes = {}
     for result in report.results.values():
         for path, names in getattr(result, "includes", {}).items():
-            if path in edits:
+            if path in edits or path in plan.copies:
                 includes.setdefault(path, []).extend(name for name in names if name not in includes.get(path, ()))
     unit_set = set(sources)
     for path in sorted(set(includes) - unit_set):
@@ -732,6 +745,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
             read.add(original)
             if original != source and original in plan.overlays:
                 parts.append((decomp.relative(original), text_sha(original)))
+            elif original in plan.copies:
+                parts.append((os.path.relpath(original, manifest.root), text_sha(original)))
         head = b"// sonar-rewrite " + _digest(json.dumps(parts))[:16].encode() + b"\n"
         names = []
         for path in sorted(read & set(includes)):

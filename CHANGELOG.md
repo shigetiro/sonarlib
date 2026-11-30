@@ -12,6 +12,19 @@ change is listed with what callers have to do.
 - `shadow_prelit`, appended to `sl_effects_tuning`: how much of its color the key light's shadow takes from a draw
   whose material lights no channel, 0.5 by default, 0 to 1. A tuning of the size before it is read as before, with
   0.5.
+- The `layout` pass names the counts of bytes a decompilation clears, copies and compares objects by, where the host
+  sizes the objects otherwise than the console: at each call of `memcpy`, `memmove`, `memset`, `memcmp`, `bcopy` or
+  `bzero`, and of the game's own functions that `[rewrite.layout] byte_counts` names with their arguments' roles,
+  `copy_bytes(p, p, n)`, a count over pointers or records that hold one becomes a count of the same objects by
+  `sizeof`: `memset(table, 0, 0x1000)` over 1,024 pointers becomes `memset(table, 0, (1024 * sizeof(void *)))`, and
+  `(count - lo) * 4`, `4 * n` and `n << 2` are named the same way, through a condition's two values, a local variable
+  set once and the parameter of a function `byte_counts` names. A constant count over a run of a record's members is
+  named by `__builtin_offsetof` of the member the run ends before. A count built on `sizeof`, and one over bytes of no
+  type or objects both size alike, stays. Any other is listed with its file, line and reason, and
+  `sl_port.py rewrite --faults` fails on it, on a count in an override's text that is not spelled by `sizeof`, and on
+  a `[rewrite.layout] bytes` entry, which names a count a review found is of bytes, that names no call. The report
+  counts the calls judged and each outcome, and lists the functions that hand their own pointer and count on and are
+  not named ([The layout pass](docs/porting.md#counts-of-bytes)).
 - `card_store`, appended to `sl_dolphin_sdk_desc`: the save store `CARDInit`'s card kit keeps the cards in, for a
   port whose run is not on the player's saves, as a test's or a replay's. Zero opens `user:saves` as before.
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a
@@ -377,6 +390,12 @@ change is listed with what callers have to do.
   and half the width of a ramp). White now gives 2/15 of its light where it gave all of it, so the default strengths
   are higher: faint 1, subtle 2 and strong 4 (they were 0.3, 0.6 and 1.5). A port that set any of these fields should
   choose its values again.
+- The `convert` pass wraps the conversions in a port's overrides as it wraps the decompilation's; before, it listed
+  them and left each override to call the console's conversion itself. The file in `override/` is not edited: the
+  pass's edits are made in a copy under the build's `sl_port/tree/.port/`, which begins with a `#line` that names the
+  override and which the unit compiles in the override's place. `rewrite --check` reads the copies as the build does.
+  An override that wraps its own conversions by name is unchanged; one that relied on the host's conversion of a
+  value past the integer's range, which C leaves undefined, now gets the console's.
 - An input recording is written as the game runs, and one without its end replays. A recording's `write` receives
   the bytes at the start and as each tick and each retrace begins, and a boundary's settings at the boundary; before,
   it received them 4096 bytes at a time and the last of them at the end, so a program that crashed, hung or was

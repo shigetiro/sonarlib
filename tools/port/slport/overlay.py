@@ -5,6 +5,10 @@ An overlay is the original's text with each overridden definition replaced by an
 #line back to the original, and each quoted #include the original resolves in its own directory made absolute,
 pointing at that file's overlay or shadow where it has one. A file that includes an overlaid or shadowed header by its
 own directory is overlaid too, until none is left.
+
+An override a rewrite pass edits stays as its author wrote it: the pass's edits are made in a copy of the file in the
+tree, under COPIES by the file's path from the port's root, which begins with a #line that names the override, and the
+overlay includes the copy in the override's place.
 """
 
 import os
@@ -16,6 +20,9 @@ from .locate import take
 from .manifest import write_if_changed
 
 _INCLUDE = re.compile(rb'^([ \t]*#[ \t]*include[ \t]*)"([^"\n]+)"', re.M)
+# The folder of a tree that holds the copies of the port's overrides a rewrite pass edits. No file of a decompilation
+# is overlaid there: the folders whose names begin with a dot are not scanned.
+COPIES = ".port"
 
 
 def _path_bytes(path):
@@ -88,6 +95,7 @@ class Plan:
     # original's absolute path: (the length of the lines put before its text, [(begin, end, bytes)] its edits in order)
     maps: dict = field(default_factory=dict)
     overlaid: set = field(default_factory=set)  # the originals whose includers name their overlay
+    copies: dict = field(default_factory=dict)  # an override's absolute path: its edited copy's, where a pass edits it
 
 
 def original_offset(map_, offset):
@@ -126,14 +134,31 @@ def scan_files(manifest, decomp):
     return sorted(files)
 
 
-def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
+def _edited(data, edits, shown):
+    """data with its edits made, [(begin, end, bytes)] in order; shown names the file where two overlap."""
+    pieces = []
+    last = 0
+    for begin, end, new in edits:
+        if begin < last:
+            raise Error(f"two edits overlap in {shown} at byte {begin}")
+        pieces += [data[last:begin], new]
+        last = end
+    pieces.append(data[last:])
+    return b"".join(pieces)
+
+
+def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=None):
     """The overlays for the lock's overrides, shadowed headers and `.ctors` entries (ctors_edits; none in a unit the
     port leaves out or replaces), read from the decompilation's working tree, in out/folder. extra holds a rewrite
     pass's edits, {original's absolute path: [(begin, end, bytes)]}, made in its overlay beside the overrides'; each of
-    units, the absolute paths of sources, gets a file in the folder whatever it holds."""
+    units, the absolute paths of sources, gets a file in the folder whatever it holds. port holds a pass's edits of
+    the lock's override files, by each file's absolute path: they are made in a copy of the file under COPIES in the
+    folder, which the overlay includes in the override's place."""
     extra = dict(extra or {})
+    port = {path: list(edits) for path, edits in (port or {}).items() if edits}
     result = Plan()
     tree = os.path.join(out, folder)
+    copies = {path: os.path.join(tree, COPIES, os.path.relpath(path, manifest.root)) for path in port}
 
     def overlay_of(path):
         return os.path.join(tree, os.path.relpath(path, decomp.root))
@@ -202,8 +227,8 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
             found = own_includes(path, data)
         edits = []
         for entry in by_source.get(path, ()):
-            edits.append(replacement(data, entry["begin"], entry["end"], os.path.join(manifest.root, entry["file"]),
-                                     path))
+            override = os.path.join(manifest.root, entry["file"])
+            edits.append(replacement(data, entry["begin"], entry["end"], copies.get(override, override), path))
         replaced = list(edits)
         edits += extra.get(path, ())
         for start, end, target in found:
@@ -211,18 +236,23 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=()):
                 continue
             edits.append((start, end, b'"' + _path_bytes(redirect.get(target, target)) + b'"'))
         edits.sort(key=lambda edit: (edit[0], edit[1]))
-        pieces = []
-        last = 0
-        for begin, end, new in edits:
-            if begin < last:
-                raise Error(f"two edits overlap in {decomp.relative(path)} at byte {begin}")
-            pieces += [data[last:begin], new]
-            last = end
-        pieces.append(data[last:])
         head = b'#line 1 "' + _path_bytes(path) + b'"\n'
         result.overlays[path] = overlay_of(path)
-        result.texts[overlay_of(path)] = head + b"".join(pieces)
+        result.texts[overlay_of(path)] = head + _edited(data, edits, decomp.relative(path))
         result.maps[path] = (len(head), edits)
+    # An override's copy: its text with the pass's edits, under a #line that names the override, so the compiler's
+    # messages and the debugger's lines are the override's own. The quoted includes it resolves in its own directory,
+    # which the copy is not in, are made absolute.
+    for path in sorted(copies):
+        with open(path, "rb") as file:
+            data = file.read()
+        edits = port[path]
+        for start, end, target in own_includes(path, data):
+            edits.append((start, end, b'"' + _path_bytes(copies.get(target, target)) + b'"'))
+        edits.sort(key=lambda edit: (edit[0], edit[1]))
+        head = b'#line 1 "' + _path_bytes(path) + b'"\n'
+        result.copies[path] = copies[path]
+        result.texts[copies[path]] = head + _edited(data, edits, os.path.relpath(path, manifest.root))
     return result
 
 

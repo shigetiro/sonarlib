@@ -11,6 +11,25 @@ allocator of more than one argument. A scalar read at a record's start through a
 where the console has a field of that size and kind and the host, which puts any vtable pointer first, places it
 elsewhere, becomes `*(u16 *)((char *)(p) + __builtin_offsetof(T, m_flags))`.
 
+A count of bytes given to a function that takes one, the C library's `memcpy`, `memmove`, `memset`, `memcmp`, `bcopy`
+and `bzero` and each one `[rewrite.layout] byte_counts` names, `copy_bytes(p, p, n)`, is judged by what the call's
+pointers show of the bytes they point at, casts stripped. Where one shows objects the host sizes otherwise than the
+console, a pointer or a record that holds one, the count must be of whole objects, and each of its terms the console's
+size of one divides is named by sizeof: `memset(table, 0, 0x1000)` over 1024 pointers becomes
+`memset(table, 0, (1024 * sizeof(void *)))`, and `(n - lo) * 4`, `4 * n` and `n << 2` become `(n - lo) * sizeof(void *)`
+and the like, a record's count `sizeof(T)`. A count is the sum of its terms, through a condition's two values, a local
+variable the function sets once and reads at such calls alone, and the function's own parameter where `byte_counts`
+names the function, whose callers' counts are then the ones judged. A constant count that covers a run of a record's
+members, from the address of one and past it or from the record's start and short of it, is named by where the run
+ends, `__builtin_offsetof(T, m_next) - __builtin_offsetof(T, m_first)` or to `sizeof(T)`, where the host puts the same
+members in the run. A count built on sizeof stays, and so does one over bytes of no type and over objects both size
+alike. Any other, a count the console's size does not divide, one a macro spells, a copy between objects the host sizes
+apart, one the host would make longer than the variable a pointer is the address of, and one in the port's own text,
+is a fault rewrite --faults fails on, until the decompilation spells it by sizeof or `[rewrite.layout] bytes` names it,
+`<file> <function> <call>: <count>`, where a review found it counts bytes; an entry that names no such call is a fault
+too. A function that hands its own parameters to one of these as the pointer and the count, and that `byte_counts`
+does not name, is listed for the port to name.
+
 Every definition of static storage whose type is an aggregate, an array or a record, of at least
 `aggregate_alignment` bytes on the host as the decompilation declares it, before host64 widens it, and aligned below
 that, is aligned to it, as GCC aligns such data on x86-64 and Clang does not: the console's linker placed the game's
@@ -64,7 +83,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 3
+VERSION = 4
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -72,10 +91,18 @@ _MOVED = "at an offset the host's layout moves"
 # bytes from which an aggregate of static storage is aligned to it, as GCC aligns them; 0 turns the rule off.
 # in_bounds: the casts of a variable's address to a larger type that a review found stay in the variable's bytes, each
 # '<file> <function> <variable>', the file from the decompilation's root.
-DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": [], "punned": [], "data": []}
+# byte_counts: the port's own functions that take a count of bytes, beside the C library's: each '<function>(<role>,
+# ...)', a role for each argument: p a pointer to the bytes, n their count, - any other. bytes: the counts a review
+# found count the console's bytes and not the objects', each '<file> <function> <callee>: <the count's text>'.
+DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": [], "punned": [], "data": [],
+            "byte_counts": [], "bytes": []}
 # The keys only the solve reads, which a parse's facts do not depend on.
-SOLVE_KEYS = ("in_bounds", "punned", "data")
+SOLVE_KEYS = ("in_bounds", "punned", "data", "bytes")
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
+# The C library's functions that take a count of bytes, by their arguments' roles.
+_BYTE_COUNTS = {"memcpy": "ppn", "memmove": "ppn", "memset": "p-n", "memcmp": "ppn", "bcopy": "ppn", "bzero": "pn"}
+_BYTE_COUNT = re.compile(r"\s*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(\s*([pn-](?:\s*,\s*[pn-])*)\s*\)\s*")
+_SIZEOF = re.compile(rb"\b(sizeof|offsetof|__builtin_offsetof)\b")
 CHECKED = ()
 CHECK_FLAGS = []
 SOURCES = ("puns.py", "locate.py")
@@ -100,6 +127,31 @@ def config(table):
     for entry in out["data"]:
         if _data_entry(entry) is None:
             raise Error(f"port.toml: rewrite.layout.data entry {entry!r} is not '<file> <function> <what> as <type>'")
+    for entry in out["byte_counts"]:
+        if _byte_count(entry) is None:
+            raise Error(f"port.toml: rewrite.layout.byte_counts entry {entry!r} is not '<function>(<p, n or -> for "
+                        "each argument)' with one n and a p")
+    for entry in out["bytes"]:
+        if len(entry.split(None, 2)) != 3:
+            raise Error(f"port.toml: rewrite.layout.bytes entry {entry!r} is not '<file> <function> <call>: <count>'")
+    return out
+
+
+def _byte_count(entry):
+    """(function, its arguments' roles) of a [rewrite.layout] byte_counts entry, 'copy_bytes(p, p, n)', or None."""
+    match = _BYTE_COUNT.fullmatch(entry)
+    if match is None:
+        return None
+    roles = "".join(match.group(2).replace(",", " ").split())
+    if roles.count("n") != 1 or "p" not in roles:
+        return None
+    return match.group(1), roles
+
+
+def _byte_counts(conf):
+    """Each function that takes a count of bytes, the C library's and [rewrite.layout] byte_counts': its roles."""
+    out = dict(_BYTE_COUNTS)
+    out.update(_byte_count(entry) for entry in conf["byte_counts"])
     return out
 
 
@@ -152,6 +204,8 @@ class Walk:
         self.emitted = {}
         self.steps = {}  # a local pointer's hash: the record the function last read where it points
         self.follow = _Follow(self)
+        self.byte_counts = _byte_counts(ctx.config)
+        self.sets = None  # (the function's hash, each of its local variables' sets, changes and reads)
 
     # places
 
@@ -1107,6 +1161,279 @@ class Walk:
             if var is not None:
                 self.steps[var.hash] = ("call", usr, index)
 
+    # counts of bytes
+
+    def byte_count(self, e):
+        """BYTES: a call of a function that takes a count of bytes, `memcpy(slot, slot + 1, n * 4)`: what each pointer
+        argument shows of the bytes it points at and the count's terms, which the solve names by sizeof where the host
+        sizes those objects otherwise. WRAPS: such a call a function gives its own parameters to, which makes the
+        function one that takes a count of bytes."""
+        callee = e.referenced
+        if self.tmpl or callee is None or callee.kind not in self.functions:
+            return
+        name = self.qualified(callee)
+        roles = self.byte_counts.get(name)
+        if roles is None and name.startswith("__builtin_"):
+            roles = _BYTE_COUNTS.get(name[len("__builtin_"):])
+        arguments = list(e.get_arguments())
+        if roles is None or len(arguments) != len(roles):
+            return
+        file, offset, _ = self.at(e.extent.start)
+        where = self.ctx.origin(file, offset) if file is not None else None
+        if where is None or where[0] not in ("decomp", "port"):
+            return
+        K = self.K
+        pointers = []
+        objects = []
+        params = list(self.function.get_arguments()) if self.function is not None else []
+        own = ["-"] * len(params)
+        length = None
+        for argument, role in zip(arguments, roles):
+            if role == "-":
+                continue
+            if role == "p":
+                levels, last = self.pointed(argument)
+                pointers.append(levels)
+                objects.append(self.whole_object(last))
+            else:
+                length = argument
+                last = self.own_parameter(argument)
+            if last is not None and last.kind == K.DECL_REF_EXPR and last.referenced in params:
+                own[params.index(last.referenced)] = role
+        function = self.qualified(self.function)
+        if own.count("n") == 1 and "p" in own:
+            self.facts.append(("WRAPS", function, "".join(own), name, where[1], where[2]))
+        terms = []
+        self.count_terms(length, terms, None)
+        text = ""
+        a_file, a = self.ctx.file_location(length.extent.start)
+        b_file, b = self.ctx.file_location(length.extent.end)
+        if a_file is not None and a_file == b_file and a < b:
+            text = " ".join(self.ctx.data(self.ctx.name(a_file))[a:b].decode("latin-1").split())
+        total = None if self.sizeof_built(length) else self.follow.integer(length)
+        self.facts.append(("BYTES", where[1], where[2], where[0], name, function, tuple(pointers), tuple(terms),
+                           text[:120], self.ctx.relative(where[1]).replace(os.sep, "/"), tuple(objects), total))
+
+    def own_parameter(self, e):
+        """A count's expression under its casts, and where that is a local variable set once, by a parameter of the
+        function alone, the parameter: `u32 sz = size;` makes sz the function's own count as size is."""
+        K = self.K
+        e = self.inner(e)
+        for _ in range(4):
+            while e.kind in self.casts and self.operand(e) is not None:
+                e = self.inner(self.operand(e))
+            found = e.referenced if e.kind == K.DECL_REF_EXPR else None
+            parent = found.semantic_parent if found is not None else None
+            if found is None or found.kind != K.VAR_DECL or self.function is None or parent is None or \
+                    parent.kind not in self.functions or found.storage_class == self.storage.STATIC:
+                break
+            sets, changed, _ = self.local_sets().get(found.hash, ((), True, 0))
+            if changed or len(sets) != 1:
+                break
+            e = self.inner(sets[0])
+        return e
+
+    def whole_object(self, e):
+        """The one object a pointer argument is the address of, `&x`, `&this->x` or an array by its name, under the
+        casts: ('m', its record's key, the member's name, its type's description) for a record's member and ('v',
+        its name, the description) for a variable. None for any other pointer: how far its objects run, the walk
+        cannot see."""
+        K = self.K
+        T = self.T
+        e = self.inner(e)
+        if e.kind == K.UNARY_OPERATOR and self.follow.unary(e) == puns._ADDR_OF:
+            kids = [child for child in e.get_children() if child.kind.is_expression()]
+            if len(kids) != 1:
+                return None
+            target = self.inner(kids[0])
+        elif e.type.get_canonical().kind == T.CONSTANTARRAY:
+            target = e
+        else:
+            return None
+        found = target.referenced if target.kind in (K.MEMBER_REF_EXPR, K.DECL_REF_EXPR) else None
+        if found is None or found.type.kind in (T.LVALUEREFERENCE, T.RVALUEREFERENCE):
+            return None
+        d = self.describe(target.type)
+        if target.kind == K.MEMBER_REF_EXPR and found.kind == K.FIELD_DECL and not found.is_bitfield():
+            parent = found.semantic_parent
+            rt = parent.type.get_canonical() if parent is not None else None
+            if rt is None or rt.kind != T.RECORD or not found.spelling:
+                return None
+            key = self.emit(rt)
+            return ("m", key, found.spelling, d) if key else None
+        if target.kind == K.DECL_REF_EXPR and found.kind == K.VAR_DECL:
+            return ("v", found.spelling, d)
+        return None
+
+    def pointed(self, argument):
+        """What a pointer argument shows of the bytes it points at, under its parentheses, conversions and casts, the
+        outermost first: (each type's element's description, its size on the host, how sizeof spells it), an array's
+        element for the array, and nothing for void; and the expression under them all."""
+        T = self.T
+        arrays = (T.CONSTANTARRAY, T.INCOMPLETEARRAY, T.VARIABLEARRAY)
+        levels = []
+        e = argument
+        for _ in range(64):
+            e = self.inner(e)
+            t = e.type.get_canonical()
+            if t.kind == T.POINTER:
+                element = t.get_pointee().get_canonical()
+                written = e.type if e.type.kind == T.POINTER else None
+            elif t.kind in arrays:
+                element = t
+                written = e.type
+                while written.kind in arrays:
+                    written = written.element_type
+            else:
+                break
+            while element.kind in arrays:
+                element = element.element_type.get_canonical()
+            if element.kind != T.VOID:
+                d = self.describe(element)
+                spelling = "void *" if element.kind == T.POINTER else \
+                    self.spelling(element, written) if d[0] == "r" else element.spelling
+                level = (d, element.get_size(), spelling)
+                if level not in levels:
+                    levels.append(level)
+            if e.kind not in self.casts:
+                break
+            operand = self.operand(e)
+            if operand is None:
+                break
+            e = operand
+        return tuple(levels), e
+
+    def sizeof_built(self, e):
+        """Whether an expression holds a sizeof or an offsetof, in its tree or in its text where it is written: a
+        count the host's compiler makes."""
+        stack = [e]
+        while stack:
+            found = stack.pop()
+            if found.kind == self.K.CXX_UNARY_EXPR:
+                return True
+            stack.extend(found.get_children())
+        a_file, a = self.ctx.file_location(e.extent.start)
+        b_file, b = self.ctx.file_location(e.extent.end)
+        if a_file is None or a_file != b_file or not a < b:
+            return False
+        return _SIZEOF.search(self.ctx.data(self.ctx.name(a_file))[a:b]) is not None
+
+    def count_terms(self, e, out, var):
+        """The terms a count of bytes is the sum of, each one the solve can judge alone: ('sizeof',) one the host's
+        compiler makes; ('lit', file, begin, end, value) a constant; ('mul', file, begin, end, value) a product's
+        literal factor; ('shl', file, begin, middle, end, value) a shift by a literal, the value its factor;
+        ('param', index, name) the function's own parameter; ('var', name, file, offset, reads, terms) a local
+        variable set once and its one value's terms; ('fixed', value, why) a constant with no text to edit; and
+        ('opaque', what) any other. var is the variable a term's expression sets, which is followed no further."""
+        K = self.K
+        ops = self.ci.BinaryOperator
+        e = self.inner(e)
+        k = e.kind
+        kids = [child for child in e.get_children() if child.kind.is_expression()]
+        if k in self.casts:
+            operand = self.operand(e)
+            kinds = self.ints | {self.T.ENUM}
+            if operand is not None and e.type.get_canonical().kind in kinds and \
+                    operand.type.get_canonical().kind in kinds:
+                self.count_terms(operand, out, var)
+                return
+        if k == K.CONDITIONAL_OPERATOR and len(kids) == 3:
+            self.count_terms(kids[1], out, var)
+            self.count_terms(kids[2], out, var)
+            return
+        if k == K.BINARY_OPERATOR and len(kids) == 2 and e.binary_operator in (ops.Add, ops.Sub):
+            self.count_terms(kids[0], out, var)
+            self.count_terms(kids[1], out, var)
+            return
+        if self.sizeof_built(e):
+            out.append(("sizeof",))
+            return
+        value = self.follow.integer(e)
+        if k == K.BINARY_OPERATOR and len(kids) == 2 and e.binary_operator == ops.Mul:
+            for factor in (kids[1], kids[0]):
+                found = self.literal(factor)
+                span = self.span(found[1]) if found is not None else ""
+                if not isinstance(span, str):
+                    out.append(("mul", span[0], span[1], span[2], found[0]))
+                    return
+        if k == K.BINARY_OPERATOR and len(kids) == 2 and e.binary_operator == ops.Shl and value is None:
+            shift = self.follow.integer(kids[1])
+            whole, left = self.span(e), self.span(kids[0])
+            if shift is not None and 0 <= shift < 31:
+                if isinstance(whole, str) or isinstance(left, str) or whole[0] != left[0]:
+                    out.append(("opaque", "a shift " + (whole if isinstance(whole, str) else "in a macro")))
+                else:
+                    out.append(("shl", whole[0], left[1], left[2], whole[2], 1 << shift))
+                return
+        if value is not None:
+            span = self.span(e)
+            out.append(("fixed", value, span) if isinstance(span, str) else ("lit", span[0], span[1], span[2], value))
+            return
+        if k == K.DECL_REF_EXPR and e.referenced is not None and self.function is not None:
+            found = e.referenced
+            params = list(self.function.get_arguments())
+            if found.kind == K.PARM_DECL and found in params:
+                out.append(("param", params.index(found), found.spelling))
+                return
+            parent = found.semantic_parent
+            if found.kind == K.VAR_DECL and var is None and parent is not None and parent.kind in self.functions and \
+                    found.storage_class != self.storage.STATIC and found.type.get_canonical().kind in self.ints:
+                own = self.own_parameter(e)
+                if own.kind == K.DECL_REF_EXPR and own.referenced is not None and own.referenced in params:
+                    out.append(("param", params.index(own.referenced), own.referenced.spelling))
+                    return
+                sets, changed, reads = self.local_sets().get(found.hash, ((), True, 0))
+                place = self.site(found)
+                if changed or len(sets) != 1 or place is None:
+                    out.append(("opaque", f"{found.spelling}, a variable the function sets more than once"))
+                    return
+                terms = []
+                self.count_terms(sets[0], terms, found)
+                out.append(("var", found.spelling, place[0], place[1], reads, tuple(terms)))
+                return
+        found = self.text(e)
+        out.append(("opaque", " ".join(found[3].split())[:80] if found is not None else "a count in the port's text"))
+
+    def local_sets(self):
+        """Of the function walked, by each variable's hash: [the expressions that set it, by its initializer or an
+        assignment, whether anything else may change it (a compound assignment, a step, its address taken, a
+        reference to it given to a call), the count of its reads]."""
+        if self.sets is not None and self.sets[0] == self.function.hash:
+            return self.sets[1]
+        K = self.K
+        table = {}
+        written = set()
+        stack = [self.function]
+        steps = (puns._POST_INC, puns._POST_DEC, puns._PRE_INC, puns._PRE_DEC, puns._ADDR_OF)
+        while stack:
+            e = stack.pop()
+            k = e.kind
+            kids = list(e.get_children())
+            if k == K.VAR_DECL:
+                entry = table.setdefault(e.hash, [[], False, 0])
+                values = [child for child in kids if child.kind.is_expression()]
+                if values:
+                    entry[0].append(values[-1])
+            elif k in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR, K.UNARY_OPERATOR) and kids:
+                target = self.inner(kids[0])
+                if target.kind == K.DECL_REF_EXPR and target.referenced is not None:
+                    entry = table.setdefault(target.referenced.hash, [[], False, 0])
+                    if k == K.BINARY_OPERATOR:
+                        if e.binary_operator == self.ci.BinaryOperator.Assign and len(kids) == 2:
+                            entry[0].append(kids[1])
+                            written.add(target.hash)
+                    elif k == K.COMPOUND_ASSIGNMENT_OPERATOR or self.follow.unary(e) in steps:
+                        entry[1] = True
+            elif k == K.CALL_EXPR:
+                for argument in e.get_arguments():
+                    if argument.kind == K.DECL_REF_EXPR and argument.referenced is not None:
+                        table.setdefault(argument.referenced.hash, [[], False, 0])[1] = True
+            elif k == K.DECL_REF_EXPR and e.hash not in written and e.referenced is not None:
+                table.setdefault(e.referenced.hash, [[], False, 0])[2] += 1
+            stack.extend(kids)
+        self.sets = (self.function.hash, table)
+        return table
+
     def stride(self, e):
         """`p += K` where the last the function did with its local pointer p was to read a record there, by a cast or
         a call: a step past that record by K of p's elements, which the solve compares with its size."""
@@ -1237,6 +1564,7 @@ class Walk:
                 self.deref(e)
             elif k == K.CALL_EXPR:
                 self.stride_call(e)
+                self.byte_count(e)
             elif k in self.casts:
                 self.sized(e)
                 self.neighbor(e)
@@ -1972,11 +2300,21 @@ class Result:
                 ("punned_stale", "[rewrite.layout] punned entries that name no such read"),
                 ("data_stale", "[rewrite.layout] data entries that name no such read"),
                 ("punned_port", "such reads in the port's text, which its author writes for the host"),
-                ("punned_left", "reads of an object as another type the pass does not model"))
+                ("punned_left", "reads of an object as another type the pass does not model"),
+                ("counts_named", "counts of bytes over objects the host sizes otherwise, which the pass names by "
+                                 "sizeof, and a run of a record's members by offsetof"),
+                ("counts_unproven", "such counts the pass cannot prove count whole objects"),
+                ("counts_reviewed", "such counts [rewrite.layout] bytes names, which a review found count the "
+                                    "console's bytes"),
+                ("counts_stale", "[rewrite.layout] bytes entries that name no such count"),
+                ("count_wrappers", "functions that give their own pointer and count to a function that takes a "
+                                   "count of bytes, which [rewrite.layout] byte_counts does not name"))
     # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, an
     # object read as a type the host lays out otherwise that the pass neither retypes nor types by the data list and no
     # review names, and a review or a data entry of a cast or a read the decompilation no longer has.
-    FAULTS = ("neighbors", "stale", "punned", "punned_stale", "data_stale")
+    # And a count of bytes over objects the host sizes otherwise that the pass can neither name by sizeof nor finds
+    # built on it, which no review names.
+    FAULTS = ("neighbors", "stale", "punned", "punned_stale", "data_stale", "counts_unproven", "counts_stale")
 
     def __init__(self):
         self.edits = {}
@@ -2000,6 +2338,11 @@ class Result:
         self.data_stale = []  # (None, 0, the entry)
         self.punned_left = []  # (file, offset, what, why it is not modeled)
         self.punned_port = []  # (file, offset, what differs)
+        self.counts_named = []  # (file, offset, the function called, the object, the count to its new text)
+        self.counts_unproven = []  # (file, offset, the function called, the object, the count, why, its bytes entry)
+        self.counts_reviewed = []  # the same
+        self.counts_stale = []  # (None, 0, the entry)
+        self.count_wrappers = []  # (file, offset, the function and its roles, the function it calls)
 
 
 def solve(facts, conf):
@@ -2136,6 +2479,7 @@ def solve(facts, conf):
             result.neighbors.append(entry)
     for key in sorted(set(reviewed) - named):
         result.stale.append((None, 0, reviewed[key]))
+    _counted(facts, conf, layouts, result, edits)
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)
@@ -2150,6 +2494,276 @@ def solve(facts, conf):
     counts["records modeled"] = sum(1 for k in records if not isinstance(layouts.get(k), str))
     counts["records not modeled"] = sum(1 for k in records if isinstance(layouts.get(k), str))
     return result
+
+
+# Counts of bytes
+
+
+def _counted(facts, conf, layouts, result, edits):
+    """Each call of a function that takes a count of bytes, judged: where a pointer it is given shows objects the host
+    sizes otherwise than the console, a pointer or a record that holds one, the count must be of whole objects, and
+    each of its terms the console's size of one divides is named by sizeof. A count built on sizeof stays; so does
+    one over objects both size alike, bytes among them. Any other is a fault, or reviewed where [rewrite.layout]
+    bytes names it."""
+    counts = result.counts
+    known = _byte_counts(conf)
+    calls = {}
+    wraps = {}
+    for fact in facts:
+        if fact[0] == "BYTES":
+            calls.setdefault((fact[1], fact[2]), fact)
+        elif fact[0] == "WRAPS":
+            wraps.setdefault((fact[1], fact[2]), fact)
+    reviewed = {tuple(entry.split(None, 2)): entry for entry in conf["bytes"]}
+    named = set()
+
+    def shown(levels):
+        """Of what a pointer shows: (the console's size, the host's, the spelling) of the element the host sizes
+        otherwise; 'alike' where it shows a type and none such; None where it shows bytes alone; or why it cannot be
+        judged."""
+        found = None
+        typed = False
+        for d, host, spelling in levels:
+            size = layouts.describe(d)
+            if isinstance(size, str):
+                if size == "an incomplete record" or d[0] == "u":
+                    continue  # a type the unit does not define: no object's size is known there
+                return f"{spelling or 'a record'} is not modeled: {size}"
+            if size[0] == host:
+                typed = typed or host > 1
+                continue
+            if found is not None and found[:2] != (size[0], host):
+                return f"bytes read as {found[2]} and as {spelling}, which the host sizes apart"
+            found = found or (size[0], host, spelling, d)
+        return found or ("alike" if typed else None)
+
+    def run(key, start, total, first):
+        """The run of a record's members a count of total bytes covers from the console's offset start, where it is
+        not of whole objects: ('alike',) where the host's run is as long; ('edit', the count that names it, what it
+        shows, the host's length); or why the pass cannot name it."""
+        lay = layouts.get(key)
+        if isinstance(lay, str):
+            return f"a run of the members of a record that is not modeled: {lay}"
+        name = lay["name"]
+        d = ("r", key)
+        end = start + total
+        begun = f"{name}.{first}" if first else name
+        if end > lay["size"]:
+            return f"{total:#x} bytes from {begun}, which run past the console's {lay['size']:#x} of {name}"
+        if end == lay["size"]:
+            end_text, ended = f"sizeof({name})", "its end"
+        else:
+            found = layouts.resolve(key, end)
+            if isinstance(found, str):
+                return f"{total:#x} bytes from {begun}, which end in {found}"
+            if found[1] or found[2]:
+                return f"{total:#x} bytes from {begun}, which end inside {name}.{_designator(found[0])}"
+            end_text, ended = f"__builtin_offsetof({name}, {_designator(found[0])})", _designator(found[0])
+        host_start, host_end = layouts.host_at(d, start), layouts.host_at(d, end)
+        if host_start is None or host_end is None:
+            return f"{total:#x} bytes from {begun}, where the host's layout of {name} is not known"
+        # The same members on both: each base, field and vtable pointer that begins in the run on one begins in it on
+        # the other, since the host puts a vtable pointer first and the console among the fields.
+        placed = layouts.records[key][11]
+        for at, size, kind, _, index in lay["entries"]:
+            if not size:
+                continue
+            on_host = 0 if kind == "vptr" else (placed[1] if kind == "base" else placed[2])[index]
+            if on_host < 0:
+                return f"{total:#x} bytes from {begun}, where the host's layout of {name} is not known"
+            if (start <= at < end) != (host_start <= on_host // 8 < host_end):
+                return f"{total:#x} bytes from {begun}, a run the host puts other members in"
+        if host_end - host_start == total:
+            return ("alike",)
+        if not name:
+            return "a record with no name to spell"
+        text = end_text if not start else f"({end_text} - __builtin_offsetof({name}, {first}))"
+        return "edit", text, f"{begun} to {ended}", host_end - host_start
+
+    def run_of(found, objects, total):
+        """The run of members a call's constant count covers, as run gives it, or None where the count is of whole
+        objects or of none the pass sees: past the member a pointer is the address of, or short of the record it
+        points at."""
+        runs = []
+        for item, entity in zip(found, objects):
+            runs.append(None)
+            if entity is not None:
+                sized = layouts.describe(entity[-1])
+                if not isinstance(sized, str) and total > sized[0]:
+                    if entity[0] == "v":
+                        return f"{total:#x} bytes from {entity[1]}, an object of the console's {sized[0]:#x}"
+                    lay = layouts.get(entity[1])
+                    starts = [] if isinstance(lay, str) else \
+                        [entry[0] for entry in lay["entries"] if entry[2] == "field" and entry[3][0] == entity[2]]
+                    if len(starts) != 1:
+                        return f"{total:#x} bytes from {entity[2]}, a member its record's layout does not place"
+                    runs[-1] = run(entity[1], starts[0], total, entity[2])
+                    continue
+            if isinstance(item, tuple) and item[3][0] == "r" and total < item[0]:
+                runs[-1] = run(item[3][1], 0, total, "")
+        made = [item for item in runs if item is not None]
+        if not made:
+            return None
+        for item in made:
+            if isinstance(item, str):
+                return item
+        if len({item[3] if item[0] == "edit" else total for item in made}) > 1:
+            return "a copy between two runs of members the host sizes apart"
+        # What the other pointer shows must keep its size where the run does, and be a run as long where it does not.
+        others = [item for item, mine in zip(found, runs) if mine is None]
+        if made[0][0] == "edit" and others:
+            return "a copy between a run of a record's members, which the host sizes otherwise, and other objects"
+        if any(isinstance(item, tuple) for item in others):
+            return "a copy between a run of a record's members and objects the host sizes otherwise"
+        return made[0]
+
+    # Each call's object, and each local variable its count is: the calls that take it.
+    objects = {}
+    uses = {}
+    for where in sorted(calls):
+        _, file, offset, kind, name, function, pointers, terms, text, relative, entities, total = calls[where]
+        found = [shown(levels) for levels in pointers]
+        reasons = [item for item in found if isinstance(item, str) and item != "alike"]
+        differing = [item for item in found if isinstance(item, tuple)]
+        members = run_of(found, entities, total) if total is not None and not reasons else None
+        if members is not None:
+            objects[where] = ("run", members)
+        elif reasons:
+            objects[where] = reasons[0]
+        elif not differing:
+            objects[where] = None
+            key = "byte counts over objects the host sizes alike" if "alike" in found else \
+                "byte counts over bytes of no type"
+            counts[key] = counts.get(key, 0) + 1
+        elif len({item[:2] for item in differing}) > 1:
+            objects[where] = f"a copy between {differing[0][2]} and {differing[1][2]}, which the host sizes apart"
+        elif "alike" in found:
+            objects[where] = f"a copy between {differing[0][2]} and objects that keep their size"
+        else:
+            objects[where] = differing[0][:3] + (None in found,)
+            for term in terms:
+                if term[0] == "var":
+                    uses.setdefault((term[2], term[3]), []).append(differing[0][:2])
+
+    def name_of(count, spelling):
+        return f"sizeof({spelling})" if count == 1 else f"({count} * sizeof({spelling}))"
+
+    def judge(terms, function, size, spelling, out):
+        """Why a count's terms are not of whole objects of the console's size, or None, their edits added to out; and
+        whether any term is other than sizeof's."""
+        if not terms:
+            return "no count", False
+        other = False
+        for term in terms:
+            kind = term[0]
+            if kind == "sizeof":
+                continue
+            other = other or kind != "param"
+            if kind in ("lit", "mul", "shl"):
+                value = term[-1]
+                if value % size:
+                    return f"{value:#x} is not a whole number of the console's {size:#x} bytes of {spelling}", other
+                if not spelling:
+                    return "a record with no name to spell", other
+                if kind == "shl":
+                    out.append((term[1], term[2], term[2], "("))
+                    out.append((term[1], term[3], term[4], f") * {name_of(value // size, spelling)}"))
+                elif value:
+                    out.append((term[1], term[2], term[3], name_of(value // size, spelling)))
+            elif kind == "fixed":
+                return f"{term[1]:#x} {term[2]}", other
+            elif kind == "param":
+                # The count a function that takes one was given: its callers' calls are judged.
+                roles = known.get(function, "")
+                if term[1] >= len(roles) or roles[term[1]] != "n":
+                    return f"{term[2]}, the function's parameter", True
+            elif kind == "var":
+                taken = uses.get((term[2], term[3]), [])
+                if len(set(taken)) > 1:
+                    return f"{term[1]}, a variable that counts objects of two sizes", other
+                if len(taken) != term[4]:
+                    return f"{term[1]}, a variable the function reads elsewhere too", other
+                why, _ = judge(term[5], function, size, spelling, out)
+                if why is not None:
+                    return f"{term[1]}: {why}", other
+            else:
+                return term[1], other
+        return None, other
+
+    placed = {}
+    for where in sorted(calls):
+        _, file, offset, kind, name, function, pointers, terms, text, relative, entities, total = calls[where]
+        counts["byte counts, calls"] = counts.get("byte counts, calls", 0) + 1
+        found = objects[where]
+        if found is None:
+            continue
+        new = []
+        bare = False
+        if isinstance(found, str):
+            why, spelling = found, "bytes"
+        elif found[0] == "run":
+            members = found[1]
+            why, spelling = None, "a run of members"
+            if isinstance(members, str):
+                why = members
+            elif members[0] == "alike":
+                key = "byte counts over a run of members the host sizes alike"
+                counts[key] = counts.get(key, 0) + 1
+                continue
+            elif len(terms) != 1 or terms[0][0] != "lit":
+                why = "a run of a record's members, counted " + \
+                    (terms[0][2] if len(terms) == 1 and terms[0][0] == "fixed" else "by more than a constant")
+            else:
+                spelling = members[2]
+                new.append((terms[0][1], terms[0][2], terms[0][3], members[1]))
+            if why is None and kind != "decomp":
+                why = "in the port's text"
+        else:
+            size, host, spelling, bare = found
+            why, other = judge(terms, function, size, spelling, new)
+            if why is None and not other:
+                key = "byte counts built on sizeof already, or the function's own"
+                counts[key] = counts.get(key, 0) + 1
+                continue
+            if why is None and kind != "decomp":
+                why = "in the port's text"
+            if why is None and total is not None and not total % size:
+                # A count the host makes longer must stay in each object a pointer is the address of.
+                for entity in entities:
+                    room = layouts.host_size(entity[-1]) if entity is not None else None
+                    if room is not None and total // size * host > room:
+                        why = f"{total // size * host:#x} bytes on the host, past the {room:#x} of {entity[-2]}"
+        if why is None:
+            before = dict(placed)
+            for target, begin, end, new_text in new:
+                if placed.setdefault((target, begin, end), new_text) != new_text:
+                    why = "a term two counts name apart"
+            if why is not None:
+                placed = before
+        if why is None:
+            key = "byte counts over a run of members, named by offsetof" if found[0] == "run" else \
+                "byte counts named by sizeof"
+            counts[key] = counts.get(key, 0) + 1
+            result.counts_named.append((file, offset, name, spelling + (", the other pointer's bytes of no type"
+                                                                        if bare else ""), text))
+            continue
+        key = (relative, function, f"{name}: {text}")
+        entry = (file, offset, name, spelling, text, why, " ".join(key))
+        if key in reviewed:
+            named.add(key)
+            result.counts_reviewed.append(entry)
+            counts["byte counts reviewed"] = counts.get("byte counts reviewed", 0) + 1
+        else:
+            result.counts_unproven.append(entry)
+            counts["byte counts not proven"] = counts.get("byte counts not proven", 0) + 1
+    for (target, begin, end), new_text in sorted(placed.items()):
+        edits.setdefault(target, []).append((begin, end, new_text.encode()))
+    for key in sorted(set(reviewed) - named):
+        result.counts_stale.append((None, 0, reviewed[key]))
+    for where in sorted(wraps):
+        _, function, roles, callee, file, offset = wraps[where]
+        if function not in known:
+            result.count_wrappers.append((file, offset, f"{function}({', '.join(roles)})", callee))
 
 
 # Objects read as another type

@@ -23,9 +23,12 @@ where braces are elided, an element is designated or a record has an anonymous m
 conversion a macro's argument spells is edited in the argument's text, and where the macro expands its argument more
 than once, as ABS(x) does, each expansion is a conversion the proof counts. A compound assignment, `n += f`, converts
 its result, and where its target reads again with no effect, a variable or a member of one, it is written out,
-`n = __cvt_fp2unsigned(n + (f))`. One a macro's body spells, any other compound assignment, one in an override's or the
-port's text, and one in an initializer outside a function are listed: the pass does not wrap them, and an override
-calls the conversion itself where its values can leave the type's range.
+`n = __cvt_fp2unsigned(n + (f))`. One a macro's body spells, any other compound assignment, one in the port's text
+that is not an override's, and one in an initializer outside a function are listed: the pass does not wrap them.
+
+An override's conversions are wrapped as the decompilation's are. The override's file stays as its author wrote it:
+the edits are made in a copy of it the tree holds, which the overlay of the original's file includes in the override's
+place (overlay.py), and each unit that reads the copy includes the conversions' headers first.
 
 The proof: for each function of the units the port compiles, the conversions of each kind the walk found, those it
 wrapped and the calls the text already makes by name, must be as many as the console's function makes, which the
@@ -38,7 +41,8 @@ function of the console that converts and that no definition matches, are the fa
 conversion the console's compiler folded or inlined, or one the walk missed. `reviewed` and `fctiwz_reviewed` name the
 functions whose count a review found gives the console's values, by the console's count, and an entry that matches no
 function whose count differs is stale, a fault as well, so that a review leaves once its code changes. A function the
-port overrides is listed with its counts, for its override to convert where the console did.
+port overrides is listed with its counts, the console's and the override's, which need not agree: an override is the
+port's own code.
 
 The walk records each function's definition and each conversion and call in it, by the original files' offsets; the
 solve makes the edits and the proof reads the console's objects.
@@ -54,7 +58,7 @@ from .decomp import Error
 from .locate import _qualifiers, _scopes, _signature, _spaced
 
 NAME = "convert"
-VERSION = 3
+VERSION = 4
 # function: the conversion to unsigned's name, which the console's code calls and the port's runtime defines; "" leaves
 # those conversions as they are. include: the header that declares it, which a unit holding a wrapped conversion
 # includes first; "" when the port declares it otherwise. reviewed: '<file> <function> <calls>' of each function whose
@@ -160,16 +164,16 @@ class Walk:
         return self.ctx.origin(file, offset)
 
     def span(self, cursor):
-        """(original, begin, end) of a cursor's text where it is spelled in one of the decompilation's files; else
-        why it is not."""
+        """(original, begin, end) of a cursor's text where it is spelled in one of the decompilation's files or of
+        the port's overrides; else why it is not."""
         a_file, a, a_ok = self.at(cursor.extent.start)
         b_file, b, b_ok = self.at(cursor.extent.end)
         if a_file is None or a_file != b_file or not (a_ok and b_ok) or b <= a:
             return "in a macro"
         first = self.ctx.origin(a_file, a)
         last = self.ctx.origin(b_file, b)
-        if first is None or last is None or first[0] != "decomp":
-            return "in an override's or the port's text"
+        if first is None or last is None or (first[0] != "decomp" and not self.ctx.override(first[1])):
+            return "in the port's text"
         return first[1], first[2], last[2]
 
     # expressions

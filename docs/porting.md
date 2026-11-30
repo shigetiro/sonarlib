@@ -48,7 +48,9 @@ Every change to the game's code takes one of three sizes:
   `#include_next <stdlib.h>` and declaring the console library's extra names.
 
 A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
-directory, never into the port's tree, and the port chooses at configure time whether to run it. `host64` types the
+directory, never into the port's tree, and the port chooses at configure time whether to run it. Where a pass edits an
+override, as `convert` does, it edits a copy of the file in the build directory, which the unit then compiles in the
+override's place; the file in `override/` stays as its author wrote it. `host64` types the
 game's address integers for a 64-bit host ([The host64 pass](#the-host64-pass)), `layout` names the fields and
 records the game reads at the console's raw offsets and sizes ([The layout pass](#the-layout-pass)), and `convert`
 converts the game's floats to integers as the console did ([The convert pass](#the-convert-pass)).
@@ -121,6 +123,8 @@ command = ["python3", "gate.py"]
 | `rewrite.layout.in_bounds` | The casts of a variable's address to a larger type that a review found stay in the variable's bytes, each `<file> <function> <variable>`, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.punned` | The reads of an object as a type the host lays out otherwise that a review found safe, each `<file> <function> <what>` as the report keys it, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.data` | The reads through a pointer member of an object of another type than the member's, each `<file> <function> <what> as <type>`, the report's key and the type the object is, which the `layout` pass spells as that type's member at the bytes the console read ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.byte_counts` | The game's own functions that take a count of bytes, beside the C library's, each `<function>(<p, n or - for each argument>)`: `p` a pointer to the bytes counted, `n` the count, `-` any other, as `copy_bytes(p, p, n)`. The `layout` pass names the counts their callers give them by `sizeof` ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.bytes` | The counts of bytes over objects the host sizes otherwise that a review found count the console's bytes and no objects, each `<file> <function> <call>: <count>` as the report keys it, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
 | `rewrite.convert.function` | The name of the console's conversion of a float to an unsigned 32-bit integer, `__cvt_fp2unsigned` by default, which the `convert` pass calls ([The convert pass](#the-convert-pass)). |
 | `rewrite.convert.include` | The header each file with a wrapped conversion to unsigned includes for it, `sonar/legacy/runtime.h` by default. |
 | `rewrite.convert.reviewed` | The functions a review found the console converts to unsigned another way than the conversions the pass found, each `<file> <function> <the console's calls>`, which `rewrite --faults` passes ([The convert pass](#the-convert-pass)). |
@@ -146,7 +150,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | Command | What it does |
 |---|---|
 | `configure --out dir [--rewrite pass]...` | Runs the decompilation's configure where needed and `check`, then writes the overlays and `sl_port.cmake`. With passes, it checks that libclang loads and leaves the overlays to `rewrite`. The build runs it. |
-| `rewrite --out dir --pass pass... [--jobs n] [--check \| --faults] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. `--faults` parses them as the build does, writes no unit's file and no report, and fails where a pass lists a fault, as `layout` lists a read past a variable. The build runs it without either. |
+| `rewrite --out dir --pass pass... [--jobs n] [--check \| --faults] compile_commands.json` | Writes every unit's file in `dir/tree/`, with the overrides, the shadows and the passes' edits, a copy of each override a pass edits in `dir/tree/.port/`, and each pass's report in `dir/rewrite/pass.txt`. A unit is parsed again only when its command or a file its parse read changes. `--check` parses the units as they compile, writes nothing, and fails where a pass would still edit or a diagnostic it removes is left. `--faults` parses them as the build does, writes no unit's file and no report, and fails where a pass lists a fault, as `layout` lists a read past a variable. The build runs it without either. |
 | `check` | Proves the decompilation is at the pin and unmodified, and each edit's base is the lock's. |
 | `lock [--repin]` | Locates each edit at the decompilation's HEAD and writes `port.lock`. |
 | `update [commit] [--dry-run] [--resolved dir]` | Moves the pin, upstream's branch by default, merging upstream's changes into each edit three ways, and keeps the new pin only when the gate passes. An override whose merged definition reads as its new original, its note before the definition aside, is retired: deleted and reported, as is a shadow that reads as its new original, but a stand-in's, without which the host's header is included. Conflicts go to `.sl_port/update`, which `--resolved` then names; a failed gate puts the resolved merges back there. Without a commit it refuses to move the pin back, when the branch is behind it. |
@@ -480,6 +484,10 @@ at the offset, and names it, at every build, so it keeps up with upstream.
   the record's first field and the host, which puts a vtable pointer first, has that pointer, becomes the field's
   offset: `*(u16 *)((char *)(entry) + __builtin_offsetof(Entry, flags)) |= 2`. Only a field of the read's size and
   kind at offset 0 on the console that the host places elsewhere is named; any other such read stays.
+- **A count of bytes given to a function that takes one**, over pointers or records the host sizes otherwise than the
+  console, becomes a count of the same objects by `sizeof`: `memset(table, 0, 0x1000)` over 1,024 pointers becomes
+  `memset(table, 0, (1024 * sizeof(void *)))`, and `memcpy(slot + 1, slot, (count - lo) * 4)` becomes
+  `memcpy(slot + 1, slot, (count - lo) * sizeof(void *))` ([Counts of bytes](#counts-of-bytes), below).
 
 The console's layout is CodeWarrior's: the bases in order, each at its whole size, and an empty base at none; the
 vtable pointer is the first base's when that base has one, and otherwise sits where, among its fields, the class
@@ -494,6 +502,70 @@ allocate, or of more than one record to an allocator of more than one argument. 
 means the decompilation has a function on the wrong class, and one beyond the record that the record is declared short;
 both are for the decompilation to fix. The report, `sl_port/rewrite/layout.txt`, lists each with its file and line, and
 the records with a vtable pointer at the offset the pass placed it.
+
+#### Counts of bytes
+
+The console's code clears, copies and compares objects by counts of the console's bytes: a table of 1,024 pointers by
+`0x1000`, its entries past a slot by `(count - lo) * 4`. A host's pointer is 8 bytes, so the same count reaches half
+the table, and a sorted table loses and doubles entries. Nothing fails where it happens: the bytes are inside the
+object. The pass judges every call of a function that takes a count of bytes: the C library's `memcpy`, `memmove`,
+`memset`, `memcmp`, `bcopy` and `bzero`, their `__builtin_` forms, and the game's own that the port names in
+`[rewrite.layout] byte_counts`, each with its arguments' roles:
+
+```toml
+[rewrite.layout]
+# copy_bytes(dst, src, bytes) and clear_words(dst, value, bytes).
+byte_counts = ["copy_bytes(p, p, n)", "clear_words(p, -, n)"]
+```
+
+At a call, each pointer argument is followed through its casts to what it shows of the bytes it points at: each type
+it has on the way, so the one under a cast to `void *` or to bytes too, and an array's element for an array. A function
+that hands its own `void *` and count on shows no objects there; its callers do, and their calls are judged once the
+port names the function.
+
+- **Bytes of no type**, a `u8` buffer, a file's or a packet's bytes, and **objects both size alike** are counted as
+  the console counted them: the count stays.
+- **A count built on `sizeof`** stays: the host's compiler makes it.
+- **Pointers, or records that hold one,** which the host sizes otherwise: the count must be of whole objects. Each of
+  its terms that the console's size of one divides is named by `sizeof`: a literal, `0x20` to `(8 * sizeof(void *))`;
+  a product's literal factor either way round, `n * 4` and `4 * n`; a shift, `n << 2` to `(n) * sizeof(void *)`; a
+  record's count, `8` to `sizeof(Node)`. A count is the sum of its terms, through both values of a condition, through
+  a local variable the function sets once and reads at such calls alone, whose one value is the count that is named,
+  and through the function's own parameter where `byte_counts` names the function.
+- **A run of a record's members**, a constant count from the address of one member and past it, or from the record's
+  start and short of it, as `memset(&state->head, 0, 0x14)`: named by where the run ends,
+  `(__builtin_offsetof(State, kept) - __builtin_offsetof(State, head))`, or `sizeof(State)` at the record's end,
+  where the host puts the same members in the run as the console did. A run both size alike stays.
+- **Two pointers** of a copy or a comparison must show the same sizes: where one shows objects the host sizes
+  otherwise and the other shows bytes of no type, the first's objects are the ones counted.
+
+Any other count is a fault: one the console's size does not divide, one a macro spells, a variable the function sets
+twice or reads elsewhere, a parameter of a function `byte_counts` does not name, a run that ends inside a member, a
+copy between objects the host sizes apart or between such objects and ones that keep their size, a count the host
+would make longer than the variable the pointer is the address of, and any such count in an override's text or the
+port's, which its author spells by `sizeof`. The report
+lists each with its file, line and reason under "such counts the pass cannot prove count whole objects", and
+`rewrite --faults` fails on it. The decompilation fixes one by spelling the count by `sizeof`; where a review finds
+the count is of bytes and of no objects, as a heap's arena cleared by the size it was allocated at, the port names it
+in `[rewrite.layout] bytes`, as the report keys it, its reason in a comment above:
+
+```toml
+[rewrite.layout]
+# The pool's whole arena, by the size the allocator gave: its nodes are laid in it by their addresses.
+bytes = ["src/game/heap.cpp Heap::Heap memset: size"]
+```
+
+A `bytes` entry that names no such call is a fault too, so that a review leaves with the code it reviewed. The report
+also lists each function that gives its own pointer and count to one of these functions and that `byte_counts` does
+not name, for the port to name; the report's counts say how many calls the pass judged and how each kind came out. A
+change to `bytes` alone parses nothing again; one to `byte_counts` parses every unit.
+
+The rule proves sizes, not places: a record the host sizes as the console does but whose fields the host moves is
+counted alike, and the reads of its bytes are the next rule's, below. Bytes of no type on both sides of a call are not
+judged at all, whatever objects the caller keeps in them. A count named `sizeof(T)` is the host's whole record, the
+padding at its end included: where the pointer shows storage that is no object of `T`, as bytes allotted by a formula
+for a record that ends in an array of one, the pass does not see how much storage there is, and it is for the port to
+see that it holds the host's record. A count made longer than the variable whose address the call takes is a fault.
 
 The pass also aligns the game's data as the console's linker placed it. Every definition of static storage in the
 decompilation's text, a global, a class's static member or a static local, whose type is an array or a record of at
@@ -634,14 +706,21 @@ upstream:
   default, before the line that keeps the original's line numbers; each unit that reads such a header includes the
   header's too. A unit that converts only by `fctiwz` so never reads the runtime's declarations, which a game's own may
   differ from.
+- **An override's conversions** are wrapped as the decompilation's are, so a function the port carries converts as
+  the console did without its author writing each call. The file in `override/` stays as written: the edits are made
+  in a copy, `sl_port/tree/.port/override/<file>`, which the unit's file in the tree includes where it would include
+  the override. The copy begins with a `#line` that names the override, so a compiler's message and a debugger's line
+  are the override's own, and each unit that reads it includes the conversions' headers. An override with no
+  conversion to wrap has no copy and compiles from its own file. A conversion the override already makes by name,
+  `__cvt_fp2unsigned(f)`, stays.
 
 The call is the console's cost, one per conversion, and `sl_fp_fctiwz_i32` is inline, a comparison or two. A constant,
 which the compiler folds, is left, as the console's compiler folded it. A conversion a macro's argument spells is
 edited in the argument's text; where the macro expands its argument more than once, as `ABS(x)` does, each expansion
 is a conversion the proof counts, and the text is edited once. The report, `sl_port/rewrite/convert.txt`, lists the
-conversions it leaves with why: one spelled by a macro's body, any other compound assignment, one in an override's or
-the port's text, which converts itself where its values can leave the range, and one in an initializer outside a
-function.
+conversions it leaves with why: one spelled by a macro's body, any other compound assignment, one in the port's text
+that is no override's, as a shadowed header's, which converts itself where its values can leave the range, and one in
+an initializer outside a function.
 
 The pass proves what it found against the console's code, each kind apart. For each function of the units the port
 compiles, the conversions of a kind it found, those it wraps and the calls the text already makes by name, must be as

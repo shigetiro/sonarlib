@@ -429,7 +429,8 @@ class Walk:
             if file is None:
                 continue
             path = self.ctx.name(file)
-            if self.skip and self.ctx.classify(path)[0] == "port" and path.startswith(self.skip):
+            if self.skip and self.ctx.classify(path)[0] == "port" and path.startswith(self.skip) and \
+                    not self.ctx.override(path):
                 continue
             facts = self.ctx.bucket(path)
             if facts is None:

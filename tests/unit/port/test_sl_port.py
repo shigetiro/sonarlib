@@ -1771,6 +1771,179 @@ class Neighbors(unittest.TestCase):
                        "<variable>'", "rewrite", "--out", out, "--pass", "layout", commands)
 
 
+# The layout pass's rule of counts of bytes' fixture: a unit whose calls count the console's bytes over pointers and
+# records that hold them, and the program that runs it.
+COUNTS = os.path.join(FIXTURE, "counts")
+COUNTS_SPLITS = "\nmain/cnt.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
+COUNTS_TABLE = ('\n[rewrite.layout]\nbyte_counts = ["cnt_copy(p, p, n)", "cnt_copy_rows(p, p, n)", '
+                '"cnt_copy_nodes(p, p, n)"]\n')
+COUNTS_MAIN = """#include <stdio.h>
+
+int cnt_run(void);
+
+int main(void)
+{
+    printf("counts %d\\n", cnt_run());
+    return 0;
+}
+"""
+# (the function called, the objects, the count, why it is not proven, the function the call is in) of each count the
+# pass cannot prove counts whole objects.
+COUNTS_FAULTS = (
+    ("memset", "a run of members", "0x16", "0x16 bytes from CntState.head, which end inside CntState.kept",
+     "cnt_left"),
+    ("memset", "a run of members", "8", "0x8 bytes from item, an object of the console's 0x4", "cnt_left"),
+    ("memcpy", "void *", "0x10", "0x20 bytes on the host, past the 0x10 of small", "cnt_left"),
+    ("memcpy", "a run of members", "0x14", "a copy between a run of a record's members, which the host sizes "
+     "otherwise, and other objects", "cnt_left"),
+    ("memset", "void *", "0x1e", "0x1e is not a whole number of the console's 0x4 bytes of void *", "cnt_left"),
+    ("memset", "void *", "CNT_BYTES", "0x20 in a macro", "cnt_left"),
+    ("memset", "void *", "n", "n, the function's parameter", "cnt_left"),
+    ("memcpy", "bytes", "8", "a copy between CntNode and objects that keep their size", "cnt_left"),
+    ("memcpy", "bytes", "8", "a copy between CntNode and void *, which the host sizes apart", "cnt_left"),
+    ("memcpy", "bytes", "0x20", "a copy between void * and objects that keep their size", "cnt_left"),
+    ("memmove", "void *", "size", "size, a variable the function reads elsewhere too", "cnt_left"))
+
+
+class Counts(unittest.TestCase):
+    """The layout pass's rule of counts of bytes: a count of the console's bytes given to a function that takes one,
+    over pointers or records the host sizes otherwise, named by sizeof where it counts whole objects, by offsetof
+    where it counts a run of a record's members, and a fault where the pass cannot prove either."""
+
+    def prepared(self, table=COUNTS_TABLE):
+        ws = fixture_workspace(self, COUNTS, COUNTS_SPLITS, table)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, entries = compile_commands(ws, out)
+        return ws, out, commands, entries
+
+    def test_edits_compile_and_run(self):
+        ws, out, commands, entries = self.prepared()
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite: 11 faults, which --faults fails on, listed in ", result.stdout)
+        cnt = read(os.path.join(out, "tree", "src/main/cnt.cpp")).decode()
+        for text in (
+                # A count times the console's four bytes of a pointer, either way round, and shifted to bytes.
+                "    memmove(&cnt_table[lo + 1], slot, (cnt_count - lo) * sizeof(void *));\n",
+                "    memmove(slot, &cnt_table[lo + 1], sizeof(void *) * (cnt_count - (lo + 1)));\n",
+                "    memcpy(copy, cnt_table, (n) * sizeof(void *));\n",
+                # A whole number of them, and one of a condition's two values.
+                "    memset(cnt_table, 0, (8 * sizeof(void *)));\n",
+                "    memcpy(copy, cnt_table, n > 4 ? (5 * sizeof(void *)) : n * sizeof(void *));\n",
+                # Through a variable set once, which two calls take and nothing else reads.
+                "    u32 size = cnt_count * sizeof(void *);\n", "    memcpy(copy, cnt_table, size);\n",
+                # A record that holds a pointer: one, three, and one through the game's own function.
+                "    memset(&one, 0, sizeof(CntNode));\n", "    memset(nodes, 0, (3 * sizeof(CntNode)));\n",
+                "    cnt_copy_nodes(&nodes[2], nodes, sizeof(CntNode));\n",
+                "    cnt_copy(copy, cnt_table, 8 * sizeof(void *));\n",
+                # Through a function whose count is its parameter by a variable of its own.
+                "    cnt_copy_rows(&nodes[1], nodes, sizeof(CntNode));\n", "        memcpy(dst, src, sz);\n",
+                # A run of a record's members: from one's address past it, to the record's end, and its first.
+                "    memset(&state.head, 0, (__builtin_offsetof(CntState, kept) - __builtin_offsetof(CntState, "
+                "head)));\n",
+                "    memset(&state.mode, 0, (sizeof(CntState) - __builtin_offsetof(CntState, mode)));\n",
+                "    memset(sp, 0, __builtin_offsetof(CntState, tail));\n",
+                # Runs the host sizes as the console does stay.
+                "    memset(&header.kind, 0, 8);\n", "    memset(hp, 0, 8);\n",
+                # The other pointer's bytes have no type.
+                "    memcpy(out, cnt_table, (8 * sizeof(void *)));\n",
+                # Counts built on sizeof, counts of bytes and of records both size alike stay, and so does the count
+                # a function that takes one gives on.
+                "    memset(cnt_table, 0, sizeof(cnt_table));\n", "    memcpy(copy, cnt_table, sizeof(CntItem *) * 8);\n",
+                "    memset(bytes, 1, 0x10);\n", "    memcpy(pairs_copy, pairs, 0x10);\n",
+                "    memcpy(raw, pairs, 0x10);\n", "    memcpy(dst, src, bytes);\n",
+                # The unproven stay as they are.
+                "    u32 size = n * 4;\n", "    memset(cnt_table, 0, 0x1e);\n", "    memset(cnt_table, 0, CNT_BYTES);\n",
+                "    memcpy(node, pair, 8);\n", "    memcpy(cnt_table, words, 0x20);\n",
+                "    cnt_clear(cnt_table, 0x20);\n", "    memset(&state->head, 0, 0x16);\n",
+                "    memset(&item, 0, 8);\n", "    memcpy(small, cnt_table, 0x10);\n",
+                "    memcpy(big, &state->head, 0x14);\n"):
+            self.assertIn(text, cnt)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        for line in ("  byte counts built on sizeof already, or the function's own: 9\n",
+                     "  byte counts named by sizeof: 13\n", "  byte counts not proven: 11\n",
+                     "  byte counts over a run of members the host sizes alike: 2\n",
+                     "  byte counts over a run of members, named by offsetof: 3\n",
+                     "  byte counts over bytes of no type: 3\n",
+                     "  byte counts over objects the host sizes alike: 2\n", "  byte counts, calls: 43\n",
+                     "counts of bytes over objects the host sizes otherwise, which the pass names by sizeof, and a "
+                     "run of a record's members by offsetof: 16\n",
+                     "such counts the pass cannot prove count whole objects: 11\n"):
+            self.assertIn(line, report)
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memmove: void \*: \(cnt_count - lo\) \* 4\n")
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memset: CntNode: 0x18\n")
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memset: CntState\.head to kept: 0x14\n")
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memset: CntState\.mode to its end: 0x14\n")
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memset: CntState to tail: 0xC\n")
+        self.assertRegex(report, r"src/main/cnt\.cpp:\d+: memcpy: void \*, the other pointer's bytes of no type: "
+                                 r"0x20\n")
+        for name, objects, count, why, function in COUNTS_FAULTS:
+            self.assertRegex(report, rf"  src/main/cnt\.cpp:\d+: {name}: {re.escape(objects)}: {count}: "
+                                     rf"{re.escape(why)}: src/main/cnt\.cpp {function} {name}: {count}\n")
+        # The function that gives its own pointer and count to memset is one more to name.
+        self.assertRegex(report, r"functions that give their own pointer and count to a function that takes a count "
+                                 r"of bytes, which \[rewrite.layout\] byte_counts does not name: 1\n"
+                                 r"  src/main/cnt\.cpp:\d+: cnt_clear\(p, n\): memset\n")
+        # Built by the host's compiler and run, each count reaches every object it reached on the console.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cc or not cxx or sys.platform == "win32":
+            return
+        entry = next(entry for entry in entries if entry["file"].endswith("/src/main/cnt.cpp"))
+        source = entry["file"]
+        result = subprocess.run([cxx, "-Werror", *entry["arguments"][1:]], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+        main = os.path.join(ws.root, "main.c")
+        write(main, COUNTS_MAIN)
+        subprocess.run([cc, "-c", main, "-o", main + ".o"], check=True)
+        program = os.path.join(ws.root, "counts_run")
+        result = subprocess.run([cxx, "-o", program, main + ".o", source + ".o"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "counts 1\n")
+
+    def test_faults_and_review(self):
+        ws, out, commands, _ = self.prepared()
+        result = ws.fails(self, "rewrite --faults failed: 11 faults", "rewrite", "--out", out, "--pass", "layout",
+                          "--faults", commands)
+        for name, objects, count, why, function in COUNTS_FAULTS:
+            self.assertRegex(result.stdout, rf"src/main/cnt\.cpp:\d+: layout: such counts the pass cannot prove count "
+                                            rf"whole objects: {name}: {re.escape(objects)}: {count}: {re.escape(why)}: "
+                                            rf"src/main/cnt\.cpp {function} {name}: {count}\n")
+        # Named, the game's function that clears is one whose calls are judged: its count of 0x20 is named by sizeof.
+        ws.edit("port.toml", '"cnt_copy_nodes(p, p, n)"', '"cnt_copy_nodes(p, p, n)", "cnt_clear(p, n)"')
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        cnt = read(os.path.join(out, "tree", "src/main/cnt.cpp")).decode()
+        self.assertIn("    cnt_clear(cnt_table, (8 * sizeof(void *)));\n", cnt)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("byte_counts does not name: 0\n", report)
+        # A count a review found counts the console's bytes is named in bytes, and one that names no count is stale;
+        # a change to bytes alone parses nothing again.
+        entries = [f"src/main/cnt.cpp {function} {name}: {count}" for name, _, count, _, function in COUNTS_FAULTS]
+        table = "bytes = [" + ", ".join(f'"{entry}"' for entry in [*entries, "src/main/cnt.cpp cnt_gone memset: 8"])
+        write(ws.path("port.toml"), read(ws.path("port.toml")) + table.encode() + b"]\n")
+        result = ws.fails(self, "rewrite --faults failed: 1 fault", "rewrite", "--out", out, "--pass", "layout",
+                          "--faults", commands)
+        self.assertRegex(result.stdout, r"parsed 0 of \d+ units")
+        self.assertIn("port.toml: layout: [rewrite.layout] bytes entries that name no such count: "
+                      "src/main/cnt.cpp cnt_gone memset: 8\n", result.stdout)
+        ws.edit("port.toml", ', "src/main/cnt.cpp cnt_gone memset: 8"', "")
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", "--faults", commands)
+        self.assertIn("sl_port: rewrite --faults passed", result.stdout)
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("such counts [rewrite.layout] bytes names, which a review found count the console's bytes: 11\n",
+                      report)
+        self.assertIn("  byte counts reviewed: 11\n", report)
+
+    def test_bad_entries(self):
+        ws, out, commands, _ = self.prepared("\n[rewrite.layout]\n")
+        write(ws.path("port.toml"), read(ws.path("port.toml")) + b'byte_counts = ["cnt_copy(p, p)"]\n')
+        ws.fails(self, "rewrite.layout.byte_counts entry 'cnt_copy(p, p)' is not '<function>(<p, n or -> for each "
+                       "argument)' with one n and a p", "rewrite", "--out", out, "--pass", "layout", commands)
+        ws.edit("port.toml", 'byte_counts = ["cnt_copy(p, p)"]', 'bytes = ["src/main/cnt.cpp cnt_left"]')
+        ws.fails(self, "rewrite.layout.bytes entry 'src/main/cnt.cpp cnt_left' is not '<file> <function> <call>: "
+                       "<count>'", "rewrite", "--out", out, "--pass", "layout", commands)
+
+
 PUNNED = os.path.join(FIXTURE, "punned")
 PUNNED_SPLITS = ("\nmain/punned.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
                  "\nmain/punned_window.cpp:\n\t.text       start:0x80003C00 end:0x80003D00\n")
@@ -2095,6 +2268,8 @@ int main()
              cvt_by_name(-2.0) == 0 && cvt_inlined(-1.0f) == 0 && cvt_reviewed(-1.0f) == 0 &&
              cvt_overridden(-1.0f) == 0 && cvt_c_return(-1.5f) == 0 && cvt_c_long(6e9) == 0xFFFFFFFFu &&
              cvt_c_compound(100, -2.0f) == 0 && fctiwz;
+    // The override's own: 3e9 and, with it added, all ones, by the console's runtime, and fctiwz's low 16 bits, -1.
+    ok = ok && cvt_overridden(3e9f) == 3000000000u + 0xFFFFFFFFu;
     printf("convert %d\\n", ok);
     return 0;
 }
@@ -2123,8 +2298,9 @@ class Convert(unittest.TestCase):
     def test_edits_compile_and_run(self):
         ws, out, commands, entries = self.prepared()
         result = ws.ok(self, "rewrite", "--out", out, "--pass", "convert", commands)
-        # The fixture's three files, and the shared fixture's Actor::scale(float), its object holding no function.
-        self.assertRegex(result.stdout, r"sl_port: rewrite convert: \d+ edits in 4 files, 2 sites left")
+        # The fixture's three files and its override, and the shared fixture's Actor::scale(float), its object
+        # holding no function.
+        self.assertRegex(result.stdout, r"sl_port: rewrite convert: \d+ edits in 5 files, 2 sites left")
         self.assertIn("sl_port: rewrite: 2 faults, which --faults fails on, listed in ", result.stdout)
         unit = read(os.path.join(out, "tree", "src/main/convert.cpp")).decode()
         # Every unit holding a wrapped conversion, or reading a header that does, declares the conversions first.
@@ -2165,11 +2341,25 @@ class Convert(unittest.TestCase):
         actor = read(os.path.join(out, "tree", "src/main/actor.cpp")).decode()
         self.assertRegex(actor, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/fp\.h>\n#line 1 ")
         self.assertIn("    return __cvt_fp2unsigned(value);\n", header)
+        # An override's conversions are wrapped in a copy of it the tree holds, under a #line that names the override,
+        # which the unit's file includes in the override's place; the override stays as its author wrote it.
+        override = ws.path("override/cvt_overridden.cpp")
+        copy = os.path.join(out, "tree", ".port", "override", "cvt_overridden.cpp")
+        self.assertEqual(read(override), read(os.path.join(CONVERT, "override", "cvt_overridden.cpp")))
+        self.assertIn(f'\n#include "{copy}"\n#line ', unit)
+        self.assertNotIn(f'#include "{override}"', unit)
+        copied = read(copy).decode()
+        self.assertTrue(copied.startswith(f'#line 1 "{override}"\n// sonar-override: '), copied[:200])
+        for text in ("    s16 narrow = sl_fp_fctiwz_i32(value);\n", "    u32 n = __cvt_fp2unsigned(value);\n",
+                     "    n = __cvt_fp2unsigned(n + (value));\n",
+                     "    return __cvt_fp2unsigned(value) + n + (u32)(narrow + 1);\n"):
+            self.assertIn(text, copied)
+        self.assertEqual(copied.count("\n"), read(override).count(b"\n") + 1)
         report = read(os.path.join(out, "rewrite", "convert.txt")).decode()
-        for line in ("  __cvt_fp2unsigned: compound assignments written out: 4\n",
+        for line in ("  __cvt_fp2unsigned: compound assignments written out: 5\n",
                      "  __cvt_fp2unsigned: conversions called by name: 2\n",
-                     "  __cvt_fp2unsigned: conversions wrapped: 16\n", "  __cvt_fp2unsigned: functions proven: 12\n",
-                     "  fctiwz: compound assignments written out: 1\n", "  fctiwz: conversions wrapped: 15\n",
+                     "  __cvt_fp2unsigned: conversions wrapped: 18\n", "  __cvt_fp2unsigned: functions proven: 12\n",
+                     "  fctiwz: compound assignments written out: 1\n", "  fctiwz: conversions wrapped: 16\n",
                      "  fctiwz: functions proven: 4\n"):
             self.assertIn(line, report)
         self.assertRegex(report, r"conversions left as they are: 2\n  src/main/convert\.cpp:\d+: __cvt_fp2unsigned: in "
@@ -2184,9 +2374,11 @@ class Convert(unittest.TestCase):
         self.assertRegex(report, r"functions of the console that convert and match no definition: 1\n"
                                  r"  src/main/convert\.cpp:\d+: cvt_gone__Ff: __cvt_fp2unsigned: the console's 1; no "
                                  r"definition\n")
-        self.assertRegex(report, r"functions the port overrides, by the console's count and the override's: 1\n"
+        self.assertRegex(report, r"functions the port overrides, by the console's count and the override's: 2\n"
                                  r"  override/cvt_overridden\.cpp:\d+: cvt_overridden__Ff: __cvt_fp2unsigned: the "
-                                 r"console's 1, 0 wrapped, 1 called by name\n")
+                                 r"console's 1, 2 wrapped, 1 called by name\n"
+                                 r"  override/cvt_overridden\.cpp:\d+: cvt_overridden__Ff: fctiwz: the console's 0, 1 "
+                                 r"wrapped, 0 called by name\n")
         self.assertRegex(report, r"functions with conversions found that no function of the console matches, nor "
                                  r"holds inlined: 2\n  src/main/actor\.cpp:\d+: Actor::scale: fctiwz: 1 wrapped, 0 "
                                  r"called by name\n  src/main/convert\.cpp:\d+: cvt_absent: __cvt_fp2unsigned: 1 "
@@ -2208,6 +2400,14 @@ class Convert(unittest.TestCase):
         ws.edit("port.toml", ', "src/main/convert.cpp cvt_return__Ff 1"', "")
         result = ws.ok(self, "rewrite", "--out", out, "--pass", "convert", "--faults", commands)
         self.assertIn("sl_port: rewrite --faults passed", result.stdout)
+        # The tree holds nothing the pass would edit, the override's copy with it, until a conversion is left in one.
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "convert", "--check", commands)
+        self.assertIn("sl_port: rewrite --check passed", result.stdout)
+        write(copy, copied.replace("u32 n = __cvt_fp2unsigned(value);", "u32 n = value;"))
+        result = ws.sl("rewrite", "--out", out, "--pass", "convert", "--check", commands)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertRegex(result.stdout, r"tree/\.port/override/cvt_overridden\.cpp:8: convert would edit: ")
+        write(copy, copied)
         # Built by the host's compiler and run with the console's conversion, each gives the console's value.
         cc, cxx = host_compiler(False), host_compiler(True)
         if not cc or not cxx or sys.platform == "win32":

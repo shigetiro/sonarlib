@@ -115,7 +115,10 @@ raises run in source creation order, each source's in the order raised, after th
 `sl_os_irq_disable`, `sl_os_irq_enable` and `sl_os_irq_restore` keep interrupt context out of the calling thread
 exactly where the game disabled interrupts. The state belongs to the thread, as the console saved it with the
 thread's registers: a thread that waits with interrupts disabled lets interrupts run while others hold the token.
-`sl_os_is_irq_active` says whether the caller runs in interrupt context.
+That holds for the runtime's waits as well: the retrace that ends a game thread's `sl_retrace_wait` or `sl_tick_wait`
+has run its interrupt when the wait returns, with the thread's interrupts disabled too, in both time modes, so a
+game that counts retraces with interrupts off counts each one once. `sl_os_is_irq_active` says whether the caller
+runs in interrupt context.
 
 `sl_os_irq_dispatch` is a fixed point: it runs every alarm due at the current time, then every pending raise. In
 deterministic mode it is the only way interrupts arrive, and the runtime calls it once per retrace.

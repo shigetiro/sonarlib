@@ -223,6 +223,11 @@ void check_token_hold();
 // runtime's lock may not, and the thread's next handoff point delivers it (sl_os_irq_dispatch at the runtime's fixed
 // point is one). Elsewhere hand_off changes nothing.
 sl_result irq_raise(sl_os_irq irq, bool hand_off);
+// sl_os_irq_dispatch for a game thread inside a wait of the runtime's, in normal mode: to the game the thread still
+// waits, so the alarms due and the pending raises run on it whatever its own interrupt state, as they do while a
+// thread that waits with interrupts disabled has given the token up, and a higher-priority thread they readied takes
+// the token. SL_ERROR_UNSUPPORTED from a thread that does not hold the token.
+sl_result irq_dispatch_waiting();
 void block(Lock& lock, Cpu& c, Thread* self, ThreadList* list);
 // After an operation by `ctx` that may have readied threads: a game thread reaches a handoff point, interrupt
 // context does nothing (returning from it is the handoff point), and an outside thread gives a free token away.

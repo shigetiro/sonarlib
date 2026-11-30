@@ -42,12 +42,13 @@
    CPU token, so the game's other threads run, and takes it back before returning. Each retrace raises an
    interrupt, as the console's video interrupt did: it runs the retrace callbacks in interrupt context, then wakes
    the game threads other than the tick thread that wait in sl_retrace_wait. The tick thread delivers what its
-   retraces raised before its wait returns. In deterministic mode, os's time base and alarms run on the runtime's
-   virtual time, which moves only at fixed points, one per retrace: the tick thread, or the runtime's own thread
-   while the tick thread waits in os, holds the CPU until every other game thread has blocked, moves time to the
-   retrace, then delivers the alarms due and the retrace's interrupt.
-   So a game thread that spins without blocking stops time; a yield never moves it, and a spin loop sleeps
-   instead (sl_os_thread_sleep(1)).
+   retraces raised before its wait returns, with its own interrupts disabled too (sl_os_irq_disable): they came
+   while it waited, so the count it reads after the wait is the same in both modes. In deterministic mode, os's time
+   base and alarms run on the runtime's virtual time, which moves only at fixed points, one per retrace: the tick
+   thread, or the runtime's own thread while the tick thread waits in os, holds the CPU until every other game thread
+   has blocked, moves time to the retrace, then delivers the alarms due and the retrace's interrupt. So a game thread
+   that spins without blocking stops time; a yield never moves it, and a spin loop sleeps instead
+   (sl_os_thread_sleep(1)).
 
    Callback mode. sl_runtime_run owns the loop instead: it calls tick for every tick it begins and present at the
    presentation rate, with the alpha of the presented time, for programs that build each image from their previous

@@ -137,11 +137,18 @@ bool hold_cpu(void* user) {
 void release_cpu(void*) { sl_os_hold_end(); }
 
 // Delivers the retrace interrupts raised so far before the driving thread moves on. A thread outside the game
-// leaves that to os's service thread in normal mode, rather than wait for the game's threads to block.
+// leaves that to os's service thread in normal mode, rather than wait for the game's threads to block. A game
+// thread is inside its wait here, where the retraces came while it waited, so in normal mode they are delivered
+// whatever its own interrupt state, as deterministic mode's hold delivers them: a game that waits for a retrace with
+// interrupts disabled reads the same count in both.
 void deliver_interrupts(void* user) {
     const State& s = *static_cast<State*>(user);
-    if (s.os.load(std::memory_order_acquire) && (s.deterministic || on_game_thread()))
+    if (!s.os.load(std::memory_order_acquire))
+        return;
+    if (s.deterministic)
         (void)sl_os_irq_dispatch();
+    else if (on_game_thread())
+        (void)os::irq_dispatch_waiting();
 }
 
 // Input's partitions begin here, under the runtime's lock, before anything the game runs for the tick or retrace.

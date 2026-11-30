@@ -382,6 +382,13 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A game thread that waited for a retrace or a tick with interrupts disabled (`sl_os_irq_disable`) came back from
+  the wait, in normal mode, before the retrace's interrupt had run: `sl_retrace_count` and the retrace callbacks were
+  one retrace behind until the thread next let interrupts in, while deterministic mode delivered them. A game that
+  ends its frame by counting retraces with interrupts off, as PSO does, waited three retraces for two and ran at 20
+  frames a second in a window and 30 in a headless test. The wait now delivers what its retraces raised before it
+  returns in both modes (`sl_tick_wait`, `sl_retrace_wait`, runtime.h). A port's frame end is still better made the
+  runtime's own wait, `sl_tick_wait`, than left as the console's count.
 - `kits/ninja`'s chunk compile drew a vertex whose weighted writes' weights do not add up to 1 off by what they leave
   of 1 times the view's translation: the console sums the writes in eye space, where that share stays at the eye, and
   the compile blended them in world space. PSO's principal, whose arms and coat are two nodes' writes at 127/256 each,

@@ -535,6 +535,22 @@ sl_result irq_raise(sl_os_irq handle, bool hand_off) {
     return SL_OK;
 }
 
+sl_result irq_dispatch_waiting() {
+    Cpu* c = cpu();
+    if (!c)
+        return SL_ERROR_NOT_INITIALIZED;
+    Lock lock(c->m);
+    switch (context(*c)) {
+    case Context::Irq: return SL_OK;
+    case Context::Game:
+        dispatch(lock, *c);
+        handoff(lock, *c, tls_thread);
+        return SL_OK;
+    case Context::Outside: break;
+    }
+    return SL_ERROR_UNSUPPORTED;
+}
+
 } // namespace sonar::os
 
 using namespace sonar;

@@ -165,6 +165,52 @@ TEST_CASE("normal mode: a retrace's interrupt has run by the time the game threa
     sl_shutdown();
 }
 
+// A game that counts retraces with interrupts off, as a console's frame end may, reads each one after the wait that
+// fired it, at the host's clock as in virtual time.
+TEST_CASE("both modes: a retrace's interrupt has run when the wait of a thread with interrupts disabled returns") {
+    for (int deterministic = 0; deterministic < 2; ++deterministic) {
+        sonar::deterministic_time().set(0);
+        sl_init_desc init{};
+        init.log_level = SL_LOG_OFF;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        {
+            sl_os_desc od{};
+            od.deterministic = deterministic;
+            Os os(&od);
+            REQUIRE(os.started);
+            {
+                Attach main_thread(5);
+                sl_runtime_desc rd{};
+                rd.deterministic = deterministic;
+                rd.tick_rate = sl_rate_divide(ntsc, 2);
+                REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+                Counted counted;
+                counted.runs.store(sl_retrace_count());
+                REQUIRE_EQ(sl_retrace_add_callback(count_retrace, &counted), SL_OK);
+                const int previous = sl_os_irq_disable();
+                const uint64_t first = sl_retrace_count();
+                for (uint64_t i = 1; i <= 5; ++i) {
+                    uint64_t count = 0;
+                    CHECK_EQ(sl_retrace_wait(&count), SL_OK);
+                    CHECK_EQ(count, first + i);
+                    CHECK_EQ(sl_retrace_count(), first + i);
+                    CHECK_EQ(counted.runs.load(), first + i);
+                }
+                const uint64_t ticks = sl_tick_count();
+                CHECK_EQ(sl_tick_wait(nullptr), SL_OK);
+                CHECK_EQ(sl_tick_count(), ticks + 1);
+                CHECK_EQ(counted.runs.load(), sl_retrace_count());
+                sl_os_irq_restore(previous);
+                CHECK_EQ(counted.runs.load(), sl_retrace_count());
+                CHECK_EQ(counted.wrong_context.load(), 0);
+                CHECK_EQ(sl_retrace_remove_callback(count_retrace, &counted), SL_OK);
+                sl_runtime_stop();
+            }
+        }
+        sl_shutdown();
+    }
+}
+
 // ---- Time while every game thread waits ----------------------------------------------------------------------
 //
 // Each case runs os and the runtime in deterministic mode, at 20 Hz ticks over NTSC retraces (3 per tick).

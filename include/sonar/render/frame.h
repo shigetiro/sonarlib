@@ -307,10 +307,11 @@ typedef struct sl_draw_desc {
     sl_range range;       /**< the part drawn, which must lie inside the mesh */
     sl_material material; /**< required: a draw without a live one is skipped */
     /** The draw's transforms in this frame: one for a rigid mesh, one per joint for a mesh with joints, whose vertex
-        is drawn by entry x of its joints, or with weights by the entries its weights blend. A mesh with joints needs
-        more than its highest joint, counting only joints of nonzero weight where it has weights: else the sink counts
-        a problem and skips the draw. A model's section drawn from its own mesh needs more than the highest its
-        range's vertices name (sl_model_section.joints). Copied. */
+        is drawn by entry x of its joints, or with weights by the entries its weights blend, or with terms by the
+        entries its terms name. A mesh with joints or terms needs more than its highest joint, counting only joints
+        of nonzero weight where it has weights or terms: else the sink counts a problem and skips the draw. A model's
+        section drawn from its own mesh needs more than the highest its range's vertices name
+        (sl_model_section.joints). Copied. */
     const sl_xform* xforms;
     uint32_t xform_count; /**< entries in xforms */
     sl_vec4 color;        /**< a constant color for the material, used as given */
@@ -512,14 +513,15 @@ SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_insta
 
 /** Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing. The
     desc is as sl_mesh_create's, except that the vertices, and the indices of an indexed mesh, are required; both are
-    copied into the frame. Joints (SL_VERTEX_JOINTS), and so weights, make the desc invalid. The handle draws it in this
-    frame only, as sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives SL_ID(owner, n), n
-    counting that owner's frame meshes from 0 apart from its transforms, and 0 outside any owner gives none. The
-    presenter matches it with the previous frame's mesh of the same id, vertex count, stride and attributes, and blends
-    its vertices. sl_xform_snap, sl_owner_snap, sl_owner_forget, sl_frame_snap_all and a cut of a view that draws it
-    snap it as they snap a transform. The zero handle when the module is stopped or the desc is NULL; when the frame is
-    not the one being recorded, NULL included, or the desc is invalid, counted as a problem; and, counted as an
-    overflow, when the frame has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes. Game thread. */
+    copied into the frame. Joints (SL_VERTEX_JOINTS), and so weights, and terms make the desc invalid. The handle draws
+    it in this frame only, as sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives
+    SL_ID(owner, n), n counting that owner's frame meshes from 0 apart from its transforms, and 0 outside any owner
+    gives none. The presenter matches it with the previous frame's mesh of the same id, vertex count, stride and
+    attributes, and blends its vertices. sl_xform_snap, sl_owner_snap, sl_owner_forget, sl_frame_snap_all and a cut of
+    a view that draws it snap it as they snap a transform. The zero handle when the module is stopped or the desc is
+    NULL; when the frame is not the one being recorded, NULL included, or the desc is invalid, counted as a problem;
+    and, counted as an overflow, when the frame has max_frame_meshes meshes or its data would pass
+    max_frame_mesh_bytes. Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
 /** One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */

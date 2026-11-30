@@ -109,6 +109,22 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     // Weights blend joints, so need them.
     if (weights && !joints)
         return false;
+    // Terms take the place of joints and weights, on triangles; their starts run from 0 up to the term count, and
+    // their joints are a byte's.
+    if (!desc.term_starts) {
+        if (desc.term_count != 0 || desc.terms)
+            return false;
+    } else {
+        if (joints || weights || desc.primitive != SL_PRIMITIVE_TRIANGLES || (desc.term_count != 0 && !desc.terms) ||
+            desc.term_starts[0] != 0 || desc.term_starts[desc.vertex_count] != desc.term_count)
+            return false;
+        for (uint32_t v = 0; v < desc.vertex_count; ++v)
+            if (desc.term_starts[v + 1] < desc.term_starts[v])
+                return false;
+        for (uint32_t t = 0; t < desc.term_count; ++t)
+            if (desc.terms[t].joint > 255)
+                return false;
+    }
     switch (raw(desc.index_format)) {
     case SL_INDEX_NONE: return desc.index_count == 0 && !desc.indices;
     case SL_INDEX_U16:
@@ -147,28 +163,34 @@ bool valid_lighting(const sl_combiner_lighting& l) {
 }
 
 // The highest joint a valid mesh's vertices name (Mesh::highest_joint): each vertex's x, or with weights each joint
-// of nonzero weight. 0 without joints or vertices. With joints and vertices, each element's into elements
-// (Mesh::element_joints): each index's vertex's, or each vertex's unindexed, NULL indices naming vertex 0; false
-// when memory for them runs out.
+// of nonzero weight, or with terms each term's joint of nonzero weight. 0 without joints or terms, or without vertices
+// and terms. With joints and vertices, or terms, each element's into elements (Mesh::element_joints): each index's
+// vertex's, or each vertex's unindexed, NULL indices naming vertex 0; false when memory for them runs out.
 bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>& elements) {
     highest = 0;
     elements.clear();
     const sl_vertex_attribute* joints = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_JOINTS);
-    if (!joints || !desc.vertices)
+    if (!desc.term_starts && (!joints || !desc.vertices))
         return true;
     const sl_vertex_attribute* weights = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_WEIGHTS);
     Vector<uint8_t> vertex_joints;
     if (!vertex_joints.resize(desc.vertex_count))
         return false;
     for (uint32_t v = 0; v < desc.vertex_count; ++v) {
-        const auto* vertex = static_cast<const uint8_t*>(desc.vertices) + size_t{v} * desc.vertex_stride;
-        float w[4] = {1.0f, 0.0f, 0.0f, 0.0f};
-        if (weights)
-            vertex_weights(vertex + weights->offset, raw(weights->format), w);
         uint8_t high = 0;
-        for (uint32_t i = 0; i < 4; ++i)
-            if (w[i] != 0.0f)
-                high = std::max(high, vertex[joints->offset + i]);
+        if (desc.term_starts) {
+            for (uint32_t t = desc.term_starts[v]; t < desc.term_starts[v + 1]; ++t)
+                if (desc.terms[t].weight != 0.0f)
+                    high = std::max(high, static_cast<uint8_t>(desc.terms[t].joint));
+        } else {
+            const auto* vertex = static_cast<const uint8_t*>(desc.vertices) + size_t{v} * desc.vertex_stride;
+            float w[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            if (weights)
+                vertex_weights(vertex + weights->offset, raw(weights->format), w);
+            for (uint32_t i = 0; i < 4; ++i)
+                if (w[i] != 0.0f)
+                    high = std::max(high, vertex[joints->offset + i]);
+        }
         vertex_joints[v] = high;
         highest = std::max<uint32_t>(highest, high);
     }
@@ -709,11 +731,25 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
         if (desc.indices && index_bytes)
             std::memcpy(data.data() + vertex_bytes, desc.indices, index_bytes);
     }
+    // And its terms.
+    Vector<uint32_t> term_starts;
+    Vector<sl_mesh_term> terms;
+    if ((capture_frames_ || classes_wanted()) && desc.term_starts) {
+        if (!term_starts.resize(size_t{desc.vertex_count} + 1) || !terms.resize(desc.term_count))
+            return {0};
+        std::memcpy(term_starts.data(), desc.term_starts, sizeof(uint32_t) * (size_t{desc.vertex_count} + 1));
+        if (desc.term_count)
+            std::memcpy(terms.data(), desc.terms, sizeof(sl_mesh_term) * desc.term_count);
+    }
     const uint32_t id = resources_.meshes.create();
     if (!id)
         return {0};
     Mesh& m = *resources_.meshes.get(id);
     m.data = std::move(data);
+    m.terms = desc.term_starts != nullptr;
+    m.term_count = desc.term_count;
+    m.term_starts = std::move(term_starts);
+    m.term_list = std::move(terms);
     m.vertex_count = desc.vertex_count;
     m.vertex_stride = desc.vertex_stride;
     m.index_count = desc.index_count;
@@ -726,7 +762,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
         (void)resources_.meshes.destroy(id);
         return {0};
     }
-    sink_->mesh_created(id, m, desc.vertices, desc.indices);
+    sink_->mesh_created(id, m, desc.vertices, desc.indices, desc.term_starts, desc.term_count ? desc.terms : nullptr);
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }
@@ -1248,9 +1284,9 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {
     if (!recording(frame))
         return {0};
-    bool valid = valid_mesh(desc) && desc.vertices && (!desc.index_count || desc.indices);
+    bool valid = valid_mesh(desc) && desc.vertices && (!desc.index_count || desc.indices) && !desc.term_starts;
     for (uint32_t a = 0; valid && a < desc.attribute_count; ++a)
-        valid = desc.attributes[a].semantic != SL_VERTEX_JOINTS; // a frame mesh has no joints
+        valid = desc.attributes[a].semantic != SL_VERTEX_JOINTS; // a frame mesh has no joints or terms
     if (!valid) {
         count_problem();
         return {0};

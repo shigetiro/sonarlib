@@ -2,8 +2,10 @@
 // A compiled model. A chunk model: what the console's draw of an object tree reads (draw_chunk_vertices_cached,
 // dispatch_chunk_vertex_list, dispatch_chunk_polygon_list), kept as data, and the core mesh and model its sections
 // make. The vertex cache's entries are values: each write to a slot makes a new one, a weighted add chaining onto
-// what the slot held, so a strip read takes the value the slot held at that moment. A Ginja model keeps its nodes
-// here and the rest in its Ginja (ginja.hpp).
+// what the slot held, so a strip read takes the value the slot held at that moment. Each value a strip reads becomes
+// the sum of its parts, as core's terms draw it: what each node wrote by that node's joint, and what the writes'
+// weights leave of 1 by the view joint, which the console's sum in eye space leaves at the eye. A Ginja model keeps
+// its nodes here and the rest in its Ginja (ginja.hpp).
 #pragma once
 
 #include <sonar/base/vector.hpp>
@@ -18,17 +20,16 @@ constexpr uint32_t chunk_limit = 1u << 20;    // chunks in one list, and draw ch
 constexpr uint32_t cp_entries = 126;          // the console's cache chunk table
 constexpr uint32_t cp_slots = 256;            // what a cache chunk's 8-bit index reaches
 constexpr uint32_t dp_depth_limit = 64;       // draw chunks inside draw chunks
-constexpr uint32_t section_joint_limit = 256; // UINT8X4 joints
+constexpr uint32_t section_joint_limit = 256; // UINT8X4 joints, and a term's joint
 constexpr uint32_t none = 0xFFFFFFFFu;
 constexpr uint32_t hidden_by_several = 0xFFFFFFFEu; // a value whose chain has more than one hidden node's write
 
 // The flags the compiles take.
-constexpr uint32_t compile_flags =
-    SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES | SL_NINJA_COMPILE_EXACT_BLEND;
+constexpr uint32_t compile_flags = SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES;
 
 // sl_ninja_compile_version: one more whenever a compile of the same tree would make another model (its data, key or
 // counts), or the store (store.cpp) would write other bytes, so that the bytes of an earlier kit are compiled again.
-constexpr uint32_t compile_version = 2; // 2: weighted writes that do not meet at rest drawn at their mean
+constexpr uint32_t compile_version = 3; // 3: every vertex the sum of its parts
 
 // How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
 enum class Layout : uint8_t { correct, p, q };
@@ -114,26 +115,26 @@ struct Strip {
     int32_t section = -1;
 };
 
-// Where a vertex is drawn from.
-enum class Place : uint8_t {
-    node, // one node's matrix, the record's own position and normal
-    rest, // up to four nodes' rest joints: the rest pose's position and normal
-    view, // the view joint: eye space, a slot never written or a CPU section's sum
-    cpu,  // summed by the CPU each draw
+// One part of a vertex's sum, as core's terms take it (sl_mesh_term): its joint's transform of its own position and
+// normal, times its weight.
+struct Part {
+    uint32_t joint = 0; // the model's joint: a node's, or the view joint
+    float weight = 1.0f;
+    float position[3] = {};
+    float normal[3] = {};
 };
 
 struct Vertex {
     uint32_t value = 0;
     uint8_t colour[4] = {0xFF, 0xFF, 0xFF, 0xFF}; // RGBA
     float uv[2] = {};
-    Place place = Place::node;
-    float position[3] = {};
-    float normal[3] = {};
-    uint32_t joints[4] = {}; // the model's joints
-    float weights[4] = {};
-    uint32_t joint_count = 0;
-    uint8_t local_joints[4] = {}; // the same joints in the section's map
+    uint32_t first_part = 0, part_count = 0; // its parts in the model's, the vertices' end to end; none on the CPU
 };
+
+// A vertex one part of weight 1 draws: one joint's transform of one point.
+inline bool rigid(const Part* parts, const Vertex& v) {
+    return v.part_count == 1 && parts[v.first_part].weight == 1.0f;
+}
 
 struct Section {
     uint32_t node = 0;
@@ -147,9 +148,13 @@ struct Section {
     uint32_t first_strip = 0, strip_count = 0;
     uint32_t first_vertex = 0, vertex_count = 0;
     uint32_t first_index = 0, index_count = 0; // indices into the section's own vertices
-    uint32_t first_joint = 0, joint_count = 0; // into joint_maps: the model's joints the section's vertices name
+    uint32_t first_joint = 0, joint_count = 0; // into joint_maps: the model's joints the section's parts name
+    uint32_t mesh = 0;                         // its mesh in the model's: a CPU section's mesh 0
     uint32_t mesh_first = 0;                   // the first index in the mesh; a CPU section's degenerate triangle
 };
+
+// A GPU section with a vertex that is not rigid, which core's terms draw.
+bool drawn_by_terms(const sl_ninja_model& model, const Section& section);
 
 // The console's __cvt_fp2unsigned: a float to an unsigned word, as fctiwz and its fix-ups leave it.
 uint32_t cvt_fp2unsigned(float value);
@@ -168,9 +173,10 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 // The inverse of an affine 3 x 4: false when its 3 x 3 has no finite inverse.
 bool invert(const sl_mat34& a, sl_mat34& out);
 
-// Makes a chunk model's core mesh and model from its sections, vertices, indices and joint maps, as the compile and
-// the store's read do, setting each section's mesh_first and the vertex size and listing the textures its strips bind;
-// with the render module stopped, no mesh or model. False when out of memory.
+// Makes a chunk model's core meshes and model from its sections, vertices, parts, indices and joint maps, as the
+// compile and the store's read do, setting each section's mesh and mesh_first and listing the textures its strips
+// bind: one mesh of the rigid sections' vertices, each by its part's joint, and one of the other GPU sections', each
+// by its parts as terms; with the render module stopped, no mesh or model. False when out of memory.
 bool make_chunk_mesh(sl_ninja_model& model);
 // Sorts a model's texture indices and leaves each once.
 void sort_textures(Vector<uint32_t>& indices);
@@ -191,11 +197,8 @@ struct sl_ninja_model {
     uint64_t key = 0;
     sl_ninja_model_counts counts{};
     sonar::Vector<sl_ninja_model_node> nodes;
-    sonar::Vector<uint32_t> textures;     // the list indices its strips or records bind, each once, ascending
-    sonar::Vector<sl_mat34> rest;         // each node's rest matrix, sl_ninja_pose's from the identity
-    sonar::Vector<uint32_t> rest_joints;  // the nodes that have a rest joint: joint nodes.size() + i
-    sonar::Vector<sl_mat34> rest_inverse; // their rest matrices' inverses
-    uint32_t joint_count = 0;             // the core model's: nodes, rest joints, then the view joint
+    sonar::Vector<uint32_t> textures; // the list indices its strips or records bind, each once, ascending
+    uint32_t joint_count = 0;         // the core model's: the nodes', then the view joint
     uint32_t view_joint = sonar::ninja::none;
     sonar::Vector<sonar::ninja::Term> terms;
     sonar::Vector<sonar::ninja::Value> values;
@@ -204,11 +207,12 @@ struct sl_ninja_model {
     sonar::Vector<sonar::ninja::Read> reads; // emptied once the sections are made
     sonar::Vector<sonar::ninja::Section> sections;
     sonar::Vector<sonar::ninja::Vertex> vertices;
+    sonar::Vector<sonar::ninja::Part> parts;
     sonar::Vector<uint32_t> indices;
     sonar::Vector<uint32_t> joint_maps;
-    sonar::ninja::Strip end;  // the state the lists leave: its blend, material, texture and wraps, and their set bits
-    uint32_t vertex_size = 0; // the mesh's stride: 40 without weights, 56 with
-    sl_mesh mesh{};
+    sonar::ninja::Strip end; // the state the lists leave: its blend, material, texture and wraps, and their set bits
+    sl_mesh meshes[2] = {};  // the rigid sections' mesh, then the terms', or either alone
+    uint32_t mesh_count = 0;
     sl_model model{};
     sonar::ninja::Ginja* ginja = nullptr; // a Ginja compile's, which uses none of the chunk fields but nodes
 

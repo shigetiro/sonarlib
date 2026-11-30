@@ -506,6 +506,75 @@ TEST_CASE("a weighted draw captures each vertex as its joints' transforms of it,
     }
 }
 
+TEST_CASE("a draw with terms captures each vertex as the sum of its terms, each its joint's transform of its own "
+          "position and normal times its weight") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    // The view and projection of the case above: a point (x, y, 0) in world space is at clip (x, y, 1, 8).
+    sl_view_desc vd{};
+    vd.camera.view = Mat34(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -8);
+    vd.camera.projection = Mat44(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0);
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    // Joint 0 moves by (4, 0, 0); joint 1 turns 90 degrees about z, (x, y, z) to (-y, x, z). The mesh's own positions
+    // and normals, (100, 100, 100) and (1, 0, 0), are not read.
+    //   v0: 0.5 of joint 0 at (1, 0, 0), normal (0, 0, 1), and 0.5 of joint 1 at (2, 0, 0), normal (1, 0, 0):
+    //       0.5 (5, 0, 0) + 0.5 (0, 2, 0) = (2.5, 1, 0); its normal 0.5 (0, 0, 1) + 0.5 (0, 1, 0), at unit length
+    //   v1: 1 of joint 1 at (0, 1, 0), 0 of joint 7, which adds nothing, and -0.25 of joint 0 at the origin, both
+    //       normals (0, 0, 1): (-1, 0, 0) - 0.25 (4, 0, 0) = (-2, 0, 0); its normal 0.75 (0, 0, 1)
+    //   v2, no terms: the origin, and no normal
+    struct Vertex {
+        float position[3];
+        float normal[3];
+    };
+    const Vertex vertices[3] = {
+        {{100, 100, 100}, {1, 0, 0}}, {{100, 100, 100}, {1, 0, 0}}, {{100, 100, 100}, {1, 0, 0}}};
+    const sl_vertex_attribute attributes[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    const uint32_t starts[4] = {0, 2, 5, 5};
+    const sl_mesh_term terms[5] = {{0, 0.5f, {1, 0, 0}, {0, 0, 1}},
+                                   {1, 0.5f, {2, 0, 0}, {1, 0, 0}},
+                                   {1, 1.0f, {0, 1, 0}, {0, 0, 1}},
+                                   {7, 0.0f, {9, 9, 9}, {9, 9, 9}},
+                                   {0, -0.25f, {0, 0, 0}, {0, 0, 1}}};
+    sl_mesh_desc md{};
+    md.vertex_count = 3;
+    md.vertex_stride = sizeof(Vertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.vertices = vertices;
+    md.term_starts = starts;
+    md.terms = terms;
+    md.term_count = 5;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    const sl_material material = plain_material();
+    REQUIRE(material.id != 0);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 joint0(1, 0, 0, 4, 0, 1, 0, 0, 0, 0, 1, 0), joint1(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0);
+    const sl_xform joints[2] = {sl_xform_set(f, 0, &joint0, 0), sl_xform_set(f, 0, &joint1, 0)};
+    sl_draw_desc d = draw_desc(mesh, material, joints);
+    d.xform_count = 2;
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    const Capture a(sl_capture_take());
+    REQUIRE(a.get());
+    REQUIRE_EQ(a->triangle_count, 1u);
+    CHECK_EQ(a->skipped, 0u);
+    const sl_capture_triangle& t = a->triangles[0];
+    const float clip[3][4] = {{2.5f, 1, 1, 8}, {-2, 0, 1, 8}, {0, 0, 1, 8}};
+    const float half = std::sqrt(0.5f);
+    const float normal[3][3] = {{0, half, half}, {0, 0, 1}, {0, 0, 0}};
+    for (uint32_t v = 0; v < 3; ++v) {
+        for (int k = 0; k < 4; ++k)
+            CHECK_NEAR(t.v[v].clip[k], clip[v][k], 1e-5f);
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(t.v[v].normal[k], normal[v][k], 1e-5f);
+    }
+}
+
 TEST_CASE("captures name their first difference by field, triangle, vertex and index") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

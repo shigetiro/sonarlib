@@ -82,9 +82,12 @@ struct Mesh {
     uint32_t attribute_count = 0;
     sl_vertex_attribute attributes[SL_MESH_MAX_ATTRIBUTES] = {};
     char name[debug_name_max] = {};
-    // The highest joint its vertices name: SL_VERTEX_JOINTS' x, or with weights each joint of nonzero weight; 0
-    // without joints or with NULL vertices.
+    // The highest joint its vertices name: SL_VERTEX_JOINTS' x, or with weights each joint of nonzero weight, or with
+    // terms each term's joint of nonzero weight; 0 without joints or terms, or with NULL vertices and no terms.
     uint32_t highest_joint = 0;
+    // Whether it has terms (sl_mesh_desc::term_starts), and how many.
+    bool terms = false;
+    uint32_t term_count = 0;
     // With joints and vertices, the highest joint each element names, as highest_joint counts them: each index's
     // vertex's, or each vertex's without indices; for a model's sections' ranges (Model::highest_joints). Empty
     // otherwise.
@@ -93,6 +96,10 @@ struct Mesh {
     // sl_mesh_create read them, zero where they were NULL; empty otherwise. For captures and classes alone: sinks
     // have the data at mesh_created.
     Vector<uint8_t> data;
+    // With data kept and terms, the terms' starts, vertex_count + 1 of them, and the terms, as sl_mesh_create read
+    // them; empty otherwise.
+    Vector<uint32_t> term_starts;
+    Vector<sl_mesh_term> term_list;
     // While classes are wanted, the shapes of the ranges drawn, by first then count.
     Vector<MeshShape> shapes;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
@@ -285,8 +292,10 @@ class RenderSink {
 
     // Game thread. Destroyed only once no frame the sink may still see refers to the resource. A mesh's data, when
     // not null, is read during the call only: vertex_count * vertex_stride bytes of vertices, and index_count
-    // indices of index_format.
-    virtual void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices) = 0;
+    // indices of index_format; with Mesh::terms, vertex_count + 1 term starts and term_count terms, the terms null
+    // when there are none.
+    virtual void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
+                              const uint32_t* term_starts, const sl_mesh_term* terms) = 0;
     virtual void mesh_destroyed(uint32_t id) = 0;
     virtual void material_created(uint32_t id, const Material& material) = 0;
     virtual void material_destroyed(uint32_t id) = 0;

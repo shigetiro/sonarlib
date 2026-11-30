@@ -364,7 +364,7 @@ void check_same(const sl_ninja_model& a, const sl_ninja_model& b) {
     }
     CHECK_EQ(a.joint_count, b.joint_count);
     CHECK_EQ(a.view_joint, b.view_joint);
-    CHECK_EQ(a.vertex_size, b.vertex_size);
+    CHECK_EQ(a.mesh_count, b.mesh_count);
     REQUIRE_EQ(a.terms.size(), b.terms.size());
     for (size_t i = 0; i < a.terms.size(); ++i) {
         const Term &x = a.terms[i], &y = b.terms[i];
@@ -394,15 +394,19 @@ void check_same(const sl_ninja_model& a, const sl_ninja_model& b) {
               x.wrap_t == y.wrap_t && x.bits == y.bits && x.first_strip == y.first_strip &&
               x.strip_count == y.strip_count && x.first_vertex == y.first_vertex && x.vertex_count == y.vertex_count &&
               x.first_index == y.first_index && x.index_count == y.index_count && x.first_joint == y.first_joint &&
-              x.joint_count == y.joint_count && x.mesh_first == y.mesh_first);
+              x.joint_count == y.joint_count && x.mesh == y.mesh && x.mesh_first == y.mesh_first);
     }
     REQUIRE_EQ(a.vertices.size(), b.vertices.size());
     for (size_t i = 0; i < a.vertices.size(); ++i) {
         const Vertex &x = a.vertices[i], &y = b.vertices[i];
         CHECK(x.value == y.value && std::memcmp(x.colour, y.colour, 4) == 0 && same_floats(x.uv, y.uv, 2) &&
-              x.place == y.place && same_floats(x.position, y.position, 3) && same_floats(x.normal, y.normal, 3) &&
-              std::memcmp(x.joints, y.joints, sizeof x.joints) == 0 && same_floats(x.weights, y.weights, 4) &&
-              x.joint_count == y.joint_count && std::memcmp(x.local_joints, y.local_joints, 4) == 0);
+              x.first_part == y.first_part && x.part_count == y.part_count);
+    }
+    REQUIRE_EQ(a.parts.size(), b.parts.size());
+    for (size_t i = 0; i < a.parts.size(); ++i) {
+        const Part &x = a.parts[i], &y = b.parts[i];
+        CHECK(x.joint == y.joint && same_floats(&x.weight, &y.weight, 1) && same_floats(x.position, y.position, 3) &&
+              same_floats(x.normal, y.normal, 3));
     }
     REQUIRE_EQ(a.indices.size(), b.indices.size());
     for (size_t i = 0; i < a.indices.size(); ++i)
@@ -410,9 +414,6 @@ void check_same(const sl_ninja_model& a, const sl_ninja_model& b) {
     REQUIRE_EQ(a.joint_maps.size(), b.joint_maps.size());
     for (size_t i = 0; i < a.joint_maps.size(); ++i)
         CHECK_EQ(a.joint_maps[i], b.joint_maps[i]);
-    REQUIRE_EQ(a.rest.size(), b.rest.size());
-    for (size_t i = 0; i < a.rest.size(); ++i)
-        CHECK(std::memcmp(&a.rest[i], &b.rest[i], sizeof a.rest[i]) == 0);
 }
 
 } // namespace

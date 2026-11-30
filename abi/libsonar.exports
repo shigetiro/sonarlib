@@ -420,6 +420,7 @@ sl_ninja_gvm_parse
 sl_ninja_gvpl_parse
 sl_ninja_gvr_levels
 sl_ninja_gvr_parse
+sl_ninja_model_check_skin
 sl_ninja_model_get_counts
 sl_ninja_model_key
 sl_ninja_model_nodes

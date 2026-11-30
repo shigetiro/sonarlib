@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // kits/ninja's chunk compile: object trees walked as the console's draw walks them, vertex lists written into the
-// vertex cache's slots, polygon lists' strips reading them, and each read made a vertex in its writers' space or left
-// to the CPU, from bytes in the console's order and the host's.
+// vertex cache's slots, polygon lists' strips reading them, and each read made a vertex of its writers' parts, checked
+// against the console's sum in eye space (sl_ninja_model_check_skin), or left to the CPU, from bytes in the console's
+// order and the host's.
 #include <sonar/fmt/gx/display_list.h>
 #include <sonar/kit/ninja/ninja.h>
 
@@ -18,6 +19,37 @@
 using namespace sonar::ninja;
 
 using namespace ninja_test;
+
+namespace {
+
+// sl_ninja_model_check_skin of model under a view that turns and moves the world: at rest, and with every node turned
+// its own way. Checks each GPU vertex is the console's sum within 1e-4, and returns the turned pose's check.
+sl_ninja_skin_check check_exact(const sl_ninja_model* model) {
+    const sl_mat34 view = {{{0, 0, 1, 3}, {0, 1, 0, -7}, {-1, 0, 0, 11}}};
+    const sl_ninja_model_node* nodes = nullptr;
+    const uint32_t n = sl_ninja_model_nodes(model, &nodes);
+    std::vector<sl_ninja_node> turned(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        turned[i] = nodes[i].node;
+        turned[i].flags &= ~SL_NINJA_EVAL_UNIT_ANG;
+        for (uint32_t a = 0; a < 3; ++a)
+            turned[i].angles[a] = static_cast<int32_t>(0x0700 * (1 + a + 2 * i)); // steps of 1/37 of a turn or so
+    }
+    sl_ninja_skin_check check{};
+    std::vector<sl_mat34> matrices(n);
+    for (const bool turn : {false, true}) {
+        REQUIRE_EQ(sl_ninja_pose(model, turn ? turned.data() : nullptr, &view, matrices.data(), n), n);
+        check = sl_ninja_skin_check{};
+        check.struct_size = sizeof check;
+        REQUIRE_EQ(sl_ninja_model_check_skin(model, matrices.data(), n, &view, 1e-4f, &check), SL_OK);
+        CHECK_EQ(check.over, 0u);
+        CHECK(check.position < 1e-4f);
+        CHECK(check.normal < 1e-4f);
+    }
+    return check;
+}
+
+} // namespace
 
 TEST_CASE("kit ninja: a bare chunk model compiles into one section of its strip's triangles") {
     Built b;
@@ -53,18 +85,23 @@ TEST_CASE("kit ninja: a bare chunk model compiles into one section of its strip'
     REQUIRE_EQ(sl_gx_triangulate(SL_GX_TRIANGLE_STRIP, 4, 0, expect, 6), 6u);
     for (uint32_t i = 0; i < 6; ++i)
         CHECK_EQ(model.indices[s.first_index + i], expect[i]);
-    // Each vertex the record's position in its node's space, drawn by the node.
+    // Each vertex one part: the record's position in its node's space, by the node's joint, of weight 1.
     const Vertex& v1 = model.vertices[s.first_vertex + 1];
-    CHECK(v1.place == Place::node);
-    CHECK_EQ(v1.position[0], 1.0f);
-    CHECK_EQ(v1.normal[1], 1.0f); // the first strip is lit: its normals are drawn
-    CHECK_EQ(v1.joints[0], 0u);
-    CHECK_EQ(v1.weights[0], 1.0f);
+    REQUIRE_EQ(v1.part_count, 1u);
+    CHECK(rigid(model.parts.data(), v1));
+    const Part& p1 = model.parts[v1.first_part];
+    CHECK_EQ(p1.joint, 0u);
+    CHECK_EQ(p1.weight, 1.0f);
+    CHECK_EQ(p1.position[0], 1.0f);
+    CHECK_EQ(p1.normal[1], 1.0f); // the first strip is lit: its normals are drawn
+    CHECK_EQ(model.parts.size(), size_t{4});
+    CHECK_EQ(n.term_vertices, 0u);
     CHECK_EQ(model.joint_count, 1u);
     CHECK_EQ(model.view_joint, none);
+    CHECK_EQ(check_exact(c.model).vertices, 4u);
     // Render is not running here: no core mesh or model.
-    CHECK_EQ(model.mesh.id, 0u);
-    CHECK_EQ(model.vertex_size, 40u);
+    CHECK_EQ(model.mesh_count, 0u);
+    CHECK_EQ(model.model.id, 0u);
 }
 
 TEST_CASE("kit ninja: the compile refuses bad arguments and a root it cannot read") {
@@ -137,10 +174,10 @@ TEST_CASE("kit ninja: a tree walks child first, a vertex drawn by a later node s
     CHECK_EQ(model.sections[0].node, 1u);
     for (uint32_t i = 0; i < 3; ++i) {
         const Vertex& vx = model.vertices[i];
-        CHECK(vx.place == Place::node);
-        CHECK_EQ(vx.joints[0], 0u); // the root's joint: it wrote them
+        REQUIRE_EQ(vx.part_count, 1u);
+        CHECK_EQ(model.parts[vx.first_part].joint, 0u); // the root's joint: it wrote them
     }
-    CHECK_EQ(model.vertices[1].position[0], 1.0f);
+    CHECK_EQ(model.parts[model.vertices[1].first_part].position[0], 1.0f);
 
     // The pose: each node's matrix from its parent's.
     sl_mat34 pose[3];
@@ -205,7 +242,8 @@ TEST_CASE("kit ninja: a tree that loops is walked once, the loop counted unreada
     CHECK_EQ(c.counts().unreadable, 3u);
 }
 
-TEST_CASE("kit ninja: weighted vertices of two nodes that meet at rest blend by the nodes' rest joints") {
+TEST_CASE("kit ninja: weighted writes of two nodes are a part of each node's joint, and what their weights leave of 1 "
+          "the view joint's") {
     Built b;
     Image& im = b.image;
     const uint32_t root = object(im, 0x7);
@@ -218,8 +256,8 @@ TEST_CASE("kit ninja: weighted vertices of two nodes that meet at rest blend by 
     set_lists(im, m0, v0, 0);
     const uint32_t m1 = model(im);
     const uint32_t v1 = im.at();
-    // The child's records in its own space: one to the left of the root's, the same points at rest.
-    vertices_2c(im, 2, 0, {{{1, 0, 0}, 128, 0}, {{1, 1, 0}, 192, 1}});
+    // The child adds to slots 0 and 1, its normal its own: slot 0's weights add up to 1, slot 1's to 0.875.
+    vertices_2c(im, 2, 0, {{{1, 0, 0}, 128, 0}, {{3, 1, 0}, 160, 1}}, {0, 0, 1});
     vertices_end(im);
     const uint32_t p1 = im.at();
     strips(im, 0x40, 0, {{0, 1, 2}});
@@ -232,92 +270,63 @@ TEST_CASE("kit ninja: weighted vertices of two nodes that meet at rest blend by 
     REQUIRE_EQ(c.result, SL_OK);
     const sl_ninja_model& model = *c.model;
     CHECK_EQ(c.counts().cpu_vertices, 0u);
+    CHECK_EQ(c.counts().term_vertices, 2u);
     REQUIRE_EQ(model.sections.size(), size_t{1});
-    // Two nodes and their two rest joints.
-    CHECK_EQ(model.joint_count, 4u);
-    CHECK_EQ(model.rest_joints.size(), size_t{2});
+    // The two nodes' joints and the view joint, each in the section's map.
+    CHECK_EQ(model.view_joint, 2u);
+    CHECK_EQ(model.joint_count, 3u);
+    CHECK_EQ(model.sections[0].joint_count, 3u);
+    REQUIRE_EQ(model.vertices.size(), size_t{3});
+    const Part* parts = model.parts.data();
+    // Slot 0: half of each node's point, in its space; nothing left of 1.
     const Vertex& a = model.vertices[0];
-    CHECK(a.place == Place::rest);
-    CHECK_EQ(a.joint_count, 2u);
-    CHECK_EQ(a.position[0], 2.0f);
-    CHECK_EQ(a.weights[0] + a.weights[1], 1.0f);
+    REQUIRE_EQ(a.part_count, 2u);
+    CHECK_EQ(parts[a.first_part].joint, 0u);
+    CHECK_EQ(parts[a.first_part].weight, 0.5f);
+    CHECK_EQ(parts[a.first_part].position[0], 2.0f);
+    CHECK_EQ(parts[a.first_part].normal[1], 1.0f);
+    CHECK_EQ(parts[a.first_part + 1].joint, 1u);
+    CHECK_EQ(parts[a.first_part + 1].weight, 0.5f);
+    CHECK_EQ(parts[a.first_part + 1].position[0], 1.0f);
+    CHECK_EQ(parts[a.first_part + 1].normal[2], 1.0f);
+    // Slot 1: 0.25 and 0.625, and the 0.125 they leave the view joint's, at the eye.
     const Vertex& b1 = model.vertices[1];
-    CHECK(b1.place == Place::rest);
-    CHECK_EQ(b1.weights[0], 0.25f);
-    CHECK_EQ(b1.weights[1], 0.75f);
-    // Slot 2, one root write of weight 1: in the root's space.
-    const Vertex& c2 = model.vertices[2];
-    CHECK(c2.place == Place::node);
-    CHECK_EQ(c2.joints[0], 0u);
-    CHECK_EQ(model.vertex_size, 56u);
+    REQUIRE_EQ(b1.part_count, 3u);
+    CHECK_EQ(parts[b1.first_part].weight, 0.25f);
+    CHECK_EQ(parts[b1.first_part + 1].weight, 0.625f);
+    CHECK_EQ(parts[b1.first_part + 1].position[0], 3.0f);
+    const Part& left = parts[b1.first_part + 2];
+    CHECK_EQ(left.joint, model.view_joint);
+    CHECK_EQ(left.weight, 0.125f);
+    CHECK_EQ(left.position[0], 0.0f);
+    CHECK_EQ(left.normal[1], 0.0f);
+    // Slot 2: the root's write of weight 1, rigid.
+    CHECK(rigid(parts, model.vertices[2]));
+    CHECK_EQ(parts[model.vertices[2].first_part].joint, 0u);
 
-    // The cache's sums at rest are the vertices' positions.
-    sl_mat34 rest[2];
-    REQUIRE_EQ(sl_ninja_pose(c.model, nullptr, nullptr, rest, 2), 2u);
+    // Core's sum is the console's in eye space, at rest and turned, under a view that moves the world.
+    const sl_ninja_skin_check k = check_exact(c.model);
+    CHECK_EQ(k.vertices, 3u);
+    CHECK_EQ(k.partial, 1u);
+    CHECK_EQ(k.most_nodes, 2u);
     float pos[3], nrm[3];
-    REQUIRE(evaluate(model, model.vertices[1].value, rest, pos, nrm));
-    CHECK(std::fabs(pos[0] - 2.0f) < 1e-6f);
-    CHECK(std::fabs(pos[1] - 1.0f) < 1e-6f);
-    CHECK(std::fabs(nrm[1] - 1.0f) < 1e-6f);
-    CHECK(!evaluate(model, static_cast<uint32_t>(model.values.size()), rest, pos, nrm));
+    CHECK(!evaluate(model, static_cast<uint32_t>(model.values.size()), nullptr, pos, nrm));
 }
 
-TEST_CASE("kit ninja: under SL_NINJA_COMPILE_EXACT_BLEND a vertex of five nodes, or of writes that disagree at rest, "
-          "is left to the CPU") {
-    for (const bool disagree : {false, true}) {
-        Built b;
-        Image& im = b.image;
-        const uint32_t count = disagree ? 2 : 5;
-        uint32_t parent = 0;
-        uint32_t root = 0;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t node = object(im, 0x7);
-            const uint32_t m = model(im);
-            const uint32_t v = im.at();
-            const float x = disagree && i == 1 ? 9.0f : 0.0f;
-            vertices_2c(im, i == 0 ? 0 : 2, 0, {{{x, 0, 0}, 51, 0}, {{x, 1, 0}, 51, 1}, {{x, 2, 0}, 51, 2}});
-            vertices_end(im);
-            uint32_t p = 0;
-            if (i + 1 == count) {
-                p = im.at();
-                strips(im, 0x40, 0, {{0, 1, 2}});
-                polygons_end(im);
-            }
-            set_lists(im, m, v, p);
-            set_model(im, node, m);
-            if (i == 0)
-                root = node;
-            else
-                set_child(im, parent, node);
-            parent = node;
-        }
-        Compiled c(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
-        REQUIRE_EQ(c.result, SL_OK);
-        const sl_ninja_model& model = *c.model;
-        CHECK_EQ(c.counts().cpu_vertices, 3u);
-        CHECK_EQ(c.counts().mean_vertices, 0u);
-        REQUIRE_EQ(model.sections.size(), size_t{1});
-        CHECK((model.sections[0].bits & strip_cpu) != 0);
-        CHECK_EQ(model.view_joint, count);
-        CHECK_EQ(model.joint_count, count + 1);
-        CHECK(model.vertices[0].place == Place::cpu);
-        CHECK_EQ(model.vertices[0].joints[0], model.view_joint);
-    }
-}
-
-TEST_CASE("kit ninja: a vertex of five nodes folds the lightest's weight into its nearest ancestor left, to four") {
-    // A chain of five nodes at rest where they stand, each writing the three slots at the same points.
+TEST_CASE("kit ninja: a vertex of five nodes' writes at points that differ is a part of each, on the GPU") {
+    // A chain of five nodes, each a step from its parent, each writing the three slots at its own points.
     Built b;
     Image& im = b.image;
-    const uint8_t weight[5] = {64, 64, 48, 48, 32};
+    const int16_t weight[5] = {64, 64, 48, 48, 30}; // 254 of 256: 2 left of 1
     uint32_t parent = 0;
     uint32_t root = 0;
     for (uint32_t i = 0; i < 5; ++i) {
-        const uint32_t node = object(im, 0x7);
+        const uint32_t node = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 0, 1, 0);
         const uint32_t m = model(im);
         const uint32_t v = im.at();
+        const auto x = static_cast<float>(i);
         vertices_2c(im, i == 0 ? 0 : 2, 0,
-                    {{{1, 0, 0}, weight[i], 0}, {{1, 1, 0}, weight[i], 1}, {{1, 2, 0}, weight[i], 2}});
+                    {{{x, 0, 0}, weight[i], 0}, {{x, 1, 0}, weight[i], 1}, {{x, 2, 1}, weight[i], 2}});
         vertices_end(im);
         uint32_t p = 0;
         if (i == 4) {
@@ -337,160 +346,159 @@ TEST_CASE("kit ninja: a vertex of five nodes folds the lightest's weight into it
     REQUIRE_EQ(c.result, SL_OK);
     const sl_ninja_model& model = *c.model;
     CHECK_EQ(c.counts().cpu_vertices, 0u);
-    CHECK_EQ(c.counts().mean_vertices, 3u);
+    CHECK_EQ(c.counts().term_vertices, 3u);
     REQUIRE_EQ(model.sections.size(), size_t{1});
     CHECK((model.sections[0].bits & strip_cpu) == 0);
+    CHECK_EQ(model.sections[0].joint_count, 6u);
     const Vertex& v = model.vertices[1];
-    REQUIRE(v.place == Place::rest);
-    REQUIRE_EQ(v.joint_count, 4u);
-    // The last node, the lightest, gave its weight to its parent; the sum stays.
-    const uint32_t nodes = static_cast<uint32_t>(model.nodes.size());
-    const float want[4] = {0.25f, 0.25f, 0.1875f, 0.3125f};
-    float sum = 0.0f;
-    for (uint32_t k = 0; k < 4; ++k) {
-        const uint32_t r = v.joints[k] - nodes;
-        REQUIRE(r < model.rest_joints.size());
-        CHECK_EQ(model.rest_joints[r], k);
-        CHECK_EQ(v.weights[k], want[k]);
-        sum += v.weights[k];
+    REQUIRE_EQ(v.part_count, 6u);
+    for (uint32_t k = 0; k < 5; ++k) {
+        const Part& part = model.parts[v.first_part + k];
+        CHECK_EQ(part.joint, k);
+        CHECK_EQ(part.weight, static_cast<float>(weight[k]) / 256.0f);
+        CHECK_EQ(part.position[0], static_cast<float>(k));
+        CHECK_EQ(part.position[1], 1.0f);
     }
-    CHECK_EQ(sum, 1.0f);
-    CHECK(std::fabs(v.position[0] - 1.0f) < 1e-6f);
-    CHECK(std::fabs(v.position[1] - 1.0f) < 1e-6f);
+    CHECK_EQ(model.parts[v.first_part + 5].joint, model.view_joint);
+    CHECK_EQ(model.parts[v.first_part + 5].weight, 2.0f / 256.0f);
 
-    // The console's sum at rest, and in a pose that moves every node alike.
-    sl_mat34 turn = {};
-    turn.m[0][1] = -1.0f, turn.m[1][0] = 1.0f, turn.m[2][2] = 1.0f;
-    turn.m[0][3] = 5.0f, turn.m[1][3] = -2.0f, turn.m[2][3] = 0.5f;
-    const auto apply = [](const sl_mat34& a, const float* p, float* out) {
-        for (int r = 0; r < 3; ++r)
-            out[r] = a.m[r][0] * p[0] + a.m[r][1] * p[1] + a.m[r][2] * p[2] + a.m[r][3];
-    };
-    const sl_mat34* const roots[] = {nullptr, &turn};
-    for (const sl_mat34* at : roots) {
-        sl_mat34 mats[5];
-        REQUIRE_EQ(sl_ninja_pose(c.model, nullptr, at, mats, 5), 5u);
-        float blended[3] = {};
-        for (uint32_t k = 0; k < v.joint_count; ++k) {
-            const uint32_t r = v.joints[k] - nodes;
-            float local[3], world[3];
-            apply(model.rest_inverse[r], v.position, local);
-            apply(mats[model.rest_joints[r]], local, world);
-            for (int i = 0; i < 3; ++i)
-                blended[i] += v.weights[k] * world[i];
-        }
-        float pos[3], nrm[3];
-        REQUIRE(evaluate(model, v.value, mats, pos, nrm));
-        for (int i = 0; i < 3; ++i)
-            CHECK(std::fabs(blended[i] - pos[i]) < 1e-5f);
-    }
-
-    // Under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums it.
-    Compiled exact(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
-    REQUIRE_EQ(exact.result, SL_OK);
-    CHECK_EQ(exact.counts().cpu_vertices, 3u);
-    CHECK_EQ(exact.counts().mean_vertices, 0u);
-    CHECK(sl_ninja_model_key(exact.model) != sl_ninja_model_key(c.model));
+    const sl_ninja_skin_check k = check_exact(c.model);
+    CHECK_EQ(k.vertices, 3u);
+    CHECK_EQ(k.most_nodes, 5u);
+    CHECK_EQ(k.partial, 3u);
 }
 
-TEST_CASE("kit ninja: weighted writes of two nodes that do not meet at rest draw at their weighted mean there") {
-    Built b;
-    Image& im = b.image;
-    const uint32_t root = object(im, 0x7);
-    const uint32_t child = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 1, 0, 0);
-    set_child(im, root, child);
-    const uint32_t m0 = model(im);
-    const uint32_t v0 = im.at();
-    vertices_2c(im, 0, 0, {{{2, 0, 0}, 128, 0}, {{2, 1, 0}, 64, 1}, {{2, 2, 0}, 128, 2}});
-    vertices_end(im);
-    set_lists(im, m0, v0, 0);
-    const uint32_t m1 = model(im);
-    const uint32_t v1 = im.at();
-    // Slot 1's child record is at (4, 1, 0) at rest, two from the root's; slots 0 and 2 meet.
-    vertices_2c(im, 2, 0, {{{1, 0, 0}, 128, 0}, {{3, 1, 0}, 192, 1}, {{1, 2, 0}, 128, 2}});
-    vertices_end(im);
-    const uint32_t p1 = im.at();
-    strips(im, 0x40, 0, {{0, 1, 2}});
-    polygons_end(im);
-    set_lists(im, m1, v1, p1);
-    set_model(im, root, m0);
-    set_model(im, child, m1);
-
-    Compiled c(b.src(), root, 0);
-    REQUIRE_EQ(c.result, SL_OK);
-    const sl_ninja_model& model = *c.model;
-    CHECK_EQ(c.counts().cpu_vertices, 0u);
-    CHECK_EQ(c.counts().mean_vertices, 1u);
-    REQUIRE_EQ(model.vertices.size(), size_t{3});
-    const Vertex& v = model.vertices[1];
-    REQUIRE(v.place == Place::rest);
-    REQUIRE_EQ(v.joint_count, 2u);
-    // The mean of (2, 1, 0) by 0.25 and (4, 1, 0) by 0.75.
-    CHECK(std::fabs(v.position[0] - 3.5f) < 1e-6f);
-    CHECK(std::fabs(v.position[1] - 1.0f) < 1e-6f);
-    CHECK_EQ(v.weights[0], 0.25f);
-    CHECK_EQ(v.weights[1], 0.75f);
-
-    // Blended by the nodes' joints, each its matrix over its rest matrix: the console's sum at rest, and in a pose that
-    // moves both nodes alike.
-    sl_mat34 turn = {};
-    turn.m[0][1] = -1.0f, turn.m[1][0] = 1.0f, turn.m[2][2] = 1.0f; // a quarter turn about z
-    turn.m[0][3] = 5.0f, turn.m[1][3] = -2.0f, turn.m[2][3] = 0.5f;
-    const auto apply = [](const sl_mat34& a, const float* p, float* out) {
-        for (int r = 0; r < 3; ++r)
-            out[r] = a.m[r][0] * p[0] + a.m[r][1] * p[1] + a.m[r][2] * p[2] + a.m[r][3];
-    };
-    const uint32_t nodes = static_cast<uint32_t>(model.nodes.size());
-    const sl_mat34* const roots[] = {nullptr, &turn};
-    for (const sl_mat34* at : roots) {
-        sl_mat34 mats[2];
-        REQUIRE_EQ(sl_ninja_pose(c.model, nullptr, at, mats, 2), 2u);
-        float blended[3] = {};
-        for (uint32_t k = 0; k < v.joint_count; ++k) {
-            const uint32_t r = v.joints[k] - nodes;
-            REQUIRE(r < model.rest_joints.size());
-            float local[3], world[3];
-            apply(model.rest_inverse[r], v.position, local);
-            apply(mats[model.rest_joints[r]], local, world);
-            for (int i = 0; i < 3; ++i)
-                blended[i] += v.weights[k] * world[i];
-        }
-        float pos[3], nrm[3];
-        REQUIRE(evaluate(model, v.value, mats, pos, nrm));
-        for (int i = 0; i < 3; ++i)
-            CHECK(std::fabs(blended[i] - pos[i]) < 1e-5f);
-    }
-
-    // Under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums it, and the strip with it.
-    Compiled exact(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
-    REQUIRE_EQ(exact.result, SL_OK);
-    CHECK_EQ(exact.counts().cpu_vertices, 3u);
-    CHECK_EQ(exact.counts().mean_vertices, 0u);
-    CHECK(sl_ninja_model_key(exact.model) != sl_ninja_model_key(c.model));
-}
-
-TEST_CASE("kit ninja: weighted writes of one node at points that differ are their weighted mean in its space") {
+TEST_CASE("kit ninja: weighted writes of one node are one part at their weighted mean in its space where their "
+          "weights share a sign, else a part each") {
     Built b;
     Image& im = b.image;
     const uint32_t m = model(im);
     const uint32_t v = im.at();
-    vertices_2c(im, 0, 0, {{{0, 0, 0}, 64, 0}, {{1, 0, 0}, 128, 1}, {{0, 1, 0}, 256, 2}});
-    vertices_2c(im, 2, 0, {{{4, 0, 0}, 192, 0}});
+    vertices_2c(im, 0, 0, {{{0, 0, 0}, 64, 0}, {{1, 0, 0}, 384, 1}, {{0, 1, 0}, 128, 2}});
+    vertices_2c(im, 2, 0, {{{4, 0, 0}, 192, 0}, {{2, 0, 0}, -128, 1}, {{0, 1, 0}, 128, 2}});
     vertices_end(im);
     const uint32_t p = im.at();
     strips(im, 0x40, 0, {{0, 1, 2}});
     polygons_end(im);
     set_lists(im, m, v, p);
-    for (const uint32_t flags : {0u, static_cast<uint32_t>(SL_NINJA_COMPILE_EXACT_BLEND)}) {
-        Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL | flags);
-        REQUIRE_EQ(c.result, SL_OK);
-        CHECK_EQ(c.counts().cpu_vertices, 0u);
-        CHECK_EQ(c.counts().mean_vertices, 0u);
-        const Vertex& x = c.model->vertices[0];
-        CHECK(x.place == Place::node);
-        CHECK_EQ(x.weights[0], 1.0f);
-        CHECK(std::fabs(x.position[0] - 3.0f) < 1e-6f); // 0 by 0.25 and 4 by 0.75
-    }
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    CHECK_EQ(c.counts().cpu_vertices, 0u);
+    CHECK_EQ(c.counts().term_vertices, 1u);
+    CHECK_EQ(model.view_joint, none); // every slot's weights add up to 1
+    // Slot 0: 0 by 0.25 and 4 by 0.75, one part at 3.
+    const Vertex& x = model.vertices[0];
+    REQUIRE(rigid(model.parts.data(), x));
+    CHECK(std::fabs(model.parts[x.first_part].position[0] - 3.0f) < 1e-6f);
+    // Slot 1: 1 by 1.5 and 2 by -0.5, whose mean is no point of the node's: a part each.
+    const Vertex& y = model.vertices[1];
+    REQUIRE_EQ(y.part_count, 2u);
+    CHECK_EQ(model.parts[y.first_part].weight, 1.5f);
+    CHECK_EQ(model.parts[y.first_part].position[0], 1.0f);
+    CHECK_EQ(model.parts[y.first_part + 1].weight, -0.5f);
+    CHECK_EQ(model.parts[y.first_part + 1].position[0], 2.0f);
+    // Slot 2: one point twice, one part of the weights' sum.
+    const Vertex& z = model.vertices[2];
+    REQUIRE(rigid(model.parts.data(), z));
+    CHECK_EQ(model.parts[z.first_part].position[1], 1.0f);
+    CHECK_EQ(check_exact(c.model).vertices, 3u);
+}
+
+TEST_CASE("kit ninja: one node's writes whose weights leave some of 1 are one part at their weighted mean of their "
+          "weights' sum, and the view joint's the rest") {
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = model(im);
+    const uint32_t v = im.at();
+    vertices_2c(im, 0, 0, {{{2, 0, 0}, 64, 0}, {{1, 0, 0}, 256, 1}, {{0, 1, 0}, 256, 2}});
+    vertices_2c(im, 2, 0, {{{6, 0, 0}, 64, 0}});
+    vertices_end(im);
+    const uint32_t p = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2}});
+    polygons_end(im);
+    set_lists(im, m, v, p);
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    CHECK_EQ(c.counts().term_vertices, 1u);
+    REQUIRE_EQ(model.view_joint, 1u);
+    // Slot 0: 2 by 0.25 and 6 by 0.25, one part at 4 by 0.5, and the view joint's 0.5.
+    const Vertex& x = model.vertices[0];
+    REQUIRE_EQ(x.part_count, 2u);
+    const Part* parts = model.parts.data() + x.first_part;
+    CHECK_EQ(parts[0].joint, 0u);
+    CHECK_EQ(parts[0].weight, 0.5f);
+    CHECK_EQ(parts[0].position[0], 4.0f);
+    CHECK_EQ(parts[1].joint, model.view_joint);
+    CHECK_EQ(parts[1].weight, 0.5f);
+    CHECK(rigid(model.parts.data(), model.vertices[1]));
+    CHECK_EQ(check_exact(c.model).vertices, 3u);
+}
+
+TEST_CASE("kit ninja: a colour write's normal, up in eye space, is the view joint's where its strip draws normals") {
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 0, 0, 2);
+    set_child(im, root, child);
+    const uint32_t m0 = model(im);
+    const uint32_t v0 = im.at();
+    vertices_23(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, 0xFFFFFFFFu);
+    vertices_end(im);
+    set_lists(im, m0, v0, 0);
+    // The child adds a half of its points to slots 1 and 2, after the root's colour writes; its strip makes its
+    // coordinates from the normals.
+    const uint32_t m1 = model(im);
+    const uint32_t v1 = im.at();
+    vertices_2c(im, 2, 0, {{{1, 0, 0}, 128, 1}, {{0, 1, 0}, 128, 2}}, {1, 0, 0});
+    vertices_end(im);
+    const uint32_t p1 = im.at();
+    strips(im, 0x40, 0x40, {{0, 1, 2}});
+    polygons_end(im);
+    set_lists(im, m1, v1, p1);
+    set_model(im, root, m0);
+    set_model(im, child, m1);
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    REQUIRE_EQ(model.sections.size(), size_t{1});
+    REQUIRE(model.sections[0].path == Path::plain_env);
+    CHECK_EQ(c.counts().cpu_vertices, 0u);
+    CHECK_EQ(c.counts().term_vertices, 3u);
+    // Slot 0: the root's point with no normal, the view joint's up, and the view joint's -1 for the colour write.
+    const Vertex& a = model.vertices[0];
+    REQUIRE_EQ(a.part_count, 3u);
+    const Part* parts = model.parts.data() + a.first_part;
+    CHECK_EQ(parts[0].joint, 0u);
+    CHECK_EQ(parts[0].normal[1], 0.0f);
+    CHECK_EQ(parts[1].joint, model.view_joint);
+    CHECK_EQ(parts[1].weight, 1.0f);
+    CHECK_EQ(parts[1].normal[1], 1.0f);
+    CHECK_EQ(parts[2].joint, model.view_joint);
+    CHECK_EQ(parts[2].weight, -1.0f);
+    // Slot 1: the child's half added, and -1.5 left.
+    const Vertex& b1 = model.vertices[1];
+    REQUIRE_EQ(b1.part_count, 4u);
+    CHECK_EQ(model.parts[b1.first_part + 1].joint, 1u);
+    CHECK_EQ(model.parts[b1.first_part + 1].normal[0], 1.0f);
+    CHECK_EQ(model.parts[b1.first_part + 3].weight, -1.5f);
+    CHECK_EQ(check_exact(c.model).vertices, 3u);
+
+    // Drawn without normals, a colour write is its point alone.
+    Built u;
+    const uint32_t um = ninja_test::model(u.image);
+    const uint32_t uv = u.image.at();
+    vertices_23(u.image, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, 0xFFFFFFFFu);
+    vertices_end(u.image);
+    const uint32_t up_strip = u.image.at();
+    strips(u.image, 0x40, 1, {{0, 1, 2}});
+    polygons_end(u.image);
+    set_lists(u.image, um, uv, up_strip);
+    Compiled unlit(u.src(), um, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(unlit.result, SL_OK);
+    CHECK_EQ(unlit.counts().term_vertices, 0u);
+    CHECK_EQ(unlit.model->view_joint, none);
 }
 
 TEST_CASE("kit ninja: a slot read before any write is the view joint's zero, counted") {
@@ -511,16 +519,17 @@ TEST_CASE("kit ninja: a slot read before any write is the view joint's zero, cou
     CHECK_EQ(model.view_joint, 1u);
     CHECK_EQ(model.joint_count, 2u);
     const Vertex& z = model.vertices[2];
-    CHECK(z.place == Place::view);
-    CHECK_EQ(z.joints[0], 1u);
-    CHECK_EQ(z.position[0], 0.0f);
-    CHECK_EQ(model.vertices[0].normal[1], 0.0f); // unlit: no normal
+    REQUIRE(rigid(model.parts.data(), z));
+    CHECK_EQ(model.parts[z.first_part].joint, 1u);
+    CHECK_EQ(model.parts[z.first_part].position[0], 0.0f);
+    CHECK_EQ(model.parts[model.vertices[0].first_part].normal[1], 0.0f); // unlit: no normal
+    CHECK_EQ(c.counts().term_vertices, 0u);
     // The section's joints: the node's, then the view joint, in its own map.
     const Section& s = model.sections[0];
     REQUIRE_EQ(s.joint_count, 2u);
     CHECK_EQ(model.joint_maps[s.first_joint], 0u);
     CHECK_EQ(model.joint_maps[s.first_joint + 1], 1u);
-    CHECK_EQ(z.local_joints[0], 1u);
+    CHECK_EQ(check_exact(c.model).vertices, 3u);
 }
 
 TEST_CASE("kit ninja: a cache chunk keeps the rest of its list for a later draw chunk") {
@@ -637,7 +646,8 @@ TEST_CASE("kit ninja: a colour list's strips take the colours and no normals") {
     CHECK_EQ(x.colour[2], 0x30);
     CHECK_EQ(x.colour[3], 0x80);
     CHECK_EQ(x.uv[0], 1.0f); // 4096ths for 0x42
-    CHECK_EQ(x.normal[1], 0.0f);
+    REQUIRE(rigid(model.parts.data(), x));
+    CHECK_EQ(model.parts[x.first_part].normal[1], 0.0f);
 }
 
 TEST_CASE("kit ninja: other chunks are counted, and strips cut short are kept up to their last whole run") {
@@ -671,7 +681,7 @@ TEST_CASE("kit ninja: other chunks are counted, and strips cut short are kept up
     REQUIRE_EQ(model.sections.size(), size_t{2});
     CHECK(model.sections[0].path == Path::env_uv);
     // Entry + 2: slots 2, 3 and 4, the last never written.
-    CHECK_EQ(model.vertices[model.sections[0].first_vertex].position[1], 1.0f);
+    CHECK_EQ(model.parts[model.vertices[model.sections[0].first_vertex].first_part].position[1], 1.0f);
     CHECK_EQ(n.unwritten_reads, 1u);
     CHECK_EQ(model.sections[1].index_count, 3u);
 }

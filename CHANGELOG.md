@@ -9,6 +9,15 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sl_ninja_model_check_skin` and `sl_ninja_skin_check`, appended to `sonar/kit/ninja/ninja.h`: a chunk model's
+  GPU vertices in one pose as core's skinning draws them from the joints a draw sets, against the console's sum of
+  their cache entries' writes, both in eye space: the vertices compared, those off by more than a tolerance, and the
+  largest position and normal distances. For tests and tools, such as a port's sweep of every model it compiles.
+- `sl_mesh_term`, and `term_starts`, `terms` and `term_count`, appended to `sl_mesh_desc` in
+  `sonar/render/resources.h`: a triangle mesh whose vertex is the sum of its terms, each a joint's transform of the
+  term's own point and normal times its weight, any number of them, in place of joints and weights. The GPU sink draws
+  such a mesh through vertex shader variants of its own and frame captures sum them the same way; a mesh without terms
+  draws through the same shaders' bytes as before. A desc of the size before the fields has no terms.
 - `sl_port.py puns` and `sonar_port_puns(NAME SAFE [JOBS])`, a check of a port's byte-order puns: each place the
   code the build compiles reads a value's bytes at another width than they were written, by a pointer cast, a byte
   of a wider value, a copy or a union's member, keyed by its function, pattern, types and ordinal. The test fails on
@@ -290,17 +299,14 @@ change is listed with what callers have to do.
 
 ### Changed
 
-- `kits/ninja`'s chunk compile draws a vertex that several nodes' weighted writes add up, where the writes do not
-  meet at one point in the tree's rest pose, at their weighted mean at rest, blended by the nodes' joints on the GPU;
-  before, the CPU summed it each draw. It is the console's sum at rest and in a pose that moves the nodes alike, and
-  near it in one that turns them apart. `mean_vertices`, appended to `sl_ninja_model_counts`, counts them;
-  `SL_NINJA_COMPILE_EXACT_BLEND`, a new flag of both compiles, keeps the CPU's sum. Weighted writes of one node at
-  points that differ are their weighted mean in its space, the console's sum in every pose, with or without the flag.
-  A vertex that more than four nodes write, which the CPU summed too, has the lightest nodes' weights folded, each
-  into the nearest of its ancestors left or else the heaviest node left, until four are left: the console's sum at
-  rest and in a pose that moves the nodes alike, counted by `mean_vertices`, and summed on the CPU under the flag.
-  `sl_ninja_compile_version` is 2: an importer compiles its models again. A caller that needs the console's sum in
-  every pose passes the flag.
+- `kits/ninja`'s chunk compile draws a vertex that weighted writes add up as the console's sum in every pose, on the
+  GPU by core's terms: each node's writes by its joint, at their weighted mean in its space where their weights share
+  a sign, and what their weights leave of 1 by the view joint, any number of nodes. Before, it blended up to four
+  nodes' rest poses, a vertex of several nodes' writes that do not meet at rest was summed on the CPU each draw, and
+  one of more than four nodes too. Only a vertex whose writes read their matrix scrambled, or a strip that names more
+  than 256 joints, is still the CPU's. A chunk model has two core meshes, one of its rigid sections and one of the
+  sections drawn by terms. `term_vertices`, appended to `sl_ninja_model_counts`, counts the vertices drawn by terms.
+  `sl_ninja_compile_version` is 3: an importer compiles its models again. Callers need no change.
 - The import cache lays a convert's file out anew, listing the entries the convert derived, and every key holds the
   layout's version: a port's first import after this release converts every entry again, and the files of the
   earlier layout stay in the cache unused until it is cleared. Packages are unchanged. Callers need no change.
@@ -334,6 +340,12 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- `kits/ninja`'s chunk compile drew a vertex whose weighted writes' weights do not add up to 1 off by what they leave
+  of 1 times the view's translation: the console sums the writes in eye space, where that share stays at the eye, and
+  the compile blended them in world space. PSO's principal, whose arms and coat are two nodes' writes at 127/256 each,
+  had his arms stand out about ten feet toward the view in his talk, and his coat's skirt and legs drawn as a dark
+  panel in front of the desk he stands behind. The view joint's term now leaves that share at the eye, so the vertex is
+  the console's sum.
 - The card kit made every write a backup, so a game that writes a save in several steps pushed every earlier save out
   of the store's backups with the steps of the one it was making. The game's writes of a file's blocks less than 5
   seconds apart, up to a minute after the first, are now one save: the first keeps the copy it replaces as a backup

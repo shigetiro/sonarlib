@@ -15,7 +15,11 @@
 // the normal, binormal and tangent there, and the rest draws it as a rigid draw whose model is the identity.
 // MESH_WEIGHTS, with MESH_SKIN for a mesh with joints and weights, adds the vertex storage buffer after those of the
 // weights and reads the vertex's index: the vertex is the sum, joint x to w, of each joint of nonzero weight's
-// transform of it times the weight. The fragment block's row goes out at location 12.
+// transform of it times the weight. MESH_TERMS, with MESH_SKIN for a mesh with terms (sl_mesh_desc::terms), has no
+// attribute 15: it adds the same storage buffer, of each vertex's terms, and reads the vertex's index. The vertex is
+// the sum, its terms in order, of each term of nonzero weight's position taken by the transform its joint names times
+// its weight; its normal the same of each term's normal by the joint's normal matrix, and its binormal and tangent of
+// its own by it. The fragment block's row goes out at location 12.
 // Every float operation is exact, so that no driver fuses a multiply and an add: each float local is precise, each
 // float a helper computes is assigned to a precise local before it is returned, and a dot product is written as its
 // multiplies and adds (exact.hlsli), a matrix times a vector as one for each component, never as OpDot or a matrix
@@ -74,6 +78,77 @@ ByteAddressBuffer previous_transforms : register(t3, space0); // as the last pre
 #endif
 
 float4 transform_row(uint h, uint row) { return asfloat(transforms.Load4((h - 1u) * 96u + row * 16u)); }
+#endif
+
+#ifdef MESH_TERMS
+// Each mesh with terms' rows of 16 bytes (gpu_sink.cpp, mesh_terms): a draw's vertex's is at the word ahead of its
+// handles in refs plus the vertex's index (weights_place), and holds the rows from it to its first term's and its term
+// count; each term two rows, its joint as a word, its weight and its position's x and y, then its position's z and
+// its normal.
+#ifdef MESH_MOTION
+ByteAddressBuffer terms : register(t4, space0);
+#else
+ByteAddressBuffer terms : register(t3, space0);
+#endif
+
+// The vertex's first term's row and its term count.
+uint2 vertex_terms(uint head_z, uint vertex_index) {
+    const uint row = refs.Load((head_z - 1u) * 4u) + vertex_index;
+    const uint2 entry = terms.Load2(row * 16u);
+    return uint2(row + entry.x, entry.y);
+}
+// Term t's two rows.
+float4 term_row(uint2 at, uint t, uint row) { return asfloat(terms.Load4((at.x + t * 2u + row) * 16u)); }
+// The handle of the transform term t's joint names, the draw's first for a term of weight 0, which it always has, so
+// no handle past its own is read.
+uint term_handle(uint head_z, float4 first) {
+    const uint joint = first.y != 0.0 ? asuint(first.x) : 0u;
+    return refs.Load((head_z + joint) * 4u);
+}
+// The sum, its terms in order, of each term of nonzero weight's position taken by the transform its joint names times
+// its weight, from 0.
+float3 terms_point(uint head_z, uint2 at) {
+    precise float3 sum = float3(0.0, 0.0, 0.0);
+    for (uint t = 0u; t < at.y; ++t) {
+        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
+        const uint h = term_handle(head_z, first);
+        precise const float3 taken = times_rows(transform_row(h, 0u), transform_row(h, 1u), transform_row(h, 2u),
+                                                float4(first.zw, second.x, 1.0));
+        precise const float3 term = taken * first.y;
+        sum = first.y != 0.0 ? sum + term : sum;
+    }
+    return sum;
+}
+// The same for a vector by each joint's normal matrix, its rows' first three components: each term's normal, or with
+// own v.
+float3 terms_vector(uint head_z, uint2 at, bool own, float3 v) {
+    precise float3 sum = float3(0.0, 0.0, 0.0);
+    for (uint t = 0u; t < at.y; ++t) {
+        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
+        const uint h = term_handle(head_z, first);
+        precise const float3 taken = times_rows(transform_row(h, 3u).xyz, transform_row(h, 4u).xyz,
+                                                transform_row(h, 5u).xyz, own ? v : second.yzw);
+        precise const float3 term = taken * first.y;
+        sum = first.y != 0.0 ? sum + term : sum;
+    }
+    return sum;
+}
+#ifdef MESH_MOTION
+// Where the last present showed the vertex: terms_point by its joints' transforms as they were then.
+float3 terms_shown(uint head_z, uint2 at) {
+    precise float3 sum = float3(0.0, 0.0, 0.0);
+    for (uint t = 0u; t < at.y; ++t) {
+        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
+        const uint shown_at = (term_handle(head_z, first) - 1u) * 48u;
+        precise const float3 taken = times_rows(
+            asfloat(previous_transforms.Load4(shown_at)), asfloat(previous_transforms.Load4(shown_at + 16u)),
+            asfloat(previous_transforms.Load4(shown_at + 32u)), float4(first.zw, second.x, 1.0));
+        precise const float3 term = taken * first.y;
+        sum = first.y != 0.0 ? sum + term : sum;
+    }
+    return sum;
+}
+#endif
 #endif
 
 #ifdef MESH_WEIGHTS
@@ -177,7 +252,10 @@ struct Input {
     [[vk::location(13)]] float3 binormal : TEXCOORD13;
     [[vk::location(14)]] float3 tangent : TEXCOORD14;
 #endif
-#ifdef MESH_WEIGHTS
+#ifdef MESH_TERMS
+    [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
+    uint vertex_index : SV_VertexID; // from the draw's first vertex, or its base vertex (weights_place)
+#elif defined(MESH_WEIGHTS)
     [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
     [[vk::location(15)]] uint4 joints : TEXCOORD15;
     uint vertex_index : SV_VertexID; // from the draw's first vertex, or its base vertex (weights_place)
@@ -345,7 +423,11 @@ Output main(Input input) {
     Output output;
     const uint record = input.table.x;
     const uint4 head = record_uint4(record);
-#ifdef MESH_WEIGHTS
+#ifdef MESH_TERMS
+    // The vertex's terms, summed.
+    const uint2 at = vertex_terms(head.z, input.vertex_index);
+    precise const float3 position = terms_point(head.z, at);
+#elif defined(MESH_WEIGHTS)
     // The vertex's weights, and the handles of the transforms its joints name: a joint of weight 0 reads the draw's
     // first, which it always has, so no handle past its own is read.
     const float4 w = asfloat(weights.Load4((refs.Load((head.z - 1u) * 4u) + input.vertex_index) * 16u));
@@ -390,7 +472,16 @@ Output main(Input input) {
     // Colors as the combiner reads them, 0 to 1.
     precise float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
                         (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
-#ifdef MESH_WEIGHTS
+#ifdef MESH_TERMS
+    // To world space by each term's joint's normal matrix, its rows' first three components, summed by their weights:
+    // each term's own normal, and the vertex's binormal and tangent.
+    precise const float3 none = float3(0.0, 0.0, 0.0);
+    precise const float3 normal = (vertex_inputs & 0x400u) != 0u ? terms_vector(head.z, at, false, none) : none;
+    precise const float3 binormal =
+        (vertex_inputs & 0x800u) != 0u ? terms_vector(head.z, at, true, input.binormal) : float3(0.0, 0.0, 0.0);
+    precise const float3 tangent =
+        (vertex_inputs & 0x1000u) != 0u ? terms_vector(head.z, at, true, input.tangent) : float3(0.0, 0.0, 0.0);
+#elif defined(MESH_WEIGHTS)
     // To world space by each joint's normal matrix, its rows' first three components, blended by the weights.
     precise const float3 normal =
         (vertex_inputs & 0x400u) != 0u ? blend_vector(hs, w, input.normal) : float3(0.0, 0.0, 0.0);
@@ -471,7 +562,9 @@ Output main(Input input) {
     precise const float4 pixels = float4(record_float4(head.w).xy, 1.0, 1.0);
     precise const float4 current = clip * pixels;
     output.motion_current = current;
-#ifdef MESH_WEIGHTS
+#ifdef MESH_TERMS
+    precise const float3 shown = terms_shown(head.z, at);
+#elif defined(MESH_WEIGHTS)
     // Where the last present showed the vertex: by its joints' transforms as they were then, blended.
     precise float3 shown = float3(0.0, 0.0, 0.0);
     [unroll]

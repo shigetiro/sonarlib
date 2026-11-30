@@ -90,6 +90,14 @@ typedef enum sl_primitive {
     SL_PRIMITIVE_PARTICLES = 3  /**< a quad from each sl_particle record; sl_mesh_create refuses it */
 } sl_primitive;
 
+/** One term of a mesh's vertex (sl_mesh_desc::terms): what one joint makes of it, times a weight. */
+typedef struct sl_mesh_term {
+    uint32_t joint;    /**< the draw's transform it is taken by, below 256, as SL_VERTEX_JOINTS' are */
+    float weight;      /**< its share, of any sign and not normalized; 0 adds nothing */
+    float position[3]; /**< the point the joint's transform takes */
+    float normal[3];   /**< the vector the joint's normal matrix takes */
+} sl_mesh_term;
+
 /** A mesh's layout, sizes and data. The data pointers are read only during sl_mesh_create: the GPU sink copies the data
     to the device, and data left NULL is zero there. The GPU sink draws the position (FLOAT2 to FLOAT4 or SNORM16), the
     color (FLOAT3, FLOAT4 or UNORM8X4, else white) and the first texture coordinates (FLOAT2 or SNORM16X2, which needs a
@@ -100,7 +108,13 @@ typedef enum sl_primitive {
     too (SL_VERTEX_WEIGHTS, FLOAT1 to FLOAT4 or UNORM8X4, a weight the format lacks 0), each vertex is the sum, joint
     x to w in order, of its weight times its position, normal, binormal and tangent taken by that joint's transform:
     weights as given, of any sign and not normalized, a joint of weight 0 adding nothing. Joints in another format, or
-    on lines or points, and weights in another format or without joints, make the desc invalid. */
+    on lines or points, and weights in another format or without joints, make the desc invalid. A triangle mesh
+    without joints or weights may have terms instead (term_starts not NULL): each vertex is then the sum, its terms in
+    order from 0, of each term's weight times its position taken by its joint's transform, and of its normal taken by
+    that joint's normal matrix, in place of the mesh's position and normal; and its binormal and tangent are the sum
+    of each term's weight times them taken by its joint's normal matrix. A vertex without terms is at the origin of
+    world space, and a mesh with terms is never given made normals (SL_LIGHTING_MADE_NORMALS). Terms let each joint
+    take its own position and normal, and a vertex sum any number of joints. */
 typedef struct sl_mesh_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_mesh_desc); /**< in C: SL_SIZE(sl_mesh_desc) */
     uint32_t vertex_count;                           /**< at least 1 */
@@ -113,6 +127,11 @@ typedef struct sl_mesh_desc {
     const void* vertices;                            /**< vertex_count * vertex_stride bytes, or NULL */
     const void* indices;    /**< index_count indices, or NULL; when given, each below vertex_count */
     const char* debug_name; /**< a name for debugging, copied: its first 31 bytes at most; NULL: none */
+    /** NULL: no terms. Else vertex_count + 1 entries, from 0, none less than the one before it, the last term_count:
+        vertex v's terms are term_starts[v] to term_starts[v + 1] - 1. Read during sl_mesh_create alone. */
+    const uint32_t* term_starts;
+    const sl_mesh_term* terms; /**< term_count terms, or NULL with none; read during sl_mesh_create alone */
+    uint32_t term_count;       /**< 0 without term_starts */
 } sl_mesh_desc;
 
 /** How a fragment's color c meets the target's d: OPAQUE replaces it, ALPHA gives c * c.a + d * (1 - c.a), ADD
@@ -279,8 +298,10 @@ typedef struct sl_sampler_desc {
     destruction, memory runs out, or the desc is invalid: no vertices, a stride of 0, no attributes or more than
     SL_MESH_MAX_ATTRIBUTES, an unknown primitive or SL_PRIMITIVE_PARTICLES, an attribute of unknown meaning or format
     or past the stride, joints not UINT8X4 or not on triangles, weights not FLOAT1 to FLOAT4 or UNORM8X4 or without
-    joints, SL_INDEX_NONE with indices or an index count, another
-    index format with an index count of 0, an unknown index format, or an index past the vertices. Game thread. */
+    joints, terms with joints or weights or not on triangles, term starts that do not start at 0, go down or end
+    past or short of term_count, NULL terms with a term count, a term's joint above 255, terms or a term count without
+    term starts, SL_INDEX_NONE with indices or an index count, another index format with an index count of 0, an
+    unknown index format, or an index past the vertices. Game thread. */
 SL_API sl_mesh sl_mesh_create(const sl_mesh_desc* desc);
 /** Releases a mesh. Frames recorded after this call must not draw it. It is destroyed once no queued or presented
     frame can refer to it: later, never during the call. A stale or zero handle is ignored. Game thread. */

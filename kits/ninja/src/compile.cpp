@@ -2,7 +2,8 @@
 // The chunk compile: an object tree's walk (transform_chunk_object_tree, the motion walks), each node's chunk model
 // as draw_chunk_vertices_cached runs it, its vertex list as dispatch_chunk_vertex_list writes the vertex cache, and its
 // polygon list as dispatch_chunk_polygon_list draws strips of the cache's entries, read as data in the console's
-// order. Then each entry a strip reads becomes a vertex of a core mesh in its writers' space, or is left to the CPU.
+// order. Then each entry a strip reads becomes a vertex of a core mesh that sums its writes as the console does, each
+// in its writer's space, or is left to the CPU.
 #include "compile.hpp"
 #include "read.hpp"
 #include "walk.hpp"
@@ -77,15 +78,6 @@ bool invert(const sl_mat34& a, sl_mat34& out) {
 
 namespace {
 
-void rest_point(const sl_mat34& b, const float* p, float* out) {
-    for (int r = 0; r < 3; ++r)
-        out[r] = b.m[r][0] * p[0] + b.m[r][1] * p[1] + b.m[r][2] * p[2] + b.m[r][3];
-}
-void rest_vector(const sl_mat34& b, const float* n, float* out) {
-    for (int r = 0; r < 3; ++r)
-        out[r] = b.m[r][0] * n[0] + b.m[r][1] * n[1] + b.m[r][2] * n[2];
-}
-
 uint64_t float_bits(float f) {
     uint32_t u;
     std::memcpy(&u, &f, sizeof u);
@@ -107,26 +99,31 @@ struct WeldKey {
     bool operator==(const WeldKey&) const = default;
 };
 
-// What classify gives a read's value.
+// What classify gives a read's value: its parts, in the compiler's list, or the CPU.
 struct Class {
     bool done = false;
     bool cpu = false;
-    bool mean = false; // several nodes' writes that do not meet at rest, at their weighted mean there, or of more than
-                       // four nodes, folded into four: the console's sum at rest, near it in a pose
-    Vertex vertex;
+    uint32_t first = 0, count = 0;
 };
 
-// The mesh's vertex: 40 bytes without the weights.
-struct MeshVertex {
+// The rigid mesh's vertex: one joint's, of weight 1.
+struct RigidVertex {
     float position[3];
     float normal[3];
     uint8_t colour[4];
     float uv[2];
     uint8_t joints[4];
-    float weights[4];
 };
-static_assert(offsetof(MeshVertex, weights) == 40 && sizeof(MeshVertex) == 56);
-constexpr uint32_t short_vertex = 40;
+static_assert(sizeof(RigidVertex) == 40);
+
+// The terms mesh's vertex, whose terms give its position and normal.
+struct TermsVertex {
+    float position[3];
+    float normal[3];
+    uint8_t colour[4];
+    float uv[2];
+};
+static_assert(sizeof(TermsVertex) == 36);
 
 class Compiler {
   public:
@@ -147,9 +144,8 @@ class Compiler {
     bool build();
     bool classify_strips();
     const Class* classify(uint32_t value, bool needs_normal);
-    bool rest_joint(uint32_t node, uint32_t& joint);
-    bool mean(const uint32_t* chain, uint32_t n, const sl_mat34* rest, float position[3], float normal[3]) const;
-    void fold(uint32_t* nodes, float* weights, uint32_t& count) const;
+    bool add_writes(uint32_t at, bool normal);
+    bool add_part(const Part& part, bool normal);
     bool make_sections();
     bool add_strip(Section& section, const Strip& strip, HashMap<uint32_t, uint32_t>& local,
                    HashMap<WeldKey, uint32_t>& weld);
@@ -189,11 +185,11 @@ class Compiler {
     Vector<uint32_t> hidden_writer_;
 
     // The build's.
-    float tolerance_ = 0.0f;
-    float normal_tolerance_ = 0.0f;
-    Vector<int32_t> rest_joint_of_; // per node: its rest joint's index in rest_joints, -1 none, -2 no inverse
-    Vector<uint8_t> scrambled_;     // per value: counted
-    Vector<Class> classes_[2];      // per value, without and with a normal needed
+    Vector<uint8_t> scrambled_; // per value: counted
+    Vector<Class> classes_[2];  // per value, without and with a normal needed
+    Vector<Part> class_parts_;  // the classes' parts, each class's together
+    Vector<uint32_t> chain_;    // the value classify takes: its terms, last first
+    uint32_t view_ = 0;         // the view joint: the one after the nodes'
     bool needs_view_ = false;
 };
 
@@ -645,40 +641,13 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
 bool Compiler::build() {
     const uint32_t count = static_cast<uint32_t>(m_.nodes.size());
     m_.counts.nodes = count;
-    if (!m_.rest.resize(count) || !rest_joint_of_.resize(count, -1) || !scrambled_.resize(m_.values.size(), 0) ||
-        !classes_[0].resize(m_.values.size()) || !classes_[1].resize(m_.values.size()))
+    view_ = count;
+    if (!scrambled_.resize(m_.values.size(), 0) || !classes_[0].resize(m_.values.size()) ||
+        !classes_[1].resize(m_.values.size()))
         return false;
-    sl_ninja_pose(&m_, nullptr, nullptr, m_.rest.data(), count);
-
-    // The tolerances: a 1024th of the rest pose's largest side, and of its largest normal component.
-    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
-    float normal = 0.0f;
-    for (const Term& t : m_.terms) {
-        if (t.layout != Layout::correct)
-            continue;
-        float q[3], n[3];
-        rest_point(m_.rest[t.node], t.position, q);
-        rest_vector(m_.rest[t.node], t.normal, n);
-        for (int c = 0; c < 3; ++c) {
-            if (std::isfinite(q[c])) {
-                lo[c] = q[c] < lo[c] ? q[c] : lo[c];
-                hi[c] = q[c] > hi[c] ? q[c] : hi[c];
-            }
-            if (t.kind != Kind::colour && std::isfinite(n[c]) && std::fabs(n[c]) > normal)
-                normal = std::fabs(n[c]);
-        }
-    }
-    float size = 0.0f;
-    for (int c = 0; c < 3; ++c)
-        if (hi[c] >= lo[c] && hi[c] - lo[c] > size)
-            size = hi[c] - lo[c];
-    tolerance_ = size / 1024.0f;
-    normal_tolerance_ = normal / 1024.0f;
-
     if (!classify_strips())
         return false;
-    const uint32_t rest = static_cast<uint32_t>(m_.rest_joints.size());
-    m_.joint_count = count + rest;
+    m_.joint_count = count;
     if (needs_view_)
         m_.view_joint = m_.joint_count++;
     if (!make_sections() || !make_chunk_mesh(m_))
@@ -687,226 +656,146 @@ bool Compiler::build() {
     m_.runs.reset();
     for (auto& c : classes_)
         c.reset();
+    class_parts_.reset();
+    chain_.reset();
     return true;
 }
 
 bool needs_normal(const Strip& s) { return needs_normal(s.path, s.bits); }
 
-bool Compiler::rest_joint(uint32_t node, uint32_t& joint) {
-    int32_t& r = rest_joint_of_[node];
-    if (r == -2)
-        return false;
-    if (r < 0) {
-        sl_mat34 inverse;
-        if (!invert(m_.rest[node], inverse)) {
-            r = -2;
-            return false;
-        }
-        r = static_cast<int32_t>(m_.rest_joints.size());
-        if (!m_.rest_joints.push_back(node) || !m_.rest_inverse.push_back(inverse))
-            return fail();
+// A colour write's normal is not its node's: (0, 1, 0) in eye space.
+const float* node_normal(const Term& t) {
+    static const float zero[3] = {};
+    return t.kind == Kind::colour ? zero : t.normal;
+}
+
+// Adds a part to the class being made, its normal left out where no normal is needed, and none of weight 0.
+bool Compiler::add_part(const Part& part, bool normal) {
+    if (part.weight == 0.0f)
+        return true;
+    if (!class_parts_.push_back(part))
+        return fail();
+    if (!normal) {
+        float* n = class_parts_.back().normal;
+        n[0] = n[1] = n[2] = 0.0f;
     }
-    joint = static_cast<uint32_t>(m_.nodes.size()) + static_cast<uint32_t>(r);
+    needs_view_ = needs_view_ || part.joint == view_;
     return true;
 }
 
-// The weighted mean of a chain's n writes, oldest first, each in its node's space, or at rest by the nodes' rest
-// matrices: false when their weights add up to 0 or the mean is not finite.
-bool Compiler::mean(const uint32_t* chain, uint32_t n, const sl_mat34* rest, float position[3], float normal[3]) const {
-    float p[3] = {}, q[3] = {};
-    float total = 0.0f;
-    for (uint32_t i = n; i-- > 0;) {
-        const Term& t = m_.terms[chain[i]];
-        float a[3], b[3];
-        if (rest) {
-            rest_point(rest[t.node], t.position, a);
-            rest_vector(rest[t.node], t.normal, b);
-        } else {
-            std::memcpy(a, t.position, sizeof a);
-            std::memcpy(b, t.normal, sizeof b);
+// Adds the parts of the writes of chain_[at]'s node, at and after it: one part of their weights' sum where they are
+// all at one point and normal, or, where their weights share a sign, at their weighted mean in its space, which,
+// weighted by their sum, is the node's transform of each point times its weight, summed; else a part each.
+bool Compiler::add_writes(uint32_t at, bool normal) {
+    const Term& first = m_.terms[chain_[at]];
+    bool same = true, one_sign = true;
+    float sum = 0.0f;
+    double p[3] = {}, q[3] = {};
+    for (uint32_t k = at + 1; k-- > 0;) {
+        const Term& t = m_.terms[chain_[k]];
+        if (t.node != first.node)
+            continue;
+        sum += t.weight;
+        same = same && std::memcmp(t.position, first.position, sizeof t.position) == 0 &&
+               (!normal || std::memcmp(node_normal(t), node_normal(first), sizeof t.normal) == 0);
+        one_sign = one_sign && t.weight != 0.0f && (t.weight > 0.0f) == (first.weight > 0.0f);
+        for (int c = 0; c < 3; ++c) {
+            p[c] += static_cast<double>(t.weight) * t.position[c];
+            q[c] += static_cast<double>(t.weight) * node_normal(t)[c];
         }
-        for (int k = 0; k < 3; ++k) {
-            p[k] += t.weight * a[k];
-            q[k] += t.weight * b[k];
-        }
-        total += t.weight;
     }
-    if (!(std::fabs(total) > 0.0f))
-        return false;
-    for (int k = 0; k < 3; ++k) {
-        position[k] = p[k] / total;
-        normal[k] = q[k] / total;
-        if (!std::isfinite(position[k]) || !std::isfinite(normal[k]))
+    Part part;
+    part.joint = first.node;
+    part.weight = sum;
+    if (same) {
+        std::memcpy(part.position, first.position, sizeof part.position);
+        std::memcpy(part.normal, node_normal(first), sizeof part.normal);
+        return add_part(part, normal);
+    }
+    if (one_sign) {
+        bool finite = true;
+        for (int c = 0; c < 3; ++c) {
+            part.position[c] = static_cast<float>(p[c] / sum);
+            part.normal[c] = static_cast<float>(q[c] / sum);
+            finite = finite && std::isfinite(part.position[c]) && std::isfinite(part.normal[c]);
+        }
+        if (finite)
+            return add_part(part, normal);
+    }
+    for (uint32_t k = at + 1; k-- > 0;) {
+        const Term& t = m_.terms[chain_[k]];
+        if (t.node != first.node)
+            continue;
+        part.weight = t.weight;
+        std::memcpy(part.position, t.position, sizeof part.position);
+        std::memcpy(part.normal, node_normal(t), sizeof part.normal);
+        if (!add_part(part, normal))
             return false;
     }
     return true;
 }
 
-// Folds a vertex's nodes into four: the lightest, the first of equals, gives its weight to the nearest of its ancestors
-// left, or else to the heaviest left, the first of equals, until four are left. The sum of the weights stays.
-void Compiler::fold(uint32_t* nodes, float* weights, uint32_t& count) const {
-    while (count > 4) {
-        uint32_t light = 0;
-        for (uint32_t k = 1; k < count; ++k)
-            if (std::fabs(weights[k]) < std::fabs(weights[light]))
-                light = k;
-        uint32_t into = count;
-        int32_t parent = m_.nodes[nodes[light]].parent;
-        for (size_t steps = 0; parent >= 0 && into == count && steps < m_.nodes.size(); ++steps) {
-            for (uint32_t k = 0; k < count; ++k)
-                if (k != light && nodes[k] == static_cast<uint32_t>(parent))
-                    into = k;
-            parent = m_.nodes[static_cast<uint32_t>(parent)].parent;
-        }
-        if (into == count) {
-            into = light == 0 ? 1 : 0;
-            for (uint32_t k = 0; k < count; ++k)
-                if (k != light && std::fabs(weights[k]) > std::fabs(weights[into]))
-                    into = k;
-        }
-        weights[into] += weights[light];
-        for (uint32_t k = light; k + 1 < count; ++k) {
-            nodes[k] = nodes[k + 1];
-            weights[k] = weights[k + 1];
-        }
-        --count;
-    }
-}
-
-// The vertex a value draws as, or cpu: one node's record in its space, or up to four nodes' at rest, blended.
+// The parts a value draws as, or the CPU. The console sums a slot's writes in eye space: each its node's matrix's
+// transform of its point times its weight, a write that sets the slot of weight 1. Core sums the parts in world space,
+// each its joint's transform, the view's inverse times the node's matrix, and the view then takes the sum to the eye,
+// which adds the view's translation once where the console's writes add it times their weights' sum: what that leaves
+// of 1 is a part of the view joint, at the eye. Each node's writes are one part where that is exact. A colour write's
+// normal, (0, 1, 0) in eye space, is the view joint's too. Only writes that read their matrix scrambled are the CPU's.
 const Class* Compiler::classify(uint32_t value, bool normal) {
     Class& c = classes_[normal ? 1 : 0][value];
     if (c.done)
         return &c;
     c.done = true;
-    Vertex& v = c.vertex;
-    v.value = value;
+    c.first = static_cast<uint32_t>(class_parts_.size());
+    Part view;
+    view.joint = view_;
     if (value == 0) { // a slot never written: the cache's zeros, in eye space
-        v.place = Place::view;
-        v.joint_count = 1;
-        v.weights[0] = 1.0f;
-        needs_view_ = true;
+        if (!add_part(view, normal))
+            return nullptr;
+        c.count = 1;
         return &c;
     }
     const Value& val = m_.values[value];
-    if (val.count > 64) { // more than any blend core draws, and more than four nodes in all likelihood
-        c.cpu = true;
-        return &c;
-    }
-    uint32_t chain[64];
-    uint32_t n = 0;
-    for (uint32_t i = val.last; i != none && n < 64; i = m_.terms[i].prev)
-        chain[n++] = i;
-    bool scrambled = false;
-    bool eye_normal = false;
-    for (uint32_t i = 0; i < n; ++i) {
-        const Term& t = m_.terms[chain[i]];
-        scrambled = scrambled || t.layout != Layout::correct;
-        eye_normal = eye_normal || t.kind == Kind::colour;
-    }
-    if (scrambled) {
-        if (!scrambled_[value]) {
-            scrambled_[value] = 1;
-            ++m_.counts.scrambled_vertices;
+    chain_.clear();
+    for (uint32_t i = val.last; i != none; i = m_.terms[i].prev)
+        if (!chain_.push_back(i)) {
+            fail();
+            return nullptr;
         }
-        c.cpu = true;
-        return &c;
-    }
-    if (eye_normal && normal) {
-        c.cpu = true;
-        return &c;
-    }
+    for (uint32_t t : chain_)
+        if (m_.terms[t].layout != Layout::correct) {
+            if (!scrambled_[value]) {
+                scrambled_[value] = 1;
+                ++m_.counts.scrambled_vertices;
+            }
+            c.cpu = true;
+            return &c;
+        }
 
-    // The nodes, each with its weights summed: core blends one position by each node's joint.
-    uint32_t nodes[64] = {};
-    float weights[64] = {};
-    uint32_t distinct = 0;
+    // Each node's writes, in the order the nodes first wrote, oldest first.
+    const auto n = static_cast<uint32_t>(chain_.size());
+    float total = 0.0f;
     for (uint32_t i = n; i-- > 0;) {
-        const Term& t = m_.terms[chain[i]];
-        uint32_t k = 0;
-        while (k < distinct && nodes[k] != t.node)
-            ++k;
-        if (k == distinct)
-            nodes[distinct++] = t.node;
-        weights[k] += t.weight;
+        const Term& t = m_.terms[chain_[i]];
+        total += t.weight;
+        bool seen = false;
+        for (uint32_t k = i + 1; k < n && !seen; ++k)
+            seen = m_.terms[chain_[k]].node == t.node;
+        if (!seen && !add_writes(i, normal))
+            return nullptr;
     }
-    // More than the four nodes core blends: the lightest folds its weight into the nearest of its ancestors that stays,
-    // or else into the heaviest that stays, until four are left, but under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums
-    // it.
-    const bool folded = distinct > 4;
-    if (folded) {
-        if (m_.flags & SL_NINJA_COMPILE_EXACT_BLEND) {
-            c.cpu = true;
-            return &c;
-        }
-        fold(nodes, weights, distinct);
+    if (normal && m_.terms[chain_[n - 1]].kind == Kind::colour) {
+        Part up = view;
+        up.normal[1] = 1.0f;
+        view.weight = -total; // with up's 1, what the weights leave of 1
+        if (!add_part(up, normal) || !add_part(view, normal))
+            return nullptr;
+    } else {
+        view.weight = 1.0f - total;
+        if (!add_part(view, normal))
+            return nullptr;
     }
-    const Term& first = m_.terms[chain[n - 1]];
-    if (distinct == 1) {
-        // One node: its record in its space where every write to it agrees, or else the writes' weighted mean there,
-        // which, weighted by their sum, is the console's sum in every pose.
-        bool agree = true;
-        for (uint32_t i = 0; agree && i + 1 < n; ++i) {
-            const Term& t = m_.terms[chain[i]];
-            for (int k = 0; k < 3; ++k)
-                if (std::fabs(t.position[k] - first.position[k]) > tolerance_ ||
-                    (normal && std::fabs(t.normal[k] - first.normal[k]) > normal_tolerance_))
-                    agree = false;
-        }
-        v.place = Place::node;
-        if (agree) {
-            std::memcpy(v.position, first.position, sizeof v.position);
-            std::memcpy(v.normal, first.normal, sizeof v.normal);
-        } else if (!mean(chain, n, nullptr, v.position, v.normal)) {
-            c.cpu = true;
-            return &c;
-        }
-        if (eye_normal)
-            v.normal[0] = v.normal[1] = v.normal[2] = 0.0f;
-        v.joints[0] = first.node;
-        v.weights[0] = weights[0];
-        v.joint_count = 1;
-        return &c;
-    }
-
-    // Several nodes, each drawn by its joint over its rest matrix: at the point the writes meet at rest, or else, but
-    // under SL_NINJA_COMPILE_EXACT_BLEND, at their weighted mean there, which the CPU sums with the flag. Every joint
-    // is the identity at rest, so a fold moves no vertex there.
-    float q[3], qn[3];
-    rest_point(m_.rest[first.node], first.position, q);
-    rest_vector(m_.rest[first.node], first.normal, qn);
-    bool meet = true;
-    for (uint32_t i = 0; meet && i + 1 < n; ++i) {
-        const Term& t = m_.terms[chain[i]];
-        float p[3], pn[3];
-        rest_point(m_.rest[t.node], t.position, p);
-        rest_vector(m_.rest[t.node], t.normal, pn);
-        for (int k = 0; k < 3; ++k)
-            if (!(std::fabs(p[k] - q[k]) <= tolerance_) || (normal && !(std::fabs(pn[k] - qn[k]) <= normal_tolerance_)))
-                meet = false;
-    }
-    if (!meet) {
-        if ((m_.flags & SL_NINJA_COMPILE_EXACT_BLEND) || !mean(chain, n, m_.rest.data(), q, qn)) {
-            c.cpu = true;
-            return &c;
-        }
-        c.mean = true;
-    }
-    c.mean = c.mean || folded;
-    for (uint32_t k = 0; k < distinct; ++k) {
-        uint32_t joint = 0;
-        if (!rest_joint(nodes[k], joint)) {
-            c.cpu = true;
-            return failed_ ? nullptr : &c;
-        }
-        v.joints[k] = joint;
-        v.weights[k] = weights[k];
-    }
-    v.place = Place::rest;
-    std::memcpy(v.position, q, sizeof v.position);
-    if (!eye_normal)
-        std::memcpy(v.normal, qn, sizeof v.normal);
-    v.joint_count = distinct;
+    c.count = static_cast<uint32_t>(class_parts_.size()) - c.first;
     return &c;
 }
 
@@ -930,15 +819,14 @@ bool Compiler::classify_strips() {
                 if (!c)
                     return false;
                 cpu = cpu || c->cpu;
-                for (uint32_t k = 0; !cpu && k < c->vertex.joint_count; ++k)
-                    if (c->vertex.place != Place::view && !joints.try_emplace(c->vertex.joints[k], uint8_t{1}).value)
+                for (uint32_t k = 0; !cpu && k < c->count; ++k)
+                    if (!joints.try_emplace(class_parts_[c->first + k].joint, uint8_t{1}).value)
                         return false;
             }
         }
-        // The view joint, which a never-written slot takes, is one more.
-        if (cpu || joints.size() + 1 > section_joint_limit) {
+        if (cpu || joints.size() > section_joint_limit) {
             s.bits |= strip_cpu;
-            needs_view_ = true;
+            needs_view_ = true; // which draws the CPU's sums, in eye space
         }
     }
     return true;
@@ -962,9 +850,9 @@ bool Compiler::add_strip(Section& section, const Strip& strip, HashMap<uint32_t,
         for (uint32_t r = 0; r < strip.run_count; ++r) {
             const Run& run = m_.runs[strip.first_run + r];
             for (uint32_t i = 0; i < run.count; ++i) {
-                const Vertex& v = classes_[normal ? 1 : 0][m_.reads[run.first_read + i].value].vertex;
-                for (uint32_t k = 0; k < v.joint_count; ++k) {
-                    const uint32_t joint = v.place == Place::view ? m_.view_joint : v.joints[k];
+                const Class& c = classes_[normal ? 1 : 0][m_.reads[run.first_read + i].value];
+                for (uint32_t k = 0; k < c.count; ++k) {
+                    const uint32_t joint = class_parts_[c.first + k].joint;
                     if (!local.contains(joint) && !added.try_emplace(joint, uint8_t{1}).value)
                         return fail();
                 }
@@ -992,28 +880,24 @@ bool Compiler::add_strip(Section& section, const Strip& strip, HashMap<uint32_t,
                 return fail();
             if (found.inserted) {
                 Vertex v;
-                if (cpu) {
-                    v.value = read.value;
-                    v.place = Place::cpu;
-                    v.joints[0] = m_.view_joint;
-                    v.weights[0] = 1.0f;
-                    v.joint_count = 1;
+                v.value = read.value;
+                const auto map = [&](uint32_t joint) {
+                    const auto slot = local.try_emplace(joint, static_cast<uint32_t>(local.size()));
+                    return slot.value && (!slot.inserted || m_.joint_maps.push_back(joint));
+                };
+                v.first_part = static_cast<uint32_t>(m_.parts.size()); // a CPU vertex's none start there too
+                if (cpu) {                                             // drawn by the view joint
+                    if (!map(m_.view_joint))
+                        return fail();
                 } else {
                     const Class& from = classes_[normal ? 1 : 0][read.value];
-                    v = from.vertex;
-                    m_.counts.mean_vertices += from.mean ? 1u : 0u;
-                    if (v.place == Place::view)
-                        v.joints[0] = m_.view_joint;
-                    if (!normal)
-                        v.normal[0] = v.normal[1] = v.normal[2] = 0.0f;
-                }
-                for (uint32_t k = 0; k < v.joint_count; ++k) {
-                    const auto slot = local.try_emplace(v.joints[k], static_cast<uint32_t>(local.size()));
-                    if (!slot.value)
-                        return fail();
-                    if (slot.inserted && !m_.joint_maps.push_back(v.joints[k]))
-                        return fail();
-                    v.local_joints[k] = static_cast<uint8_t>(*slot.value);
+                    v.part_count = from.count;
+                    for (uint32_t k = 0; k < from.count; ++k) {
+                        const Part& part = class_parts_[from.first + k];
+                        if (!map(part.joint) || !m_.parts.push_back(part))
+                            return fail();
+                    }
+                    m_.counts.term_vertices += rigid(m_.parts.data(), v) ? 0u : 1u;
                 }
                 if (strip.path == Path::color_textured) {
                     v.colour[0] = static_cast<uint8_t>(read.colour >> 16);
@@ -1102,8 +986,37 @@ void sort_textures(Vector<uint32_t>& indices) {
     (void)indices.resize(kept); // shrinking allocates nothing
 }
 
-// The core mesh of the GPU sections' vertices, and the model: a CPU section draws a degenerate triangle until an
-// instance gives its frame mesh. First the list indices the strips bind (sl_ninja_model_textures).
+bool drawn_by_terms(const sl_ninja_model& m, const Section& s) {
+    if (s.bits & strip_cpu)
+        return false;
+    for (uint32_t i = 0; i < s.vertex_count; ++i)
+        if (!rigid(m.parts.data(), m.vertices[s.first_vertex + i]))
+            return true;
+    return false;
+}
+
+namespace {
+
+// A mesh's indices as the desc takes them: 16 bits where its vertices allow.
+void set_indices(sl_mesh_desc& desc, const Vector<uint32_t>& indices, Vector<uint16_t>& narrow) {
+    desc.index_count = static_cast<uint32_t>(indices.size());
+    if (desc.vertex_count <= 65536) {
+        for (size_t i = 0; i < indices.size(); ++i)
+            narrow[i] = static_cast<uint16_t>(indices[i]);
+        desc.index_format = SL_INDEX_U16;
+        desc.indices = narrow.data();
+    } else {
+        desc.index_format = SL_INDEX_U32;
+        desc.indices = indices.data();
+    }
+}
+
+} // namespace
+
+// The core meshes of the GPU sections' vertices, and the model: the rigid sections' mesh, each vertex its one part's
+// joint's, and the other GPU sections' mesh, each vertex the sum of its parts as terms. A CPU section draws a
+// degenerate triangle of the first mesh until an instance gives its frame mesh. First the list indices the strips
+// bind (sl_ninja_model_textures).
 bool make_chunk_mesh(sl_ninja_model& m) {
     m.textures.clear();
     for (const Strip& s : m.strips)
@@ -1112,94 +1025,160 @@ bool make_chunk_mesh(sl_ninja_model& m) {
     sort_textures(m.textures);
     if (m.sections.empty())
         return true;
-    bool weighted = false;
-    uint32_t gpu_vertices = 0, gpu_indices = 0;
+    // [0] the rigid sections', [1] the terms'.
+    uint32_t vertex_counts[2] = {}, index_counts[2] = {}, term_count = 0;
     bool any_cpu = false;
     for (const Section& s : m.sections) {
         if (s.bits & strip_cpu) {
             any_cpu = true;
             continue;
         }
-        gpu_vertices += s.vertex_count;
-        gpu_indices += s.index_count;
-        for (uint32_t i = 0; i < s.vertex_count; ++i) {
-            const Vertex& v = m.vertices[s.first_vertex + i];
-            weighted = weighted || v.joint_count != 1 || v.weights[0] != 1.0f;
-        }
+        const int k = drawn_by_terms(m, s) ? 1 : 0;
+        vertex_counts[k] += s.vertex_count;
+        index_counts[k] += s.index_count;
+        for (uint32_t i = 0; k && i < s.vertex_count; ++i)
+            term_count += m.vertices[s.first_vertex + i].part_count;
     }
-    const uint32_t stride = weighted ? sizeof(MeshVertex) : short_vertex;
-    const uint32_t placeholder = gpu_vertices == 0 ? 3u : 0u;
-    Vector<uint8_t> bytes;
-    Vector<uint32_t> indices;
-    if (!bytes.resize(static_cast<size_t>(gpu_vertices + placeholder) * stride, uint8_t{0}) ||
-        !indices.reserve(gpu_indices + (any_cpu ? 3u : 0u)))
+    // Each kind's mesh: the rigid one first. With no GPU vertex, a rigid one of three at the origin.
+    uint32_t mesh_of[2] = {none, none};
+    uint32_t mesh_count = 0;
+    for (int k = 0; k < 2; ++k)
+        if (vertex_counts[k] != 0)
+            mesh_of[k] = mesh_count++;
+    if (mesh_count == 0) {
+        mesh_of[0] = mesh_count++;
+        vertex_counts[0] = 3;
+    }
+    const int first_kind = mesh_of[0] == 0 ? 0 : 1;
+
+    Vector<RigidVertex> rigid_vertices;
+    Vector<TermsVertex> terms_vertices;
+    Vector<uint32_t> starts, local;
+    Vector<sl_mesh_term> terms;
+    Vector<uint32_t> indices[2];
+    if (!rigid_vertices.reserve(vertex_counts[0]) || !terms_vertices.reserve(vertex_counts[1]) ||
+        !starts.reserve(vertex_counts[1] + 1u) || !terms.reserve(term_count) ||
+        !indices[0].reserve(index_counts[0] + 3u) || !indices[1].reserve(index_counts[1] + 3u) ||
+        !local.resize(m.joint_count, none))
         return false;
-    uint32_t base = 0;
     for (Section& s : m.sections) {
         if (s.bits & strip_cpu)
             continue;
-        s.mesh_first = static_cast<uint32_t>(indices.size());
+        const int k = drawn_by_terms(m, s) ? 1 : 0;
+        s.mesh = mesh_of[k];
+        s.mesh_first = static_cast<uint32_t>(indices[k].size());
+        const auto base = static_cast<uint32_t>(k ? terms_vertices.size() : rigid_vertices.size());
+        for (uint32_t j = 0; j < s.joint_count; ++j)
+            local[m.joint_maps[s.first_joint + j]] = j;
         for (uint32_t i = 0; i < s.vertex_count; ++i) {
             const Vertex& v = m.vertices[s.first_vertex + i];
-            MeshVertex mv{};
-            std::memcpy(mv.position, v.position, sizeof mv.position);
-            std::memcpy(mv.normal, v.normal, sizeof mv.normal);
-            std::memcpy(mv.colour, v.colour, sizeof mv.colour);
-            std::memcpy(mv.uv, v.uv, sizeof mv.uv);
-            for (uint32_t k = 0; k < v.joint_count; ++k) {
-                mv.joints[k] = v.local_joints[k];
-                mv.weights[k] = v.weights[k];
+            const Part* parts = m.parts.data() + v.first_part;
+            if (k == 0) {
+                RigidVertex rv{};
+                std::memcpy(rv.position, parts[0].position, sizeof rv.position);
+                std::memcpy(rv.normal, parts[0].normal, sizeof rv.normal);
+                std::memcpy(rv.colour, v.colour, sizeof rv.colour);
+                std::memcpy(rv.uv, v.uv, sizeof rv.uv);
+                rv.joints[0] = static_cast<uint8_t>(local[parts[0].joint]);
+                if (!rigid_vertices.push_back(rv))
+                    return false;
+                continue;
             }
-            std::memcpy(bytes.data() + static_cast<size_t>(base + i) * stride, &mv, stride);
+            // The first part's point and normal, which the terms replace.
+            TermsVertex tv{};
+            if (v.part_count != 0) {
+                std::memcpy(tv.position, parts[0].position, sizeof tv.position);
+                std::memcpy(tv.normal, parts[0].normal, sizeof tv.normal);
+            }
+            std::memcpy(tv.colour, v.colour, sizeof tv.colour);
+            std::memcpy(tv.uv, v.uv, sizeof tv.uv);
+            if (!terms_vertices.push_back(tv) || !starts.push_back(static_cast<uint32_t>(terms.size())))
+                return false;
+            for (uint32_t p = 0; p < v.part_count; ++p) {
+                sl_mesh_term t{};
+                t.joint = local[parts[p].joint];
+                t.weight = parts[p].weight;
+                std::memcpy(t.position, parts[p].position, sizeof t.position);
+                std::memcpy(t.normal, parts[p].normal, sizeof t.normal);
+                if (!terms.push_back(t))
+                    return false;
+            }
         }
+        for (uint32_t j = 0; j < s.joint_count; ++j)
+            local[m.joint_maps[s.first_joint + j]] = none;
         for (uint32_t i = 0; i < s.index_count; ++i)
-            if (!indices.push_back(base + m.indices[s.first_index + i]))
+            if (!indices[k].push_back(base + m.indices[s.first_index + i]))
                 return false;
-        base += s.vertex_count;
     }
-    if (any_cpu) {
-        const auto degenerate = static_cast<uint32_t>(indices.size());
+    if (rigid_vertices.empty() && mesh_of[0] != none && !rigid_vertices.resize(3, RigidVertex{}))
+        return false;
+    if (!starts.empty() && !starts.push_back(static_cast<uint32_t>(terms.size())))
+        return false;
+    // A degenerate triangle: the CPU sections', in the first mesh, and a mesh's own where it has no triangle.
+    for (int k = 0; k < 2; ++k) {
+        if (mesh_of[k] == none || (!(any_cpu && k == first_kind) && !indices[k].empty()))
+            continue;
+        const auto degenerate = static_cast<uint32_t>(indices[k].size());
         for (int i = 0; i < 3; ++i)
-            if (!indices.push_back(0u))
+            if (!indices[k].push_back(0u))
                 return false;
-        for (Section& s : m.sections)
-            if (s.bits & strip_cpu)
-                s.mesh_first = degenerate;
+        if (any_cpu && k == first_kind)
+            for (Section& s : m.sections)
+                if (s.bits & strip_cpu) {
+                    s.mesh = 0;
+                    s.mesh_first = degenerate;
+                }
     }
-    m.vertex_size = stride;
 
-    const sl_vertex_attribute attributes[] = {
-        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(MeshVertex, position)},
-        {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(MeshVertex, normal)},
-        {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(MeshVertex, colour)},
-        {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(MeshVertex, uv)},
-        {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, offsetof(MeshVertex, joints)},
-        {SL_VERTEX_WEIGHTS, SL_VERTEX_FLOAT4, offsetof(MeshVertex, weights)},
+    static const sl_vertex_attribute rigid_attributes[] = {
+        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(RigidVertex, position)},
+        {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(RigidVertex, normal)},
+        {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(RigidVertex, colour)},
+        {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(RigidVertex, uv)},
+        {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, offsetof(RigidVertex, joints)},
     };
-    sl_mesh_desc mesh{};
-    mesh.vertex_count = gpu_vertices + placeholder;
-    mesh.vertex_stride = stride;
-    mesh.attributes = attributes;
-    mesh.attribute_count = weighted ? 6u : 5u;
-    mesh.index_count = static_cast<uint32_t>(indices.size());
-    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
-    mesh.vertices = bytes.data();
-    mesh.debug_name = "ninja chunk model";
+    static const sl_vertex_attribute terms_attributes[] = {
+        {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(TermsVertex, position)},
+        {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(TermsVertex, normal)},
+        {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(TermsVertex, colour)},
+        {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(TermsVertex, uv)},
+    };
     Vector<uint16_t> narrow;
-    if (mesh.vertex_count <= 65536) {
-        if (!narrow.resize(indices.size()))
-            return false;
-        for (size_t i = 0; i < indices.size(); ++i)
-            narrow[i] = static_cast<uint16_t>(indices[i]);
-        mesh.index_format = SL_INDEX_U16;
-        mesh.indices = narrow.data();
-    } else {
-        mesh.index_format = SL_INDEX_U32;
-        mesh.indices = indices.data();
+    if (!narrow.resize(std::max(indices[0].size(), indices[1].size())))
+        return false;
+    for (int k = 0; k < 2; ++k) {
+        if (mesh_of[k] == none)
+            continue;
+        sl_mesh_desc mesh{};
+        mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+        mesh.debug_name = k ? "ninja chunk model terms" : "ninja chunk model";
+        if (k == 0) {
+            mesh.vertex_count = static_cast<uint32_t>(rigid_vertices.size());
+            mesh.vertex_stride = sizeof(RigidVertex);
+            mesh.attributes = rigid_attributes;
+            mesh.attribute_count = 5;
+            mesh.vertices = rigid_vertices.data();
+        } else {
+            mesh.vertex_count = static_cast<uint32_t>(terms_vertices.size());
+            mesh.vertex_stride = sizeof(TermsVertex);
+            mesh.attributes = terms_attributes;
+            mesh.attribute_count = 4;
+            mesh.vertices = terms_vertices.data();
+            mesh.term_starts = starts.data();
+            mesh.terms = terms.empty() ? nullptr : terms.data();
+            mesh.term_count = static_cast<uint32_t>(terms.size());
+        }
+        set_indices(mesh, indices[k], narrow);
+        const sl_mesh made = sl_mesh_create(&mesh);
+        if (made.id == 0) { // the render module is stopped
+            for (uint32_t i = 0; i < m.mesh_count; ++i)
+                sl_mesh_release(m.meshes[i]);
+            m.mesh_count = 0;
+            return true;
+        }
+        m.meshes[mesh_of[k]] = made;
+        m.mesh_count = mesh_of[k] + 1 > m.mesh_count ? mesh_of[k] + 1 : m.mesh_count;
     }
-    m.mesh = sl_mesh_create(&mesh);
-    if (m.mesh.id == 0) // the render module is stopped
-        return true;
 
     Vector<sl_model_section> sections;
     if (!sections.resize(m.sections.size()))
@@ -1208,6 +1187,7 @@ bool make_chunk_mesh(sl_ninja_model& m) {
         const Section& from = m.sections[i];
         sl_model_section& s = sections[i];
         const bool cpu = (from.bits & strip_cpu) != 0;
+        s.mesh = from.mesh;
         s.range = sl_range{from.mesh_first, cpu ? 3u : from.index_count};
         s.joints = m.joint_maps.data() + from.first_joint;
         s.joint_count = from.joint_count;
@@ -1215,8 +1195,8 @@ bool make_chunk_mesh(sl_ninja_model& m) {
         s.cls = SL_DRAW_CLASS_UNKNOWN;
     }
     sl_model_desc model{};
-    model.meshes = &m.mesh;
-    model.mesh_count = 1;
+    model.meshes = m.meshes;
+    model.mesh_count = m.mesh_count;
     model.sections = sections.data();
     model.section_count = static_cast<uint32_t>(sections.size());
     model.joint_count = m.joint_count;
@@ -1314,7 +1294,8 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 sl_ninja_model::~sl_ninja_model() {
     sonar::ninja::destroy_ginja(ginja);
     sl_model_release(model);
-    sl_mesh_release(mesh);
+    for (uint32_t i = 0; i < mesh_count; ++i)
+        sl_mesh_release(meshes[i]);
 }
 
 using sonar::ninja::Compiler;

@@ -66,7 +66,8 @@ uint32_t textured_model(Image& im, uint32_t flags) {
     return m;
 }
 
-// Every triangle of every GPU section is where its vertices' nodes' matrices put it: draw i is section i.
+// Every triangle of every section is where the console's sums of its vertices' writes put it, in eye space, when node
+// i's matrix is matrices[i]: draw i is section i.
 void check_positions(const Frame& frame, const sl_ninja_model& model, const sl_mat34* matrices) {
     REQUIRE_EQ(frame.draws(), static_cast<uint32_t>(model.sections.size()));
     for (uint32_t i = 0; i < model.sections.size(); ++i) {
@@ -76,12 +77,10 @@ void check_positions(const Frame& frame, const sl_ninja_model& model, const sl_m
         for (uint32_t t = 0; t < triangles.size(); ++t) {
             for (uint32_t k = 0; k < 3; ++k) {
                 const Vertex& v = model.vertices[s.first_vertex + model.indices[s.first_index + 3 * t + k]];
-                REQUIRE_EQ(v.joint_count, 1u);
-                REQUIRE(v.joints[0] < model.nodes.size());
-                float expect[3];
-                transform(matrices[v.joints[0]], v.position, expect);
+                float expect[3], normal[3];
+                REQUIRE(evaluate(model, v.value, matrices, expect, normal));
                 for (int c = 0; c < 3; ++c)
-                    CHECK_NEAR(triangles[t]->v[k].clip[c], expect[c], 1e-5f);
+                    CHECK_NEAR(triangles[t]->v[k].clip[c], expect[c], 1e-4f);
                 CHECK_EQ(triangles[t]->v[k].clip[3], 1.0f);
             }
         }
@@ -373,12 +372,15 @@ TEST_CASE("kit ninja: a pass leaves out the textured strips of the other pass, n
     }
 }
 
-TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a frame mesh") {
+TEST_CASE("kit ninja: a section of weighted writes draws the console's sums in eye space, by core's terms on the GPU, "
+          "or by the CPU as a frame mesh") {
     Library lib;
     Draw draw;
-    for (const bool env : {false, true}) {
-        // Five nodes, each adding a fifth of its slots' positions, at points that differ: summed on the CPU, as the
-        // console sums them, under SL_NINJA_COMPILE_EXACT_BLEND.
+    for (uint32_t run = 0; run < 4; ++run) {
+        const bool env = (run & 1) != 0, scrambled = run >= 2;
+        // Five nodes, each adding a fifth of its slots' positions, at points that differ, whose weights leave 1 / 256
+        // of 1: drawn by core's terms; or, where the fourth's writes follow a colour chunk that has them read the
+        // plain matrix as a paired one, summed on the CPU, as the console sums them.
         Built b;
         Image& im = b.image;
         uint32_t parent = 0, root = 0;
@@ -387,6 +389,8 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
             const uint32_t m = model(im);
             const uint32_t v = im.at();
             const float x = static_cast<float>(i);
+            if (scrambled && i == 3)
+                vertices_23(im, 8, {{0, 0, 0}}, 0xFFFFFFFFu);
             vertices_2c(im, i == 0 ? 0 : 2, 0, {{{x, 0, 0}, 51, 0}, {{x, 1, 0}, 51, 1}, {{x, 2, 1}, 51, 2}});
             vertices_end(im);
             uint32_t p = 0;
@@ -406,11 +410,12 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
                 set_child(im, parent, node);
             parent = node;
         }
-        Compiled c(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
+        Compiled c(b.src(), root, 0);
         REQUIRE_EQ(c.result, SL_OK);
         const sl_ninja_model& model = *c.model;
         REQUIRE_EQ(model.sections.size(), size_t{1});
-        REQUIRE((model.sections[0].bits & strip_cpu) != 0);
+        REQUIRE_EQ((model.sections[0].bits & strip_cpu) != 0, scrambled);
+        CHECK_EQ(c.counts().term_vertices, scrambled ? 0u : 3u);
         Texture rgba;
         const sl_mat34 matrices[5] = {translate(1, 0, 0), translate(0, 2, 0), rotate_z90, translate(0, 0, 3),
                                       rotate_y90};
@@ -421,7 +426,7 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
         d.flags = SL_NINJA_DRAW_ENVIRONMENT;
         Frame f(draw.get(), c.model, d);
         REQUIRE_EQ(f.result, SL_OK);
-        CHECK_EQ(f.out.cpu_vertices, 3u);
+        CHECK_EQ(f.out.cpu_vertices, scrambled ? 3u : 0u);
         CHECK_EQ(f.out.sections, 1u);
         REQUIRE_EQ(f.draws(), 1u);
         CHECK_EQ(f.draw(0).normals, 1u);
@@ -436,14 +441,70 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
                 CHECK_NEAR(t[0]->v[k].clip[i], position[i], 1e-5f);
             if (env) {
                 // s = 0.5 - x / 2 and t = 0.5 - y / 2 of the sum's normal in eye space, as the console's.
-                CHECK_NEAR(t[0]->v[k].texcoord[0][0], 0.5f - normal[0] / 2, 1e-6f);
-                CHECK_NEAR(t[0]->v[k].texcoord[0][1], 0.5f - normal[1] / 2, 1e-6f);
+                CHECK_NEAR(t[0]->v[k].texcoord[0][0], 0.5f - normal[0] / 2, 1e-5f);
+                CHECK_NEAR(t[0]->v[k].texcoord[0][1], 0.5f - normal[1] / 2, 1e-5f);
             } else {
                 // Lit with no lights: the register times the ambient colour.
                 check_colour(t[0]->v[k], 100, 50, 25, 255);
             }
         }
     }
+}
+
+TEST_CASE("kit ninja: rigid sections draw from one mesh and summed ones from a mesh of terms, the view's move once") {
+    Library lib;
+    Draw draw;
+    // The root writes a square and the first half of three more slots, and draws the square; its child adds a quarter
+    // of its points to the three and draws them: their weights leave a quarter of 1 to the view joint.
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 0, 0, 2);
+    set_child(im, root, child);
+    const uint32_t m0 = model(im);
+    const uint32_t v0 = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    vertices_2c(im, 0, 4, {{{0, 0, 1}, 128, 0}, {{1, 0, 1}, 128, 1}, {{0, 1, 1}, 128, 2}});
+    vertices_end(im);
+    const uint32_t p0 = im.at();
+    strips(im, 0x40, 0x01, {{0, 1, 2, 3}});
+    polygons_end(im);
+    set_lists(im, m0, v0, p0);
+    const uint32_t m1 = model(im);
+    const uint32_t v1 = im.at();
+    vertices_2c(im, 2, 4, {{{2, 0, 0}, 64, 0}, {{2, 1, 0}, 64, 1}, {{2, 2, 0}, 64, 2}});
+    vertices_end(im);
+    const uint32_t p1 = im.at();
+    strips(im, 0x40, 0x01, {{4, 5, 6}});
+    polygons_end(im);
+    set_lists(im, m1, v1, p1);
+    set_model(im, root, m0);
+    set_model(im, child, m1);
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    REQUIRE(model.model.id != 0);
+    REQUIRE_EQ(model.sections.size(), size_t{2});
+    CHECK_EQ(c.counts().term_vertices, 3u);
+    CHECK_EQ(model.mesh_count, 2u);
+    CHECK(model.meshes[0].id != 0);
+    CHECK(model.meshes[1].id != 0);
+    CHECK_EQ(model.sections[0].mesh, 0u);
+    CHECK_EQ(model.sections[1].mesh, 1u);
+    CHECK(!drawn_by_terms(model, model.sections[0]));
+    CHECK(drawn_by_terms(model, model.sections[1]));
+
+    sl_mat34 view = rotate_y90;
+    view.m[0][3] = 6.0f;
+    view.m[1][3] = -3.0f;
+    view.m[2][3] = 9.0f;
+    const sl_mat34 matrices[2] = {translate(2, 3, 4), rotate_z90};
+    sl_ninja_chunk_desc d = chunk_desc(c.model, matrices);
+    d.view = &view;
+    Frame f(draw.get(), c.model, d);
+    REQUIRE_EQ(f.result, SL_OK);
+    CHECK_EQ(f.out.cpu_vertices, 0u);
+    check_positions(f, model, matrices);
 }
 
 TEST_CASE("kit ninja: environment strips on the GPU generate coordinates from the normal in eye space") {

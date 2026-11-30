@@ -37,7 +37,8 @@ std::vector<uint8_t> written(const sl_ninja_model* model) {
     return bytes;
 }
 
-// What the read made again from what it read: the mesh's layout, the Ginja node ids, and the core resources.
+// What the read made again from what it read: the meshes and each section's place in them, the Ginja node ids, and
+// the core resources.
 void check_derived(const sl_ninja_model& a, const sl_ninja_model& b) {
     CHECK_EQ(a.model.id != 0, b.model.id != 0);
     if (a.ginja) {
@@ -50,11 +51,14 @@ void check_derived(const sl_ninja_model& a, const sl_ninja_model& b) {
         return;
     }
     CHECK(!b.ginja);
-    CHECK_EQ(a.vertex_size, b.vertex_size);
-    CHECK_EQ(a.mesh.id != 0, b.mesh.id != 0);
+    REQUIRE_EQ(a.mesh_count, b.mesh_count);
+    for (uint32_t i = 0; i < a.mesh_count; ++i)
+        CHECK_EQ(a.meshes[i].id != 0, b.meshes[i].id != 0);
     REQUIRE_EQ(a.sections.size(), b.sections.size());
-    for (size_t i = 0; i < a.sections.size(); ++i)
+    for (size_t i = 0; i < a.sections.size(); ++i) {
+        CHECK_EQ(a.sections[i].mesh, b.sections[i].mesh);
         CHECK_EQ(a.sections[i].mesh_first, b.sections[i].mesh_first);
+    }
 }
 
 // One frame of each draw the kit makes of model: a chunk draw, or a Ginja draw of both lists and one of the shadow,

@@ -6,14 +6,13 @@
 //
 // The layout, after a 32-byte header (magic, version, size, kind, flags, 0, key) and the counts' 25 words:
 //   the nodes: a count, then each node's 18 words;
-//   a chunk model: the rest matrices (one per node), the rest joints and their inverses, the joint count and the view
-//     joint, the terms, the values, the strips, the end state, the sections, the vertices, the indices and the joint
-//     maps, each list a count and then its records;
+//   a chunk model: the joint count and the view joint, the terms, the values, the strips, the end state, the sections,
+//     the vertices, the parts, the indices and the joint maps, each list a count and then its records;
 //   a Ginja model: the snapshots, the three runs' visits, the visit sections, the sections, then the 12 layouts, each
 //     its vertex and index counts, its vertices' words and its indices.
 // Each record's fields are listed in put() below, in their order; what the compile derives again is not written: the
-// sections' mesh_first and the vertex size, which make_chunk_mesh sets, the texture indices, the Ginja node ids, and
-// the core resources.
+// sections' mesh and mesh_first, which make_chunk_mesh sets, the texture indices, the Ginja node ids, and the core
+// resources.
 #include "compile.hpp"
 #include "ginja.hpp"
 
@@ -27,14 +26,12 @@ namespace {
 constexpr uint32_t magic = 0x4D4E4C53u; // "SLNM", as its bytes are read little-endian
 constexpr uint32_t count_words = 25;    // sl_ninja_model_counts after struct_size
 constexpr uint32_t kind_chunk = 0, kind_ginja = 1;
-constexpr uint32_t node_bytes = 72, matrix_bytes = 48, term_bytes = 40, value_bytes = 16, strip_bytes = 36,
-                   section_bytes = 56, vertex_bytes = 80, snapshot_bytes = 136, visit_bytes = 20,
-                   ginja_section_bytes = 20;
+constexpr uint32_t node_bytes = 72, term_bytes = 40, value_bytes = 16, strip_bytes = 36, section_bytes = 56,
+                   vertex_bytes = 24, part_bytes = 32, snapshot_bytes = 136, visit_bytes = 20, ginja_section_bytes = 20;
 constexpr uint32_t texture_limit = 0x1FFF;   // a texture chunk's index
 constexpr uint32_t strip_bits = 0x3FF;       // strip_* bits
 constexpr uint32_t blend_bits = 0x3F00;      // a strip header's blend bits
 constexpr uint32_t path_count = 6;           // Path's values
-constexpr uint32_t place_count = 4;          // Place's values
 constexpr uint32_t snapshot_set_bits = 0xF;  // snapshot_*
 constexpr uint32_t stage_nibble_limit = 8;   // a kind 9 word's channel, map and coordinate nibbles
 constexpr uint64_t size_limit = 0xFFFFFFFFu; // the header's size word
@@ -196,15 +193,6 @@ void get(In& in, sl_ninja_model_node& n) {
     n.flags = in.u32();
 }
 
-void put(Out& o, const sl_mat34& m) {
-    for (const auto& row : m.m)
-        o.floats(row, 4);
-}
-void get(In& in, sl_mat34& m) {
-    for (auto& row : m.m)
-        in.floats(row, 4);
-}
-
 void put(Out& o, const Term& t) {
     o.u32(t.node);
     o.u32(t.prev);
@@ -321,31 +309,28 @@ void put(Out& o, const Vertex& v) {
     o.u32(v.value);
     o.bytes(v.colour, 4);
     o.floats(v.uv, 2);
-    o.floats(v.position, 3);
-    o.floats(v.normal, 3);
-    for (uint32_t j : v.joints)
-        o.u32(j);
-    o.floats(v.weights, 4);
-    o.u8(static_cast<uint32_t>(v.place));
-    o.u8(v.joint_count);
-    o.u16(0);
-    o.bytes(v.local_joints, 4);
+    o.u32(v.first_part);
+    o.u32(v.part_count);
 }
-void get(In& in, Vertex& v, uint32_t& bad) {
+void get(In& in, Vertex& v) {
     v.value = in.u32();
     in.bytes(v.colour, 4);
     in.floats(v.uv, 2);
-    in.floats(v.position, 3);
-    in.floats(v.normal, 3);
-    for (uint32_t& j : v.joints)
-        j = in.u32();
-    in.floats(v.weights, 4);
-    const uint32_t place = in.u8();
-    v.place = static_cast<Place>(place);
-    v.joint_count = in.u8();
-    const uint32_t pad = in.u16();
-    in.bytes(v.local_joints, 4);
-    bad |= place >= place_count || v.joint_count == 0 || v.joint_count > 4 || pad != 0;
+    v.first_part = in.u32();
+    v.part_count = in.u32();
+}
+
+void put(Out& o, const Part& p) {
+    o.u32(p.joint);
+    o.floats(&p.weight, 1);
+    o.floats(p.position, 3);
+    o.floats(p.normal, 3);
+}
+void get(In& in, Part& p) {
+    p.joint = in.u32();
+    in.floats(&p.weight, 1);
+    in.floats(p.position, 3);
+    in.floats(p.normal, 3);
 }
 
 void put(Out& o, const Snapshot& s) {
@@ -464,7 +449,7 @@ void put_counts(Out& o, const sl_ninja_model_counts& c) {
                        c.dropped_attributes,
                        c.list_writes,
                        c.hidden_reads,
-                       c.mean_vertices})
+                       c.term_vertices})
         o.u32(v);
 }
 void get_counts(In& in, sl_ninja_model_counts& c) {
@@ -492,7 +477,7 @@ void get_counts(In& in, sl_ninja_model_counts& c) {
                         &c.dropped_attributes,
                         &c.list_writes,
                         &c.hidden_reads,
-                        &c.mean_vertices})
+                        &c.term_vertices})
         *v = in.u32();
     c.struct_size = sizeof c;
 }
@@ -539,14 +524,6 @@ void put_model(Out& o, const sl_ninja_model& m, uint32_t size) {
             put_layout(o, l, g->layout_vertices[l], g->layout_indices[l]);
         return;
     }
-    o.count(m.rest.size());
-    for (const sl_mat34& r : m.rest)
-        put(o, r);
-    o.count(m.rest_joints.size());
-    for (uint32_t j : m.rest_joints)
-        o.u32(j);
-    for (const sl_mat34& r : m.rest_inverse) // as many as the rest joints
-        put(o, r);
     o.u32(m.joint_count);
     o.u32(m.view_joint);
     put_list(o, m.terms);
@@ -555,6 +532,7 @@ void put_model(Out& o, const sl_ninja_model& m, uint32_t size) {
     put(o, m.end);
     put_list(o, m.sections);
     put_list(o, m.vertices);
+    put_list(o, m.parts);
     o.count(m.indices.size());
     for (uint32_t i : m.indices)
         o.u32(i);
@@ -583,19 +561,11 @@ bool check_nodes(const sl_ninja_model& m) {
 
 bool check_chunk(const sl_ninja_model& m) {
     const auto nodes = static_cast<uint32_t>(m.nodes.size());
-    const auto rest = static_cast<uint32_t>(m.rest_joints.size());
-    if (m.rest.size() != nodes || rest > nodes || m.rest_inverse.size() != rest)
+    if (m.view_joint != none ? m.view_joint != nodes || m.joint_count != nodes + 1 : m.joint_count != nodes)
         return false;
-    Vector<uint8_t> seen;
-    if (!seen.resize(nodes, uint8_t{0}))
-        return false;
-    for (uint32_t j : m.rest_joints) {
-        if (j >= nodes || seen[j])
-            return false;
-        seen[j] = 1;
-    }
-    const uint32_t joints = nodes + rest;
-    if (m.view_joint != none ? m.view_joint != joints || m.joint_count != joints + 1 : m.joint_count != joints)
+    // Per joint, whether the section being checked maps it.
+    Vector<uint8_t> mapped;
+    if (!mapped.resize(m.joint_count, uint8_t{0}))
         return false;
 
     // The terms' chains, each its prev's and one more: a value's count is its chain's length.
@@ -630,8 +600,8 @@ bool check_chunk(const sl_ninja_model& m) {
             return false;
     if (m.end.node >= nodes || m.end.section != -1)
         return false;
-    uint64_t next_strip = 0, vertex = 0, index = 0, joint = 0;
-    uint32_t triangles = 0, cpu = 0;
+    uint64_t next_strip = 0, vertex = 0, index = 0, joint = 0, part = 0;
+    uint32_t triangles = 0, cpu = 0, termed = 0;
     for (uint32_t k = 0; k < sections; ++k) {
         const Section& s = m.sections[k];
         if (s.node >= nodes || s.first_strip < next_strip ||
@@ -653,32 +623,46 @@ bool check_chunk(const sl_ninja_model& m) {
         for (uint32_t i = 0; i < s.index_count; ++i)
             if (m.indices[s.first_index + i] >= s.vertex_count)
                 return false;
-        for (uint32_t i = 0; i < s.joint_count; ++i)
-            if (m.joint_maps[s.first_joint + i] >= m.joint_count)
-                return false;
-        for (uint32_t i = 0; i < s.vertex_count; ++i) {
+        // Its joint map: distinct joints; a CPU section's the view joint alone.
+        const bool on_cpu = (s.bits & strip_cpu) != 0;
+        bool ok = !on_cpu || s.joint_count <= 1;
+        for (uint32_t i = 0; ok && i < s.joint_count; ++i) {
+            const uint32_t j = m.joint_maps[s.first_joint + i];
+            ok = j < m.joint_count && !mapped[j] && (!on_cpu || j == m.view_joint);
+            if (ok)
+                mapped[j] = 1;
+        }
+        // Its vertices' parts: the parts list's in order, end to end, at least one for each GPU vertex and none for
+        // a CPU one, each part's joint in the section's map.
+        for (uint32_t i = 0; ok && i < s.vertex_count; ++i) {
             const Vertex& v = m.vertices[s.first_vertex + i];
-            if (v.value >= values)
-                return false;
-            for (uint32_t j = 0; j < 4; ++j) {
-                if (j >= v.joint_count) {
-                    if (v.joints[j] != 0 || v.local_joints[j] != 0)
-                        return false;
-                } else if (v.joints[j] >= m.joint_count || v.local_joints[j] >= s.joint_count ||
-                           m.joint_maps[s.first_joint + v.local_joints[j]] != v.joints[j]) {
-                    return false;
-                }
+            ok = v.value < values && v.first_part == part && (on_cpu ? v.part_count == 0 : v.part_count != 0) &&
+                 part + v.part_count <= m.parts.size();
+            for (uint32_t q = 0; ok && q < v.part_count; ++q) {
+                const uint32_t j = m.parts[v.first_part + q].joint;
+                ok = j < m.joint_count && mapped[j];
+            }
+            if (ok) {
+                part += v.part_count;
+                termed += !on_cpu && !rigid(m.parts.data(), v) ? 1u : 0u;
             }
         }
+        for (uint32_t i = 0; i < s.joint_count; ++i) {
+            const uint32_t j = m.joint_maps[s.first_joint + i];
+            if (j < m.joint_count)
+                mapped[j] = 0;
+        }
+        if (!ok)
+            return false;
         triangles += s.index_count / 3;
-        cpu += (s.bits & strip_cpu) ? s.vertex_count : 0u;
+        cpu += on_cpu ? s.vertex_count : 0u;
     }
     for (uint64_t i = next_strip; i < strips; ++i)
         if (m.strips[i].section != -1)
             return false;
     return vertex == m.vertices.size() && index == m.indices.size() && joint == m.joint_maps.size() &&
-           m.counts.sections == sections && m.counts.vertices == vertex && m.counts.triangles == triangles &&
-           m.counts.cpu_vertices == cpu && m.counts.mean_vertices <= vertex - cpu;
+           part == m.parts.size() && m.counts.sections == sections && m.counts.vertices == vertex &&
+           m.counts.triangles == triangles && m.counts.cpu_vertices == cpu && m.counts.term_vertices == termed;
 }
 
 bool check_ginja(const sl_ninja_model& m) {
@@ -723,7 +707,7 @@ bool check_ginja(const sl_ninja_model& m) {
         triangles += s.index_count / 3;
     }
     return m.counts.sections == sections && m.counts.triangles == triangles && m.counts.vertices == vertices &&
-           m.counts.hidden_reads == 0 && m.counts.mean_vertices == 0;
+           m.counts.hidden_reads == 0 && m.counts.term_vertices == 0;
 }
 
 // Reads the body after the header into m: false when the bytes are not a whole model.
@@ -774,12 +758,6 @@ bool read_body(In& in, sl_ninja_model& m) {
             g->node_ids[i] = static_cast<uint32_t>(i);
         return check_nodes(m) && check_ginja(m);
     }
-    in.list(m.rest, matrix_bytes, [&](sl_mat34& r) { get(in, r); });
-    read_words(in, m.rest_joints);
-    if (in.need(uint64_t{matrix_bytes} * m.rest_joints.size()) && !m.rest_inverse.resize(m.rest_joints.size()))
-        in.set_out_of_memory();
-    for (sl_mat34& r : m.rest_inverse)
-        get(in, r);
     m.joint_count = in.u32();
     m.view_joint = in.u32();
     in.list(m.terms, term_bytes, [&](Term& t) { get(in, t, bad); });
@@ -787,7 +765,8 @@ bool read_body(In& in, sl_ninja_model& m) {
     in.list(m.strips, strip_bytes, [&](Strip& s) { get(in, s, bad); });
     get(in, m.end, bad);
     in.list(m.sections, section_bytes, [&](Section& s) { get(in, s, bad); });
-    in.list(m.vertices, vertex_bytes, [&](Vertex& v) { get(in, v, bad); });
+    in.list(m.vertices, vertex_bytes, [&](Vertex& v) { get(in, v); });
+    in.list(m.parts, part_bytes, [&](Part& p) { get(in, p); });
     read_words(in, m.indices);
     read_words(in, m.joint_maps);
     if (!in.done() || bad)

@@ -38,6 +38,9 @@ struct Source {
     uint64_t elements = 0;
     const uint8_t* vertices = nullptr;
     const uint8_t* indices = nullptr;
+    // A mesh with terms' kept starts and terms (sink.hpp, Mesh::term_starts); null without them.
+    const uint32_t* term_starts = nullptr;
+    const sl_mesh_term* terms = nullptr;
 };
 
 // The mesh draw d of f names; false when it has none, which the sink's checks have refused already.
@@ -70,6 +73,10 @@ bool find_source(const Frame& f, const Resources& resources, uint32_t id, Source
     // The kept data: the vertices, then the indices (sink.hpp, Mesh::data).
     s.vertices = m->data.data();
     s.indices = s.index_format == SL_INDEX_NONE ? nullptr : s.vertices + size_t{m->vertex_count} * m->vertex_stride;
+    if (m->terms && !m->term_starts.empty()) {
+        s.term_starts = m->term_starts.data();
+        s.terms = m->term_list.data();
+    }
     return true;
 }
 
@@ -162,6 +169,7 @@ struct DrawEval {
     uint32_t joints_offset = 0;
     bool weighted = false; // a skinned draw's mesh has weights
     uint32_t weights_format = 0, weights_offset = 0;
+    bool termed = false;   // a skinned draw's mesh has terms
     Mat34 view;            // view from world
     Mat44 clip_from_world; // the view's projection times its camera's view
     Mat44 clip_from_model; // a rigid draw's: times its first transform
@@ -314,7 +322,33 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
     // space values lighting and emboss read.
     Vec3 position, normal, binormal, tangent, eye_position, eye_normal, eye_tangent, eye_binormal;
     Vec4 clip;
-    if (e.skinned && e.weighted) {
+    if (e.skinned && e.termed) {
+        // The sum, its terms in order, of each term of nonzero weight's position taken by its joint's transform, its
+        // normal by that joint's normal matrix, and the vertex's binormal and tangent by it, times its weight, as
+        // mesh.hlsli's MESH_TERMS sums them. A joint past the draw's transforms, which the sink's checks refuse, is
+        // the identity.
+        const uint32_t first = s.term_starts && v < s.vertex_count ? s.term_starts[v] : 0u;
+        const uint32_t end = s.term_starts && v < s.vertex_count ? s.term_starts[v + 1] : 0u;
+        for (uint32_t t = first; t < end; ++t) {
+            const sl_mesh_term& term = s.terms[t];
+            if (term.weight == 0.0f)
+                continue;
+            const uint32_t id = term.joint < d.xform_count ? d.xforms[term.joint].id : 0u;
+            const Mat34 world = xform_world(f, id), world_normal = xform_normal(f, id);
+            position +=
+                transform_point(world, Vec3{term.position[0], term.position[1], term.position[2]}) * term.weight;
+            if (e.normal.present)
+                normal +=
+                    transform_vector(world_normal, Vec3{term.normal[0], term.normal[1], term.normal[2]}) * term.weight;
+            binormal += transform_vector(world_normal, model_binormal) * term.weight;
+            tangent += transform_vector(world_normal, model_tangent) * term.weight;
+        }
+        clip = transform(e.clip_from_world, Vec4{position, 1.0f});
+        eye_position = transform_point(e.view, position);
+        eye_normal = transform_vector(e.view, normal);
+        eye_tangent = transform_vector(e.view, tangent);
+        eye_binormal = transform_vector(e.view, binormal);
+    } else if (e.skinned && e.weighted) {
         // The sum, joint x to w, of each joint of nonzero weight's transform of the vertex times its weight, as
         // mesh.hlsli's MESH_WEIGHTS sums it. A joint past the draw's transforms, which the sink's checks refuse, is
         // the identity.
@@ -465,7 +499,10 @@ bool prepare_draw(const Frame& f, const Resources& resources, uint32_t i, DrawEv
     e.normal = layout_attribute(e.source, SL_VERTEX_NORMAL);
     e.binormal = layout_attribute(e.source, SL_VERTEX_BINORMAL);
     e.tangent = layout_attribute(e.source, SL_VERTEX_TANGENT);
-    if (const sl_vertex_attribute* joints = find_attribute(e.source, SL_VERTEX_JOINTS)) {
+    if (e.source.term_starts) {
+        e.skinned = true;
+        e.termed = true;
+    } else if (const sl_vertex_attribute* joints = find_attribute(e.source, SL_VERTEX_JOINTS)) {
         e.skinned = true;
         e.joints_offset = joints->offset;
         if (const sl_vertex_attribute* weights = find_attribute(e.source, SL_VERTEX_WEIGHTS)) {

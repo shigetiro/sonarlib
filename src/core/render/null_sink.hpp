@@ -39,7 +39,7 @@ class NullSink final : public RenderSink {
     NullSink(bool hash, uint32_t width, uint32_t height) : hash_(hash), width_(width), height_(height) {}
 
     void destroy() override { mem_delete(this); }
-    void mesh_created(uint32_t, const Mesh&, const void*, const void*) override {}
+    void mesh_created(uint32_t, const Mesh&, const void*, const void*, const uint32_t*, const sl_mesh_term*) override {}
     void mesh_destroyed(uint32_t) override {}
     void material_created(uint32_t, const Material&) override {}
     void material_destroyed(uint32_t) override {}

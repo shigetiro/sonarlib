@@ -307,6 +307,22 @@ storage buffer of their own, read by the vertex's index, since the combiner's sk
 vertex locations Vulkan guarantees; frame captures blend them the same way. Weights in another format, without
 joints, or on lines or points make the desc invalid.
 
+A triangle mesh may have terms in place of joints and weights (`sl_mesh_desc.term_starts`, `terms` and `term_count`,
+each term an `sl_mesh_term`): a vertex that sums any number of the draw's transforms, each taking a point and a
+normal of its own, as a game's vertex cache sums the writes of several bones to one entry:
+
+- its world position is Σ wᵢ·(T(jᵢ)·pᵢ), its terms in order, summed from 0;
+- its normal is Σ wᵢ·(N(jᵢ)·nᵢ), each term's own normal, and its binormal and tangent Σ wᵢ·(N(jᵢ)·v) of the
+  vertex's own;
+- with motion vectors, its last position is the same sum by the last present's transforms.
+
+The mesh's position and normal are not read, and a vertex of no terms is at the origin. The operations are exact
+and the draw's transforms are checked as for weights, a term of weight 0 adding nothing and its joint unchecked. The
+GPU sink keeps each vertex's first term and count, then each term as two 16-byte rows, in the storage buffer weights
+use, so a vertex costs its terms' reads; frame captures sum them the same way. A mesh with terms is never given made
+normals. Terms with joints or weights, on lines or points, or with a joint above 255 make the desc invalid. The Ninja
+kit draws its chunk models' summed vertices this way ([kits-and-formats.md](kits-and-formats.md)).
+
 ### Textures
 
 `sl_texture_create` takes a 2D texture of 1 to 16384 texels a side, with every level packed after the largest. The

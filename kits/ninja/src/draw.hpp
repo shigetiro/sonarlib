@@ -131,6 +131,10 @@ inline sl_mat34 multiply(const sl_mat34& a, const sl_mat34& b) {
     return r;
 }
 
+// A chunk model's joint as a draw of it sets it, world space, when node i's matrix is matrices[i], eye space, and
+// inverse is world from eye: a node's joint inverse times its matrix, and the view joint inverse alone.
+sl_mat34 joint_world(const sl_ninja_model& model, const sl_mat34* matrices, const sl_mat34& inverse, uint32_t joint);
+
 // convert_color_f32_to_u8: a paired-single store of scale 8, v * 256 saturated to 0 to 255 and truncated.
 inline uint8_t quantize(float v) {
     v *= 256.0f;

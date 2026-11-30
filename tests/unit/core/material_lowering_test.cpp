@@ -12,7 +12,10 @@
 // nothing without an alpha test; a receiver declares the shadow texture after the material's 8 and one uniform buffer,
 // and reads the key's mark from the distance row. Weighted: every skinned record lowered with weights, with and
 // without motion and as a caster, is accepted, and its vertex program reads four weights by its vertex index from the
-// buffer after the others, its fragment program the same as unweighted.
+// buffer after the others, its fragment program the same as unweighted. With terms: every skinned record lowered with
+// terms likewise is accepted, and its vertex program reads its vertex's entry by its vertex index from the buffer after
+// the others and sums its terms in one loop, its fragment program the same as without; terms never come with made
+// normals.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -52,14 +55,15 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[280];
-    std::snprintf(text, sizeof text,
-                  "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-                  "weighted %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-                  "caster %d shadows %u smooth_text %d edges %d",
-                  unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color,
-                  v.particles, v.skinned, v.weighted, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-                  unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges);
+    char text[288];
+    std::snprintf(
+        text, sizeof text,
+        "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
+        "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
+        "caster %d shadows %u smooth_text %d edges %d",
+        unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
+        v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
+        unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges);
     return text;
 }
 
@@ -137,10 +141,10 @@ std::vector<Lowered> full_corpus() {
 bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
-           a.skinned == b.skinned && a.weighted == b.weighted && a.blended == b.blended && a.points == b.points &&
-           a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover && a.lighting == b.lighting &&
-           a.made_normals == b.made_normals && a.caster == b.caster && a.shadows == b.shadows &&
-           a.smooth_text == b.smooth_text && a.edges == b.edges;
+           a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
+           a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
+           a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
+           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges;
 }
 
 // The unit's corpus drawn in floats.
@@ -268,6 +272,17 @@ std::vector<Lowered> weighted_corpus() {
     return out;
 }
 
+// The terms' variant: weighted_corpus()'s records with terms in place of weights, never with made normals.
+std::vector<Lowered> terms_corpus() {
+    std::vector<Lowered> out = weighted_corpus();
+    for (Lowered& c : out) {
+        c.variant.weighted = false;
+        c.variant.terms = true;
+        c.variant.made_normals = false;
+    }
+    return out;
+}
+
 // The receivers' variant: lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in turn.
 std::vector<Lowered> receiver_corpus() {
     std::vector<Lowered> out;
@@ -342,6 +357,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> weighted = weighted_corpus();
     REQUIRE(!weighted.empty());
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> termed = terms_corpus();
+    REQUIRE(!termed.empty());
+    cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
     std::vector<Lowered> smooth = smooth_corpus();
     REQUIRE(!smooth.empty());
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
@@ -515,6 +533,8 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
     std::vector<Lowered> weighted = weighted_corpus();
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> termed = terms_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -1036,10 +1056,72 @@ TEST_CASE("a weighted vertex program reads four weights by its vertex index at s
     CHECK(casters > 0);
 }
 
+TEST_CASE("a vertex program with terms reads its vertex's entry by its vertex index at storage buffer 3, or 4 with "
+          "motion, and sums its terms in one loop") {
+    // Beside the same variant rigid: one storage buffer more, the one vertex index, one loop, the load of the entry's
+    // two words and in the loop the loads of a term's two rows of four from the last buffer, and the same fragment
+    // program.
+    size_t moving = 0, still = 0, casters = 0;
+    for (const Lowered& c : terms_corpus()) {
+        const int before = sonar::test::case_failures();
+        Lowered rigid = c;
+        rigid.variant.terms = false;
+        LoweredPrograms a, b;
+        if (!lower(c, &a) || !lower(rigid, &b)) {
+            print_case(c, before);
+            return;
+        }
+        const uint32_t slot = c.variant.motion ? 4u : 3u;
+        CHECK_EQ(a.vertex.storage_buffers(), slot + 1);
+        CHECK_EQ(a.vertex.storage_buffers(), b.vertex.storage_buffers() + 1);
+        size_t indices = 0, loops = 0, entries = 0, rows = 0, carries = 0, nexts = 0;
+        bool inside = false;
+        for (const ir::Instruction& in : a.vertex.instructions()) {
+            indices += in.op == Op::vertex_index ? 1 : 0;
+            loops += in.op == Op::loop_begin ? 1 : 0;
+            carries += in.op == Op::loop_carry ? 1 : 0;
+            nexts += in.op == Op::loop_next ? 1 : 0;
+            inside = in.op == Op::loop_begin ? true : in.op == Op::loop_end ? false : inside;
+            if (in.op == Op::storage_load && in.literals[0] == slot) {
+                CHECK_EQ(in.literals[1], inside ? 4u : 2u);
+                (inside ? rows : entries) += 1;
+            }
+        }
+        CHECK_EQ(indices, 1u);
+        CHECK_EQ(loops, 1u);
+        CHECK_EQ(entries, 1u);
+        CHECK_EQ(rows, 2u);
+        // The position's sum, and the normal's, binormal's, tangent's and where the last present showed the vertex
+        // where the variant has them.
+        CHECK(carries >= 1);
+        CHECK_EQ(nexts, carries);
+        for (const ir::Instruction& in : b.vertex.instructions()) {
+            CHECK(in.op != Op::vertex_index);
+            CHECK(in.op != Op::loop_begin);
+        }
+        LoweredShaders x, y;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &x, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(rigid.special, rigid.variant, &y, nullptr), SL_OK);
+        CHECK(bytes(x.vertex) != bytes(y.vertex));
+        CHECK(bytes(x.fragment) == bytes(y.fragment));
+        (c.variant.caster ? casters : c.variant.motion ? moving : still) += 1;
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  %zu with terms with motion, %zu without, %zu casters\n", moving, still, casters);
+    CHECK(moving > 0);
+    CHECK(still > 0);
+    CHECK(casters > 0);
+}
+
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
     std::vector<Lowered> cases = lit_full_corpus();
     std::vector<Lowered> weighted = weighted_corpus();
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> termed = terms_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -1180,6 +1262,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(receivers.begin()), std::make_move_iterator(receivers.end()));
     std::vector<Lowered> weighted = weighted_corpus();
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
+    std::vector<Lowered> termed = terms_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
     std::vector<Lowered> smooth = smooth_corpus();
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
     std::vector<Lowered> edged = edges_corpus();
@@ -1276,6 +1360,27 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 1").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 1").c_str(), &special, &variant));
+    // The seventh field is the skinning: 0 rigid, 1 by a joint, 2 by weights, 3 by terms, which never come with made
+    // normals; 4 is refused.
+    const auto skinning = [&](const char* to) {
+        std::string row = text;
+        size_t at = 8 * record_words;
+        for (int f = 0; f < 6; ++f) {
+            at = row.find(' ', at + 1);
+        }
+        const size_t end = row.find(' ', at + 1);
+        return row.replace(at + 1, end - at - 1, to);
+    };
+    for (const char* to : {"0", "1", "2", "3"}) {
+        REQUIRE(parse_native(skinning(to).c_str(), &special, &variant));
+        CHECK_EQ(variant.skinned, to[0] != '0');
+        CHECK_EQ(variant.weighted, to[0] == '2');
+        CHECK_EQ(variant.terms, to[0] == '3');
+    }
+    CHECK(!parse_native(skinning("4").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("2") + " 0 0 1").c_str(), &special, &variant));
+    CHECK(!parse_native((skinning("3") + " 0 0 1").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("3") + " 0 1 0").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);

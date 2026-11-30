@@ -2033,6 +2033,307 @@ TEST_CASE("gpu render: a lit mesh with weights is lit as a rigid mesh of its ver
     }
 }
 
+namespace {
+
+// A mesh of positions alone whose vertices are the sums of terms (sl_mesh_desc::terms), vertex v's terms[v]; its
+// own positions all (100, 100, 100), which no draw reads. Drawn by `indices` where there are any.
+sl_mesh term_mesh(const std::vector<std::vector<sl_mesh_term>>& terms, const std::vector<uint16_t>& indices = {}) {
+    static const sl_vertex_attribute position = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    const std::vector<float> positions(terms.size() * 3, 100.0f);
+    std::vector<uint32_t> starts(1, 0);
+    std::vector<sl_mesh_term> all;
+    for (const std::vector<sl_mesh_term>& vertex : terms) {
+        all.insert(all.end(), vertex.begin(), vertex.end());
+        starts.push_back(static_cast<uint32_t>(all.size()));
+    }
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(terms.size());
+    desc.vertex_stride = 12;
+    desc.attributes = &position;
+    desc.attribute_count = 1;
+    desc.vertices = positions.data();
+    desc.term_starts = starts.data();
+    desc.terms = all.data();
+    desc.term_count = static_cast<uint32_t>(all.size());
+    if (!indices.empty()) {
+        desc.index_format = SL_INDEX_U16;
+        desc.index_count = static_cast<uint32_t>(indices.size());
+        desc.indices = indices.data();
+    }
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: a mesh with terms draws each vertex as the sum of its terms' joints' transforms of their own "
+          "points, as a rigid draw by the blended transform, at alpha and with motion vectors, plain, by a combiner "
+          "and specialized") {
+    // The squares and moves of the case above, by terms. A's corners c: c by joint 0 at 0.5, then joint 200 at 0,
+    // which nothing reads, then c by joint 1 at 0.5. B's: c + (0.0625, 0, 0) by joint 1 at 1.5 and c + (0.1875, 0, 0)
+    // by joint 0 at -0.5, which sum to c moved by 1.5 of joint 1 less 0.5 of joint 0, as B's weights do: each joint
+    // takes its own point. Every sum is exact. Ahead of A the pool holds a mesh with terms and one with weights, and
+    // ahead of B one with terms, so each square's rows begin past other meshes' rows of both kinds.
+    enum Kind { plain, combiner, specialized };
+    struct Shown {
+        std::vector<uint8_t> pixels;
+        std::vector<float> motion;
+    };
+    const auto run = [](Kind kind, bool termed) {
+        Library lib(SL_RENDER_SINK_GPU, "", 0, SL_RENDER_MOTION_VECTORS);
+        if (kind == specialized)
+            specialize();
+        const sl_material m = kind == plain ? material() : konst_material();
+        sl_combiner_params params{};
+        params.konst[0][0] = 200;
+        params.konst[0][1] = 100;
+        params.konst[0][2] = 50;
+        params.konst[0][3] = 255;
+        constexpr float h = 0.0625f;
+        std::vector<WeightVertex> a, b;
+        std::vector<std::vector<sl_mesh_term>> a_terms, b_terms;
+        for (const auto& c : {std::array<float, 2>{-h, -h}, {h, -h}, {h, h}, {-h, h}}) {
+            a.push_back({c[0], c[1], 0.5f, {0, 0, 0, 0}, {1, 0, 0, 0}});
+            a_terms.push_back({{0, 0.5f, {c[0], c[1], 0.5f}, {0, 0, 1}},
+                               {200, 0.0f, {9, 9, 9}, {0, 0, 1}},
+                               {1, 0.5f, {c[0], c[1], 0.5f}, {0, 0, 1}}});
+        }
+        for (const auto& c : {std::array<float, 2>{-h, -h}, {h, -h}, {h, h}, {-h, -h}, {h, h}, {-h, h}}) {
+            b.push_back({c[0], c[1], 0.5f, {0, 0, 0, 0}, {1, 0, 0, 0}});
+            b_terms.push_back(
+                {{1, 1.5f, {c[0] + h, c[1], 0.5f}, {0, 0, 1}}, {0, -0.5f, {c[0] + 3 * h, c[1], 0.5f}, {0, 0, 1}}});
+        }
+        const std::vector<uint16_t> a_indices = {0, 1, 2, 0, 2, 3};
+        sl_mesh mesh_a{}, mesh_b{};
+        if (termed) {
+            const std::vector<std::vector<sl_mesh_term>> pad(5, b_terms[0]);
+            term_mesh(pad);
+            weight_mesh(std::vector<WeightVertex>(3, {0, 0, 0, {0, 1, 0, 0}, {0.5f, 0.5f, 0, 0}}), 3);
+            mesh_a = term_mesh(a_terms, a_indices);
+            term_mesh(std::vector<std::vector<sl_mesh_term>>(pad.begin(), pad.begin() + 3));
+            mesh_b = term_mesh(b_terms);
+        } else {
+            mesh_a = weight_mesh(a, 1, a_indices);
+            mesh_b = weight_mesh(b, 1);
+        }
+        const auto submit = [&](bool second) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const Mat34 joint0 = Mat34::from_translation(Vec3{second ? 0.0f : -0.25f, 0.0f, 0.0f}),
+                        joint1 = Mat34::from_translation(Vec3{0.5f, second ? -0.5f : 0.5f, 0.0f}),
+                        blend_a =
+                            Mat34::from_translation(second ? Vec3{0.25f, -0.25f, 0.0f} : Vec3{0.125f, 0.25f, 0.0f}),
+                        blend_b =
+                            Mat34::from_translation(second ? Vec3{0.75f, -0.75f, 0.0f} : Vec3{0.875f, 0.75f, 0.0f});
+            sl_draw_desc d{};
+            d.material = m;
+            d.color = {1, 1, 1, 1};
+            d.combiner_params = kind == plain ? nullptr : &params;
+            if (termed) {
+                const sl_xform joints[2] = {sl_xform_set(frame, 7, &joint0, 0), sl_xform_set(frame, 8, &joint1, 0)};
+                d.xforms = joints;
+                d.xform_count = 2;
+                for (const sl_mesh mesh : {mesh_a, mesh_b}) {
+                    d.mesh = mesh;
+                    REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+                }
+            } else {
+                const sl_xform blends[2] = {sl_xform_set(frame, 9, &blend_a, 0), sl_xform_set(frame, 10, &blend_b, 0)};
+                d.xform_count = 1;
+                for (uint32_t i = 0; i < 2; ++i) {
+                    d.mesh = i ? mesh_b : mesh_a;
+                    d.xforms = &blends[i];
+                    REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+                }
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        submit(false);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        submit(true);
+        std::vector<Shown> shown;
+        for (const float alpha : {0.0f, 0.5f, 1.0f}) {
+            REQUIRE_EQ(sl_render_present(alpha), SL_OK);
+            Shown s{std::vector<uint8_t>(size_t{size} * size * 4), std::vector<float>(size_t{size} * size * 2)};
+            REQUIRE_EQ(sl_render_read_pixels(s.pixels.data(), s.pixels.size(), 0), SL_OK);
+            REQUIRE_EQ(sl_render_read_motion(s.motion.data(), s.motion.size() * sizeof(float), 0), SL_OK);
+            shown.push_back(std::move(s));
+        }
+        if (kind == specialized)
+            check_all_specialized();
+        return shown;
+    };
+    for (const Kind kind : {plain, combiner, specialized}) {
+        const std::vector<Shown> rigid = run(kind, false), termed = run(kind, true);
+        REQUIRE_EQ(rigid.size(), 3u);
+        REQUIRE_EQ(termed.size(), 3u);
+        for (size_t p = 0; p < 3; ++p) {
+            CHECK(termed[p].pixels == rigid[p].pixels);
+            CHECK(termed[p].motion == rigid[p].motion);
+        }
+        // By hand, as above: A at 36, 24 and B at 60, 8, then A at 40, 40 and B at 56, 56.
+        const auto lit = [&](size_t p, uint32_t x, uint32_t y) {
+            return termed[p].pixels[(size_t{y} * size + x) * 4] == (kind == plain ? 255 : 200);
+        };
+        const auto moved = [&](size_t p, uint32_t x, uint32_t y, float mx, float my) {
+            const float* at = &termed[p].motion[(size_t{y} * size + x) * 2];
+            return std::fabs(at[0] - mx) < 0.05f && std::fabs(at[1] - my) < 0.05f;
+        };
+        CHECK((lit(0, 36, 24) && lit(0, 60, 8) && !lit(0, 40, 40) && !lit(0, 56, 56)));
+        CHECK((moved(0, 36, 24, 0.0f, 0.0f) && moved(0, 60, 8, 0.0f, 0.0f)));
+        CHECK((lit(1, 36, 32) && lit(1, 39, 32) && !lit(1, 35, 32) && !lit(1, 40, 32) && lit(1, 58, 32)));
+        CHECK((moved(1, 38, 32, -2.0f, -8.0f) && moved(1, 58, 32, 2.0f, -24.0f)));
+        CHECK((lit(2, 40, 40) && lit(2, 56, 56) && !lit(2, 38, 32) && !lit(2, 58, 32)));
+        CHECK((moved(2, 40, 40, -2.0f, -8.0f) && moved(2, 56, 56, 2.0f, -24.0f)));
+    }
+}
+
+TEST_CASE("gpu render: a lit mesh with terms is lit as a rigid mesh of its terms' points and normals summed on the "
+          "CPU, general and specialized") {
+    // The lit square of the case above, by terms: corner i is joint 0's turn of its corner and normal at 1 - i / 4,
+    // then joint 1's move of the corner moved by (0.125, 0, 0), its normal (0, 0.5, 0.75), at i / 4, then the move of
+    // (0.5, 0.5, 0.5) at 0, which adds nothing. Each joint takes its own point and normal. The rigid mesh has the
+    // sums, worked on the CPU in the shaders' order, drawn by an identity transform.
+    struct Vertex {
+        float position[3];
+        float normal[3];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+    const sl_mat34 joint0 = {{{0, -1, 0, 0}, {1, 0, 0, 0}, {0, 0, 1, 0.5f}}};
+    const sl_mat34 joint1 = {{{1, 0, 0, 0.25f}, {0, 1, 0, 0}, {0, 0, 1, 0.5f}}};
+    const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    const float corners[4][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {0.25f, 0.25f}, {-0.25f, 0.25f}};
+    std::vector<uint32_t> starts(1, 0);
+    std::vector<sl_mesh_term> terms;
+    Vertex own[4], summed[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+        const float w = 0.25f * static_cast<float>(i);
+        const float x = corners[i][0], y = corners[i][1];
+        terms.push_back({0, 1.0f - w, {x, y, 0}, {0, -0.5f, 0.75f}});
+        terms.push_back({1, w, {x + 0.125f, y, 0}, {0, 0.5f, 0.75f}});
+        terms.push_back({1, 0.0f, {0.5f, 0.5f, 0.5f}, {1, 0, 0}});
+        starts.push_back(static_cast<uint32_t>(terms.size()));
+        own[i] = {{100, 100, 100}, {1, 0, 0}};
+        // Σ w·(M·v), summed from 0 in order as mesh.hlsli's terms_point and terms_vector sum it, weight 0 left out.
+        summed[i] = {{0, 0, 0}, {0, 0, 0}};
+        for (uint32_t t = starts[i]; t < starts[i + 1]; ++t) {
+            const sl_mesh_term& term = terms[t];
+            if (term.weight == 0.0f)
+                continue;
+            const sl_mat34& m = term.joint ? joint1 : joint0;
+            for (int row = 0; row < 3; ++row) {
+                const float* p = term.position;
+                const float* n = term.normal;
+                const float point = m.m[row][0] * p[0] + m.m[row][1] * p[1] + m.m[row][2] * p[2] + m.m[row][3];
+                const float vector = m.m[row][0] * n[0] + m.m[row][1] * n[1] + m.m[row][2] * n[2];
+                summed[i].position[row] += point * term.weight;
+                summed[i].normal[row] += vector * term.weight;
+            }
+        }
+    }
+    // Corner 1 by hand: 0.75 of the turn's 0.25, 0.25 and 0.25 of the move's 0.625, -0.25, at 0.34375, 0.125; its
+    // normal 0.75 (0.5, 0, 0.75) + 0.25 (0, 0.5, 0.75).
+    CHECK_EQ(summed[1].position[0], 0.34375f);
+    CHECK_EQ(summed[1].position[1], 0.125f);
+    CHECK_EQ(summed[1].position[2], 0.5f);
+    CHECK_EQ(summed[1].normal[0], 0.375f);
+    CHECK_EQ(summed[1].normal[1], 0.125f);
+    CHECK_EQ(summed[1].normal[2], 0.75f);
+    const uint16_t indices[] = {0, 1, 2, 0, 2, 3};
+    const auto square = [&](const Vertex* vertices, bool termed) {
+        sl_mesh_desc desc{};
+        desc.vertex_count = 4;
+        desc.vertex_stride = sizeof(Vertex);
+        desc.attributes = attributes;
+        desc.attribute_count = 2;
+        desc.vertices = vertices;
+        desc.index_format = SL_INDEX_U16;
+        desc.index_count = 6;
+        desc.indices = indices;
+        if (termed) {
+            desc.term_starts = starts.data();
+            desc.terms = terms.data();
+            desc.term_count = static_cast<uint32_t>(terms.size());
+        }
+        const sl_mesh m = sl_mesh_create(&desc);
+        REQUIRE(m.id != 0);
+        return m;
+    };
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    sl_combiner_params params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        params.ambient[0][k] = 10;
+        params.material[0][k] = 255;
+    }
+
+    for (const bool specialized : {false, true}) {
+        std::vector<uint8_t> frames[2];
+        for (const bool by_terms : {false, true}) {
+            Library lib;
+            if (specialized)
+                specialize();
+            sl_material_desc md{};
+            md.combiner = &combiner;
+            const sl_material lit = sl_material_create(&md);
+            REQUIRE(lit.id != 0);
+            const sl_mesh mesh = by_terms ? square(own, true) : square(summed, false);
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            const sl_xform joints[2] = {sl_xform_set(frame, 0, &joint0, 0), sl_xform_set(frame, 0, &joint1, 0)};
+            const sl_xform still = sl_xform_set(frame, 0, &identity, 0);
+            constexpr float far = 100000.0f;
+            const sl_mat34 light_at = {{{1, 0, 0, 0}, {0, 1, 0, 0.28f * far}, {0, 0, 1, 0.5f + 0.96f * far}}};
+            sl_light_desc ld{};
+            ld.xform = sl_xform_set(frame, 0, &light_at, 0);
+            ld.color[0] = 201;
+            ld.color[1] = 101;
+            ld.color[2] = 51;
+            ld.color[3] = 255;
+            const sl_light light = sl_frame_light(frame, &ld);
+            REQUIRE(light.id != 0);
+            sl_draw_desc d{};
+            d.mesh = mesh;
+            d.material = lit;
+            d.color = {1, 1, 1, 1};
+            d.xforms = by_terms ? joints : &still;
+            d.xform_count = by_terms ? 2 : 1;
+            d.combiner_params = &params;
+            d.lights = &light;
+            d.light_count = 1;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+            frames[by_terms] = target_pixels();
+            if (specialized)
+                check_all_specialized();
+        }
+        CHECK(frames[1] == frames[0]);
+        // Lit inside the quad, whose corners are at x 0.25, 0.34375, 0.1875 and 0.03125: pixel 37 across row 30 and
+        // 39 across row 36; black past its corners, pixels 28 and 46 across row 30.
+        const auto at = [&](uint32_t x, uint32_t y) { return frames[1][(size_t{y} * size + x) * 4]; };
+        CHECK(at(37, 30) > 100);
+        CHECK(at(39, 36) > 100);
+        CHECK_EQ(at(28, 30), 0);
+        CHECK_EQ(at(46, 30), 0);
+    }
+}
+
 TEST_CASE("gpu render: order-independent draws by joints, drawn as instances, look and move as when drawn in order") {
     // 120 overlapping cells, each two halves by its own two joints, at their own depths, in two colors: batches of 80
     // and 40, more than one push of draws by joints holds, with motion vectors and without. Every anchor in a

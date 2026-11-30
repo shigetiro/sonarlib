@@ -466,16 +466,18 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   taken from the console.
 - **The chunk compile.** `sl_ninja_compile_chunk` runs a tree's chunk models as Ninja's draw runs them, its vertex
   cache included, and makes one core model of what they draw; with `SL_NINJA_COMPILE_MODEL` it compiles a single
-  model. Each vertex stays in the space of the node that wrote it, or blends up to four nodes' rest poses by their
-  weights, so a pose is the nodes' matrices and nothing more. Where several nodes' weighted writes do not meet at one
-  point at rest, the vertex is their weighted mean there: the console's sum at rest and in a pose that moves the
-  nodes alike, and near it in one that turns them apart (`mean_vertices`). A vertex of more than four nodes is
-  blended by four: the lightest nodes' weights fold, each into the nearest of its ancestors left or else the heaviest
-  node left, which keeps it at rest and in a pose that moves the nodes alike, and counts it the same way.
-  `SL_NINJA_COMPILE_EXACT_BLEND` sums both kinds on the CPU instead, as the console does. A vertex whose sum core's
-  skinning would not give is summed on the CPU at each draw, and counted (`sl_ninja_model_get_counts`). A compiled
-  model is data until it is released, and owns a core mesh and model only when core's render module was running at
-  the compile.
+  model. A vertex one node wrote stays in that node's space, drawn by its joint, so a pose is the nodes' matrices and
+  nothing more. The console sums a vertex that weighted writes add up in eye space, each node's matrix times its
+  point times its weight, and what the weights leave of 1 stays at the eye; such a vertex is drawn by core's terms
+  (`sl_mesh_desc.terms`) as that same sum, in every pose: a term for each node's writes by its joint, at their
+  weighted mean in the node's space where their weights share a sign, and a term of what the weights leave of 1 by
+  the view joint, whose transform is the view's inverse, so the sum is the console's in world space. A colour list's
+  write leaves the eye's up, (0, 1, 0), as its entry's normal, which a term of the view joint gives where the strip
+  uses normals. Any number of nodes may write a vertex, and these vertices are counted (`term_vertices`). A
+  vertex whose writes read their matrix scrambled, or whose strip names more joints than a section holds, is summed
+  on the CPU at each draw, and counted (`sl_ninja_model_get_counts`). `sl_ninja_model_check_skin` compares a pose's
+  GPU vertices with the console's sum, for a port's sweep of its models. A compiled model is data until it is
+  released, and owns its core meshes and model only when core's render module was running at the compile.
 - **The chunk draw.** An `sl_ninja_draw`, one per thread that records frames, keeps the materials its draws make. The
   port calls `sl_ninja_draw_advance` once a frame, and `sl_ninja_draw_chunk` for each model Ginja draws. It passes
   the nodes' eye-space matrices, the core view's view matrix, the texture list the game bound, the lights and ambient

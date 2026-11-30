@@ -2321,7 +2321,7 @@ F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
 }
 
 void MeshVertex::run() {
-    const bool skinned = variant_.skinned, weighted = skinned && variant_.weighted;
+    const bool skinned = variant_.skinned, weighted = skinned && variant_.weighted, terms = skinned && variant_.terms;
     const bool blended = !skinned && variant_.blended;
     const Value table = g_.attribute(skinned ? 11 : 15, of(u32, 2));
     const Value record = g_.extract(table, 0);
@@ -2349,7 +2349,117 @@ void MeshVertex::run() {
         }
         return sum;
     };
-    if (weighted) {
+    // With terms, the sums of the normal, binormal and tangent the variant reads, and of where the last present showed
+    // the vertex.
+    F3 term_normal{}, term_binormal{}, term_tangent{}, term_shown{};
+    if (terms) {
+        // The vertex's entry, at the word ahead of the draw's handles plus its index: the rows from it to its first
+        // term's and its term count; each term two rows, its joint, weight and position's x and y, then its position's
+        // z and its normal (gpu_sink.cpp, mesh_terms). Each sum is carried through a loop over the terms in order,
+        // from 0, a term of weight 0 left out: it reads the draw's first handle, which it always has. Each call that
+        // makes a value is its own statement, so the module's order is the same whatever order the compiler evaluates
+        // arguments in.
+        const uint32_t slot = variant_.motion ? 4 : 3;
+        const uint32_t inputs = variant_.vertex_inputs;
+        const bool has_normal = (inputs & 0x400) != 0 && !variant_.made_normals;
+        const bool has_binormal = (inputs & 0x800) != 0, has_tangent = (inputs & 0x1000) != 0;
+        const auto own = [this](bool has, uint32_t location) {
+            F3 in{};
+            if (has) {
+                const Value v = g_.attribute(location, of(f32, 3));
+                for (uint32_t k = 0; k < 3; ++k) {
+                    in[k] = g_.extract(v, k);
+                }
+            }
+            return in;
+        };
+        const F3 own_binormal = own(has_binormal, 13);
+        const F3 own_tangent = own(has_tangent, 14);
+        const Value entry = g_.load(2, g_.sub(head[2], g_.cu(1)));
+        const Value at = g_.add(entry, g_.vertex_index());
+        const Value at4 = g_.mul(at, g_.cu(4));
+        const Value counts = g_.load(slot, at4, 2);
+        const Value offset = g_.extract(counts, 0);
+        const Value first = g_.add(at, offset);
+        const Value count = g_.extract(counts, 1);
+        const Value none = g_.zero(of(f32, 3));
+        const Value i = g_.loop_begin(count);
+        const Value position_sum = g_.loop_carry(none);
+        const Value normal_sum = has_normal ? g_.loop_carry(none) : Value{};
+        const Value binormal_sum = has_binormal ? g_.loop_carry(none) : Value{};
+        const Value tangent_sum = has_tangent ? g_.loop_carry(none) : Value{};
+        const Value shown_sum = variant_.motion ? g_.loop_carry(none) : Value{};
+        const Value pair = g_.mul(i, g_.cu(2));
+        const Value term = g_.add(first, pair);
+        const Value term4 = g_.mul(term, g_.cu(4));
+        const Value a = g_.load(slot, term4, 4);
+        const Value second4 = g_.add(term4, g_.cu(4));
+        const Value b = g_.load(slot, second4, 4);
+        const Value weight = g_.cast(g_.extract(a, 1), f32);
+        const Value adds = g_.ne(weight, g_.cf(0.0f));
+        const Value named = g_.extract(a, 0);
+        const Value joint = g_.sel(adds, named, g_.cu(0));
+        const Value handle = g_.load(2, g_.add(head[2], joint));
+        const Value handle0 = g_.sub(handle, g_.cu(1));
+        const Value transform4 = g_.mul(handle0, g_.cu(24));
+        const auto float_of = [this](Value v, uint32_t k) { return g_.cast(g_.extract(v, k), f32); };
+        const Value px = float_of(a, 2);
+        const Value py = float_of(a, 3);
+        const Value pz = float_of(b, 0);
+        const F4 place = point(F3{px, py, pz});
+        // The carry plus what rows r to r + 2 after base4 at slot make of v times the weight, where it is not 0.
+        const auto add_term = [&](Value carry, Value base4, uint32_t r, uint32_t at_slot, const F4& v, uint32_t n) {
+            F3 next{};
+            for (uint32_t k = 0; k < 3; ++k) {
+                const Value was = g_.extract(carry, k);
+                const Value taken = dot(row(base4, r + k, at_slot), v, n);
+                const Value weighted_term = g_.mul(taken, weight);
+                const Value added = g_.add(was, weighted_term);
+                next[k] = g_.sel(adds, added, was);
+            }
+            const Value made = g_.construct({next[0], next[1], next[2]});
+            g_.loop_next(carry, made);
+        };
+        add_term(position_sum, transform4, 0, 1, place, 4);
+        if (has_normal) {
+            const Value nx = float_of(b, 1);
+            const Value ny = float_of(b, 2);
+            const Value nz = float_of(b, 3);
+            add_term(normal_sum, transform4, 3, 1, F4{nx, ny, nz, g_.cf(0.0f)}, 3);
+        }
+        if (has_binormal) {
+            add_term(binormal_sum, transform4, 3, 1, F4{own_binormal[0], own_binormal[1], own_binormal[2], {}}, 3);
+        }
+        if (has_tangent) {
+            add_term(tangent_sum, transform4, 3, 1, F4{own_tangent[0], own_tangent[1], own_tangent[2], {}}, 3);
+        }
+        if (variant_.motion) {
+            // Where the last present showed the vertex: by its terms' joints' transforms as they were then.
+            const Value shown4 = g_.mul(handle0, g_.cu(12));
+            add_term(shown_sum, shown4, 0, 3, place, 4);
+        }
+        g_.loop_end();
+        const auto summed = [this](Value carry) {
+            F3 sum{};
+            for (uint32_t k = 0; k < 3; ++k) {
+                sum[k] = g_.extract(carry, k);
+            }
+            return sum;
+        };
+        position_ = summed(position_sum);
+        if (has_normal) {
+            term_normal = summed(normal_sum);
+        }
+        if (has_binormal) {
+            term_binormal = summed(binormal_sum);
+        }
+        if (has_tangent) {
+            term_tangent = summed(tangent_sum);
+        }
+        if (variant_.motion) {
+            term_shown = summed(shown_sum);
+        }
+    } else if (weighted) {
         // The vertex's weights, at the word ahead of the draw's handles plus its index, and the handles of the
         // transforms its joints name: a joint of weight 0 reads the draw's first, which it always has.
         const Value joints = g_.attribute(15, of(u32, 4));
@@ -2437,6 +2547,9 @@ void MeshVertex::run() {
     const auto vector = [&](bool has, uint32_t location) {
         if (!has) {
             return F3{zero, zero, zero};
+        }
+        if (terms) {
+            return location == 12 ? term_normal : location == 13 ? term_binormal : term_tangent;
         }
         const Value v = g_.attribute(location, of(f32, 3));
         const F3 in{g_.extract(v, 0), g_.extract(v, 1), g_.extract(v, 2)};
@@ -2533,7 +2646,9 @@ void MeshVertex::run() {
         const F4 pixels{fload(0, view4), fload(0, g_.add(view4, g_.cu(1))), one, one};
         F4 current{}, previous{};
         F3 shown = input_position;
-        if (weighted) {
+        if (terms) {
+            shown = term_shown;
+        } else if (weighted) {
             // Where the last present showed the vertex: by its joints' transforms as they were then, blended.
             std::array<Value, 4> shown4{};
             const Value handle_one = g_.cu(1), shown_words = g_.cu(12);
@@ -3047,7 +3162,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         lowering.run();
         row = lowering.fragment_row();
         if (variant.skinned) {
-            vertex_resources.storage_buffers = (variant.motion ? 4 : 3) + (variant.weighted ? 1 : 0);
+            vertex_resources.storage_buffers = (variant.motion ? 4 : 3) + (variant.weighted || variant.terms ? 1 : 0);
         }
         if (variant.caster) {
             vertex_resources.uniform_rows = 4;
@@ -3096,8 +3211,12 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     at += static_cast<size_t>(std::snprintf(
         out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
         variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
-        unsigned{variant.particles}, variant.skinned ? (variant.weighted ? 2u : 1u) : 0u, unsigned{variant.blended},
-        unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
+        unsigned{variant.particles},
+        variant.skinned ? (variant.terms      ? 3u
+                           : variant.weighted ? 2u
+                                              : 1u)
+                        : 0u,
+        unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     if (variant.edges) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x 1", unsigned{variant.cover},
                       unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
@@ -3177,11 +3296,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
-    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu) {
+    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0)) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > (f == 6 ? 2u : 1u)) {
+        if (fields[f] > (f == 6 ? 3u : 1u)) {
             return false;
         }
     }
@@ -3194,6 +3313,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->particles = fields[5] != 0;
     variant->skinned = fields[6] != 0;
     variant->weighted = fields[6] == 2;
+    variant->terms = fields[6] == 3;
     variant->blended = fields[7] != 0;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;

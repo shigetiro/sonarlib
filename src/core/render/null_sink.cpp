@@ -392,9 +392,9 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                 SL_WARN("render", "frame %llu: draw %u range %u+%u is outside mesh \"%s\" (%llu)", serial, i,
                         d.range.first, d.range.count, own ? "frame mesh" : mesh->name,
                         static_cast<unsigned long long>(total));
-            // A mesh with joints needs a transform for each joint its vertices name: a model's section drawn from
-            // its own mesh, each its range's vertices name, by its own joint map.
-            bool joints = false;
+            // A mesh with joints or terms needs a transform for each joint its vertices name: a model's section
+            // drawn from its own mesh, each its range's vertices name, by its own joint map.
+            bool joints = mesh && mesh->terms;
             for (uint32_t a = 0; mesh && a < mesh->attribute_count; ++a)
                 joints = joints || mesh->attributes[a].semantic == SL_VERTEX_JOINTS;
             const uint32_t section_joint = f.draw_instances[i].highest_joint;

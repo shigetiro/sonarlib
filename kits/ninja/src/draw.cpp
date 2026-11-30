@@ -305,6 +305,14 @@ void sl_ninja_draw_advance(sl_ninja_draw* draw) {
         draw->ginja_memo.clear();
 }
 
+namespace sonar::ninja {
+
+sl_mat34 joint_world(const sl_ninja_model& model, const sl_mat34* matrices, const sl_mat34& inverse, uint32_t joint) {
+    return joint == model.view_joint ? inverse : multiply(inverse, matrices[joint]);
+}
+
+} // namespace sonar::ninja
+
 sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
                               const sl_ninja_chunk_desc* desc, sl_ninja_chunk_result* result) {
     using namespace sonar::ninja;
@@ -372,21 +380,15 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
     }
 
-    // The joints: each node's, each rest joint's, then the view joint, in world space.
+    // The joints: each node's, then the view joint, in world space.
     if (!draw->joints.resize(model->joint_count))
         return SL_ERROR_OUT_OF_MEMORY;
-    const uint32_t nodes = d.matrix_count;
-    for (uint32_t i = 0; i < nodes; ++i) {
-        const sl_mat34 world = multiply(inverse, d.matrices[i]);
-        draw->joints[i] = i == 0 ? sl_xform_set(frame, make_id(d.id, 0), &world, 0)
-                                 : sl_xform_set_joint(frame, make_id(d.id, i), &world, draw->joints[0], 0);
+    for (uint32_t j = 0; j < model->joint_count; ++j) {
+        const sl_mat34 world = joint_world(*model, d.matrices, inverse, j);
+        draw->joints[j] = j == 0 || j == model->view_joint
+                              ? sl_xform_set(frame, make_id(d.id, j), &world, 0)
+                              : sl_xform_set_joint(frame, make_id(d.id, j), &world, draw->joints[0], 0);
     }
-    for (uint32_t r = 0; r < model->rest_joints.size(); ++r) {
-        const sl_mat34 world = multiply(multiply(inverse, d.matrices[model->rest_joints[r]]), model->rest_inverse[r]);
-        draw->joints[nodes + r] = sl_xform_set_joint(frame, make_id(d.id, nodes + r), &world, draw->joints[0], 0);
-    }
-    if (model->view_joint != none)
-        draw->joints[model->view_joint] = sl_xform_set(frame, make_id(d.id, model->view_joint), &inverse, 0);
     for (const sl_xform& x : draw->joints)
         if (x.id == 0)
             return SL_ERROR_BUSY;

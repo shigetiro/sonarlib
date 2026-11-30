@@ -4037,6 +4037,98 @@ TEST_CASE("a mesh's weights are FLOAT1 to FLOAT4 or UNORM8X4 beside joints, and 
     CHECK_EQ(sl_render_present(1.0f), SL_OK);
     CHECK_EQ(stats().problems, 2u);
 }
+
+TEST_CASE("a mesh's terms are of triangles without joints or weights, and only the joints of nonzero weight count") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    // Vertex 0 has one term, of joint 1; vertex 1 two, joint 200 at weight 0, which adds nothing, and joint 0; vertex
+    // 2 one of joint 4 at -0.25, which counts as any weight but 0 does; vertex 3 none. The highest joint is 4.
+    const uint32_t starts[5] = {0, 1, 3, 4, 4};
+    const sl_mesh_term terms[4] = {{1, 1.0f, {0, 0, 0}, {0, 0, 1}},
+                                   {200, 0.0f, {1, 0, 0}, {0, 0, 1}},
+                                   {0, 1.0f, {1, 0, 0}, {0, 0, 1}},
+                                   {4, -0.25f, {1, 1, 0}, {0, 0, 1}}};
+    sl_mesh_desc desc = quad_desc();
+    desc.term_starts = starts;
+    desc.terms = terms;
+    desc.term_count = 4;
+    desc.debug_name = "termed quad";
+    const sl_mesh termed = sl_mesh_create(&desc);
+    CHECK(termed.id != 0);
+    sl_mesh_desc unindexed = desc;
+    unindexed.index_count = 0;
+    unindexed.index_format = SL_INDEX_NONE;
+    unindexed.indices = nullptr;
+    CHECK(sl_mesh_create(&unindexed).id != 0);
+    // No terms at all: every vertex at the origin, no joint named.
+    const uint32_t empty[5] = {};
+    sl_mesh_desc none = desc;
+    none.term_starts = empty;
+    none.terms = nullptr;
+    none.term_count = 0;
+    const sl_mesh untermed = sl_mesh_create(&none);
+    CHECK(untermed.id != 0);
+
+    // Refused: terms beside joints, and so weights, or on lines or points; starts not from 0, going down, or not ending
+    // at the term count; NULL terms with a count; a joint past 255; terms or a count without starts.
+    const sl_vertex_attribute with_joints[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 8}};
+    sl_mesh_desc bad = none;
+    bad.attributes = with_joints;
+    bad.attribute_count = 2;
+    bad.term_starts = nullptr;
+    CHECK(sl_mesh_create(&bad).id != 0); // joints over the corners' z, 0, without terms
+    bad.term_starts = empty;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    for (const sl_primitive primitive : {SL_PRIMITIVE_LINES, SL_PRIMITIVE_POINTS}) {
+        bad = unindexed;
+        bad.primitive = primitive;
+        CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    }
+    const uint32_t late[5] = {1, 1, 3, 4, 4}, down[5] = {0, 2, 1, 4, 4}, short_end[5] = {0, 1, 3, 3, 3};
+    for (const uint32_t* wrong : {late, down, short_end}) {
+        bad = desc;
+        bad.term_starts = wrong;
+        CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    }
+    bad = desc;
+    bad.terms = nullptr;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    sl_mesh_term far[4] = {terms[0], terms[1], terms[2], terms[3]};
+    far[1].joint = 256;
+    bad = desc;
+    bad.terms = far;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    bad = desc;
+    bad.term_starts = nullptr;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    bad.terms = nullptr;
+    CHECK_EQ(sl_mesh_create(&bad).id, 0u);
+    CHECK_EQ(stats().problems, 0u);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    CHECK_EQ(sl_frame_mesh(f, 0, &desc).id, 0u); // problem 1: a frame mesh has no terms
+    const Mat34 at = place(0, 0, 0);
+    sl_xform x[5];
+    for (uint32_t i = 0; i < 5; ++i)
+        x[i] = sl_xform_set(f, SL_ID(i + 1, 0), &at, 0);
+    sl_draw_desc d = draw_desc(termed, material, x, 4);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 0, problem 2: joint 4 has no transform
+    d = draw_desc(termed, material, x, 5);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 1
+    d = draw_desc(untermed, material, x, 1);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 2
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(f->draw_ok[0], uint8_t{0});
+    CHECK_EQ(f->draw_ok[1], uint8_t{1});
+    CHECK_EQ(f->draw_ok[2], uint8_t{1});
+    CHECK_EQ(sl_render_present(1.0f), SL_OK);
+    CHECK_EQ(stats().problems, 2u);
+}
 namespace {
 
 const sl_vec4 red = {1.0f, 0.0f, 0.0f, 1.0f}, green = {0.0f, 1.0f, 0.0f, 1.0f}, blue = {0.0f, 0.0f, 1.0f, 1.0f};

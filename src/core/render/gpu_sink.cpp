@@ -167,7 +167,9 @@ struct PipelineKey {
     // pixel, of the main target; 0: none.
     uint8_t shadows = 0;
     // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
-    // (MeshMirror::weights) and blends its joints by them. Serialized where lists before it held 0.
+    // (MeshMirror::weights) and blends its joints by them. 2: a triangle mesh with terms (sl_mesh_desc::terms) and no
+    // joints, whose shader reads each vertex's terms from that buffer and sums them. Serialized where lists before it
+    // held 0.
     uint8_t weights = 0;
     // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline.
     // The pipeline list holds both kinds.
@@ -176,6 +178,13 @@ struct PipelineKey {
     bool operator==(const PipelineKey&) const = default;
 };
 static_assert(sizeof(PipelineKey) == 64 && std::has_unique_object_representations_v<PipelineKey>);
+
+// PipelineKey::weights of a mesh with terms.
+constexpr uint8_t key_terms = 2;
+// A key whose shader takes the vertex to world space by the draw's transforms: a mesh with joints or terms.
+constexpr bool skinned_key(const PipelineKey& key) {
+    return key.joints_offset != no_joints || key.weights == key_terms;
+}
 
 // Where PipelineKey::depth keeps the sl_depth_compare.
 constexpr uint32_t depth_compare_shift = 2, depth_compare_bits = 7u << depth_compare_shift;
@@ -355,8 +364,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
                                     key.depth == 0 && key.writes == 0));
-    // Weights blend joints.
-    extras = extras && key.weights <= 1 && (key.weights == 0 || key.joints_offset != no_joints);
+    // Weights blend joints; terms take the place of both, a retained triangle mesh's without made normals.
+    extras = extras && key.weights <= key_terms && (key.weights != 1 || key.joints_offset != no_joints) &&
+             (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
+                                           key.vertex_blend == 0 && key.normal_format != made_normal));
     extras = extras && key.shadows <= 3 &&
              (key.shadows == 0 ||
               (key.target == 0 && (key.combiner & combiner_pixel_lit) && key.primitive != SL_PRIMITIVE_PARTICLES));
@@ -1206,6 +1217,17 @@ enum ShaderId : uint32_t {
     vs_mesh_uv_skin_weights_motion,
     vs_mesh_color_uv_skin_weights_motion,
     vs_mesh_combiner_skin_weights_motion,
+    // The same for meshes with terms (MESH_TERMS), in the same order.
+    vs_mesh_skin_terms,
+    vs_mesh_color_skin_terms,
+    vs_mesh_uv_skin_terms,
+    vs_mesh_color_uv_skin_terms,
+    vs_mesh_combiner_skin_terms,
+    vs_mesh_skin_terms_motion,
+    vs_mesh_color_skin_terms_motion,
+    vs_mesh_uv_skin_terms_motion,
+    vs_mesh_color_uv_skin_terms_motion,
+    vs_mesh_combiner_skin_terms_motion,
     // Particle sets' (particles.hlsli): plain and for a combiner, without motion vectors, then with them.
     vs_particles,
     vs_particles_combiner,
@@ -1252,6 +1274,7 @@ constexpr uint32_t motion_vertex = vs_mesh_motion - vs_mesh;
 constexpr uint32_t blend_vertex = vs_mesh_blend - vs_mesh;
 constexpr uint32_t skin_motion_vertex = vs_mesh_skin_motion - vs_mesh_skin;
 constexpr uint32_t weights_vertex = vs_mesh_skin_weights - vs_mesh_skin;
+constexpr uint32_t terms_vertex = vs_mesh_skin_terms - vs_mesh_skin;
 constexpr uint32_t particle_motion_vertex = vs_particles_motion - vs_particles;
 constexpr uint32_t motion_fragment = fs_mesh_motion - fs_mesh;
 constexpr uint32_t depth_color_fragment = fs_mesh_ms - fs_mesh;
@@ -1315,6 +1338,16 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "mesh_uv_skin_weights_motion.vert",
                                                     "mesh_color_uv_skin_weights_motion.vert",
                                                     "mesh_combiner_skin_weights_motion.vert",
+                                                    "mesh_skin_terms.vert",
+                                                    "mesh_color_skin_terms.vert",
+                                                    "mesh_uv_skin_terms.vert",
+                                                    "mesh_color_uv_skin_terms.vert",
+                                                    "mesh_combiner_skin_terms.vert",
+                                                    "mesh_skin_terms_motion.vert",
+                                                    "mesh_color_skin_terms_motion.vert",
+                                                    "mesh_uv_skin_terms_motion.vert",
+                                                    "mesh_color_uv_skin_terms_motion.vert",
+                                                    "mesh_combiner_skin_terms_motion.vert",
                                                     "particles.vert",
                                                     "particles_combiner.vert",
                                                     "particles_motion.vert",
@@ -1351,7 +1384,7 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "solid_color_motion_ms_cover.frag",
                                                     "copy.frag"};
 
-// A mesh with joints is never points.
+// A mesh with joints or terms is never points.
 ShaderId mesh_vertex_shader(bool colored, bool points, bool uv, bool skinned) {
     if (skinned)
         return static_cast<ShaderId>(vs_mesh_skin + (colored ? 1u : 0u) + (uv ? 2u : 0u));
@@ -1574,6 +1607,29 @@ void mesh_weights(const Mesh& mesh, const uint8_t* vertices, float* out) {
                        out + size_t{v} * 4);
 }
 
+// A mesh with terms' rows for its range of a weights buffer, 16 bytes each, as mesh.hlsli's MESH_TERMS reads them:
+// each vertex's, its rows from its own to its first term's and its term count, as words; then each term's two, its
+// joint as a word, its weight, its position and its normal. term_starts and terms as sl_mesh_desc has them.
+void mesh_terms(const Mesh& mesh, const uint32_t* term_starts, const sl_mesh_term* terms, float* out) {
+    for (uint32_t v = 0; v < mesh.vertex_count; ++v) {
+        const uint32_t row[4] = {mesh.vertex_count - v + 2 * term_starts[v], term_starts[v + 1] - term_starts[v], 0, 0};
+        std::memcpy(out + size_t{v} * 4, row, sizeof row);
+    }
+    float* rows = out + size_t{mesh.vertex_count} * 4;
+    for (uint32_t t = 0; t < mesh.term_count; ++t) {
+        const sl_mesh_term& term = terms[t];
+        float* r = rows + size_t{t} * 8;
+        std::memcpy(r, &term.joint, sizeof term.joint);
+        r[1] = term.weight;
+        r[2] = term.position[0];
+        r[3] = term.position[1];
+        r[4] = term.position[2];
+        r[5] = term.normal[0];
+        r[6] = term.normal[1];
+        r[7] = term.normal[2];
+    }
+}
+
 // A mesh's layout as its mirror keeps it, with its elements and index size; what keeps it from being drawn, or
 // null. Leaves the buffers alone.
 const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
@@ -1639,6 +1695,9 @@ const char* mirror_layout(const Mesh& mesh, MeshMirror& m) {
         m.layout.joints_offset = static_cast<uint16_t>(joints->offset);
         m.layout.weights = find_attribute(mesh, SL_VERTEX_WEIGHTS) ? 1 : 0;
     }
+    // Terms, which only a triangle mesh without joints has, are each vertex's sum.
+    if (mesh.terms)
+        m.layout.weights = key_terms;
     return nullptr;
 }
 
@@ -1674,7 +1733,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures);
 
     void destroy() override { mem_delete(this); }
-    void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices) override;
+    void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
+                      const uint32_t* term_starts, const sl_mesh_term* terms) override;
     void mesh_destroyed(uint32_t id) override;
     void material_created(uint32_t id, const Material& material) override;
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
@@ -1971,7 +2031,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // a normal of its own.
     bool reads_made_normals(const MeshMirror& mesh) const {
         return (lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
-               mesh.layout.normal_format == no_vector;
+               mesh.layout.normal_format == no_vector && mesh.layout.weights != key_terms;
     }
     // Whether frame's draw i receives the added lights, once its classes are made: lighting_ adds them, its view
     // bins them (lights_view), and it is of the world, a character or water in a material that lights a channel,
@@ -2964,8 +3024,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     MeshMirror no_mesh_;
     std::atomic<bool> frame_mesh_logged_{false};
     // The handle ids of each skinned draw's transforms, by the frame's slot, draw d's from starts[d]: copied by
-    // prepare to the slot's buffer, which grows to hold them. A skinned draw is one of a mesh with joints. A weighted
-    // one's, of a mesh with weights too, follow its weights' place (weights_place), at starts[d] - 1.
+    // prepare to the slot's buffer, which grows to hold them. A skinned draw is one of a mesh with joints or terms. A
+    // weighted one's, of a mesh with weights or terms, follow its weights' place (weights_place), at starts[d] - 1.
     struct SkinRefs {
         Vector<uint32_t> starts; // by draw
         uint32_t count = 0;      // of handle ids; 0 when the frame has no skinned draw or they could not be copied
@@ -3572,7 +3632,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 
 // ---- Resources (game thread) ------------------------------------------------------------------------------------
 
-void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices) {
+void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
+                           const uint32_t* term_starts, const sl_mesh_term* terms) {
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
@@ -3598,10 +3659,14 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
             made.index_block = place(PoolKind::indices, index_size, made.index_bytes, 4, index_offset);
         }
     }
-    // A mesh with weights: four floats a vertex in the weights buffers, entry by entry, as mesh.hlsli reads them.
+    // A mesh with weights: four floats a vertex in the weights buffers, entry by entry, as mesh.hlsli reads them;
+    // with terms, a row a vertex and two a term (mesh_terms).
     uint32_t weights_offset = 0;
-    if (made.layout.weights && made.vertex_block && uint64_t{mesh.vertex_count} * weight_bytes <= UINT32_MAX - 7) {
-        made.weights_bytes = mesh.vertex_count * weight_bytes;
+    const uint64_t weight_rows = made.layout.weights == key_terms
+                                     ? uint64_t{mesh.vertex_count} + 2 * uint64_t{mesh.term_count}
+                                     : uint64_t{mesh.vertex_count};
+    if (made.layout.weights && made.vertex_block && weight_rows * weight_bytes <= UINT32_MAX - 7) {
+        made.weights_bytes = static_cast<uint32_t>(weight_rows * weight_bytes);
         made.weights_block = place(PoolKind::weights, 0, made.weights_bytes, weight_bytes, weights_offset);
         if (made.weights_block) {
             made.weights = made.weights_block->buffer;
@@ -3620,7 +3685,7 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     // many as the buffer has room for vertices of its stride, so each is at its vertex's place.
     Vector<float> normals;
     if (made.vertex_block && make_normals_.load(std::memory_order_relaxed) &&
-        mesh.primitive == SL_PRIMITIVE_TRIANGLES && make_normals(mesh, vertices, indices, normals)) {
+        mesh.primitive == SL_PRIMITIVE_TRIANGLES && !mesh.terms && make_normals(mesh, vertices, indices, normals)) {
         SharedBuffer& block = *made.vertex_block;
         const uint64_t size = uint64_t{block.ranges.capacity()} / stride * (3 * sizeof(float));
         if (!block.normals && size <= UINT32_MAX)
@@ -3630,10 +3695,15 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
             normals.reset();
     }
     Vector<float> weights;
-    if (made.weights && vertices && weights.resize(size_t{mesh.vertex_count} * 4))
-        mesh_weights(mesh, static_cast<const uint8_t*>(vertices), weights.data());
+    const bool weights_given = made.layout.weights == key_terms ? term_starts != nullptr : vertices != nullptr;
+    if (made.weights && weights_given && weights.resize(size_t{made.weights_bytes} / sizeof(float))) {
+        if (made.layout.weights == key_terms)
+            mesh_terms(mesh, term_starts, terms, weights.data());
+        else
+            mesh_weights(mesh, static_cast<const uint8_t*>(vertices), weights.data());
+    }
     if (!made.vertex_block || (index_bytes && !made.index_block) || (made.layout.weights && !made.weights) ||
-        (made.weights && vertices && weights.empty()) ||
+        (made.weights && weights_given && weights.empty()) ||
         !stage_mesh(made, vertices, static_cast<uint32_t>(vertex_bytes), indices, static_cast<uint32_t>(index_bytes),
                     normals, weights)) {
         SL_WARN("render", "mesh \"%s\" could not be copied to the GPU: it is not drawn", mesh.name);
@@ -4580,8 +4650,9 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.depth_color = depth_colors_ && main;
     v.cover = covers_ && main ? cover_kind(key) : cover_none;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
-    v.skinned = key.joints_offset != no_joints;
-    v.weighted = key.weights != 0;
+    v.skinned = skinned_key(key);
+    v.weighted = key.weights == 1;
+    v.terms = key.weights == key_terms;
     v.blended = key.vertex_blend != 0;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
@@ -5216,7 +5287,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
-    const bool skinned = key.joints_offset != no_joints; // never points nor a frame mesh's
+    const bool skinned = skinned_key(key); // never points nor a frame mesh's
     // The 2D layer has no depth and no motion, and a shadow caster has depth alone, its own shaders'. On the main
     // target every draw takes the motion shaders where it has motion, its write masked where the draw writes none, so a
     // depth color is always the next target.
@@ -5226,7 +5297,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     const bool main = key.target == 0, layer = !main && !caster;
     const bool motion = motion_vectors_ && main, moves = motion && writes_motion(key);
     const bool depth_color = depth_colors_ && main;
-    const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0) + (key.weights ? weights_vertex : 0)
+    const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0) + (key.weights == key_terms ? terms_vertex
+                                                                       : key.weights            ? weights_vertex
+                                                                                                : 0)
                                 : (motion ? motion_vertex : 0) + (key.vertex_blend ? blend_vertex : 0),
                    fs = (motion ? motion_fragment : 0) + (depth_color ? depth_color_fragment : 0);
     gpu::GraphicsPipelineDesc d{};
@@ -5304,7 +5377,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {11, 1, vertex_format(key.position_format),
                                                                          key.position_offset};
     }
-    if (skinned) // the joints, of which the shader reads x, or all four with weights
+    if (key.joints_offset != no_joints) // the joints, of which the shader reads x, or all four with weights
         d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {15, 0, gpu::VertexFormat::ubyte4,
                                                                          key.joints_offset};
     if (key.primitive != SL_PRIMITIVE_PARTICLES) {
@@ -5980,13 +6053,14 @@ bool GpuSink::upload_refs(const Frame& frame, WorkerCopy& copy) {
     SkinRefs& s = skin_refs_[frame.slot];
     s.count = 0;
     const auto skinned = [&](uint32_t d) {
-        return frame.draw_ok[d] && mesh_mirror(frame, frame.draws[d].desc.mesh).layout.joints_offset != no_joints;
+        return frame.draw_ok[d] && skinned_key(mesh_mirror(frame, frame.draws[d].desc.mesh).layout);
     };
     const bool counts_base = device_->caps().vertex_index_counts_base;
     uint32_t count = 0;
     for (uint32_t d = 0; d < frame.draw_count; ++d)
         if (skinned(d))
-            count += frame.draws[d].desc.xform_count + mesh_mirror(frame, frame.draws[d].desc.mesh).layout.weights;
+            count += frame.draws[d].desc.xform_count +
+                     (mesh_mirror(frame, frame.draws[d].desc.mesh).layout.weights ? 1u : 0u);
     if (count == 0)
         return false;
     const char* problem = nullptr;
@@ -8021,7 +8095,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 out.unspecialized += n;
         };
         const MeshMirror& mesh = *entry.mesh;
-        const bool skinned = mesh.layout.joints_offset != no_joints;
+        const bool skinned = skinned_key(mesh.layout);
         if (skinned && !r.skins_ready)
             continue; // their transforms or handles could not be copied (logged)
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;

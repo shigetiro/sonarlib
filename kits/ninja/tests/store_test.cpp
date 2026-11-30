@@ -101,11 +101,11 @@ struct HiddenTree {
     }
 };
 
-// Bytes from where a chunk model's terms start: the header, the counts, the nodes, the rest matrices and joints and
-// their inverses, the joint count and the view joint, and the terms' count.
+// Bytes from where a chunk model's terms start: the header, the counts, the nodes, the joint count and the view joint,
+// and the terms' count.
 size_t terms_at(const sl_ninja_model& m) {
-    const size_t n = m.nodes.size(), r = m.rest_joints.size();
-    return 32 + 100 + 4 + 72 * n + 4 + 48 * n + 4 + 4 * r + 48 * r + 8 + 4;
+    const size_t n = m.nodes.size();
+    return 32 + 100 + 4 + 72 * n + 8 + 4;
 }
 
 } // namespace
@@ -117,11 +117,11 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x4C,
         0x4E,
         0x4D,
-        0x02,
+        0x03,
         0x00,
         0x00,
         0x00,
-        0x60,
+        0x2C,
         0x01,
         0x00,
         0x00,
@@ -324,65 +324,6 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x00,
         0x00,
         0x00,
-        // 1 rest matrix
-        0x01,
-        0x00,
-        0x00,
-        0x00,
-        // its 12 floats
-        0x00,
-        0x00,
-        0x80,
-        0x3F,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x80,
-        0x3F,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        0x80,
-        0x3F,
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        // 0 rest joints
-        0x00,
-        0x00,
-        0x00,
-        0x00,
         // joint count, view joint
         0x01,
         0x00,
@@ -471,6 +412,11 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x00,
         0x00,
         0x00,
+        // 0 parts
+        0x00,
+        0x00,
+        0x00,
+        0x00,
         // 0 indices
         0x00,
         0x00,
@@ -510,10 +456,10 @@ TEST_CASE("kit ninja: the store writes the square and the tree as bytes of these
         uint64_t hash;
     };
     // A change to any of these is a change to the format or to the compile: bump compile_version (compile.hpp).
-    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 1016, 0x6c3ded3420e29597ull}};
-    static const Expect tree[] = {{"tree", 0, 936, 0xf7ffe3d8990cd52cull},
-                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 936, 0x8d6b31b6306181a7ull},
-                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1624, 0x1d944c5137b6c074ull}};
+    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 868, 0xf9e0810100622e0eull}};
+    static const Expect tree[] = {{"tree", 0, 764, 0xebc8d862aeaf9279ull},
+                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 764, 0xedeacdb869a2352aull},
+                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1332, 0x4f9707f473322aa9ull}};
     const auto check = [](const Expect& e, const sl_ninja_model* model) {
         const std::vector<uint8_t> bytes = bytes_of(model);
         const bool same = bytes.size() == e.size && fnv(bytes) == e.hash;
@@ -567,8 +513,9 @@ TEST_CASE("kit ninja: the store's read makes the core model only while the rende
     sl_ninja_model* early = nullptr;
     REQUIRE_EQ(sl_ninja_model_read(bytes.data(), bytes.size(), &early), SL_OK);
     CHECK_EQ(early->model.id, 0u);
-    CHECK_EQ(early->mesh.id, 0u);
-    CHECK_EQ(early->vertex_size, 40u); // the layout is made all the same
+    CHECK_EQ(early->mesh_count, 0u);
+    CHECK_EQ(early->meshes[0].id, 0u);
+    CHECK_EQ(early->sections[0].mesh, 0u); // the sections' meshes are made all the same
     CHECK(bytes_of(early) == bytes);
     {
         Library lib;
@@ -576,7 +523,8 @@ TEST_CASE("kit ninja: the store's read makes the core model only while the rende
         sl_ninja_model* late = nullptr;
         REQUIRE_EQ(sl_ninja_model_read(bytes.data(), bytes.size(), &late), SL_OK);
         CHECK(late->model.id != 0);
-        CHECK(late->mesh.id != 0);
+        CHECK_EQ(late->mesh_count, 1u);
+        CHECK(late->meshes[0].id != 0);
         const sl_mat34 matrices[1] = {identity};
         sl_ninja_chunk_desc d{};
         d.matrices = matrices;
@@ -683,8 +631,7 @@ TEST_CASE("kit ninja: the store's read refuses a model whose indices, ranges or 
         {"a triangle more counted", false, [](sl_ninja_model& x) { ++x.counts.triangles; }},
         {"a vertex less counted", false, [](sl_ninja_model& x) { --x.counts.vertices; }},
         {"CPU vertices counted", false, [](sl_ninja_model& x) { ++x.counts.cpu_vertices; }},
-        {"mean vertices past the vertices", false,
-         [](sl_ninja_model& x) { x.counts.mean_vertices = x.counts.vertices + 1; }},
+        {"term vertices counted", false, [](sl_ninja_model& x) { ++x.counts.term_vertices; }},
         {"a section's indices not the list's", false, [](sl_ninja_model& x) { x.sections[0].first_index = 3; }},
         {"a section's vertices past the list", false, [](sl_ninja_model& x) { ++x.sections[0].vertex_count; }},
         {"a section of no strips", false, [](sl_ninja_model& x) { x.sections[0].strip_count = 0; }},
@@ -715,22 +662,27 @@ TEST_CASE("kit ninja: the store's read refuses a model whose indices, ranges or 
         {"a value's count not its terms'", false, [](sl_ninja_model& x) { ++x.values[1].count; }},
         {"a vertex's value past the values", false,
          [](sl_ninja_model& x) { x.vertices[0].value = static_cast<uint32_t>(x.values.size()); }},
-        {"a vertex of no joints", false, [](sl_ninja_model& x) { x.vertices[0].joint_count = 0; }},
-        {"a vertex of five joints", false, [](sl_ninja_model& x) { x.vertices[0].joint_count = 5; }},
-        {"a vertex's joint past the joints", false, [](sl_ninja_model& x) { x.vertices[0].joints[0] = x.joint_count; }},
-        {"a vertex's joint not its section's", false, [](sl_ninja_model& x) { x.vertices[0].local_joints[0] = 1; }},
-        {"a vertex's unused joint not 0", false, [](sl_ninja_model& x) { x.vertices[0].joints[3] = 1; }},
-        {"a vertex's place past the places", false,
-         [](sl_ninja_model& x) { x.vertices[0].place = static_cast<Place>(4); }},
+        {"a vertex of no parts", false, [](sl_ninja_model& x) { x.vertices[0].part_count = 0; }},
+        {"a vertex's parts not the list's in order", false, [](sl_ninja_model& x) { x.vertices[0].first_part = 1; }},
+        {"a part left over", false, [](sl_ninja_model& x) { (void)x.parts.push_back(x.parts[0]); }},
+        {"a part's joint past the joints", false, [](sl_ninja_model& x) { x.parts[0].joint = x.joint_count; }},
+        {"a part's joint not its section's", true,
+         [](sl_ninja_model& x) {
+             const Section& s = x.sections[0];
+             for (uint32_t j = 0; j < x.joint_count; ++j) {
+                 bool mapped = false;
+                 for (uint32_t k = 0; k < s.joint_count; ++k)
+                     mapped = mapped || x.joint_maps[s.first_joint + k] == j;
+                 if (!mapped) {
+                     x.parts[x.vertices[s.first_vertex].first_part].joint = j;
+                     return;
+                 }
+             }
+             CHECK(false); // every joint is section 0's
+         }},
         {"a joint map past the joints", false, [](sl_ninja_model& x) { x.joint_maps[0] = x.joint_count; }},
         {"a joint more", false, [](sl_ninja_model& x) { ++x.joint_count; }},
-        {"a view joint not after the rest joints", false, [](sl_ninja_model& x) { x.view_joint = 0; }},
-        {"a rest matrix less", false, [](sl_ninja_model& x) { x.rest.pop_back(); }},
-        {"a rest joint past the nodes", true,
-         [](sl_ninja_model& x) {
-             (void)x.rest_joints.push_back(7);
-             (void)x.rest_inverse.push_back(sl_mat34{});
-         }},
+        {"a view joint not after the nodes", false, [](sl_ninja_model& x) { x.view_joint = 0; }},
         {"a model's walk of three nodes", true, [](sl_ninja_model& x) { x.flags |= SL_NINJA_COMPILE_MODEL; }},
     };
     for (const Bad& x : bad) {

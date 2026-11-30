@@ -289,7 +289,7 @@ The overlay shows one page at a time, chosen from the rail at its left. sonarlib
 | Console | the console's system menu settings |
 | Other | every other visible `sonar.` setting, grouped by its key's second part |
 | Saves | the save store the port names: export, import and remove |
-| Statistics | presented frames, renderer counters, snaps and heaps |
+| Statistics | presented frames with the present rate and the game's own, renderer counters, snaps and heaps |
 | Classes | the frame's draws by the class each was given |
 
 The first four are left off the rail while none of their settings is registered. A setting marked
@@ -462,5 +462,5 @@ saves](files-and-saves.md) covers save stores.
 | Key | Label | Default | Effect |
 |---|---|---|---|
 | `sonar.ui.effects` | Overlay effects | on | blur behind the sheet, shadows, gradients and motion; off draws it flat, which costs the GPU less |
-| `sonar.ui.hud` | Performance HUD | off | the frame rate, the frame's and the GPU's time and the picture's size in a corner while the overlay is closed |
+| `sonar.ui.hud` | Performance HUD | off | the presented and the game's own frame rates, the frame's and the GPU's time and the picture's size in a corner while the overlay is closed |
 | `sonar.ui.toasts` | Notices | on | a brief note at the bottom of the screen saying what a change did |

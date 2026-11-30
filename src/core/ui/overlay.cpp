@@ -263,8 +263,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         setting.type = SL_SETTING_BOOL;
         setting.apply = SL_SETTING_APPLY_FRAME;
         setting.label = "Performance HUD";
-        setting.help = "Shows the frame rate, the frame's and the GPU's time and the picture's size in a corner "
-                       "while the overlay is closed.";
+        setting.help = "Shows the presented and the game's own frame rates, the frame's and the GPU's time and the "
+                       "picture's size in a corner while the overlay is closed.";
         setting.default_int = 0;
         // The HUD's glass is what costs the GPU; drawn flat, with the effects off, it costs far less.
         setting.gpu_cost = SL_SETTING_COST_MODERATE;

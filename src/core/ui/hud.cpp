@@ -82,6 +82,14 @@ void Hud::write(StatsSource& source, sl_window window, char* out, size_t size) {
         put("<div class=\"line\">GPU %.2f ms · %.1f%%</div>", ms(gpu), ms(gpu) / frame_ms * 100.0);
     else
         put("<div class=\"line\">GPU –</div>");
+    // The game's own frames, which the presents interpolate between.
+    if (count) {
+        sl_render_stats stats{};
+        source.render_stats(stats);
+        const double game = game_.sample(stats.frames_submitted, records_[count - 1].present_ns);
+        if (game >= 0.0)
+            put("<div class=\"line\">Game %.0f fps</div>", game);
+    }
 
     sl_target_layout layout{};
     if (source.target_layout(layout) && layout.target_width) {

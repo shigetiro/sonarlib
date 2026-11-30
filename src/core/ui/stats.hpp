@@ -39,4 +39,24 @@ class StatsSource {
 // The live source.
 StatsSource& live_stats();
 
+// The game's frame rate: the frames it submitted (sl_render_stats) over about two seconds of the window's presents.
+// The present rate does not show it while the presents interpolate between the game's frames: a game at 30 frames a
+// second presents at the display's 180. The HUD and the statistics page each take a sample when they write their
+// numbers. Allocates nothing.
+class GameRate {
+  public:
+    // A sample: the frames submitted so far, at the time the window's latest present returned. Returns the frames a
+    // second over the samples kept, or a negative number until two of them are apart in time.
+    double sample(uint64_t submitted, uint64_t at_ns);
+
+  private:
+    static constexpr uint32_t capacity = 8;
+    static constexpr uint64_t span_ns = 2'000'000'000;
+    struct Sample {
+        uint64_t submitted, at_ns;
+    };
+    Sample samples_[capacity] = {};
+    uint32_t count_ = 0;
+};
+
 } // namespace sonar::ui

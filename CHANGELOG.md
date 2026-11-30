@@ -9,6 +9,9 @@ change is listed with what callers have to do.
 
 ### Added
 
+- The game's own frame rate on the performance HUD (`Game 30 fps`, under the presented rate) and on the Statistics
+  page (Game rate): the frames the game submitted over about two seconds of presents. With interpolation on, the
+  presented rate is the display's and says nothing of the game's.
 - `extra_stage_count`, `extra_texgen_count`, `stages`, `stage_count`, `texgens` and `texgen_count`, appended to
   `sl_ninja_ginja_desc`, with `sl_ninja_ginja_stage`, `sl_ninja_ginja_texgen` and `sl_ninja_tev_mode`, and
   `extra_drawn`, appended to `sl_ninja_ginja_result`: under `SL_NINJA_DRAW_EXTRA_STAGES` a Ginja draw adds the game's

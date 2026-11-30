@@ -130,10 +130,36 @@ StatsSource& live_stats() {
     return source;
 }
 
+double GameRate::sample(uint64_t submitted, uint64_t at_ns) {
+    // A source that began again, its clock or its count behind the last sample's, begins the samples again.
+    if (count_ && (at_ns < samples_[count_ - 1].at_ns || submitted < samples_[count_ - 1].submitted))
+        count_ = 0;
+    if (!count_ || at_ns > samples_[count_ - 1].at_ns) {
+        if (count_ == capacity) {
+            for (uint32_t i = 1; i < capacity; ++i)
+                samples_[i - 1] = samples_[i];
+            --count_;
+        }
+        samples_[count_++] = Sample{submitted, at_ns};
+    }
+    if (count_ < 2)
+        return -1.0;
+    // From the oldest sample within the span, or the one before the latest when they are further apart.
+    const Sample& last = samples_[count_ - 1];
+    uint32_t from = count_ - 2;
+    while (from > 0 && last.at_ns - samples_[from - 1].at_ns <= span_ns)
+        --from;
+    const Sample& first = samples_[from];
+    return static_cast<double>(last.submitted - first.submitted) * 1e9 / static_cast<double>(last.at_ns - first.at_ns);
+}
+
 void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* snap_counts) {
     sampled_source_ = &source;
     window_ = window.id != 0;
     frames_ = plot_count_;
+    render_ = sl_render_stats{};
+    source.render_stats(render_);
+    game_rate_ = -1.0;
     if (frames_) {
         uint64_t cpu = 0, interval = 0, wait = 0, worst = 0;
         uint32_t intervals = 0;
@@ -157,9 +183,8 @@ void StatsPage::sample(StatsSource& source, sl_window window, const uint32_t* sn
         alpha_ = static_cast<double>(last.alpha);
         last_index_ = last.index;
         last_interval_ = ms(last.interval_ns);
+        game_rate_ = game_.sample(render_.frames_submitted, last.present_ns);
     }
-    render_ = sl_render_stats{};
-    source.render_stats(render_);
     layout_ = sl_target_layout{};
     layout_valid_ = render_.resolution_target_ns && source.target_layout(layout_);
     snaps_valid_ = snap_counts != nullptr;
@@ -175,8 +200,8 @@ void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const ui
     // The HUD's switch (sonar.ui.hud), the page's first stop.
     section(m, "st-hud", "Performance HUD");
     m.leaf("div", "st-hud-lines", "lines");
-    m.raw("<div class=\"line\">The frame rate, the frame's and the GPU's time and the picture's size, in a corner "
-          "while the overlay is closed.</div>");
+    m.raw("<div class=\"line\">The presented and the game's own frame rates, the frame's and the GPU's time and the "
+          "picture's size, in a corner while the overlay is closed.</div>");
     m.stop("div", "st-hud-btn", hud ? "btn small" : "btn small primary", action_stop(StopKind::button, "hud", nullptr));
     m.text(hud ? "Hide the HUD" : "Show the HUD");
     m.close();
@@ -204,6 +229,11 @@ void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const ui
         m.leaf("div", "st-tiles", "tiles");
         std::snprintf(value, sizeof value, "%.1f", rate_);
         tile(m, value, "fps", "Present rate");
+        // The game's own frames, which the presents interpolate between.
+        if (game_rate_ >= 0.0) {
+            std::snprintf(value, sizeof value, "%.1f", game_rate_);
+            tile(m, value, "fps", "Game rate");
+        }
         std::snprintf(value, sizeof value, "%.2f", interval_);
         tile(m, value, "ms", "Present interval");
         std::snprintf(value, sizeof value, "%.2f", worst_interval_);

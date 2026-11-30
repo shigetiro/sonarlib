@@ -281,6 +281,8 @@ class StatsPage {
     uint32_t frames_ = 0; // records in the sample
     double rate_ = 0, interval_ = 0, worst_interval_ = 0, cpu_ = 0, gpu_ = 0, wait_ = 0, alpha_ = 0, last_interval_ = 0;
     uint64_t last_index_ = 0;
+    GameRate game_;
+    double game_rate_ = -1.0; // the game's frames a second; negative while not known
     sl_render_stats render_{};
     bool layout_valid_ = false;
     sl_target_layout layout_{};

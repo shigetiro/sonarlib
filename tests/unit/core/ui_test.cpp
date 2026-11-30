@@ -294,7 +294,9 @@ std::string nav(sl_ui_page page) { return "nav-" + std::to_string(page.id); }
 // A statistics source with fixed data, counting its calls.
 class StubStats final : public sonar::ui::StatsSource {
   public:
-    uint64_t gpu_ns = 0; // each record's
+    uint64_t gpu_ns = 0;     // each record's
+    uint64_t present_ns = 0; // each record's: the presents' clock
+    uint64_t submitted = 42; // the frames the game submitted
     uint32_t frame_records(sl_window, sl_window_frame_record* out, uint32_t capacity) override {
         ++frame_calls;
         const uint32_t count = capacity < 3 ? capacity : 3;
@@ -306,13 +308,14 @@ class StubStats final : public sonar::ui::StatsSource {
             out[i].wait_ns = 1'000'000;
             out[i].alpha = 0.5f;
             out[i].gpu_ns = gpu_ns;
+            out[i].present_ns = present_ns;
         }
         return count;
     }
     void render_stats(sl_render_stats& out) override {
         ++render_calls;
         out = sl_render_stats{};
-        out.frames_submitted = 42;
+        out.frames_submitted = submitted;
         out.meshes = 7;
         out.resolution_target_ns = 16'666'666;
         out.gpu_present_ns = 12'000'000;
@@ -879,6 +882,18 @@ TEST_CASE("the statistics page reads its source") {
     CHECK_EQ(stats.frame_calls, records + 5);
     library.frame(15);
     CHECK(stats.render_calls > sampled);
+
+    // The game's rate, from the frames submitted between two samples: 15 in half a second of the presents' clock,
+    // whatever the present rate.
+    CHECK(Library::text("st-tiles").find("Game rate") == std::string::npos); // its clock has not moved
+    stats.present_ns = 500'000'000;
+    stats.submitted = 57;
+    library.frame(16);
+    CHECK(Library::text("st-tiles").find("60.0fpsPresent rate30.0fpsGame rate") != std::string::npos);
+    // A game that stopped submitting shows 0, not its last rate.
+    stats.present_ns = 3'500'000'000;
+    library.frame(16);
+    CHECK(Library::text("st-tiles").find("0.0fpsGame rate") != std::string::npos);
 
     // The live source, with no window, renderer or heaps, draws too.
     REQUIRE(sonar::ui_set_stats_source(nullptr));
@@ -3296,6 +3311,14 @@ TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn 
     stats.gpu_ns = 810'000;
     library.frame(6, 0.1f);
     CHECK(Library::text("hud").find("GPU 0.81 ms · 4.9%") != std::string::npos);
+    // The game's own rate, from the frames submitted between two writes: 15 in half a second of the presents' clock,
+    // at 60 presents a second.
+    CHECK(Library::text("hud").find("Game") == std::string::npos); // its clock has not moved
+    stats.present_ns = 500'000'000;
+    stats.submitted = 57;
+    library.frame(6, 0.1f);
+    CHECK(Library::text("hud").find("60 fps · 16.67 ms") != std::string::npos);
+    CHECK(Library::text("hud").find("Game 30 fps") != std::string::npos);
 
     // The effects off: no blur.
     set_now("sonar.ui.effects", false);

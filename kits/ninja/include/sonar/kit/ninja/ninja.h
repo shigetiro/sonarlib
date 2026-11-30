@@ -635,6 +635,48 @@ typedef struct sl_ninja_draw_state {
     uint8_t reserved1[2];    /**< 0 */
 } sl_ninja_draw_state;
 
+/** sl_ninja_uv_offset.flags: the write also cleared the clamp of the texture chunks it met, as scroll_chunk_plist_uvs
+    does: every strip whose texture one of them set repeats where it clamped, or mirrors where the chunk also has the
+    flip bit. A chunk draw's alone: a Ginja draw ignores it, since a Ginja write of wraps is a
+    sl_ninja_texture_write. */
+#define SL_NINJA_UV_UNCLAMP 0x1u
+/** sl_ninja_uv_offset.flags: this tick's change is a jump, not a scroll, and is shown unblended (SL_XFORM_SNAP). A
+    sum that wraps around needs none where the texture repeats or mirrors: the move is a texture matrix's
+    translation, which core blends the short way (sl_draw_desc.texture_xforms). */
+#define SL_NINJA_UV_SNAP 0x2u
+
+/** A move of a model's texture coordinates, given to a draw in place of the game's write to the model's data: the
+    game's function that adds a step to stored coordinates (scroll_chunk_plist_uvs, scroll_ginja_mesh_uvs) becomes a
+    sum the port keeps, and the draw moves the sections the write reaches through their texture transforms. The model
+    is never read again and no byte of it changes.
+
+    s and t are the steps' sum in the stored coordinates' own units, wrapped as the console's 16-bit coordinates wrap
+    (a chunk's 1 / 256 or 1 / 4096 of a texture after its strip type, a Ginja array's 2^-fraction of its vertex
+    format). The console wraps each vertex's own sum; the draw moves every vertex by the wrapped sum of the steps,
+    which is the same picture under a repeating or mirrored wrap wherever 65536 units are an even count of textures,
+    and has no frame in which a triangle spans the wrap.
+
+    One entry stands for the writes of one model: node is any node whose model it is, and every node of the tree that
+    draws the same model (the same address in the source) follows, as on the console, where they share its bytes.
+    Entries of several nodes of one model sum like several of one node, so a port gives one a write.
+
+    A chunk draw moves the strip chunks of types 0x41 and 0x42 without user words that follow a type 8 texture chunk
+    of index texture in the model's polygon list, the strips the console's walk rewrites, whichever node draws them:
+    a list cached by a cache chunk belongs to the model that cached it. Strips drawn with coordinates made from
+    normals are not moved. A write to another chunk than those is not drawn: the console corrupts its words.
+
+    A Ginja draw moves the sections that read their texture coordinates 0 from an array the model lists as
+    coordinates 0 or 1 (attributes 5 and 6), when they are 16-bit pairs read by index, through each generator that
+    reads coordinates 0 through a matrix; it reads no texture. An array two models list follows the writes of both.
+    The console moves a count of 4-byte entries the model states: the draw moves the array as a whole. */
+typedef struct sl_ninja_uv_offset {
+    uint32_t node;   /**< a node whose model the game wrote, in the model's order */
+    int32_t texture; /**< a chunk draw: the texture index the write names, 0 to 0x1FFF; a Ginja draw: ignored */
+    int16_t s;       /**< the s steps' sum */
+    int16_t t;       /**< the t steps' sum */
+    uint32_t flags;  /**< SL_NINJA_UV_* */
+} sl_ninja_uv_offset;
+
 /** One draw of a compiled chunk model. */
 typedef struct sl_ninja_chunk_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_chunk_desc); /**< in C: SL_SIZE(sl_ninja_chunk_desc) */
@@ -691,6 +733,10 @@ typedef struct sl_ninja_chunk_desc {
     /** The keys' weights, each finite; a key past the count weighs 0. NULL only with a count of 0. */
     const float* morph_weights;
     uint32_t morph_weight_count; /**< at most the morph's keys; 0 without a morph */
+    /** The moves of the model's texture coordinates the game's writes would have made, several of one node and
+        texture summed. NULL with a count of 0: none, as a desc of the size before this field. */
+    const sl_ninja_uv_offset* uv_offsets;
+    uint32_t uv_offset_count; /**< entries in uv_offsets */
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -728,7 +774,8 @@ typedef struct sl_ninja_chunk_result {
     lights with a light_count, more than 8 lights, textures NULL with a count, a pass, flags or ginja_flags bit the kit
     does not know, a cull past SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a view with no
     inverse, a morph of another base, morph weights without a morph, NULL with a count, past the morph's keys or not
-    finite; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
+    finite, uv_offsets NULL with a count, or one of a node the model does not have or a flag the kit does not know;
+    SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
     compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's transforms or frame
     meshes; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
@@ -831,6 +878,27 @@ typedef struct sl_ninja_ginja_texgen {
     uint8_t matrix; /**< GX_TEXMTX0 to GX_TEXMTX9: 30 to 57 in steps of 3, or GX_IDENTITY, 60 */
 } sl_ninja_ginja_texgen;
 
+/** sl_ninja_texture_write.flags: the write set the texture index of the record's texture parameters
+    (set_ginja_model_texture_slot). */
+#define SL_NINJA_TEXTURE_WRITE_INDEX 0x1u
+/** sl_ninja_texture_write.flags: the write set both wraps of the record's texture parameters to repeat
+    (scroll_ginja_mesh_uvs with its rewrite). */
+#define SL_NINJA_TEXTURE_WRITE_REPEAT 0x2u
+
+/** A write to the texture parameters of one draw record of a Ginja model, given to a draw in place of the game's
+    write to the model's data: every section whose texture a texture parameter of that record bound, of that record
+    or a later one, draws with the index or the wraps the write set. The compile kept, for each texture map of each
+    record, the record whose parameter bound it, counting a parameter Ginja's cache passes over as equal to the one
+    before it, since the map then holds that parameter's value too. Several writes of one record apply in the desc's
+    order. node is any node whose model the game wrote: every node that draws the same model follows, as with
+    sl_ninja_uv_offset. A record the model does not have, or one without a texture parameter, changes nothing. */
+typedef struct sl_ninja_texture_write {
+    uint32_t node;    /**< a node whose model the game wrote, in the model's order */
+    uint32_t record;  /**< the record: its list (0 primary, 1 secondary) << 16 | its index in the list */
+    uint32_t flags;   /**< SL_NINJA_TEXTURE_WRITE_* */
+    uint32_t texture; /**< with SL_NINJA_TEXTURE_WRITE_INDEX: the index the write set, 0 to 0x1FFF; else 0 */
+} sl_ninja_texture_write;
+
 /** One draw of a compiled Ginja model. */
 typedef struct sl_ninja_ginja_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_ginja_desc); /**< in C: SL_SIZE(sl_ninja_ginja_desc) */
@@ -896,6 +964,14 @@ typedef struct sl_ninja_ginja_desc {
         are: one given none is GXInit's, GX_TG_MTX2x4 of its own coordinates through GX_IDENTITY. NULL: none. */
     const sl_ninja_ginja_texgen* texgens;
     uint32_t texgen_count; /**< entries in texgens, at most 8 */
+    /** The moves of the model's texture coordinates the game's writes would have made, as
+        sl_ninja_chunk_desc.uv_offsets; several of one node sum. NULL with a count of 0: none, as a desc of the size
+        before this field. */
+    const sl_ninja_uv_offset* uv_offsets;
+    uint32_t uv_offset_count; /**< entries in uv_offsets */
+    /** The game's writes to records' texture parameters. NULL with a count of 0: none. */
+    const sl_ninja_texture_write* texture_writes;
+    uint32_t texture_write_count; /**< entries in texture_writes */
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */
@@ -967,7 +1043,9 @@ typedef struct sl_ninja_ginja_result {
     a view with no inverse, an extra_stage_count past 15 or extra_texgen_count past 8, NULL stages or texgens with a
     count, more than 16 stages or 8 generators, a stage or generator given twice, or one with a value past its GX
     argument's (a generator GXSetTexCoordGen would misread: a coordinate past 7, a matrix that is not one of GX's ten
-    or GX_IDENTITY, a source its function does not read, an emboss of a later coordinate);
+    or GX_IDENTITY, a source its function does not read, an emboss of a later coordinate), uv_offsets or
+    texture_writes NULL with a count, or one of a node the model does not have, a flag the kit does not know, a list
+    past the secondary, or a texture past 0x1FFF or given without SL_NINJA_TEXTURE_WRITE_INDEX;
     SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model,
     as when it was compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's
     transforms; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */

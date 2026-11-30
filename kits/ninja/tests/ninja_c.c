@@ -21,6 +21,9 @@ int sl_test_ninja_c(void) {
     const sl_ninja_model_node* nodes = NULL;
     const uint32_t* textures = NULL;
     static const uint32_t drawn[1] = {1};
+    static const sl_ninja_uv_offset uv_offsets[1] = {{0, 0, 64, -32, SL_NINJA_UV_UNCLAMP | SL_NINJA_UV_SNAP}};
+    static const sl_ninja_texture_write texture_writes[1] = {
+        {0, 1u << 16, SL_NINJA_TEXTURE_WRITE_INDEX | SL_NINJA_TEXTURE_WRITE_REPEAT, 1}};
     sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc),
                                 .matrices = &m,
                                 .matrix_count = 1,
@@ -29,7 +32,9 @@ int sl_test_ninja_c(void) {
                                 .draw_flags = SL_DRAW_CASTS_SHADOWS,
                                 .morph = NULL,
                                 .morph_weights = NULL,
-                                .morph_weight_count = 0};
+                                .morph_weight_count = 0,
+                                .uv_offsets = uv_offsets,
+                                .uv_offset_count = 1};
     sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
     sl_view view = {0};
     sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc),
@@ -37,7 +42,11 @@ int sl_test_ninja_c(void) {
                                  .matrix_count = 1,
                                  .drawn_nodes = drawn,
                                  .cls = SL_DRAW_CLASS_WORLD,
-                                 .draw_flags = SL_DRAW_STATIC};
+                                 .draw_flags = SL_DRAW_STATIC,
+                                 .uv_offsets = uv_offsets,
+                                 .uv_offset_count = 1,
+                                 .texture_writes = texture_writes,
+                                 .texture_write_count = 1};
     sl_ninja_ginja_result ginja_result = {SL_SIZE(sl_ninja_ginja_result)};
     unsigned char list[6] = {0x00, 0x08, 0x12, 0x34, 0x00, 0xFF}; /* a texture chunk, the end */
     size_t list_bytes = 0;

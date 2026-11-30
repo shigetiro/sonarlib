@@ -117,11 +117,11 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x4C,
         0x4E,
         0x4D,
-        0x03,
+        0x04,
         0x00,
         0x00,
         0x00,
-        0x2C,
+        0x30,
         0x01,
         0x00,
         0x00,
@@ -402,6 +402,10 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0xFF,
         0xFF,
         0xFF,
+        0xFF,
+        0xFF,
+        0xFF,
+        0xFF,
         // 0 sections
         0x00,
         0x00,
@@ -456,10 +460,10 @@ TEST_CASE("kit ninja: the store writes the square and the tree as bytes of these
         uint64_t hash;
     };
     // A change to any of these is a change to the format or to the compile: bump compile_version (compile.hpp).
-    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 868, 0xf9e0810100622e0eull}};
-    static const Expect tree[] = {{"tree", 0, 764, 0xebc8d862aeaf9279ull},
-                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 764, 0xedeacdb869a2352aull},
-                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1332, 0x4f9707f473322aa9ull}};
+    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 880, 0x2ebfc55e444a1b61ull}};
+    static const Expect tree[] = {{"tree", 0, 776, 0x9b16eca083499ae5ull},
+                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 776, 0xc52f30c54466ae86ull},
+                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1352, 0x9c26f7e30308f85eull}};
     const auto check = [](const Expect& e, const sl_ninja_model* model) {
         const std::vector<uint8_t> bytes = bytes_of(model);
         const bool same = bytes.size() == e.size && fnv(bytes) == e.hash;

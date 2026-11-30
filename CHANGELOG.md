@@ -37,6 +37,16 @@ change is listed with what callers have to do.
   object it does reach is still refused, by the object's type. `SL_SCHEMA_WALK_GAP_EXTENT`, appended to
   `sl_schema_walk_result`: such a walk refuses an `[extent]` count, whose end would be the next reached object. A
   region `sl_schema_walk` lays out has no gap and gives the same copy. Tested on hand-built regions.
+- `uv_offsets` and `uv_offset_count`, appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`, with
+  `sl_ninja_uv_offset`, `SL_NINJA_UV_UNCLAMP` and `SL_NINJA_UV_SNAP`, and `texture_writes` and `texture_write_count`,
+  appended to `sl_ninja_ginja_desc`, with `sl_ninja_texture_write`, `SL_NINJA_TEXTURE_WRITE_INDEX` and
+  `SL_NINJA_TEXTURE_WRITE_REPEAT`, in `sonar/kit/ninja/ninja.h`: a game's writes into a model's data (a texture
+  scrolled by a step added to the stored coordinates, as `scroll_chunk_plist_uvs` and `scroll_ginja_mesh_uvs` do, or
+  a Ginja record's texture index or wraps set in its parameters) are given to the draw as values in place of the
+  write, so a compiled model is never read again and never changes. A scroll is a texture transform core blends
+  between ticks. A desc of the size before the fields, or one that gives none, draws as before. The compile's version
+  (`sl_ninja_compile_version`) is 4: a model written by an older kit is refused by `sl_ninja_model_read`, and an
+  importer compiles it again.
 - `card_store`, appended to `sl_dolphin_sdk_desc`: the save store `CARDInit`'s card kit keeps the cards in, for a
   port whose run is not on the player's saves, as a test's or a replay's. Zero opens `user:saves` as before.
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a

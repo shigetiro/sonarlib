@@ -23,17 +23,17 @@
 namespace sonar::ninja {
 namespace {
 
-constexpr size_t model_size = 0x14;            // GinjaModel
-constexpr size_t array_size = 0x10;            // GinjaVertexArray
-constexpr size_t record_size = 0x10;           // GinjaDrawRecord
-constexpr size_t parameter_size = 8;           // GinjaParameter
-constexpr uint32_t array_limit = 256;          // vertex arrays in one model's list
-constexpr uint32_t parameter_limit = 0x10000;  // parameters in one record
-constexpr uint32_t list_size_limit = 1u << 24; // a display list's bytes
-constexpr uint32_t kinds = 11;                 // ginja_parameter_handlers
-constexpr uint32_t scratch_small = 4096;       // vertices one draw command decodes into, at first
-constexpr uint32_t scratch_large = 0x10000;    // and after SL_GX_DL_TOO_MANY_VERTICES
-constexpr uint32_t va_pos = 9, va_tex7 = 20;   // GX's attribute numbers
+constexpr size_t model_size = 0x14;                        // GinjaModel
+constexpr size_t array_size = 0x10;                        // GinjaVertexArray
+constexpr size_t record_size = 0x10;                       // GinjaDrawRecord
+constexpr size_t parameter_size = 8;                       // GinjaParameter
+constexpr uint32_t array_limit = 256;                      // vertex arrays in one model's list
+constexpr uint32_t parameter_limit = 0x10000;              // parameters in one record
+constexpr uint32_t list_size_limit = 1u << 24;             // a display list's bytes
+constexpr uint32_t kinds = 11;                             // ginja_parameter_handlers
+constexpr uint32_t scratch_small = 4096;                   // vertices one draw command decodes into, at first
+constexpr uint32_t scratch_large = 0x10000;                // and after SL_GX_DL_TOO_MANY_VERTICES
+constexpr uint32_t va_pos = 9, va_tex0 = 13, va_tex7 = 20; // GX's attribute numbers
 constexpr uint32_t pos_bit = 1u << 9, clr0_bit = 1u << 11, clr1_bit = 1u << 12, tex0_bit = 1u << 13;
 constexpr uint32_t matrix_index_bits = 0x1FF;    // sl_gx_draw.attributes: PNMTXIDX, TEX0MTXIDX to TEX7MTXIDX
 constexpr uint32_t tex1_to_7_bits = 0x7Fu << 14; // and TEX1 to TEX7
@@ -284,6 +284,7 @@ struct Record {
 struct Parsed {
     bool readable = false;
     bool vertices = false; // the model's array pointer is not 0
+    uint32_t node = 0;     // the first node that draws it: a write to the model is kept under it
     uint32_t first_array = 0, array_count = 0;
     uint32_t first_record[2] = {}, record_count[2] = {};
 };
@@ -318,6 +319,8 @@ struct RunState {
     uint32_t dirty[kinds] = {};
     Snapshot snapshot;
     VertexState vertex;
+    // The record whose parameters apply: the first node that draws its model, and its list << 16 | index.
+    uint32_t node = 0, record = 0;
 
     RunState() {
         for (uint32_t& d : dirty)
@@ -373,6 +376,7 @@ class GinjaCompiler {
     Vector<Record> records_;
 
     HashMap<Snapshot, uint32_t> snapshot_at_;
+    HashMap<uint32_t, uint32_t> uv_array_at_; // an array's address to its Visit::uv_array
     HashMap<DecodeKey, uint32_t> decoded_at_;
     Vector<Decoded> decoded_;
     Vector<Piece> pieces_;
@@ -403,6 +407,17 @@ sl_result GinjaCompiler::run(uint32_t address) {
     for (const GinjaRun run : {GinjaRun::both, GinjaRun::secondary, GinjaRun::shadow})
         if (!follow(run))
             return SL_ERROR_OUT_OF_MEMORY;
+    // What a write of a model's texture coordinates steps: the arrays the model lists as coordinates 0 or 1
+    // (ginja_vertex_attributes' 5 and 6), of those a record reads. Kept under the first node that draws the model.
+    for (const Draw& draw : draws_) {
+        const Parsed& p = parsed_[draw.parsed];
+        for (uint32_t i = 0; p.node == draw.node && p.readable && p.vertices && i < p.array_count; ++i) {
+            const Array& a = arrays_[p.first_array + i];
+            const uint32_t* id = a.attribute == 5 || a.attribute == 6 ? uv_array_at_.find(a.data) : nullptr;
+            if (id && !g_.node_uvs.push_back(NodeUv{draw.node, *id}))
+                return SL_ERROR_OUT_OF_MEMORY;
+        }
+    }
     if (!sort_sections() || !build() || failed_)
         return SL_ERROR_OUT_OF_MEMORY;
     m_.counts.nodes = static_cast<uint32_t>(m_.nodes.size());
@@ -416,6 +431,7 @@ bool GinjaCompiler::parse(uint32_t node, uint32_t address) {
         return fail();
     if (at.inserted) {
         Parsed p;
+        p.node = node;
         if (const uint8_t* b = read_.bytes(address, model_size)) {
             p.readable = true;
             const uint32_t vertices = read_.pointer(b);
@@ -507,9 +523,14 @@ void GinjaCompiler::apply(RunState& s, const Param& p, bool count) {
     const uint32_t changed = (v ^ s.params[k]) | s.dirty[k];
     s.params[k] = v;
     s.dirty[k] = 0;
+    Snapshot& n = s.snapshot;
+    if (k == 8) { // the map holds this parameter's word, whether its handler ran or the cache passed over it
+        const uint32_t map = (v >> 13) & 3;
+        n.map_node[map] = s.node;
+        n.map_record[map] = s.record;
+    }
     if (changed == 0)
         return;
-    Snapshot& n = s.snapshot;
     switch (k) {
     case 0: { // ginja_set_vertex_format
         const uint32_t attribute = (v >> 16) & 0xFF, cnt = (v >> 12) & 0xF, type = (v >> 8) & 0xF;
@@ -628,8 +649,28 @@ bool GinjaCompiler::record(RunState& s, GinjaRun run, const Draw& draw, uint32_t
     const bool count = run == GinjaRun::both;
     const Parsed& p = parsed_[draw.parsed];
     const Record r = records_[p.first_record[list] + index];
+    s.node = p.node;
+    s.record = list << 16 | index;
     for (uint32_t k = 0; k < r.param_count; ++k)
         apply(s, params_[r.first_param + k], count);
+
+    // The coordinates 0 a write would step: 16-bit pairs (GX_TEX_ST of GX_U16 or GX_S16) read by index.
+    uint32_t uv_array = none;
+    uint8_t uv_frac = uv_fixed;
+    {
+        const sl_gx_vertex_state& gx = s.vertex.gx;
+        const uint32_t vat = gx.vat_a[0], type = (vat >> 22) & 7;
+        if (ready(s.vertex) && descriptor_type(gx, va_tex0) >= 2 && ((vat >> 21) & 1) != 0 &&
+            (type == 2 || type == 3)) {
+            const auto at = uv_array_at_.try_emplace(gx.array_base[va_tex0 - va_pos], g_.uv_arrays);
+            if (!at.value)
+                return fail();
+            if (at.inserted)
+                ++g_.uv_arrays;
+            uv_array = *at.value;
+            uv_frac = static_cast<uint8_t>((vat >> 25) & 0x1F);
+        }
+    }
 
     const auto snap = snapshot_at_.try_emplace(s.snapshot, static_cast<uint32_t>(g_.snapshots.size()));
     if (!snap.value)
@@ -663,6 +704,10 @@ bool GinjaCompiler::record(RunState& s, GinjaRun run, const Draw& draw, uint32_t
     visit.first = static_cast<uint32_t>(g_.visit_sections.size());
     visit.count = d.piece_count;
     visit.list = static_cast<uint8_t>(list);
+    if (d.piece_count != 0) {
+        visit.uv_array = uv_array;
+        visit.uv_frac = uv_frac;
+    }
     for (uint32_t i = 0; i < d.piece_count; ++i) {
         const Piece& piece = pieces_[d.first_piece + i];
         SectionKey key;

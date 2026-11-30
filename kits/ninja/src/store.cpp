@@ -26,10 +26,11 @@ namespace {
 constexpr uint32_t magic = 0x4D4E4C53u; // "SLNM", as its bytes are read little-endian
 constexpr uint32_t count_words = 25;    // sl_ninja_model_counts after struct_size
 constexpr uint32_t kind_chunk = 0, kind_ginja = 1;
-constexpr uint32_t node_bytes = 72, term_bytes = 40, value_bytes = 16, strip_bytes = 36, section_bytes = 56,
-                   vertex_bytes = 24, part_bytes = 32, snapshot_bytes = 136, visit_bytes = 20, ginja_section_bytes = 20;
+constexpr uint32_t node_bytes = 72, term_bytes = 40, value_bytes = 16, strip_bytes = 40, section_bytes = 60,
+                   vertex_bytes = 24, part_bytes = 32, snapshot_bytes = 168, visit_bytes = 24, ginja_section_bytes = 20,
+                   node_uv_bytes = 8;
 constexpr uint32_t texture_limit = 0x1FFF;   // a texture chunk's index
-constexpr uint32_t strip_bits = 0x3FF;       // strip_* bits
+constexpr uint32_t strip_bits = 0x1FFF;      // strip_* bits
 constexpr uint32_t blend_bits = 0x3F00;      // a strip header's blend bits
 constexpr uint32_t path_count = 6;           // Path's values
 constexpr uint32_t snapshot_set_bits = 0xF;  // snapshot_*
@@ -248,6 +249,7 @@ void put(Out& o, const Strip& s) {
     o.u32(s.first_run);
     o.u32(s.run_count);
     o.i32(s.section);
+    o.u32(s.texture_node);
 }
 // Its fields as a compile makes them; the node and section are checked against the model.
 void get(In& in, Strip& s, uint32_t& bad) {
@@ -265,6 +267,7 @@ void get(In& in, Strip& s, uint32_t& bad) {
     s.first_run = in.u32();
     s.run_count = in.u32();
     s.section = in.i32();
+    s.texture_node = in.u32();
     bad |= path >= path_count || s.wrap_s > 2 || s.wrap_t > 2 || pad != 0 || (s.blend & ~blend_bits) != 0 ||
            s.texture < -1 || s.texture > static_cast<int32_t>(texture_limit) || (s.bits & ~strip_bits) != 0;
 }
@@ -281,7 +284,7 @@ void put(Out& o, const Section& s) {
     o.i32(s.texture);
     o.u32(s.bits);
     for (uint32_t v : {s.first_strip, s.strip_count, s.first_vertex, s.vertex_count, s.first_index, s.index_count,
-                       s.first_joint, s.joint_count})
+                       s.first_joint, s.joint_count, s.texture_node})
         o.u32(v);
 }
 void get(In& in, Section& s, uint32_t& bad) {
@@ -297,7 +300,7 @@ void get(In& in, Section& s, uint32_t& bad) {
     s.texture = in.i32();
     s.bits = in.u32();
     for (uint32_t* v : {&s.first_strip, &s.strip_count, &s.first_vertex, &s.vertex_count, &s.first_index,
-                        &s.index_count, &s.first_joint, &s.joint_count})
+                        &s.index_count, &s.first_joint, &s.joint_count, &s.texture_node})
         *v = in.u32();
     bad |= path >= static_cast<uint32_t>(Path::ignored) || s.wrap_s > 2 || s.wrap_t > 2 || pad != 0 ||
            (s.blend & ~blend_bits) != 0 || s.texture < -1 || s.texture > static_cast<int32_t>(texture_limit) ||
@@ -342,6 +345,10 @@ void put(Out& o, const Snapshot& s) {
         o.u32(v);
     for (uint32_t v : s.maps)
         o.u32(v);
+    for (uint32_t v : s.map_node)
+        o.u32(v);
+    for (uint32_t v : s.map_record)
+        o.u32(v);
     o.u16(s.stage_set);
     o.u8(s.texgen_set);
     o.u8(s.map_set);
@@ -358,6 +365,10 @@ void get(In& in, Snapshot& s, uint32_t& bad) {
     for (uint32_t& v : s.texgens)
         v = in.u32();
     for (uint32_t& v : s.maps)
+        v = in.u32();
+    for (uint32_t& v : s.map_node)
+        v = in.u32();
+    for (uint32_t& v : s.map_record)
         v = in.u32();
     s.stage_set = static_cast<uint16_t>(in.u16());
     s.texgen_set = static_cast<uint8_t>(in.u8());
@@ -387,9 +398,9 @@ void get(In& in, Snapshot& s, uint32_t& bad) {
     for (uint32_t n = 0; n < 4; ++n) {
         const uint32_t w = s.maps[n];
         if (!(s.map_set & (1u << n)))
-            bad |= w != 0;
+            bad |= w != 0 || s.map_node[n] != 0 || s.map_record[n] != 0;
         else
-            bad |= ((w >> 13) & 3) != n;
+            bad |= ((w >> 13) & 3) != n || (s.map_record[n] >> 16) > 1;
     }
 }
 
@@ -397,14 +408,23 @@ void put(Out& o, const Visit& v) {
     for (uint32_t x : {v.node, v.snapshot, v.first, v.count})
         o.u32(x);
     o.u8(v.list);
-    o.bytes(v.reserved, 3);
+    o.u8(v.uv_frac);
+    o.bytes(v.reserved, 2);
+    o.u32(v.uv_array);
+}
+void put(Out& o, const NodeUv& n) {
+    o.u32(n.node);
+    o.u32(n.array);
 }
 void get(In& in, Visit& v, uint32_t& bad) {
     for (uint32_t* x : {&v.node, &v.snapshot, &v.first, &v.count})
         *x = in.u32();
     v.list = static_cast<uint8_t>(in.u8());
-    in.bytes(v.reserved, 3);
-    bad |= v.list > 1 || v.reserved[0] != 0 || v.reserved[1] != 0 || v.reserved[2] != 0;
+    v.uv_frac = static_cast<uint8_t>(in.u8());
+    in.bytes(v.reserved, 2);
+    v.uv_array = in.u32();
+    bad |= v.list > 1 || v.reserved[0] != 0 || v.reserved[1] != 0 ||
+           (v.uv_array == none ? v.uv_frac != uv_fixed : v.uv_frac > 31);
 }
 
 void put(Out& o, const GinjaSection& s) {
@@ -520,6 +540,8 @@ void put_model(Out& o, const sl_ninja_model& m, uint32_t size) {
         for (uint32_t s : g->visit_sections)
             o.u32(s);
         put_list(o, g->sections);
+        put_list(o, g->node_uvs);
+        o.u32(g->uv_arrays);
         for (uint32_t l = 0; l < ginja_layouts; ++l)
             put_layout(o, l, g->layout_vertices[l], g->layout_indices[l]);
         return;
@@ -596,15 +618,17 @@ bool check_chunk(const sl_ninja_model& m) {
     const auto strips = static_cast<uint32_t>(m.strips.size());
     const auto sections = static_cast<uint32_t>(m.sections.size());
     for (const Strip& s : m.strips)
-        if (s.node >= nodes || s.section < -1 || s.section >= static_cast<int32_t>(sections))
+        if (s.node >= nodes || s.section < -1 || s.section >= static_cast<int32_t>(sections) ||
+            (s.texture_node != none && s.texture_node >= nodes))
             return false;
-    if (m.end.node >= nodes || m.end.section != -1)
+    if (m.end.node >= nodes || m.end.section != -1 || (m.end.texture_node != none && m.end.texture_node >= nodes))
         return false;
     uint64_t next_strip = 0, vertex = 0, index = 0, joint = 0, part = 0;
     uint32_t triangles = 0, cpu = 0, termed = 0;
     for (uint32_t k = 0; k < sections; ++k) {
         const Section& s = m.sections[k];
         if (s.node >= nodes || s.first_strip < next_strip ||
+            (static_cast<uint64_t>(s.first_strip) < strips && s.texture_node != m.strips[s.first_strip].texture_node) ||
             static_cast<uint64_t>(s.first_strip) + s.strip_count > strips || s.first_vertex != vertex ||
             s.first_index != index || s.first_joint != joint)
             return false;
@@ -672,8 +696,17 @@ bool check_ginja(const sl_ninja_model& m) {
     for (const Vector<Visit>& visits : g.visits)
         for (const Visit& v : visits)
             if (v.node >= nodes || v.snapshot >= g.snapshots.size() ||
-                static_cast<uint64_t>(v.first) + v.count > g.visit_sections.size())
+                static_cast<uint64_t>(v.first) + v.count > g.visit_sections.size() ||
+                (v.uv_array != none && v.uv_array >= g.uv_arrays))
                 return false;
+    for (const Snapshot& s : g.snapshots)
+        for (uint32_t n = 0; n < 4; ++n)
+            if ((s.map_set & (1u << n)) && s.map_node[n] >= nodes)
+                return false;
+    for (size_t i = 0; i < g.node_uvs.size(); ++i)
+        if (g.node_uvs[i].node >= nodes || g.node_uvs[i].array >= g.uv_arrays ||
+            (i > 0 && g.node_uvs[i].node < g.node_uvs[i - 1].node))
+            return false;
     for (uint32_t s : g.visit_sections)
         if (s >= sections)
             return false;
@@ -721,6 +754,11 @@ bool read_body(In& in, sl_ninja_model& m) {
             in.list(visits, visit_bytes, [&](Visit& v) { get(in, v, bad); });
         read_words(in, g->visit_sections);
         in.list(g->sections, ginja_section_bytes, [&](GinjaSection& s) { get(in, s, bad); });
+        in.list(g->node_uvs, node_uv_bytes, [&](NodeUv& n) {
+            n.node = in.u32();
+            n.array = in.u32();
+        });
+        g->uv_arrays = in.u32();
         for (uint32_t l = 0; l < ginja_layouts && in.ok(); ++l) {
             const uint32_t stride = ginja_stride(l);
             uint32_t vertices = 0, indices = 0;

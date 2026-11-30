@@ -23,6 +23,7 @@ constexpr uint32_t known_flags = SL_NINJA_DRAW_ALPHA | SL_NINJA_DRAW_MATERIAL_CO
                                  SL_NINJA_DRAW_BLEND_DEPTH;
 constexpr uint32_t known_lists = SL_NINJA_LISTS_PRIMARY | SL_NINJA_LISTS_SECONDARY;
 constexpr uint32_t known_ginja_flags = SL_NINJA_GINJA_SHADOW | SL_NINJA_GINJA_QUEUED;
+constexpr uint32_t known_write_flags = SL_NINJA_TEXTURE_WRITE_INDEX | SL_NINJA_TEXTURE_WRITE_REPEAT;
 constexpr uint32_t texture_matrices = 10; // GX_TEXMTX0 to GX_TEXMTX9, which a generator's table names
 constexpr uint32_t environment_matrix = 4;
 
@@ -115,8 +116,24 @@ struct Cache {
     bool valid = false;       // blend_valid: a blend, texture or counts parameter ran in the draw
 };
 
+// The kind 8 word texture map `map` holds at snapshot n, after the desc's writes to the record whose parameter it is:
+// set_ginja_model_texture_slot's index, set_ginja_texture_wrap_repeat's wraps (GX_REPEAT in s and in t).
+uint32_t map_word(const Snapshot& n, uint32_t map, const sl_ninja_ginja_desc& d, const uint32_t* written) {
+    uint32_t w = n.maps[map];
+    for (uint32_t i = 0; i < d.texture_write_count; ++i) {
+        const sl_ninja_texture_write& t = d.texture_writes[i];
+        if (written[i] != n.map_node[map] || t.record != n.map_record[map])
+            continue;
+        if (t.flags & SL_NINJA_TEXTURE_WRITE_INDEX)
+            w = (w & ~0x1FFFu) | t.texture;
+        if (t.flags & SL_NINJA_TEXTURE_WRITE_REPEAT)
+            w = (w & ~0xF0000u) | 0x50000u;
+    }
+    return w;
+}
+
 // The cache after snapshot n's parameters, or desc.start's where no parameter of a kind ran.
-Cache cache_of(const Snapshot* n, const sl_ninja_ginja_desc& d, bool shadow) {
+Cache cache_of(const Snapshot* n, const sl_ninja_ginja_desc& d, const uint32_t* written, bool shadow) {
     const sl_ninja_ginja_state& s = d.start;
     const uint8_t set = n ? n->set : 0;
     Cache c;
@@ -128,10 +145,12 @@ Cache cache_of(const Snapshot* n, const sl_ninja_ginja_desc& d, bool shadow) {
     else
         c.blend = n->blend & 0xFFFFu;
     if (set & snapshot_texture) {
-        c.texture = static_cast<int32_t>(n->texture & 0x1FFF);
+        // The cache's word is its map's: the last texture parameter the run met, as the game wrote it.
         c.map = static_cast<uint8_t>((n->texture >> 13) & 3);
-        c.wrap_s = static_cast<uint8_t>((n->texture >> 18) & 3);
-        c.wrap_t = static_cast<uint8_t>((n->texture >> 16) & 3);
+        const uint32_t w = n->map_set & (1u << c.map) ? map_word(*n, c.map, d, written) : n->texture;
+        c.texture = static_cast<int32_t>(w & 0x1FFF);
+        c.wrap_s = static_cast<uint8_t>((w >> 18) & 3);
+        c.wrap_t = static_cast<uint8_t>((w >> 16) & 3);
     } else {
         c.texture = s.texture;
         c.map = s.texture_map;
@@ -303,6 +322,20 @@ bool valid_start(const sl_ninja_ginja_state& s) {
            s.alpha_compare[0] <= 7 && s.alpha_compare[1] <= 7 && s.alpha_op <= 3;
 }
 
+// A desc's texture writes: NULL only with none, each of a node of the model, a list Ginja has and an index a texture
+// parameter holds.
+bool valid_writes(const sl_ninja_texture_write* writes, uint32_t count, size_t nodes) {
+    if (!writes)
+        return count == 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sl_ninja_texture_write& w = writes[i];
+        if (w.node >= nodes || (w.record >> 16) > 1 || (w.flags & ~known_write_flags) != 0 || w.texture > 0x1FFF ||
+            (!(w.flags & SL_NINJA_TEXTURE_WRITE_INDEX) && w.texture != 0))
+            return false;
+    }
+    return true;
+}
+
 bool valid_ginja(const sl_ninja_model& model, const sl_ninja_ginja_desc& d) {
     const uint32_t fog_function = d.fog & 7u;
     return d.matrices && d.matrix_count == model.nodes.size() && d.texture_matrix_count <= texture_matrices &&
@@ -310,7 +343,9 @@ bool valid_ginja(const sl_ninja_model& model, const sl_ninja_ginja_desc& d) {
            (d.lights || d.light_count == 0) && d.light_count <= SL_COMBINER_MAX_LIGHTS && d.cull <= SL_GX_CULL_ALL &&
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
            (d.lists & ~known_lists) == 0 && (d.flags & ~known_flags) == 0 &&
-           (d.ginja_flags & ~known_ginja_flags) == 0 && valid_start(d.start);
+           (d.ginja_flags & ~known_ginja_flags) == 0 && valid_start(d.start) &&
+           valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
+           valid_writes(d.texture_writes, d.texture_write_count, model.nodes.size());
 }
 
 // GX's normal matrix for an eye-space matrix m, as a motion walk loads it, in world space: the view's inverse
@@ -472,7 +507,15 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     sl_ninja_ginja_result out{};
     out.struct_size = sizeof out;
     Gx gx = gx_of(d.start);
-    Cache last = cache_of(nullptr, d, shadow);
+    // The node each write is kept under: the uv offsets', then the texture writes'.
+    if (!draw->written_nodes.resize(size_t{d.uv_offset_count} + d.texture_write_count))
+        return SL_ERROR_OUT_OF_MEMORY;
+    for (uint32_t i = 0; i < d.uv_offset_count; ++i)
+        draw->written_nodes[i] = written_node(*model, d.uv_offsets[i].node);
+    for (uint32_t i = 0; i < d.texture_write_count; ++i)
+        draw->written_nodes[d.uv_offset_count + i] = written_node(*model, d.texture_writes[i].node);
+    const uint32_t* const written = draw->written_nodes.data() + d.uv_offset_count;
+    Cache last = cache_of(nullptr, d, written, shadow);
     const uint8_t cull = core_cull(d.cull);
     const uint8_t fog = shadow ? static_cast<uint8_t>(SL_FOG_NONE) : d.fog;
     const uint32_t both = d.lists == known_lists ? pass_both : 0;
@@ -486,7 +529,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             out.hidden_sections += v.count;
             continue;
         }
-        const Cache c = cache_of(&n, d, shadow);
+        const Cache c = cache_of(&n, d, written, shadow);
         last = c;
         const bool skip = apply_mode(gx, c, d, shadow, (v.list == 0 ? pass_primary : pass_secondary) | both);
         if (v.count == 0)
@@ -581,7 +624,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
                     break;
                 }
                 if (n.map_set & (1u << map)) {
-                    const uint32_t w = n.maps[map];
+                    const uint32_t w = map_word(n, map, d, written);
                     index = static_cast<int32_t>(w & 0x1FFF);
                     wrap_s = static_cast<uint8_t>((w >> 18) & 3);
                     wrap_t = static_cast<uint8_t>((w >> 16) & 3);
@@ -713,6 +756,27 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         draw->node_marks[i] = 0;
     }
 
+    // What the game's writes of texture coordinates move: each array's sum of the steps of the models that list it.
+    const bool moves = d.uv_offset_count != 0 && g.uv_arrays != 0;
+    if (moves) {
+        if (!draw->uv_sums.resize(g.uv_arrays))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (UvSum& sum : draw->uv_sums)
+            sum = UvSum{};
+        for (uint32_t i = 0; i < d.uv_offset_count; ++i) {
+            const sl_ninja_uv_offset& o = d.uv_offsets[i];
+            for (const NodeUv& u : g.node_uvs) {
+                if (u.node != draw->written_nodes[i])
+                    continue;
+                UvSum& sum = draw->uv_sums[u.array];
+                sum.s = wrap16(sum.s, o.s);
+                sum.t = wrap16(sum.t, o.t);
+                sum.moved = true;
+                sum.snap = sum.snap || (o.flags & SL_NINJA_UV_SNAP) != 0;
+            }
+        }
+    }
+
     // The texture matrices and normal matrices the drawn visits read, each set once.
     sl_xform matrices[texture_matrices] = {};
     if (!draw->sections.resize(g.sections.size()))
@@ -734,13 +798,43 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
                 return r;
             marks |= node_normal;
         }
+        UvSum* sum =
+            moves && v.uv_array != none && draw->uv_sums[v.uv_array].moved ? &draw->uv_sums[v.uv_array] : nullptr;
         uint32_t xform_count = 0;
         for (uint32_t t = 0; t < vd.key.texgen_count; ++t) {
             const uint8_t code = vd.matrices[t];
-            if (code == matrix_identity)
+            const uint8_t* gen = vd.key.texgens[t];
+            const bool moved = sum && gen[0] == SL_TEXGEN_MATRIX && gen[1] == SL_TEXGEN_FROM_TEXCOORD0;
+            if (code == matrix_identity && !moved)
                 continue;
             sl_xform x;
-            if (code == matrix_environment) {
+            if (moved) {
+                // The write's steps before the generator's matrix: the coordinates are the compile's, never read
+                // again. A generator through the identity shares its array's transform.
+                const uint32_t flags = SL_XFORM_LERP | (sum->snap ? SL_XFORM_SNAP : 0u);
+                const uint32_t own = 2 * nodes + texture_matrices;
+                sl_mat34 shift = identity;
+                const float unit = 1.0f / static_cast<float>(uint64_t{1} << v.uv_frac);
+                shift.m[0][3] = static_cast<float>(sum->s) * unit;
+                shift.m[1][3] = static_cast<float>(sum->t) * unit;
+                if (code != matrix_identity) {
+                    const sl_mat34 m = multiply(code == matrix_environment ? environment_of(d.matrices[v.node])
+                                                                           : d.texture_matrices[code - 1u],
+                                                shift);
+                    x = sl_xform_set(frame, make_id(d.id, own + g.uv_arrays + vi * SL_COMBINER_MAX_TEXGENS + t), &m,
+                                     flags);
+                } else if (sum->shared.id != 0 && sum->frac == v.uv_frac) {
+                    x = sum->shared;
+                } else if (sum->shared.id == 0) {
+                    x = sum->shared = sl_xform_set(frame, make_id(d.id, own + v.uv_array), &shift, flags);
+                    sum->frac = v.uv_frac;
+                } else { // the array read at another fraction
+                    x = sl_xform_set(frame, make_id(d.id, own + g.uv_arrays + vi * SL_COMBINER_MAX_TEXGENS + t), &shift,
+                                     flags);
+                }
+                if (x.id == 0)
+                    return SL_ERROR_BUSY;
+            } else if (code == matrix_environment) {
                 if (!(marks & node_environment)) {
                     const sl_mat34 m = environment_of(d.matrices[v.node]);
                     draw->environments[v.node] =

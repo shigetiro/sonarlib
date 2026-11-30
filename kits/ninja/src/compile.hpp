@@ -29,7 +29,7 @@ constexpr uint32_t compile_flags = SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MO
 
 // sl_ninja_compile_version: one more whenever a compile of the same tree would make another model (its data, key or
 // counts), or the store (store.cpp) would write other bytes, so that the bytes of an earlier kit are compiled again.
-constexpr uint32_t compile_version = 3; // 3: every vertex the sum of its parts
+constexpr uint32_t compile_version = 4; // 4: what the game's writes of texture coordinates and parameters reach
 
 // How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
 enum class Layout : uint8_t { correct, p, q };
@@ -81,9 +81,22 @@ constexpr uint32_t strip_first = 0x40;         // the tree's first strip: every 
 constexpr uint32_t strip_blend_dirty = 0x80;   // a blend or material chunk came since the last strip
 constexpr uint32_t strip_cpu = 0x100;          // a section bit: summed by the CPU
 constexpr uint32_t strip_no_normal = 0x200;    // a section bit: no normals drawn
+// A strip a draw's uv offset moves (sl_ninja_uv_offset): a type 0x41 or 0x42 chunk without user words right after a
+// type 8 texture chunk, the strips whose s and t a game's scroll steps in the model on the console.
+constexpr uint32_t strip_uv_moves = 0x400;
+// The texture chunk clamps s (t) and has its flip bit: the strip mirrors once an offset clears the clamp.
+constexpr uint32_t strip_mirror_s = 0x800;
+constexpr uint32_t strip_mirror_t = 0x1000;
 // The bits a section's strips share.
 constexpr uint32_t section_state_bits = strip_blend_set | strip_material_set | strip_material_chunk | strip_has_vc |
-                                        strip_lit | strip_material_vtx | strip_cpu | strip_no_normal;
+                                        strip_lit | strip_material_vtx | strip_cpu | strip_no_normal | strip_uv_moves |
+                                        strip_mirror_s | strip_mirror_t;
+
+// A strip chunk's texture coordinate unit: type 0x41's 1 / 256 of a texture, type 0x42's 1 / 4096.
+constexpr float uv_scale(uint16_t wire) { return (wire & 0xFFu) == 0x41 ? 1.0f / 256.0f : 1.0f / 4096.0f; }
+
+// A texture chunk's wrap with its clamp cleared, as scroll_chunk_plist_uvs clears it.
+constexpr uint8_t unclamped(uint8_t wrap, bool mirror) { return wrap != 0 ? wrap : mirror ? uint8_t{2} : uint8_t{1}; }
 
 // A strip whose normals the draw uses: lit, or a texture generated from them.
 constexpr bool needs_normal(Path path, uint32_t bits) {
@@ -113,6 +126,9 @@ struct Strip {
     uint32_t bits = 0;
     uint32_t first_run = 0, run_count = 0;
     int32_t section = -1;
+    // The node whose polygon list holds the texture chunk, the node that cached the list for one a draw chunk runs;
+    // none without a texture chunk. A write to that node's list reaches the strip.
+    uint32_t texture_node = none;
 };
 
 // One part of a vertex's sum, as core's terms take it (sl_mesh_term): its joint's transform of its own position and
@@ -145,6 +161,7 @@ struct Section {
     int32_t texture = -1;
     uint8_t wrap_s = 1, wrap_t = 1;
     uint32_t bits = 0;
+    uint32_t texture_node = none; // as its strips'
     uint32_t first_strip = 0, strip_count = 0;
     uint32_t first_vertex = 0, vertex_count = 0;
     uint32_t first_index = 0, index_count = 0; // indices into the section's own vertices

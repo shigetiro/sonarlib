@@ -54,14 +54,21 @@ struct Snapshot {
     uint32_t stages[16] = {}; // per TEV stage, the last kind 9 word that set it
     uint32_t texgens[8] = {}; // per texture coordinate, the last kind 10 word that set it
     uint32_t maps[4] = {};    // per texture map, the last kind 8 word that bound it
-    uint16_t stage_set = 0;   // bit n: stages[n] was set
-    uint8_t texgen_set = 0;   // bit n: texgens[n] was set
-    uint8_t map_set = 0;      // bit n: maps[n] was set
-    uint8_t set = 0;          // snapshot_*
+    // Per texture map, the record whose kind 8 parameter it holds, the last the run met for the map, one Ginja's cache
+    // passed over as equal too: the first node that draws its model, and its list << 16 | its index in the list. A
+    // write to that record's texture parameters is what the map draws with (sl_ninja_texture_write).
+    uint32_t map_node[4] = {};
+    uint32_t map_record[4] = {};
+    uint16_t stage_set = 0; // bit n: stages[n] was set
+    uint8_t texgen_set = 0; // bit n: texgens[n] was set
+    uint8_t map_set = 0;    // bit n: maps[n] was set
+    uint8_t set = 0;        // snapshot_*
     uint8_t reserved[3] = {};
 
     bool operator==(const Snapshot&) const = default;
 };
+
+constexpr uint8_t uv_fixed = 0xFF;
 
 // A record its run reached, in the run's order.
 struct Visit {
@@ -70,7 +77,19 @@ struct Visit {
     uint32_t first = 0;    // into Ginja::visit_sections: its sections, the core model's
     uint32_t count = 0;
     uint8_t list = 0; // 0 the primary, 1 the secondary
-    uint8_t reserved[3] = {};
+    // What a write of texture coordinates moves (scroll_ginja_mesh_uvs): the fraction bits of the coordinates 0 the
+    // record reads by index as 16-bit pairs, and their array's number among those the model's records so read;
+    // uv_fixed and none for other coordinates, which no write the kit draws reaches.
+    uint8_t uv_frac = uv_fixed;
+    uint8_t reserved[2] = {};
+    uint32_t uv_array = none;
+};
+
+// An array a model lists as texture coordinates 0 or 1, which a write to that model steps: once for each time the
+// model lists it.
+struct NodeUv {
+    uint32_t node = 0;  // the first node that draws the model
+    uint32_t array = 0; // a Visit::uv_array
 };
 
 // A core model section.
@@ -88,6 +107,8 @@ struct Ginja {
     Vector<uint32_t> visit_sections;
     Vector<GinjaSection> sections;
     Vector<uint32_t> node_ids; // node_ids[i] = i: each section's one joint
+    Vector<NodeUv> node_uvs;   // in the nodes' order
+    uint32_t uv_arrays = 0;    // the arrays Visit::uv_array numbers
     // Per layout, empty for one no section draws with: its mesh's vertices as the mesh holds them, ginja_stride bytes
     // each, and its triangles' indices into them.
     Vector<uint8_t> layout_vertices[ginja_layouts];

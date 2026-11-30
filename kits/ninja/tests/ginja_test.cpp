@@ -1244,6 +1244,320 @@ TEST_CASE("kit ninja: the Ginja compile counts what it leaves out and what the c
     CHECK_EQ(f.out.sections, 1u);
 }
 
+namespace {
+
+constexpr uint32_t tex0_s16_8 = 0x51308; // ST of S16, 8 fraction bits
+constexpr uint32_t index8_tex0 = 0x800;  // TEX0 read by an 8-bit index
+
+// A triangle at depth z whose positions are direct and whose coordinates 0 are entries 0, 1 and 2 of their array.
+List indexed_triangle(Image& im, float z) {
+    return display_list(im, [z](Image& i) {
+        i.b.push_back(SL_GX_TRIANGLES);
+        i.u16(3);
+        const float xy[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+        for (uint8_t k = 0; k < 3; ++k) {
+            i.f32(xy[k][0]);
+            i.f32(xy[k][1]);
+            i.f32(z);
+            i.b.push_back(k);
+        }
+    });
+}
+
+// A textured triangle at depth z with direct coordinates, its position's x and y.
+List direct_triangle(Image& im, float z) {
+    return triangles(im, with_texcoord,
+                     {{{0, 0, z}, {}, {}, {0, 0}}, {{1, 0, z}, {}, {}, {1, 0}}, {{0, 1, z}, {}, {}, {0, 1}}});
+}
+
+// The draw whose first vertex is at depth z.
+uint32_t draw_at(const GinjaFrame& f, float z) {
+    for (uint32_t i = 0; i < f.draws(); ++i)
+        if (std::fabs(f.vertex(i).clip[2] - z) < 1e-4f)
+            return i;
+    REQUIRE(false);
+    return 0;
+}
+
+// A 4 x 4 texture beside frames.hpp's 2 x 2, to tell by its size which of them a draw bound.
+class WideTexture {
+  public:
+    WideTexture() {
+        static const uint8_t texels[64] = {};
+        sl_texture_desc desc{};
+        desc.width = 4;
+        desc.height = 4;
+        desc.format = SL_TEXTURE_RGBA8;
+        desc.data = texels;
+        entry.texture = sl_texture_create(&desc);
+        REQUIRE(entry.texture.id != 0);
+        entry.info.format = SL_GX_TF_RGBA8;
+        entry.info.width = 4;
+        entry.info.height = 4;
+    }
+    ~WideTexture() { sl_texture_release(entry.texture); }
+    WideTexture(const WideTexture&) = delete;
+    WideTexture& operator=(const WideTexture&) = delete;
+
+    sl_ninja_draw_texture entry{};
+};
+
+// Offsets and writes no model of one node takes.
+const sl_ninja_uv_offset ginja_uv_of_node_1 = {1, 0, 0, 0, 0};
+const sl_ninja_uv_offset ginja_uv_of_flag_4 = {0, 0, 0, 0, 0x4};
+const sl_ninja_texture_write write_of_node_1 = {1, 0, SL_NINJA_TEXTURE_WRITE_INDEX, 0};
+const sl_ninja_texture_write write_of_list_2 = {0, 2u << 16, SL_NINJA_TEXTURE_WRITE_INDEX, 0};
+const sl_ninja_texture_write write_of_flag_4 = {0, 0, 0x4, 0};
+const sl_ninja_texture_write write_past_index = {0, 0, SL_NINJA_TEXTURE_WRITE_INDEX, 0x2000};
+const sl_ninja_texture_write write_without_index = {0, 0, SL_NINJA_TEXTURE_WRITE_REPEAT, 1};
+
+} // namespace
+
+TEST_CASE("kit ninja: a Ginja draw's uv offsets move the indexed coordinates of the arrays the game's write steps") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // One array of coordinates 0, 256 a texture, that two models list: the root's, and the model the root's child
+    // and the child's sibling both draw. scroll_ginja_mesh_uvs on either model steps its entries.
+    im.align();
+    const uint32_t uvs = im.at();
+    for (const uint32_t v : {0u, 0u, 256u, 0u, 0u, 256u})
+        im.u16(v);
+    const uint32_t root_arrays = arrays(im, {{5, 4, uvs}});
+    const uint32_t child_arrays = arrays(im, {{5, 4, uvs}});
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    const uint32_t twin = object(im, 0x7);
+    set_child(im, root, child);
+    set_sibling(im, child, twin);
+    // The root: at depth 0 the array's coordinates through the identity, at depth 1 direct coordinates, which no
+    // write reaches. The other model: at depth 2 the array's through texture matrix 0, at depth 3 through the
+    // identity again.
+    const Rec r0{params(im, {{k_descriptor, direct_pos | index8_tex0},
+                             {k_format, pos_f32},
+                             {k_format, tex0_s16_8},
+                             {k_counts, 0x10111},
+                             {k_texture, texture0},
+                             {k_stage, modulate},
+                             {k_texgen, texcoord0}}),
+                 indexed_triangle(im, 0)};
+    const Rec r1{params(im, {{k_descriptor, direct_pos | direct_tex0}, {k_format, tex0_f32}}), direct_triangle(im, 1)};
+    const Rec c0{params(im, {{k_descriptor, direct_pos | index8_tex0}, {k_format, tex0_s16_8}, {k_texgen, 0x1040}}),
+                 indexed_triangle(im, 2)};
+    const Rec c1{params(im, {{k_texgen, texcoord0}}), indexed_triangle(im, 3)};
+    set_model(im, root, ginja_model(im, {r0, r1}, {}, root_arrays));
+    const uint32_t shared = ginja_model(im, {c0, c1}, {}, child_arrays);
+    set_model(im, child, shared);
+    set_model(im, twin, shared);
+    Compiled c(b.src(), root, 0, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    CHECK_EQ(c.counts().nodes, 3u);
+    CHECK_EQ(c.counts().unset_vertex_state, 0u);
+    CHECK_EQ(c.counts().unset_material_state, 0u);
+    // The twin draws ten further.
+    const sl_mat34 matrices[3] = {identity, identity, translate(0, 0, 10)};
+    const sl_mat34 texture_matrices[1] = {scale(2, 3, 1)};
+    Texture rgba;
+    const auto desc = [&](const std::vector<sl_ninja_uv_offset>& offsets) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, &rgba.entry, 1);
+        d.texture_matrices = texture_matrices;
+        d.texture_matrix_count = 1;
+        d.uv_offsets = offsets.data();
+        d.uv_offset_count = static_cast<uint32_t>(offsets.size());
+        return d;
+    };
+    // The draw at depth z has the coordinates (a * (x + s), b * (y + t)) of its positions.
+    const auto check = [](const GinjaFrame& f, float z, float a, float b2, float ds, float dt) {
+        const auto list = f.triangles(draw_at(f, z));
+        REQUIRE_EQ(list.size(), size_t{1});
+        for (uint32_t k = 0; k < 3; ++k) {
+            const sl_capture_vertex& v = list[0]->v[k];
+            CHECK_NEAR(v.texcoord[0][0], a * (v.clip[0] + ds), 2e-3f);
+            CHECK_NEAR(v.texcoord[0][1], b2 * (v.clip[1] + dt), 2e-3f);
+        }
+    };
+    struct Row {
+        std::vector<sl_ninja_uv_offset> offsets;
+        float s, t;
+    };
+    const Row rows[] = {
+        {{}, 0, 0},
+        // A write of the shared model, in 256ths; a flag of the chunk draw's is ignored.
+        {{{1, 0, 64, -128, SL_NINJA_UV_UNCLAMP}}, 0.25f, -0.5f},
+        // Named by its second node: the array moves once.
+        {{{2, 0, 64, -128, 0}}, 0.25f, -0.5f},
+        // Writes of both models that list the array sum as the console's 16 bits wrap: 0x7FFF + 2 is -32767.
+        {{{0, 0, 0x7FFF, 0, 0}, {1, 0, 2, 256, 0}}, -32767.0f / 256.0f, 1.0f},
+        // Both nodes of one model: two writes of it.
+        {{{1, 0, 64, 0, 0}, {2, 0, 64, 0, 0}}, 0.5f, 0},
+    };
+    for (const Row& r : rows) {
+        const sl_ninja_ginja_desc d = desc(r.offsets);
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 6u);
+        check(f, 0, 1, 1, r.s, r.t);
+        check(f, 1, 1, 1, 0, 0);
+        check(f, 2, 2, 3, r.s, r.t);
+        check(f, 3, 1, 1, r.s, r.t);
+        check(f, 12, 2, 3, r.s, r.t);
+        check(f, 13, 1, 1, r.s, r.t);
+    }
+    // A caller built before the field: its offsets are not read.
+    {
+        sl_ninja_ginja_desc d = desc(rows[1].offsets);
+        d.struct_size = offsetof(sl_ninja_ginja_desc, uv_offsets);
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        check(f, 0, 1, 1, 0, 0);
+        check(f, 12, 2, 3, 0, 0);
+    }
+
+    // The sections that read the array through the identity share one transform of the frame, its move; one read
+    // through a matrix has its own, the matrix after the move. They blend between ticks by the draw's id, and
+    // SL_NINJA_UV_SNAP shows a jump unblended.
+    struct Step {
+        int16_t s;
+        uint32_t flags;
+        float expect;
+        uint8_t snap;
+    };
+    const Step steps[] = {
+        {64, 0, 0.25f, SL_SNAP_UNMATCHED},
+        {128, 0, 0.375f, SL_SNAP_NONE},
+        {-64, SL_NINJA_UV_SNAP, -0.25f, SL_SNAP_EXPLICIT},
+    };
+    for (const Step& step : steps) {
+        const std::vector<sl_ninja_uv_offset> offsets = {{1, 0, step.s, 0, step.flags}};
+        sl_ninja_ginja_desc d = desc(offsets);
+        d.id = 55;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, 6u);
+        uint32_t numbers[6] = {}, uses[6] = {}, distinct = 0, moved = 0;
+        for (uint32_t i = 0; i < r.draw_count; ++i) {
+            const sl_draw_desc& x = r.draws[i].desc;
+            if (x.texture_xform_count == 0)
+                continue;
+            REQUIRE_EQ(x.texture_xform_count, 1u);
+            const uint32_t n = sl_frame_number(x.texture_xforms[0].id);
+            REQUIRE(n != 0);
+            REQUIRE(n <= r.xform_count);
+            uint32_t k = 0;
+            while (k < distinct && numbers[k] != n)
+                ++k;
+            if (k == distinct)
+                numbers[distinct++] = n;
+            ++uses[k];
+            ++moved;
+        }
+        CHECK_EQ(moved, 5u);
+        REQUIRE_EQ(distinct, 3u);
+        uint32_t shared_moves = 0, own = 0;
+        for (uint32_t k = 0; k < distinct; ++k) {
+            const sl_mat34& m = r.xforms[numbers[k] - 1];
+            if (uses[k] == 3) { // depths 0, 3 and 13
+                ++shared_moves;
+                CHECK_EQ(m.m[0][0], 1.0f);
+                CHECK_NEAR(m.m[0][3], step.expect, 1e-5f);
+            } else { // depths 2 and 12: the game's matrix after the move
+                REQUIRE_EQ(uses[k], 1u);
+                ++own;
+                CHECK_EQ(m.m[0][0], 2.0f);
+                CHECK_EQ(m.m[1][1], 3.0f);
+                CHECK_NEAR(m.m[0][3], 2.0f * step.expect, 1e-5f);
+            }
+            CHECK_EQ(m.m[1][3], 0.0f);
+            CHECK_EQ(r.snaps[numbers[k] - 1], step.snap);
+        }
+        CHECK_EQ(shared_moves, 1u);
+        CHECK_EQ(own, 2u);
+    }
+}
+
+TEST_CASE("kit ninja: a Ginja draw's texture writes change the texture and wraps of the records the game wrote") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    // Primary: record 0 binds texture 0; record 1 has no texture parameter and draws with what record 0 bound; record
+    // 2 binds texture 0 again, a word Ginja's cache passes over until a write makes record 0's another. Secondary:
+    // record 0 binds texture 1, clamped, and blends onto ONE. set_ginja_model_texture_slot writes the index of each
+    // list's first record; set_ginja_texture_wrap_repeat its wraps.
+    const Rec p0{textured(im, texture0, modulate), direct_triangle(im, 0)};
+    const Rec p1{params(im, {{k_material, 0x804020FFu}}), direct_triangle(im, 1)};
+    const Rec p2{params(im, {{k_texture, texture0}}), direct_triangle(im, 2)};
+    const Rec s0{params(im, {{k_texture, 0x00001}, {k_blend, 0x6100}}), direct_triangle(im, 3)};
+    const uint32_t m = ginja_model(im, {p0, p1, p2}, {s0});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    CHECK_EQ(c.counts().records, 4u);
+    const sl_mat34 matrices[1] = {identity};
+    Texture rgba;
+    WideTexture wide;
+    const sl_ninja_draw_texture textures[2] = {rgba.entry, wide.entry};
+    constexpr uint32_t set_index = SL_NINJA_TEXTURE_WRITE_INDEX, set_repeat = SL_NINJA_TEXTURE_WRITE_REPEAT;
+    constexpr uint32_t secondary = 1u << 16;
+    struct Row {
+        std::vector<sl_ninja_texture_write> writes;
+        uint32_t texture[4];    // per depth, the list's entry drawn
+        bool secondary_repeats; // the secondary record's wraps
+        int32_t end_texture;
+    };
+    const Row rows[] = {
+        {{}, {0, 0, 0, 1}, false, 1},
+        // The primary's first record: the record after it without a parameter follows, the one with its own does not.
+        {{{0, 0, set_index, 1}}, {1, 1, 0, 1}, false, 1},
+        // The secondary's first record, index and wraps.
+        {{{0, secondary, set_index | set_repeat, 0}}, {0, 0, 0, 0}, true, 0},
+        // The wraps alone.
+        {{{0, secondary, set_repeat, 0}}, {0, 0, 0, 1}, true, 1},
+        // Two writes of one record apply in order.
+        {{{0, 0, set_index, 0}, {0, 0, set_index, 1}}, {1, 1, 0, 1}, false, 1},
+        // A record without a texture parameter, and one the model does not have: nothing changes.
+        {{{0, 1, set_index, 1}, {0, 7, set_index, 1}, {0, secondary | 1, set_index | set_repeat, 0}},
+         {0, 0, 0, 1},
+         false,
+         1},
+    };
+    for (const Row& r : rows) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, textures, 2);
+        d.lists = SL_NINJA_LISTS_PRIMARY | SL_NINJA_LISTS_SECONDARY;
+        d.texture_writes = r.writes.data();
+        d.texture_write_count = static_cast<uint32_t>(r.writes.size());
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 4u);
+        for (uint32_t z = 0; z < 4; ++z) {
+            const sl_capture_draw& x = f.draw(draw_at(f, static_cast<float>(z)));
+            REQUIRE_EQ(x.texture_count, 1u);
+            CHECK_EQ(x.textures[0].width, r.texture[z] == 0 ? 2u : 4u);
+            const uint32_t wrap = z < 3 || r.secondary_repeats ? SL_GX_REPEAT : SL_GX_CLAMP;
+            sl_sampler_desc expect{};
+            sl_ninja_sampler(&textures[r.texture[z]].info, wrap, wrap, &expect);
+            CHECK_EQ(x.samplers[0].wrap_u, expect.wrap_u);
+            CHECK_EQ(x.samplers[0].wrap_v, expect.wrap_v);
+        }
+        CHECK_EQ(f.out.end.texture, r.end_texture);
+        CHECK_EQ(f.out.end.wrap_s, r.secondary_repeats ? SL_GX_REPEAT : SL_GX_CLAMP);
+        CHECK_EQ(f.out.end.wrap_t, r.secondary_repeats ? SL_GX_REPEAT : SL_GX_CLAMP);
+    }
+    // A caller built before the field: its writes are not read.
+    {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, textures, 2);
+        d.texture_writes = rows[1].writes.data();
+        d.texture_write_count = 1;
+        d.struct_size = offsetof(sl_ninja_ginja_desc, uv_offsets);
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 3u);
+        CHECK_EQ(f.draw(draw_at(f, 0)).textures[0].width, 2u);
+    }
+}
+
 TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a model with no core model") {
     Built b;
     Image& im = b.image;
@@ -1314,6 +1628,15 @@ TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a 
         [](sl_ninja_ginja_desc& d) { d.start.texture = -2; },
         [](sl_ninja_ginja_desc& d) { d.start.depth_compare = 8; },
         [](sl_ninja_ginja_desc& d) { d.view = &singular; },
+        [](sl_ninja_ginja_desc& d) { d.uv_offset_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.uv_offsets = &ginja_uv_of_node_1, d.uv_offset_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.uv_offsets = &ginja_uv_of_flag_4, d.uv_offset_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_of_node_1, d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_of_list_2, d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_of_flag_4, d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_past_index, d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_without_index, d.texture_write_count = 1; },
     };
     for (const Change change : changes) {
         sl_ninja_ginja_desc d = good;
@@ -1390,10 +1713,10 @@ TEST_CASE("kit ninja: the store writes a Ginja tree as these bytes, its hidden n
     // A format change shows here: the bytes' sizes and hashes, printed when they differ.
     const std::vector<uint8_t> bytes = ginja_bytes(c.model);
     const std::vector<uint8_t> all_bytes = ginja_bytes(all.model);
-    CHECK_EQ(bytes.size(), size_t{652});
-    CHECK_EQ(ginja_fnv(bytes), 0xafe5e55ed1313d5bull);
-    CHECK_EQ(all_bytes.size(), size_t{732});
-    CHECK_EQ(ginja_fnv(all_bytes), 0x105aa098db02ca9full);
+    CHECK_EQ(bytes.size(), size_t{700});
+    CHECK_EQ(ginja_fnv(bytes), 0xb78c366a859c23a7ull);
+    CHECK_EQ(all_bytes.size(), size_t{788});
+    CHECK_EQ(ginja_fnv(all_bytes), 0x04551211e9d7abbcull);
     if (sonar::test::case_failures() != 0)
         std::printf("ginja store: %zu bytes fnv 0x%016llxull, ALL %zu bytes fnv 0x%016llxull\n", bytes.size(),
                     static_cast<unsigned long long>(ginja_fnv(bytes)), all_bytes.size(),

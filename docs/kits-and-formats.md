@@ -494,6 +494,24 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   `sl_instance_desc.cls`) and flags added to each of its draws (`draw_flags`), for the port that knows what a draw
   is. The three fields and `hidden_sections` were appended: a desc or result of the size before them is read and
   written as before.
+- **The game's writes into a model.** A game that scrolls a texture by adding a step to a model's stored coordinates
+  each frame, or that changes a Ginja record's texture or wraps in the model's own parameters, does not make the
+  model's bytes anything a draw reads: the port's seam keeps what the write would have left as a value and gives it
+  to the draw. A desc's `uv_offsets` (`sl_ninja_uv_offset`: a node whose model was written, the texture index a
+  chunk write names, and the steps' sum in the stored coordinates' units) move the sections the console's write
+  reaches by a texture transform, which core blends between ticks the short way across a wrap: for a chunk draw the
+  type 0x41 and 0x42 strips right after a texture chunk of that index in the model's list, with
+  `SL_NINJA_UV_UNCLAMP` their clamps cleared as `scroll_chunk_plist_uvs` clears them; for a Ginja draw the sections
+  whose coordinates 0 are 16-bit pairs read by index from an array the model lists as coordinates 0 or 1. A Ginja
+  desc's `texture_writes` (`sl_ninja_texture_write`: a node, a record by its list and index, and the texture index
+  or the repeat wraps written) change the texture or the sampler of every section whose texture that record's
+  parameter bound. One entry stands for one model's writes: every node that draws the same model follows, as on the
+  console, where they share its bytes. A compile marks what a write can reach (a chunk strip's texture chunk and its
+  node; a Ginja section's array and the record that bound each of its maps), so a draw looks nothing up in the
+  source. The fields were appended: a desc of the size before them draws as before, and so does one that gives none.
+  Not drawn as the console draws it: a chunk write that lands on another chunk than a strip of those two types (the
+  console corrupts its words), and a Ginja write of fewer entries than the array has (the draw moves the whole
+  array).
 - **The Ginja compile.** `sl_ninja_compile_ginja` reads a tree's Ginja models, or one with `SL_NINJA_COMPILE_MODEL`:
   each a list of vertex arrays and two lists of draw records, a record being a display list and the parameters Ginja
   applies before it. It follows each draw the console runs (both lists, the secondary alone, the shadow pass) once,

@@ -137,8 +137,8 @@ class Compiler {
     void run_model(uint32_t node, uint32_t address);
     void run_vertex_list(uint32_t node, uint32_t address);
     void write(uint32_t node, uint32_t slot, Term term, const uint32_t* colour);
-    void run_polygon_list(uint32_t node, uint32_t address, uint32_t depth);
-    uint32_t strip(uint32_t node, uint32_t at, uint16_t header);
+    void run_polygon_list(uint32_t node, uint32_t owner, uint32_t address, uint32_t depth);
+    uint32_t strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture);
     Slot* slot(uint32_t index);
 
     bool build();
@@ -177,9 +177,13 @@ class Compiler {
     bool material_chunk_ = false;
     int32_t texture_ = -1;
     uint8_t wrap_s_ = 1, wrap_t_ = 1;
+    uint32_t texture_node_ = none; // the owner of the list that holds the last texture chunk
+    uint32_t mirror_ = 0;          // strip_mirror_*: its flip bits under its clamps
     bool lit_ = false;
     bool material_vtx_ = false;
     uint32_t cp_[cp_slots] = {};
+    uint32_t cp_owner_[cp_slots] = {};        // the node whose list each cached part is in
+    HashMap<uint32_t, uint32_t> model_owner_; // a model's address to the first node that draws it
     bool cp_set_[cp_slots] = {};
     // With SL_NINJA_COMPILE_ALL_NODES, per value: the hidden node whose write is in its chain, none, or several.
     Vector<uint32_t> hidden_writer_;
@@ -207,8 +211,9 @@ sl_result Compiler::run(uint32_t address) {
     m_.end.texture = texture_;
     m_.end.wrap_s = wrap_s_;
     m_.end.wrap_t = wrap_t_;
+    m_.end.texture_node = texture_node_;
     m_.end.bits = (blend_set_ ? strip_blend_set : 0u) | (material_set_ ? strip_material_set : 0u) |
-                  (material_chunk_ ? strip_material_chunk : 0u);
+                  (material_chunk_ ? strip_material_chunk : 0u) | mirror_;
     if (failed_ || !build())
         return SL_ERROR_OUT_OF_MEMORY;
     return SL_OK;
@@ -242,8 +247,14 @@ void Compiler::run_model(uint32_t node, uint32_t address) {
     mix(0x564C0000u | (vertices ? 1u : 0u) | (polygons ? 2u : 0u));
     if (vertices)
         run_vertex_list(node, vertices);
+    // A write to a model reaches every node that draws it: its lists are kept under the first.
+    const auto owner = model_owner_.try_emplace(address, node);
+    if (!owner.value) {
+        failed_ = true;
+        return;
+    }
     if (polygons && !failed_)
-        run_polygon_list(node, polygons, 0);
+        run_polygon_list(node, *owner.value, polygons, 0);
 }
 
 Slot* Compiler::slot(uint32_t index) {
@@ -395,8 +406,10 @@ void Compiler::run_vertex_list(uint32_t node, uint32_t address) {
     ++m_.counts.unreadable;
 }
 
-// dispatch_chunk_polygon_list: 16-bit chunks until 0x00FF.
-void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth) {
+// dispatch_chunk_polygon_list: 16-bit chunks until 0x00FF. node draws the list; owner is the first node that draws
+// the model whose polygon list the chunks are in, which a write to that list is kept under.
+void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address, uint32_t depth) {
+    bool after_texture = false; // the chunk before was a type 8 texture chunk
     for (uint32_t n = 0; n < chunk_limit && !failed_; ++n) {
         const uint8_t* p = read_.bytes(address, 2);
         if (!p) {
@@ -413,6 +426,8 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
         const uint32_t type = header & 0xFFu;
         const uint32_t index = (header >> 8) & 0xFFu;
         mix(header);
+        const bool follows = after_texture;
+        after_texture = type == 8;
         if (type < 8) {
             if (type == 1) { // set_chunk_blend
                 blend_ = static_cast<uint16_t>(header & 0x3F00u);
@@ -422,6 +437,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
                 if (index >= cp_entries)
                     ++m_.counts.cp_overflows;
                 cp_[index] = address;
+                cp_owner_[index] = owner;
                 cp_set_[index] = true;
                 return;
             } else if (type == 5) {
@@ -430,7 +446,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
                 else if (depth >= dp_depth_limit)
                     ++m_.counts.unreadable;
                 else
-                    run_polygon_list(node, cp_[index], depth + 1);
+                    run_polygon_list(node, cp_owner_[index], cp_[index], depth + 1);
             }
             continue;
         }
@@ -446,6 +462,9 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
             texture_ = static_cast<int32_t>(word & 0x1FFFu);
             wrap_s_ = header & 0x2000u ? 0 : header & 0x8000u ? 2 : 1;
             wrap_t_ = header & 0x1000u ? 0 : header & 0x4000u ? 2 : 1;
+            texture_node_ = type == 8 ? owner : none; // the write passes over the other types
+            mirror_ = ((header & 0xA000u) == 0xA000u ? strip_mirror_s : 0u) |
+                      ((header & 0x5000u) == 0x5000u ? strip_mirror_t : 0u);
             continue;
         }
         if (type < 64) { // set_chunk_blend, submit_chunk_material_color
@@ -484,7 +503,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
             address += 2u * static_cast<uint32_t>(size);
             continue;
         }
-        address = strip(node, at, header);
+        address = strip(node, at, header, follows);
         if (address == 0)
             return;
     }
@@ -493,7 +512,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t address, uint32_t depth)
 
 // One strip chunk at at: its header, size and info, then its strips; returns the next chunk's address, 0 to end
 // the list.
-uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
+uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture) {
     const uint8_t* p = read_.bytes(at + 2, 4);
     if (!p) {
         ++m_.counts.unreadable;
@@ -522,10 +541,11 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
     s.texture = texture_;
     s.wrap_s = wrap_s_;
     s.wrap_t = wrap_t_;
+    s.texture_node = texture_node_;
     s.bits = (blend_set_ ? strip_blend_set : 0u) | (material_set_ ? strip_material_set : 0u) |
              (material_chunk_ ? strip_material_chunk : 0u) | (has_vc_ ? strip_has_vc : 0u) | (lit_ ? strip_lit : 0u) |
              (material_vtx_ ? strip_material_vtx : 0u) | (first_strip_ ? strip_first : 0u) |
-             (blend_dirty_ ? strip_blend_dirty : 0u);
+             (blend_dirty_ ? strip_blend_dirty : 0u) | mirror_;
     first_strip_ = false;
     blend_dirty_ = false;
 
@@ -552,8 +572,11 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header) {
     const uint32_t count = info & 0x3FFFu;
     const bool uv = path_has_uv(s.path);
     const uint32_t stride = (uv ? 3u : 1u) + skip;
-    const float scale = type == 0x41 ? 1.0f / 256.0f : 1.0f / 4096.0f;
+    const float scale = uv_scale(header);
     const uint32_t offset = s.path == Path::env_uv ? 2u : 0u;
+    // scroll_chunk_plist_uvs steps an index, s and t per vertex of the chunk after a texture chunk: these alone.
+    if (after_texture && (type == 0x41 || type == 0x42) && skip == 0)
+        s.bits |= strip_uv_moves;
     uint32_t cursor = 0;
     bool hidden_read = false;
     if (count == 0 || (window && !data))
@@ -835,7 +858,8 @@ bool Compiler::classify_strips() {
 bool same_section(const Section& a, const Strip& s) {
     return a.node == s.node && a.path == s.path && a.wire == s.wire && a.blend == s.blend &&
            std::memcmp(a.material, s.material, sizeof a.material) == 0 && a.texture == s.texture &&
-           a.wrap_s == s.wrap_s && a.wrap_t == s.wrap_t && a.bits == (s.bits & section_state_bits);
+           a.wrap_s == s.wrap_s && a.wrap_t == s.wrap_t && a.bits == (s.bits & section_state_bits) &&
+           a.texture_node == s.texture_node;
 }
 
 // Appends a strip's runs to section: its vertices welded, each run's triangles in GX's winding, those of two equal
@@ -954,6 +978,7 @@ bool Compiler::make_sections() {
             next.wrap_s = s.wrap_s;
             next.wrap_t = s.wrap_t;
             next.bits = s.bits & section_state_bits;
+            next.texture_node = s.texture_node;
             next.first_strip = i;
             next.first_vertex = static_cast<uint32_t>(m_.vertices.size());
             next.first_index = static_cast<uint32_t>(m_.indices.size());

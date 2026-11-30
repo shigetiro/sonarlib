@@ -75,9 +75,48 @@ struct State {
     uint8_t material[4] = {}; // the channel's material register, RGBA
     int32_t texture = -1;
     uint8_t wrap_s = 1, wrap_t = 1;
-    bool skip = false;    // the pass leaves it out
-    bool changed = false; // the masks give its strips another path or lighting than the compile's
-    bool hidden = false;  // the desc's drawn_nodes leaves its node out
+    bool skip = false;          // the pass leaves it out
+    bool changed = false;       // the masks give its strips another path or lighting than the compile's
+    bool hidden = false;        // the desc's drawn_nodes leaves its node out
+    bool moved = false;         // the desc's uv offsets move its texture coordinates
+    bool snap = false;          // unblended (SL_NINJA_UV_SNAP)
+    int16_t uv_s = 0, uv_t = 0; // their sum
+};
+
+// The 16-bit sum of two steps, as the console's coordinates wrap.
+constexpr int16_t wrap16(int32_t a, int32_t b) {
+    return static_cast<int16_t>(static_cast<uint16_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b)));
+}
+
+constexpr uint32_t known_uv_flags = SL_NINJA_UV_UNCLAMP | SL_NINJA_UV_SNAP;
+
+// A desc's uv offsets: NULL only with none, each of a node of the model and of flags the kit knows.
+inline bool valid_uv_offsets(const sl_ninja_uv_offset* offsets, uint32_t count, size_t nodes) {
+    if (!offsets)
+        return count == 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (offsets[i].node >= nodes || (offsets[i].flags & ~known_uv_flags) != 0)
+            return false;
+    return true;
+}
+
+// The node a write to node's model is kept under, as the compiles keep it: the first drawn node with that model, none
+// when no node draws it.
+inline uint32_t written_node(const sl_ninja_model& model, uint32_t node) {
+    const uint32_t address = model.nodes[node].model;
+    for (uint32_t i = 0; address != 0 && i < model.nodes.size(); ++i)
+        if (model.nodes[i].model == address && (model.nodes[i].flags & SL_NINJA_MODEL_NODE_DRAWN) != 0)
+            return i;
+    return none;
+}
+
+// A Ginja array's move: the sum of the desc's offsets that reach it, and the transform of it alone, at the fraction
+// of the first visit that read it through the identity.
+struct UvSum {
+    int16_t s = 0, t = 0;
+    bool moved = false, snap = false;
+    uint8_t frac = 0;
+    sl_xform shared{};
 };
 
 // The frame mesh vertex of a CPU section.
@@ -222,6 +261,9 @@ struct sl_ninja_draw {
     sonar::Vector<sonar::ninja::GinjaVisitDraw> visits; // the Ginja draw's, per visit of its run
     sonar::Vector<sl_xform> environments;               // the Ginja draw's, per node: texture matrix 4
     sonar::Vector<uint8_t> node_marks;                  // the Ginja draw's, per node: node_normal, node_environment
+    sonar::Vector<sl_xform> uv_xforms;                  // per section, or per Ginja visit and generator: a moved one's
+    sonar::Vector<sonar::ninja::UvSum> uv_sums;         // the Ginja draw's, per moved array
+    sonar::Vector<uint32_t> written_nodes;              // per uv offset, then per texture write: its written_node
 
     sl_ninja_draw() = default;
     sl_ninja_draw(const sl_ninja_draw&) = delete;

@@ -141,7 +141,8 @@ bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
            (d.textures || d.texture_count == 0) && (d.lights || d.light_count == 0) &&
            d.light_count <= SL_COMBINER_MAX_LIGHTS && d.cull <= SL_GX_CULL_ALL &&
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
-           (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0;
+           (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0 &&
+           valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size());
 }
 
 } // namespace
@@ -154,9 +155,33 @@ using sonar::ninja::Path;
 using sonar::ninja::State;
 using sonar::ninja::Strip;
 
+// What the desc's uv offsets do to the strips whose texture a type 8 chunk of index texture set in a list kept under
+// node: the steps' sum, and whether a write cleared the chunk's clamps. written holds each offset's written_node.
+struct UvWrite {
+    int16_t s = 0, t = 0;
+    bool found = false, unclamp = false, snap = false;
+};
+UvWrite uv_write(const sl_ninja_chunk_desc& d, const uint32_t* written, uint32_t node, int32_t texture) {
+    UvWrite w;
+    if (node == sonar::ninja::none || texture < 0)
+        return w;
+    for (uint32_t i = 0; i < d.uv_offset_count; ++i) {
+        const sl_ninja_uv_offset& o = d.uv_offsets[i];
+        if (written[i] != node || o.texture != texture)
+            continue;
+        w.s = sonar::ninja::wrap16(w.s, o.s);
+        w.t = sonar::ninja::wrap16(w.t, o.t);
+        w.found = true;
+        w.unclamp = w.unclamp || (o.flags & SL_NINJA_UV_UNCLAMP) != 0;
+        w.snap = w.snap || (o.flags & SL_NINJA_UV_SNAP) != 0;
+    }
+    return w;
+}
+
 // The state each section's first strip draws with, and the state the draw leaves, as the console's globals follow
 // the strips from desc.start.
-void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* states, sl_ninja_draw_state& end) {
+void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint32_t* written, State* states,
+              sl_ninja_draw_state& end) {
     using namespace sonar::ninja;
     const bool shadow = (d.ginja_flags & SL_NINJA_GINJA_SHADOW) != 0;
     const float alpha = d.material_color[3];
@@ -273,6 +298,19 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* stat
         st.texture = texture;
         st.wrap_s = s.texture >= 0 ? s.wrap_s : d.start.wrap_s;
         st.wrap_t = s.texture >= 0 ? s.wrap_t : d.start.wrap_t;
+        if (d.uv_offset_count != 0) {
+            const UvWrite w = uv_write(d, written, s.texture_node, s.texture);
+            if (w.unclamp) {
+                st.wrap_s = unclamped(st.wrap_s, (s.bits & strip_mirror_s) != 0);
+                st.wrap_t = unclamped(st.wrap_t, (s.bits & strip_mirror_t) != 0);
+            }
+            if (w.found && (s.bits & strip_uv_moves) && path_has_uv(s.path)) {
+                st.moved = true;
+                st.snap = w.snap;
+                st.uv_s = w.s;
+                st.uv_t = w.t;
+            }
+        }
     }
 
     // What the lists leave, and end_chunk_draw's reference.
@@ -289,6 +327,10 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, State* stat
     end.texture = e.texture >= 0 ? e.texture : d.start.texture;
     end.wrap_s = e.texture >= 0 ? e.wrap_s : d.start.wrap_s;
     end.wrap_t = e.texture >= 0 ? e.wrap_t : d.start.wrap_t;
+    if (d.uv_offset_count != 0 && uv_write(d, written, e.texture_node, e.texture).unclamp) {
+        end.wrap_s = unclamped(end.wrap_s, (e.bits & strip_mirror_s) != 0);
+        end.wrap_t = unclamped(end.wrap_t, (e.bits & strip_mirror_t) != 0);
+    }
 }
 
 } // namespace
@@ -347,9 +389,11 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     sl_ninja_chunk_result out{};
     out.struct_size = sizeof out;
     const auto section_count = static_cast<uint32_t>(model->sections.size());
-    if (!draw->states.resize(section_count))
+    if (!draw->states.resize(section_count) || !draw->written_nodes.resize(d.uv_offset_count))
         return SL_ERROR_OUT_OF_MEMORY;
-    simulate(*model, d, draw->states.data(), out.end);
+    for (uint32_t i = 0; i < d.uv_offset_count; ++i)
+        draw->written_nodes[i] = written_node(*model, d.uv_offsets[i].node);
+    simulate(*model, d, draw->written_nodes.data(), draw->states.data(), out.end);
     if (section_count == 0) {
         if (result)
             SL_SIZED_WRITE_GROWN(sl_ninja_chunk_result, hidden_sections, result, out);
@@ -373,7 +417,8 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     // Each section's material, and what leaves it undrawn.
     if (!draw->materials.resize(section_count) || !draw->sections.resize(section_count) ||
-        !draw->params.resize(section_count) || !draw->bindings.resize(section_count))
+        !draw->params.resize(section_count) || !draw->bindings.resize(section_count) ||
+        (d.uv_offset_count != 0 && !draw->uv_xforms.resize(section_count)))
         return SL_ERROR_OUT_OF_MEMORY;
     bool env_gpu = false, env_cpu = false;
     for (uint32_t i = 0; i < section_count; ++i) {
@@ -441,6 +486,7 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             return SL_ERROR_BUSY;
     }
 
+    uint32_t moved_last = none; // the last section that made a transform of its move
     for (uint32_t i = 0; i < section_count; ++i) {
         const Section& section = model->sections[i];
         const State& st = draw->states[i];
@@ -479,6 +525,27 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
         if (st.key.env) {
             is.texture_xforms = &env[cpu ? 1 : 0];
+            is.texture_xform_count = 1;
+        } else if (st.moved && st.key.textured) {
+            // The write's steps, as the generator's matrix: the coordinates are the compile's, and never read again.
+            // Sections moved alike in a row share one transform.
+            const float scale = uv_scale(section.wire);
+            sl_xform& x = draw->uv_xforms[i];
+            const State* before = moved_last != none ? &draw->states[moved_last] : nullptr;
+            if (before && before->uv_s == st.uv_s && before->uv_t == st.uv_t && before->snap == st.snap &&
+                uv_scale(model->sections[moved_last].wire) == scale) {
+                x = draw->uv_xforms[moved_last];
+            } else {
+                sl_mat34 shift = identity;
+                shift.m[0][3] = static_cast<float>(st.uv_s) * scale;
+                shift.m[1][3] = static_cast<float>(st.uv_t) * scale;
+                x = sl_xform_set(frame, make_id(d.id, model->joint_count + textured_frame_xforms + i), &shift,
+                                 SL_XFORM_LERP | (st.snap ? SL_XFORM_SNAP : 0u));
+                if (x.id == 0)
+                    return SL_ERROR_BUSY;
+                moved_last = i;
+            }
+            is.texture_xforms = &x;
             is.texture_xform_count = 1;
         }
         if (st.key.lit) {

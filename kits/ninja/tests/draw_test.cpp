@@ -11,6 +11,7 @@
 #include "frames.hpp"
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -793,6 +794,242 @@ TEST_CASE("kit ninja: missing textures, extra stages, culling and fog") {
     }
 }
 
+// A texture chunk of the console's layout: type 8 with its wrap bits, and the texture's index.
+void texture_chunk(Image& im, uint32_t bits, uint32_t texture) {
+    im.u16(0x08 | bits);
+    im.u16(texture);
+}
+
+// Offsets no model takes: of a node it does not have, and of a flag the kit does not know.
+const sl_ninja_uv_offset uv_of_node_1 = {1, 0, 0, 0, 0};
+const sl_ninja_uv_offset uv_of_flag_4 = {0, 0, 0, 0, 0x4};
+
+TEST_CASE("kit ninja: a draw's uv offsets move the strips the game's write reaches and clear their clamps") {
+    Library lib;
+    Draw draw;
+    // A root, its child, and the child's sibling drawing the child's model. The root's list: texture 1 clamped in s
+    // with its flip bit and clamped in t, strip A in 256ths, strip B after it; texture 2, strip C in 4096ths; then a
+    // cache chunk keeping texture 1 clamped in s and strip D. The other model's list: the cached part, then texture
+    // 1 clamped in s and strip E. scroll_chunk_plist_uvs on the root's list for texture 1 clears the clamps of both
+    // its texture chunks and steps A and D, the strip chunks right after them; for texture 2 it steps C.
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    const uint32_t twin = object(im, 0x7);
+    set_child(im, root, child);
+    set_sibling(im, child, twin);
+    const uint32_t m0 = model(im);
+    const uint32_t v0 = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    vertices_end(im);
+    const uint32_t p0 = im.at();
+    texture_chunk(im, 0x2000 | 0x8000 | 0x1000, 1);
+    strips(im, 0x41, 0x01, {{0, 0, 0, 1, 256, 0, 2, 0, 256}}, 3);     // A
+    strips(im, 0x41, 0x01, {{1, 256, 0, 2, 0, 256, 3, 256, 256}}, 3); // B
+    texture_chunk(im, 0, 2);
+    strips(im, 0x42, 0x01, {{0, 0, 0, 1, 4096, 0, 2, 0, 4096}}, 3); // C
+    im.u16(0x04 | 3 << 8);
+    texture_chunk(im, 0x2000, 1);
+    strips(im, 0x41, 0x01, {{0, 0, 0, 1, 256, 0, 2, 0, 256}}, 3); // D
+    polygons_end(im);
+    set_lists(im, m0, v0, p0);
+    const uint32_t m1 = model(im);
+    const uint32_t p1 = im.at();
+    im.u16(0x05 | 3 << 8);
+    texture_chunk(im, 0x2000, 1);
+    strips(im, 0x41, 0x01, {{0, 0, 0, 1, 256, 0, 2, 0, 256}}, 3); // E
+    polygons_end(im);
+    set_lists(im, m1, 0, p1);
+    set_model(im, root, m0);
+    set_model(im, child, m1);
+    set_model(im, twin, m1);
+
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& compiled = *c.model;
+    // A, B and C by the root; D and E by the child, then by its twin. A list is kept under the first node that
+    // draws its model: the root for D, the child for both E.
+    constexpr uint32_t strip_a = 0, strip_c = 2, count = 7;
+    REQUIRE_EQ(compiled.sections.size(), size_t{count});
+    const uint32_t nodes[count] = {0, 0, 0, 1, 1, 2, 2};
+    const uint32_t kept[count] = {0, 0, 0, 0, 1, 0, 1};
+    const bool moves[count] = {true, false, true, true, true, true, true};
+    for (uint32_t i = 0; i < count; ++i) {
+        REQUIRE_EQ(compiled.sections[i].node, nodes[i]);
+        REQUIRE_EQ(compiled.sections[i].texture_node, kept[i]);
+        REQUIRE_EQ((compiled.sections[i].bits & strip_uv_moves) != 0, moves[i]);
+    }
+    const sl_mat34 matrices[3] = {identity, identity, identity};
+    Texture rgba;
+    const sl_ninja_draw_texture textures[3] = {rgba.entry, rgba.entry, rgba.entry};
+
+    // Draw i's coordinates are the compile's moved by (ds, dt), and its sampler wraps as (s, t).
+    struct Expect {
+        float ds, dt;
+        uint8_t s, t;
+    };
+    const auto check = [&](const Frame& f, uint32_t i, const Expect& e) {
+        const Section& section = compiled.sections[i];
+        const auto t = f.triangles(i);
+        REQUIRE_EQ(static_cast<uint32_t>(t.size()), section.index_count / 3);
+        for (uint32_t k = 0; k < 3; ++k) {
+            const Vertex& v = compiled.vertices[section.first_vertex + compiled.indices[section.first_index + k]];
+            CHECK_NEAR(t[0]->v[k].texcoord[0][0], v.uv[0] + e.ds, 1e-4f);
+            CHECK_NEAR(t[0]->v[k].texcoord[0][1], v.uv[1] + e.dt, 1e-4f);
+        }
+        sl_sampler_desc sampler{};
+        sl_ninja_sampler(&rgba.entry.info, e.s, e.t, &sampler);
+        REQUIRE_EQ(f.draw(i).texture_count, 1u);
+        CHECK_EQ(f.draw(i).samplers[0].wrap_u, sampler.wrap_u);
+        CHECK_EQ(f.draw(i).samplers[0].wrap_v, sampler.wrap_v);
+    };
+    constexpr uint8_t clamp = SL_GX_CLAMP, repeat = SL_GX_REPEAT, mirror = SL_GX_MIRROR;
+    // The compile's coordinates: A's corner at s 256 is 1 texture, C's at 4096 too.
+    {
+        float most_a = 0, most_c = 0;
+        for (uint32_t k = 0; k < 3; ++k) {
+            const Section& sa = compiled.sections[strip_a];
+            const Section& sc = compiled.sections[strip_c];
+            most_a = std::max(most_a, compiled.vertices[sa.first_vertex + compiled.indices[sa.first_index + k]].uv[0]);
+            most_c = std::max(most_c, compiled.vertices[sc.first_vertex + compiled.indices[sc.first_index + k]].uv[0]);
+        }
+        CHECK_EQ(most_a, 1.0f);
+        CHECK_EQ(most_c, 1.0f);
+    }
+
+    struct Row {
+        const char* name;
+        std::vector<sl_ninja_uv_offset> offsets;
+        Expect expect[count];
+        uint8_t end_s, end_t;
+    };
+    const Row rows[] = {
+        {"none",
+         {},
+         {{0, 0, clamp, clamp},
+          {0, 0, clamp, clamp},
+          {0, 0, repeat, repeat},
+          {0, 0, clamp, repeat},
+          {0, 0, clamp, repeat},
+          {0, 0, clamp, repeat},
+          {0, 0, clamp, repeat}},
+         clamp,
+         repeat},
+        // Two writes of the root's texture 1, the first clearing the clamps: their steps sum as 16 bits wrap, 0x7FC0
+        // + 0x80 to -32704, in 256ths; s mirrors where the chunk has the flip bit. B draws with the same texture
+        // chunk, so its clamps go too, and its coordinates stay.
+        {"the root's texture 1",
+         {{0, 1, 0x7FC0, -64, SL_NINJA_UV_UNCLAMP}, {0, 1, 0x80, 32, 0}},
+         {{-127.75f, -0.125f, mirror, repeat},
+          {0, 0, mirror, repeat},
+          {0, 0, repeat, repeat},
+          {-127.75f, -0.125f, repeat, repeat},
+          {0, 0, clamp, repeat},
+          {-127.75f, -0.125f, repeat, repeat},
+          {0, 0, clamp, repeat}},
+         clamp,
+         repeat},
+        // The root's texture 2, in 4096ths, without the clamps' clearing; the other model's texture 1, named by its
+        // second node: both nodes that draw it follow, and the state the draw leaves; a texture no chunk names.
+        {"the root's texture 2, the other model's texture 1",
+         {{0, 2, 4096, 2048, 0},
+          {2, 1, 256, 0, SL_NINJA_UV_UNCLAMP | SL_NINJA_UV_SNAP},
+          {0, 7, 1, 1, SL_NINJA_UV_UNCLAMP}},
+         {{0, 0, clamp, clamp},
+          {0, 0, clamp, clamp},
+          {1.0f, 0.5f, repeat, repeat},
+          {0, 0, clamp, repeat},
+          {1.0f, 0, repeat, repeat},
+          {0, 0, clamp, repeat},
+          {1.0f, 0, repeat, repeat}},
+         repeat,
+         repeat},
+        // Entries of both nodes of one model are two writes of it.
+        {"both nodes of one model",
+         {{1, 1, 256, 0, 0}, {2, 1, 256, -256, 0}},
+         {{0, 0, clamp, clamp},
+          {0, 0, clamp, clamp},
+          {0, 0, repeat, repeat},
+          {0, 0, clamp, repeat},
+          {2.0f, -1.0f, clamp, repeat},
+          {0, 0, clamp, repeat},
+          {2.0f, -1.0f, clamp, repeat}},
+         clamp,
+         repeat},
+    };
+    for (const Row& r : rows) {
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices, textures, 3);
+        d.uv_offsets = r.offsets.data();
+        d.uv_offset_count = static_cast<uint32_t>(r.offsets.size());
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), count);
+        for (uint32_t i = 0; i < count; ++i)
+            check(f, i, r.expect[i]);
+        CHECK_EQ(f.out.end.texture, 1);
+        CHECK_EQ(f.out.end.wrap_s, r.end_s);
+        CHECK_EQ(f.out.end.wrap_t, r.end_t);
+    }
+
+    // A caller built before the field: its offsets are not read.
+    {
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices, textures, 3);
+        d.uv_offsets = rows[1].offsets.data();
+        d.uv_offset_count = 2;
+        d.struct_size = offsetof(sl_ninja_chunk_desc, uv_offsets);
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        for (uint32_t i = 0; i < count; ++i)
+            check(f, i, rows[0].expect[i]);
+    }
+
+    // The move is one transform of the frame for the sections moved alike, blended between ticks by the draw's id:
+    // A, D and D again share the root's. A sum that wraps around blends the short way under the wraps the write left,
+    // 127.75 to -127.75 through 128, and SL_NINJA_UV_SNAP shows a jump unblended.
+    struct Step {
+        int16_t s;
+        uint32_t flags;
+        float expect;
+        uint8_t snap;
+    };
+    const Step steps[] = {
+        {64, SL_NINJA_UV_UNCLAMP, 0.25f, SL_SNAP_UNMATCHED},
+        {128, SL_NINJA_UV_UNCLAMP, 0.375f, SL_SNAP_NONE},
+        {0x7FC0, SL_NINJA_UV_UNCLAMP | SL_NINJA_UV_SNAP, 127.75f, SL_SNAP_EXPLICIT},
+        {-0x7FC0, SL_NINJA_UV_UNCLAMP, -128.0f, SL_SNAP_NONE},
+    };
+    for (const Step& step : steps) {
+        const sl_ninja_uv_offset offset = {0, 1, step.s, 0, step.flags};
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices, textures, 3);
+        d.id = 77;
+        d.uv_offsets = &offset;
+        d.uv_offset_count = 1;
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        REQUIRE_EQ(r.draw_count, count);
+        uint32_t moved = 0, number = 0;
+        for (uint32_t i = 0; i < r.draw_count; ++i) {
+            const sl_draw_desc& x = r.draws[i].desc;
+            if (x.texture_xform_count == 0)
+                continue;
+            REQUIRE_EQ(x.texture_xform_count, 1u);
+            const uint32_t n = sl_frame_number(x.texture_xforms[0].id);
+            CHECK(number == 0 || number == n);
+            number = n;
+            ++moved;
+        }
+        CHECK_EQ(moved, 3u);
+        REQUIRE(number != 0);
+        REQUIRE(number <= r.xform_count);
+        CHECK_NEAR(r.xforms[number - 1].m[0][3], step.expect, 1e-4f);
+        CHECK_EQ(r.xforms[number - 1].m[1][3], 0.0f);
+        CHECK_EQ(r.snaps[number - 1], step.snap);
+    }
+}
+
 TEST_CASE("kit ninja: the draw refuses bad arguments and a model with no core model") {
     Built b;
     const uint32_t square = square_model(b.image, 0x01);
@@ -852,6 +1089,9 @@ TEST_CASE("kit ninja: the draw refuses bad arguments and a model with no core mo
         [](sl_ninja_chunk_desc& d) { d.flags = 0x2; },
         [](sl_ninja_chunk_desc& d) { d.ginja_flags = 0x1; },
         [](sl_ninja_chunk_desc& d) { d.view = &singular; },
+        [](sl_ninja_chunk_desc& d) { d.uv_offset_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_node_1, d.uv_offset_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_flag_4, d.uv_offset_count = 1; },
     };
     for (const Change change : changes) {
         sl_ninja_chunk_desc d = good;

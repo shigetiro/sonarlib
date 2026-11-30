@@ -54,6 +54,12 @@
 
    A line is one pixel of the main target wide, as core's lines are, whatever GXSetLineWidth set.
 
+   The game's 3D that it writes with GXBegin each frame, its trails, particle strips, lines and fans in the camera's
+   space, draws by sl_ninja_screen_draw_world into the scene's view the port recorded, one frame mesh a draw under an id
+   the port gives, so the presenter blends it with the last frame's. Its vertices are recorded in that view's world:
+   the view matrix's inverse times the state's position matrix times each, as handed where the two matrices are one.
+   Its lines of a width (GXSetLineWidth) are quads that wide, widened as below.
+
    Whoever records into the frame by other means calls sl_ninja_screen_flush first, so that the frame keeps the order
    of the screen's draws and the others'. Every frame ends with sl_ninja_screen_end_frame, before it is submitted.
    It has been tested on the null sink, and has drawn Phantasy Star Online's boot to its title in that game's port,
@@ -190,6 +196,43 @@ SL_API void sl_ninja_screen_end_frame(sl_ninja_screen* screen);
 /** The counts since create into *out. SL_ERROR_INVALID_ARGUMENT for a NULL or unsized out, which is untouched, and for
     a NULL screen, which gives zeros. Game thread. */
 SL_API sl_result sl_ninja_screen_get_stats(const sl_ninja_screen* screen, sl_ninja_screen_stats* out);
+
+/** A draw of the game's 3D for sl_ninja_screen_draw_world: the view matrix it is drawn under, the frame mesh's id, the
+    width of its lines and its class. */
+typedef struct sl_ninja_screen_world {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_screen_world); /**< in C: SL_SIZE(sl_ninja_screen_world) */
+    /** The view's view matrix, world to eye, as the port recorded the view with; NULL: the identity. */
+    const sl_mat34* view;
+    /** The frame mesh's id (sl_frame_mesh): the same from frame to frame for the same strip, so the presenter blends
+        it with the last frame's; 0 inside an owner gives the owner's next, and outside any none. */
+    uint64_t id;
+    /** GXSetLineWidth's width, in sixths of a pixel of the frame the state's viewport is in: lines of a width other
+        than 0 are drawn as quads that wide; 0 draws core's lines, one pixel wide. Triangles do not read it. */
+    uint32_t line_width;
+    sl_draw_class cls; /**< the draw's class; SL_DRAW_CLASS_UNKNOWN for core to class */
+} sl_ninja_screen_world;
+
+/** Draws count vertices of primitive in the state as the game's 3D, into view, the scene's view the port recorded
+    with world's view matrix: one frame mesh of world's id, its vertices in the view's world (the file's comment), and
+    one draw of world's class into view, colored white. It first closes the open run and forgets the last recorded
+    view, as sl_ninja_screen_flush does, so the frame keeps the order of the draws. The material is the state's, as
+    sl_ninja_screen_draw makes it. The state's viewport, scissor, scissor box offset and marks are the view's, and place
+    nothing; its projection and its viewport's size are read only for a wide line. A line of a width is drawn as GX
+    widens it: each segment, through the projection and the viewport, is widened across its longer axis on the screen,
+    up and down for a segment wider than it is tall and left and right for one taller, by half the width on each side
+    at each end, as two triangles that are not culled. A segment that crosses the projection's near plane is cut
+    there, and one wholly nearer is six vertices at one point, so the mesh's vertex count is the draw's whatever the
+    camera.
+    SL_OK when recorded, and when it draws nothing (counted in empty), as sl_ninja_screen_draw.
+    SL_ERROR_INVALID_ARGUMENT as sl_ninja_screen_draw, and for a NULL or unsized world, a view of id 0, a view matrix
+    without an inverse, or a class past SL_DRAW_CLASS_HUD. SL_ERROR_BUSY, counted in refused, when core refuses the
+    open run it closes, this draw recorded all the same, or this draw's material, mesh or draw, which leaves it
+    unrecorded. SL_ERROR_OUT_OF_MEMORY, nothing recorded but the closed run, when the kit cannot hold its vertices.
+    Counted in draws, runs and vertices as a run of its own. Tested on the null sink. Game thread. */
+SL_API sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, sl_view view,
+                                            const sl_ninja_screen_world* world, const sl_ninja_screen_state* state,
+                                            sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
+                                            uint32_t count);
 
 SL_EXTERN_C_END
 

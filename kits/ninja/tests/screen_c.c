@@ -41,3 +41,17 @@ void sl_test_ninja_screen_unknown_primitive(sl_ninja_screen* screen, sl_frame* f
     results[0] = sl_ninja_screen_draw(screen, frame, state, (sl_ninja_screen_primitive)6, vertices, 4);
     results[1] = sl_ninja_screen_draw(screen, frame, state, (sl_ninja_screen_primitive)-1, vertices, 4);
 }
+
+/* The game's 3D's draw and its world, as C hands them: a NULL screen refused. */
+int sl_test_ninja_screen_world_c(void);
+int sl_test_ninja_screen_world_c(void) {
+    const sl_ninja_screen_world world = {SL_SIZE(sl_ninja_screen_world), .id = 1, .line_width = 12,
+                                         .cls = SL_DRAW_CLASS_EFFECT};
+    const sl_ninja_screen_state state = {SL_SIZE(sl_ninja_screen_state), .depth_test = 1, .depth_compare = 3};
+    const sl_ninja_screen_vertex ends[2] = {{{0.0f, 0.0f, -1.0f}, {255, 255, 255, 255}, {0.0f, 0.0f}}};
+    const sl_view view = {1};
+    if (sl_ninja_screen_draw_world(NULL, NULL, view, &world, &state, SL_NINJA_SCREEN_LINES, ends, 2) !=
+        SL_ERROR_INVALID_ARGUMENT)
+        return 1;
+    return 0;
+}

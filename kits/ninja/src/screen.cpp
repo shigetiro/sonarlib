@@ -4,7 +4,9 @@
 // the open run; a run is recorded when a draw of another view, material, texture, sampler, kind or marks closes it,
 // under the last recorded view when it is the run's. A view's id is its kind's, with its order among the frame's views
 // of that kind. Materials are the GX state as a Ginja key of one stage, through the
-// draw object's cache (draw.hpp), so the screen and the models map GX's pixel state alike (pixel.cpp).
+// draw object's cache (draw.hpp), so the screen and the models map GX's pixel state alike (pixel.cpp). The game's 3D
+// (sl_ninja_screen_draw_world) is a frame mesh a draw, in the port's scene view, its vertices in the view's world and
+// its wide lines widened into quads as GX widens them.
 #include "draw.hpp"
 
 #include <sonar/base/memory.hpp>
@@ -81,6 +83,19 @@ bool is_lines(uint32_t primitive) {
     return primitive == SL_NINJA_SCREEN_LINES || primitive == SL_NINJA_SCREEN_LINE_STRIP;
 }
 
+// A draw class's bits, as primitive_of reads a primitive's.
+uint32_t class_of(const sl_draw_class& c) {
+    uint32_t value = 0;
+    static_assert(sizeof value == sizeof c, "a draw class is a uint32_t's size");
+    std::memcpy(&value, &c, sizeof value);
+    return value;
+}
+
+// The segments count vertices of a line primitive make.
+uint32_t segments_of(uint32_t primitive, uint32_t count) {
+    return primitive == SL_NINJA_SCREEN_LINE_STRIP ? count - 1 : count / 2;
+}
+
 // The vertices count of primitive expand to, as triangles or lines.
 uint32_t expanded(uint32_t primitive, uint32_t count) {
     switch (primitive) {
@@ -119,6 +134,70 @@ sl_mat44 core_projection(const sl_ninja_screen_state& s) {
     sl_mat44 c{};
     sl_gx_projection_to_core(s.projection.m, s.orthographic, &c);
     return c;
+}
+
+// p * (v, 1) in double, the four rows of a projection.
+void project(const sl_mat44& p, const float v[3], double out[4]) {
+    for (int r = 0; r < 4; ++r)
+        out[r] = double{p.m[r][0]} * v[0] + double{p.m[r][1]} * v[1] + double{p.m[r][2]} * v[2] + double{p.m[r][3]};
+}
+
+// The vertex t of the way from a to b: its position, color and coordinate.
+sl_ninja_screen_vertex between(const sl_ninja_screen_vertex& a, const sl_ninja_screen_vertex& b, double t) {
+    sl_ninja_screen_vertex o = a;
+    for (int i = 0; i < 3; ++i)
+        o.position[i] = static_cast<float>(a.position[i] + (double{b.position[i]} - a.position[i]) * t);
+    for (int i = 0; i < 4; ++i)
+        o.color[i] = static_cast<uint8_t>(a.color[i] + (static_cast<double>(b.color[i]) - a.color[i]) * t + 0.5);
+    for (int i = 0; i < 2; ++i)
+        o.uv[i] = static_cast<float>(a.uv[i] + (double{b.uv[i]} - a.uv[i]) * t);
+    return o;
+}
+
+// A wide line's segment from a to b, their positions in the eye's space, as GX widens it (screen.h): through the
+// projection c and the viewport's size, half the width, half_width pixels, on each side across the segment's longer
+// axis on the screen, at each end the eye's offset that moves it that far. Six vertices into out, the triangles a - o,
+// a + o, b + o and a - o, b + o, b - o; cut at the near plane, where core's depth is 0, and six at a when wholly
+// nearer or when the projection cannot place it.
+void widen(const sl_mat44& c, const sl_viewport& viewport, double half_width, sl_ninja_screen_vertex a,
+           sl_ninja_screen_vertex b, sl_ninja_screen_vertex* out) {
+    const sl_ninja_screen_vertex unplaced = a;
+    const auto none = [&] {
+        for (int i = 0; i < 6; ++i)
+            out[i] = unplaced;
+    };
+    double ca[4], cb[4];
+    project(c, a.position, ca);
+    project(c, b.position, cb);
+    if (ca[2] < 0.0 && cb[2] < 0.0)
+        return none();
+    if (ca[2] < 0.0) {
+        a = between(a, b, ca[2] / (ca[2] - cb[2]));
+        project(c, a.position, ca);
+    } else if (cb[2] < 0.0) {
+        b = between(b, a, cb[2] / (cb[2] - ca[2]));
+        project(c, b.position, cb);
+    }
+    if (!(ca[3] > 0.0) || !(cb[3] > 0.0))
+        return none();
+    const double dx = (ca[0] / ca[3] - cb[0] / cb[3]) * viewport.width;
+    const double dy = (ca[1] / ca[3] - cb[1] / cb[3]) * viewport.height;
+    // Up and down for a segment wider than it is tall: the eye's y offset d moves the clip's y by c[1][1] d and its w
+    // not, so the screen's by c[1][1] d / w of half the viewport; left and right otherwise.
+    const bool across_y = (dx < 0.0 ? -dx : dx) >= (dy < 0.0 ? -dy : dy);
+    const int axis = across_y ? 1 : 0;
+    const double scale = double{c.m[axis][axis]} * (across_y ? viewport.height : viewport.width);
+    if (scale == 0.0)
+        return none();
+    const double oa = 2.0 * half_width * ca[3] / scale, ob = 2.0 * half_width * cb[3] / scale;
+    sl_ninja_screen_vertex q[4] = {a, a, b, b};
+    q[0].position[axis] = static_cast<float>(a.position[axis] - oa);
+    q[1].position[axis] = static_cast<float>(a.position[axis] + oa);
+    q[2].position[axis] = static_cast<float>(b.position[axis] + ob);
+    q[3].position[axis] = static_cast<float>(b.position[axis] - ob);
+    static constexpr uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; ++i)
+        out[i] = q[corner[i]];
 }
 
 // How a draw is placed (screen.h): a fill, the game's 2D by its anchor, or over the scene.
@@ -229,6 +308,12 @@ bool fills_frame(const sl_view_desc& d, const sl_mat34& m, const sl_ninja_screen
            bottom > static_cast<double>(height) - 0.5;
 }
 
+// m * (v, 1), an affine 3 x 4's transform of a position, into out.
+void transform(const sl_mat34& m, const float v[3], float out[3]) {
+    for (int r = 0; r < 3; ++r)
+        out[r] = m.m[r][0] * v[0] + m.m[r][1] * v[1] + m.m[r][2] * v[2] + m.m[r][3];
+}
+
 // The state's material as a Ginja key: one stage, MODULATE of texture 0 at coordinates 0 or PASSCLR, the colour
 // channel unlit from the vertex; GX's blend, depth, alpha test and cull. Outcome::draws unless it draws nothing.
 sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool lines, GinjaKey& k) {
@@ -296,6 +381,9 @@ struct sl_ninja_screen {
     ViewKind view_kinds[max_view_kinds]{};
     uint32_t view_kind_count = 0;
 
+    // The game's 3D's vertices, as recorded last (record_world).
+    sonar::Vector<sl_ninja_screen_vertex> world;
+
     // The last view recorded, which a run of the same view records into.
     bool viewed = false;
     sl_frame* view_frame = nullptr;
@@ -329,6 +417,86 @@ struct sl_ninja_screen {
 
     // Starts the next frame's view kinds.
     void end_frame() { view_kind_count = 0; }
+
+    // The game's 3D (sl_ninja_screen_draw_world), its arguments checked and drawing something: the open run closed,
+    // then one frame mesh of world's id and its draw into view. The result of the closed run unless this draw's is
+    // worse.
+    sl_result record_world(sl_frame* frame, sl_view in, const sl_ninja_screen_world& w, const sl_mat34& inverse,
+                           const sl_ninja_screen_state& s, const GinjaKey& key, uint32_t p,
+                           const sl_ninja_screen_vertex* vertices, uint32_t count) {
+        const sl_result closed = flush();
+        const bool lines = is_lines(p);
+        const bool wide = lines && w.line_width != 0;
+        const uint32_t n = wide ? segments_of(p, count) * 6 : expanded(p, count);
+        if (!world.resize(n))
+            return SL_ERROR_OUT_OF_MEMORY;
+        sl_ninja_screen_vertex* out = world.data();
+        if (wide) {
+            // Each segment's ends in the eye's space, widened, then into the view's world.
+            const sl_mat44 c = core_projection(s);
+            const double half_width = w.line_width / 12.0;
+            const uint32_t segments = n / 6;
+            for (uint32_t k = 0; k < segments; ++k) {
+                sl_ninja_screen_vertex ends[2];
+                for (uint32_t e = 0; e < 2; ++e) {
+                    const sl_ninja_screen_vertex& v = vertices[source_of(p, 2 * k + e)];
+                    ends[e] = v;
+                    transform(s.position, v.position, ends[e].position);
+                }
+                widen(c, s.viewport, half_width, ends[0], ends[1], out + 6 * k);
+            }
+            for (uint32_t i = 0; i < n; ++i) {
+                const sl_ninja_screen_vertex eye = out[i];
+                transform(inverse, eye.position, out[i].position);
+            }
+        } else {
+            // The view matrix's inverse times the position matrix, or the vertices as handed where the two are one.
+            const bool same = w.view != nullptr && std::memcmp(w.view, &s.position, sizeof(sl_mat34)) == 0;
+            const sl_mat34 m = same ? sl_mat34_identity() : sonar::ninja::multiply(inverse, s.position);
+            for (uint32_t i = 0; i < n; ++i) {
+                const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
+                out[i] = v;
+                if (!same)
+                    transform(m, v.position, out[i].position);
+            }
+        }
+
+        const sl_material material = draw->material(key);
+        const sl_vertex_attribute attributes[3] = {
+            {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_ninja_screen_vertex, position)},
+            {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_ninja_screen_vertex, color)},
+            {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(sl_ninja_screen_vertex, uv)}};
+        sl_mesh_desc m{};
+        m.vertex_count = n;
+        m.vertex_stride = sizeof(sl_ninja_screen_vertex);
+        m.attributes = attributes;
+        m.attribute_count = 3;
+        m.index_format = SL_INDEX_NONE;
+        m.primitive = lines && !wide ? SL_PRIMITIVE_LINES : SL_PRIMITIVE_TRIANGLES;
+        m.vertices = out;
+        m.debug_name = "ninja world";
+        const sl_mesh mesh = material.id != 0 ? sl_frame_mesh(frame, w.id, &m) : sl_mesh{};
+        sl_texture_binding binding{};
+        sl_draw_desc d{};
+        d.mesh = mesh;
+        d.material = material;
+        d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
+        d.cls = w.cls;
+        if (s.texture.id != 0) {
+            binding.texture = s.texture;
+            binding.sampler = s.sampler;
+            d.textures = &binding;
+            d.texture_count = 1;
+        }
+        if (mesh.id == 0 || sl_frame_draw(frame, in, &d) != SL_OK) {
+            ++stats.refused;
+            return SL_ERROR_BUSY;
+        }
+        ++stats.draws;
+        ++stats.runs;
+        stats.vertices += n;
+        return closed;
+    }
 
   private:
     // Adds the run's view with its kind's id (screen.h). Past max_view_kinds kinds it has the id 0, counted in
@@ -507,6 +675,35 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     }
     ++screen->stats.draws;
     return result;
+}
+
+sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, sl_view view,
+                                     const sl_ninja_screen_world* world, const sl_ninja_screen_state* state,
+                                     sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
+                                     uint32_t count) {
+    sl_ninja_screen_state scratch;
+    sl_ninja_screen_world world_scratch;
+    const uint32_t p = primitive_of(primitive);
+    if (!screen || !frame || !world || !state || !vertices || view.id == 0 || count > max_vertices ||
+        !takes(p, count) || !(state = SL_SIZED_READ(sl_ninja_screen_state, state, &scratch)) || !valid(*state) ||
+        !(world = SL_SIZED_READ(sl_ninja_screen_world, world, &world_scratch)) ||
+        class_of(world->cls) > SL_DRAW_CLASS_HUD)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_mat34 inverse = sl_mat34_identity();
+    if (world->view && !sonar::ninja::invert(*world->view, inverse))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_ninja_screen_state& s = *state;
+    const bool lines = is_lines(p);
+
+    // What draws nothing records nothing, as sl_ninja_screen_draw's.
+    GinjaKey key;
+    if (!(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 || s.scissor.height == 0 ||
+        (!lines && s.cull == SL_GX_CULL_ALL) ||
+        key_of(s, s.texture.id != 0, lines, key) != sonar::ninja::Outcome::draws) {
+        ++screen->stats.empty;
+        return SL_OK;
+    }
+    return screen->record_world(frame, view, *world, inverse, s, key, p, vertices, count);
 }
 
 sl_result sl_ninja_screen_flush(sl_ninja_screen* screen) {

@@ -280,6 +280,13 @@ change is listed with what callers have to do.
   last one began replaces the save alone and keeps the backups as they are, so a save made in several writes keeps
   the backups of the saves before it. A copy from a newer build is still kept. A desc of the size before the field is
   read as before, its flags zero.
+- `sl_ninja_screen_draw_world` and `sl_ninja_screen_world`, appended to `sonar/kit/ninja/screen.h`: the 3D a game
+  writes with GXBegin each frame, its trails, particle strips, lines and fans in the camera's space, drawn into the
+  port's scene view as one frame mesh under an id the port gives, so the presenter blends it with the last frame's,
+  in the state's material as the screen's 2D draws have theirs. Its vertices are recorded in the view's world, as
+  handed where the position matrix is the view's. A line of a width (GXSetLineWidth's sixths of a pixel) is drawn as
+  quads that wide, each segment widened across its longer axis on the screen and cut at the near plane. It closes the
+  screen's open run first, so the frame keeps the draws' order.
 
 ### Changed
 

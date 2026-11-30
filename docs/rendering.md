@@ -287,7 +287,8 @@ sl_mesh mesh = sl_mesh_create(&md);
 The semantics are GX's: a position, a normal, colors 0 and 1, texture coordinates 0 to 7, a binormal, a tangent, and
 joints (`SL_VERTEX_JOINTS`, `SL_VERTEX_UINT8X4`, the first byte naming the vertex's transform) for a skinned triangle
 mesh. Primitives are triangles, lines and points; lines and points are one pixel of the main target wide at any
-render scale. A port that draws GX's line widths draws them as triangles.
+render scale. A port that draws GX's line widths draws them as triangles, as the Ninja kit's
+`sl_ninja_screen_draw_world` does.
 
 A skinned mesh with weights too (`SL_VERTEX_WEIGHTS`, `FLOAT1` to `FLOAT4` or `UNORM8X4`, a weight the format lacks
 0) blends each vertex from up to four of the draw's transforms, as a game's skinning code blends the results of

@@ -16,6 +16,7 @@
 #include <cstring>
 
 extern "C" int sl_test_ninja_screen_c(void);
+extern "C" int sl_test_ninja_screen_world_c(void);
 extern "C" void sl_test_ninja_screen_unknown_primitive(sl_ninja_screen* screen, sl_frame* frame,
                                                        const sl_ninja_screen_state* state,
                                                        const sl_ninja_screen_vertex vertices[4], sl_result results[2]);
@@ -175,7 +176,10 @@ void draw_quad(Fixture& f, const sl_ninja_screen_state& s, const Quad& q) {
 
 } // namespace
 
-TEST_CASE("ninja/screen.h compiles as C") { CHECK_EQ(sl_test_ninja_screen_c(), 0); }
+TEST_CASE("ninja/screen.h compiles as C") {
+    CHECK_EQ(sl_test_ninja_screen_c(), 0);
+    CHECK_EQ(sl_test_ninja_screen_world_c(), 0);
+}
 
 TEST_CASE("kit ninja screen: a textured quad is a 2D view of GX's camera, its two triangles and GX_MODULATE") {
     Fixture f;
@@ -914,4 +918,295 @@ TEST_CASE("kit ninja screen: create, a NULL screen and the stats' arguments") {
     REQUIRE_EQ(sl_ninja_screen_draw(screen, frame, &s, SL_NINJA_SCREEN_QUADS, quad(0, 0, 1, 1).v, 4), SL_OK);
     sl_ninja_screen_destroy(screen);
     CHECK_EQ(sl_frame_submit(frame), SL_OK);
+}
+
+namespace {
+
+// A scene view of the frame, as a port records one: the main target, the view matrix v, any projection, the whole
+// frame, and its id.
+sl_view scene_view(sl_frame* frame, const sl_mat34& v, uint64_t id = 0x5ce4e) {
+    sl_view_desc d{};
+    d.target = SL_TARGET_MAIN;
+    d.camera.view = v;
+    d.camera.projection = sl_mat44_identity();
+    d.camera.projection.m[3][2] = -1.0f;
+    d.camera.projection.m[3][3] = 0.0f;
+    d.viewport = sl_viewport{0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    d.scissor = sl_rect{0, 0, 640, 480};
+    d.id = id;
+    const sl_view view = sl_frame_view(frame, &d);
+    REQUIRE(view.id != 0);
+    return view;
+}
+
+// GX's perspective of near 1 and far 3, a square frustum of 90 degrees: m22 -n / (f - n), m23 -f n / (f - n).
+sl_ninja_screen_state perspective_state() {
+    sl_ninja_screen_state s = base_state();
+    s.orthographic = 0;
+    s.projection = sl_mat44{};
+    s.projection.m[0][0] = 1.0f;
+    s.projection.m[1][1] = 1.0f;
+    s.projection.m[2][2] = -0.5f;
+    s.projection.m[2][3] = -1.5f;
+    s.depth_compare = SL_GX_LEQUAL;
+    return s;
+}
+
+sl_ninja_screen_world world_of(const sl_mat34* view, uint64_t id, uint32_t line_width = 0,
+                               sl_draw_class cls = SL_DRAW_CLASS_EFFECT) {
+    sl_ninja_screen_world w{};
+    w.view = view;
+    w.id = id;
+    w.line_width = line_width;
+    w.cls = cls;
+    return w;
+}
+
+// The draw of the frame that draws frame mesh `mesh` (its index).
+const sl_draw_desc* draw_of_mesh(const sl_resolved_frame& r, uint32_t mesh, sl_view* view = nullptr) {
+    for (uint32_t i = 0; i < r.draw_count; ++i)
+        if (r.draws[i].desc.mesh.id == mesh + 1) {
+            if (view)
+                *view = r.draws[i].view;
+            return &r.draws[i].desc;
+        }
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("kit ninja screen: the game's 3D is a frame mesh of its id in the scene's view, in the view's world") {
+    Fixture f;
+    draw_quad(f, base_state(), quad(0, 0, 10, 10)); // the open run, 2D before the 3D
+    // The port flushes before it records the scene's view; the world draw records into it.
+    REQUIRE_EQ(sl_ninja_screen_flush(f.screen), SL_OK);
+    // The view matrix: a quarter turn about y and a move; the position matrix that view times a move of (1, 2, 3):
+    // R (1, 2, 3) = (3, 2, -1), plus the view's (2, 3, -5).
+    const sl_mat34 v = {{{0, 0, 1, 2}, {0, 1, 0, 3}, {-1, 0, 0, -5}}};
+    const sl_view scene = scene_view(f.frame, v);
+    sl_ninja_screen_state s = perspective_state();
+    s.position = sl_mat34{{{0, 0, 1, 5}, {0, 1, 0, 5}, {-1, 0, 0, -6}}};
+    const sl_ninja_screen_vertex strip[4] = {vertex(0, 0, -2, 0, 0), vertex(1, 0, -2, 1, 0), vertex(0, 1, -2, 0, 1),
+                                             vertex(1, 1, -2, 1, 1)};
+    const sl_ninja_screen_world w = world_of(&v, 0xabc);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_TRIANGLE_STRIP, strip, 4),
+               SL_OK);
+    draw_quad(f, base_state(), quad(0, 0, 10, 10)); // 2D after, in a view of its own after the scene's
+    sl_resolved_frame r;
+    f.present(r);
+
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK_EQ(r.views[0].flags, SL_VIEW_2D);
+    CHECK_EQ(r.views[1].id, uint64_t{0x5ce4e});
+    CHECK_EQ(r.views[2].flags, SL_VIEW_2D);
+    REQUIRE_EQ(r.frame_mesh_count, 3u);
+    const sl_mesh_desc& mesh = r.frame_meshes[1];
+    CHECK_EQ(mesh.vertex_count, 6u);
+    CHECK_EQ(mesh.vertex_stride, 24u);
+    CHECK_EQ(mesh.attribute_count, 3u);
+    CHECK_EQ(static_cast<int>(mesh.primitive), SL_PRIMITIVE_TRIANGLES);
+    // The strip's triangles 0 1 2 and 2 1 3, each vertex moved by (1, 2, 3) into the view's world.
+    const int order[6] = {0, 1, 2, 2, 1, 3};
+    for (int i = 0; i < 6; ++i) {
+        const sl_ninja_screen_vertex& got = mesh_vertices(r, 1)[i];
+        const sl_ninja_screen_vertex& want = strip[order[i]];
+        CHECK_NEAR(got.position[0], want.position[0] + 1.0f, 1e-5f);
+        CHECK_NEAR(got.position[1], want.position[1] + 2.0f, 1e-5f);
+        CHECK_NEAR(got.position[2], want.position[2] + 3.0f, 1e-5f);
+        CHECK(std::memcmp(got.color, want.color, sizeof got.color) == 0);
+        CHECK_EQ(got.uv[0], want.uv[0]);
+        CHECK_EQ(got.uv[1], want.uv[1]);
+    }
+    sl_view drawn{};
+    const sl_draw_desc* d = draw_of_mesh(r, 1, &drawn);
+    REQUIRE(d != nullptr);
+    CHECK_EQ(drawn.id, 2u); // the resolved frame's second view, the scene's
+    CHECK_EQ(static_cast<int>(d->cls), SL_DRAW_CLASS_EFFECT);
+    CHECK_EQ(d->color.x, 1.0f);
+    CHECK_EQ(d->texture_count, 0u);
+    CHECK_EQ(d->xform_count, 0u);
+
+    const sl_ninja_screen_stats st = f.stats();
+    CHECK_EQ(st.draws, 3u);
+    CHECK_EQ(st.runs, 3u);
+    CHECK_EQ(st.views, 2u); // the two 2D views; the scene's is the port's
+    CHECK_EQ(st.vertices, 18u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: the game's 3D under its view's own matrix is as handed, and its id pairs it") {
+    Library library;
+    const sl_ninja_screen_desc desc{.frame_width = 640, .frame_height = 480};
+    sl_ninja_screen* screen = sl_ninja_screen_create(&desc);
+    REQUIRE(screen != nullptr);
+    const sl_mat34 v = {{{0.6f, 0, 0.8f, 2}, {0, 1, 0, 3}, {-0.8f, 0, 0.6f, -5}}};
+    sl_ninja_screen_state s = perspective_state();
+    s.position = v;
+    Texture t;
+    s.texture = t.texture;
+    sl_ninja_screen_vertex fan[4] = {vertex(0.1f, 0.2f, -2), vertex(1, 0, -2), vertex(1, 1, -2), vertex(0, 1, -2)};
+    // Three frames: the same id twice, then another.
+    const uint64_t ids[3] = {7, 7, 8};
+    sl_snap_cause snaps[3] = {};
+    uint32_t previous[3] = {};
+    for (int frame_no = 0; frame_no < 3; ++frame_no) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view scene = scene_view(frame, v);
+        const sl_ninja_screen_world w = world_of(&v, ids[frame_no]);
+        fan[0].position[0] = 0.1f * static_cast<float>(frame_no + 1);
+        REQUIRE_EQ(sl_ninja_screen_draw_world(screen, frame, scene, &w, &s, SL_NINJA_SCREEN_TRIANGLE_FAN, fan, 4),
+                   SL_OK);
+        sl_ninja_screen_end_frame(screen);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        REQUIRE_EQ(r.frame_mesh_count, 1u);
+        snaps[frame_no] = static_cast<sl_snap_cause>(r.frame_mesh_snaps[0]);
+        previous[frame_no] = r.previous_frame_meshes[0].vertex_count;
+        // The fan's triangles 0 1 2 and 0 2 3, exactly as handed.
+        const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int i = 0; i < 6; ++i)
+            CHECK(std::memcmp(mesh_vertices(r, 0)[i].position, fan[order[i]].position, sizeof fan[0].position) == 0);
+        REQUIRE_EQ(r.draw_count, 1u);
+        REQUIRE_EQ(r.draws[0].desc.texture_count, 1u);
+        CHECK_EQ(r.draws[0].desc.textures[0].texture.id, t.texture.id);
+    }
+    CHECK_EQ(previous[1], 6u); // the same id: blends from the last frame's
+    CHECK_EQ(static_cast<int>(snaps[1]), SL_SNAP_NONE);
+    CHECK_EQ(previous[2], 0u); // another: unmatched
+    CHECK_EQ(static_cast<int>(snaps[2]), SL_SNAP_UNMATCHED);
+    sl_ninja_screen_destroy(screen);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a wide line is two triangles across its longer axis, half its width on each side") {
+    Fixture f;
+    const sl_view scene = scene_view(f.frame, sl_mat34_identity());
+    // render_debug_text's ortho of the 640 x 480 frame, where a pixel is a unit: a width of 12 sixths is 2 pixels.
+    sl_ninja_screen_state s = base_state();
+    const sl_ninja_screen_vertex wide[2] = {vertex(100, 100), vertex(200, 110)}; // wider than tall: up and down
+    const sl_ninja_screen_vertex tall[2] = {vertex(300, 100), vertex(305, 200)}; // taller: left and right
+    const sl_ninja_screen_world w = world_of(nullptr, 0, 12);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINES, wide, 2), SL_OK);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINES, tall, 2), SL_OK);
+    const sl_ninja_screen_vertex three[3] = {vertex(0, 0), vertex(50, 0), vertex(50, 50)};
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINE_STRIP, three, 3),
+               SL_OK);
+    const sl_ninja_screen_world narrow = world_of(nullptr, 0, 0);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &narrow, &s, SL_NINJA_SCREEN_LINES, wide, 2),
+               SL_OK);
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.frame_mesh_count, 4u);
+    // a - o, a + o, b + o and a - o, b + o, b - o; the ortho's y runs down, so +o is up the screen's y.
+    const float wide_y[6] = {101, 99, 109, 101, 109, 111};
+    const float wide_x[6] = {100, 100, 200, 100, 200, 200};
+    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 6u);
+    CHECK_EQ(static_cast<int>(r.frame_meshes[0].primitive), SL_PRIMITIVE_TRIANGLES);
+    for (int i = 0; i < 6; ++i) {
+        CHECK_NEAR(mesh_vertices(r, 0)[i].position[0], wide_x[i], 1e-4f);
+        CHECK_NEAR(mesh_vertices(r, 0)[i].position[1], wide_y[i], 1e-4f);
+    }
+    const float tall_x[6] = {299, 301, 306, 299, 306, 304};
+    for (int i = 0; i < 6; ++i)
+        CHECK_NEAR(mesh_vertices(r, 1)[i].position[0], tall_x[i], 1e-4f);
+    CHECK_EQ(r.frame_meshes[2].vertex_count, 12u); // two segments
+    CHECK_EQ(static_cast<int>(r.frame_meshes[3].primitive), SL_PRIMITIVE_LINES);
+    CHECK_EQ(r.frame_meshes[3].vertex_count, 2u);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE(capture->draw_count >= 1u);
+    CHECK_EQ(static_cast<int>(capture->draws[0].material.cull), SL_CULL_NONE);
+    sl_capture_destroy(capture);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a wide line in perspective widens by its depth, cut at the near plane") {
+    Fixture f;
+    const sl_view scene = scene_view(f.frame, sl_mat34_identity());
+    const sl_ninja_screen_state s = perspective_state();
+    // At w 2 a pixel is 2 / 240 of the eye's y: 2 pixels wide, 1 each side, is 1/120.
+    const sl_ninja_screen_vertex far[2] = {vertex(0, 0, -2), vertex(1, 0, -2)};
+    // From in front of the near plane (z -1) to behind the eye: cut at z -1, the color halfway at the cut.
+    sl_ninja_screen_vertex crossing[2] = {vertex(0, 0, -2), vertex(0, 1, 0)};
+    crossing[1].color[0] = 210;
+    const sl_ninja_screen_vertex nearer[2] = {vertex(0, 0, -0.5f), vertex(0.25f, 0, 0.5f)}; // wholly nearer
+    const sl_ninja_screen_world w = world_of(nullptr, 0, 12);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINES, far, 2), SL_OK);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINES, crossing, 2), SL_OK);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_LINES, nearer, 2), SL_OK);
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.frame_mesh_count, 3u);
+    const float far_y[6] = {1.0f / 120, -1.0f / 120, -1.0f / 120, 1.0f / 120, -1.0f / 120, 1.0f / 120};
+    for (int i = 0; i < 6; ++i) {
+        CHECK_NEAR(mesh_vertices(r, 0)[i].position[1], -far_y[i], 1e-6f);
+        CHECK_EQ(mesh_vertices(r, 0)[i].position[2], -2.0f);
+    }
+    // The cut end: z -1 halfway, y 0.5, its color halfway from 10 to 210. Widened in x: 1/320 each side at w 1, the
+    // cut end, and 1/160 at w 2.
+    const sl_ninja_screen_vertex* cut = mesh_vertices(r, 1);
+    CHECK_NEAR(cut[2].position[2], -1.0f, 1e-6f);
+    CHECK_NEAR(cut[2].position[1], 0.5f, 1e-6f);
+    CHECK_EQ(cut[2].color[0], 110);
+    CHECK_NEAR(cut[2].position[0] - cut[5].position[0], 2.0f / 320, 1e-6f);
+    CHECK_NEAR(cut[1].position[0] - cut[0].position[0], 2.0f / 160, 1e-6f);
+    // Wholly nearer: six vertices at its first end.
+    for (int i = 0; i < 6; ++i)
+        CHECK(std::memcmp(&mesh_vertices(r, 2)[i], &nearer[0], sizeof nearer[0]) == 0);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: the game's 3D's arguments, what draws nothing and what core refuses") {
+    Fixture f;
+    const sl_view scene = scene_view(f.frame, sl_mat34_identity());
+    const sl_ninja_screen_state base = base_state();
+    const Quad q = quad(0, 0, 1, 1);
+    draw_quad(f, base, q); // the open run, which nothing below but the refused draw closes
+    const sl_ninja_screen_world w = world_of(nullptr, 1);
+    const auto world = [&](const sl_ninja_screen_world* wp, sl_view v, const sl_ninja_screen_state* s) {
+        return sl_ninja_screen_draw_world(f.screen, f.frame, v, wp, s, SL_NINJA_SCREEN_QUADS, q.v, 4);
+    };
+    CHECK_EQ(sl_ninja_screen_draw_world(nullptr, f.frame, scene, &w, &base, SL_NINJA_SCREEN_QUADS, q.v, 4),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_screen_draw_world(f.screen, nullptr, scene, &w, &base, SL_NINJA_SCREEN_QUADS, q.v, 4),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &base, SL_NINJA_SCREEN_QUADS, nullptr, 4),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &base, SL_NINJA_SCREEN_QUADS, q.v, 3),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(world(nullptr, scene, &base), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(world(&w, sl_view{0}, &base), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(world(&w, scene, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_screen_world bad = w;
+    bad.struct_size = 0;
+    CHECK_EQ(world(&bad, scene, &base), SL_ERROR_INVALID_ARGUMENT);
+    const sl_mat34 flat{}; // no inverse
+    bad = world_of(&flat, 1);
+    CHECK_EQ(world(&bad, scene, &base), SL_ERROR_INVALID_ARGUMENT);
+    bad = world_of(nullptr, 1, 0, static_cast<sl_draw_class>(SL_DRAW_CLASS_HUD + 1));
+    CHECK_EQ(world(&bad, scene, &base), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_screen_state s = base;
+    s.blend_mode = 4;
+    CHECK_EQ(world(&w, scene, &s), SL_ERROR_INVALID_ARGUMENT);
+    // What draws nothing: counted, and the open run left open.
+    s = base;
+    s.cull = SL_GX_CULL_ALL;
+    CHECK_EQ(world(&w, scene, &s), SL_OK);
+    s = base;
+    s.depth_compare = SL_GX_NEVER;
+    CHECK_EQ(world(&w, scene, &s), SL_OK);
+    sl_ninja_screen_stats st = f.stats();
+    CHECK_EQ(st.empty, 2u);
+    CHECK_EQ(st.runs, 0u);
+    // A view not of this frame: core refuses the draw, counted; the open run is recorded first.
+    CHECK_EQ(world(&w, sl_view{scene.id + 100}, &base), SL_ERROR_BUSY);
+    st = f.stats();
+    CHECK_EQ(st.refused, 1u);
+    CHECK_EQ(st.runs, 1u);
+    CHECK_EQ(st.draws, 1u);
+    sl_resolved_frame r;
+    f.present(r);
+    CHECK_EQ(r.draw_count, 1u);
 }

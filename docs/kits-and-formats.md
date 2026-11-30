@@ -568,6 +568,15 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   so it pairs with the last frame's of its kind. The port
   calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws
   that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
+- **The game's 3D drawn through GX** (`sl_ninja_screen_draw_world`, the same header). The 3D a game writes with
+  `GXBegin` each frame, its trails, particle strips, lines and fans in the camera's space, draws in the same
+  material as the screen's 2D, into the scene view the port recorded, as one frame mesh a draw under an id the port
+  gives (`sl_ninja_screen_world`), so the presenter blends it with the last frame's mesh of that id. Its vertices are
+  recorded in the view's world, the view matrix's inverse times the position matrix times each, as handed where the
+  two are one. A line of a width, `GXSetLineWidth`'s sixths of a pixel, is drawn as quads that wide
+  ([Rendering](rendering.md#meshes)): each segment, through the projection and the viewport, widened across its longer
+  axis on the screen, half the width on each side, and cut at the near plane, so the mesh's count stays the draw's.
+  The draw closes the screen's open run first, so the frame keeps the order of the 2D and the 3D.
 
 What the kit draws otherwise than the console, and counts:
 

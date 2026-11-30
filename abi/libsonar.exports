@@ -436,6 +436,7 @@ sl_ninja_sampler
 sl_ninja_screen_create
 sl_ninja_screen_destroy
 sl_ninja_screen_draw
+sl_ninja_screen_draw_world
 sl_ninja_screen_end_frame
 sl_ninja_screen_flush
 sl_ninja_screen_get_stats

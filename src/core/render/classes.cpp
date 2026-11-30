@@ -1100,7 +1100,9 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
         const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
-        if (solid && !blended && !no_depth_write)
+        // A character casts, and of the world what the game lights. A prelit part of the world, whose material lights
+        // no channel, has its shade in its colors: it would cast on the world its maker shaded already.
+        if (solid && !blended && !no_depth_write && (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;

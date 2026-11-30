@@ -232,7 +232,9 @@ the chain the bound window's settings give.
   it. Textures and shapes made before it is turned on give no light.
 - `sonar.video.shadows` makes things cast shadows from the key light, the sun or the brightest far light, onto
   themselves and what is under them, in place of the game's round shadows. Each level is sharper and reaches farther:
-  low draws 2 cascades of 1024 by 1024 texels, medium 3 of 2048, and high 4 of 4096.
+  low draws 2 cascades of 1024 by 1024 texels, medium 3 of 2048, and high 4 of 4096. Characters always cast. The
+  world casts where the game lights it; a world whose shade is painted into its colors receives shadows but casts
+  none, unless the port marks what should ([Rendering](rendering.md#lighting-and-shadows)).
 
 How strong the effects are, and which of a game's draws they treat as world, sky or effect, is the port's to tune; see
 [Rendering](rendering.md).

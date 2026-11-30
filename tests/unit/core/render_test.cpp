@@ -2297,6 +2297,7 @@ TEST_CASE("the effect calls") {
         {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
         {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
         {&sl_effects_tuning::occlusion_fade, 1.0f},    {&sl_effects_tuning::bloom_faint, 8.0f},
+        {&sl_effects_tuning::shadow_prelit, 1.0f},
     };
     for (const Field& f : fields) {
         for (const float bad : {-0.01f, f.most * 1.01f, inf, -inf, nan}) {
@@ -2318,7 +2319,8 @@ TEST_CASE("the effect calls") {
                            .occlusion_radius = 0.25f,
                            .occlusion_strength = 4.0f,
                            .occlusion_fade = 1.0f,
-                           .bloom_faint = 8.0f};
+                           .bloom_faint = 8.0f,
+                           .shadow_prelit = 1.0f};
     CHECK_EQ(sl_render_set_effects_tuning(&most), SL_ERROR_UNSUPPORTED);
     const sl_render_stats s = stats();
     CHECK_EQ(s.bloom_presents, 0u);

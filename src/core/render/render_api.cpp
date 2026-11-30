@@ -686,7 +686,7 @@ sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning) {
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_effects_tuning scratch;
-    if (tuning && !(tuning = SL_SIZED_READ(sl_effects_tuning, tuning, &scratch)))
+    if (tuning && !(tuning = SL_SIZED_READ_GROWN(sl_effects_tuning, shadow_prelit, tuning, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     return r->set_effects_tuning(tuning);
 }

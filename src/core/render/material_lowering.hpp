@@ -97,9 +97,11 @@ struct ShaderVariant {
     // times the draw's own clip; and no fragment output, the alpha test's discards alone. A mesh's whose material does
     // not write its depth.
     bool caster;
-    // A receiver's level of shadows, 1 to 3, where its channels are lit per pixel: the key light's share darkened where
-    // the maps at texture slot 8, after the material's 8, shadow it, its cascades in fragment uniform slot 0
-    // (shadows.hpp, ShadowUniforms). 0: none.
+    // A mesh receiver's level of shadows, 1 to 3: the maps at texture slot 8, after the material's 8, and its cascades
+    // in fragment uniform slot 0 (shadows.hpp, ShadowUniforms). Where its channels are lit per pixel, the key light's
+    // share is darkened where the maps shadow it. Where its material lights no channel, a prelit one, the color it
+    // shows is, by the block's prelit share where its surface faces the light, under its fog; without eye rows in
+    // its record, its eye position is made from its clip x, y and w at location 13. 0: none.
     uint8_t shadows;
     // A text draw's (SL_DRAW_TEXT, sonar.video.smooth_text): each direct lookup sampled by a Catmull-Rom cubic over
     // the 4 by 4 texels around it, sixteen reads at level 0 at the texels' centers clamped to the texture, in place of

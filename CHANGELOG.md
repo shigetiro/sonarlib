@@ -9,6 +9,9 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `shadow_prelit`, appended to `sl_effects_tuning`: how much of its color the key light's shadow takes from a draw
+  whose material lights no channel, 0.5 by default, 0 to 1. A tuning of the size before it is read as before, with
+  0.5.
 - `card_store`, appended to `sl_dolphin_sdk_desc`: the save store `CARDInit`'s card kit keeps the cards in, for a
   port whose run is not on the player's saves, as a test's or a replay's. Zero opens `user:saves` as before.
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a
@@ -357,6 +360,16 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- Shadows fall on a prelit world. A world, character or water draw whose material lights no channel, with its shade
+  in its colors, now receives the key light's shadow: its color is darkened where the maps shadow it and its surface
+  faces the light, by half by default (`sl_effects_tuning.shadow_prelit`). Before, only draws in a material that
+  lights a channel received, so a game with a prelit world showed shadows on its characters alone. Draws in a
+  material that lights a channel receive as before.
+- A prelit part of the world no longer casts shadows by default. `SL_DRAW_CASTS_SHADOWS` is found for a character's
+  opaque draw that writes depth, as before, and for the world's only in a material that lights a channel; before,
+  for every opaque world draw that writes depth. A rule file's `+casts_shadows` makes a prelit draw cast, and
+  `-receives_shadows` keeps one as the game shaded it. A port's record of its draws' flags changes where a prelit
+  world draw listed `casts_shadows`.
 - Bloom takes only what a pixel has over its threshold. A pixel whose largest channel is `e` over
   `sl_effects_tuning.bloom_threshold` gives `e * e / (e + bloom_knee)` of its light, and one at the threshold or under
   it gives nothing; before, a pixel over the threshold gave its whole color, so a strong bloom washed a light floor

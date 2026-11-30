@@ -257,14 +257,17 @@ typedef enum sl_draw_class {
     mesh. Core finds this flag and the next four as it classes draws, while something reads classes: a kit's are
     ignored, and a rule file may add or remove each. No sink reads it. */
 #define SL_DRAW_STATIC 0x1u
-/** The draw's material lights a lighting channel (sl_combiner_lighting). Found by core, as SL_DRAW_STATIC is. Only
-    draws with it and SL_DRAW_RECEIVES_SHADOWS receive shadows. */
+/** The draw's material lights a lighting channel (sl_combiner_lighting). Found by core, as SL_DRAW_STATIC is. A draw
+    in such a material receives shadows only with it and SL_DRAW_RECEIVES_SHADOWS. */
 #define SL_DRAW_LIT 0x2u
-/** An opaque world or character draw that writes depth. Found by core, as SL_DRAW_STATIC is. Only draws with it cast
+/** An opaque draw that writes depth: a character's, or the world's with SL_DRAW_LIT. A part of the world whose
+    material lights no channel, a prelit one, has its shade in its colors already, so core does not find this flag
+    for it; a rule file's +casts_shadows makes it cast. Found by core, as SL_DRAW_STATIC is. Only draws with it cast
     shadows (sonar.video.shadows, window.h). */
 #define SL_DRAW_CASTS_SHADOWS 0x4u
-/** A world, character or water draw. Found by core, as SL_DRAW_STATIC is. Only draws with it and SL_DRAW_LIT receive
-    shadows. */
+/** A world, character or water draw. Found by core, as SL_DRAW_STATIC is. Only draws with it receive shadows: in a
+    material that lights a channel, with SL_DRAW_LIT, on the key light's share of its lighting; in one that lights
+    none, a prelit one, on its color (sl_render_set_shadows, dev/render.h). */
 #define SL_DRAW_RECEIVES_SHADOWS 0x8u
 /** A flat, level water draw. Found by core, as SL_DRAW_STATIC is. No sink reads it. */
 #define SL_DRAW_REFLECTIVE 0x10u

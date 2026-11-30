@@ -339,10 +339,11 @@ bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, floa
 void empty_receiver_uniforms(ShadowUniforms& out) { std::memset(&out, 0, sizeof out); }
 
 void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
-                       ShadowUniforms& out) {
+                       float prelit, ShadowUniforms& out) {
     empty_receiver_uniforms(out);
+    const Affine eye_from_world = affine(view);
     Affine world_from_eye;
-    if (fit.count == 0 || size == 0 || !invert(affine(view), world_from_eye))
+    if (fit.count == 0 || size == 0 || !invert(eye_from_world, world_from_eye))
         return;
     for (uint32_t i = 0; i < fit.count; ++i) {
         const Cascade& c = fit.cascades[i];
@@ -378,6 +379,37 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.disc[k / 2][(k & 1) * 2] = shadow_disc[k][0] * radius;
         out.disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1] * radius;
     }
+    // The eye position of a clip position: clip x, y and w are the projection's rows 0, 1 and 3 times (eye, 1), so
+    // the eye is the inverse of those rows' 3x3 times (x, y, w) less their fourth column.
+    const int rows[3] = {0, 1, 3};
+    double a[3][4], inverse[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            a[r][k] = projection.m[rows[r]][k];
+    if (!invert3(a, inverse))
+        return;
+    for (int r = 0; r < 3; ++r) {
+        double moved = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            out.eye[r][k] = static_cast<float>(inverse[r][k]);
+            moved += inverse[r][k] * a[k][3];
+        }
+        out.eye[r][3] = static_cast<float>(-moved);
+    }
+    // Toward the key light: against the way its light travels, turned into eye space, at unit length.
+    const double (&forward)[3] = fit.cascades[0].axes[2];
+    V3 toward{};
+    double* const parts[3] = {&toward.x, &toward.y, &toward.z};
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k)
+            *parts[r] -= eye_from_world.m[r][k] * forward[k];
+    const double scale = length(toward);
+    if (!(scale > 0.0) || !std::isfinite(scale))
+        return;
+    out.key[0] = static_cast<float>(toward.x / scale);
+    out.key[1] = static_cast<float>(toward.y / scale);
+    out.key[2] = static_cast<float>(toward.z / scale);
+    out.key[3] = std::clamp(prelit, 0.0f, 1.0f);
 }
 
 } // namespace sonar::render

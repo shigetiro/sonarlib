@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -283,7 +284,9 @@ std::vector<Lowered> terms_corpus() {
     return out;
 }
 
-// The receivers' variant: lighting_corpus()'s records and added_corpus()'s, at the levels of shadows in turn.
+// The receivers' variant: lighting_corpus()'s records and added_corpus()'s, then the unit's corpus's meshes that light
+// no channel, the prelit ones, lit by vertices as they are and in GX's steps and in floats in turn; each at the levels
+// of shadows in turn.
 std::vector<Lowered> receiver_corpus() {
     std::vector<Lowered> out;
     for (std::vector<Lowered> from : {lighting_corpus(), added_corpus()}) {
@@ -291,6 +294,14 @@ std::vector<Lowered> receiver_corpus() {
             c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
             out.push_back(std::move(c));
         }
+    }
+    for (Lowered& c : full_corpus()) {
+        if (lights_channels(c.special) || c.variant.particles) {
+            continue;
+        }
+        c.variant.floats = (out.size() & 1) != 0;
+        c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
+        out.push_back(std::move(c));
     }
     return out;
 }
@@ -969,9 +980,71 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
     }
 
     // A receiver's fragment program declares the material's 8 textures, read or not, and the shadow texture after
-    // them, which each comparison samples, and one uniform buffer of the block's rows; and where it compares, it reads
-    // the key's mark, which the same record without shadows does not read.
-    size_t compared = 0, marked = 0;
+    // them, which each comparison samples, and one uniform buffer of the block's rows. One that lights a channel
+    // reads the key's mark where it compares, which the same record without shadows does not read. A prelit one
+    // compares always, and its fragment program reads no mark more: it takes its surface's normal from one derivative
+    // each way of its eye position, which, lit by vertices, it makes from the clip x, y and w its vertex program writes
+    // at location 13, smooth; the same record without shadows reads no smooth varying there, and the same others that
+    // are not flat (the flat ones are the hoist's, which has more to carry). One whose material writes a constant or
+    // its value inverted reads nothing more than without shadows, and neither does one in floats whose color is 0
+    // whatever its pixel, as a stage's rasterized color is for a mesh that has none: its share folds away.
+    size_t compared = 0, marked = 0, prelit = 0, by_clip = 0, unshaded = 0, black = 0;
+    // Whether the color a fragment program writes has red, green and blue of 0 whatever its pixel.
+    const auto writes_black = [](const ir::Program& p) {
+        const std::span<const ir::Instruction> code = p.instructions();
+        const auto zero = [&code](const auto& self, uint32_t v, uint32_t k) -> bool {
+            const ir::Instruction& in = code[v];
+            if (in.op == Op::constant) {
+                return std::bit_cast<float>(in.literals[in.literal_count == 1 ? 0u : k]) == 0.0f;
+            }
+            if (in.op == Op::extract) {
+                return self(self, in.operands[0], in.literals[0]);
+            }
+            if (in.op != Op::construct) {
+                return false;
+            }
+            for (uint32_t o = 0; o < in.operand_count; ++o) {
+                const uint32_t rows = code[in.operands[o]].type.rows;
+                if (k < rows) {
+                    return self(self, in.operands[o], k);
+                }
+                k -= rows;
+            }
+            return false;
+        };
+        for (const ir::Instruction& in : code) {
+            if (in.op == Op::color_out && in.literals[0] == 0) {
+                return zero(zero, in.operands[0], 0) && zero(zero, in.operands[0], 1) && zero(zero, in.operands[0], 2);
+            }
+        }
+        return false;
+    };
+    const auto count_of = [](const ir::Program& p, Op op) {
+        size_t n = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            n += in.op == op ? 1u : 0u;
+        }
+        return n;
+    };
+    // The locations a fragment program reads that are not flat.
+    const auto unflat = [](const ir::Program& p) {
+        std::set<uint32_t> out;
+        for (const ir::Instruction& in : p.instructions()) {
+            if (in.op == Op::varying && in.literals[1] != static_cast<uint32_t>(ir::Interpolation::flat)) {
+                out.insert(in.literals[0]);
+            }
+        }
+        return out;
+    };
+    const auto smooth_13 = [](const ir::Program& p, Op op) {
+        for (const ir::Instruction& in : p.instructions()) {
+            if (in.op == op && in.literals[0] == 13 &&
+                (op == Op::varying_out || in.literals[1] == static_cast<uint32_t>(ir::Interpolation::smooth))) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (const Lowered& c : receiver_corpus()) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs, plain;
@@ -996,18 +1069,60 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
         // Other blocks' words may sit at the same offsets from their bases: the loads the plain record makes there.
         const size_t marks = key_mark_loads(programs.vertex) + key_mark_loads(f);
         const size_t others = key_mark_loads(plain.vertex) + key_mark_loads(plain.fragment);
-        CHECK(marks >= others);
-        CHECK_EQ(compares, marks > others);
+        const bool writes_value = ((c.special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
+        if (lights_channels(c.special)) {
+            CHECK(marks >= others);
+            CHECK_EQ(compares, marks > others);
+            CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx));
+        } else if (!writes_value) {
+            // A constant has no color to shade, and an inverted one would come out lighter: neither is shadowed.
+            CHECK(!compares);
+            CHECK_EQ(marks, others);
+            CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx));
+            CHECK(varyings(f, Op::varying) == varyings(plain.fragment, Op::varying));
+            ++unshaded;
+        } else if (c.variant.floats && writes_black(plain.fragment)) {
+            CHECK(!compares);
+            CHECK_EQ(marks, others);
+            CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx));
+            CHECK(varyings(f, Op::varying) == varyings(plain.fragment, Op::varying));
+            CHECK(varyings(programs.vertex, Op::varying_out) == varyings(plain.vertex, Op::varying_out));
+            ++black;
+        } else {
+            // Its vertex program may make an eye position it did not make before, from its record's rows, and may
+            // carry less of the hoist, which has one location fewer where the fragment program reads location 13:
+            // the two programs' loads together may be fewer than the plain record's.
+            CHECK(compares);
+            CHECK_EQ(key_mark_loads(f), key_mark_loads(plain.fragment));
+            CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx) + 1);
+            CHECK_EQ(count_of(f, Op::ddy), count_of(plain.fragment, Op::ddy) + 1);
+            CHECK(interpolations(f, Op::varying) == interpolations(programs.vertex, Op::varying_out));
+            ++prelit;
+            if (!smooth_13(plain.fragment, Op::varying)) {
+                CHECK(smooth_13(f, Op::varying));
+                CHECK(smooth_13(programs.vertex, Op::varying_out));
+                std::set<uint32_t> expected = unflat(plain.fragment);
+                expected.insert(13);
+                CHECK(unflat(f) == expected);
+                ++by_clip;
+            }
+        }
         compared += compares ? 1u : 0u;
-        marked += marks > others ? 1u : 0u;
+        marked += lights_channels(c.special) && marks > others ? 1u : 0u;
         print_case(c, before);
         if (sonar::test::case_failures() != before) {
             return;
         }
     }
-    std::printf("  receivers: %zu compare with the maps, %zu read the key's mark\n", compared, marked);
+    std::printf("  receivers: %zu compare with the maps, %zu read the key's mark, %zu prelit, %zu of them by their "
+                "clip position, %zu with no color to shade, %zu whose color is 0\n",
+                compared, marked, prelit, by_clip, unshaded, black);
     CHECK(compared > 0);
     CHECK(marked > 0);
+    CHECK(prelit > by_clip);
+    CHECK(by_clip > 0);
+    CHECK(unshaded > 0);
+    CHECK(black > 0);
 }
 
 TEST_CASE("a weighted vertex program reads four weights by its vertex index at storage buffer 3, or 4 with motion") {

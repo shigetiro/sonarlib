@@ -220,6 +220,10 @@ typedef struct sl_effects_tuning {
     float occlusion_strength; /**< 1; 0 to 4 */
     float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
     float bloom_faint;        /**< faint's, the least; 1; 0 to 8 */
+    /** How much of its color the key light's shadow takes from a draw whose material lights no channel, a prelit one
+        (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0.5; 0 to 1. A tuning of the size before this field takes
+        0.5. */
+    float shadow_prelit;
 } sl_effects_tuning;
 /** Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
     follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field

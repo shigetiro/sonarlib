@@ -358,7 +358,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
                         (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
                          uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     // A caster draws a combiner's triangles, lines or points opaquely into the maps, unlit, without a constant depth;
-    // a receiver is lit at each pixel in the main target.
+    // a receiver is a combiner's mesh in the main target.
     const bool caster = key.target == shadow_target;
     extras = extras && (!caster || (key.shadows == 0 && key.combiner != 0 && shader != combiner_writes_depth &&
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
@@ -369,8 +369,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
              (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
                                            key.vertex_blend == 0 && key.normal_format != made_normal));
     extras = extras && key.shadows <= 3 &&
-             (key.shadows == 0 ||
-              (key.target == 0 && (key.combiner & combiner_pixel_lit) && key.primitive != SL_PRIMITIVE_PARTICLES));
+             (key.shadows == 0 || (key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES));
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
@@ -2006,8 +2005,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
     // normals are made, for a mesh made without a normal that was given them. A draw that receives the added lights
     // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its material lights
-    // no channel. One that receives shadows (receives_shadows) has their level in own_shadows, and is lit at each
-    // pixel as the game's lights are. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
+    // no channel. One that receives shadows (receives_shadows) has their level in own_shadows, and where its material
+    // lights a channel it is lit at each pixel as the game's lights are; a prelit one's lighting is as it would be
+    // without them. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
     // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs. A draw in an
     // edges view (edges_view) has own_edges.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
@@ -2064,17 +2064,40 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 && (lighting_ & SL_LIGHTING_MADE_NORMALS) &&
                mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES && mesh.normals;
     }
-    // A shadow receiver's level, once its classes are made: shadows are on, its flags have receives_shadows and lit,
-    // its view is of the world (lights_view), and its specialized material lights a channel and draws no particles; 0
-    // for none.
+    // Whether a material's color covers what is behind it, wholly or by its alpha, so that a darker color leaves the
+    // picture darker there: opaque, alpha, or an equation that adds its color, whole or by its alpha, to the picture's
+    // times 0 or the rest of its alpha. One that adds to the picture or multiplies it does not, nor one that writes
+    // no color, a constant, or its value inverted (SL_COMBINER_WRITE_VALUE alone; prelit_receiver()).
+    static bool covers(const MaterialMirror& material) {
+        if ((material.writes & SL_MATERIAL_NO_COLOR_WRITE) || ((material.fog >> 13) & 3) != SL_COMBINER_WRITE_VALUE)
+            return false;
+        if (material.blend != SL_BLEND_CUSTOM)
+            return material.blend == SL_BLEND_OPAQUE || material.blend == SL_BLEND_ALPHA;
+        const sl_blend_equation& e = material.equation;
+        return e.color_op == SL_BLEND_OP_ADD &&
+               (e.color_src == SL_BLEND_FACTOR_ONE || e.color_src == SL_BLEND_FACTOR_SRC_ALPHA) &&
+               (e.color_dst == SL_BLEND_FACTOR_ZERO || e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA);
+    }
+    // A shadow receiver's level, once its classes are made; 0 for none. Shadows are on, its flags have
+    // receives_shadows, its view is of the world (lights_view), and its specialized material draws no particles. One
+    // whose material lights a channel has the lit flag too, and the key light's share of its lighting is shadowed. One
+    // whose material lights none, a prelit one, has its color darkened: its material covers what is behind it (covers),
+    // and its clip rows are its view's, as a caster's are (casts), since its eye position is made from them.
     uint32_t receives_shadows(const Frame& frame, uint32_t i, const MeshMirror& mesh,
                               const MaterialMirror& material) const {
-        constexpr uint32_t flags = SL_DRAW_RECEIVES_SHADOWS | SL_DRAW_LIT;
-        if (!shadow_level_ || i >= frame.classes.size() || material.specialization == 0 || !material.lit ||
-            mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || (frame.classes[i].flags & flags) != flags)
+        if (!shadow_level_ || i >= frame.classes.size() || material.specialization == 0 ||
+            mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || !(frame.classes[i].flags & SL_DRAW_RECEIVES_SHADOWS))
             return 0;
-        const uint32_t view = frame.draws[i].view.id - 1;
-        return view < frame.view_count && lights_view(frame.views[view]) ? shadow_level_ : 0;
+        const sl_resolved_draw& d = frame.draws[i];
+        const uint32_t view = d.view.id - 1;
+        if (view >= frame.view_count || !lights_view(frame.views[view]))
+            return 0;
+        if (material.lit)
+            return (frame.classes[i].flags & SL_DRAW_LIT) ? shadow_level_ : 0;
+        return covers(material) && (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
+                                    anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER)
+                   ? shadow_level_
+                   : 0;
     }
     // Whether frame's draw i casts, once its classes are made: shadows are on, its flags have casts_shadows, its view
     // is of the world, and its specialized material draws no particles and neither writes its own depth nor offsets it,
@@ -5070,7 +5093,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             shadow_keyless_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shadow_.uniforms);
+    receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, effects_.tuning.shadow_prelit,
+                      shadow_.uniforms);
     shadow_.fitted = fv;
     if (presented)
         shadow_presents_.fetch_add(1, std::memory_order_relaxed);
@@ -5271,6 +5295,14 @@ void GpuSink::warm_pipelines() {
         const bool depth_texture = (special.constants[special_depth_texture] & 3u) != 0;
         return shader == combiner_early_depth || (shader == combiner_writes_depth) == depth_texture;
     };
+    // The shadows level a specialization's key may have: a material that lights a channel receives lit at each pixel
+    // (own_pipeline()), and one that lights none writes its combiner's value (covers()).
+    const auto shadows_fit = [](const PipelineKey& key, const Specialization& special) {
+        if (key.shadows == 0)
+            return true;
+        return lights_channels(special) ? (key.combiner & combiner_pixel_lit) != 0
+                                        : ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
+    };
     uint32_t general = 0, specialized = 0, bad = 0;
     for (uint32_t r = 0; r < key_count; ++r) {
         const uint8_t* const record = keys.data() + size_t{r} * key_size;
@@ -5281,7 +5313,8 @@ void GpuSink::warm_pipelines() {
             continue;
         }
         if (named == 0) {
-            if (key.combiner & combiner_variant_bits) {
+            // Only a specialized key has a variant or a shadows level.
+            if ((key.combiner & combiner_variant_bits) || key.shadows) {
                 ++bad;
                 continue;
             }
@@ -5306,7 +5339,8 @@ void GpuSink::warm_pipelines() {
                 ++bad;
             }
         }
-        if (entry == refused || !shader_fits(key.combiner & ~combiner_variant_bits, specializations_[entry - 1u])) {
+        if (entry == refused || !shader_fits(key.combiner & ~combiner_variant_bits, specializations_[entry - 1u]) ||
+            !shadows_fit(key, specializations_[entry - 1u])) {
             ++bad;
             continue;
         }

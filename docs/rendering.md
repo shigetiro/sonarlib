@@ -719,7 +719,8 @@ nothing. So a light floor or wall stays as it was at any strength, and only lamp
 glow into what is around them.
 
 `sl_render_set_effects_tuning` tunes them for the game: bloom's threshold and knee, the strength of each bloom level,
-and the occlusion's radius, strength and fade. Each field of 0 keeps its default.
+the occlusion's radius, strength and fade, and how much of a prelit draw's color a shadow takes
+([Lighting and shadows](#lighting-and-shadows)). Each field of 0 keeps its default.
 
 ```c
 sl_effects_tuning t = {SL_SIZE(sl_effects_tuning)};
@@ -741,6 +742,24 @@ unavailable.
 
 Made normals and added lights act when a resource is made: meshes and textures made before the setting is turned on
 have no made normals and give no light.
+
+What casts a shadow and what receives one follows how the game lit each draw:
+
+- **A character** always casts.
+- **A part of the world the game lights**, one whose material lights a channel, casts.
+- **A prelit part of the world**, one whose material lights no channel because its shade is painted into its colors
+  and textures, casts nothing: it would shadow a world its maker shaded already.
+- **Every world, character and water draw receives.** A lit one loses the key light's share of its lighting. A prelit
+  one loses a share of its color where its surface faces the key light, half by default
+  (`sl_effects_tuning.shadow_prelit`), so a character's shadow falls on a prelit floor as it does on a lit one.
+
+A game whose whole world is prelit so has its characters' shadows on the world and none from its walls and trees. A
+rule file's `+casts_shadows` makes a prelit draw cast, and `-receives_shadows` keeps a draw as the game shaded it
+([Draw classes and rule files](#draw-classes-and-rule-files)).
+
+Shadows cost GPU time while they are on: each pixel that receives reads the shadow maps 4 times at low, at medium and
+high 12 times more at a shadow's edge, and 4 times more where one cascade blends into the next. With shadows off,
+nothing of them is drawn or read.
 
 ### Draw classes and rule files
 

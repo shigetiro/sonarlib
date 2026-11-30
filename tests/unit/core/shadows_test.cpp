@@ -273,7 +273,7 @@ TEST_CASE("the cascades") {
     }
 
     // The caster's matrix takes a point's clip in the view to its clip in the cascade; the receiver's rows take its
-    // eye position to the map's u, v and depth.
+    // eye position to the map's u, v and depth, and its clip x, y and w back to its eye position.
     {
         sl_mat44 clip{};
         for (int r = 0; r < 4; ++r)
@@ -286,7 +286,7 @@ TEST_CASE("the cascades") {
                 clip.m[r][k] = static_cast<float>(s);
             }
         sonar::render::ShadowUniforms block;
-        sonar::render::receiver_uniforms(fit, view, p, 4096, block);
+        sonar::render::receiver_uniforms(fit, view, p, 4096, 0.5f, block);
         CHECK_EQ(block.info[0], 4.0f);
         for (uint32_t i = 0; i < 4; ++i) {
             const Cascade& c = fit.cascades[i];
@@ -324,19 +324,65 @@ TEST_CASE("the cascades") {
             if (i + 1 < 4)
                 CHECK_NEAR(block.blends[i], fit.begins[i + 1], 1e-3);
             CHECK_NEAR(block.texels[i], c.texel, 1e-6);
+            // A prelit receiver has no eye position in its record: its fragment makes it from its clip x, y and w.
+            for (int r = 0; r < 3; ++r)
+                CHECK_NEAR(block.eye[r][0] * v[0] + block.eye[r][1] * v[1] + block.eye[r][2] * v[3] + block.eye[r][3],
+                           e[r], 1e-3 * (1.0 + std::fabs(e[r])));
+        }
+        // Toward the key in eye space, at unit length, then the prelit share, kept from 0 to 1.
+        {
+            double key[3];
+            for (int r = 0; r < 3; ++r)
+                key[r] = view.m[r][0] * toward[0] + view.m[r][1] * toward[1] + view.m[r][2] * toward[2];
+            const double length = std::sqrt(dot3(key, key));
+            for (int r = 0; r < 3; ++r)
+                CHECK_NEAR(block.key[r], key[r] / length, 1e-6);
+            CHECK_EQ(block.key[3], 0.5f);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, 7.0f, block);
+            CHECK_EQ(block.key[3], 1.0f);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, -1.0f, block);
+            CHECK_EQ(block.key[3], 0.0f);
+        }
+        // A projection made narrower and moved aside, as an anchored view's draws have it, gives the same eye
+        // position; one whose rows of x, y and w cannot be inverted gives no eye rows and no share, the rest as before.
+        {
+            sl_mat44 aside = p;
+            for (int k = 0; k < 4; ++k)
+                aside.m[0][k] = 0.75f * p.m[0][k] + 0.2f * p.m[3][k];
+            sonar::render::receiver_uniforms(fit, view, aside, 4096, 0.5f, block);
+            const double e[3] = {12.5, -3.0, -200.0};
+            double c[4];
+            for (int r = 0; r < 4; ++r)
+                c[r] = aside.m[r][0] * e[0] + aside.m[r][1] * e[1] + aside.m[r][2] * e[2] + aside.m[r][3];
+            for (int r = 0; r < 3; ++r)
+                CHECK_NEAR(block.eye[r][0] * c[0] + block.eye[r][1] * c[1] + block.eye[r][2] * c[3] + block.eye[r][3],
+                           e[r], 1e-3);
+            sl_mat44 flat = p;
+            for (int k = 0; k < 4; ++k)
+                flat.m[0][k] = 0.0f;
+            sonar::render::receiver_uniforms(fit, view, flat, 4096, 0.5f, block);
+            CHECK_EQ(block.info[0], 4.0f);
+            for (int r = 0; r < 3; ++r)
+                for (int k = 0; k < 4; ++k)
+                    CHECK_EQ(block.eye[r][k], 0.0f);
+            for (int k = 0; k < 4; ++k)
+                CHECK_EQ(block.key[k], 0.0f);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, 0.5f, block);
         }
         CHECK_NEAR(block.disc[0][0], sonar::render::shadow_disc[0][0] * 1.5f / 4096.0f, 1e-9);
         CHECK_NEAR(block.disc[7][3], sonar::render::shadow_disc[15][1] * 1.5f / 4096.0f, 1e-9);
         // At low, the ends past its two cascades are the far, which the receivers' choice of cascade counts.
         CascadeFit low;
         REQUIRE(sonar::render::fit_cascades(view, p, toward, 2, 1024, true, low));
-        sonar::render::receiver_uniforms(low, view, p, 1024, block);
+        sonar::render::receiver_uniforms(low, view, p, 1024, 0.5f, block);
         CHECK_EQ(block.info[0], 2.0f);
         CHECK_EQ(block.ends[1], static_cast<float>(low.splits[2]));
         CHECK_EQ(block.ends[2], block.ends[1]);
         CHECK_EQ(block.ends[3], block.ends[1]);
+        CHECK_EQ(block.key[3], 0.5f);
         sonar::render::empty_receiver_uniforms(block);
         CHECK_EQ(block.info[0], 0.0f);
+        CHECK_EQ(block.key[3], 0.0f);
     }
 
     // Refused: no cascades, too many, a direction not a unit one, and a view that is not a perspective one.

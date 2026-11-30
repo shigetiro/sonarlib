@@ -912,6 +912,14 @@ bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) 
            (variant.lighting == lighting_added && variant.made_normals && special.channel_count != 0);
 }
 
+// Whether a variant's draws take the key light's shadow on the color they show: a mesh's receiver whose material
+// lights no channel, a prelit one, whose colors are its light already, and writes its combiner's value
+// (SL_COMBINER_WRITE_VALUE): a constant has nothing to shade, and an inverted value would come out lighter.
+bool prelit_receiver(const Specialization& special, const ShaderVariant& variant) {
+    return variant.shadows != 0 && !variant.caster && !variant.particles && !lights_channels(special) &&
+           ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
+}
+
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
 // pixel, the fragment's at each pixel: the same lights from the same rows of the records, the same operations in the
 // same order, so that at a vertex both give the same bits.
@@ -1190,7 +1198,10 @@ constexpr uint32_t shadow_blends_row = offsetof(ShadowUniforms, blends) / 16;
 constexpr uint32_t shadow_texels_row = offsetof(ShadowUniforms, texels) / 16;
 constexpr uint32_t shadow_info_row = offsetof(ShadowUniforms, info) / 16,
                    shadow_disc_row = offsetof(ShadowUniforms, disc) / 16;
-static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_disc_taps / 2 == shadow_uniform_rows);
+constexpr uint32_t shadow_eye_row = offsetof(ShadowUniforms, eye) / 16,
+                   shadow_key_row = offsetof(ShadowUniforms, key) / 16;
+static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_disc_taps / 2 == shadow_eye_row &&
+              shadow_key_row + 1 == shadow_uniform_rows);
 // The maps' slot: after the material's 8 textures.
 constexpr uint32_t shadow_texture_slot = 8;
 
@@ -1362,8 +1373,18 @@ class FragmentLowering {
     Value float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
     Value float_compares(uint32_t comp, Value alpha255, Value ref);
     Value float_fog(Value color);
-    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row.
+    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row. A receiver's shadow is
+    // read here, ahead of every discard, so that its derivatives and its maps' taps are defined.
     void read_row();
+    // A prelit receiver's share of its color at a point in eye space (prelit_receiver()): 1, less the block's prelit
+    // share where the key light is hidden from the point and its surface faces the light. The surface's unit normal
+    // is the one its eye position's derivatives give, turned toward the viewer, since a prelit mesh need have none;
+    // it faces the light by 4 times its cosine to the light's direction, held to 0 and 1, so the shadow fades out
+    // over the last 14 degrees toward a surface edge-on to the light and is not on one turned away, whose shade is
+    // in its colors.
+    void read_prelit(const F3& eye);
+    // A color of 0 to 255, or 0 to 1 in floats, times a prelit receiver's share.
+    Value prelit(Value color);
     // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats.
     Value pixel_channel(uint32_t j, uint32_t location);
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
@@ -1379,11 +1400,91 @@ class FragmentLowering {
     Value tex_{}, ras_{}, konst_rgb_{}, konst_a_{};
     bool floats_ = false;
     std::optional<ChannelLighting> lighting_;
+    Value prelit_{};
+    bool has_prelit_ = false;
 };
 
+void FragmentLowering::read_prelit(const F3& eye) {
+    // One builder call a statement where two would be arguments of a third: their order is the instructions'.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        Value sum = g_.mul(a[0], b[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            const Value term = g_.mul(a[k], b[k]);
+            sum = g_.add(sum, term);
+        }
+        return sum;
+    };
+    const auto parts = [this](Value v) {
+        F3 out{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            out[k] = g_.extract(v, k);
+        }
+        return out;
+    };
+    const Value at = g_.construct({eye[0], eye[1], eye[2]});
+    const Value across = g_.ddx(at);
+    const Value down = g_.ddy(at);
+    const F3 a = parts(across), b = parts(down);
+    F3 normal{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const uint32_t i = (k + 1) % 3, j = (k + 2) % 3;
+        const Value first = g_.mul(a[i], b[j]);
+        const Value second = g_.mul(a[j], b[i]);
+        normal[k] = g_.sub(first, second);
+    }
+    // At unit length, toward the viewer at the eye space's origin; 0 where the derivatives give none.
+    const Value length_squared = dot3(normal, normal);
+    const Value none = g_.le(length_squared, zero);
+    const Value away = g_.gt(dot3(normal, eye), zero);
+    const Value scale = g_.rsqrt(length_squared);
+    const Value turned = g_.sel(away, g_.neg(scale), scale);
+    for (Value& c : normal) {
+        c = g_.sel(none, zero, g_.mul(c, turned));
+    }
+    const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
+    const F3 toward = parts(key);
+    const Value cosine = dot3(normal, toward);
+    const Value facing = g_.clamp(g_.mul(cosine, g_.cf(4.0f)), zero, one);
+    const Value frag = position();
+    const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows);
+    const Value taken = g_.mul(g_.extract(key, 3), facing);
+    const Value shadowed = g_.sub(one, visibility);
+    prelit_ = g_.sub(one, g_.mul(taken, shadowed));
+    has_prelit_ = true;
+}
+
+Value FragmentLowering::prelit(Value color) {
+    if (!has_prelit_) {
+        return color;
+    }
+    return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
+}
+
 void FragmentLowering::read_row() {
+    const bool prelit = prelit_receiver(special_, variant_);
     if (!lit_per_pixel(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
+        if (prelit) {
+            // Its record has no eye rows: its eye position from its clip x, y and w, which location 13 holds
+            // (MeshVertex::run), by the block's eye rows.
+            const Value clip = g_.varying(13, of(f32, 3), Interpolation::smooth);
+            F3 eye{};
+            F3 at{};
+            for (uint32_t c = 0; c < 3; ++c) {
+                at[c] = g_.extract(clip, c);
+            }
+            for (uint32_t k = 0; k < 3; ++k) {
+                const Value r = g_.cast(g_.uniform_load(0, g_.cu(shadow_eye_row + k)), f32);
+                Value sum = g_.mul(g_.extract(r, 0), at[0]);
+                for (uint32_t c = 1; c < 3; ++c) {
+                    const Value factor = g_.extract(r, c);
+                    sum = g_.add(sum, g_.mul(factor, at[c]));
+                }
+                eye[k] = g_.add(sum, g_.extract(r, 3));
+            }
+            read_prelit(eye);
+        }
         return;
     }
     const bool added = variant_.lighting == lighting_added;
@@ -1401,7 +1502,10 @@ void FragmentLowering::read_row() {
     if (added) {
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals);
     }
-    if (variant_.shadows != 0 && !variant_.caster) {
+    if (prelit) {
+        // Lit per pixel by the added lights alone: the key light is none of its channels'.
+        read_prelit(lighting_->eye_position);
+    } else if (variant_.shadows != 0 && !variant_.caster) {
         lighting_->shadow(
             shadow_visibility(g_, lighting_->eye_position, lighting_->eye_normal, position(), variant_.shadows));
     }
@@ -1847,7 +1951,8 @@ void FragmentLowering::run() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    Value fogged = rgb(out_value);
+    // A prelit receiver's shadow, under the dither and the fog.
+    Value fogged = prelit(rgb(out_value));
     if (output == 2) {
         const Value pos = position();
         const Value parity = g_.cast(
@@ -2111,7 +2216,8 @@ void FragmentLowering::run_floats() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    Value fogged = rgb(out_value);
+    // A prelit receiver's shadow, under the fog.
+    Value fogged = prelit(rgb(out_value));
     if ((fog & 7) != 0) {
         fogged = float_fog(fogged);
     }
@@ -2496,6 +2602,8 @@ void MeshVertex::run() {
         position_ = input_position;
     }
     F4 clip = times4(rec4, 1, point(position_));
+    // The record's clip x, y and w, before an edges variant moves its x.
+    const F3 clip_xyw{clip[0], clip[1], clip[3]};
     if (variant_.edges && !variant_.caster) {
         const Value view4 = g_.mul(head[3], g_.cu(4));
         clip[0] = edge_x(clip[0], clip[3], view4);
@@ -2691,6 +2799,10 @@ void MeshVertex::run() {
         fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
+        // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye).
+        if (prelit_receiver(special_, variant_)) {
+            out(13, clip_xyw);
+        }
         fragment_row_ = g_.extract(table, 1);
         out(row_location, std::span<const Value>(&fragment_row_, 1));
     }
@@ -3135,8 +3247,10 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp).
     const bool per_pixel = lit_per_pixel(special, variant);
     const uint32_t fragment_buffers = variant.lighting == lighting_added && per_pixel ? 2 : 1;
-    // A receiver's cascades.
-    const uint32_t fragment_rows = variant.shadows != 0 && !variant.caster && per_pixel ? shadow_uniform_rows : 0;
+    // A receiver's block and maps, which the sink binds for every mesh that has a level of shadows: one lit per pixel
+    // and a prelit one read them.
+    const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
+    const uint32_t fragment_rows = receiver ? shadow_uniform_rows : 0;
     const uint32_t shadow_texture = fragment_rows != 0 ? shadow_texture_slot : UINT32_MAX;
     sl_result result =
         fs->finish({fragment_buffers, fragment_rows, shadow_texture}, &lowered.fragment, &varyings, error);

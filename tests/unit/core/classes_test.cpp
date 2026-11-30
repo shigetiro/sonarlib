@@ -551,11 +551,12 @@ TEST_CASE("classes come from each source in order") {
         {d_rigid, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
         {d_two, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
         {d_sky, SL_DRAW_CLASS_SKY, R::follows_camera, 0},
-        {d_world, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
-        {d_loose, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+        // Of the world, what its material lights casts; a prelit part receives only.
+        {d_world, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        {d_loose, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
         {d_lit, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
         {d_lit_alpha, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
-        {d_order, SL_DRAW_CLASS_WORLD, R::world, f_order | f_casts | f_receives | f_static},
+        {d_order, SL_DRAW_CLASS_WORLD, R::world, f_order | f_receives | f_static},
         {d_plain_ground, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
         {d_upright_decal, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
         {d_cube_decal, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
@@ -569,8 +570,8 @@ TEST_CASE("classes come from each source in order") {
         {d_hud_ortho, SL_DRAW_CLASS_HUD, R::orthographic, f_static},
         {d_hud_left, SL_DRAW_CLASS_HUD, R::anchored, f_static},
         {d_hud_right, SL_DRAW_CLASS_HUD, R::anchored, f_static},
-        {d_stretch_draw, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
-        {d_centered_left, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static},
+        {d_stretch_draw, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        {d_centered_left, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
     };
     static_assert(sizeof expected / sizeof expected[0] == d_count);
 
@@ -767,8 +768,11 @@ TEST_CASE("classes come from each source in order") {
     std::snprintf(line, sizeof line, "\n%u\t%u\twater\trule\treceives_shadows|reflective\ttex_water\n",
                   static_cast<unsigned>(d_ruled), main_view);
     CHECK(tsv.view().find(line) != std::string_view::npos);
-    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|casts_shadows|receives_shadows\t-\n",
+    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|receives_shadows\t-\n",
                   static_cast<unsigned>(d_world), main_view);
+    CHECK(tsv.view().find(line) != std::string_view::npos);
+    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|lit|casts_shadows|receives_shadows\t-\n",
+                  static_cast<unsigned>(d_lit), main_view);
     CHECK(tsv.view().find(line) != std::string_view::npos);
     std::snprintf(line, sizeof line, "\n%u\t%u\tsky\tfollows_camera\t-\t-\n", static_cast<unsigned>(d_sky), main_view);
     CHECK(tsv.view().find(line) != std::string_view::npos);
@@ -808,13 +812,13 @@ TEST_CASE("classes across ticks") {
         r.submit();
         if (tick == 0) {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
-            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
         } else if (tick == 1) {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_EFFECT, R::moving, 0);
-            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives);
         } else {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives);
-            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives);
         }
     }
 
@@ -908,7 +912,7 @@ TEST_CASE("classes across ticks") {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_SKY, R::follows_camera, 0);
         else
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | first);
-        CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | first);
+        CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | first);
         CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
     }
 }
@@ -1209,7 +1213,7 @@ TEST_CASE("nothing is done while classes are not wanted") {
         CHECK_EQ(sl_render_frame_hash(), hash);
         CHECK(r.f->classes.size() >= r.f->draw_count);
         CHECK_CLASS(r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
-        CHECK_CLASS(r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+        CHECK_CLASS(r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
     }
     CHECK(classes_names_generation() != 0);
     {
@@ -1744,7 +1748,7 @@ TEST_CASE("hidden classes") {
     };
     const auto classed = [&](const sl_frame* f) {
         CHECK_CLASS(f, 0, SL_DRAW_CLASS_HUD, R::view_2d, f_static);
-        CHECK_CLASS(f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
         CHECK_CLASS(f, 2, SL_DRAW_CLASS_UNKNOWN, R::refused, 0);
         CHECK_CLASS(f, 3, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
     };

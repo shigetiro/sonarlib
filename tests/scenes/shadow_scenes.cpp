@@ -3,7 +3,9 @@
 // each level of sonar.video.shadows. Its goldens are of the Liberty tier and were checked by eye once: with shadows
 // off, the floor and the boxes are lit by the key light and the ambient alone; at each level the boxes and the quad
 // cast onto the floor away from the key light, the quad's shadow open where its texture is clear, the boxes' sides
-// away from the light dark as they are off, and the shadows' edges sharper from low to high.
+// away from the light dark as they are off, and the shadows' edges sharper from low to high. The mat, prelit, casts
+// nothing and keeps half its colors where the tall box's shadow crosses it; the quad and the rest of the mat keep
+// theirs.
 #include "scene.hpp"
 
 #include <cmath>
@@ -135,6 +137,9 @@ sl_combiner_params lit_params(int r, int g, int b) {
 // The camera a unit and a fifth above a floor, looking 18 degrees down: a wide box on the left, a tall one at the
 // back on the right, and nearer, between them, a quad of 4 x 4 texels held level over the floor, every other texel
 // clear. The key light is far away behind them, up and to the left, so the shadows fall toward the camera and right.
+// The quad's material lights no channel, so it is a character's: of the world it would cast nothing. A mat of the
+// world in the same material, its 4 x 4 texels of two colors, lies on the floor to the tall box's right, across its
+// shadow.
 static void sl_scene_shadows() {
     const float floor_y = -2.0f;
     std::vector<SurfaceVertex> floor_vertices;
@@ -177,6 +182,25 @@ static void sl_scene_shadows() {
     binding.texture = quad_texture;
     binding.sampler.wrap_u = binding.sampler.wrap_v = SL_WRAP_CLAMP;
     binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+
+    // The mat: 2.3 by 1, a hundredth over the floor.
+    const float my = floor_y + 0.01f, mx0 = 1.6f, mx1 = 3.9f, mz0 = -5.8f, mz1 = -6.8f;
+    const float mat_vertices[4][5] = {
+        {mx0, my, mz0, 0, 0}, {mx1, my, mz0, 1, 0}, {mx1, my, mz1, 1, 1}, {mx0, my, mz1, 0, 1}};
+    sl_mesh_desc matd = qd;
+    matd.vertices = mat_vertices;
+    const sl_mesh mat = sl_mesh_create(&matd);
+    REQUIRE(mat.id != 0);
+    uint8_t mat_texels[4 * 4 * 4];
+    for (uint32_t t = 0; t < 16; ++t) {
+        const bool red = ((t % 4) + (t / 4)) % 2 != 0;
+        mat_texels[t * 4 + 0] = red ? 170 : 222;
+        mat_texels[t * 4 + 1] = red ? 64 : 196;
+        mat_texels[t * 4 + 2] = red ? 52 : 140;
+        mat_texels[t * 4 + 3] = 255;
+    }
+    sl_texture_binding mat_binding = binding;
+    mat_binding.texture = texture(4, 4, SL_TEXTURE_RGBA8, mat_texels);
 
     const sl_material lit = shadow_material(false);
     const sl_material cutout = shadow_material(true);
@@ -221,12 +245,16 @@ static void sl_scene_shadows() {
         }
         sl_draw_desc q{};
         q.color = {1, 1, 1, 1};
-        q.cls = SL_DRAW_CLASS_WORLD;
+        q.cls = SL_DRAW_CLASS_CHARACTER;
         q.mesh = quad;
         q.material = cutout;
         q.combiner_params = &quad_params;
         q.textures = &binding;
         q.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(f, v, &q), SL_OK);
+        q.cls = SL_DRAW_CLASS_WORLD;
+        q.mesh = mat;
+        q.textures = &mat_binding;
         REQUIRE_EQ(sl_frame_draw(f, v, &q), SL_OK);
     };
     // The window's level reaches the sink at the first present, whose frame was classified without it (render.h,

@@ -101,15 +101,23 @@ struct ShadowUniforms {
     float info[4];                       // the count of cascades, then 0
     float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, at a radius
                                          // of 1.5 texels; the first 4 around its edge
+    // For a receiver whose material lights no channel, a prelit one, which has no eye rows in its record: a point's
+    // eye position from its clip position as the view's draws have it, each row times (clip x, clip y, clip w, 1).
+    // The clip's z is not read, so a material's depth offset moves nothing.
+    float eye[3][4];
+    float key[4]; // the unit direction toward the key light in eye space, then the prelit share: how much of a
+                  // prelit receiver's color the key light's shadow takes, 0 to 1
 };
-static_assert(sizeof(ShadowUniforms) == 25 * 16);
+static_assert(sizeof(ShadowUniforms) == 29 * 16);
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];
 
-// The block of a fitted view: its eye from world and its projection's last row, with maps size texels a side.
+// The block of a fitted view: its eye from world and its projection as its draws have it, with maps size texels a
+// side and the prelit share (sl_effects_tuning::shadow_prelit). A projection whose rows of x, y and w cannot be
+// inverted leaves the eye rows and the share 0, so a prelit receiver keeps its color.
 void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
-                       ShadowUniforms& out);
+                       float prelit, ShadowUniforms& out);
 // The block of a view that has no cascades.
 void empty_receiver_uniforms(ShadowUniforms& out);
 

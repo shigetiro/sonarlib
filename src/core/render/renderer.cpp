@@ -1925,6 +1925,7 @@ constexpr TuningField tuning_fields[] = {
     {&sl_effects_tuning::bloom_subtle, 8.0f},      {&sl_effects_tuning::bloom_strong, 8.0f},
     {&sl_effects_tuning::occlusion_radius, 0.25f}, {&sl_effects_tuning::occlusion_strength, 4.0f},
     {&sl_effects_tuning::occlusion_fade, 1.0f},    {&sl_effects_tuning::bloom_faint, 8.0f},
+    {&sl_effects_tuning::shadow_prelit, 1.0f},
 };
 static_assert(sizeof(uint32_t) + std::size(tuning_fields) * sizeof(float) == sizeof(sl_effects_tuning));
 

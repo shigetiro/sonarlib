@@ -6937,7 +6937,9 @@ struct ListFile {
     void set_word(uint32_t n, uint32_t w, uint32_t value) { sl_store_le32(record(0, n) + 4 * w, value); }
     // The specialization key n names, from 1, or 0.
     uint16_t named(uint32_t n) { return sl_load_le16(record(1, n) + 62); }
-    void name(uint32_t n, uint16_t special) { sl_store_le16(record(1, n) + 60, special); }
+    void name(uint32_t n, uint16_t special) { sl_store_le16(record(1, n) + 62, special); }
+    // Key n's level of shadows.
+    void set_shadows(uint32_t n, uint8_t level) { record(1, n)[60] = level; }
     uint32_t naming(uint16_t special) {
         uint32_t keys = 0;
         for (uint32_t n = 0; n < count(1); ++n)
@@ -7218,6 +7220,31 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
          [&](ListFile& l) {
              l.record(1, key_of(l, 1, false))[7] |= 0x80;
              return Refused{0, 1};
+         }},
+        {"a shadows level on a key without a combiner",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 0, false), 1);
+             return Refused{0, 1};
+         }},
+        {"a shadows level on a key that names no specialization",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 1, false), 1);
+             return Refused{0, 1};
+         }},
+        {"a shadows level of 4",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 1, true), 4);
+             return Refused{1, 0};
+         }},
+        {"a shadows level, not lit at each pixel, for a specialization that lights a channel",
+         [](ListFile& l) {
+             const auto g = static_cast<uint16_t>(l.generating() + 1);
+             uint32_t n = 0;
+             while (n < l.count(1) && (l.record(1, n)[7] != 1 || l.named(n) != g))
+                 ++n;
+             REQUIRE(n < l.count(1));
+             l.set_shadows(n, 1);
+             return Refused{1, 0};
          }},
         {"a depth-writing shader for a specialization with no depth texture",
          [](ListFile& l) {

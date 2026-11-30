@@ -1646,10 +1646,14 @@ TEST_CASE("material lowering: clustering the added lights changes no pixel") {
 // at each pixel by an ambient of 20 and the key light from far away. The floor lies at
 // eye depth w under the camera's forward, h = w / √2 below it, and the caster floats over the floor where the forward
 // meets it, its size and height a share of w: each picture is the last one larger, its shadow in the cascade w is in.
+// A prelit scene's floor is in a material that lights no channel and has no normal: its color is prelit_color, which
+// the shadow darkens by the prelit share.
 constexpr uint32_t shadow_target = 128;
 constexpr float shadow_near = 0.5f, shadow_far = 100.0f;
 constexpr double tip = 0.70710678118654752; // the cosine and sine of 45°
 constexpr uint8_t key_color = 200;
+constexpr uint8_t prelit_color[4] = {201, 151, 90, 255};
+constexpr float prelit_default = 0.5f; // sl_effects_tuning::shadow_prelit's
 
 struct ShadowScene {
     sl_shadows level;
@@ -1658,7 +1662,12 @@ struct ShadowScene {
     bool cutout;  // the caster: the cut-out quad; or the box
     bool key;     // the key light's color key_color; or black, so the floor's frame is its shadow's
     bool second;  // a second light in the floor's draw, near it
+    bool prelit;  // the floor prelit, with no light in its draw; or lit
+    float share;  // a prelit floor's sl_effects_tuning::shadow_prelit; 0 for the default
 };
+
+// The share of its color the shadow takes from a scene's prelit floor.
+float prelit_share(const ShadowScene& s) { return s.share != 0.0f ? s.share : prelit_default; }
 
 // A scene's caster in the world: the box between lo and hi, or the quad's square at lo[1] = hi[1] with a square hole
 // of half side hole about its center.
@@ -1714,8 +1723,10 @@ struct ShadowFrames {
     sl_render_stats stats{};
 };
 
-// Each scene drawn as three frames in one library, at its level, the last one's pixels kept.
-ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
+// Each scene drawn as three frames in one library, at its level, the last one's pixels kept: in GX's steps (exact) or
+// in floats; and with a lamp, a draw that gives light beside the caster, while lights are added and normals made, so
+// that a prelit floor is lit at each pixel.
+ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = true, bool lamp = false) {
     ShadowFrames out;
     const Library library(nullptr);
     sl_init_desc init{};
@@ -1732,8 +1743,11 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
-    REQUIRE_EQ(sl_render_set_exact_materials(1), SL_OK);
-    REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+    REQUIRE_EQ(sl_render_set_exact_materials(exact ? 1 : 0), SL_OK);
+    // Before the meshes and textures, so that their normals, shapes and means are taken.
+    REQUIRE_EQ(sl_render_set_lighting(lamp ? SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS
+                                           : SL_LIGHTING_PER_PIXEL),
+               SL_OK);
 
     // The floor, at y = 0 and wider than the view reaches.
     struct SurfaceVertex {
@@ -1779,6 +1793,18 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     cd.indices = cube_indices;
     const sl_mesh box = sl_mesh_create(&cd);
     REQUIRE(box.id != 0);
+    // The prelit floor: the floor without a normal, as a prelit mesh need have none.
+    float plain_vertices[4][3];
+    for (uint32_t v = 0; v < 4; ++v)
+        for (uint32_t k = 0; k < 3; ++k)
+            plain_vertices[v][k] = floor_vertices[v].position[k];
+    sl_mesh_desc pd = md;
+    pd.vertex_stride = 12;
+    pd.attributes = position_only;
+    pd.attribute_count = 1;
+    pd.vertices = plain_vertices;
+    const sl_mesh plain_floor = sl_mesh_create(&pd);
+    REQUIRE(plain_floor.id != 0);
     // The cut-out quad: the unit square at y = 0, its coordinates across it, wound to face up.
     const float cut_vertices[4][5] = {{0, 0, 0, 0, 0}, {0, 0, 1, 0, 1}, {1, 0, 1, 1, 1}, {1, 0, 0, 1, 0}};
     const sl_vertex_attribute cut_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
@@ -1806,6 +1832,14 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     td.data = cut_texels;
     const sl_texture cut_texture = sl_texture_create(&td);
     REQUIRE(cut_texture.id != 0);
+    // The lamp's texture, whose mean is the color of its light.
+    sl_texture_desc ld{};
+    ld.width = 2;
+    ld.height = 1;
+    ld.format = SL_TEXTURE_RGBA8;
+    ld.data = lamp_texels[0];
+    const sl_texture lamp_texture = sl_texture_create(&ld);
+    REQUIRE(lamp_texture.id != 0);
 
     sl_combiner_desc combiner{};
     combiner.stage_count = 1;
@@ -1832,7 +1866,13 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     material.combiner = &combiner;
     const sl_material lit = sl_material_create(&material);
     REQUIRE(lit.id != 0);
-    // The box: register 0's color, unlit, so it neither receives nor differs from frame to frame.
+    // The prelit floor: channel 0 unlit, so the color its draw gives the channel's material.
+    combiner.lighting[0] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    const sl_material prelit = sl_material_create(&material);
+    REQUIRE(prelit.id != 0);
+    // The box: register 0's color, unlit and with no channel. A character's, so it casts, and it receives as a prelit
+    // draw does: its sides in the key light's view must stay their color bit for bit.
     stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
     stage.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
     stage.channel = SL_COLOR_ZERO;
@@ -1857,6 +1897,12 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     material.cull = SL_CULL_BACK;
     const sl_material cutout = sl_material_create(&material);
     REQUIRE(cutout.id != 0);
+    // The lamp: seen by neither the color nor the depth.
+    sl_material_desc lamp_material{};
+    lamp_material.cull = SL_CULL_NONE;
+    lamp_material.flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material unseen = sl_material_create(&lamp_material);
+    REQUIRE(unseen.id != 0);
     sl_combiner_params params{};
     for (uint32_t k = 0; k < 4; ++k) {
         params.ambient[0][k] = 20;
@@ -1866,6 +1912,11 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     params.registers[1][1] = 100;
     params.registers[1][2] = 60;
     params.registers[1][3] = 255;
+    sl_combiner_params floor_params = params;
+    for (uint32_t k = 0; k < 4; ++k)
+        floor_params.material[0][k] = prelit_color[k];
+    sl_texture_binding lamp_binding{};
+    lamp_binding.texture = lamp_texture;
     sl_texture_binding cut_binding{};
     cut_binding.texture = cut_texture;
     cut_binding.sampler.wrap_u = cut_binding.sampler.wrap_v = SL_WRAP_CLAMP;
@@ -1875,6 +1926,9 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
     const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
     for (const ShadowScene& s : scenes) {
         REQUIRE_EQ(sl_render_set_shadows(s.level), SL_OK);
+        sl_effects_tuning tuning{};
+        tuning.shadow_prelit = s.share;
+        REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
         const double h = s.w * tip;
         const ShadowCaster c = shadow_caster(s);
         double toward[3];
@@ -1900,7 +1954,11 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
                 translation(static_cast<float>(mid[0] - toward[0] * drop), static_cast<float>(-h + 0.05 * s.w),
                             static_cast<float>(mid[2] - toward[2] * drop));
             const sl_xform second_xf = sl_xform_set(frame, 0xA03u, &second_at, 0);
-            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id));
+            // The lamp, the unit cube a twentieth of w over the floor, three tenths of w to the caster's right.
+            const sl_mat34 lamp_at =
+                translation(static_cast<float>(0.3 * s.w), static_cast<float>(-h + 0.05 * s.w), static_cast<float>(-h));
+            const sl_xform lamp_xf = sl_xform_set(frame, 0xA04u, &lamp_at, 0);
+            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id && lamp_xf.id));
             const uint8_t k = s.key ? key_color : 0;
             const sl_light_desc key_desc = {.xform = key_xf,
                                             .color = {k, k, k, 255},
@@ -1915,15 +1973,17 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
             REQUIRE((lights[0].id && lights[1].id));
 
             sl_draw_desc d{};
-            d.mesh = floor;
-            d.material = lit;
+            d.mesh = s.prelit ? plain_floor : floor;
+            d.material = s.prelit ? prelit : lit;
             d.xforms = &floor_xf;
             d.xform_count = 1;
             d.color = {1, 1, 1, 1};
             d.cls = SL_DRAW_CLASS_WORLD;
-            d.combiner_params = &params;
-            d.lights = lights;
-            d.light_count = s.second ? 2 : 1;
+            d.combiner_params = s.prelit ? &floor_params : &params;
+            if (!s.prelit) {
+                d.lights = lights;
+                d.light_count = s.second ? 2 : 1;
+            }
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             sl_draw_desc cdraw{};
             cdraw.mesh = s.cutout ? cut : box;
@@ -1931,13 +1991,27 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes) {
             cdraw.xforms = &caster_xf;
             cdraw.xform_count = 1;
             cdraw.color = {1, 1, 1, 1};
-            cdraw.cls = SL_DRAW_CLASS_WORLD;
+            // A character's: of the world, a draw in a material that lights no channel casts nothing.
+            cdraw.cls = SL_DRAW_CLASS_CHARACTER;
             cdraw.combiner_params = &params;
             if (s.cutout) {
                 cdraw.textures = &cut_binding;
                 cdraw.texture_count = 1;
             }
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
+            if (lamp) {
+                sl_draw_desc ldraw{};
+                ldraw.mesh = box;
+                ldraw.material = unseen;
+                ldraw.xforms = &lamp_xf;
+                ldraw.xform_count = 1;
+                ldraw.color = {1, 1, 1, 1};
+                ldraw.cls = SL_DRAW_CLASS_WORLD;
+                ldraw.flags = SL_DRAW_GIVES_LIGHT;
+                ldraw.textures = &lamp_binding;
+                ldraw.texture_count = 1;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &ldraw), SL_OK);
+            }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
             REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
@@ -2002,9 +2076,10 @@ struct ShadowCheck {
 // caster surely stands between the floor and the key light, a deep pixel, dark's, bit for bit, and without the second
 // light, dark's is the ambient's by hand within 1; between, each channel from dark's to lit's within 1. Surely: by a
 // margin of 6 texels of the pixel's cascade (and of the next, over its last tenth) about the caster from the light,
-// and of 2 pixels from the camera.
+// and of 2 pixels from the camera. A prelit scene has no dark frame: a pixel's dark is its lit color less the prelit
+// share, rounded to the nearest and a half to the even, its alpha kept, and a deep pixel is within slack of it.
 ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, const std::vector<uint8_t>& lit,
-                         const std::vector<uint8_t>& dark) {
+                         const std::vector<uint8_t>& dark, int slack = 0) {
     ShadowCheck out;
     const sl_view_desc vd = shadow_view();
     double toward[3];
@@ -2045,11 +2120,15 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
             const size_t at = (size_t{py} * shadow_target + px) * 4;
             bool ok = true;
             for (size_t k = 0; k < 4; ++k) {
-                const int g = got[at + k], l = lit[at + k], d = dark[at + k];
+                const int g = got[at + k], l = lit[at + k];
+                const int d = !s.prelit ? int{dark[at + k]}
+                              : k < 3   ? static_cast<int>(std::nearbyint(l * (1.0 - double{prelit_share(s)})))
+                                        : l;
                 if (kind == same)
                     ok = ok && g == l;
                 else if (kind == deep)
-                    ok = ok && g == d && (s.second || std::abs(d - (k < 3 ? by_hand : 255)) <= 1);
+                    ok = ok && std::abs(g - d) <= slack &&
+                         (s.prelit || s.second || std::abs(d - (k < 3 ? by_hand : 255)) <= 1);
                 else
                     ok = ok && g >= std::min(l, d) - 1 && g <= std::max(l, d) + 1;
             }
@@ -2073,6 +2152,20 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
     return out;
 }
 
+// A floor depth w whose shadow is in a level's cascade: seven tenths of the way across the cascade's own part, past
+// the last one's blend and not near the next.
+double cascade_w(sl_shadows level, uint32_t cascade) {
+    render::CascadeFit fit;
+    const double up[3] = {0.0, 1.0, 0.0};
+    const sl_view_desc vd = shadow_view();
+    REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, render::shadow_cascades(level),
+                                 render::shadow_map_size(level), true, fit));
+    REQUIRE(cascade < fit.count);
+    const double from = cascade == 0 ? double{shadow_near} : fit.splits[cascade];
+    const double to = fit.splits[cascade + 1] - 0.1 * (fit.splits[cascade + 1] - fit.splits[cascade]);
+    return from + 0.7 * (to - from);
+}
+
 TEST_CASE("material lowering: a shadow by numbers") {
     // The box over the floor in each cascade at each level, the key light overhead and slanted 45°; the cut-out quad;
     // and the box with a second light. Each scene drawn with shadows, without, and
@@ -2083,28 +2176,13 @@ TEST_CASE("material lowering: a shadow by numbers") {
     };
     std::vector<Case> cases;
     for (const bool slanted : {false, true})
-        for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH}) {
-            const uint32_t count = render::shadow_cascades(level);
-            render::CascadeFit fit;
-            const double up[3] = {0.0, 1.0, 0.0};
-            const sl_view_desc vd = shadow_view();
-            REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, count,
-                                         render::shadow_map_size(level), true, fit));
-            for (uint32_t c = 0; c < count; ++c) {
-                // Seven tenths of the way across the cascade's own part: past the last's blend, not near the next.
-                const double from = c == 0 ? double{shadow_near} : fit.splits[c];
-                const double to = fit.splits[c + 1] - 0.1 * (fit.splits[c + 1] - fit.splits[c]);
-                cases.push_back({{level, from + 0.7 * (to - from), slanted, false, true, false}, c});
-            }
-        }
+        for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH})
+            for (uint32_t c = 0; c < render::shadow_cascades(level); ++c)
+                cases.push_back({{level, cascade_w(level, c), slanted, false, true, false, false, 0.0f}, c});
     {
-        render::CascadeFit fit;
-        const double up[3] = {0.0, 1.0, 0.0};
-        const sl_view_desc vd = shadow_view();
-        REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, 3, 2048, true, fit));
-        const double w = fit.splits[1] + 0.7 * (0.9 * (fit.splits[2] - fit.splits[1]));
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false}, 1});
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true}, 1});
+        const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, false, 0.0f}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true, false, 0.0f}, 1});
     }
     std::vector<ShadowScene> scenes;
     for (const Case& c : cases) {
@@ -2146,6 +2224,86 @@ TEST_CASE("material lowering: a shadow by numbers") {
             CHECK(r.brightest_deep <= 20);
         // Its frame without shadows differs from it: the shadow is drawn.
         CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
+    }
+}
+
+TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
+    // The floor prelit, in a material that lights no channel and without a normal, under the box in a cascade of each
+    // level, the key light overhead and slanted 45°; under the cut-out quad; and with a quarter and the whole of its
+    // color taken. Each scene drawn with shadows and without. In GX's steps a deep pixel is its color less the share
+    // bit for bit, in floats within 1; and in GX's steps beside a lamp, where the floor is lit at each pixel and its
+    // eye position is its lighting's.
+    struct Case {
+        ShadowScene scene;
+        uint32_t cascade;
+    };
+    std::vector<Case> cases;
+    for (const bool slanted : {false, true}) {
+        cases.push_back({{SL_SHADOWS_LOW, cascade_w(SL_SHADOWS_LOW, 0), slanted, false, true, false, true, 0.0f}, 0});
+        cases.push_back(
+            {{SL_SHADOWS_MEDIUM, cascade_w(SL_SHADOWS_MEDIUM, 1), slanted, false, true, false, true, 0.0f}, 1});
+        cases.push_back({{SL_SHADOWS_HIGH, cascade_w(SL_SHADOWS_HIGH, 3), slanted, false, true, false, true, 0.0f}, 3});
+    }
+    {
+        const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, true, 0.0f}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, false, false, true, false, true, 0.25f}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, false, true, 1.0f}, 1});
+    }
+    std::vector<ShadowScene> scenes;
+    for (const Case& c : cases) {
+        ShadowScene off = c.scene;
+        off.level = SL_SHADOWS_OFF;
+        scenes.insert(scenes.end(), {c.scene, off});
+    }
+    struct Run {
+        const char* name;
+        bool exact, lamp;
+        int slack;
+    };
+    std::vector<uint8_t> unlamped; // the first scene's frame without shadows, in GX's steps with no lamp
+    for (const Run& run : {Run{"GX's steps", true, false, 0}, Run{"floats", false, false, 1},
+                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 0}}) {
+        const ShadowFrames frames = draw_shadows(scenes, run.exact, run.lamp);
+        REQUIRE_EQ(frames.pixels.size(), scenes.size());
+        std::printf("  %s: %llu presents with shadows, %llu without a key, %llu caster batches, %llu lights added\n",
+                    run.name, static_cast<unsigned long long>(frames.stats.shadow_presents),
+                    static_cast<unsigned long long>(frames.stats.shadow_keyless),
+                    static_cast<unsigned long long>(frames.stats.shadow_casters),
+                    static_cast<unsigned long long>(frames.stats.lights_added));
+        CHECK_EQ(frames.stats.shadow_presents, uint64_t{cases.size() * 3});
+        CHECK_EQ(frames.stats.shadow_keyless, uint64_t{0});
+        CHECK(frames.stats.shadow_casters > 0);
+        CHECK_EQ(frames.stats.lights_added > 0, run.lamp);
+        if (run.lamp) {
+            // The lamp lights the floor: it is lit at each pixel.
+            REQUIRE(!unlamped.empty());
+            CHECK(frames.pixels[1] != unlamped);
+        } else if (run.exact) {
+            unlamped = frames.pixels[1];
+        }
+        for (size_t i = 0; i < cases.size(); ++i) {
+            const ShadowScene& s = cases[i].scene;
+            const ShadowCheck r =
+                check_shadow(s, frames.pixels[i * 2], frames.pixels[i * 2 + 1], frames.pixels[i * 2 + 1], run.slack);
+            std::printf("  %s, level %u, cascade %u, w %.2f, share %.2f%s: %u deep (cascades %#x, brightest %d), "
+                        "%u lit, %u between, %u through the hole, %u off\n",
+                        s.slanted ? "slanted" : "overhead", unsigned{s.level}, cases[i].cascade, s.w,
+                        double{prelit_share(s)}, s.cutout ? ", cut out" : "", r.deep, r.deep_cascades, r.brightest_deep,
+                        r.lit, r.edge, r.hole, r.off);
+            CHECK_EQ(r.off, 0u);
+            CHECK(r.deep >= 8);
+            CHECK_EQ(r.deep_cascades, 1u << cases[i].cascade);
+            if (s.cutout)
+                CHECK(r.hole >= 4);
+            // The floor's red, its brightest, less the share: 100 of 201 by half, a half to the even; the lamp adds.
+            const int red = static_cast<int>(std::nearbyint(prelit_color[0] * (1.0 - double{prelit_share(s)})));
+            if (run.lamp)
+                CHECK(r.brightest_deep >= red);
+            else
+                CHECK(std::abs(r.brightest_deep - red) <= run.slack);
+            CHECK(frames.pixels[i * 2] != frames.pixels[i * 2 + 1]);
+        }
     }
 }
 

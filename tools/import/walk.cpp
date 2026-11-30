@@ -8,6 +8,9 @@
 // element a round, every extent in turn, each up to the next run the walk knows. When a run found later starts inside
 // the elements an extent already took, the walk records how many elements the extent may take and starts again.
 // Scalar extents lead to nothing, so they are counted last.
+//
+// sl_schema_walk_gaps is the same walk with another coverage check: the bytes no object covers that are not padding
+// become gaps, which the copy holds at their console size between the same objects, filled with one byte.
 #include <sonar/alloc.h>
 #include <sonar/base/hash.hpp>
 #include <sonar/base/hash_map.hpp>
@@ -232,18 +235,34 @@ struct Object {
     size_t host;
 };
 
+// A run of console bytes the root does not reach, which sl_schema_walk_gaps keeps in the copy.
+struct Gap {
+    uint64_t start, end;
+    size_t host;
+};
+
 class Walk {
   public:
-    Walk(const sl_schema_walk_desc& desc, sl_schema_walk_out& out) : desc_(desc), out_(out) {}
+    // `fill` is sl_schema_walk_gaps's byte, or NULL for sl_schema_walk, which keeps no gap.
+    Walk(const sl_schema_walk_desc& desc, sl_schema_walk_out& out, const uint8_t* fill)
+        : desc_(desc), out_(out), keep_gaps_(fill != nullptr), fill_(fill ? *fill : uint8_t{0}) {}
     Walk(const Walk&) = delete;
     Walk& operator=(const Walk&) = delete;
     ~Walk() {
         sl_mem_free(host_, host_bytes_, host_align_);
         sl_mem_free(slots_, slot_bytes_, alignof(size_t));
         sl_mem_free(object_list_, object_bytes_, alignof(sl_schema_walk_object));
+        sl_mem_free(gap_list_, gap_bytes_, alignof(sl_schema_walk_gap));
     }
 
     sl_schema_walk_result run();
+    // After a run that succeeded: the gaps, which the caller then owns, NULL when there are none.
+    sl_schema_walk_gap* take_gaps(size_t* count) {
+        sl_schema_walk_gap* list = gap_list_;
+        *count = gaps_.size();
+        gap_list_ = nullptr;
+        return list;
+    }
 
   private:
     // Records a failure and returns false.
@@ -296,15 +315,20 @@ class Walk {
     bool finish_extents();
     bool merge();
     bool padding(uint64_t from, uint64_t to, uint64_t align) const;
+    bool slot_in(uint64_t from, uint64_t to) const;
     bool cover();
+    bool find_gaps();
     bool lay_out();
     bool list_objects();
+    bool list_gaps();
     size_t map(const Key& key, uint64_t value) const;
 
     static int collect(void* user, const sl_schema_ptr* ptr);
 
     const sl_schema_walk_desc& desc_;
     sl_schema_walk_out& out_;
+    const bool keep_gaps_; // sl_schema_walk_gaps: bytes the root does not reach are gaps, not failures
+    const uint8_t fill_;   // what the copy's gaps are filled with
     sl_schema_walk_result result_ = SL_SCHEMA_WALK_OK;
 
     // One pass's state, which reset() clears.
@@ -330,6 +354,7 @@ class Walk {
     Vector<Request> pending_requests_;
 
     Vector<Object> objects_;
+    Vector<Gap> gaps_; // ascending, each between two objects, before the first or after the last
     void* host_ = nullptr;
     size_t host_size_ = 0;
     size_t host_bytes_ = 0;
@@ -338,6 +363,8 @@ class Walk {
     size_t slot_bytes_ = 0;
     sl_schema_walk_object* object_list_ = nullptr;
     size_t object_bytes_ = 0;
+    sl_schema_walk_gap* gap_list_ = nullptr;
+    size_t gap_bytes_ = 0;
 };
 
 int Walk::collect(void* user, const sl_schema_ptr* ptr) {
@@ -676,7 +703,13 @@ int Walk::resolve(const sl_schema_target* target, uint64_t level, uint64_t value
         }
         break;
     }
-    case SL_SCHEMA_COUNT_EXTENT: *count = extent; return 1;
+    case SL_SCHEMA_COUNT_EXTENT:
+        if (keep_gaps_) { // an extent ends at the next object, and a gap before that object is none of its elements
+            fail(SL_SCHEMA_WALK_GAP_EXTENT, value, shape.name, field);
+            return -1;
+        }
+        *count = extent;
+        return 1;
     case SL_SCHEMA_COUNT_CALL: {
         const sl_schema_call* call = nullptr;
         for (size_t i = 0; i < desc_.call_count && !call; ++i) {
@@ -801,8 +834,48 @@ bool Walk::padding(uint64_t from, uint64_t to, uint64_t align) const {
     return round_up(from, align) == to || (desc_.alignment > 1 && round_up(from, desc_.alignment) == to);
 }
 
+// Whether a slot lists a word that starts in the bytes from `from` to `to`.
+bool Walk::slot_in(uint64_t from, uint64_t to) const {
+    const uint32_t* end = desc_.slots + desc_.slot_count;
+    const uint32_t* it = std::lower_bound(desc_.slots, end, from, [](uint32_t slot, uint64_t v) { return slot < v; });
+    return it != end && *it < to;
+}
+
+// sl_schema_walk_gaps's coverage: every slot that lies in an object reached, and the bytes between objects that are
+// not padding, or that hold a slot, listed as gaps.
+bool Walk::find_gaps() {
+    const Object* object = objects_.begin();
+    for (size_t i = 0; i < desc_.slot_count; ++i) {
+        if (patch_of_slot_[i])
+            continue;
+        const uint64_t slot = desc_.slots[i];
+        while (object != objects_.end() && object->end <= slot)
+            ++object;
+        if (object != objects_.end() && object->start < slot + 4)
+            return fail(SL_SCHEMA_WALK_UNREACHED_SLOT, slot, object->shape.name, nullptr);
+    }
+    uint64_t at = 0;
+    for (const Object& next : objects_) {
+        if (next.start > at && (slot_in(at, next.start) || !padding(at, next.start, next.shape.align)) &&
+            !gaps_.push_back(Gap{at, next.start, 0}))
+            return out_of_memory();
+        at = next.end;
+    }
+    const uint64_t size = desc_.console_size;
+    if (at < size) {
+        bool zeros = !slot_in(at, size);
+        for (uint64_t b = at; b < size && zeros; ++b)
+            zeros = desc_.console[b] == 0;
+        if ((!zeros || round_up(at, desc_.end_alignment) < size) && !gaps_.push_back(Gap{at, size, 0}))
+            return out_of_memory();
+    }
+    return true;
+}
+
 // Every slot reached, and every byte in an object or padding.
 bool Walk::cover() {
+    if (keep_gaps_)
+        return find_gaps();
     for (size_t i = 0; i < desc_.slot_count; ++i) {
         if (!patch_of_slot_[i])
             return fail(SL_SCHEMA_WALK_UNREACHED_SLOT, desc_.slots[i], nullptr, nullptr);
@@ -831,7 +904,8 @@ bool Walk::cover() {
 }
 
 // The host offset of the element of `key` at console `value`: inside an object of that type, or one past its end;
-// otherwise, for a target of no elements, the host start of the next object, or the copy's end.
+// otherwise, for a target of no elements, the same byte of the gap it lies in, or the host start of the next object,
+// or the copy's end.
 size_t Walk::map(const Key& key, uint64_t value) const {
     const Object* begin = objects_.begin();
     const Object* end = objects_.end();
@@ -843,16 +917,34 @@ size_t Walk::map(const Key& key, uint64_t value) const {
             return object.host +
                    static_cast<size_t>((value - object.start) / object.shape.size) * object.shape.host_size;
     }
+    const Gap* gap =
+        std::upper_bound(gaps_.begin(), gaps_.end(), value, [](uint64_t v, const Gap& g) { return v < g.start; });
+    if (gap != gaps_.begin() && value < gap[-1].end)
+        return gap[-1].host + static_cast<size_t>(value - gap[-1].start);
     const Object* next =
         std::lower_bound(begin, end, value, [](const Object& object, uint64_t v) { return object.start < v; });
     return next != end ? next->host : host_size_;
 }
 
-// Places each object at its host alignment in the console's order, converts it, and writes each pointer.
+// Places each object at its host alignment in the console's order, and each gap after the object before it, converts
+// the objects, fills the gaps, and writes each pointer.
 bool Walk::lay_out() {
     size_t at = 0;
     size_t align = 1;
+    Gap* gap = gaps_.begin();
+    const auto place_gaps = [&](uint64_t before) {
+        for (; gap != gaps_.end() && gap->start < before; ++gap) {
+            const uint64_t bytes = gap->end - gap->start;
+            if (!fits(bytes) || bytes > SIZE_MAX - at)
+                return false;
+            gap->host = at;
+            at += static_cast<size_t>(bytes);
+        }
+        return true;
+    };
     for (Object& object : objects_) {
+        if (!place_gaps(object.start))
+            return out_of_memory();
         const size_t object_align = object.shape.host_align;
         if (!power_of_two(object_align))
             return fail(SL_SCHEMA_WALK_INVALID_ARGUMENT, object.start, object.shape.name, nullptr);
@@ -865,6 +957,8 @@ bool Walk::lay_out() {
         at = static_cast<size_t>(start + bytes);
         align = std::max(align, object_align);
     }
+    if (!place_gaps(none))
+        return out_of_memory();
     host_size_ = at;
     host_bytes_ = std::max<size_t>(at, 1);
     host_align_ = align;
@@ -873,6 +967,8 @@ bool Walk::lay_out() {
         return out_of_memory();
     std::memset(host_, 0, host_bytes_);
     uint8_t* host = static_cast<uint8_t*>(host_);
+    for (const Gap& kept : gaps_)
+        std::memset(host + kept.host, fill_, static_cast<size_t>(kept.end - kept.start));
     for (const Object& object : objects_) {
         const uint64_t count = (object.end - object.start) / object.shape.size;
         const uint8_t* console = desc_.console + object.start;
@@ -962,6 +1058,22 @@ bool Walk::list_objects() {
     return true;
 }
 
+// The gaps as the result lists them.
+bool Walk::list_gaps() {
+    const size_t count = gaps_.size();
+    if (count == 0)
+        return true;
+    if (count > SIZE_MAX / sizeof(sl_schema_walk_gap))
+        return out_of_memory();
+    gap_bytes_ = count * sizeof(sl_schema_walk_gap);
+    gap_list_ = static_cast<sl_schema_walk_gap*>(sl_mem_alloc(gap_bytes_, alignof(sl_schema_walk_gap)));
+    if (!gap_list_)
+        return out_of_memory();
+    for (size_t i = 0; i < count; ++i)
+        gap_list_[i] = sl_schema_walk_gap{gaps_[i].start, gaps_[i].end - gaps_[i].start, gaps_[i].host};
+    return true;
+}
+
 sl_schema_walk_result Walk::run() {
     if ((!desc_.console && desc_.console_size) || !addressable(desc_.console_size) ||
         (!desc_.slots && desc_.slot_count) || (!desc_.calls && desc_.call_count) || !desc_.root_target ||
@@ -993,7 +1105,7 @@ sl_schema_walk_result Walk::run() {
             return result_;
         }
     }
-    if (!finish_extents() || !merge() || !cover() || !lay_out() || !list_objects())
+    if (!finish_extents() || !merge() || !cover() || !lay_out() || !list_objects() || !list_gaps())
         return result_;
     out_.host = host_;
     out_.host_size = host_size_;
@@ -1009,11 +1121,9 @@ sl_schema_walk_result Walk::run() {
     return SL_SCHEMA_WALK_OK;
 }
 
-} // namespace
-
-extern "C" {
-
-sl_schema_walk_result sl_schema_walk(const sl_schema_walk_desc* desc, sl_schema_walk_out* out) {
+// sl_schema_walk, or with `fill` sl_schema_walk_gaps, whose gaps go to `gaps` and `gap_count`.
+sl_schema_walk_result walk_region(const sl_schema_walk_desc* desc, sl_schema_walk_out* out, const uint8_t* fill,
+                                  sl_schema_walk_gap** gaps, size_t* gap_count) {
     if (!out)
         return SL_SCHEMA_WALK_INVALID_ARGUMENT;
     *out = sl_schema_walk_out{};
@@ -1021,8 +1131,10 @@ sl_schema_walk_result sl_schema_walk(const sl_schema_walk_desc* desc, sl_schema_
         return SL_SCHEMA_WALK_INVALID_ARGUMENT;
     sl_schema_walk_result result;
     {
-        Walk walk(*desc, *out);
+        Walk walk(*desc, *out, fill);
         result = walk.run();
+        if (result == SL_SCHEMA_WALK_OK && fill)
+            *gaps = walk.take_gaps(gap_count);
     }
     if (result != SL_SCHEMA_WALK_OK) {
         const sl_schema_walk_out failed = *out;
@@ -1032,6 +1144,33 @@ sl_schema_walk_result sl_schema_walk(const sl_schema_walk_desc* desc, sl_schema_
         out->error_field = failed.error_field;
     }
     return result;
+}
+
+} // namespace
+
+extern "C" {
+
+sl_schema_walk_result sl_schema_walk(const sl_schema_walk_desc* desc, sl_schema_walk_out* out) {
+    return walk_region(desc, out, nullptr, nullptr, nullptr);
+}
+
+sl_schema_walk_result sl_schema_walk_gaps(const sl_schema_walk_desc* desc, uint8_t fill, sl_schema_walk_out* out,
+                                          sl_schema_walk_gap** gaps, size_t* gap_count) {
+    if (gaps)
+        *gaps = nullptr;
+    if (gap_count)
+        *gap_count = 0;
+    if (!gaps || !gap_count) {
+        if (out)
+            *out = sl_schema_walk_out{};
+        return SL_SCHEMA_WALK_INVALID_ARGUMENT;
+    }
+    return walk_region(desc, out, &fill, gaps, gap_count);
+}
+
+void sl_schema_walk_gaps_free(sl_schema_walk_gap* gaps, size_t gap_count) {
+    if (gaps)
+        sl_mem_free(gaps, gap_count * sizeof(sl_schema_walk_gap), alignof(sl_schema_walk_gap));
 }
 
 void sl_schema_walk_free(sl_schema_walk_out* out) {
@@ -1063,6 +1202,7 @@ const char* sl_schema_walk_result_string(sl_schema_walk_result result) {
     case SL_SCHEMA_WALK_BAD_SLOTS: return "slots not ascending or past the region's end";
     case SL_SCHEMA_WALK_OUT_OF_MEMORY: return "out of memory";
     case SL_SCHEMA_WALK_INVALID_ARGUMENT: return "invalid argument";
+    case SL_SCHEMA_WALK_GAP_EXTENT: return "an extent in a walk that keeps gaps";
     }
     return "unknown result";
 }

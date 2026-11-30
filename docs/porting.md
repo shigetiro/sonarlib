@@ -1133,6 +1133,32 @@ mixed words that a kit puts into the host's order, is declared as scalars of its
 console offset, and converted again from its console bytes. The walk knows no game's table format: tested on
 hand-built regions and on Phantasy Star Online's level table, text pairs and line groups.
 
+A file may hold bytes its root does not reach: a model its authoring tool left in though nothing in the file points
+to it. `sl_schema_walk` refuses such a file, since it cannot say what those bytes are. `sl_schema_walk_gaps` walks
+it the same way and keeps each run of them, from the end of the reached object before it to the start of the one
+after, as a gap: the copy holds a gap's bytes between the same two objects, as many as the file does, each set to a
+fill byte the importer chooses, and none of its slots. It lists the gaps by console offset, size and offset in the
+copy:
+
+```c
+sl_schema_walk_gap* gaps;
+size_t gap_count;
+if (sl_schema_walk_gaps(&desc, 0xDD, &out, &gaps, &gap_count) != SL_SCHEMA_WALK_OK)
+    return 0;
+/* write the copy as before, and gaps[i].host and gaps[i].size where the game's loader finds them */
+sl_schema_walk_gaps_free(gaps, gap_count);
+sl_schema_walk_free(&out);
+```
+
+What the root reaches is laid out and checked as in `sl_schema_walk`: every pointer of a reached object leads to a
+reached object, so the game cannot follow one into a gap, and a slot the walk did not reach inside a reached object
+still fails, with the object's type. What a gap guards against is the schema being wrong about where a reached array
+ends: the bytes past it are fill, not the next object's, and a loader that knows the gaps can mark them (under
+AddressSanitizer, `ASAN_POISON_MEMORY_REGION`) so that a read of one is a report. Before leaving bytes in gaps, an
+importer should know them: which are pointed to only from other gaps, which by nothing. Such a walk refuses an
+`[extent]` count (`SL_SCHEMA_WALK_GAP_EXTENT`), which would take a gap's bytes as elements up to the next reached
+object: give the count by a member or a `[call NAME]` function. Tested on hand-built regions.
+
 The glue mounts the package with `SL_MOUNT_PACKAGE`, naming the importer it must come from:
 
 ```c

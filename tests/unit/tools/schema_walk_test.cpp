@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sl_schema_walk (sonar/import_walk.h) through the visitors and type descriptions sl-schema writes from
 // schema_walk.schema: console regions built by hand and laid out again in schema_walk.h's structures, each count
-// form, each check the walk fails, and each allocation failing in turn.
+// form, each check the walk fails, and each allocation failing in turn; and sl_schema_walk_gaps over regions that
+// hold bytes their root does not reach.
 #include "schema_walk.schema.h"
 
 #include <sonar/base/alloc.h>
@@ -125,6 +126,68 @@ struct Walked {
     }
 };
 
+// The fill of the gaps a GapWalked keeps.
+constexpr uint8_t gap_fill = 0xDD;
+
+// A walk that keeps gaps: its result and its gaps, freed with it.
+struct GapWalked {
+    sl_schema_walk_out out{};
+    sl_schema_walk_gap* gaps = reinterpret_cast<sl_schema_walk_gap*>(this); // a failed walk leaves NULL and 0
+    size_t gap_count = 99;
+    sl_schema_walk_result result;
+
+    explicit GapWalked(const sl_schema_walk_desc& desc)
+        : result(sl_schema_walk_gaps(&desc, gap_fill, &out, &gaps, &gap_count)) {}
+    GapWalked(const GapWalked&) = delete;
+    GapWalked& operator=(const GapWalked&) = delete;
+    ~GapWalked() {
+        sl_schema_walk_gaps_free(gaps, gap_count);
+        sl_schema_walk_free(&out);
+    }
+
+    uint8_t* host() const { return static_cast<uint8_t*>(out.host); }
+    std::vector<size_t> slots() const { return std::vector<size_t>(out.slots, out.slots + out.slot_count); }
+    // The gaps, one a line: "<console>+<bytes> <host>", in hex.
+    std::string gaps_text() const {
+        std::string text;
+        for (size_t i = 0; i < gap_count; ++i) {
+            char line[96];
+            std::snprintf(line, sizeof line, "%llx+%llx %zx\n", static_cast<unsigned long long>(gaps[i].console),
+                          static_cast<unsigned long long>(gaps[i].size), gaps[i].host);
+            text += line;
+        }
+        return text;
+    }
+    // Whether each byte of each gap in the copy is the fill.
+    bool filled() const {
+        for (size_t i = 0; i < gap_count; ++i) {
+            for (uint64_t b = 0; b < gaps[i].size; ++b) {
+                if (host()[gaps[i].host + b] != gap_fill)
+                    return false;
+            }
+        }
+        return true;
+    }
+    template <class T>
+    T* relocate() {
+        for (size_t i = 0; i < out.slot_count; ++i) {
+            uintptr_t value = 0;
+            std::memcpy(&value, host() + out.slots[i], sizeof value);
+            value += reinterpret_cast<uintptr_t>(out.host);
+            std::memcpy(host() + out.slots[i], &value, sizeof value);
+        }
+        return reinterpret_cast<T*>(host() + out.root);
+    }
+};
+
+// A line of GapWalked::gaps_text.
+std::string gap_line(uint64_t console, uint64_t size, size_t host) {
+    char line[96];
+    std::snprintf(line, sizeof line, "%llx+%llx %zx\n", static_cast<unsigned long long>(console),
+                  static_cast<unsigned long long>(size), host);
+    return line;
+}
+
 const char* result_name(sl_schema_walk_result result) {
     switch (result) {
     case SL_SCHEMA_WALK_OK: return "OK";
@@ -142,6 +205,7 @@ const char* result_name(sl_schema_walk_result result) {
     case SL_SCHEMA_WALK_BAD_SLOTS: return "BAD_SLOTS";
     case SL_SCHEMA_WALK_OUT_OF_MEMORY: return "OUT_OF_MEMORY";
     case SL_SCHEMA_WALK_INVALID_ARGUMENT: return "INVALID_ARGUMENT";
+    case SL_SCHEMA_WALK_GAP_EXTENT: return "GAP_EXTENT";
     }
     return "?";
 }
@@ -158,6 +222,26 @@ std::string walked(const sl_schema_walk_desc& desc) {
     CHECK(out.objects == nullptr);
     CHECK(out.host_size == 0 && out.host_align == 0 && out.slot_count == 0 && out.root == 0);
     CHECK_EQ(out.object_count, size_t{0});
+    char text[160];
+    std::snprintf(text, sizeof text, "%s at 0x%llx %s %s", result_name(walk.result),
+                  static_cast<unsigned long long>(out.error_offset), out.error_type ? out.error_type : "-",
+                  out.error_field ? out.error_field : "-");
+    return text;
+}
+
+// walked() for a walk that keeps gaps: a failed one lists no gap either.
+std::string gap_walked(const sl_schema_walk_desc& desc) {
+    GapWalked walk(desc);
+    if (walk.result == SL_SCHEMA_WALK_OK)
+        return "OK";
+    const sl_schema_walk_out& out = walk.out;
+    CHECK(out.host == nullptr);
+    CHECK(out.slots == nullptr);
+    CHECK(out.objects == nullptr);
+    CHECK(out.host_size == 0 && out.host_align == 0 && out.slot_count == 0 && out.root == 0);
+    CHECK_EQ(out.object_count, size_t{0});
+    CHECK(walk.gaps == nullptr);
+    CHECK_EQ(walk.gap_count, size_t{0});
     char text[160];
     std::snprintf(text, sizeof text, "%s at 0x%llx %s %s", result_name(walk.result),
                   static_cast<unsigned long long>(out.error_offset), out.error_type ? out.error_type : "-",
@@ -252,6 +336,28 @@ Region node_tree() {
     r.be16(0x2C, 0x1234);
     r.text(0x30, "root"); // 0x35 to 0x37 pad the region's end
     r.end_alignment = 4;
+    return r;
+}
+
+// Two nodes, each the other's next, and their leaf, among bytes the first node does not reach: between the first
+// node and the leaf a third node that points at both, between the leaf and the second node 16 bytes that hold no
+// pointer, and after the second node a listed 0 and four zeros.
+Region island_region() {
+    Region r(0x5C);
+    r.be32(0x00, 1);
+    r.ptr(0x04, 0x40);
+    r.ptr(0x08, 0x28);
+    r.be32(0x14, 9); // the node nothing points at
+    r.ptr(0x18, 0x00);
+    r.ptr(0x1C, 0x28);
+    r.be32(0x28, 0x77);
+    r.be16(0x2C, 0x1234);
+    for (size_t i = 0x30; i < 0x40; ++i)
+        r.u8(i, static_cast<uint8_t>(i));
+    r.be32(0x40, 2);
+    r.ptr(0x44, 0x00);
+    r.ptr(0x48, 0x28);
+    r.ptr(0x54, 0x00);
     return r;
 }
 
@@ -458,27 +564,36 @@ struct FailAt {
 };
 
 // Walks `desc` with each of its allocations failing in turn: each such walk fails with OUT_OF_MEMORY, its result
-// empty and nothing leaked, until one that needs no more allocations succeeds.
-void check_out_of_memory(const sl_schema_walk_desc& desc) {
+// empty and nothing leaked, until one that needs no more allocations succeeds. With `gap_count` the walk keeps
+// gaps, and the one that succeeds lists that many.
+void check_out_of_memory(const sl_schema_walk_desc& desc, const size_t* gap_count = nullptr) {
     for (uint64_t n = 0;; ++n) {
         REQUIRE(n < 100000);
         LeakCheck leaks;
         sl_schema_walk_out out{};
+        sl_schema_walk_gap* gaps = nullptr;
+        size_t gaps_listed = 0;
         sl_schema_walk_result result;
         bool failed;
         {
             FailAt fail(n);
-            result = sl_schema_walk(&desc, &out);
+            result = gap_count ? sl_schema_walk_gaps(&desc, gap_fill, &out, &gaps, &gaps_listed)
+                               : sl_schema_walk(&desc, &out);
             failed = fail.failed;
         }
         if (!failed) {
             CHECK_EQ(result, SL_SCHEMA_WALK_OK);
             CHECK(n > 0);
+            if (gap_count)
+                CHECK_EQ(gaps_listed, *gap_count);
+            sl_schema_walk_gaps_free(gaps, gaps_listed);
             sl_schema_walk_free(&out);
             return;
         }
         CHECK_EQ(result, SL_SCHEMA_WALK_OUT_OF_MEMORY);
         CHECK(out.host == nullptr && out.slots == nullptr && out.slot_count == 0 && out.host_size == 0);
+        CHECK(gaps == nullptr);
+        CHECK_EQ(gaps_listed, size_t{0});
         sl_schema_walk_free(&out);
     }
 }
@@ -1150,17 +1265,170 @@ TEST_CASE("a visitor that reports a pointer outside its structure is refused") {
     CHECK_EQ(walked(r.desc(root)).c_str(), "INVALID_ARGUMENT at 0x0 Raw Raw.past");
 }
 
+TEST_CASE("a walk that keeps gaps lays the bytes its root does not reach between the same objects, filled") {
+    Region r = island_region();
+    const sl_schema_target root = root_of(walk_Node_type);
+    // sl_schema_walk refuses the region at the first slot the root does not reach: the third node's next.
+    CHECK_EQ(walked(r.desc(root)).c_str(), "UNREACHED_SLOT at 0x18 - -");
+
+    GapWalked walk(r.desc(root));
+    REQUIRE_EQ(walk.result, SL_SCHEMA_WALK_OK);
+    // The first node, the third node's 0x14 bytes as they are, the leaf, the 16 bytes, the second node at its
+    // alignment, and the region's last 8 bytes, whose zeros a slot lists.
+    const size_t n = sizeof(walk_node);
+    const size_t leaf = round_up(n + 0x14, alignof(walk_leaf));
+    const size_t bytes = leaf + sizeof(walk_leaf);
+    const size_t second = round_up(bytes + 0x10, alignof(walk_node));
+    CHECK_EQ(walk.out.host_size, second + n + 8);
+    CHECK_EQ(walk.out.host_align, alignof(walk_node));
+    CHECK_EQ(walk.out.root, size_t{0});
+    CHECK_EQ(walk.gaps_text(), gap_line(0x14, 0x14, n) + gap_line(0x30, 0x10, bytes) + gap_line(0x54, 8, second + n));
+    CHECK(walk.filled());
+    CHECK_EQ(objects_of(walk.out), object_line(0x00, 0x14, 0, n, "Node") +
+                                       object_line(0x28, 8, leaf, sizeof(walk_leaf), "Leaf") +
+                                       object_line(0x40, 0x14, second, n, "Node"));
+    // The gaps' three slots are none of the copy's.
+    CHECK(walk.slots() ==
+          (std::vector<size_t>{offsetof(walk_node, next), offsetof(walk_node, leaf), second + offsetof(walk_node, next),
+                               second + offsetof(walk_node, leaf)}));
+    // What is not an object or a gap is padding: zeros.
+    for (size_t b = bytes + 0x10; b < second; ++b)
+        CHECK_EQ(walk.host()[b], 0);
+
+    const walk_node* a = walk.relocate<walk_node>();
+    const walk_node* b = a->next;
+    CHECK_EQ(a->id, 1u);
+    REQUIRE(b == reinterpret_cast<const walk_node*>(walk.host() + second));
+    CHECK_EQ(b->id, 2u);
+    CHECK(b->next == a);
+    REQUIRE(a->leaf == reinterpret_cast<const walk_leaf*>(walk.host() + leaf));
+    CHECK(b->leaf == a->leaf);
+    CHECK_EQ(a->leaf->id, 0x77u);
+    CHECK_EQ(a->leaf->value, 0x1234);
+    CHECK(a->name == nullptr);
+
+    // From the node nothing points at, the whole region is reached but its 16 bytes and its end.
+    {
+        GapWalked whole(r.desc(root, 0x14));
+        REQUIRE_EQ(whole.result, SL_SCHEMA_WALK_OK);
+        CHECK_EQ(whole.out.root, n);
+        CHECK_EQ(whole.gap_count, size_t{2});
+        CHECK_EQ(whole.out.slot_count, size_t{6});
+    }
+
+    // A slot the root does not reach inside an object it does is refused as in sl_schema_walk, by the object's
+    // type: the second node's id, and a word that starts in the 16 bytes and ends in the second node.
+    r.slots.push_back(0x40);
+    CHECK_EQ(gap_walked(r.desc(root)).c_str(), "UNREACHED_SLOT at 0x40 Node -");
+    r.slots.erase(std::find(r.slots.begin(), r.slots.end(), 0x40u));
+    r.slots.push_back(0x3E);
+    CHECK_EQ(gap_walked(r.desc(root)).c_str(), "UNREACHED_SLOT at 0x3e Node -");
+    r.slots.erase(std::find(r.slots.begin(), r.slots.end(), 0x3Eu));
+    // One that ends where an object starts lies in the gap.
+    r.slots.push_back(0x3C);
+    CHECK_EQ(gap_walked(r.desc(root)).c_str(), "OK");
+}
+
+TEST_CASE("a walk that keeps gaps finds none where sl_schema_walk lays the region out, and gives its copy") {
+    Region regions[] = {node_tree(), lists_region(), deep_region(), holder_region(), shapes_region()};
+    const sl_schema_target roots[] = {root_of(walk_Node_type), root_of(walk_Lists_type), root_of(walk_Deep_type),
+                                      root_of(walk_Holder_type), root_of(walk_Shape_type, 2)};
+    for (size_t i = 0; i < std::size(regions); ++i) {
+        const sl_schema_walk_desc desc = regions[i].desc(roots[i]);
+        Walked strict(desc);
+        GapWalked kept(desc);
+        REQUIRE_EQ(strict.result, SL_SCHEMA_WALK_OK);
+        REQUIRE_EQ(kept.result, SL_SCHEMA_WALK_OK);
+        CHECK(kept.gaps == nullptr);
+        CHECK_EQ(kept.gap_count, size_t{0});
+        REQUIRE_EQ(kept.out.host_size, strict.out.host_size);
+        CHECK_EQ(kept.out.host_align, strict.out.host_align);
+        CHECK_EQ(kept.out.root, strict.out.root);
+        CHECK(std::memcmp(kept.host(), strict.host(), strict.out.host_size) == 0);
+        CHECK(kept.slots() == strict.slots());
+        CHECK_EQ(objects_of(kept.out), objects_of(strict.out));
+    }
+
+    // Zeros that do not pad up to an alignment are a gap: the tree's last three bytes without its end's alignment.
+    Region tree = node_tree();
+    tree.end_alignment = 0;
+    GapWalked walk(tree.desc(roots[0]));
+    REQUIRE_EQ(walk.result, SL_SCHEMA_WALK_OK);
+    CHECK_EQ(walk.gaps_text(), gap_line(0x35, 3, 2 * sizeof(walk_node) + sizeof(walk_leaf) + 5));
+    CHECK_EQ(walk.out.host_size, 2 * sizeof(walk_node) + sizeof(walk_leaf) + 8);
+    CHECK(walk.filled());
+}
+
+TEST_CASE("a pointer to no elements in a gap points to the gap's same byte, and an extent is refused") {
+    // A shape whose polygon has no points, its pointer 4 bytes into 16 the walk does not reach.
+    Region r(0x1C);
+    r.u8(0x00, 2);
+    r.ptr(0x08, 0x10);
+    for (size_t i = 0x0C; i < 0x1C; ++i)
+        r.u8(i, 0xAB);
+    const sl_schema_target root = root_of(walk_Shape_type);
+    {
+        GapWalked walk(r.desc(root));
+        REQUIRE_EQ(walk.result, SL_SCHEMA_WALK_OK);
+        CHECK_EQ(walk.gaps_text(), gap_line(0x0C, 0x10, sizeof(walk_shape)));
+        CHECK_EQ(walk.out.host_size, sizeof(walk_shape) + 0x10);
+        const walk_shape* shape = walk.relocate<walk_shape>();
+        CHECK_EQ(shape->u.poly.count, 0u);
+        CHECK(reinterpret_cast<const uint8_t*>(shape->u.poly.points) == walk.host() + sizeof(walk_shape) + 4);
+    }
+
+    // An extent's end is the next object the walk knows, and a gap may lie before it: such a count is refused.
+    ByteCount byte_count;
+    Region counts = counts_region(byte_count);
+    CHECK_EQ(gap_walked(counts.desc(root_of(walk_Counts_type))).c_str(), "GAP_EXTENT at 0x3c u32 Counts.rest");
+    Region extents = extents_region();
+    CHECK_EQ(gap_walked(extents.desc(root_of(walk_Extents_type))).c_str(), "GAP_EXTENT at 0x8 Leaf Extents.leaves");
+    const sl_schema_target leaves = [] {
+        sl_schema_target t = root_of(walk_Leaf_type);
+        t.count.kind = SL_SCHEMA_COUNT_EXTENT;
+        return t;
+    }();
+    Region two(0x10);
+    CHECK_EQ(gap_walked(two.desc(leaves)).c_str(), "GAP_EXTENT at 0x0 Leaf -");
+}
+
+TEST_CASE("a walk that keeps gaps needs where to list them") {
+    Region r = island_region();
+    const sl_schema_target root = root_of(walk_Node_type);
+    const sl_schema_walk_desc desc = r.desc(root);
+    sl_schema_walk_out out;
+    std::memset(&out, 0xFF, sizeof out);
+    sl_schema_walk_gap* gaps = reinterpret_cast<sl_schema_walk_gap*>(&out);
+    size_t gap_count = 7;
+    CHECK_EQ(sl_schema_walk_gaps(&desc, 0, &out, nullptr, &gap_count), SL_SCHEMA_WALK_INVALID_ARGUMENT);
+    CHECK(out.host == nullptr && out.slots == nullptr && out.objects == nullptr && out.host_size == 0);
+    CHECK_EQ(gap_count, size_t{0});
+    CHECK_EQ(sl_schema_walk_gaps(&desc, 0, &out, &gaps, nullptr), SL_SCHEMA_WALK_INVALID_ARGUMENT);
+    CHECK(gaps == nullptr);
+    gaps = reinterpret_cast<sl_schema_walk_gap*>(&out);
+    gap_count = 7;
+    CHECK_EQ(sl_schema_walk_gaps(&desc, 0, nullptr, &gaps, &gap_count), SL_SCHEMA_WALK_INVALID_ARGUMENT);
+    CHECK(gaps == nullptr);
+    CHECK_EQ(gap_count, size_t{0});
+    gaps = reinterpret_cast<sl_schema_walk_gap*>(&out);
+    gap_count = 7;
+    CHECK_EQ(sl_schema_walk_gaps(nullptr, 0, &out, &gaps, &gap_count), SL_SCHEMA_WALK_INVALID_ARGUMENT);
+    CHECK(gaps == nullptr);
+    CHECK_EQ(gap_count, size_t{0});
+    sl_schema_walk_gaps_free(nullptr, 0);
+    sl_schema_walk_gaps_free(nullptr, 3);
+}
+
 TEST_CASE("each result has a description") {
     std::set<std::string> seen;
-    for (int i = SL_SCHEMA_WALK_OK; i <= SL_SCHEMA_WALK_INVALID_ARGUMENT; ++i) {
+    for (int i = SL_SCHEMA_WALK_OK; i <= SL_SCHEMA_WALK_GAP_EXTENT; ++i) {
         const char* text = sl_schema_walk_result_string(static_cast<sl_schema_walk_result>(i));
         REQUIRE(text != nullptr);
         CHECK(std::strcmp(text, "unknown result") != 0);
         CHECK(seen.insert(text).second);
     }
-    // The one value past the last result in the enumeration's range, which a C caller may pass.
-    CHECK_EQ(sl_schema_walk_result_string(static_cast<sl_schema_walk_result>(SL_SCHEMA_WALK_INVALID_ARGUMENT + 1)),
-             "unknown result");
+    // A value past the last result, which a C caller may pass, is schema_walk_c.c's: no value of the enumeration's
+    // range is left for one here.
     sl_schema_walk_free(nullptr);
     sl_schema_walk_out zeroed{};
     sl_schema_walk_free(&zeroed);
@@ -1180,6 +1448,13 @@ TEST_CASE("each allocation a walk makes may fail, and it fails cleanly") {
     Region deep = deep_region();
     const sl_schema_target deep_root = root_of(walk_Deep_type);
     check_out_of_memory(deep.desc(deep_root));
+    // A walk that keeps gaps: with three, and with none.
+    Region island = island_region();
+    const sl_schema_target node_root = root_of(walk_Node_type);
+    const size_t three = 3;
+    check_out_of_memory(island.desc(node_root), &three);
+    const size_t zero = 0;
+    check_out_of_memory(holder.desc(holder_root), &zero);
 }
 
 TEST_CASE("the visitors and the walk build and run as C") { CHECK_EQ(sl_test_schema_walk_c(), 0); }

@@ -530,7 +530,7 @@ has one element. A count is a bracketed word or words after its target:
 | `[by PATH]` | the value of an integer field or bits member converted on a line above, in the holding structure, through structure fields but not arrays; `PATH` is from the structure's start, so a member in a union's case is `UNION.MEMBER` |
 | `[until PATH == VALUE]` | on a structure target: up to and including the first element whose integer field, bits member or ptr field at `PATH` holds `VALUE`; the member lies outside unions and arrays |
 | `[until == VALUE]` | on a scalar or `ptr` target: up to and including the first element equal to `VALUE` |
-| `[extent]` | as many whole elements as fit before the next object the walk finds, or the region's end |
+| `[extent]` | as many whole elements as fit before the next object the walk finds, or the region's end; refused by `sl_schema_walk_gaps`, where bytes the root does not reach may lie before that object |
 | `[call NAME]` | what the importer's count function `NAME` answers (`sl_schema_call` in `sonar/import_walk.h`) |
 
 `VALUE` is a number, with a `-` only for a signed member, in its member's range. A pointer's `VALUE` is 0, and it

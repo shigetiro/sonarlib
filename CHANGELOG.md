@@ -25,6 +25,14 @@ change is listed with what callers have to do.
   a `[rewrite.layout] bytes` entry, which names a count a review found is of bytes, that names no call. The report
   counts the calls judged and each outcome, and lists the functions that hand their own pointer and count on and are
   not named ([The layout pass](docs/porting.md#counts-of-bytes)).
+- `sl_schema_walk_gaps`, with `sl_schema_walk_gap` and `sl_schema_walk_gaps_free`, in `sonar/import_walk.h`: the walk
+  for a region that holds bytes its root does not reach, such as a model no pointer of the file's root leads to.
+  Each run of such bytes between two reached objects, slots in it or not, is a gap: the copy holds it at its console
+  size between the same objects, filled with a byte the caller chooses, and the gaps are listed with their console
+  and host offsets, so a port can keep a read of one from passing unseen. A slot the root does not reach inside an
+  object it does reach is still refused, by the object's type. `SL_SCHEMA_WALK_GAP_EXTENT`, appended to
+  `sl_schema_walk_result`: such a walk refuses an `[extent]` count, whose end would be the next reached object. A
+  region `sl_schema_walk` lays out has no gap and gives the same copy. Tested on hand-built regions.
 - `card_store`, appended to `sl_dolphin_sdk_desc`: the save store `CARDInit`'s card kit keeps the cards in, for a
   port whose run is not on the player's saves, as a test's or a replay's. Zero opens `user:saves` as before.
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: the visitors and type descriptions sl-schema writes build as C, and a C port walks a region with
-   sl_schema_walk (sonar/import_walk.h) through them. Two nodes sharing a leaf, each pointer widened, then relocated. */
+   sl_schema_walk and sl_schema_walk_gaps (sonar/import_walk.h) through them. Two nodes sharing a leaf, each pointer
+   widened, then relocated. */
 #include "schema_walk.schema.h"
 
 #include <string.h>
@@ -64,5 +65,16 @@ int sl_test_schema_walk_c(void) {
         return 5;
     if (out.host || out.slots || out.slot_count)
         return 6;
+    sl_schema_walk_gap* gaps = NULL;
+    size_t gap_count = 1;
+    if (sl_schema_walk_gaps(&desc, 0xDD, &out, &gaps, &gap_count) != SL_SCHEMA_WALK_OK || gaps || gap_count != 0)
+        return 8;
+    if (out.host_size != 2 * sizeof(walk_node) + sizeof(walk_leaf))
+        return 9;
+    sl_schema_walk_gaps_free(gaps, gap_count);
+    sl_schema_walk_free(&out);
+    /* A value past the last result has a description too. */
+    if (strcmp(sl_schema_walk_result_string((sl_schema_walk_result)(SL_SCHEMA_WALK_GAP_EXTENT + 1)), "unknown result"))
+        return 10;
     return strcmp(sl_schema_walk_result_string(SL_SCHEMA_WALK_OK), "ok") == 0 ? 0 : 7;
 }

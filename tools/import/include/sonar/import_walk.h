@@ -259,6 +259,9 @@ typedef enum sl_schema_walk_result {
     /** A NULL pointer where one is needed, a region past 2^32 bytes, a root counted `by`, a target deeper than
         SL_SCHEMA_MAX_LEVELS, or a malformed target or type. */
     SL_SCHEMA_WALK_INVALID_ARGUMENT = 14,
+    /** An `[extent]` count in sl_schema_walk_gaps: an extent ends at the next object the walk knows, and bytes the
+        root does not reach may lie before that object; error_offset is the extent's start. */
+    SL_SCHEMA_WALK_GAP_EXTENT = 15,
 } sl_schema_walk_result;
 
 /** Lays out the tree `desc` describes.
@@ -285,6 +288,42 @@ SL_API void sl_schema_walk_free(sl_schema_walk_out* out);
 /** A short English description of a result, "unknown result" for a value not listed; a static string. Any
     thread. */
 SL_API const char* sl_schema_walk_result_string(sl_schema_walk_result result);
+
+/** A gap of sl_schema_walk_gaps: a run of the region's bytes that the root does not reach, kept in the copy at its
+    console size. */
+typedef struct sl_schema_walk_gap {
+    uint64_t console; /**< its first byte's offset in the region */
+    uint64_t size;    /**< its bytes, as many in the copy as in the region */
+    size_t host;      /**< its byte offset in the copy */
+} sl_schema_walk_gap;
+
+/** sl_schema_walk for a region that holds bytes its root does not reach, such as a file whose tool kept models that
+    nothing refers to any more. It reaches, counts, converts and writes the objects as sl_schema_walk does, and
+    differs in the coverage check and in the copy:
+    - A slot that lies in an object the walk reached must still be one of its ptr fields: one that is not fails with
+      SL_SCHEMA_WALK_UNREACHED_SLOT, error_type the object's type. A slot outside every object is no failure.
+    - The bytes between two objects, before the first or after the last that are not zero padding at an alignment, or
+      that hold a slot, are a gap: the whole run from the end of the object before to the start of the object after,
+      or to the region's end. Nothing is read from a gap, and no slot of the copy lies in one.
+    - The copy holds each gap where the console's bytes were, between the same objects: `size` bytes of `fill` at
+      `host`, with no alignment of its own. The object after it lies at its own host alignment. A port can so mark the
+      gaps of what it loads as bytes that must not be read, and a read that walks off a reached object meets `fill`,
+      not another object's bytes.
+    - No target may be counted by `[extent]`, which fails with SL_SCHEMA_WALK_GAP_EXTENT: use a count the bytes or
+      the importer give.
+    - A pointer to no elements whose console value lies in a gap points to the same byte of the gap in the copy.
+    A pointer of a reached object never points into a gap otherwise: what it points to is reached and laid out. A
+    region without extents that sl_schema_walk lays out has no gap, and its copy here is the same.
+    On SL_SCHEMA_WALK_OK, fills `out` as sl_schema_walk does, and `*gaps` and `*gap_count` with the gaps, ascending
+    by their console and so by their host offsets, `*gaps` NULL when there are none; sl_schema_walk_free frees `out`
+    and sl_schema_walk_gaps_free the gaps. On a failure, `out` is as sl_schema_walk leaves it, `*gaps` NULL and
+    `*gap_count` 0. A NULL `gaps` or `gap_count` is SL_SCHEMA_WALK_INVALID_ARGUMENT. Allocates through sl_mem. Any
+    thread; the walk calls the visitors and count functions on it. */
+SL_API sl_schema_walk_result sl_schema_walk_gaps(const sl_schema_walk_desc* desc, uint8_t fill, sl_schema_walk_out* out,
+                                                 sl_schema_walk_gap** gaps, size_t* gap_count);
+
+/** Frees the `gap_count` gaps sl_schema_walk_gaps listed at `gaps`. NULL is ignored. Any thread. */
+SL_API void sl_schema_walk_gaps_free(sl_schema_walk_gap* gaps, size_t gap_count);
 
 SL_EXTERN_C_END
 

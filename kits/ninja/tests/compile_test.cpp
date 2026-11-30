@@ -72,7 +72,7 @@ TEST_CASE("kit ninja: the compile refuses bad arguments and a root it cannot rea
     CHECK(out == nullptr);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0, 0, &out), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0x8, &out), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_compile_chunk(b.src(), m, 0x10, &out), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0x90000, SL_NINJA_COMPILE_MODEL, &out), SL_ERROR_NOT_FOUND);
     CHECK_EQ(sl_ninja_compile_chunk(b.src(), 0x90000, 0, &out), SL_ERROR_NOT_FOUND);
     CHECK(out == nullptr);
@@ -255,7 +255,8 @@ TEST_CASE("kit ninja: weighted vertices of two nodes that meet at rest blend by 
     CHECK(!evaluate(model, static_cast<uint32_t>(model.values.size()), rest, pos, nrm));
 }
 
-TEST_CASE("kit ninja: a vertex of five nodes, or of writes that disagree at rest, is left to the CPU") {
+TEST_CASE("kit ninja: under SL_NINJA_COMPILE_EXACT_BLEND a vertex of five nodes, or of writes that disagree at rest, "
+          "is left to the CPU") {
     for (const bool disagree : {false, true}) {
         Built b;
         Image& im = b.image;
@@ -283,16 +284,205 @@ TEST_CASE("kit ninja: a vertex of five nodes, or of writes that disagree at rest
                 set_child(im, parent, node);
             parent = node;
         }
-        Compiled c(b.src(), root, 0);
+        Compiled c(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
         REQUIRE_EQ(c.result, SL_OK);
         const sl_ninja_model& model = *c.model;
         CHECK_EQ(c.counts().cpu_vertices, 3u);
+        CHECK_EQ(c.counts().mean_vertices, 0u);
         REQUIRE_EQ(model.sections.size(), size_t{1});
         CHECK((model.sections[0].bits & strip_cpu) != 0);
         CHECK_EQ(model.view_joint, count);
         CHECK_EQ(model.joint_count, count + 1);
         CHECK(model.vertices[0].place == Place::cpu);
         CHECK_EQ(model.vertices[0].joints[0], model.view_joint);
+    }
+}
+
+TEST_CASE("kit ninja: a vertex of five nodes folds the lightest's weight into its nearest ancestor left, to four") {
+    // A chain of five nodes at rest where they stand, each writing the three slots at the same points.
+    Built b;
+    Image& im = b.image;
+    const uint8_t weight[5] = {64, 64, 48, 48, 32};
+    uint32_t parent = 0;
+    uint32_t root = 0;
+    for (uint32_t i = 0; i < 5; ++i) {
+        const uint32_t node = object(im, 0x7);
+        const uint32_t m = model(im);
+        const uint32_t v = im.at();
+        vertices_2c(im, i == 0 ? 0 : 2, 0,
+                    {{{1, 0, 0}, weight[i], 0}, {{1, 1, 0}, weight[i], 1}, {{1, 2, 0}, weight[i], 2}});
+        vertices_end(im);
+        uint32_t p = 0;
+        if (i == 4) {
+            p = im.at();
+            strips(im, 0x40, 0, {{0, 1, 2}});
+            polygons_end(im);
+        }
+        set_lists(im, m, v, p);
+        set_model(im, node, m);
+        if (i == 0)
+            root = node;
+        else
+            set_child(im, parent, node);
+        parent = node;
+    }
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    CHECK_EQ(c.counts().cpu_vertices, 0u);
+    CHECK_EQ(c.counts().mean_vertices, 3u);
+    REQUIRE_EQ(model.sections.size(), size_t{1});
+    CHECK((model.sections[0].bits & strip_cpu) == 0);
+    const Vertex& v = model.vertices[1];
+    REQUIRE(v.place == Place::rest);
+    REQUIRE_EQ(v.joint_count, 4u);
+    // The last node, the lightest, gave its weight to its parent; the sum stays.
+    const uint32_t nodes = static_cast<uint32_t>(model.nodes.size());
+    const float want[4] = {0.25f, 0.25f, 0.1875f, 0.3125f};
+    float sum = 0.0f;
+    for (uint32_t k = 0; k < 4; ++k) {
+        const uint32_t r = v.joints[k] - nodes;
+        REQUIRE(r < model.rest_joints.size());
+        CHECK_EQ(model.rest_joints[r], k);
+        CHECK_EQ(v.weights[k], want[k]);
+        sum += v.weights[k];
+    }
+    CHECK_EQ(sum, 1.0f);
+    CHECK(std::fabs(v.position[0] - 1.0f) < 1e-6f);
+    CHECK(std::fabs(v.position[1] - 1.0f) < 1e-6f);
+
+    // The console's sum at rest, and in a pose that moves every node alike.
+    sl_mat34 turn = {};
+    turn.m[0][1] = -1.0f, turn.m[1][0] = 1.0f, turn.m[2][2] = 1.0f;
+    turn.m[0][3] = 5.0f, turn.m[1][3] = -2.0f, turn.m[2][3] = 0.5f;
+    const auto apply = [](const sl_mat34& a, const float* p, float* out) {
+        for (int r = 0; r < 3; ++r)
+            out[r] = a.m[r][0] * p[0] + a.m[r][1] * p[1] + a.m[r][2] * p[2] + a.m[r][3];
+    };
+    const sl_mat34* const roots[] = {nullptr, &turn};
+    for (const sl_mat34* at : roots) {
+        sl_mat34 mats[5];
+        REQUIRE_EQ(sl_ninja_pose(c.model, nullptr, at, mats, 5), 5u);
+        float blended[3] = {};
+        for (uint32_t k = 0; k < v.joint_count; ++k) {
+            const uint32_t r = v.joints[k] - nodes;
+            float local[3], world[3];
+            apply(model.rest_inverse[r], v.position, local);
+            apply(mats[model.rest_joints[r]], local, world);
+            for (int i = 0; i < 3; ++i)
+                blended[i] += v.weights[k] * world[i];
+        }
+        float pos[3], nrm[3];
+        REQUIRE(evaluate(model, v.value, mats, pos, nrm));
+        for (int i = 0; i < 3; ++i)
+            CHECK(std::fabs(blended[i] - pos[i]) < 1e-5f);
+    }
+
+    // Under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums it.
+    Compiled exact(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
+    REQUIRE_EQ(exact.result, SL_OK);
+    CHECK_EQ(exact.counts().cpu_vertices, 3u);
+    CHECK_EQ(exact.counts().mean_vertices, 0u);
+    CHECK(sl_ninja_model_key(exact.model) != sl_ninja_model_key(c.model));
+}
+
+TEST_CASE("kit ninja: weighted writes of two nodes that do not meet at rest draw at their weighted mean there") {
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 1, 0, 0);
+    set_child(im, root, child);
+    const uint32_t m0 = model(im);
+    const uint32_t v0 = im.at();
+    vertices_2c(im, 0, 0, {{{2, 0, 0}, 128, 0}, {{2, 1, 0}, 64, 1}, {{2, 2, 0}, 128, 2}});
+    vertices_end(im);
+    set_lists(im, m0, v0, 0);
+    const uint32_t m1 = model(im);
+    const uint32_t v1 = im.at();
+    // Slot 1's child record is at (4, 1, 0) at rest, two from the root's; slots 0 and 2 meet.
+    vertices_2c(im, 2, 0, {{{1, 0, 0}, 128, 0}, {{3, 1, 0}, 192, 1}, {{1, 2, 0}, 128, 2}});
+    vertices_end(im);
+    const uint32_t p1 = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2}});
+    polygons_end(im);
+    set_lists(im, m1, v1, p1);
+    set_model(im, root, m0);
+    set_model(im, child, m1);
+
+    Compiled c(b.src(), root, 0);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_ninja_model& model = *c.model;
+    CHECK_EQ(c.counts().cpu_vertices, 0u);
+    CHECK_EQ(c.counts().mean_vertices, 1u);
+    REQUIRE_EQ(model.vertices.size(), size_t{3});
+    const Vertex& v = model.vertices[1];
+    REQUIRE(v.place == Place::rest);
+    REQUIRE_EQ(v.joint_count, 2u);
+    // The mean of (2, 1, 0) by 0.25 and (4, 1, 0) by 0.75.
+    CHECK(std::fabs(v.position[0] - 3.5f) < 1e-6f);
+    CHECK(std::fabs(v.position[1] - 1.0f) < 1e-6f);
+    CHECK_EQ(v.weights[0], 0.25f);
+    CHECK_EQ(v.weights[1], 0.75f);
+
+    // Blended by the nodes' joints, each its matrix over its rest matrix: the console's sum at rest, and in a pose that
+    // moves both nodes alike.
+    sl_mat34 turn = {};
+    turn.m[0][1] = -1.0f, turn.m[1][0] = 1.0f, turn.m[2][2] = 1.0f; // a quarter turn about z
+    turn.m[0][3] = 5.0f, turn.m[1][3] = -2.0f, turn.m[2][3] = 0.5f;
+    const auto apply = [](const sl_mat34& a, const float* p, float* out) {
+        for (int r = 0; r < 3; ++r)
+            out[r] = a.m[r][0] * p[0] + a.m[r][1] * p[1] + a.m[r][2] * p[2] + a.m[r][3];
+    };
+    const uint32_t nodes = static_cast<uint32_t>(model.nodes.size());
+    const sl_mat34* const roots[] = {nullptr, &turn};
+    for (const sl_mat34* at : roots) {
+        sl_mat34 mats[2];
+        REQUIRE_EQ(sl_ninja_pose(c.model, nullptr, at, mats, 2), 2u);
+        float blended[3] = {};
+        for (uint32_t k = 0; k < v.joint_count; ++k) {
+            const uint32_t r = v.joints[k] - nodes;
+            REQUIRE(r < model.rest_joints.size());
+            float local[3], world[3];
+            apply(model.rest_inverse[r], v.position, local);
+            apply(mats[model.rest_joints[r]], local, world);
+            for (int i = 0; i < 3; ++i)
+                blended[i] += v.weights[k] * world[i];
+        }
+        float pos[3], nrm[3];
+        REQUIRE(evaluate(model, v.value, mats, pos, nrm));
+        for (int i = 0; i < 3; ++i)
+            CHECK(std::fabs(blended[i] - pos[i]) < 1e-5f);
+    }
+
+    // Under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums it, and the strip with it.
+    Compiled exact(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
+    REQUIRE_EQ(exact.result, SL_OK);
+    CHECK_EQ(exact.counts().cpu_vertices, 3u);
+    CHECK_EQ(exact.counts().mean_vertices, 0u);
+    CHECK(sl_ninja_model_key(exact.model) != sl_ninja_model_key(c.model));
+}
+
+TEST_CASE("kit ninja: weighted writes of one node at points that differ are their weighted mean in its space") {
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = model(im);
+    const uint32_t v = im.at();
+    vertices_2c(im, 0, 0, {{{0, 0, 0}, 64, 0}, {{1, 0, 0}, 128, 1}, {{0, 1, 0}, 256, 2}});
+    vertices_2c(im, 2, 0, {{{4, 0, 0}, 192, 0}});
+    vertices_end(im);
+    const uint32_t p = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2}});
+    polygons_end(im);
+    set_lists(im, m, v, p);
+    for (const uint32_t flags : {0u, static_cast<uint32_t>(SL_NINJA_COMPILE_EXACT_BLEND)}) {
+        Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL | flags);
+        REQUIRE_EQ(c.result, SL_OK);
+        CHECK_EQ(c.counts().cpu_vertices, 0u);
+        CHECK_EQ(c.counts().mean_vertices, 0u);
+        const Vertex& x = c.model->vertices[0];
+        CHECK(x.place == Place::node);
+        CHECK_EQ(x.weights[0], 1.0f);
+        CHECK(std::fabs(x.position[0] - 3.0f) < 1e-6f); // 0 by 0.25 and 4 by 0.75
     }
 }
 

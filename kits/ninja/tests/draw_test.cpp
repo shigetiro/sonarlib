@@ -377,7 +377,8 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
     Library lib;
     Draw draw;
     for (const bool env : {false, true}) {
-        // Five nodes, each adding a fifth of its slots' positions: too many joints for the GPU.
+        // Five nodes, each adding a fifth of its slots' positions, at points that differ: summed on the CPU, as the
+        // console sums them, under SL_NINJA_COMPILE_EXACT_BLEND.
         Built b;
         Image& im = b.image;
         uint32_t parent = 0, root = 0;
@@ -405,7 +406,7 @@ TEST_CASE("kit ninja: a CPU section draws the console's sums in eye space as a f
                 set_child(im, parent, node);
             parent = node;
         }
-        Compiled c(b.src(), root, 0);
+        Compiled c(b.src(), root, SL_NINJA_COMPILE_EXACT_BLEND);
         REQUIRE_EQ(c.result, SL_OK);
         const sl_ninja_model& model = *c.model;
         REQUIRE_EQ(model.sections.size(), size_t{1});

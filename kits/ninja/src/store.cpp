@@ -4,7 +4,7 @@
 // pointer and no padding and are the same on every host. The read checks every count, index, range and value the
 // compiles make before it makes anything from them, then makes the core mesh and model as the compiles do.
 //
-// The layout, after a 32-byte header (magic, version, size, kind, flags, 0, key) and the counts' 24 words:
+// The layout, after a 32-byte header (magic, version, size, kind, flags, 0, key) and the counts' 25 words:
 //   the nodes: a count, then each node's 18 words;
 //   a chunk model: the rest matrices (one per node), the rest joints and their inverses, the joint count and the view
 //     joint, the terms, the values, the strips, the end state, the sections, the vertices, the indices and the joint
@@ -24,7 +24,7 @@ namespace sonar::ninja {
 namespace {
 
 constexpr uint32_t magic = 0x4D4E4C53u; // "SLNM", as its bytes are read little-endian
-constexpr uint32_t count_words = 24;    // sl_ninja_model_counts after struct_size
+constexpr uint32_t count_words = 25;    // sl_ninja_model_counts after struct_size
 constexpr uint32_t kind_chunk = 0, kind_ginja = 1;
 constexpr uint32_t node_bytes = 72, matrix_bytes = 48, term_bytes = 40, value_bytes = 16, strip_bytes = 36,
                    section_bytes = 56, vertex_bytes = 80, snapshot_bytes = 136, visit_bytes = 20,
@@ -462,7 +462,8 @@ void put_counts(Out& o, const sl_ninja_model_counts& c) {
                        c.dropped_draws,
                        c.dropped_attributes,
                        c.list_writes,
-                       c.hidden_reads})
+                       c.hidden_reads,
+                       c.mean_vertices})
         o.u32(v);
 }
 void get_counts(In& in, sl_ninja_model_counts& c) {
@@ -489,7 +490,8 @@ void get_counts(In& in, sl_ninja_model_counts& c) {
                         &c.dropped_draws,
                         &c.dropped_attributes,
                         &c.list_writes,
-                        &c.hidden_reads})
+                        &c.hidden_reads,
+                        &c.mean_vertices})
         *v = in.u32();
     c.struct_size = sizeof c;
 }
@@ -675,7 +677,7 @@ bool check_chunk(const sl_ninja_model& m) {
             return false;
     return vertex == m.vertices.size() && index == m.indices.size() && joint == m.joint_maps.size() &&
            m.counts.sections == sections && m.counts.vertices == vertex && m.counts.triangles == triangles &&
-           m.counts.cpu_vertices == cpu;
+           m.counts.cpu_vertices == cpu && m.counts.mean_vertices <= vertex - cpu;
 }
 
 bool check_ginja(const sl_ninja_model& m) {
@@ -720,7 +722,7 @@ bool check_ginja(const sl_ninja_model& m) {
         triangles += s.index_count / 3;
     }
     return m.counts.sections == sections && m.counts.triangles == triangles && m.counts.vertices == vertices &&
-           m.counts.hidden_reads == 0;
+           m.counts.hidden_reads == 0 && m.counts.mean_vertices == 0;
 }
 
 // Reads the body after the header into m: false when the bytes are not a whole model.

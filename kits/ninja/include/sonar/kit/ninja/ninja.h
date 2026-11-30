@@ -352,6 +352,16 @@ SL_API void sl_ninja_sin_cos(int32_t angle, float* sine, float* cosine);
     SL_NINJA_COMPILE_MODEL, whose node is not hidden, only the key differs. Without the flag a compile is as it was
     before the flag. */
 #define SL_NINJA_COMPILE_ALL_NODES 0x4u
+/** sl_ninja_compile_chunk and sl_ninja_compile_ginja flag: a cache entry that weighted writes of several nodes add up,
+    whose writes do not meet at one point in the tree's rest pose, or that more than four nodes wrote, is summed by the
+    CPU each draw as the console sums it (sl_ninja_model_counts.cpu_vertices). Without the flag the first is a vertex
+    at the writes' weighted mean at rest, blended by the nodes' joints as one that meets, and the second has its
+    lightest nodes' weights folded, each into the nearest of its ancestors left or else the heaviest node left, until
+    four nodes are left: the console's sum at rest and in any pose that moves the nodes alike, and off it, in a pose
+    that turns them apart, by about the writes' spread at rest, or the folded weights times the vertex's reach from
+    those nodes, times the angle between them (sl_ninja_model_counts.mean_vertices). Ginja's compile, which reads no
+    weighted writes, makes the same model with it; only the key differs. */
+#define SL_NINJA_COMPILE_EXACT_BLEND 0x8u
 
 /** A chunk model compiled for core: what an object tree's chunk lists draw, as core meshes and one core model. */
 typedef struct sl_ninja_model sl_ninja_model;
@@ -376,10 +386,11 @@ typedef struct sl_ninja_model_counts {
     uint32_t vertices;  /**< vertices in its sections, one per distinct cache entry, colour and coordinates read */
     uint32_t triangles; /**< triangles in its sections, those of two equal vertices left out */
     uint32_t sections;  /**< the core model's sections */
-    /** Vertices in sections the CPU sums each draw in place of the GPU: of a slot written by more than four nodes, by
-        nodes whose writes do not agree at rest, by a node whose rest matrix has no inverse, or scrambled, or of a
-        strip that needs a normal its slot's colour list wrote in eye space, or that names more joints than a section
-        holds. */
+    /** Vertices in sections the CPU sums each draw in place of the GPU: under SL_NINJA_COMPILE_EXACT_BLEND, of a
+        slot written by more than four nodes or by nodes whose writes do not agree at rest; and with or without it, of
+        a slot written by more than 64 writes, by a node whose rest matrix has no inverse, or whose weights add up to 0
+        where its writes do not agree, or scrambled, or of a strip that needs a normal its slot's colour list wrote in
+        eye space, or that names more joints than a section holds. */
     uint32_t cpu_vertices;
     /** Slots read whose writes took the matrix in the other layout (the paired matrix read as a plain one, or the
         reverse): each distinct value counts once. */
@@ -426,6 +437,12 @@ typedef struct sl_ninja_model_counts {
         wrote or added to, the strip's own node aside: drawn without that node, the console's draw reads what the slot
         held before it, which the model does not keep. 0 without the flag, and for Ginja's compile. */
     uint32_t hidden_reads;
+    /** Vertices of the chunk compile's sections at the weighted mean at rest of several nodes' writes that do not meet
+        there, or of more than four nodes' writes with the lightest nodes' weights folded into four, which
+        SL_NINJA_COMPILE_EXACT_BLEND leaves to the CPU: the console's sum at rest, near it in a pose. A slot one node
+        wrote more than once, at points that differ, is their weighted mean in its space, which is the console's sum in
+        every pose, and not counted. 0 for Ginja's compile. */
+    uint32_t mean_vertices;
 } sl_ninja_model_counts;
 
 /** Compiles the chunk models of the tree whose root NJS_OBJECT is at address, read through source, into a model at
@@ -436,9 +453,10 @@ typedef struct sl_ninja_model_counts {
     before its children; a HIDE node's lists do not run, but under SL_NINJA_COMPILE_ALL_NODES. A 0 child or model is
     none, where the console's static walk reads address 0, as it has no check (sl_ninja_model_counts.null_reads). A
     strip's entry becomes a vertex in the space of the one node that wrote it, or of up to four nodes' rest poses
-    blended by their weights, as core's skinning draws it, or is summed by the CPU each draw where neither gives the
-    console's sum. The model is pure data until it is released, and owns one core mesh and model when core's render
-    module is running and it has a section to draw.
+    blended by their weights, as core's skinning draws it, at the point their writes meet at rest or else at their
+    weighted mean there, more than four nodes folded into four (SL_NINJA_COMPILE_EXACT_BLEND), or is summed by the CPU
+    each draw where neither gives the console's sum. The model is pure data until it is released, and owns one core
+    mesh and model when core's render module is running and it has a section to draw.
 
     SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL out, a NULL source or one of a size the kit does not know, address 0, or
     flags other than SL_NINJA_COMPILE_*; SL_ERROR_NOT_FOUND when the root's bytes cannot be read;

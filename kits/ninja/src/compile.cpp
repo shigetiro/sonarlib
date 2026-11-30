@@ -110,6 +110,8 @@ struct WeldKey {
 struct Class {
     bool done = false;
     bool cpu = false;
+    bool mean = false; // several nodes' writes that do not meet at rest, at their weighted mean there, or of more than
+                       // four nodes, folded into four: the console's sum at rest, near it in a pose
     Vertex vertex;
 };
 
@@ -145,6 +147,8 @@ class Compiler {
     bool classify_strips();
     const Class* classify(uint32_t value, bool needs_normal);
     bool rest_joint(uint32_t node, uint32_t& joint);
+    bool mean(const uint32_t* chain, uint32_t n, const sl_mat34* rest, float position[3], float normal[3]) const;
+    void fold(uint32_t* nodes, float* weights, uint32_t& count) const;
     bool make_sections();
     bool add_strip(Section& section, const Strip& strip, HashMap<uint32_t, uint32_t>& local,
                    HashMap<WeldKey, uint32_t>& weld);
@@ -705,6 +709,69 @@ bool Compiler::rest_joint(uint32_t node, uint32_t& joint) {
     return true;
 }
 
+// The weighted mean of a chain's n writes, oldest first, each in its node's space, or at rest by the nodes' rest
+// matrices: false when their weights add up to 0 or the mean is not finite.
+bool Compiler::mean(const uint32_t* chain, uint32_t n, const sl_mat34* rest, float position[3], float normal[3]) const {
+    float p[3] = {}, q[3] = {};
+    float total = 0.0f;
+    for (uint32_t i = n; i-- > 0;) {
+        const Term& t = m_.terms[chain[i]];
+        float a[3], b[3];
+        if (rest) {
+            rest_point(rest[t.node], t.position, a);
+            rest_vector(rest[t.node], t.normal, b);
+        } else {
+            std::memcpy(a, t.position, sizeof a);
+            std::memcpy(b, t.normal, sizeof b);
+        }
+        for (int k = 0; k < 3; ++k) {
+            p[k] += t.weight * a[k];
+            q[k] += t.weight * b[k];
+        }
+        total += t.weight;
+    }
+    if (!(std::fabs(total) > 0.0f))
+        return false;
+    for (int k = 0; k < 3; ++k) {
+        position[k] = p[k] / total;
+        normal[k] = q[k] / total;
+        if (!std::isfinite(position[k]) || !std::isfinite(normal[k]))
+            return false;
+    }
+    return true;
+}
+
+// Folds a vertex's nodes into four: the lightest, the first of equals, gives its weight to the nearest of its ancestors
+// left, or else to the heaviest left, the first of equals, until four are left. The sum of the weights stays.
+void Compiler::fold(uint32_t* nodes, float* weights, uint32_t& count) const {
+    while (count > 4) {
+        uint32_t light = 0;
+        for (uint32_t k = 1; k < count; ++k)
+            if (std::fabs(weights[k]) < std::fabs(weights[light]))
+                light = k;
+        uint32_t into = count;
+        int32_t parent = m_.nodes[nodes[light]].parent;
+        for (size_t steps = 0; parent >= 0 && into == count && steps < m_.nodes.size(); ++steps) {
+            for (uint32_t k = 0; k < count; ++k)
+                if (k != light && nodes[k] == static_cast<uint32_t>(parent))
+                    into = k;
+            parent = m_.nodes[static_cast<uint32_t>(parent)].parent;
+        }
+        if (into == count) {
+            into = light == 0 ? 1 : 0;
+            for (uint32_t k = 0; k < count; ++k)
+                if (k != light && std::fabs(weights[k]) > std::fabs(weights[into]))
+                    into = k;
+        }
+        weights[into] += weights[light];
+        for (uint32_t k = light; k + 1 < count; ++k) {
+            nodes[k] = nodes[k + 1];
+            weights[k] = weights[k + 1];
+        }
+        --count;
+    }
+}
+
 // The vertex a value draws as, or cpu: one node's record in its space, or up to four nodes' at rest, blended.
 const Class* Compiler::classify(uint32_t value, bool normal) {
     Class& c = classes_[normal ? 1 : 0][value];
@@ -750,61 +817,81 @@ const Class* Compiler::classify(uint32_t value, bool normal) {
     }
 
     // The nodes, each with its weights summed: core blends one position by each node's joint.
-    uint32_t nodes[4] = {};
-    float weights[4] = {};
+    uint32_t nodes[64] = {};
+    float weights[64] = {};
     uint32_t distinct = 0;
     for (uint32_t i = n; i-- > 0;) {
         const Term& t = m_.terms[chain[i]];
         uint32_t k = 0;
         while (k < distinct && nodes[k] != t.node)
             ++k;
-        if (k == distinct) {
-            if (distinct == 4) {
-                c.cpu = true;
-                return &c;
-            }
+        if (k == distinct)
             nodes[distinct++] = t.node;
-        }
         weights[k] += t.weight;
+    }
+    // More than the four nodes core blends: the lightest folds its weight into the nearest of its ancestors that stays,
+    // or else into the heaviest that stays, until four are left, but under SL_NINJA_COMPILE_EXACT_BLEND the CPU sums
+    // it.
+    const bool folded = distinct > 4;
+    if (folded) {
+        if (m_.flags & SL_NINJA_COMPILE_EXACT_BLEND) {
+            c.cpu = true;
+            return &c;
+        }
+        fold(nodes, weights, distinct);
     }
     const Term& first = m_.terms[chain[n - 1]];
     if (distinct == 1) {
-        // One node: its record in its space, if every write to it agrees.
-        for (uint32_t i = 0; i + 1 < n; ++i) {
+        // One node: its record in its space where every write to it agrees, or else the writes' weighted mean there,
+        // which, weighted by their sum, is the console's sum in every pose.
+        bool agree = true;
+        for (uint32_t i = 0; agree && i + 1 < n; ++i) {
             const Term& t = m_.terms[chain[i]];
             for (int k = 0; k < 3; ++k)
                 if (std::fabs(t.position[k] - first.position[k]) > tolerance_ ||
-                    (normal && std::fabs(t.normal[k] - first.normal[k]) > normal_tolerance_)) {
-                    c.cpu = true;
-                    return &c;
-                }
+                    (normal && std::fabs(t.normal[k] - first.normal[k]) > normal_tolerance_))
+                    agree = false;
         }
         v.place = Place::node;
-        std::memcpy(v.position, first.position, sizeof v.position);
-        if (!eye_normal)
+        if (agree) {
+            std::memcpy(v.position, first.position, sizeof v.position);
             std::memcpy(v.normal, first.normal, sizeof v.normal);
+        } else if (!mean(chain, n, nullptr, v.position, v.normal)) {
+            c.cpu = true;
+            return &c;
+        }
+        if (eye_normal)
+            v.normal[0] = v.normal[1] = v.normal[2] = 0.0f;
         v.joints[0] = first.node;
         v.weights[0] = weights[0];
         v.joint_count = 1;
         return &c;
     }
 
-    // Several nodes: the writes must meet at rest, each node drawn by its joint over its rest matrix.
+    // Several nodes, each drawn by its joint over its rest matrix: at the point the writes meet at rest, or else, but
+    // under SL_NINJA_COMPILE_EXACT_BLEND, at their weighted mean there, which the CPU sums with the flag. Every joint
+    // is the identity at rest, so a fold moves no vertex there.
     float q[3], qn[3];
     rest_point(m_.rest[first.node], first.position, q);
     rest_vector(m_.rest[first.node], first.normal, qn);
-    for (uint32_t i = 0; i + 1 < n; ++i) {
+    bool meet = true;
+    for (uint32_t i = 0; meet && i + 1 < n; ++i) {
         const Term& t = m_.terms[chain[i]];
         float p[3], pn[3];
         rest_point(m_.rest[t.node], t.position, p);
         rest_vector(m_.rest[t.node], t.normal, pn);
         for (int k = 0; k < 3; ++k)
-            if (!(std::fabs(p[k] - q[k]) <= tolerance_) ||
-                (normal && !(std::fabs(pn[k] - qn[k]) <= normal_tolerance_))) {
-                c.cpu = true;
-                return &c;
-            }
+            if (!(std::fabs(p[k] - q[k]) <= tolerance_) || (normal && !(std::fabs(pn[k] - qn[k]) <= normal_tolerance_)))
+                meet = false;
     }
+    if (!meet) {
+        if ((m_.flags & SL_NINJA_COMPILE_EXACT_BLEND) || !mean(chain, n, m_.rest.data(), q, qn)) {
+            c.cpu = true;
+            return &c;
+        }
+        c.mean = true;
+    }
+    c.mean = c.mean || folded;
     for (uint32_t k = 0; k < distinct; ++k) {
         uint32_t joint = 0;
         if (!rest_joint(nodes[k], joint)) {
@@ -911,7 +998,9 @@ bool Compiler::add_strip(Section& section, const Strip& strip, HashMap<uint32_t,
                     v.weights[0] = 1.0f;
                     v.joint_count = 1;
                 } else {
-                    v = classes_[normal ? 1 : 0][read.value].vertex;
+                    const Class& from = classes_[normal ? 1 : 0][read.value];
+                    v = from.vertex;
+                    m_.counts.mean_vertices += from.mean ? 1u : 0u;
                     if (v.place == Place::view)
                         v.joints[0] = m_.view_joint;
                     if (!normal)

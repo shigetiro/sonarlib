@@ -105,7 +105,7 @@ struct HiddenTree {
 // their inverses, the joint count and the view joint, and the terms' count.
 size_t terms_at(const sl_ninja_model& m) {
     const size_t n = m.nodes.size(), r = m.rest_joints.size();
-    return 32 + 96 + 4 + 72 * n + 4 + 48 * n + 4 + 4 * r + 48 * r + 8 + 4;
+    return 32 + 100 + 4 + 72 * n + 4 + 48 * n + 4 + 4 * r + 48 * r + 8 + 4;
 }
 
 } // namespace
@@ -117,11 +117,11 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x4C,
         0x4E,
         0x4D,
-        0x01,
+        0x02,
         0x00,
         0x00,
         0x00,
-        0x5C,
+        0x60,
         0x01,
         0x00,
         0x00,
@@ -145,8 +145,12 @@ TEST_CASE("kit ninja: the store writes a model with no lists as these bytes") {
         0x46,
         0x54,
         0xE7,
-        // the counts' 24 words
+        // the counts' 25 words
         0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
         0x00,
         0x00,
         0x00,
@@ -506,10 +510,10 @@ TEST_CASE("kit ninja: the store writes the square and the tree as bytes of these
         uint64_t hash;
     };
     // A change to any of these is a change to the format or to the compile: bump compile_version (compile.hpp).
-    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 1012, 0x9643a6188748c904ull}};
-    static const Expect tree[] = {{"tree", 0, 932, 0x1aca2905bc17a537ull},
-                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 932, 0xe0615db66ade551cull},
-                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1620, 0xc7b86c00576d6953ull}};
+    static const Expect square[] = {{"square", SL_NINJA_COMPILE_MODEL, 1016, 0x6c3ded3420e29597ull}};
+    static const Expect tree[] = {{"tree", 0, 936, 0xf7ffe3d8990cd52cull},
+                                  {"tree motion", SL_NINJA_COMPILE_MOTION, 936, 0x8d6b31b6306181a7ull},
+                                  {"tree all nodes", SL_NINJA_COMPILE_ALL_NODES, 1624, 0x1d944c5137b6c074ull}};
     const auto check = [](const Expect& e, const sl_ninja_model* model) {
         const std::vector<uint8_t> bytes = bytes_of(model);
         const bool same = bytes.size() == e.size && fnv(bytes) == e.hash;
@@ -641,14 +645,14 @@ TEST_CASE("kit ninja: the store's read refuses a bad header, a wrong version and
     CHECK_EQ(with(4, sl_ninja_compile_version() - 1), SL_ERROR_VERSION_MISMATCH);
     CHECK_EQ(with(8, static_cast<uint32_t>(good.size()) - 1), SL_ERROR_IO);
     CHECK_EQ(with(8, 0), SL_ERROR_IO);
-    CHECK_EQ(with(12, 2), SL_ERROR_IO);   // neither a chunk nor a Ginja model
-    CHECK_EQ(with(12, 1), SL_ERROR_IO);   // a chunk model read as Ginja's
-    CHECK_EQ(with(16, 0x8), SL_ERROR_IO); // a flag no compile has
-    CHECK_EQ(with(20, 1), SL_ERROR_IO);   // the reserved word
+    CHECK_EQ(with(12, 2), SL_ERROR_IO);    // neither a chunk nor a Ginja model
+    CHECK_EQ(with(12, 1), SL_ERROR_IO);    // a chunk model read as Ginja's
+    CHECK_EQ(with(16, 0x10), SL_ERROR_IO); // a flag no compile has
+    CHECK_EQ(with(20, 1), SL_ERROR_IO);    // the reserved word
     // Counts of records the bytes cannot hold: refused before anything is made of them.
-    CHECK_EQ(with(128, 0xFFFFFFFFu), SL_ERROR_IO); // the nodes
-    CHECK_EQ(with(128, 0), SL_ERROR_IO);
-    CHECK_EQ(with(128, 2), SL_ERROR_IO);
+    CHECK_EQ(with(132, 0xFFFFFFFFu), SL_ERROR_IO); // the nodes
+    CHECK_EQ(with(132, 0), SL_ERROR_IO);
+    CHECK_EQ(with(132, 2), SL_ERROR_IO);
     const size_t terms = terms_at(*c.model) - 4;
     CHECK_EQ(with(terms, 0x10000000u), SL_ERROR_IO);
     // A pad byte not 0: the last byte of the first term.
@@ -679,6 +683,8 @@ TEST_CASE("kit ninja: the store's read refuses a model whose indices, ranges or 
         {"a triangle more counted", false, [](sl_ninja_model& x) { ++x.counts.triangles; }},
         {"a vertex less counted", false, [](sl_ninja_model& x) { --x.counts.vertices; }},
         {"CPU vertices counted", false, [](sl_ninja_model& x) { ++x.counts.cpu_vertices; }},
+        {"mean vertices past the vertices", false,
+         [](sl_ninja_model& x) { x.counts.mean_vertices = x.counts.vertices + 1; }},
         {"a section's indices not the list's", false, [](sl_ninja_model& x) { x.sections[0].first_index = 3; }},
         {"a section's vertices past the list", false, [](sl_ninja_model& x) { ++x.sections[0].vertex_count; }},
         {"a section of no strips", false, [](sl_ninja_model& x) { x.sections[0].strip_count = 0; }},

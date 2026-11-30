@@ -23,11 +23,12 @@ constexpr uint32_t none = 0xFFFFFFFFu;
 constexpr uint32_t hidden_by_several = 0xFFFFFFFEu; // a value whose chain has more than one hidden node's write
 
 // The flags the compiles take.
-constexpr uint32_t compile_flags = SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES;
+constexpr uint32_t compile_flags =
+    SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL | SL_NINJA_COMPILE_ALL_NODES | SL_NINJA_COMPILE_EXACT_BLEND;
 
 // sl_ninja_compile_version: one more whenever a compile of the same tree would make another model (its data, key or
 // counts), or the store (store.cpp) would write other bytes, so that the bytes of an earlier kit are compiled again.
-constexpr uint32_t compile_version = 1;
+constexpr uint32_t compile_version = 2; // 2: weighted writes that do not meet at rest drawn at their mean
 
 // How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
 enum class Layout : uint8_t { correct, p, q };

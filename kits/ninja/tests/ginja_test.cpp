@@ -1040,10 +1040,10 @@ TEST_CASE("kit ninja: the store writes a Ginja tree as these bytes, its hidden n
     // A format change shows here: the bytes' sizes and hashes, printed when they differ.
     const std::vector<uint8_t> bytes = ginja_bytes(c.model);
     const std::vector<uint8_t> all_bytes = ginja_bytes(all.model);
-    CHECK_EQ(bytes.size(), size_t{648});
-    CHECK_EQ(ginja_fnv(bytes), 0x48e4dd451772aa29ull);
-    CHECK_EQ(all_bytes.size(), size_t{728});
-    CHECK_EQ(ginja_fnv(all_bytes), 0xab26d36162f09315ull);
+    CHECK_EQ(bytes.size(), size_t{652});
+    CHECK_EQ(ginja_fnv(bytes), 0xbd031c029921432eull);
+    CHECK_EQ(all_bytes.size(), size_t{732});
+    CHECK_EQ(ginja_fnv(all_bytes), 0xff233b66f2e85d2eull);
     if (sonar::test::case_failures() != 0)
         std::printf("ginja store: %zu bytes fnv 0x%016llxull, ALL %zu bytes fnv 0x%016llxull\n", bytes.size(),
                     static_cast<unsigned long long>(ginja_fnv(bytes)), all_bytes.size(),

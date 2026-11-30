@@ -270,6 +270,17 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- `kits/ninja`'s chunk compile draws a vertex that several nodes' weighted writes add up, where the writes do not
+  meet at one point in the tree's rest pose, at their weighted mean at rest, blended by the nodes' joints on the GPU;
+  before, the CPU summed it each draw. It is the console's sum at rest and in a pose that moves the nodes alike, and
+  near it in one that turns them apart. `mean_vertices`, appended to `sl_ninja_model_counts`, counts them;
+  `SL_NINJA_COMPILE_EXACT_BLEND`, a new flag of both compiles, keeps the CPU's sum. Weighted writes of one node at
+  points that differ are their weighted mean in its space, the console's sum in every pose, with or without the flag.
+  A vertex that more than four nodes write, which the CPU summed too, has the lightest nodes' weights folded, each
+  into the nearest of its ancestors left or else the heaviest node left, until four are left: the console's sum at
+  rest and in a pose that moves the nodes alike, counted by `mean_vertices`, and summed on the CPU under the flag.
+  `sl_ninja_compile_version` is 2: an importer compiles its models again. A caller that needs the console's sum in
+  every pose passes the flag.
 - The import cache lays a convert's file out anew, listing the entries the convert derived, and every key holds the
   layout's version: a port's first import after this release converts every entry again, and the files of the
   earlier layout stay in the cache unused until it is cleared. Packages are unchanged. Callers need no change.

@@ -21,7 +21,9 @@
    Crash reports. From sl_init to sl_shutdown, unless SL_INIT_NO_CRASH_HANDLER, a crash writes a report: the cause,
    the versions from sl_init_desc, the stack, the log tail, the settings in effect and the port's own lines, from
    sl_init_desc.crash_fn. A crash is SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGABRT (abort and failed assertions) on
-   Linux and macOS, and an unhandled exception or abort on Windows. The report goes beside the log file,
+   Linux and macOS, and an unhandled exception or abort on Windows. On Linux with glibc the stack names the
+   executable's functions, static ones too, from the symbol table of the executable's file, which a port keeps (does
+   not strip) to have its frames named; exported symbols are not needed. The report goes beside the log file,
    "crash-<the log file's stamp>.txt", while one is open, otherwise to stderr; on Windows a minidump,
    "crash-<stamp>.dmp", goes beside it. Opening a log file also deletes the oldest reports and minidumps beyond
    sl_init_desc.crash_reports_kept - 1 of each, leaving room for this run's. Then the crash goes on as it would

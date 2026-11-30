@@ -507,6 +507,50 @@ TEST_CASE("a crash hook adds the port's lines after the report's own") {
 
 #if !defined(SL_PLATFORM_WINDOWS)
 
+// The functions a report's stack is to name, with and without external linkage. None has an entry in the dynamic
+// symbols: the names come from the executable's symbol table. Each stores after its call, so that the call is not
+// a jump, which leaves no frame.
+int crash_test_leaf();
+int crash_test_null_call();
+void crash_test_abort_last();
+
+static volatile int crash_result = 0;
+static volatile char* volatile crash_page = nullptr;
+static int (*volatile crash_callee)(int) = nullptr;
+
+[[gnu::noinline]] int crash_test_leaf() {
+    crash_page[0] = 1;
+    return crash_result + 1;
+}
+
+[[gnu::noinline]] static int crash_test_trunk() {
+    const int result = crash_test_leaf();
+    crash_result = result;
+    return result + 1;
+}
+
+// Calls the null pointer. A sanitizer that checks a callee's type would fault in here first, reading beside it.
+#if defined(SL_COMPILER_GCC) || defined(SL_COMPILER_CLANG)
+__attribute__((no_sanitize("undefined")))
+#endif
+[[gnu::noinline]] int crash_test_null_call() {
+    const int result = crash_callee(7);
+    crash_result = result;
+    return result + 1;
+}
+
+[[gnu::noinline]] static int crash_test_null_outer() {
+    const int result = crash_test_null_call();
+    crash_result = result;
+    return result + 1;
+}
+
+// Ends in its call: abort returns to the first byte after the function.
+[[gnu::noinline]] void crash_test_abort_last() {
+    crash_result = 1;
+    std::abort();
+}
+
 namespace {
 
 struct sigaction current_action(int signal) {
@@ -520,7 +564,7 @@ bool same_handler(const struct sigaction& a, const struct sigaction& b) {
            ((a.sa_flags & SA_SIGINFO) ? a.sa_sigaction == b.sa_sigaction : a.sa_handler == b.sa_handler);
 }
 
-enum class Crash { segv, abort, overflow };
+enum class Crash { segv, abort, overflow, in_function, null_call, abort_last };
 
 [[gnu::noinline]] int recurse(int depth) {
     volatile char frame[1024];
@@ -578,6 +622,12 @@ int crash_child(const std::string& root, Crash how, volatile char* page, bool ow
     case Crash::segv: page[0] = 1; break;
     case Crash::abort: std::abort();
     case Crash::overflow: (void)recurse(0); break;
+    case Crash::in_function:
+        crash_page = page;
+        crash_result = crash_test_trunk();
+        break;
+    case Crash::null_call: crash_result = crash_test_null_outer(); break;
+    case Crash::abort_last: crash_test_abort_last(); break;
     }
     _exit(13);
 }
@@ -603,6 +653,64 @@ void check_report(const std::string& root, const char* cause) {
     CHECK(contains(text, "\nsettings in effect:\nport.crash.level = 3\n"));
     // The handler wrote out the record the file's buffer held.
     CHECK(contains(read_host_file(logs + "/" + log_files[0]), "the last record before the crash"));
+}
+
+// The lines of the stack section of the one report in `root`'s log directory.
+std::string report_stack(const std::string& root) {
+    const std::vector<std::string> reports = files(root + "/logs", "crash-", ".txt");
+    if (reports.size() != 1)
+        return {};
+    const std::string text = read_host_file(root + "/logs/" + reports[0]);
+    const std::string head = "\nstack:\n";
+    const size_t begin = text.find(head);
+    const size_t end = text.find("\nlog tail:\n");
+    if (begin == std::string::npos || end == std::string::npos || end < begin)
+        return {};
+    return text.substr(begin + head.size(), end + 1 - (begin + head.size()));
+}
+
+// The frame of a stack that names `function`, a line "path(name+0xoffset) [0xaddress]": where its line starts, the
+// frame's address and its offset into the function. `at` is npos when no line of that shape names it.
+struct NamedFrame {
+    size_t at = std::string::npos;
+    uintptr_t address = 0;
+    uintptr_t offset = 0;
+};
+
+NamedFrame named_frame(const std::string& stack, const std::string& function) {
+    NamedFrame frame;
+    const size_t name = stack.find(function);
+    if (name == std::string::npos)
+        return frame;
+    const size_t line = stack.rfind('\n', name) + 1;
+    const size_t end = stack.find('\n', name);
+    const size_t open = stack.rfind('(', name);
+    const size_t plus = stack.find("+0x", name);
+    const size_t address = stack.find(") [0x", name);
+    if (open == std::string::npos || open < line || plus > address || address > end || stack[end - 1] != ']')
+        return frame;
+    frame.at = line;
+    frame.offset = static_cast<uintptr_t>(std::strtoull(stack.c_str() + plus + 1, nullptr, 16));
+    frame.address = static_cast<uintptr_t>(std::strtoull(stack.c_str() + address + 3, nullptr, 16));
+    return frame;
+}
+
+// Fails the case for a stack without a line for `what`, and shows the stack.
+void fail_with_stack(const char* file, int line, const char* what, const std::string& stack) {
+    const std::string message = std::string("the stack has no line for ") + what + ":\n" + stack;
+    sonar::test::fail(file, line, message.c_str());
+}
+
+// Checks that `stack` names `function` in a frame of that function, and returns the frame. The child is a fork,
+// so the function starts where it does here: at the frame's address less its offset.
+template <class Function>
+NamedFrame check_named_frame(const std::string& stack, const char* name, Function* function) {
+    const NamedFrame frame = named_frame(stack, name);
+    if (frame.at == std::string::npos)
+        fail_with_stack(__FILE__, __LINE__, name, stack);
+    else
+        CHECK_EQ(frame.address - frame.offset, reinterpret_cast<uintptr_t>(function));
+    return frame;
 }
 
 } // namespace
@@ -669,6 +777,63 @@ TEST_CASE("a stack overflow on the main thread writes a report") {
     CHECK_EQ(WTERMSIG(status), SIGSEGV);
     check_report(tmp.str(), "SIGSEGV");
 }
+#endif
+
+// The stack's names and its step out of an address without code are Linux's, with glibc's backtrace.
+#if defined(SL_PLATFORM_LINUX) && defined(__GLIBC__)
+
+TEST_CASE("a report's stack names the executable's functions, static ones too") {
+    TempDir tmp("names");
+    void* page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    REQUIRE(page != MAP_FAILED);
+    const int status = crash_child(tmp.str(), Crash::in_function, static_cast<volatile char*>(page));
+    munmap(page, 4096);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    check_report(tmp.str(), "SIGSEGV");
+    const std::string stack = report_stack(tmp.str());
+    // The function that faulted, then the static one it returns to.
+    const NamedFrame leaf = check_named_frame(stack, "crash_test_leaf", &crash_test_leaf);
+    const NamedFrame trunk = check_named_frame(stack, "crash_test_trunk", &crash_test_trunk);
+    CHECK(leaf.at < trunk.at);
+    CHECK(trunk.offset > 0);
+}
+
+TEST_CASE("a frame that ends in a call that never returns is named by its own function") {
+    TempDir tmp("last");
+    const int status = crash_child(tmp.str(), Crash::abort_last, nullptr);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGABRT);
+    check_report(tmp.str(), "SIGABRT");
+    const NamedFrame frame =
+        check_named_frame(report_stack(tmp.str()), "crash_test_abort_last", &crash_test_abort_last);
+    CHECK(frame.offset > 0);
+}
+
+// The step is written for x86 and AArch64.
+#if (defined(__x86_64__) && defined(__LP64__)) || defined(__i386__) || defined(__aarch64__)
+TEST_CASE("a call through a null pointer is reported with the frames of its caller") {
+    TempDir tmp("null");
+    const int status = crash_child(tmp.str(), Crash::null_call, nullptr);
+    // The handler put the context back: the child died of the call, not of what follows it.
+    REQUIRE(WIFSIGNALED(status));
+    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    check_report(tmp.str(), "SIGSEGV");
+    const std::string stack = report_stack(tmp.str());
+    const size_t no_code = stack.find("(no code at this address: it was called or jumped to through a bad pointer; "
+                                      "the frames from its return address follow) [0x0]\n");
+    if (no_code == std::string::npos)
+        fail_with_stack(__FILE__, __LINE__, "the address without code", stack);
+    // The function that made the call, then the static one it returns to.
+    const NamedFrame call = check_named_frame(stack, "crash_test_null_call", &crash_test_null_call);
+    const NamedFrame outer = check_named_frame(stack, "crash_test_null_outer", &crash_test_null_outer);
+    CHECK(no_code < call.at);
+    CHECK(call.at < outer.at);
+    CHECK(call.offset > 0);
+    CHECK(outer.offset > 0);
+}
+#endif
+
 #endif
 
 #endif

@@ -360,6 +360,19 @@ change is listed with what callers have to do.
   run was logged, so a game that asks for a file it can do without at boot hid every later miss, and a game went on
   without a file the disc has until it crashed somewhere else. A port whose importer records nothing sees one warning
   for each missing name in place of one a run.
+- A crash report's stack on Linux with glibc names the executable's functions, static ones too, from the
+  executable's own symbol table (`.symtab` of `/proc/self/exe`), which the handler reads while it writes the report;
+  nothing is read at start-up. Such a frame's line is `path(name+0xoffset) [0xaddress]`, the shape
+  `backtrace_symbols_fd` gives an exported function, with the name as the table has it, so a C++ name is mangled.
+  Before, a frame of an executable that exports no symbols was `path(+0xoffset) [0xaddress]`; a stripped
+  executable's frames and frames in other modules still are. A return address is looked up one byte earlier, so a
+  function that ends in a call that never returns is named and not the function after it. A crash at an address
+  without code, as after a call through a null pointer, no longer ends the stack at the signal's frame: the stack
+  has the line `(no code at this address: it was called or jumped to through a bad pointer; the frames from its
+  return address follow) [0xaddress]` and goes on with the caller's frames, from the return address on the stack
+  (x86-64, i386) or in `x30` (AArch64). Tested on x86-64; i386 and AArch64 are not tested, and the AArch64 code has
+  not been compiled. Callers need no change: a port keeps its executable's symbol table (does not strip it) to have
+  its frames named, and need not export its symbols (`-rdynamic`).
 - `kits/ninja`'s chunk compile draws a vertex that weighted writes add up as the console's sum in every pose, on the
   GPU by core's terms: each node's writes by its joint, at their weighted mean in its space where their weights share
   a sign, and what their weights leave of 1 by the view joint, any number of nodes. Before, it blended up to four

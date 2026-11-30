@@ -159,7 +159,7 @@ stage: forest
 | Section | Holds |
 |---|---|
 | the header | the cause and faulting address, the app's name and versions from `sl_init_desc`, the process, the time and the log file's path; on Windows the exception's name and code, and the minidump's path |
-| `stack:` | the crashed thread's stack: from `backtrace` on Linux with glibc and on macOS, with the handler's own frames first, and from the debug help library with symbols on Windows; a host without either says so |
+| `stack:` | the crashed thread's stack, one line a frame, the handler's own frames first: [The stack](#the-stack) |
 | `log tail:` | the last 128 records |
 | `settings in effect:` | every registered setting's value in effect, with `# override` after one set by `sl_settings_override`, as from the command line |
 | `port:` | the port's own lines, when it gave a crash function |
@@ -176,6 +176,59 @@ A stack overflow is reported only on the thread that called `sl_init` and on gam
 ([Threads, time and memory](threads-and-memory.md)), which on Linux and macOS have an alternate signal stack for it.
 On other threads it ends the process without a report. The handler reads the log tail and the settings without
 locks, so a report written while another thread logs may mix two records.
+
+### The stack
+
+| Host | The stack is |
+|---|---|
+| Linux with glibc | from `backtrace`, with the executable's functions named from its own symbol table, and with the caller's frames after a call through a bad pointer |
+| macOS | from `backtrace`, with the names `backtrace_symbols_fd` knows |
+| Windows | from the debug help library, with symbols |
+| any other | one line that says the host has no backtrace |
+
+On Linux with glibc the stack of a call through a null pointer looks like this. It is from the library's own crash
+test, an executable that exports none of these functions, run as `build/dev/tests/core_log`:
+
+```text
+stack:
+build/dev/tests/core_log(_ZN5sonar12_GLOBAL__N_1L11write_stackERNS0_12ReportWriterERKNS_10CrashCauseE+0x165) [0x55979b830ff6]
+build/dev/tests/core_log(_ZN5sonar18write_crash_reportElRKNS_10CrashCauseERKNS_9CrashInfoE+0x56e) [0x55979b8318e6]
+build/dev/tests/core_log(_ZN5sonar12_GLOBAL__N_1L6reportEiPK9siginfo_tPvRKNS_9CrashInfoE+0x198) [0x55979b831e49]
+build/dev/tests/core_log(_ZN5sonar12_GLOBAL__N_1L7handlerEiP9siginfo_tPv+0xa3) [0x55979b8320ac]
+/usr/lib/libc.so.6(+0x3e6f0) [0x7f4a4703e6f0]
+(no code at this address: it was called or jumped to through a bad pointer; the frames from its return address follow) [0x0]
+build/dev/tests/core_log(_Z20crash_test_null_callv+0x16) [0x55979b816392]
+build/dev/tests/core_log(_ZL21crash_test_null_outerv+0xd) [0x55979b8163b3]
+build/dev/tests/core_log(_ZN12_GLOBAL__N_1L11crash_childERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_5CrashEPVcb+0x4d1) [0x55979b816a4a]
+build/dev/tests/core_log(_ZL14sl_test_fn_817v+0x5f) [0x55979b819215]
+build/dev/tests/core_log(main+0x84) [0x55979b8242b6]
+/usr/lib/libc.so.6(+0x27781) [0x7f4a47027781]
+/usr/lib/libc.so.6(__libc_start_main+0x89) [0x7f4a470278b9]
+build/dev/tests/core_log(_start+0x25) [0x55979b80f145]
+```
+
+Each line is a frame: the module, the function with the offset into it, and the frame's address. The handler's own
+frames come first (four here, then the C library's signal frame), then the frame the signal came in and its
+callers.
+
+- A frame in the executable is named from the executable's own symbol table (`.symtab`), which the handler reads
+  from `/proc/self/exe` while it writes the report. The table holds static functions too, and the executable does
+  not have to export its symbols (`-rdynamic`). A name is as the table has it, so a C++ name is mangled, and
+  `c++filt` reads it. The offset is from the function's start: `nm` gives the start's address in the file, and
+  that address plus the offset is what `addr2line` takes.
+- A stripped executable has no symbol table. Its frames are `path(+0xoffset) [0xaddress]`, with the offset into the
+  executable, or with a name where the executable exports the function. The report is written all the same.
+- A frame in another module, such as the C library, a driver or sonarlib built as a shared library, is named only
+  where the module exports the function, and has the offset into the module otherwise, as the C library's frames
+  above.
+- Every frame after the crashed one is a return address, the instruction after a call. Its function is looked up
+  one byte earlier, since a call that never returns, such as `abort`, can end its function. The address and the
+  offset written are the return address's own.
+- After a call or a jump through a null or wild pointer the crashed thread is at an address in no executable
+  mapping of the process (`/proc/self/maps`, read in the handler, so a library loaded later counts). The stack has
+  a line for it, `(no code at this address: ...) [0xaddress]`, and goes on with the frames of the caller, from the
+  return address the call left: on the stack on x86-64 and i386, in `x30` on AArch64. Where that is no address of
+  code either, the line says `no return address was found` and the stack ends there.
 
 ### The port's lines
 
@@ -227,4 +280,7 @@ Without a log file, a crash report goes to `stderr`. A port with its own crash r
 
 ## What is not tested
 
-The crash tests run on Linux. The macOS and Windows handlers, the Windows stack walk and minidumps are not tested.
+The crash tests run on Linux with glibc, on x86-64, in a position-independent executable that links sonarlib
+statically. The stack's names and its step out of an address without code are not tested on i386 or on AArch64 (the
+AArch64 code has not been compiled), in a static executable, or with sonarlib as a shared library. The macOS and
+Windows handlers, the Windows stack walk and minidumps are not tested.

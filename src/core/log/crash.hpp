@@ -34,8 +34,9 @@ struct CrashCause {
     int signal = 0;              // POSIX
     uint32_t exception_code = 0; // Windows
     const void* address = nullptr;
-    // The ucontext_t or EXCEPTION_POINTERS, for the stack.
-    const void* platform = nullptr;
+    // The ucontext_t or EXCEPTION_POINTERS, for the stack. On Linux the stack's walk moves the context's pc and sp
+    // while it runs and puts them back.
+    void* platform = nullptr;
 };
 
 // Installs the handler for the whole process, plus an alternate signal stack for the calling thread. Returns false
@@ -50,7 +51,8 @@ void crash_thread_begin();
 void crash_thread_end();
 
 // Writes a report on `cause` into `out`. Async-signal-safe on POSIX hosts apart from the stack on the first call,
-// which crash_install makes beforehand. Exposed for tests.
+// which crash_install makes beforehand. On Linux with glibc the stack opens and maps /proc/self/exe and reads
+// /proc/self/maps, and closes them again. Exposed for tests.
 void write_crash_report(NativeFile out, const CrashCause& cause, const CrashInfo& info);
 
 } // namespace sonar

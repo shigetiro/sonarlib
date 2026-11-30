@@ -29,6 +29,22 @@
 #include <execinfo.h>
 #define SL_CRASH_HAS_BACKTRACE 1
 #endif
+// On Linux with glibc the stack names the executable's functions from its own symbol table and steps out of a pc
+// without code: both lean on glibc's unwinder and on the line backtrace_symbols_fd writes.
+#if defined(SL_PLATFORM_LINUX) && defined(__GLIBC__) && defined(SL_CRASH_HAS_BACKTRACE) && __has_include(<link.h>) &&  \
+    __has_include(<sys/auxv.h>)
+#include <elf.h>
+#include <fcntl.h>
+#include <limits>
+#include <link.h>
+#include <sys/auxv.h>
+#include <sys/stat.h>
+#include <ucontext.h>
+#define SL_CRASH_LINUX_STACK 1
+#endif
+#endif
+#ifndef SL_CRASH_LINUX_STACK
+#define SL_CRASH_LINUX_STACK 0
 #endif
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -222,6 +238,405 @@ void write_stack(ReportWriter& w, const CrashCause& cause) {
     }
     if (symbols)
         SymCleanup(process);
+}
+
+#elif SL_CRASH_LINUX_STACK
+
+// The ELF structures of the process's own class, 32 or 64 bits.
+using ElfHeader = ElfW(Ehdr);
+using ProgramHeader = ElfW(Phdr);
+using SectionHeader = ElfW(Shdr);
+using ElfSymbol = ElfW(Sym);
+
+// A part of a file, mapped to read.
+class FileView {
+  public:
+    FileView() = default;
+    ~FileView() { reset(); }
+    FileView(const FileView&) = delete;
+    FileView& operator=(const FileView&) = delete;
+
+    // Maps `size` bytes at `offset` of a file of `file_size` bytes. False when the file does not hold them all or
+    // the host refuses.
+    bool map(int fd, uint64_t file_size, uint64_t offset, uint64_t size) {
+        reset();
+        const uint64_t page = getauxval(AT_PAGESZ);
+        if (!page || !size || offset > file_size || size > file_size - offset)
+            return false;
+        const uint64_t lead = offset % page;
+        if (size > SIZE_MAX - lead || offset - lead > static_cast<uint64_t>(std::numeric_limits<off_t>::max()))
+            return false;
+        void* base = mmap(nullptr, static_cast<size_t>(size + lead), PROT_READ, MAP_PRIVATE, fd,
+                          static_cast<off_t>(offset - lead));
+        if (base == MAP_FAILED)
+            return false;
+        base_ = base;
+        mapped_ = static_cast<size_t>(size + lead);
+        data_ = static_cast<const unsigned char*>(base) + lead;
+        size_ = static_cast<size_t>(size);
+        return true;
+    }
+    void reset() {
+        if (base_)
+            munmap(base_, mapped_);
+        base_ = nullptr;
+        data_ = nullptr;
+        size_ = 0;
+    }
+    const unsigned char* data() const { return data_; }
+    size_t size() const { return size_; }
+    // The part as an array of T; null when nothing is mapped or the part is not aligned for T.
+    template <class T>
+    const T* as() const {
+        return reinterpret_cast<uintptr_t>(data_) % alignof(T) == 0 ? reinterpret_cast<const T*>(data_) : nullptr;
+    }
+
+  private:
+    void* base_ = nullptr;
+    size_t mapped_ = 0;
+    const unsigned char* data_ = nullptr;
+    size_t size_ = 0;
+};
+
+// The main executable's functions by address, from the symbol table (.symtab) of /proc/self/exe. It holds static
+// functions too; the dynamic symbols backtrace_symbols_fd reads hold only what the executable exports. The table
+// and its strings stay mapped while this lives. Async-signal-safe: open, fstat, mmap and getauxval, nothing kept
+// between reports.
+class ExeSymbols {
+  public:
+    ExeSymbols() {
+        const auto* headers = reinterpret_cast<const ProgramHeader*>(getauxval(AT_PHDR));
+        const size_t count = getauxval(AT_PHNUM);
+        if (!headers || !count || getauxval(AT_PHENT) != sizeof(ProgramHeader))
+            return;
+        const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            return;
+        if (load(fd, headers, count)) {
+            headers_ = headers;
+            header_count_ = count;
+        }
+        close(fd);
+    }
+
+    // The function that holds `address`: its name as the table has it, and where it starts. False for an address
+    // outside the executable or in none of the table's functions, and always for an executable without the table.
+    bool find(uintptr_t address, std::string_view& name, uintptr_t& start) const {
+        const uintptr_t value = address - bias_;
+        bool loaded = false;
+        for (size_t i = 0; i < header_count_ && !loaded; ++i) {
+            const ProgramHeader& header = headers_[i];
+            loaded = header.p_type == PT_LOAD && value >= header.p_vaddr && value - header.p_vaddr < header.p_memsz;
+        }
+        if (!loaded)
+            return false;
+        // The function whose size holds the address, the one that starts last where several do; without one, the
+        // function that starts nearest below the address where it has no size, as hand-written assembly may leave
+        // it: it reaches to the next. One pass for each frame: a report has few frames.
+        const auto* symbols = symbols_.as<ElfSymbol>();
+        const ElfSymbol* holder = nullptr;
+        const ElfSymbol* nearest = nullptr;
+        for (size_t i = 0; i < symbol_count_; ++i) {
+            const ElfSymbol& symbol = symbols[i];
+            // The low four bits of st_info are the type in both ELF classes.
+            if ((symbol.st_info & 15) != STT_FUNC || symbol.st_shndx == SHN_UNDEF || symbol.st_value > value)
+                continue;
+            if (!nearest || symbol.st_value > nearest->st_value)
+                nearest = &symbol;
+            if (value - symbol.st_value < symbol.st_size && (!holder || symbol.st_value > holder->st_value))
+                holder = &symbol;
+        }
+        const ElfSymbol* best = holder ? holder : nearest && !nearest->st_size ? nearest : nullptr;
+        if (!best || best->st_name >= strings_.size())
+            return false;
+        const char* text = reinterpret_cast<const char*>(strings_.data()) + best->st_name;
+        const auto* end = static_cast<const char*>(std::memchr(text, 0, strings_.size() - best->st_name));
+        if (!end || end == text)
+            return false;
+        name = {text, static_cast<size_t>(end - text)};
+        start = bias_ + best->st_value;
+        return true;
+    }
+
+  private:
+    // The class those structures are of.
+    static constexpr unsigned char native_class = sizeof(ElfW(Addr)) == 8 ? ELFCLASS64 : ELFCLASS32;
+
+    bool load(int fd, const ProgramHeader* headers, size_t count) {
+        struct stat status{};
+        if (fstat(fd, &status) != 0 || status.st_size <= 0)
+            return false;
+        const auto file_size = static_cast<uint64_t>(status.st_size);
+        FileView view;
+        if (!view.map(fd, file_size, 0, sizeof(ElfHeader)))
+            return false;
+        const ElfHeader elf = *view.as<ElfHeader>();
+        if (std::memcmp(elf.e_ident, ELFMAG, SELFMAG) != 0 || elf.e_ident[EI_CLASS] != native_class ||
+            elf.e_phentsize != sizeof(ProgramHeader) || elf.e_phnum != count ||
+            elf.e_shentsize != sizeof(SectionHeader) || !elf.e_shnum)
+            return false;
+        // The file is the program in memory only when its program headers are the loaded ones. They are not when
+        // the dynamic loader was run on the executable by hand: /proc/self/exe is then the loader.
+        const size_t headers_size = count * sizeof(ProgramHeader);
+        if (!view.map(fd, file_size, elf.e_phoff, headers_size) || std::memcmp(view.data(), headers, headers_size) != 0)
+            return false;
+
+        // The load bias, what the file's addresses are moved by in memory: where the program headers are against
+        // where the file says they go, by PT_PHDR or, in an executable without one, by the segment that holds them.
+        const auto at = reinterpret_cast<uintptr_t>(headers);
+        bool biased = false;
+        for (size_t i = 0; i < count && !biased; ++i) {
+            if (headers[i].p_type == PT_PHDR) {
+                bias_ = at - headers[i].p_vaddr;
+                biased = true;
+            }
+        }
+        for (size_t i = 0; i < count && !biased; ++i) {
+            const ProgramHeader& header = headers[i];
+            if (header.p_type == PT_LOAD && elf.e_phoff >= header.p_offset &&
+                elf.e_phoff - header.p_offset < header.p_filesz) {
+                bias_ = at - (header.p_vaddr + (elf.e_phoff - header.p_offset));
+                biased = true;
+            }
+        }
+        if (!biased)
+            return false;
+
+        if (!view.map(fd, file_size, elf.e_shoff, uint64_t{elf.e_shnum} * sizeof(SectionHeader)))
+            return false;
+        const auto* sections = view.as<SectionHeader>();
+        for (size_t i = 0; sections && i < elf.e_shnum; ++i) {
+            const SectionHeader& table = sections[i];
+            if (table.sh_type != SHT_SYMTAB)
+                continue;
+            if (table.sh_entsize != sizeof(ElfSymbol) || table.sh_link >= elf.e_shnum)
+                return false;
+            const SectionHeader& text = sections[table.sh_link];
+            if (!symbols_.map(fd, file_size, table.sh_offset, table.sh_size) || !symbols_.as<ElfSymbol>() ||
+                !strings_.map(fd, file_size, text.sh_offset, text.sh_size))
+                return false;
+            symbol_count_ = symbols_.size() / sizeof(ElfSymbol);
+            return true;
+        }
+        return false;
+    }
+
+    // The loaded executable's program headers; none without a symbol table to look in.
+    const ProgramHeader* headers_ = nullptr;
+    size_t header_count_ = 0;
+    uintptr_t bias_ = 0;
+    FileView symbols_;
+    FileView strings_;
+    size_t symbol_count_ = 0;
+};
+
+enum class Mapped { no, yes, unknown };
+
+// Whether the `size` bytes at `address` lie in one mapping of the process that has `permission` ('r', 'w' or 'x'),
+// from /proc/self/maps as it is now, so a library loaded after start-up counts. Unknown when the file cannot be read.
+Mapped mapped(uintptr_t address, size_t size, char permission) {
+    const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return Mapped::unknown;
+    // A line is "start-end rwxp ...", the addresses in hex. It may be longer than the buffer: only its start counts.
+    Mapped result = Mapped::unknown;
+    char buffer[512];
+    uintptr_t range[2] = {0, 0};
+    int field = 0; // 0 and 1 the addresses, 2 the permissions, 3 the rest of the line
+    bool permitted = false;
+    bool any = false;
+    for (;;) {
+        const ssize_t got = read(fd, buffer, sizeof buffer);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0) {
+            // "No" takes every line: the read ended at the end of the file, after whole lines.
+            if (got == 0 && any && field == 0)
+                result = Mapped::no;
+            break;
+        }
+        for (ssize_t i = 0; i < got && result != Mapped::yes; ++i) {
+            const char c = buffer[i];
+            if (c == '\n') {
+                range[0] = range[1] = 0;
+                field = 0;
+                permitted = false;
+            } else if (field < 2) {
+                const bool digit = c >= '0' && c <= '9';
+                if (digit || (c >= 'a' && c <= 'f'))
+                    range[field] = range[field] << 4 | static_cast<uintptr_t>(digit ? c - '0' : c - 'a' + 10);
+                else
+                    ++field;
+            } else if (field == 2) {
+                if (c == permission)
+                    permitted = true;
+                if (c != ' ')
+                    continue;
+                field = 3;
+                any = true;
+                if (permitted && address >= range[0] && address < range[1] && range[1] - address >= size)
+                    result = Mapped::yes;
+            }
+        }
+        if (result == Mapped::yes)
+            break;
+    }
+    close(fd);
+    return result;
+}
+
+// The crashed thread's pc and sp in the handler's context, and the caller's after a call to an address without code:
+// on x86 the call pushed its return address, on AArch64 it left it in x30 and the stack as it was.
+struct Registers {
+    uintptr_t pc;
+    uintptr_t sp;
+};
+#if (defined(__x86_64__) && defined(__LP64__)) || defined(__i386__)
+#define SL_CRASH_HAS_REGISTERS 1
+#if defined(__x86_64__)
+constexpr int pc_register = REG_RIP;
+constexpr int sp_register = REG_RSP;
+#else
+constexpr int pc_register = REG_EIP;
+constexpr int sp_register = REG_ESP;
+#endif
+
+Registers registers(const ucontext_t& context) {
+    return {static_cast<uintptr_t>(context.uc_mcontext.gregs[pc_register]),
+            static_cast<uintptr_t>(context.uc_mcontext.gregs[sp_register])};
+}
+
+void set_registers(ucontext_t& context, Registers to) {
+    context.uc_mcontext.gregs[pc_register] = static_cast<greg_t>(to.pc);
+    context.uc_mcontext.gregs[sp_register] = static_cast<greg_t>(to.sp);
+}
+
+// The word is another frame's, which a sanitizer may hold poisoned; the maps said it can be read.
+#if defined(SL_COMPILER_GCC) || defined(SL_COMPILER_CLANG)
+__attribute__((no_sanitize("address", "thread")))
+#endif
+uintptr_t stack_word(uintptr_t at) {
+    return *reinterpret_cast<const volatile uintptr_t*>(at);
+}
+
+bool caller_registers(const ucontext_t& context, Registers& caller) {
+    const uintptr_t sp = registers(context).sp;
+    if (sp % sizeof(uintptr_t) != 0 || mapped(sp, sizeof(uintptr_t), 'r') != Mapped::yes)
+        return false;
+    caller = {stack_word(sp), sp + sizeof(uintptr_t)};
+    return true;
+}
+#elif defined(__aarch64__)
+#define SL_CRASH_HAS_REGISTERS 1
+Registers registers(const ucontext_t& context) {
+    return {static_cast<uintptr_t>(context.uc_mcontext.pc), static_cast<uintptr_t>(context.uc_mcontext.sp)};
+}
+
+void set_registers(ucontext_t& context, Registers to) {
+    context.uc_mcontext.pc = to.pc;
+    context.uc_mcontext.sp = to.sp;
+}
+
+bool caller_registers(const ucontext_t& context, Registers& caller) {
+    caller = {static_cast<uintptr_t>(context.uc_mcontext.regs[30]), static_cast<uintptr_t>(context.uc_mcontext.sp)};
+    return true;
+}
+#else
+#define SL_CRASH_HAS_REGISTERS 0
+#endif
+
+// One frame's line as backtrace_symbols_fd writes it for a function it knows, "path(name+0xoffset) [0xaddress]",
+// when the executable's symbol table names the frame, and backtrace_symbols_fd's own line otherwise: a frame in
+// another module, or an executable without the table. The name is as the table has it, so C++ names are mangled.
+// A frame returned to is looked up one byte earlier, since a call that never returns can end its function; the
+// address and the offset written are the frame's own.
+void put_frame(ReportWriter& w, const ExeSymbols& exe, void* frame, bool returned_to) {
+    const auto address = reinterpret_cast<uintptr_t>(frame);
+    std::string_view name;
+    uintptr_t start = 0;
+    if (!exe.find(returned_to && address ? address - 1 : address, name, start)) {
+        w.flush();
+        backtrace_symbols_fd(&frame, 1, static_cast<int>(w.out()));
+        return;
+    }
+    // What backtrace_symbols_fd calls the executable: the name the program was run by.
+    w.put_or(program_invocation_name, "");
+    w.put("(");
+    w.put(name);
+    w.put("+");
+    w.put_hex(address - start);
+    w.put(") [");
+    w.put_hex(address);
+    w.put("]\n");
+}
+
+// The line for a pc that lies in no executable mapping, in a frame's shape so that a reader of frames reads on.
+void put_no_code(ReportWriter& w, uintptr_t pc, bool stepped) {
+    w.put("(no code at this address: it was called or jumped to through a bad pointer; ");
+    w.put(stepped ? "the frames from its return address follow" : "no return address was found");
+    w.put(") [");
+    w.put_hex(pc);
+    w.put("]\n");
+}
+
+void write_stack(ReportWriter& w, const CrashCause& cause) {
+    void* frames[max_frames];
+    bool has_pc = false;
+    bool no_code = false;
+    bool stepped = false;
+    Registers fault{};
+    Registers caller{};
+    auto* context = static_cast<ucontext_t*>(cause.platform);
+#if SL_CRASH_HAS_REGISTERS
+    // After a call or a jump through a null or wild pointer the pc has no code, so no unwind information, and the
+    // unwinder would end at the signal frame. It starts from the caller instead: the context it reads is the one the
+    // handler got, moved to the caller for the walk only, since the handler returns into the fault with it.
+    if (context) {
+        has_pc = true;
+        fault = registers(*context);
+        no_code = mapped(fault.pc, 1, 'x') == Mapped::no;
+        stepped = no_code && caller_registers(*context, caller) && mapped(caller.pc, 1, 'x') == Mapped::yes;
+        if (stepped)
+            set_registers(*context, caller);
+    }
+#endif
+    // glibc's unwinder steps through the signal frame, so the crashed thread's frames follow the handler's own.
+    const int count = backtrace(frames, max_frames);
+#if SL_CRASH_HAS_REGISTERS
+    if (stepped)
+        set_registers(*context, fault);
+#else
+    (void)context;
+#endif
+
+    // The frame the signal came in: the faulting pc, looked up as it is, or the caller stepped out to. Every other
+    // frame is an address returned to.
+    const uintptr_t first = stepped ? caller.pc : fault.pc;
+    int at = count > 0 ? count : 0;
+    for (int i = 0; has_pc && i < count; ++i) {
+        if (reinterpret_cast<uintptr_t>(frames[i]) == first) {
+            at = i;
+            break;
+        }
+    }
+    const ExeSymbols exe;
+    for (int i = 0; i < count; ++i) {
+        if (i == at && no_code) {
+            put_no_code(w, fault.pc, stepped);
+            // The unwinder's own frame for the pc would say it again.
+            if (!stepped)
+                continue;
+        }
+        put_frame(w, exe, frames[i], i != at || stepped);
+    }
+    if (no_code && at >= count) {
+        // The unwinder did not reach the crashed thread's frames.
+        put_no_code(w, fault.pc, stepped);
+        if (stepped)
+            put_frame(w, exe, reinterpret_cast<void*>(caller.pc), true);
+    } else if (count <= 0) {
+        w.put("  (empty)\n");
+    }
 }
 
 #else

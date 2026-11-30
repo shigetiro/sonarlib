@@ -9,6 +9,13 @@
    Paths are looked up as the SDK walks them: from the current directory, '/' for the root, "." and "..", names
    compared without case.
 
+   A path that names nothing is reported, since the SDK's failed open says nothing and a game seldom checks it. The
+   kit asks sl_fs_left_out why. A file the port's importer left out as not converted yet (SL_IMPORT_LEFT_PENDING)
+   ends the program with an error that names it and the importer's reason, as OSPanic ends it: the console had the
+   file, so whatever the game does next is a path the original never took. A file the importer left out as unused
+   fails to open as on a disc without it, and is logged once with its reason. Any other name is warned of once, up
+   to MISSING_NAMES distinct names in a run.
+
    Reads copy the bytes when they are issued; past the file's end, up to the SDK's 32 bytes, they read zeros. A
    synchronous read returns at once. An asynchronous read is queued as the drive queued it: the first block is
    busy, the others wait, and the disc's interrupt source completes one block per run, in interrupt context, then
@@ -22,6 +29,7 @@
 #include <sonar/fs.h>
 #include <sonar/os.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -102,7 +110,10 @@ static sl_dolphin_sdk_dvd_command_block* queue_tail;
 static int warned_range;
 static int warned_read;
 static int warned_busy;
-static int warned_missing;
+/* The names report_missing has logged, each the hash of its path from the root folded to lower case. */
+#define MISSING_NAMES 256
+static uint32_t missing_names[MISSING_NAMES];
+static int32_t missing_count;
 
 static int fold(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
 
@@ -380,7 +391,8 @@ static int32_t find_child(int32_t directory, const char* name, size_t length, in
     return -1;
 }
 
-int32_t DVDConvertPathToEntrynum(char* path) {
+/* DVDConvertPathToEntrynum's walk: -1 for a path that names nothing, which its callers report. */
+static int32_t convert_path(char* path) {
     int32_t directory;
     DVDInit();
     if (path == NULL || entry_count == 0)
@@ -425,6 +437,106 @@ int32_t DVDConvertPathToEntrynum(char* path) {
     }
 }
 
+/* The path from the root that a path names by convert_path's walk, whether anything is there or not; 0 when it
+   does not fit SL_FS_PATH_SIZE bytes. */
+static int resolve_path(char* out, const char* path) {
+    size_t length = strlen(entries[current_directory].path);
+    if (length + 1 > SL_FS_PATH_SIZE)
+        return 0;
+    memcpy(out, entries[current_directory].path, length + 1);
+    for (;;) {
+        const char* end;
+        size_t size;
+        if (*path == '\0')
+            return 1;
+        if (*path == '/') {
+            length = 0;
+            path++;
+            out[0] = '\0';
+            continue;
+        }
+        for (end = path; *end != '\0' && *end != '/'; end++) {}
+        size = (size_t)(end - path);
+        if (size == 2 && path[0] == '.' && path[1] == '.') {
+            while (length > 0 && out[length - 1] != '/')
+                length--;
+            if (length > 0)
+                length--;
+        } else if (size != 1 || path[0] != '.') {
+            const size_t separator = length != 0;
+            if (length + separator + size + 1 > SL_FS_PATH_SIZE)
+                return 0;
+            if (separator)
+                out[length++] = '/';
+            memcpy(out + length, path, size);
+            length += size;
+        }
+        out[length] = '\0';
+        if (*end == '\0')
+            return 1;
+        path = end + 1;
+    }
+}
+
+/* Reports a path convert_path did not find, as this file's first comment says. */
+static void report_missing(const char* function, const char* asked) {
+    char path[SL_FS_PATH_SIZE]; /* from the root */
+    char full[SL_FS_PATH_SIZE]; /* sl_fs's */
+    sl_fs_left_info info = {SL_SIZE(sl_fs_left_info)};
+    /* Without a path there is nothing to ask of sl_fs: NULL, no disc, or a name too long to be a file's. */
+    const int has_path = asked != NULL && entry_count != 0 && resolve_path(path, asked) && fs_path(full, path);
+    uint32_t hash = 2166136261u;
+    int logged = 0;
+    int full_now = 0;
+    int disabled;
+    int32_t i;
+    const char* c;
+    if (!has_path)
+        snprintf(full, sizeof full, "%s", asked != NULL ? asked : "(null)");
+    for (c = full; *c != '\0'; c++)
+        hash = (hash ^ (uint32_t)(unsigned char)fold(*c)) * 16777619u;
+    disabled = sl_os_irq_disable();
+    for (i = 0; i < missing_count && !logged; i++)
+        logged = missing_names[i] == hash;
+    sl_os_irq_restore(disabled);
+    if (logged)
+        return;
+    if (!has_path || sl_fs_left_out(full, &info) != SL_OK) {
+        info.reason[0] = '\0';
+    } else if (info.pending) {
+        SL_ERROR("dvd",
+                 "%s(): '%s' is not in the package: the port does not convert it yet (%s). The game cannot go on "
+                 "without a file the disc has.",
+                 function, full, info.reason);
+        sl_log_flush();
+        abort();
+    }
+    disabled = sl_os_irq_disable();
+    if (missing_count < MISSING_NAMES) {
+        missing_names[missing_count++] = hash;
+        full_now = missing_count == MISSING_NAMES;
+    } else {
+        logged = 1;
+    }
+    sl_os_irq_restore(disabled);
+    if (logged)
+        return;
+    if (info.reason[0] != '\0')
+        SL_INFO("dvd", "%s(): '%s' is not in the package: the port has no use for it (%s)", function, full,
+                info.reason);
+    else
+        SL_WARN("dvd", "%s(): '%s' was not found (each name is logged once)", function, full);
+    if (full_now)
+        SL_WARN("dvd", "%d names were not found; further ones are not logged", MISSING_NAMES);
+}
+
+int32_t DVDConvertPathToEntrynum(char* path) {
+    const int32_t found = convert_path(path);
+    if (found < 0)
+        report_missing("DVDConvertPathToEntrynum", path);
+    return found;
+}
+
 int DVDFastOpen(int32_t entrynum, sl_dolphin_sdk_dvd_file_info* file_info) {
     DVDInit();
     if (file_info == NULL || entrynum < 0 || entrynum >= entry_count || entries[entrynum].is_directory)
@@ -437,21 +549,21 @@ int DVDFastOpen(int32_t entrynum, sl_dolphin_sdk_dvd_file_info* file_info) {
 }
 
 int DVDOpen(char* file_name, sl_dolphin_sdk_dvd_file_info* file_info) {
-    const int32_t found = DVDConvertPathToEntrynum(file_name);
+    const int32_t found = convert_path(file_name);
     if (found < 0) {
-        if (warned_missing)
-            return 0;
-        warned_missing = 1;
-        SL_WARN("dvd", "DVDOpen(): file '%s' was not found under /%s (logged once)",
-                file_name != NULL ? file_name : "(null)", entry_count != 0 ? entries[current_directory].path : "");
+        report_missing("DVDOpen", file_name);
         return 0;
     }
     return DVDFastOpen(found, file_info);
 }
 
 int DVDChangeDir(char* dir_name) {
-    const int32_t found = DVDConvertPathToEntrynum(dir_name);
-    if (found < 0 || !entries[found].is_directory)
+    const int32_t found = convert_path(dir_name);
+    if (found < 0) {
+        report_missing("DVDChangeDir", dir_name);
+        return 0;
+    }
+    if (!entries[found].is_directory)
         return 0;
     current_directory = found;
     return 1;
@@ -760,6 +872,7 @@ void sl_dsdk_dvd_shutdown(void) {
     memset(&disk_id, 0, sizeof disk_id);
     root[0] = '\0';
     current_directory = 0;
-    warned_range = warned_read = warned_busy = warned_missing = 0;
+    warned_range = warned_read = warned_busy = 0;
+    missing_count = 0;
     initialized = 0;
 }

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The SDK's DVD library on a fixture disc in a host directory: files opened by path and by entry number, the
 // current directory changed, reads synchronous and queued in interrupt context, a read canceled, a missing file
-// refused, and the disk ID read from sys/boot.bin.
+// refused and reported, and the disk ID read from sys/boot.bin. The same disc imported into a package: a file its
+// importer left out as unused refused with the reason, and one left out as not converted yet ending the program.
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 #include <sonar/fs.h>
+#include <sonar/import.h>
+#include <sonar/log.h>
 #include <sonar/os.h>
 
 #include "sl_test.hpp"
@@ -17,6 +20,16 @@
 #include <string>
 #include <system_error>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 extern "C" {
 void DVDInit(void);
@@ -64,13 +77,23 @@ std::vector<uint8_t> pattern(size_t size, uint8_t seed) {
     return bytes;
 }
 
+// A path an import leaves out of its package.
+struct LeftPath {
+    const char* path;
+    sl_import_left kind;
+    const char* reason;
+};
+
 // An extracted disc, sys/boot.bin and files/, mounted as "dvdtest:" and given to the glue as its disc; with
 // `extracted` false, the files at the mount's root and no sys/. With `os`, core os runs deterministically and the
-// test's thread is a game thread.
+// test's thread is a game thread. With `left`, the mount is not the directory but a package imported from it: each
+// of its files copied to its path, and the paths of `left` recorded as left out.
 struct Disc {
-    explicit Disc(const char* name, bool extracted = true, bool os = true) : dir(scratch(name)) {
+    explicit Disc(const char* name, bool extracted = true, bool os = true, const std::vector<LeftPath>* left = nullptr)
+        : dir(scratch(name)), package_dir(scratch((std::string(name) + "_package").c_str())) {
         std::error_code ec;
         fs::remove_all(dir, ec);
+        fs::remove_all(package_dir, ec);
         const fs::path files = extracted ? dir / "files" : dir;
         if (extracted) {
             std::vector<uint8_t> boot(0x440, 0);
@@ -79,6 +102,8 @@ struct Disc {
             boot[7] = 3;    // version
             boot[8] = 1;    // streaming
             boot[9] = 0x10; // stream buffer size
+            const uint8_t magic[4] = {0xC2, 0x33, 0x9F, 0x3D};
+            std::memcpy(boot.data() + 0x1C, magic, sizeof magic); // a GameCube disc's, which an import looks for
             boot[0x20] = 0xAA;
             write_file(dir / "sys" / "boot.bin", boot);
         }
@@ -102,12 +127,29 @@ struct Disc {
         fs_desc.io_threads = 1;
         fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
         REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
-        const std::string root = dir.string();
+        std::string root = dir.string();
+        if (left) {
+            REQUIRE(extracted);
+            root = (package_dir / "disc.slpack").string();
+            const std::string source = dir.string();
+            const std::string cache = (package_dir / "cache").string();
+            const sl_import_desc desc{source.c_str(), root.c_str(), cache.c_str(), "sl-test", 1};
+            sl_import* imp = nullptr;
+            REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+            for (const char* file : {"sys/boot.bin", "a.bin", "Data/b.txt", "Data/Sub/c.bin", "data2", "z.bin"}) {
+                const sl_import_input input{file, 0, 0};
+                const std::string to = std::strncmp(file, "sys/", 4) == 0 ? file : std::string("files/") + file;
+                CHECK_EQ(sl_import_add_copy(imp, to.c_str(), &input), SL_OK);
+            }
+            for (const LeftPath& l : *left)
+                CHECK_EQ(sl_import_leave(imp, l.path, l.kind, l.reason), SL_OK);
+            REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
+        }
         const sl_mount_desc mount{.name = "dvdtest",
                                   .host_path = root.c_str(),
-                                  .flags = SL_MOUNT_CASE_INSENSITIVE,
-                                  .importer = nullptr,
-                                  .importer_version = 0};
+                                  .flags = SL_MOUNT_CASE_INSENSITIVE | (left ? uint32_t{SL_MOUNT_PACKAGE} : 0u),
+                                  .importer = left ? "sl-test" : nullptr,
+                                  .importer_version = left ? 1u : 0u};
         sl_mount mounted{};
         REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
         sl_dolphin_sdk_desc sdk{};
@@ -123,17 +165,46 @@ struct Disc {
         sl_os_stop();
         std::error_code ec;
         fs::remove_all(dir, ec);
+        fs::remove_all(package_dir, ec);
     }
     Disc(const Disc&) = delete;
     Disc& operator=(const Disc&) = delete;
 
     fs::path dir;
+    fs::path package_dir;
     std::atomic<uint64_t> ns{0};
     sl_os_thread self{};
     bool attached = false;
 };
 
 char* path(const char* p) { return const_cast<char*>(p); }
+
+// The log's records while it lives, kept off the console.
+struct Capture {
+    struct Record {
+        sl_log_level level;
+        std::string module;
+        std::string message;
+    };
+    std::vector<Record> records;
+    sl_log_sink sink{};
+    Capture() {
+        REQUIRE_EQ(sl_log_add_sink(
+                       [](void* user, const sl_log_record* record) {
+                           static_cast<std::vector<Record>*>(user)->push_back(
+                               {record->level, record->module ? record->module : "", record->message});
+                       },
+                       &records, &sink),
+                   SL_OK);
+        sl_log_set_console(0);
+    }
+    ~Capture() {
+        sl_log_remove_sink(sink);
+        sl_log_set_console(1);
+    }
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
+};
 
 // A 32-byte-aligned buffer, as the SDK's reads take.
 struct alignas(32) Buffer {
@@ -218,15 +289,178 @@ TEST_CASE("files open by path and entry number, under the current directory, wit
     CHECK(DVDClose(&b));
 }
 
-TEST_CASE("a missing file or a directory does not open") {
+TEST_CASE("a missing file or a directory does not open, and each missing name is warned of once") {
+    Capture log;
+    {
+        Disc disc("missing");
+        log.records.clear();
+        sl_dolphin_sdk_dvd_file_info file{};
+        CHECK(!DVDOpen(path("nope.bin"), &file));
+        CHECK(!DVDOpen(path("Data/nope.bin"), &file));
+        CHECK(!DVDOpen(path("Data"), &file));
+        CHECK(!DVDOpen(path("Data/"), &file));
+        CHECK_EQ(DVDConvertPathToEntrynum(path("nope/b.txt")), -1);
+        // The directories opened without a word: they are there.
+        REQUIRE_EQ(log.records.size(), size_t{3});
+        for (const Capture::Record& record : log.records) {
+            CHECK_EQ(record.level, SL_LOG_WARN);
+            CHECK_EQ(record.module.c_str(), "dvd");
+        }
+        CHECK_EQ(log.records[0].message.c_str(),
+                 "DVDOpen(): 'dvdtest:files/nope.bin' was not found (each name is logged once)");
+        CHECK_EQ(log.records[1].message.c_str(),
+                 "DVDOpen(): 'dvdtest:files/Data/nope.bin' was not found (each name is logged once)");
+        CHECK_EQ(log.records[2].message.c_str(),
+                 "DVDConvertPathToEntrynum(): 'dvdtest:files/nope/b.txt' was not found (each name is logged once)");
+
+        // The same files again, in another case, by another function and by other ways to them, say nothing more.
+        CHECK(!DVDOpen(path("NOPE.bin"), &file));
+        CHECK(!DVDOpen(path("/Data/../nope.bin"), &file));
+        CHECK_EQ(DVDConvertPathToEntrynum(path("./nope.bin")), -1);
+        REQUIRE(DVDChangeDir(path("Data")));
+        CHECK(!DVDOpen(path("nope.bin"), &file));
+        CHECK(!DVDOpen(path("../nope.bin"), &file));
+        CHECK(!DVDOpen(path("Sub//nope.bin"), &file));
+        CHECK_EQ(log.records.size(), size_t{3});
+
+        // A directory that is not there, from the current one, and no path at all.
+        CHECK(!DVDChangeDir(path("Nowhere")));
+        CHECK(!DVDChangeDir(path("nowhere/")));
+        CHECK(!DVDOpen(nullptr, &file));
+        CHECK(!DVDOpen(nullptr, &file));
+        REQUIRE_EQ(log.records.size(), size_t{5});
+        CHECK_EQ(log.records[3].message.c_str(),
+                 "DVDChangeDir(): 'dvdtest:files/Data/Nowhere' was not found (each name is logged once)");
+        CHECK_EQ(log.records[4].message.c_str(), "DVDOpen(): '(null)' was not found (each name is logged once)");
+    }
+    // The next start of the kit forgets the names.
     Disc disc("missing");
+    log.records.clear();
     sl_dolphin_sdk_dvd_file_info file{};
     CHECK(!DVDOpen(path("nope.bin"), &file));
-    CHECK(!DVDOpen(path("Data/nope.bin"), &file));
-    CHECK(!DVDOpen(path("Data"), &file));
-    CHECK(!DVDOpen(path("Data/"), &file));
-    CHECK_EQ(DVDConvertPathToEntrynum(path("nope/b.txt")), -1);
+    CHECK_EQ(log.records.size(), size_t{1});
 }
+
+TEST_CASE("missing names are logged up to a number of them, then one last line") {
+    Disc disc("many_missing");
+    Capture log;
+    sl_dolphin_sdk_dvd_file_info file{};
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < 300; i++) {
+            const std::string name = "missing_" + std::to_string(i) + ".bin";
+            CHECK(!DVDOpen(path(name.c_str()), &file));
+        }
+    }
+    REQUIRE_EQ(log.records.size(), size_t{257});
+    CHECK_EQ(log.records[255].message.c_str(),
+             "DVDOpen(): 'dvdtest:files/missing_255.bin' was not found (each name is logged once)");
+    CHECK_EQ(log.records[256].message.c_str(), "256 names were not found; further ones are not logged");
+}
+
+TEST_CASE("a package's files open, and one its importer left out as unused is refused with the reason, once") {
+    const std::vector<LeftPath> left = {
+        {"files/Data/Scene.rel", SL_IMPORT_LEFT_PENDING, "step 16: the scenes"},
+        {"files/movie.rel", SL_IMPORT_LEFT_UNUSED, "the port plays no movies"},
+    };
+    Disc disc("left", true, true, &left);
+    Capture log;
+    const sl_dolphin_sdk_dvd_disk_id* id = DVDGetCurrentDiskID();
+    REQUIRE(id != nullptr);
+    CHECK_EQ(std::memcmp(id->game_name, "GTSE", 4), 0);
+    sl_dolphin_sdk_dvd_file_info file{};
+    REQUIRE(DVDOpen(path("data/SUB/c.bin"), &file));
+    Buffer buffer{};
+    CHECK_EQ(DVDReadPrio(&file, buffer.bytes, 64, 0, 2), 64);
+    CHECK_EQ(std::memcmp(buffer.bytes, pattern(64, 3).data(), 64), 0);
+    CHECK(DVDClose(&file));
+    CHECK_EQ(log.records.size(), size_t{0});
+
+    CHECK(!DVDOpen(path("MOVIE.rel"), &file));
+    CHECK(!DVDOpen(path("movie.rel"), &file));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("/Data/../movie.rel")), -1);
+    REQUIRE_EQ(log.records.size(), size_t{1});
+    CHECK_EQ(log.records[0].level, SL_LOG_INFO);
+    CHECK_EQ(log.records[0].message.c_str(), "DVDOpen(): 'dvdtest:files/MOVIE.rel' is not in the package: the port "
+                                             "has no use for it (the port plays no movies)");
+    // A name the importer never saw is warned of as on any disc.
+    CHECK(!DVDOpen(path("Data/other.rel"), &file));
+    REQUIRE_EQ(log.records.size(), size_t{2});
+    CHECK_EQ(log.records[1].level, SL_LOG_WARN);
+    CHECK_EQ(log.records[1].message.c_str(),
+             "DVDOpen(): 'dvdtest:files/Data/other.rel' was not found (each name is logged once)");
+}
+
+#if !defined(_WIN32)
+namespace {
+
+// Asks for the file the package's importer left out as not converted yet, in a child, by `ask`; gives how the
+// child ended and what it wrote to stderr, where the log's console goes.
+int ask_in_child(void (*ask)(), std::string* said) {
+    int fds[2];
+    REQUIRE_EQ(pipe(fds), 0);
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[1]);
+        // Nothing leaves this block but by ending the child: a failed REQUIRE would otherwise run the rest of the
+        // test program a second time.
+        try {
+            static const std::vector<LeftPath> left = {
+                {"files/Data/Scene.rel", SL_IMPORT_LEFT_PENDING, "step 16: the scenes"},
+            };
+            Disc disc("pending", true, true, &left);
+            ask();
+        } catch (...) {
+            _Exit(12); // the fixture failed
+        }
+        _Exit(11); // the kit let the game go on
+    }
+    close(fds[1]);
+    char bytes[512];
+    for (;;) {
+        const ssize_t count = read(fds[0], bytes, sizeof bytes);
+        if (count > 0)
+            said->append(bytes, static_cast<size_t>(count));
+        else if (count == 0 || errno != EINTR)
+            break;
+    }
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return status;
+}
+
+} // namespace
+
+TEST_CASE("asking for a file the importer left out as not converted yet ends the program, naming it") {
+    static sl_dolphin_sdk_dvd_file_info file{};
+    const struct {
+        void (*ask)();
+        const char* line;
+    } cases[] = {
+        {[] { DVDOpen(path("data/scene.REL"), &file); },
+         "DVDOpen(): 'dvdtest:files/data/scene.REL' is not in the package: the port does not convert it yet (step "
+         "16: the scenes). The game cannot go on without a file the disc has."},
+        {[] {
+             DVDChangeDir(path("Data/Sub"));
+             DVDConvertPathToEntrynum(path("../Scene.rel"));
+         },
+         "DVDConvertPathToEntrynum(): 'dvdtest:files/Data/Scene.rel' is not in the package: the port does not "
+         "convert it yet (step 16: the scenes). The game cannot go on without a file the disc has."},
+    };
+    for (const auto& c : cases) {
+        std::string said;
+        const int status = ask_in_child(c.ask, &said);
+        REQUIRE(WIFSIGNALED(status));
+        CHECK_EQ(WTERMSIG(status), SIGABRT);
+        if (said.find(c.line) == std::string::npos)
+            sonar::test::fail(__FILE__, __LINE__, said.c_str());
+    }
+}
+#endif
 
 TEST_CASE("a synchronous read returns its length, with zeros past the file's end") {
     Disc disc("sync");

@@ -351,6 +351,13 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- The Dolphin SDK kit's DVD library reports each path the disc's mount does not have, once for a name and up to 256
+  names a run, from `DVDOpen`, `DVDConvertPathToEntrynum` and `DVDChangeDir`: an error and the end of the program for
+  a file the package's importer recorded as not converted yet (`SL_IMPORT_LEFT_PENDING`), a line with the reason for
+  one it recorded as of no use to the port, and a warning for any other. Before, only the first missing path of a
+  run was logged, so a game that asks for a file it can do without at boot hid every later miss, and a game went on
+  without a file the disc has until it crashed somewhere else. A port whose importer records nothing sees one warning
+  for each missing name in place of one a run.
 - `kits/ninja`'s chunk compile draws a vertex that weighted writes add up as the console's sum in every pose, on the
   GPU by core's terms: each node's writes by its joint, at their weighted mean in its space where their weights share
   a sign, and what their weights leave of 1 by the view joint, any number of nodes. Before, it blended up to four

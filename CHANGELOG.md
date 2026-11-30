@@ -276,6 +276,10 @@ change is listed with what callers have to do.
 - `sl_anchor_of_rect` in `sonar/render/frame.h`: the anchor nearest a rectangle in a logical frame, by the thirds of
   the frame its center is in, for a kit that marks a HUD window by where the game placed it on the console's frame: a
   corner's window against the display's corner, a middle one centered.
+- `flags`, appended to `sl_save_write_desc`, and `SL_SAVE_WRITE_KEEP_BACKUPS`: a write that continues the save the
+  last one began replaces the save alone and keeps the backups as they are, so a save made in several writes keeps
+  the backups of the saves before it. A copy from a newer build is still kept. A desc of the size before the field is
+  read as before, its flags zero.
 
 ### Changed
 
@@ -323,6 +327,11 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- The card kit made every write a backup, so a game that writes a save in several steps pushed every earlier save out
+  of the store's backups with the steps of the one it was making. The game's writes of a file's blocks less than 5
+  seconds apart, up to a minute after the first, are now one save: the first keeps the copy it replaces as a backup
+  and the rest replace the newest copy alone, as does a change to a file's entry alone. The backups hold the earlier
+  saves whole.
 - A model's section drawn from its own mesh was checked against the mesh's highest joint, so sections of one skinned
   mesh that each had a map of their own joints alone, as a compiled Ninja chunk model's, counted a problem and drew
   nothing. Each section now needs more transforms than the highest joint its range's vertices name, which the model

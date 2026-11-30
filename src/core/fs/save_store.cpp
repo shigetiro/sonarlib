@@ -254,7 +254,7 @@ sl_result SaveStore::read_newest(const char* name, ByteBuffer& bytes, save::Deco
     return any ? SL_ERROR_IO : SL_ERROR_NOT_FOUND;
 }
 
-sl_result SaveStore::commit(const char* name, const ByteBuffer& bytes) {
+sl_result SaveStore::commit(const char* name, const ByteBuffer& bytes, bool keep_backups) {
     PathBuf temp;
     PathBuf current;
     if (!save_temp_name(name, temp) || !save_file_name(name, 0, current))
@@ -269,9 +269,10 @@ sl_result SaveStore::commit(const char* name, const ByteBuffer& bytes) {
         ByteBuffer previous;
         save::Decoded decoded;
         result = storage_->read(current.c_str(), previous);
-        // A newer build's save is kept too: it is not damaged, only unreadable here.
+        // A newer build's save is kept too, even by a write that continues a save: it is not damaged, only unreadable
+        // here.
         const sl_result state = result == SL_OK ? save::decode(previous.data(), previous.size(), decoded) : result;
-        if (state == SL_OK || state == SL_ERROR_VERSION_MISMATCH) {
+        if ((state == SL_OK && !keep_backups) || state == SL_ERROR_VERSION_MISMATCH) {
             for (uint32_t i = backups_; i > 1; --i) {
                 PathBuf from;
                 PathBuf to;
@@ -301,7 +302,7 @@ sl_result SaveStore::commit(const char* name, const ByteBuffer& bytes) {
 }
 
 sl_result SaveStore::write(const sl_save_write_desc& desc) {
-    if (!save::valid_save_name(desc.name))
+    if (!save::valid_save_name(desc.name) || (desc.flags & ~uint64_t{SL_SAVE_WRITE_KEEP_BACKUPS}))
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(mutex_);
     ByteBuffer bytes;
@@ -312,7 +313,7 @@ sl_result SaveStore::write(const sl_save_write_desc& desc) {
         return found;
     const uint64_t sequence = found == SL_OK ? decoded.sequence + 1 : 1;
     const sl_result result = save::encode(desc, sequence, bytes);
-    return result == SL_OK ? commit(desc.name, bytes) : result;
+    return result == SL_OK ? commit(desc.name, bytes, desc.flags & SL_SAVE_WRITE_KEEP_BACKUPS) : result;
 }
 
 sl_result SaveStore::import(const char* name, const void* data, size_t size) {

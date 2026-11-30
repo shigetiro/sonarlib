@@ -265,6 +265,10 @@ A write goes to `name.slsave.tmp`, is flushed to the disk and renamed over `name
 becomes the backup `name.slsave.1`, and older backups move up to the store's count. A crash leaves the old save or the
 new one.
 
+A save the game makes in several writes keeps its backups for the saves before it: its first write rotates them as
+above, and each later step sets `SL_SAVE_WRITE_KEEP_BACKUPS` in the desc's `flags`, so it replaces `name.slsave` alone
+and the step it replaces becomes no backup. A copy from a newer build is kept as a backup even then.
+
 ```c
 sl_save save;
 sl_save_info info = {SL_SIZE(sl_save_info)};
@@ -358,6 +362,9 @@ callbacks, and keeps each card file in the save store. It does not emulate the c
   `CARDInit`, which then uses it as it is.
 - Every change reaches the store before the call returns, written atomically, so a crash leaves each file as it was
   before or after the change.
+- The store's backups of a card file are the game's earlier saves, whole. The game's writes to one file that come less
+  than 5 seconds apart, up to a minute after the first, are one save: the first keeps the copy it replaces as a backup
+  and the rest replace the newest copy alone. A change to a file's status, permissions or name keeps the backups too.
 
 A card is a name in the store. Its header is the save `name`, and each of its files the save `name-fNNN`, where `NNN`
 is the file's directory slot in three digits ([the card's saves](file-formats.md#the-card-kits-saves)). No card is in

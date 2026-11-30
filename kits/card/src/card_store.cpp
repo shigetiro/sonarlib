@@ -156,7 +156,7 @@ HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
 }
 
 bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
-                const void* gci, size_t size) {
+                const void* gci, size_t size, bool keep_backups) {
     char name[SL_SAVE_NAME_MAX_LEN + 1];
     file_save_name(card, file_no, name);
     sl_save_metadata metadata{};
@@ -174,6 +174,7 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     desc.metadata = &metadata;
     desc.sections = &section;
     desc.section_count = 1;
+    desc.flags = keep_backups ? SL_SAVE_WRITE_KEEP_BACKUPS : 0;
     return sl_save_write(store, &desc) == SL_OK;
 }
 

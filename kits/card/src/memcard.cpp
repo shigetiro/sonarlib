@@ -82,6 +82,11 @@ class HostCopy {
 struct File : sonar::card::StoredFile {
     uint32_t view = no_view; // the view covering the file, kept with `entry`, or no_view
     HostCopy host;           // the blocks in the view's host layout, once read or written; empty before
+    // The save the file's latest writes of its blocks make (continues_save), since the card was put in: when its first
+    // write and its latest were stored, in seconds from 2000.
+    bool saving = false;
+    uint32_t save_began = 0;
+    uint32_t save_latest = 0;
 };
 
 struct Delivery {
@@ -130,6 +135,28 @@ bool has_store() { return kit().desc.store.id != 0; }
 
 // The time that dates an entry, in seconds from 2000, read before the lock.
 uint32_t now_seconds() { return static_cast<uint32_t>(sl_os_get_ticks() / sl_os_time_base_hz()); }
+
+// A game writes a save in several steps, each a store write of the whole file. Writes of a file's blocks less than
+// save_gap_seconds apart, up to save_span_seconds after the first, are one save: the first keeps the copy it replaces
+// as a backup and the rest replace the save alone (SL_SAVE_WRITE_KEEP_BACKUPS), so the store's backups hold the
+// saves before it whole, not its own steps.
+constexpr uint32_t save_gap_seconds = 5;
+constexpr uint32_t save_span_seconds = 60;
+
+// Whether a write of the file's blocks at `time` continues the save its latest writes make.
+bool continues_save(const File& f, uint32_t time) {
+    return f.saving && time >= f.save_latest && time - f.save_latest < save_gap_seconds &&
+           time - f.save_began <= save_span_seconds;
+}
+
+// Records a stored write of the file's blocks at `time`, `continued` as continues_save found it.
+void saved(File& f, uint32_t time, bool continued) {
+    if (!continued) {
+        f.saving = true;
+        f.save_began = time;
+    }
+    f.save_latest = time;
+}
 
 uint32_t data_blocks(const Slot& s) { return sonar::card::data_blocks(s.header.size_mbits); }
 
@@ -194,12 +221,13 @@ bool write_header(const Slot& s) {
     return sonar::card::write_header(kit().desc.store, s.name, s.header);
 }
 
-// Writes a file's save from its entry and blocks.
-bool write_file(const Slot& s, uint32_t file_no, File& f) {
+// Writes a file's save from its entry and blocks, keeping the copy it replaces as a backup unless keep_backups.
+bool write_file(const Slot& s, uint32_t file_no, File& f, bool keep_backups) {
     sl_card_dir_entry_encode(&f.entry, f.gci.data());
     if (!has_store())
         return true;
-    return sonar::card::write_file(kit().desc.store, s.name, file_no, f.entry, f.gci.data(), f.gci.size());
+    return sonar::card::write_file(kit().desc.store, s.name, file_no, f.entry, f.gci.data(), f.gci.size(),
+                                   keep_backups);
 }
 
 bool remove_file_save(const Slot& s, uint32_t file_no) {
@@ -208,11 +236,13 @@ bool remove_file_save(const Slot& s, uint32_t file_no) {
     return sonar::card::remove_file_save(kit().desc.store, s.name, file_no);
 }
 
-// Writes an entry change through, keeping the old entry when the store refuses it.
-sl_memcard_result commit_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+// Writes an entry change through, keeping the old entry when the store refuses it, and the store's backups as they
+// are when keep_backups.
+sl_memcard_result commit_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed,
+                               bool keep_backups) {
     const sl_card_dir_entry old = f.entry;
     f.entry = changed;
-    if (!write_file(s, file_no, f)) {
+    if (!write_file(s, file_no, f, keep_backups)) {
         f.entry = old;
         sl_card_dir_entry_encode(&f.entry, f.gci.data());
         return SL_MEMCARD_IO_ERROR;
@@ -287,14 +317,15 @@ bool make_host(File& f) {
 
 // Commits an entry change to a covered file with its console bytes converted again, over a copy of them, from its
 // host copy and the changed entry: one change, which leaves the entry and the bytes as they were when refused.
-sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed,
+                                   bool keep_backups) {
     sonar::Vector<uint8_t> gci;
     if (!gci.assign(f.gci.data(), f.gci.size()))
         return SL_MEMCARD_IO_ERROR;
     const sl_memcard_view& v = kit().views[f.view];
     v.to_console(v.user, &changed, f.host.data(), gci.data() + SL_CARD_GCI_HEADER_SIZE, file_bytes(f));
     gci.swap(f.gci);
-    const sl_memcard_result result = commit_entry(s, file_no, f, changed);
+    const sl_memcard_result result = commit_entry(s, file_no, f, changed, keep_backups);
     if (result != SL_MEMCARD_READY)
         gci.swap(f.gci); // the old bytes, their entry still encoded
     return result;
@@ -302,11 +333,12 @@ sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, con
 
 // Commits a change to the game's file's entry. A covered file the change keeps in its view is converted again with
 // the new entry, from a host copy made first from the old one when it has none. A file the change moves to another
-// view or to none drops its host copy. A refusal leaves the entry, the bytes and the host copy as they were.
+// view or to none drops its host copy. A refusal leaves the entry, the bytes and the host copy as they were. The
+// change writes no block of the game's, so it keeps the store's backups as they are: they hold its saves.
 sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
     const uint32_t view = view_of(changed);
     if (view == no_view || view != f.view) {
-        const sl_memcard_result result = commit_entry(s, file_no, f, changed);
+        const sl_memcard_result result = commit_entry(s, file_no, f, changed, true);
         if (result == SL_MEMCARD_READY) {
             f.view = view;
             f.host.reset();
@@ -316,16 +348,17 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
     const bool made = f.host.empty();
     if (!make_host(f))
         return SL_MEMCARD_IO_ERROR;
-    const sl_memcard_result result = commit_converted(s, file_no, f, changed);
+    const sl_memcard_result result = commit_converted(s, file_no, f, changed, true);
     if (result != SL_MEMCARD_READY && made)
         f.host.reset();
     return result;
 }
 
 // Writes a covered file, dated `time`: the bytes into its host copy, then the whole copy converted over its console
-// bytes, as one change. A refusal leaves the host copy and the console bytes as they were.
+// bytes, as one change, keeping the store's backups as they are when keep_backups. A refusal leaves the host copy and
+// the console bytes as they were.
 sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const void* buffer, uint32_t length,
-                                uint32_t offset, uint32_t time) {
+                                uint32_t offset, uint32_t time, bool keep_backups) {
     const bool made = f.host.empty();
     sonar::Vector<uint8_t> old;
     if (!make_host(f) || !old.assign(f.host.data() + offset, length)) {
@@ -336,7 +369,7 @@ sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const 
     std::memcpy(f.host.data() + offset, buffer, length);
     sl_card_dir_entry changed = f.entry;
     changed.time = time;
-    const sl_memcard_result result = commit_converted(s, file_no, f, changed);
+    const sl_memcard_result result = commit_converted(s, file_no, f, changed, keep_backups);
     if (result != SL_MEMCARD_READY) {
         if (made)
             f.host.reset();
@@ -987,10 +1020,11 @@ sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t si
         entry.reserved1 = 0xffff;
         f.entry = entry;
         f.view = view_of(entry);
-        if (!write_file(s, file_no, f)) {
+        if (!write_file(s, file_no, f, false)) {
             f.gci = sonar::Vector<uint8_t>();
             return SL_MEMCARD_IO_ERROR;
         }
+        saved(f, time, false); // the game's writes of the new file's blocks continue the save it begins
         f.used = true;
         s.used_blocks += blocks;
         if (out)
@@ -1129,8 +1163,14 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         }
         if (length == 0)
             return SL_MEMCARD_READY;
-        if (f->view != no_view)
-            return write_covered(s, file->file_no, *f, buffer, length, offset, time);
+        const bool continued = continues_save(*f, time);
+        if (f->view != no_view) {
+            const sl_memcard_result result =
+                write_covered(s, file->file_no, *f, buffer, length, offset, time, continued);
+            if (result == SL_MEMCARD_READY)
+                saved(*f, time, continued);
+            return result;
+        }
         // Keep the bytes the write replaces, to put them back if the store refuses it.
         sonar::Vector<uint8_t> old;
         if (!old.resize(length)) {
@@ -1142,9 +1182,11 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         std::memcpy(at, buffer, length);
         sl_card_dir_entry changed = f->entry;
         changed.time = time;
-        const sl_memcard_result result = commit_entry(s, file->file_no, *f, changed);
+        const sl_memcard_result result = commit_entry(s, file->file_no, *f, changed, continued);
         if (result != SL_MEMCARD_READY)
             std::memcpy(at, old.data(), length);
+        else
+            saved(*f, time, continued);
         return result;
     });
 }

@@ -10,6 +10,7 @@
 #include <sonar/settings.h>
 #include <sonar/sonar.h>
 
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1589,6 +1591,130 @@ TEST_CASE("a completion pending at a swap is delivered first") {
     CHECK(std::memcmp(static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE, block.data(),
                       SL_CARD_BLOCK_SIZE) == 0);
     sl_save_release(save);
+}
+
+namespace {
+
+// The file system with a case's directory mounted as "test:", for a file store whose copies a case reads.
+struct Disk {
+    explicit Disk(const char* name) : tmp(name) {
+        sl_fs_desc fs{};
+        fs.io_threads = 1;
+        fs.flags = SL_FS_INIT_NO_USER_MOUNT;
+        REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+        const std::string root = tmp.str();
+        const sl_mount_desc mount{.name = "test",
+                                  .host_path = root.c_str(),
+                                  .flags = SL_MOUNT_WRITABLE,
+                                  .importer = nullptr,
+                                  .importer_version = 0};
+        sl_mount mounted{};
+        REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+    }
+    ~Disk() { sl_fs_shutdown(); }
+    Disk(const Disk&) = delete;
+    Disk& operator=(const Disk&) = delete;
+
+    // The first byte of each block of a card file's GCI in one copy of its save in "test:saves": the save for 0, its
+    // n-th backup for n. Empty when there is no such copy.
+    std::vector<uint8_t> fills(const char* save, int copy) const {
+        std::string file = std::string(save) + ".slsave";
+        if (copy > 0)
+            file += "." + std::to_string(copy);
+        const std::filesystem::path path = tmp.path() / "saves" / file;
+        std::vector<uint8_t> out;
+        if (!std::filesystem::exists(path))
+            return out;
+        const std::string bytes = sonar::test::read_host_file(path.string());
+        sl_save_store_desc desc{};
+        desc.flags = SL_SAVE_STORE_MEMORY;
+        sl_save_store memory{};
+        REQUIRE_EQ(sl_save_store_open(&desc, &memory), SL_OK);
+        REQUIRE_EQ(sl_save_import(memory, "copy", bytes.data(), bytes.size()), SL_OK);
+        sl_save loaded;
+        REQUIRE_EQ(sl_save_load(memory, "copy", &loaded, nullptr), SL_OK);
+        sl_save_section section;
+        REQUIRE_EQ(sl_save_find_section(loaded, "card.gci", &section), SL_OK);
+        const auto* gci = static_cast<const uint8_t*>(section.data);
+        for (size_t at = SL_CARD_GCI_HEADER_SIZE; at < section.size; at += SL_CARD_BLOCK_SIZE)
+            out.push_back(gci[at]);
+        sl_save_release(loaded);
+        sl_save_store_close(memory);
+        return out;
+    }
+
+    sonar::test::TempDir tmp;
+};
+
+} // namespace
+
+TEST_CASE("a card file's backups are the game's earlier saves, each whole") {
+    Disk disk("card_save_backups");
+    Boot boot(false);
+    REQUIRE(boot.attached);
+    sl_save_store_desc desc{};
+    desc.path = "test:saves";
+    desc.backups = 2;
+    REQUIRE_EQ(sl_save_store_open(&desc, &boot.store), SL_OK);
+    REQUIRE_EQ(boot.restart(), SL_OK);
+    REQUIRE(boot.mount());
+    using Fills = std::vector<uint8_t>;
+    const auto copy = [&](int n) { return disk.fills("card-a-f000", n); };
+
+    boot.set_seconds(100);
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "save", 2 * SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    REQUIRE_EQ(file.file_no, 0u);
+    std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE);
+    const auto write = [&](uint32_t index, uint8_t fill, uint64_t seconds) {
+        boot.set_seconds(seconds);
+        std::fill(block.begin(), block.end(), fill);
+        REQUIRE_EQ(
+            sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, index * SL_CARD_BLOCK_SIZE, nullptr, nullptr),
+            SL_MEMCARD_READY);
+    };
+
+    // The first save's writes continue the save the file's creation began: neither the empty file nor half a save is
+    // a backup.
+    write(0, 1, 100);
+    write(1, 1, 101);
+    CHECK_EQ(copy(0), (Fills{1, 1}));
+    CHECK(copy(1).empty());
+    // Each later save keeps the one before it, whole.
+    write(0, 2, 200);
+    write(1, 2, 201);
+    CHECK_EQ(copy(0), (Fills{2, 2}));
+    CHECK_EQ(copy(1), (Fills{1, 1}));
+    CHECK(copy(2).empty());
+    write(0, 3, 300);
+    write(1, 3, 304);
+    CHECK_EQ(copy(0), (Fills{3, 3}));
+    CHECK_EQ(copy(1), (Fills{2, 2}));
+    CHECK_EQ(copy(2), (Fills{1, 1}));
+
+    // A change to the entry alone keeps the backups.
+    boot.set_seconds(400);
+    REQUIRE_EQ(sl_memcard_set_permissions(0, file.file_no, SL_CARD_PERM_NO_COPY, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(copy(1), (Fills{2, 2}));
+    CHECK_EQ(copy(2), (Fills{1, 1}));
+
+    // Writes 5 seconds apart are two saves.
+    write(0, 4, 500);
+    write(1, 4, 505);
+    CHECK_EQ(copy(0), (Fills{4, 4}));
+    CHECK_EQ(copy(1), (Fills{4, 3}));
+    CHECK_EQ(copy(2), (Fills{3, 3}));
+
+    // So is a write more than a minute after the save's first, however close the writes before it came.
+    write(0, 5, 600);
+    write(1, 5, 604);
+    for (uint64_t seconds = 608; seconds <= 660; seconds += 4)
+        write(0, 6, seconds);
+    CHECK_EQ(copy(1), (Fills{4, 4}));
+    write(1, 6, 664);
+    CHECK_EQ(copy(0), (Fills{6, 6}));
+    CHECK_EQ(copy(1), (Fills{6, 5}));
+    CHECK_EQ(copy(2), (Fills{4, 4}));
 }
 
 TEST_CASE("the kit starts once, after core os") {

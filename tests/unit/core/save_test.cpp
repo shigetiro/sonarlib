@@ -74,7 +74,7 @@ class TestStore {
 };
 
 sl_result write_save(SaveStore& store, const char* name, const std::string& game, uint32_t version = 1,
-                     int64_t saved_at = 0) {
+                     int64_t saved_at = 0, uint64_t flags = 0) {
     sl_save_section section{"game", version, game.data(), game.size()};
     sl_save_metadata metadata{};
     metadata.saved_at_unix_ms = saved_at;
@@ -83,6 +83,7 @@ sl_result write_save(SaveStore& store, const char* name, const std::string& game
     desc.metadata = &metadata;
     desc.sections = &section;
     desc.section_count = 1;
+    desc.flags = flags;
     return store.write(desc);
 }
 
@@ -289,6 +290,39 @@ TEST_CASE("writes keep the configured number of backups") {
     CHECK_EQ(load_game(*none, "slot"), "b");
     none->destroy();
 }
+
+TEST_CASE("a write that continues a save keeps the backups"){FOR_EACH_KIND({
+    TempDir tmp("save_keep_backups");
+    TestStore store(kind, tmp, 2);
+    for (int i = 1; i <= 3; ++i)
+        REQUIRE_EQ(write_save(*store, "slot", "v" + std::to_string(i)), SL_OK);
+    // A step of the save v3 began replaces it alone: the backups still hold v2 and v1.
+    REQUIRE_EQ(write_save(*store, "slot", "v3b", 1, 0, SL_SAVE_WRITE_KEEP_BACKUPS), SL_OK);
+    CHECK_EQ(copy_sequence(*store, "slot.slsave"), uint64_t{4});
+    CHECK_EQ(copy_sequence(*store, "slot.slsave.1"), uint64_t{2});
+    CHECK_EQ(copy_sequence(*store, "slot.slsave.2"), uint64_t{1});
+    CHECK_EQ(read_copy(*store, "slot.slsave.tmp"), "<not found>");
+    CHECK_EQ(load_game(*store, "slot"), "v3b");
+    // The next save rotates them again.
+    REQUIRE_EQ(write_save(*store, "slot", "v5"), SL_OK);
+    CHECK_EQ(copy_sequence(*store, "slot.slsave.1"), uint64_t{4});
+    CHECK_EQ(copy_sequence(*store, "slot.slsave.2"), uint64_t{2});
+    // Other bits are refused, the save as it was.
+    CHECK_EQ(write_save(*store, "slot", "v6", 1, 0, 0x2), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(load_game(*store, "slot"), "v5");
+
+    // A copy from a newer build is kept as a backup even by a write that continues a save.
+    ByteBuffer newer;
+    REQUIRE_EQ(store->storage().read("slot.slsave", newer), SL_OK);
+    sl_store_le16(newer.data() + 8, 2);
+    sl_store_le64(newer.data() + 56, sl_hash_xxh3(newer.data(), 56, 0));
+    REQUIRE_EQ(store->storage().write_synced("slot.slsave", newer.data(), newer.size()), SL_OK);
+    REQUIRE_EQ(write_save(*store, "slot", "v7", 1, 0, SL_SAVE_WRITE_KEEP_BACKUPS), SL_OK);
+    const std::string kept(reinterpret_cast<const char*>(newer.data()), newer.size());
+    CHECK_EQ(read_copy(*store, "slot.slsave.1"), kept);
+    CHECK_EQ(copy_sequence(*store, "slot.slsave.2"), uint64_t{4});
+    CHECK_EQ(load_game(*store, "slot"), "v7");
+})}
 
 TEST_CASE("a crash during a write leaves the previous save loadable"){FOR_EACH_KIND({
     TempDir tmp("save_crash");
@@ -606,4 +640,25 @@ TEST_CASE("the C API drives a file store") {
     CHECK_EQ(sl_save_section_count(save), 0u);
     CHECK_EQ(sl_save_write(store, &desc), SL_ERROR_INVALID_ARGUMENT);
     sl_fs_shutdown();
+}
+
+TEST_CASE("a write desc of the size before its flags is read without them") {
+    sl_save_store_desc store_desc{};
+    store_desc.flags = SL_SAVE_STORE_MEMORY;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&store_desc, &store), SL_OK);
+    const char data[] = "progress";
+    const sl_save_section section{"game", 1, data, sizeof data};
+    sl_save_write_desc desc{};
+    desc.name = "slot";
+    desc.sections = &section;
+    desc.section_count = 1;
+    desc.flags = 0x2; // no flag: refused when read
+    CHECK_EQ(sl_save_write(store, &desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.struct_size = offsetof(sl_save_write_desc, flags);
+    CHECK_EQ(sl_save_write(store, &desc), SL_OK);
+    desc.struct_size = sizeof(sl_save_write_desc);
+    desc.flags = SL_SAVE_WRITE_KEEP_BACKUPS;
+    CHECK_EQ(sl_save_write(store, &desc), SL_OK);
+    sl_save_store_close(store);
 }

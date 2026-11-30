@@ -104,7 +104,8 @@ class SaveStore {
 
     // Under mutex_.
     sl_result read_newest(const char* name, ByteBuffer& bytes, save::Decoded& decoded, Copy& copy);
-    sl_result commit(const char* name, const ByteBuffer& bytes);
+    // Writes bytes as the save, keeping the copy they replace as a backup unless keep_backups.
+    sl_result commit(const char* name, const ByteBuffer& bytes, bool keep_backups = false);
     sl_result migrate(LoadedSave& save, uint32_t* migrated);
 
     std::mutex mutex_;

@@ -27,6 +27,11 @@
    - Every change reaches the save store before the call returns, one save per card file, written atomically: the
      file's directory entry and blocks in the GCI layout (sonar/fmt/card/card.h), so exporting a file is a copy.
      A card interrupted mid-save keeps every completed write, as the console's card did.
+   - The store's backups of a file (sl_save_store_desc.backups) are the game's earlier saves, whole. A game writes a
+     save in several steps; writes of a file's blocks less than 5 seconds apart, up to a minute after the first, count
+     as one save, from the file's creation on. The first keeps the copy it replaces as a backup; the rest, and a change
+     to the file's entry alone (status, permissions, name), replace the newest copy and keep the backups as they are
+     (SL_SAVE_WRITE_KEEP_BACKUPS). Deleting a file removes its backups too, as the console's delete was final.
 
    Saves in the store: "<card name>" holds the card's header (its size, encoding and serial) in a section
    "card.header", and "<card name>-f<slot>" (three digits) each file in a section "card.gci". No other saves of the

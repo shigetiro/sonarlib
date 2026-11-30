@@ -5,9 +5,11 @@
 
    Each save is one file, "<name>.slsave", in the store's directory, holding the save's sections and metadata in
    sonarlib's save container. A write goes to "<name>.slsave.tmp", is flushed to the disk and renamed over the save;
-   the save it replaces becomes "<name>.slsave.1" and older backups move up to "<name>.slsave.<backups>". Loading
-   takes the newest copy whose checksums hold, so a damaged save falls back to its newest good backup. A memory store
-   keeps the same files in memory (deterministic mode and tests) and behaves the same way.
+   the save it replaces becomes "<name>.slsave.1" and older backups move up to "<name>.slsave.<backups>". A write
+   that continues the save the last one began (SL_SAVE_WRITE_KEEP_BACKUPS) replaces the save alone, so a save made in
+   several writes keeps the backups of the saves before it. Loading takes the newest copy whose checksums hold, so a
+   damaged save falls back to its newest good backup. A memory store keeps the same files in memory (deterministic
+   mode and tests) and behaves the same way.
 
    Errors. A function that returns sl_result returns SL_ERROR_INVALID_ARGUMENT for a zero or stale store or save
    handle, and for a save name that breaks the rule of SL_SAVE_NAME_MAX_LEN. A store on the disk returns the host's
@@ -57,6 +59,14 @@ typedef struct sl_save_schema {
 /** @{ */
 #define SL_SAVE_STORE_MEMORY 0x1u     /**< keep saves in memory, never on the disk */
 #define SL_SAVE_STORE_NO_BACKUPS 0x2u /**< keep no backups */
+/** @} */
+
+/** @name sl_save_write_desc.flags */
+/** @{ */
+/** The write continues the save the last write of its name began: it replaces that copy and keeps the backups as they
+    are, so the copy it replaces, a step of the same save, becomes no backup. A copy from a newer build is still kept
+    as a backup. */
+#define SL_SAVE_WRITE_KEEP_BACKUPS 0x1u
 /** @} */
 
 /** Most backups a store keeps per save (sl_save_store_desc.backups). */
@@ -119,6 +129,9 @@ typedef struct sl_save_write_desc {
     const sl_save_metadata* metadata;                      /**< copied by sl_save_write; NULL: none, as a zeroed one */
     const sl_save_section* sections;                       /**< the sections, copied; NULL when section_count is 0 */
     uint32_t section_count;                                /**< entries in sections, at most SL_SAVE_MAX_SECTIONS */
+    /** SL_SAVE_WRITE_* bits; 0, as a desc of the size before this field, keeps a backup of the copy replaced. 64 bits
+        wide, so that the field grows the struct on 64-bit builds too. */
+    uint64_t flags;
 } sl_save_write_desc;
 
 /** How a save loaded, filled by sl_save_load. */
@@ -146,11 +159,12 @@ SL_API sl_result sl_save_store_open(const sl_save_store_desc* desc, sl_save_stor
     zero or stale handle does nothing. Any thread. */
 SL_API void sl_save_store_close(sl_save_store store);
 
-/** Writes a save atomically, keeping the copy it replaces as a backup when that copy is good. Calls on one store
-    are serialized. A copy from a newer build counts as good and is kept; a damaged one is not. The new copy's
-    sequence (sl_save_info.sequence) is one more than the newest good copy's, or 1 when no copy loads, so a write
-    replaces a damaged save and one from a newer build alike. Returns SL_ERROR_INVALID_ARGUMENT when desc is NULL,
-    section_count is above SL_SAVE_MAX_SECTIONS, sections or the metadata's mods is NULL with a nonzero count, a mod
+/** Writes a save atomically, keeping the copy it replaces as a backup when that copy is good, unless desc's flags
+    hold SL_SAVE_WRITE_KEEP_BACKUPS. Calls on one store are serialized. A copy from a newer build counts as good and is
+    kept, with that flag too; a damaged one is not. The new copy's sequence (sl_save_info.sequence) is one more than
+    the newest good copy's, or 1 when no copy loads, so a write replaces a damaged save and one from a newer build
+    alike. Returns SL_ERROR_INVALID_ARGUMENT when desc is NULL, its flags hold other bits, section_count is above
+    SL_SAVE_MAX_SECTIONS, sections or the metadata's mods is NULL with a nonzero count, a mod
     id is NULL, a section id breaks the rule of SL_SAVE_SECTION_MAX_LEN, starts with "sonar." or repeats, a
     section's data is NULL with a nonzero size, or the save is too large to address; SL_ERROR_OUT_OF_MEMORY. Any
     thread. */

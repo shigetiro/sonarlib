@@ -55,9 +55,10 @@ enum class HeaderRead {
 };
 HeaderRead read_header(sl_save_store store, const char* card, Header* out);
 
-// Writes a file's save from its GCI bytes, `size` of them, whose entry `entry` is, dated as the entry is.
+// Writes a file's save from its GCI bytes, `size` of them, whose entry `entry` is, dated as the entry is. It keeps the
+// copy it replaces as a backup unless keep_backups (SL_SAVE_WRITE_KEEP_BACKUPS).
 bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
-                const void* gci, size_t size);
+                const void* gci, size_t size, bool keep_backups = false);
 // Removes a file's save; true also when there is none.
 bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no);
 // The directory slots the store holds file saves of `card` for, in order, those past slot 126 included.

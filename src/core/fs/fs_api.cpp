@@ -194,7 +194,7 @@ void sl_save_store_close(sl_save_store handle) {
 
 sl_result sl_save_write(sl_save_store store, const sl_save_write_desc* desc) {
     sl_save_write_desc scratch;
-    if (!desc || !(desc = SL_SIZED_READ(sl_save_write_desc, desc, &scratch)))
+    if (!desc || !(desc = SL_SIZED_READ_GROWN(sl_save_write_desc, flags, desc, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_save_write_desc write = *desc;
     sl_save_metadata metadata_scratch;

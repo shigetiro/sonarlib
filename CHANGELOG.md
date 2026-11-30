@@ -9,6 +9,13 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a
+  path of the disc that it leaves out of the package, as not converted yet (`SL_IMPORT_LEFT_PENDING`) or as of no use
+  to the port (`SL_IMPORT_LEFT_UNUSED`), with a reason. The path is claimed as an entry's is. The package's
+  provenance holds a `left` line for each after its `source` line, in path order; the format's version does not
+  change, and a package without them reads as before. `sl-package list --provenance` prints them.
+- `sl_fs_left_out` and `sl_fs_left_info`, appended to `sonar/fs.h`: whether a package mounted under a path's name
+  recorded the path as left out, and why, the newest layer's record first, without regard to ASCII case.
 - The game's own frame rate on the performance HUD (`Game 30 fps`, under the presented rate) and on the Statistics
   page (Game rate): the frames the game submitted over about two seconds of presents. With interpolation on, the
   presented rate is the display's and says nothing of the game's.

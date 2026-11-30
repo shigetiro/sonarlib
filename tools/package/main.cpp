@@ -25,7 +25,8 @@ constexpr std::string_view usage_text =
     "       sl-package extract PACKAGE DIRECTORY\n"
     "\n"
     "list     prints the importer, its version and the ABI the package was written for, then each\n"
-    "         entry's data hash, size and path. --provenance adds the disc it was imported from and\n"
+    "         entry's data hash, size and path. --provenance adds the disc it was imported from, the\n"
+    "         paths its importer left out with their reasons, and\n"
     "         each entry's recipe and inputs: offset, size, SHA-1 and disc path.\n"
     "verify   checks the package as a mount does, but for the importer it has no id or version to\n"
     "         compare with, and every entry's data hash. Exits 1 at the first failure, naming it.\n"
@@ -107,6 +108,14 @@ int list(const char* path, bool provenance) {
             std::printf(" %.*s", static_cast<int>(value.size()), value.data());
         std::printf("\n");
         line = 1;
+    }
+    // The paths the importer left out follow the source.
+    for (; line < lines.size() && lines[line].substr(0, 5) == "left\t"; ++line) {
+        const std::vector<std::string_view> left = fields(lines[line]);
+        if (left.size() == 3)
+            std::printf("left %.*s %.*s: %.*s\n", static_cast<int>(left[1].size()), left[1].data(),
+                        static_cast<int>(left[0].size()), left[0].data(), static_cast<int>(left[2].size()),
+                        left[2].data());
     }
     for (const package::Index::File& f : pkg.index.files) {
         std::printf("%016" PRIx64 " %12" PRIu64 " %.*s\n", f.data_hash, f.data_size, static_cast<int>(f.path_size),

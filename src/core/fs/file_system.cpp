@@ -571,6 +571,25 @@ sl_result FileSystem::list(const char* path, sl_fs_list_fn fn, void* user) {
     return SL_OK;
 }
 
+sl_result FileSystem::left_out(const char* path, sl_fs_left_info* info) {
+    if (!running())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!info)
+        return SL_ERROR_INVALID_ARGUMENT;
+    VirtualPath vp;
+    sl_result result = parse_virtual_path(path, vp);
+    if (result != SL_OK)
+        return result;
+    std::lock_guard lock(mutex_);
+    result = SL_ERROR_NOT_FOUND;
+    for (size_t i = mount_order_.size(); i-- > 0 && result == SL_ERROR_NOT_FOUND;) {
+        Mount* m = mounts_.get(mount_order_[i]);
+        if (m && std::strcmp(m->name, vp.mount) == 0)
+            result = m->backend->left_out(vp.rel, info);
+    }
+    return result;
+}
+
 // ---- Asynchronous reads ----
 
 sl_result FileSystem::read_async(const sl_read_desc* desc, sl_read_request* out) {

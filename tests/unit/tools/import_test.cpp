@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -590,6 +591,121 @@ TEST_CASE("the provenance names the source and each input's path, offset, size a
     CHECK_EQ(read_package(tmp / "a.slpack").provenance.c_str(), expected.c_str());
     import(sources.image, tmp / "b.slpack", tmp / "cache", standard_entries());
     CHECK_EQ(read_package(tmp / "b.slpack").provenance.c_str(), expected.c_str());
+}
+
+TEST_CASE("a path left out is recorded after the source in path order, whatever the order of the calls") {
+    TempDir tmp("left");
+    const Sources sources = make_sources(tmp);
+    struct Left {
+        const char* path;
+        sl_import_left kind;
+        const char* reason;
+    };
+    const std::string longest(SL_IMPORT_REASON_SIZE - 1, 'r');
+    const std::vector<Left> left = {
+        {"stage/later.bin", SL_IMPORT_LEFT_PENDING, "step 16: the scene's models"},
+        {"Boot.dol", SL_IMPORT_LEFT_UNUSED, "the console's executable"},
+        {"stage//./a.bin", SL_IMPORT_LEFT_PENDING, longest.c_str()},
+    };
+    const auto run = [&](const std::string& output, const std::string& cache, bool left_first) {
+        const sl_import_desc desc = desc_for(sources.image, output, cache);
+        sl_import* imp = nullptr;
+        REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+        const std::vector<sl_import_entry> entries = standard_entries();
+        if (left_first) {
+            for (size_t i = left.size(); i-- > 0;)
+                CHECK_EQ(sl_import_leave(imp, left[i].path, left[i].kind, left[i].reason), SL_OK);
+        }
+        for (const sl_import_entry& entry : entries)
+            CHECK_EQ(sl_import_add(imp, &entry), SL_OK);
+        if (!left_first) {
+            for (const Left& l : left)
+                CHECK_EQ(sl_import_leave(imp, l.path, l.kind, l.reason), SL_OK);
+        }
+        sl_import_stats stats{};
+        REQUIRE_EQ(sl_import_finish(imp, &stats), SL_OK);
+        CHECK_EQ(stats.entries, 5u);
+    };
+    run(tmp / "a.slpack", tmp / "cache_a", false);
+    run(tmp / "b.slpack", tmp / "cache_b", true);
+    const std::string a = read_host_file(tmp / "a.slpack");
+    CHECK(read_host_file(tmp / "b.slpack") == a);
+
+    const Package package = read_package(tmp / "a.slpack");
+    const std::string expected = "source\tSLTE01\t0\t2\n"
+                                 "left\tBoot.dol\tunused\tthe console's executable\n"
+                                 "left\tstage/a.bin\tpending\t" +
+                                 longest +
+                                 "\n"
+                                 "left\tstage/later.bin\tpending\tstep 16: the scene's models\n"
+                                 "entry\tbanner.bin\tcopy\t1\n";
+    CHECK_EQ(package.provenance.substr(0, expected.size()).c_str(), expected.c_str());
+    // The entries are what they are without the records.
+    CHECK(package.entries == expected_entries(disc_bytes()));
+    import(sources.image, tmp / "plain.slpack", tmp / "cache_a", standard_entries());
+    CHECK(read_host_file(tmp / "plain.slpack") != a);
+    CHECK(read_package(tmp / "plain.slpack").provenance.find("left\t") == std::string::npos);
+}
+
+TEST_CASE("a left path is claimed as an entry's is, and each refusal of one fails the finish") {
+    TempDir tmp("left_refusals");
+    const Sources sources = make_sources(tmp);
+    const std::string output = tmp / "out.slpack";
+    const std::string cache = tmp / "cache";
+    const sl_import_desc desc = desc_for(sources.image, output, cache);
+    const sl_import_entry forest = standard_entries()[0]; // stage/forest.bin
+    const std::string too_long(SL_IMPORT_REASON_SIZE, 'r');
+    CHECK_EQ(sl_import_leave(nullptr, "a.bin", SL_IMPORT_LEFT_UNUSED, "why"), SL_ERROR_INVALID_ARGUMENT);
+    // A value that is no sl_import_left, as a C caller can pass.
+    sl_import_left no_kind{};
+    const int two = 2;
+    std::memcpy(&no_kind, &two, sizeof no_kind);
+
+    // Each call that is refused, after an entry at stage/forest.bin and a left path at Scene/Map.rel.
+    const std::vector<std::function<sl_result(sl_import*)>> refused = {
+        [](sl_import* imp) { return sl_import_leave(imp, nullptr, SL_IMPORT_LEFT_UNUSED, "why"); },
+        [](sl_import* imp) { return sl_import_leave(imp, "", SL_IMPORT_LEFT_UNUSED, "why"); },
+        [](sl_import* imp) { return sl_import_leave(imp, "a\tb.bin", SL_IMPORT_LEFT_UNUSED, "why"); },
+        [&](sl_import* imp) { return sl_import_leave(imp, "a.bin", no_kind, "why"); },
+        [](sl_import* imp) { return sl_import_leave(imp, "a.bin", SL_IMPORT_LEFT_UNUSED, nullptr); },
+        [](sl_import* imp) { return sl_import_leave(imp, "a.bin", SL_IMPORT_LEFT_UNUSED, ""); },
+        [](sl_import* imp) { return sl_import_leave(imp, "a.bin", SL_IMPORT_LEFT_UNUSED, "two\nlines"); },
+        [&](sl_import* imp) { return sl_import_leave(imp, "a.bin", SL_IMPORT_LEFT_UNUSED, too_long.c_str()); },
+        // An entry's path, in any case, a directory of one, and a path under one.
+        [](sl_import* imp) { return sl_import_leave(imp, "STAGE/Forest.bin", SL_IMPORT_LEFT_PENDING, "why"); },
+        [](sl_import* imp) { return sl_import_leave(imp, "stage", SL_IMPORT_LEFT_PENDING, "why"); },
+        [](sl_import* imp) { return sl_import_leave(imp, "stage/forest.bin/x", SL_IMPORT_LEFT_PENDING, "why"); },
+        // A left path a second time, in any case.
+        [](sl_import* imp) { return sl_import_leave(imp, "scene/map.REL", SL_IMPORT_LEFT_UNUSED, "again"); },
+        // An entry at a left path, at a directory of one, and under one.
+        [&](sl_import* imp) {
+            sl_import_entry entry = forest;
+            entry.path = "scene/MAP.rel";
+            return sl_import_add(imp, &entry);
+        },
+        [&](sl_import* imp) {
+            sl_import_entry entry = forest;
+            entry.path = "Scene";
+            return sl_import_add(imp, &entry);
+        },
+        [](sl_import* imp) { return sl_import_add_copy(imp, "Scene/Map.rel/x", forest_input); },
+    };
+    for (size_t i = 0; i < refused.size(); ++i) {
+        sl_import* imp = nullptr;
+        REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+        CHECK_EQ(sl_import_add(imp, &forest), SL_OK);
+        CHECK_EQ(sl_import_leave(imp, "Scene/Map.rel", SL_IMPORT_LEFT_PENDING, "why"), SL_OK);
+        const sl_result result = refused[i](imp);
+        if (result != SL_ERROR_INVALID_ARGUMENT) {
+            const std::string what = "call " + std::to_string(i) + " returned " + std::to_string(result);
+            sonar::test::fail(__FILE__, __LINE__, what.c_str());
+        }
+        // The import goes on taking calls, and its finish reports the refusal.
+        CHECK_EQ(sl_import_leave(imp, "other.bin", SL_IMPORT_LEFT_UNUSED, "why"), SL_OK);
+        sl_import_stats stats{};
+        CHECK_EQ(sl_import_finish(imp, &stats), SL_ERROR_INVALID_ARGUMENT);
+        CHECK(!std::filesystem::exists(output));
+    }
 }
 
 namespace {

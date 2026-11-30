@@ -170,6 +170,7 @@ sl_frame_view
 sl_fs_close
 sl_fs_create_directory
 sl_fs_init
+sl_fs_left_out
 sl_fs_list
 sl_fs_mount
 sl_fs_mount_backend
@@ -231,6 +232,7 @@ sl_import_add_copy
 sl_import_begin
 sl_import_finish
 sl_import_get_source_info
+sl_import_leave
 sl_import_source_count
 sl_import_source_file
 sl_import_source_find

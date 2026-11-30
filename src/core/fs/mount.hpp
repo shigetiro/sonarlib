@@ -42,6 +42,8 @@ class MountBackend {
     // The host path of `path`, for code that needs the host's own operations (the save store's renames).
     // SL_ERROR_UNSUPPORTED for backends that are not host directories.
     virtual sl_result host_path(const char* path, PathBuf& out) = 0;
+    // sl_fs_left_out, for a path inside the mount: SL_ERROR_NOT_FOUND from every backend but a package.
+    virtual sl_result left_out(const char*, sl_fs_left_info*) { return SL_ERROR_NOT_FOUND; }
     // A package's identity; false for any other backend.
     virtual bool package_info(PackageInfo&) const { return false; }
     // Frees the backend.

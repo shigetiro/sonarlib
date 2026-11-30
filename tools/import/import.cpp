@@ -220,6 +220,13 @@ struct Added {
     uint64_t cache_hash;    // its cache file's hash, of the bytes after it
 };
 
+// A path sl_import_leave recorded.
+struct Left {
+    std::string path;
+    sl_import_left kind;
+    std::string reason;
+};
+
 // An entry a convert wrote beside its own, by sl_import_write_entry.
 struct Derived {
     std::string path; // as the package holds it
@@ -260,6 +267,7 @@ struct sl_import {
     std::vector<uint32_t> table_files;                    // an image's: each table entry's file, or no_file
 
     std::vector<Added> entries;
+    std::vector<Left> left;                   // the paths left out, which claims holds too
     PathClaims claims;                        // the entries' paths and their directories, folded
     std::map<std::string, size_t> derived_at; // each derived entry's folded path: its index in entries
     sl_result failure = SL_OK;
@@ -274,6 +282,7 @@ struct sl_import {
     sl_result verify(const sl_import_check* checks, uint32_t count, sl_import_check_result* results) const;
     sl_result add(const sl_import_entry& entry);
     sl_result add_copy(const char* path, const sl_import_input& input);
+    sl_result leave(const char* path, sl_import_left kind, const char* reason);
     sl_result finish(sl_import_stats* stats);
     sl_result parse_path(const char* text, std::string& path, std::string& folded_path) const;
     bool holds_derived(const std::string& path, const std::string& folded_path, uint64_t size, uint64_t hash) const;
@@ -813,6 +822,22 @@ sl_result sl_import::add_copy(const char* text, const sl_import_input& input) {
     return SL_OK;
 }
 
+sl_result sl_import::leave(const char* text, sl_import_left kind, const char* reason) {
+    std::string path;
+    std::string folded_path;
+    const sl_result result = entry_path(text, path, folded_path);
+    if (result != SL_OK)
+        return result;
+    if ((kind != SL_IMPORT_LEFT_PENDING && kind != SL_IMPORT_LEFT_UNUSED) || !reason)
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::string why(reason);
+    if (why.empty() || why.size() >= SL_IMPORT_REASON_SIZE || has_control(why))
+        return SL_ERROR_INVALID_ARGUMENT;
+    claims.claim(folded_path);
+    left.push_back(Left{std::move(path), kind, std::move(why)});
+    return SL_OK;
+}
+
 // Writes a converted or derived entry's bytes at `at`, from its cache file, checked again.
 sl_result sl_import::write_cached(const fs::HostFile& out, uint64_t at, const Added& added) const {
     sonar::ByteBuffer cached;
@@ -864,6 +889,11 @@ sl_result sl_import::write_package(const std::string& temporary, uint64_t& size)
     std::string names;
     std::string provenance =
         "source\t" + id + "\t" + std::to_string(disc_number) + "\t" + std::to_string(revision) + "\n";
+    std::sort(left.begin(), left.end(), [](const Left& a, const Left& b) { return a.path < b.path; });
+    for (const Left& l : left) {
+        provenance += std::string("left\t") + l.path +
+                      (l.kind == SL_IMPORT_LEFT_PENDING ? "\tpending\t" : "\tunused\t") + l.reason + "\n";
+    }
     std::vector<size_t> sha1_at(entries.size()); // where a copy's input SHA-1 goes in the provenance
     for (size_t i = 0; i < entries.size(); ++i) {
         names += entries[i].path;
@@ -1118,6 +1148,18 @@ sl_result sl_import_verify(sl_import* imp, const sl_import_check* checks, uint32
     try {
         return imp->verify(checks, count, results);
     } catch (const std::bad_alloc&) { return SL_ERROR_OUT_OF_MEMORY; }
+}
+
+sl_result sl_import_leave(sl_import* imp, const char* path, sl_import_left kind, const char* reason) {
+    if (!imp)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_result result = SL_ERROR_OUT_OF_MEMORY;
+    try {
+        result = imp->leave(path, kind, reason);
+    } catch (const std::bad_alloc&) {}
+    if (result != SL_OK && imp->failure == SL_OK)
+        imp->failure = result;
+    return result;
 }
 
 sl_result sl_import_add_copy(sl_import* imp, const char* path, const sl_import_input* input) {

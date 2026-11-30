@@ -234,6 +234,29 @@ typedef int (*sl_fs_list_fn)(void* user, const char* name, int is_directory);
     the file system. */
 SL_API sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user);
 
+/* ---- Files a package left out ---- */
+
+/** Longest reason sl_fs_left_out gives, including the terminating NUL. */
+#define SL_FS_LEFT_REASON_SIZE 256
+
+/** Why a package has no entry at a path, as its importer recorded it (sonar/import.h, sl_import_leave). */
+typedef struct sl_fs_left_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_fs_left_info); /**< in C: SL_SIZE(sl_fs_left_info) */
+    /** Nonzero when the port does not convert the file yet (SL_IMPORT_LEFT_PENDING), so a game that asks for it
+        cannot go on as the original did; 0 when the port has no use for the file (SL_IMPORT_LEFT_UNUSED). */
+    int32_t pending;
+    /** The importer's reason, NUL-terminated. */
+    char reason[SL_FS_LEFT_REASON_SIZE];
+} sl_fs_left_info;
+
+/** Tells a file the disc never had from one the port's importer left out of its package: fills *info when a package
+    mounted under the path's name recorded the path with sl_import_leave, the newest such layer's record, found
+    without regard to ASCII case on any mount. It does not look whether a layer has a file at the path, so it is asked
+    once an open or a stat found none. SL_ERROR_NOT_FOUND when no layer recorded the path, which is every path on a
+    host directory's or a port's own mount; SL_ERROR_INVALID_ARGUMENT when info is NULL; SL_ERROR_OUT_OF_MEMORY. Any
+    thread. */
+SL_API sl_result sl_fs_left_out(const char* path, sl_fs_left_info* info);
+
 /* ---- A port's own mounts ---- */
 
 /** The calls of a mount whose files a port serves itself: an archive in its game's own format, a disc image read

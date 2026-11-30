@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Packages mounted by fs (SL_MOUNT_PACKAGE), written by sonar::import: reads, directories, case folding, layering,
-// every damage and mismatch, refused writes, and sl-package verify on each.
+// the paths the importer left out, every damage and mismatch, refused writes, and sl-package verify on each.
 #include "fs/file_system.hpp"
 #include "fs/package_format.hpp"
 
@@ -334,6 +334,119 @@ TEST_CASE("layered with a host directory, the newer layer wins") {
     CHECK_EQ(read_all(under, "game:a.bin"), "host a");
     CHECK(read_all(under, "game:b.bin") == pattern(33, 3));
     under.stop();
+}
+
+namespace {
+
+struct LeftPath {
+    const char* path;
+    sl_import_left kind;
+    const char* reason;
+};
+
+// A package of one entry, "a.bin", that records `left`.
+void make_left_package(const TempDir& tmp, const char* name, const std::vector<LeftPath>& left) {
+    const std::string image = tmp / "disc.iso";
+    std::vector<unsigned char> disc = disc_image::make_image();
+    write_host_file(image, std::string(disc.begin(), disc.end()));
+    const std::string output = tmp / name;
+    const std::string cache = tmp / "cache";
+    const sl_import_desc desc{image.c_str(), output.c_str(), cache.c_str(), importer, importer_version};
+    sl_import* imp = nullptr;
+    REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+    const sl_import_entry entry{"a.bin", nullptr, 0, "a", 1, convert, &a_bin};
+    CHECK_EQ(sl_import_add(imp, &entry), SL_OK);
+    for (const LeftPath& l : left)
+        CHECK_EQ(sl_import_leave(imp, l.path, l.kind, l.reason), SL_OK);
+    REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
+}
+
+} // namespace
+
+TEST_CASE("a package mount tells why its importer left a path out, the newest layer's reason first") {
+    TempDir tmp("left");
+    const std::string longest(SL_IMPORT_REASON_SIZE - 1, 'r');
+    make_left_package(tmp, "old.slpack",
+                      {{"files/Scene/Map.rel", SL_IMPORT_LEFT_PENDING, "step 16: the scene's models"},
+                       {"files/movie.rel", SL_IMPORT_LEFT_UNUSED, "the port plays no movies"},
+                       {"Zeta.bin", SL_IMPORT_LEFT_PENDING, longest.c_str()},
+                       {"alpha.bin", SL_IMPORT_LEFT_UNUSED, "a"}});
+    make_left_package(tmp, "new.slpack", {{"files/scene/map.rel", SL_IMPORT_LEFT_UNUSED, "replaced"}});
+    make_package(tmp);
+    write_host_file(tmp / "host/files/extra.txt", "extra");
+    FileSystem fs;
+    sl_fs_left_info info{};
+    CHECK_EQ(fs.left_out("game:Zeta.bin", &info), SL_ERROR_NOT_INITIALIZED);
+    const sl_fs_desc desc = local_desc();
+    REQUIRE_EQ(fs.start(&desc), SL_OK);
+    CHECK_EQ(fs.left_out("game:Zeta.bin", &info), SL_ERROR_NOT_FOUND);
+
+    // Found without regard to case on a mount that is not case-insensitive, by the normalized path.
+    REQUIRE_EQ(mount_package(fs, tmp / "old.slpack"), SL_OK);
+    REQUIRE_EQ(fs.left_out("game:files/Scene/Map.rel", &info), SL_OK);
+    CHECK_EQ(info.pending, 1);
+    CHECK_EQ(info.reason, "step 16: the scene's models");
+    info = {};
+    REQUIRE_EQ(fs.left_out("game:FILES\\scene/./x/../MAP.REL", &info), SL_OK);
+    CHECK_EQ(info.pending, 1);
+    CHECK_EQ(info.reason, "step 16: the scene's models");
+    REQUIRE_EQ(fs.left_out("game:files/movie.rel", &info), SL_OK);
+    CHECK_EQ(info.pending, 0);
+    CHECK_EQ(info.reason, "the port plays no movies");
+    REQUIRE_EQ(fs.left_out("game:zeta.BIN", &info), SL_OK);
+    CHECK_EQ(info.pending, 1);
+    CHECK(longest == info.reason);
+    REQUIRE_EQ(fs.left_out("game:Alpha.bin", &info), SL_OK);
+    CHECK_EQ(info.reason, "a");
+
+    // An entry, a directory, the root, a path beside a recorded one and another mount's are not recorded.
+    for (const char* path : {"game:a.bin", "game:files", "game:files/Scene", "game:", "game:files/Scene/Map.re",
+                             "game:files/Scene/Map.rel2", "game:files/Scene/Map.rel/x", "other:Zeta.bin"})
+        CHECK_EQ(fs.left_out(path, &info), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(fs.left_out("game:Zeta.bin", nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.left_out("Zeta.bin", &info), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(fs.left_out(nullptr, &info), SL_ERROR_INVALID_ARGUMENT);
+
+    // A newer layer's record is the answer; a layer without one, package or host directory, leaves the older's.
+    REQUIRE_EQ(mount_package(fs, tmp / "new.slpack"), SL_OK);
+    sl_mount host{};
+    const std::string host_dir = tmp / "host";
+    const sl_mount_desc host_desc{
+        .name = "game", .host_path = host_dir.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
+    REQUIRE_EQ(fs.mount(&host_desc, &host), SL_OK);
+    REQUIRE_EQ(mount_package(fs, tmp / "good.slpack"), SL_OK);
+    REQUIRE_EQ(fs.left_out("game:files/Scene/Map.rel", &info), SL_OK);
+    CHECK_EQ(info.pending, 0);
+    CHECK_EQ(info.reason, "replaced");
+    REQUIRE_EQ(fs.left_out("game:files/movie.rel", &info), SL_OK);
+    CHECK_EQ(info.reason, "the port plays no movies");
+    CHECK_EQ(fs.left_out("game:files/extra.txt", &info), SL_ERROR_NOT_FOUND);
+    fs.stop();
+
+    // sl-package lists the records after the source and before the entries.
+    const std::string listed = tmp / "listed.txt";
+    const std::string command = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" list \"" + (tmp / "old.slpack") +
+                                "\" --provenance > \"" + listed + "\"";
+    REQUIRE_EQ(std::system(command.c_str()), 0);
+    const std::string list_text = read_host_file(listed);
+    const size_t left_at = list_text.find("source SLTE01 0 2\n"
+                                          "left pending Zeta.bin: " +
+                                          longest +
+                                          "\n"
+                                          "left unused alpha.bin: a\n"
+                                          "left pending files/Scene/Map.rel: step 16: the scene's models\n"
+                                          "left unused files/movie.rel: the port plays no movies\n");
+    CHECK(left_at != std::string::npos);
+    const size_t entry_at = list_text.find(" a.bin\n    recipe a 1\n");
+    CHECK(entry_at != std::string::npos);
+    CHECK(left_at < entry_at);
+
+    // A host directory alone records nothing.
+    FileSystem plain;
+    REQUIRE_EQ(plain.start(&desc), SL_OK);
+    REQUIRE_EQ(plain.mount(&host_desc, &host), SL_OK);
+    CHECK_EQ(plain.left_out("game:files/movie.rel", &info), SL_ERROR_NOT_FOUND);
+    plain.stop();
 }
 
 TEST_CASE("each damage is an I/O error and each mismatch a version mismatch, for the mount and sl-package") {

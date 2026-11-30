@@ -137,6 +137,15 @@ sl_result sl_fs_write_atomic(const char* path, const void* data, size_t size) {
 sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user) {
     return global_file_system().list(path, fn, user);
 }
+sl_result sl_fs_left_out(const char* path, sl_fs_left_info* info) {
+    if (!info || !SL_SIZED_CHECK(sl_fs_left_info, info))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_fs_left_info value{};
+    const sl_result result = global_file_system().left_out(path, &value);
+    if (result == SL_OK)
+        SL_SIZED_WRITE(sl_fs_left_info, info, value);
+    return result;
+}
 
 sl_result sl_fs_read_async(const sl_read_desc* desc, sl_read_request* out) {
     sl_read_desc scratch;

@@ -167,6 +167,7 @@ if (sl_fs_open("game:stage/forest.pak", 0, &file) == SL_OK) {
 |---|---|
 | `sl_fs_stat` | a path's size and whether it is a directory |
 | `sl_fs_list` | a directory's entries, merged across layers, in byte order |
+| `sl_fs_left_out` | why a package's importer left a path out: not converted yet or of no use to the port, with the importer's reason; `SL_ERROR_NOT_FOUND` when no package mounted under the name recorded the path |
 | `sl_fs_create_directory`, `sl_fs_remove` | change the newest writable layer |
 | `sl_fs_write_atomic` | writes a whole file to a temporary file, flushes it and renames it over the old one |
 | `sl_fs_unmount` | removes a mount, `SL_ERROR_BUSY` while a file opened through it is open |

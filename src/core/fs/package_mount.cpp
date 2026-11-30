@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <string_view>
 
 namespace sonar::fs {
 namespace {
@@ -128,6 +129,26 @@ class PackageBackend final : public MountBackend {
     sl_result create_directory(const char*) override { return SL_ERROR_UNSUPPORTED; }
     sl_result write_atomic(const char*, const void*, size_t) override { return SL_ERROR_UNSUPPORTED; }
     sl_result host_path(const char*, PathBuf&) override { return SL_ERROR_UNSUPPORTED; }
+    sl_result left_out(const char* path, sl_fs_left_info* info) override {
+        std::lock_guard lock(left_mutex_);
+        if (!left_read_) {
+            // The first question reads the records; a mount nothing asks never does.
+            if (!read_left())
+                return SL_ERROR_OUT_OF_MEMORY;
+            left_read_ = true;
+        }
+        const size_t size = std::strlen(path);
+        const Left* at = std::lower_bound(left_.begin(), left_.end(), path, [&](const Left& l, const char* p) {
+            return package::compare_paths(l.path, l.path_size, p, size, true) < 0;
+        });
+        if (at == left_.end() || package::compare_paths(at->path, at->path_size, path, size, true) != 0)
+            return SL_ERROR_NOT_FOUND;
+        info->pending = at->pending ? 1 : 0;
+        const size_t reason_size = std::min(at->reason_size, sizeof info->reason - 1);
+        std::memcpy(info->reason, at->reason, reason_size);
+        info->reason[reason_size] = '\0';
+        return SL_OK;
+    }
     bool package_info(PackageInfo& out) const override {
         out = {index_.header.importer, index_.header.importer_version, index_.header.tables_hash};
         return true;
@@ -137,6 +158,45 @@ class PackageBackend final : public MountBackend {
 
   private:
     enum class Check : uint8_t { unknown, good, damaged };
+    // A path the importer left out (sl_import_leave), as the provenance records it.
+    struct Left {
+        const char* path; // into the index's tables, as its reason is
+        size_t path_size;
+        const char* reason;
+        size_t reason_size;
+        bool pending;
+    };
+
+    // Reads the provenance's "left" lines, which follow its "source" line, into left_ in the folded order of their
+    // paths. False when memory runs out.
+    bool read_left() {
+        left_.clear();
+        const char* at = index_.provenance;
+        const char* const end = at + static_cast<size_t>(index_.header.provenance_size);
+        for (bool first = true; at < end; first = false) {
+            const char* line_end = static_cast<const char*>(std::memchr(at, '\n', static_cast<size_t>(end - at)));
+            if (!line_end)
+                line_end = end;
+            const std::string_view line(at, static_cast<size_t>(line_end - at));
+            at = line_end < end ? line_end + 1 : end;
+            if (first && line.substr(0, 7) == "source\t")
+                continue;
+            if (line.substr(0, 5) != "left\t")
+                break;
+            const size_t path_end = line.find('\t', 5);
+            const size_t kind_end = path_end == std::string_view::npos ? path_end : line.find('\t', path_end + 1);
+            if (kind_end == std::string_view::npos)
+                continue;
+            const std::string_view kind = line.substr(path_end + 1, kind_end - path_end - 1);
+            if (!left_.push_back(Left{line.data() + 5, path_end - 5, line.data() + kind_end + 1,
+                                      line.size() - kind_end - 1, kind == "pending"}))
+                return false;
+        }
+        std::sort(left_.begin(), left_.end(), [](const Left& a, const Left& b) {
+            return package::compare_paths(a.path, a.path_size, b.path, b.path_size, true) < 0;
+        });
+        return true;
+    }
 
     // Files are searched in table order, or in folded order on a case-insensitive mount.
     const Vector<uint32_t>& order() const { return case_insensitive_ ? index_.folded : table_order_; }
@@ -187,6 +247,9 @@ class PackageBackend final : public MountBackend {
     const bool case_insensitive_;
     std::mutex check_mutex_;
     Vector<Check> checked_;
+    std::mutex left_mutex_;
+    Vector<Left> left_;
+    bool left_read_ = false;
 };
 
 } // namespace

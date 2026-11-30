@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: import.h must be valid C, because a port's importer may be a C program. Looks at the source, then
    imports three entries into a package: a convert's copy of the disc's last.bin, which derives an entry of its
-   first two bytes, and a copy of it. */
+   first two bytes, and a copy of it; and leaves one path out. */
 #include <sonar/import.h>
 
 #include <stddef.h>
@@ -53,7 +53,8 @@ int sl_test_import_c(const char* source, const char* output, const char* cache) 
     }
     const sl_import_input input = {"last.bin", 0, 0};
     const sl_import_entry entry = {"c/last.bin", &input, 1, "copy", 1, copy, NULL};
-    if (sl_import_add(imp, &entry) != SL_OK || sl_import_add_copy(imp, "c/copy.bin", &input) != SL_OK) {
+    if (sl_import_add(imp, &entry) != SL_OK || sl_import_add_copy(imp, "c/copy.bin", &input) != SL_OK ||
+        sl_import_leave(imp, "c/left.bin", SL_IMPORT_LEFT_UNUSED, "nothing reads it") != SL_OK) {
         sl_import_abort(imp);
         return 3;
     }

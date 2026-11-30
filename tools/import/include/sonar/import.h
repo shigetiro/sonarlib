@@ -9,7 +9,7 @@
    nothing. Between begin and finish, the importer may ask what the source is, list and read its files, and check
    them against the SHA-1s of the release it supports. An entry is either converted (sl_import_add) or a copy of
    source bytes (sl_import_add_copy). A convert may also write entries it derives from the same inputs
-   (sl_import_write_entry).
+   (sl_import_write_entry). A file the port leaves out of the package is recorded with its reason (sl_import_leave).
 
    Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input bytes. A
    cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes, and those of the
@@ -211,6 +211,30 @@ SL_API sl_result sl_import_add_copy(sl_import* imp, const char* path, const sl_i
     before counting as earlier entries. SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails the add, and every
    later write to the same out, by this function or sl_import_write, returns it again. On the convert's thread. */
 SL_API sl_result sl_import_write_entry(sl_import_output* out, const char* path, const void* data, size_t size);
+
+/** Why an import leaves a file out of its package, for sl_import_leave. */
+typedef enum sl_import_left {
+    /** The port does not convert the file yet: a game that asks for it cannot go on as the original did. */
+    SL_IMPORT_LEFT_PENDING = 0,
+    /** The port has no use for the file, such as the console's executable or a file only code the port replaced
+        read: a game that asks for it is told it does not exist, as the port means. */
+    SL_IMPORT_LEFT_UNUSED = 1
+} sl_import_left;
+
+/** Longest reason sl_import_leave takes, including the terminating NUL. */
+#define SL_IMPORT_REASON_SIZE 256
+
+/** Records that the package holds no entry at `path`, and why, so a missing file is told from a file the import left
+    out: the package's provenance lists each such path with its kind and reason, sl_fs_left_out answers for it on the
+    mounted package, and a kit that opens files for the game, such as the Dolphin SDK's DVD library, names the reason
+    when the game asks for one. `path` is where the entry would be in the package, checked as sl_import_add checks an
+    entry's, and it counts as an earlier entry's path for every later add, so no entry can be both written and left
+    out. `reason` is 1 to SL_IMPORT_REASON_SIZE - 1 bytes of UTF-8 with none below 0x20. The package is the same
+    bytes in whatever order the paths were left and the entries added. SL_ERROR_INVALID_ARGUMENT for a NULL imp, a
+    path sl_import_add would refuse for an entry's, a kind that is no sl_import_left, or a bad reason;
+    SL_ERROR_OUT_OF_MEMORY when memory runs out. A failure fails the finish, as an add's does. Any thread, one call at
+    a time per import. */
+SL_API sl_result sl_import_leave(sl_import* imp, const char* path, sl_import_left kind, const char* reason);
 
 SL_EXTERN_C_END
 

@@ -998,6 +998,17 @@ disc's id and revision, `sl_import_source_count` and `sl_import_source_file` lis
 and `sl_import_source_read` find and read one, and `sl_import_verify` checks the SHA-1s of the files it expects,
 reporting each that differs, so the importer can name the files of a disc that is not the one it supports.
 
+A file of the disc that the importer does not put in the package is recorded with
+`sl_import_leave(imp, "files/stage/boss.arc", SL_IMPORT_LEFT_PENDING, "the boss stage is not converted yet")`:
+`SL_IMPORT_LEFT_PENDING` for one the port does not convert yet, `SL_IMPORT_LEFT_UNUSED` for one the port has no use
+for, each with a reason of up to 255 bytes. The path is the one the file would have in the package, and it is claimed
+as an entry's is: adding it too, or leaving it twice, fails the import. The package keeps the records,
+`sl_fs_left_out` answers from them for a path of the mount, and the SDK kit's DVD library reads them when the game
+asks for a file the package lacks. A pending file stops the program with its path and the reason, because the game
+cannot go on as it did on the console; an unused one is refused with one line in the log; a path no record names is
+warned of once. An importer that records every file of the disc it does not add leaves no miss unexplained, and a
+game that runs on without a file stops being a crash somewhere else.
+
 A file whose structures point to one another, such as a model or a motion, is converted with `sl_schema_walk`
 (`sonar/import_walk.h`). The importer gives it the file's bytes, the offsets its relocation table lists as slots, and
 the root's offset and target. The schema's targets ([Pointer targets](file-formats.md#pointer-targets)), through the
@@ -1059,8 +1070,8 @@ paths, and its disk ID in `sys/boot.bin` when the package holds one. [Files and 
 mounts and [File formats](file-formats.md) the package.
 
 `sl-package list PACKAGE [--provenance]`, `verify PACKAGE` and `extract PACKAGE DIRECTORY` inspect a package: its
-importer and ABI, each entry's hash, size and path, and with `--provenance` the disc and the ranges each entry came
-from.
+importer and ABI, each entry's hash, size and path, and with `--provenance` the disc, the paths the importer left out
+with their reasons and the ranges each entry came from.
 
 `sl-card` moves saves between a port's save store and Dolphin's memory card files: `cards`, `files`, `new`, `import`,
 `add`, `export`, `extract` and `remove`, on the store a port names with `--app` and `--org`, `--user-dir` or `--saves`.

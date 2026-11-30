@@ -99,6 +99,7 @@ class FileSystem {
     sl_result create_directory(const char* path);
     sl_result write_atomic(const char* path, const void* data, size_t size);
     sl_result list(const char* path, sl_fs_list_fn fn, void* user);
+    sl_result left_out(const char* path, sl_fs_left_info* info);
     sl_result read_async(const sl_read_desc* desc, sl_read_request* out);
     sl_result read_poll(sl_read_request read, sl_read_result* result);
     sl_result read_release(sl_read_request read);

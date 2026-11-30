@@ -275,11 +275,11 @@ TEST_CASE("kit ninja: a morph draws each node's records at the keys' weights as 
 
         d.morph_weights = nullptr;
         d.morph_weight_count = 0;
-        const Frame none(draw.get(), cb.model, d);
+        const Frame unweighted(draw.get(), cb.model, d);
         sl_ninja_chunk_desc db = chunk_desc(cb.model, matrices, &rgba.entry);
         db.view = &view;
         const Frame as_compiled(draw.get(), cb.model, db);
-        check_alike(none, as_compiled, 0.0f);
+        check_alike(unweighted, as_compiled, 0.0f);
     }
 }
 

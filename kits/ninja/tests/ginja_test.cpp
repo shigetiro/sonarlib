@@ -1181,15 +1181,15 @@ TEST_CASE("kit ninja: a Ginja model's textures are those its records' texture pa
                                             {unlit(im), plain_triangle(im)}});
     const uint32_t bare = ginja_model(im, {{unlit(im), plain_triangle(im)}});
     Compiled c(b.src(), model, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
-    Compiled none(b.src(), bare, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled untextured(b.src(), bare, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
     REQUIRE_EQ(c.result, SL_OK);
-    REQUIRE_EQ(none.result, SL_OK);
+    REQUIRE_EQ(untextured.result, SL_OK);
     const uint32_t* textures = nullptr;
     REQUIRE_EQ(sl_ninja_model_textures(c.model, &textures), 3u);
     CHECK_EQ(textures[0], 0u);
     CHECK_EQ(textures[1], 5u);
     CHECK_EQ(textures[2], 9u);
-    CHECK_EQ(sl_ninja_model_textures(none.model, &textures), 0u);
+    CHECK_EQ(sl_ninja_model_textures(untextured.model, &textures), 0u);
     CHECK(textures == nullptr);
 }
 

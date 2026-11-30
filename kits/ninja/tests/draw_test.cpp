@@ -1011,10 +1011,10 @@ TEST_CASE("kit ninja: a draw's class and flags reach each of its draws, and a de
     vd.camera.projection = sonar::Mat44{};
     vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
     const sl_view view = sl_frame_view(frame, &vd);
-    const uint32_t none = 0;
+    const uint32_t no_nodes = 0;
     sl_ninja_chunk_desc old = chunk_desc(c.model, matrices);
     old.struct_size = offsetof(sl_ninja_chunk_desc, drawn_nodes);
-    old.drawn_nodes = &none;
+    old.drawn_nodes = &no_nodes;
     old.cls = SL_DRAW_CLASS_HUD; // past the size: unread
     sl_ninja_chunk_result out{};
     out.struct_size = offsetof(sl_ninja_chunk_result, hidden_sections);

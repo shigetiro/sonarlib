@@ -215,9 +215,10 @@ typedef enum sl_bloom {
     SL_BLOOM_STRONG = 2, /* bloom_strong's */
     SL_BLOOM_FAINT = 3   /* bloom_faint's, the least */
 } sl_bloom;
-/* Bloom: the bright parts of the scene, each pixel weighted by smoothstep(threshold - knee, threshold + knee) of
-   its largest channel, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer
-   side, and added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
+/* Bloom: what the scene's pixels have over the threshold (sl_effects_tuning, device.h), a pixel whose largest
+   channel is e over it giving its color's share e * e / (e + knee) of that channel and one at the threshold or under
+   it nothing, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer side, and
+   added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
 SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
 /* Ambient occlusion, on or off: ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) from the main
    depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene

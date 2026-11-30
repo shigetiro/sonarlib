@@ -220,7 +220,8 @@ the chain the bound window's settings give.
 | `sonar.video.added_lights` | Added lights | on, off | off | moderate |
 | `sonar.video.shadows` | Shadows | `off`, `low`, `medium`, `high` | `off` | heavy |
 
-- `sonar.video.bloom` makes the scene's bright parts glow into what is around them, by that strength.
+- `sonar.video.bloom` makes the scene's brightest parts, those near white, glow into what is around them, by that
+  strength. The rest of the picture keeps its brightness.
 - `sonar.video.ambient_occlusion` darkens the scene's corners and creases and the ground under things, where less
   light would reach.
 - `sonar.video.pixel_lighting` lights each pixel by the game's own lights, where the console lights each vertex and

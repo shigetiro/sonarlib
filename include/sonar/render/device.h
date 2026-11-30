@@ -208,14 +208,18 @@ SL_API uint32_t sl_render_get_features(void);
 /** A port's tuning of the effects for its game: each field 0 for its default. */
 typedef struct sl_effects_tuning {
     uint32_t struct_size SL_SIZE_INIT(sl_effects_tuning); /**< in C: SL_SIZE(sl_effects_tuning) */
-    float bloom_threshold;    /**< the largest channel at the middle of the bright pass's ramp; 0.6; 0 to 1 */
-    float bloom_knee;         /**< half the ramp's width; 0.2; 0 to 1 */
-    float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 0.6; 0 to 8 */
-    float bloom_strong;       /**< strong's; 1.5; 0 to 8 */
+    /** Bloom's threshold: a pixel glows by what its largest channel has over this, and one at it or under it not at
+        all; 0.8; 0 to 1. */
+    float bloom_threshold;
+    /** How softly the glow starts over the threshold: a pixel `e` over it gives `e * e / (e + knee)`, nearly
+        `e - knee` far over it; 0.1; 0 to 1. */
+    float bloom_knee;
+    float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
+    float bloom_strong;       /**< strong's; 4; 0 to 8 */
     float occlusion_radius;   /**< the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
     float occlusion_strength; /**< 1; 0 to 4 */
     float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
-    float bloom_faint;        /**< faint's, the least; 0.3; 0 to 8 */
+    float bloom_faint;        /**< faint's, the least; 1; 0 to 8 */
 } sl_effects_tuning;
 /** Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
     follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field

@@ -357,6 +357,13 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- Bloom takes only what a pixel has over its threshold. A pixel whose largest channel is `e` over
+  `sl_effects_tuning.bloom_threshold` gives `e * e / (e + bloom_knee)` of its light, and one at the threshold or under
+  it gives nothing; before, a pixel over the threshold gave its whole color, so a strong bloom washed a light floor
+  or wall out to white. The defaults are now a threshold of 0.8 and a knee of 0.1 (they were 0.6 and 0.2, the middle
+  and half the width of a ramp). White now gives 2/15 of its light where it gave all of it, so the default strengths
+  are higher: faint 1, subtle 2 and strong 4 (they were 0.3, 0.6 and 1.5). A port that set any of these fields should
+  choose its values again.
 - An input recording is written as the game runs, and one without its end replays. A recording's `write` receives
   the bytes at the start and as each tick and each retrace begins, and a boundary's settings at the boundary; before,
   it received them 4096 bytes at a time and the last of them at the end, so a program that crashed, hung or was

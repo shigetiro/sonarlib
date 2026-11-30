@@ -7452,6 +7452,41 @@ TEST_CASE("gpu render: the game's 2D after the effect point takes no effect") {
     CHECK_EQ(effect_stats().occlusion_presents, 1u);
 }
 
+TEST_CASE("gpu render: bloom takes only what a pixel has over the threshold") {
+    Library lib;
+    const EffectScene scene;
+    // A floor and a wall at 0.7, light but under the default threshold of 0.8, and no card: nothing glows at any
+    // strength, so bloom on draws the picture of bloom off.
+    scene.present(0.7f, false, false);
+    const std::vector<uint8_t> light = target_pixels();
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    scene.present(0.7f, false, false);
+    CHECK(target_pixels() == light);
+    // Under a threshold below that grey, it glows.
+    sl_effects_tuning low{};
+    low.bloom_threshold = 0.5f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&low), SL_OK);
+    scene.present(0.7f, false, false);
+    CHECK(every_byte(target_pixels(), light, true));
+    REQUIRE_EQ(sl_render_set_effects_tuning(nullptr), SL_OK);
+
+    // The white card is 0.2 over the threshold, so it gives 0.2 * 0.2 / (0.2 + 0.1) of white, 2/15. Strong adds 4
+    // times a blur of that: some pixels gain, and none more than 4 * 2/15 of white, 136 of 255, and a step of
+    // rounding.
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_OFF), SL_OK);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> off = target_pixels();
+    REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> on = target_pixels();
+    REQUIRE(every_byte(on, off, true));
+    int most = 0;
+    for (size_t i = 0; i < on.size(); ++i)
+        most = std::max(most, on[i] - off[i]);
+    CHECK(most <= 137);
+    CHECK_EQ(effect_stats().bloom_presents, 3u);
+}
+
 namespace {
 
 // Whether `a` and `b` hold the same pixels from (x0, y0) to (x1, y1), the far edges out.

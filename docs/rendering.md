@@ -713,12 +713,17 @@ view, the last view before that point that is not 2D and has a perspective proje
 present with no scene view draws neither (`effects_unplaced` in `sl_render_get_stats`). A port whose kit marks its 2D
 views therefore keeps the HUD out of the bloom and the occlusion.
 
+Bloom takes only what a pixel has over a threshold, 0.8 of white by default. A pixel whose largest channel is `e`
+over the threshold gives `e * e / (e + knee)` of its color's light, and a pixel at the threshold or under it gives
+nothing. So a light floor or wall stays as it was at any strength, and only lamps, sparks and other near-white parts
+glow into what is around them.
+
 `sl_render_set_effects_tuning` tunes them for the game: bloom's threshold and knee, the strength of each bloom level,
 and the occlusion's radius, strength and fade. Each field of 0 keeps its default.
 
 ```c
 sl_effects_tuning t = {SL_SIZE(sl_effects_tuning)};
-t.bloom_threshold = 0.75f;   /* only brighter parts glow */
+t.bloom_threshold = 0.9f;    /* only the parts nearest white glow */
 t.occlusion_radius = 0.03f;  /* as a share of the scene view's height */
 sl_render_set_effects_tuning(&t);
 ```

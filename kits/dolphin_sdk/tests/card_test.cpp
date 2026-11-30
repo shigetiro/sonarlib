@@ -106,9 +106,10 @@ void on_detach(int32_t chan, int32_t result) { detaches.push_back({chan, result,
 
 // Core os run deterministically with the test's thread a game thread, fs without a user mount (so user:saves cannot
 // hold cards and the glue keeps them in memory), and a disc of game GCSE, maker 8P, mounted as the glue's. With
-// `port_kit`, the test starts the card kit itself on its own memory store before CARDInit, as a port would.
+// `port_kit`, the test starts the card kit itself on its own memory store before CARDInit, as a port would; with
+// `port_store_only`, it gives the glue its own memory store through the desc and leaves the kit to CARDInit.
 struct Console {
-    explicit Console(const char* name, bool port_kit = false) : dir(scratch(name)) {
+    explicit Console(const char* name, bool port_kit = false, bool port_store_only = false) : dir(scratch(name)) {
         std::error_code ec;
         fs::remove_all(dir, ec);
         std::vector<uint8_t> boot(0x440, 0);
@@ -142,13 +143,17 @@ struct Console {
             .name = "cardtest", .host_path = root.c_str(), .flags = 0, .importer = nullptr, .importer_version = 0};
         sl_mount mounted{};
         REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
-        sl_dolphin_sdk_desc sdk{};
-        sdk.disc = "cardtest:";
-        REQUIRE_EQ(sl_dolphin_sdk_init(&sdk), SL_OK);
-        if (port_kit) {
+        if (port_kit || port_store_only) {
             sl_save_store_desc store_desc{};
             store_desc.flags = SL_SAVE_STORE_MEMORY | SL_SAVE_STORE_NO_BACKUPS;
             REQUIRE_EQ(sl_save_store_open(&store_desc, &port_store), SL_OK);
+        }
+        sl_dolphin_sdk_desc sdk{};
+        sdk.disc = "cardtest:";
+        if (port_store_only)
+            sdk.card_store = port_store;
+        REQUIRE_EQ(sl_dolphin_sdk_init(&sdk), SL_OK);
+        if (port_kit) {
             sl_memcard_desc card{};
             card.store = port_store;
             std::memcpy(card.game_code, "GCSE", 4);
@@ -576,4 +581,22 @@ TEST_CASE("the card kit started by the port") {
     CHECK_EQ(sl_memcard_get_card(0, name, sizeof name), READY);
     CHECK_EQ(std::string(name), std::string("port-card"));
     CHECK_EQ(CARDGetResultCode(0), FATAL);
+}
+
+TEST_CASE("the cards in the store the port gives the desc") {
+    Console console("store", false, true);
+    CARDInit(); // starts the card kit, with the disc's codes, on the port's store
+    console.mount(0);
+    sl_dolphin_sdk_card_file_info file{};
+    CHECK_EQ(CARDCreate(0, "kept", BLOCK, &file), READY);
+    sl_save save{};
+    REQUIRE_EQ(sl_save_load(console.port_store, "card-a-f000", &save, nullptr), SL_OK); // in the port's store
+    sl_save_release(save);
+
+    // The glue's shutdown stops its card kit and leaves the store open: the file is still read from it.
+    sl_dolphin_sdk_shutdown();
+    char name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1];
+    CHECK_EQ(sl_memcard_get_card(0, name, sizeof name), SL_MEMCARD_NO_CARD);
+    REQUIRE_EQ(sl_save_load(console.port_store, "card-a-f000", &save, nullptr), SL_OK);
+    sl_save_release(save);
 }

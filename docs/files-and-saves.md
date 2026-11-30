@@ -359,8 +359,11 @@ callbacks, and keeps each card file in the save store. It does not emulate the c
 
 - `CARDInit` starts the card kit with the game and maker codes of the disc's disk ID, on the store at `user:saves`.
   When that store cannot be opened, the cards are kept in memory only and are lost at exit, with a warning in the log.
-- A port that needs its own store or views starts the card kit with `sl_memcard_init` itself before the game's
-  `CARDInit`, which then uses it as it is.
+- A port that keeps the cards in a store of its own gives it as `sl_dolphin_sdk_desc.card_store`: a memory store for
+  a test, or the one a replay seeded with its recording's saves (`sl_input_replay_import_saves`), so a replay never
+  reads or writes the player's. The store stays the port's to close.
+- A port that needs its own views starts the card kit with `sl_memcard_init` itself before the game's `CARDInit`,
+  which then uses it as it is.
 - Every change reaches the store before the call returns, written atomically, so a crash leaves each file as it was
   before or after the change.
 - The store's backups of a card file are the game's earlier saves, whole. The game's writes to one file that come less

@@ -12,10 +12,13 @@
 
    The SDK's own init functions start the kits they stand on: OSInit creates main memory, VIInit starts the video
    kit, PADInit the pad kit and CARDInit the card kit. sl_dolphin_sdk_shutdown stops what they started. A port sets
-   the pad kit up through the desc, not with its own sl_pad_init, which PADInit's would replace. */
+   the pad kit up through the desc, not with its own sl_pad_init, which PADInit's would replace, and gives CARDInit
+   the save store of its cards through the desc too (card_store), when the player's default one is not the run's:
+   a test's, or a replay's, which must never touch the player's saves. */
 #ifndef SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
 #define SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
 
+#include <sonar/save.h>
 #include <sonar/sonar.h>
 
 SL_EXTERN_C_BEGIN
@@ -29,6 +32,10 @@ typedef struct sl_dolphin_sdk_desc {
     const char* disc;      /**< the disc's mount, a package or a directory, such as "game:"; NULL: "game:" */
     uint32_t tv_format;    /**< the SDK's VI_NTSC to VI_EURGB60 (SL_VI_TV_*) */
     int32_t pad_tick_view; /**< PADInit's pad kit: nonzero reads SL_INPUT_VIEW_TICK, 0 SL_INPUT_VIEW_RETRACE */
+    /** The save store CARDInit's card kit keeps the cards in, which stays the port's to close, after
+        sl_dolphin_sdk_shutdown. Id 0: CARDInit opens the default store, user:saves, or one in memory when that cannot
+        be opened, and the shutdown closes it. */
+    sl_save_store card_store;
 } sl_dolphin_sdk_desc;
 
 /** A DSP microcode a kit runs on the host for the middleware that drove it. The glue's DSP library hands it the tasks

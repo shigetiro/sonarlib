@@ -9,6 +9,8 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `card_store`, appended to `sl_dolphin_sdk_desc`: the save store `CARDInit`'s card kit keeps the cards in, for a
+  port whose run is not on the player's saves, as a test's or a replay's. Zero opens `user:saves` as before.
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a
   path of the disc that it leaves out of the package, as not converted yet (`SL_IMPORT_LEFT_PENDING`), as of no use
   to the port (`SL_IMPORT_LEFT_UNUSED`) or as not converted yet and asked for by the game ahead of its use

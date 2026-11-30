@@ -123,8 +123,8 @@
     {
       "name": "shared",
       "configurePreset": "shared",
-      "targets": ["sonar_shared", "sonar_shared_kit_dolphin_sdk", "sonar_shared_kit_musyx", "sl-schema",
-                  "sl-seam-audit", "sl-disc", "sl-card", "sl-package", "sonar_example_first",
+      "targets": ["sonar_shared", "sonar_shared_kit_dolphin_sdk", "sonar_shared_kit_musyx",
+                  "sonar_shared_kit_avetcp", "sonar_legacy_runtime", "sl-schema", "sl-seam-audit", "sl-disc", "sl-card", "sl-package", "sonar_example_first",
                   "sonar_example_game_thread", "sonar_example_saves"]
     },
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},

@@ -593,6 +593,7 @@ namespace {
 struct Spin {
     std::atomic<bool> running{false};
     std::atomic<bool> stop{false};
+    std::atomic<uint64_t> turns{0};
     bool handoffs = false; // reaches a handoff point on each turn
 };
 
@@ -602,6 +603,7 @@ void* spin(void* arg) {
     while (!s->stop.load()) {
         if (s->handoffs)
             (void)sl_os_get_ticks();
+        s->turns.fetch_add(1);
     }
     return nullptr;
 }
@@ -611,7 +613,8 @@ void count_holds(void* user, const sl_log_record* record) {
         ++*static_cast<int*>(user);
 }
 
-// The two retraces' checks around a hold, from the thread that drives retraces.
+// The two retraces' checks around a hold, from the thread that drives retraces. Between two checks the spinner has
+// made a whole turn, however long the host kept it off a core: a check is about what the thread did, not when.
 int holds_reported(bool handoffs) {
     int reports = 0;
     sl_log_sink sink{};
@@ -625,7 +628,10 @@ int holds_reported(bool handoffs) {
         std::this_thread::yield();
     for (int retrace = 0; retrace < 4; ++retrace) {
         sonar::os::check_token_hold();
+        const uint64_t turns = s.turns.load();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        while (s.turns.load() < turns + 2)
+            std::this_thread::yield();
     }
     s.stop.store(true);
     finish(t);

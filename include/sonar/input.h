@@ -62,7 +62,13 @@
    since the boundary before. A replay publishes the same partitions and gives the settings back at the same
    boundaries, whatever the devices and deadlines then. A port seeds a memory store with the recorded saves
    (sl_input_replay_import_saves), so a replay saves where the record run saved without reading or changing the
-   player's. The format is SLIR version 2; `sl-replay show` prints a recording. */
+   player's. The format is SLIR version 2; `sl-replay show` prints a recording.
+
+   A recording cut short. The bytes of each tick and each retrace go to the recording's write as it begins, and a
+   boundary's settings at the boundary, so a program that stops without ending its recording (a crash, a kill, a
+   hang) has written the recording up to the partition the game was in, when its write keeps nothing back. Such a
+   recording is valid without its end: it replays up to its last whole record, which brings a game that reads the
+   same input back to where it stopped. sl_input_replay_info.complete tells the two apart. */
 #ifndef SONAR_INPUT_H
 #define SONAR_INPUT_H
 
@@ -603,7 +609,8 @@ SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command)
 typedef struct sl_input_record_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_input_record_desc); /**< in C: SL_SIZE(sl_input_record_desc) */
     /** Receives the recording's bytes in order; returns nonzero on success. Called on the game side, and from the
-        runtime's tick boundary, which holds input's lock: it must not call input. Required. */
+        runtime's tick boundary, which holds input's lock: it must not call input. Called at the start, and once or
+        more for each tick and each retrace as it begins. Required. */
     int (*write)(void* user, const void* data, size_t size);
     void* user; /**< passed to write as its first argument */
     /** The port's own bytes for the start block, copied at the start: what the port needs to start a replay as
@@ -642,7 +649,7 @@ SL_API sl_input_record_state sl_input_record_get_state(void);
 /** Most bytes of a build id, the size of sl_input_replay_info.build_id. */
 #define SL_INPUT_REPLAY_BUILD_ID_SIZE 32
 
-/** What a recording says about its start, from its bytes alone. */
+/** What a recording says about its start and its length, from its bytes alone. */
 typedef struct sl_input_replay_info {
     uint32_t struct_size SL_SIZE_INIT(sl_input_replay_info); /**< in C: SL_SIZE(sl_input_replay_info) */
     uint32_t version;                                        /**< the recording format's version */
@@ -663,12 +670,16 @@ typedef struct sl_input_replay_info {
     size_t port_data_size;   /**< port_data's size in bytes; 0 without */
     int32_t has_saves;       /**< the recording carries a save store's saves, perhaps none */
     uint32_t save_count;     /**< 0 without */
+    /** Nonzero when its run ended it (sl_input_record_stop); 0 for a recording cut short, which holds what was
+        written before its program stopped (A recording cut short, above). */
+    int32_t complete;
+    uint64_t tick_count; /**< the ticks it holds: a replay ends at the tick begun after that many */
 } sl_input_replay_info;
 
 /** Reads a recording's header and start block into *out, for a port to start a replay as the record run started:
-    os at the recorded calendar, and the port's own data. SL_ERROR_INVALID_ARGUMENT for a NULL out or bytes that are
-    not a recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't read; *out is zeroed on either. Its
-    records are checked by sl_input_replay_start. Any thread, with or without sl_input_init. */
+    os at the recorded calendar, and the port's own data; and checks and counts its records. SL_ERROR_INVALID_ARGUMENT
+    for a NULL out or bytes that are not a valid recording's, SL_ERROR_UNSUPPORTED for a version this library doesn't
+    read; *out is zeroed on either. Any thread, with or without sl_input_init. */
 SL_API sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_replay_info* out);
 
 /** Writes each save a recording carries into `store` with sl_save_import, in the recorded order, so a replay's
@@ -681,7 +692,8 @@ SL_API sl_result sl_input_replay_import_saves(const void* data, size_t size, sl_
 
 /** Replays a recording: from now on, each tick and each retrace begun publishes the next recorded partition of
     its kind, whatever the deadline, and live input waits behind it. The data must stay valid until the replay
-    ends. Ends by itself at the first tick begun after the last recorded tick, which reads live input again.
+    ends. Ends by itself at the first tick begun after the last recorded tick, which reads live input again. A
+    recording cut short replays to its last whole record, and the start logs a warning that says so.
 
     Settings. The recorded settings go to the settings store's replay layer (settings.h): those of the start at
     once before the runtime starts, else at the next tick boundary, and each tick's at its boundary, before

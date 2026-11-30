@@ -31,6 +31,8 @@ bool build(const std::string& script, Recording& out, Refusal& refusal);
 
 // A recording's bytes as text, a line each:
 //     version <v>, ports <count>, ticks <count> retraces <count> events <count>
+//     cut short: the run that wrote it did not end it    (only for a recording without its END, shown to its last
+//         whole record)
 //     the start block's chunks: program ..., packages <count> then package ... a package, calendar ...,
 //         sets <count> then set <key>=<value> a pair, port-data <size> <hex>
 //     then, in record order:

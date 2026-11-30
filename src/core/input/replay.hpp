@@ -43,8 +43,8 @@
 //     SAVE      varint count, then each save of the store the recording started with (sl_input_record_desc.saves),
 //               in sl_save_list's order: string name (1 to SL_SAVE_NAME_MAX_LEN bytes), then varint length and the
 //               save's container bytes, as sl_save_export gives them. No SAVE chunk means no store.
-//   records, until END
-//     0x00                       END: the last byte of the recording
+//   records, until END or the bytes' end
+//     0x00                       END: the last byte of a recording its run ended
 //     0x01 varint delta          TICK: a tick was published once the tick view had applied (the previous TICK's
 //                                count, 0 at first) + delta events. A tick's count is at least the previous one's.
 //     0x02 varint delta          RETRACE: the same for a retrace and the retrace view.
@@ -62,6 +62,13 @@
 //   byte are 0, and so is bit 3 of an AXIS. A marker's count never exceeds the events before it. Anything else
 //   makes the recording invalid. Version 1 is version 2 without the start block and SETTINGS.
 //
+// Cut short. The writer hands its bytes over at the start, once the lead's events are in, and after each TICK,
+// RETRACE and SETTINGS record, so what a program that stops without ending its recording has written (a crash, a
+// kill, a hang) is the recording up to the partition the game was in. Such a recording has no END: its bytes run
+// out after a whole record or, where a write was cut, within one. It is valid from its header to its last whole
+// record when the lead's events are among them, and replays as one that ended there; bytes that are no record
+// before the bytes' end make it invalid as in any recording.
+//
 // Replay. The tick view's cursor starts at event 0, the retrace view's at event lead, both views at the header's
 // states. Each begin_tick reads the next TICK: the retrace view first catches up to its count if behind (as the
 // live retrace view never falls behind the tick view), then the tick view applies events up to the count and
@@ -70,7 +77,7 @@
 // SETTINGS (boundary_settings); the input module gives them, and SETS at the start, to the settings store's
 // replay layer.
 //
-// Game side only. Never allocates after Writer::init; reading never allocates.
+// Game side only. Never allocates after RecordWriter::init; reading never allocates.
 #pragma once
 
 #include "input/stream.hpp"
@@ -204,9 +211,24 @@ struct Record {
 };
 
 // Reads the record at `pos` of a recording read_head read, moving pos past it. False for bytes that are no record
-// of the head's version and port count. It checks each record alone, not what the player checks across them: use
-// Player::start for those. Any thread.
+// of the head's version and port count, and at the end of a recording cut short. It checks each record alone, not
+// what holds across them: check_records does both. Any thread.
 bool next_record(std::span<const uint8_t> bytes, size_t& pos, const RecordHead& head, Record& out);
+
+// A recording's records, as check_records counts them.
+struct RecordCounts {
+    uint64_t ticks = 0;
+    uint64_t retraces = 0;
+    uint64_t events = 0;
+    size_t end = 0;        // the offset past the last whole record, END included
+    bool complete = false; // it ends with END; false for one cut short
+};
+
+// Checks every record of a recording read_head read and what holds across them (the format, above), and counts
+// them. SL_ERROR_INVALID_ARGUMENT for bytes that are no record, a marker past the events before it, two SETTINGS in
+// one tick, bytes after END, or a lead past the events. A recording whose bytes run out before END is one cut
+// short, and is checked to its last whole record. Any thread.
+sl_result check_records(std::span<const uint8_t> bytes, const RecordHead& head, RecordCounts& out);
 
 class RecordWriter {
   public:
@@ -221,14 +243,18 @@ class RecordWriter {
     [[nodiscard]] bool init();
 
     // Starts a recording with its header and start block: `start_block` is the block's bytes from its chunk
-    // count on (ByteWriter), and empty means no chunks. The lead events follow through event().
+    // count on (ByteWriter), and empty means no chunks. The lead events follow through event(), then flush().
     void start(const sl_input_record_desc& desc, uint32_t port_count, const View& tick, const View& retrace,
                uint64_t lead, std::span<const uint8_t> start_block = {});
     void event(const Event& e);
-    // A partition's marker, with its view's event count since the start.
+    // A partition's marker, with its view's event count since the start. Flushes.
     void marker(RecordTag tag, uint64_t count);
     // A SETTINGS record of `count` pairs, `pairs` holding their bytes (ByteWriter::string, key then value).
+    // Flushes.
     void settings(uint64_t count, std::span<const uint8_t> pairs);
+    // Hands the bytes not yet written to the desc's write: after the lead's events, a marker or a SETTINGS
+    // record, what has been written is a recording cut short there (the format, above).
+    void flush();
     // Writes END and flushes. False when any write failed.
     bool finish();
     // Fails the recording, as a failed write does, for bytes its caller could not make.
@@ -242,7 +268,6 @@ class RecordWriter {
     void put_varint(uint64_t v);
     void put_zigzag(int32_t v);
     void put_port(const PortState& s);
-    void flush();
 
     uint8_t* buffer_ = nullptr;
     size_t used_ = 0;
@@ -255,13 +280,16 @@ class RecordWriter {
 
 class Player {
   public:
-    // Checks the whole recording and starts at its header. SL_ERROR_INVALID_ARGUMENT for data that is not a valid
-    // recording, SL_ERROR_UNSUPPORTED for another version or port count.
+    // Checks the whole recording (check_records) and starts at its header. SL_ERROR_INVALID_ARGUMENT for data that
+    // is not a valid recording, SL_ERROR_UNSUPPORTED for another version or port count. One cut short plays to its
+    // last whole record.
     sl_result start(const void* data, size_t size, uint32_t port_count);
     void stop() { active_ = false; }
     bool active() const { return active_; }
     // The recording's start block, valid while its bytes are.
     const RecordStart& start_block() const { return start_; }
+    // What the last started recording holds: its ticks, and whether it ends with END.
+    const RecordCounts& counts() const { return counts_; }
 
     // Publishes the next recorded tick. False, ending the replay, when none is left.
     bool tick();
@@ -291,7 +319,7 @@ class Player {
     bool settings_from(size_t pos, PairFn fn, void* user) const;
 
     const uint8_t* data_ = nullptr;
-    size_t size_ = 0;
+    size_t size_ = 0; // to the last whole record
     uint32_t port_count_ = 0;
     EventCursor tick_events_;
     EventCursor retrace_events_;
@@ -302,6 +330,7 @@ class Player {
     size_t settings_seen_ = 0; // tick_markers_.pos when boundary_settings last handed over a tick's record
     bool lead_settings_done_ = false;
     RecordStart start_;
+    RecordCounts counts_;
     bool active_ = false;
 };
 

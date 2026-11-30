@@ -569,6 +569,7 @@ sl_result Input::record_start(const sl_input_record_desc* desc, std::span<const 
     recorder_.start(*desc, port_count_, tick_view_, retrace_view_, lead, start_block);
     for (uint64_t i = 0; i < lead; ++i)
         recorder_.event(staging_[static_cast<size_t>(i)]);
+    recorder_.flush(); // from here on what is written is a recording, cut short until its END
     record_status_.store(record_running, std::memory_order_release);
     return SL_OK;
 }

@@ -349,9 +349,21 @@ change is listed with what callers have to do.
   handed where the position matrix is the view's. A line of a width (GXSetLineWidth's sixths of a pixel) is drawn as
   quads that wide, each segment widened across its longer axis on the screen and cut at the near plane. It closes the
   screen's open run first, so the frame keeps the draws' order.
+- `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
+  it holds. An info of the size before them is written as before.
 
 ### Changed
 
+- An input recording is written as the game runs, and one without its end replays. A recording's `write` receives
+  the bytes at the start and as each tick and each retrace begins, and a boundary's settings at the boundary; before,
+  it received them 4096 bytes at a time and the last of them at the end, so a program that crashed, hung or was
+  killed left a recording without the partitions that led there. `sl_input_replay_start`,
+  `sl_input_replay_read_info` and `sl-replay show` now take a recording whose bytes run out before its `END` record
+  as one cut short: it replays to its last whole record, the start logs a warning, `complete` is 0 and the tool
+  prints a `cut short` line. Before, they refused it. `sl_input_replay_read_info` now checks the records too, and
+  returns `SL_ERROR_INVALID_ARGUMENT` for a recording whose records are not valid, which only
+  `sl_input_replay_start` did. The format and its version do not change. A port that must have a whole recording
+  checks `complete`.
 - The Dolphin SDK kit's DVD library reports each path the disc's mount does not have, once for a name and up to 256
   names a run, from `DVDOpen`, `DVDConvertPathToEntrynum` and `DVDChangeDir`: an error and the end of the program for
   a file the package's importer recorded as not converted yet (`SL_IMPORT_LEFT_PENDING`), an error and a failed open

@@ -24,15 +24,18 @@ int32_t unzigzag(uint32_t u) {
 }
 
 // Bounds-checked reading. Every read fails, changing nothing the caller keeps, past the end or on a malformed
-// varint.
+// varint. ran_out says a read failed for bytes the data does not have, as at the end of a recording cut short.
 struct Reader {
     const uint8_t* data;
     size_t size;
     size_t pos;
+    bool ran_out = false;
 
     bool u8(uint8_t& out) {
-        if (pos >= size)
+        if (pos >= size) {
+            ran_out = true;
             return false;
+        }
         out = data[pos++];
         return true;
     }
@@ -76,8 +79,10 @@ struct Reader {
         return true;
     }
     bool u64(uint64_t& out) {
-        if (size - pos < 8)
+        if (size - pos < 8) {
+            ran_out = true;
             return false;
+        }
         uint64_t v = 0;
         for (uint32_t i = 0; i < 8; ++i)
             v |= static_cast<uint64_t>(data[pos + i]) << (8 * i);
@@ -86,8 +91,10 @@ struct Reader {
         return true;
     }
     bool bytes(uint64_t count, std::span<const uint8_t>& out) {
-        if (count > size - pos)
+        if (count > size - pos) {
+            ran_out = true;
             return false;
+        }
         out = {data + pos, static_cast<size_t>(count)};
         pos += static_cast<size_t>(count);
         return true;
@@ -342,6 +349,49 @@ bool next_record(std::span<const uint8_t> bytes, size_t& pos, const RecordHead& 
     return true;
 }
 
+sl_result check_records(std::span<const uint8_t> bytes, const RecordHead& head, RecordCounts& out) {
+    out = RecordCounts{};
+    Reader r{bytes.data(), bytes.size(), head.records};
+    uint64_t tick_count = 0; // the events the tick view had applied at the last TICK
+    uint64_t retrace_count = 0;
+    bool tick_settings = false; // a SETTINGS record since the last TICK
+    for (;;) {
+        Record rec;
+        out.end = r.pos;
+        if (!read_record(r, head.port_count, head.version, rec)) {
+            if (!r.ran_out)
+                return SL_ERROR_INVALID_ARGUMENT;
+            break; // cut short, after the record before or within this one
+        }
+        if (rec.type == Record::rec_end) {
+            if (r.pos != bytes.size())
+                return SL_ERROR_INVALID_ARGUMENT;
+            out.end = r.pos;
+            out.complete = true;
+            break;
+        }
+        if (rec.type == Record::rec_event) {
+            ++out.events;
+            continue;
+        }
+        if (rec.type == Record::rec_settings) {
+            if (tick_settings)
+                return SL_ERROR_INVALID_ARGUMENT;
+            tick_settings = true;
+            continue;
+        }
+        const bool tick = rec.type == Record::rec_tick;
+        if (tick)
+            tick_settings = false;
+        uint64_t& count = tick ? tick_count : retrace_count;
+        if (rec.delta > out.events - count)
+            return SL_ERROR_INVALID_ARGUMENT;
+        count += rec.delta;
+        ++(tick ? out.ticks : out.retraces);
+    }
+    return head.lead > out.events ? SL_ERROR_INVALID_ARGUMENT : SL_OK;
+}
+
 // ---- ByteWriter -------------------------------------------------------------------------------------------------
 
 void ByteWriter::u64(uint64_t v) {
@@ -447,12 +497,14 @@ void RecordWriter::marker(RecordTag tag, uint64_t count) {
     put(tag);
     put_varint(count - last);
     last = count;
+    flush();
 }
 
 void RecordWriter::settings(uint64_t count, std::span<const uint8_t> pairs) {
     put(tag_settings);
     put_varint(count);
     put_bytes(pairs);
+    flush();
 }
 
 bool RecordWriter::finish() {
@@ -511,38 +563,10 @@ sl_result Player::start(const void* data, size_t size, uint32_t port_count) {
     RecordHead head;
     if (const sl_result result = read_head(data, size, head); result != SL_OK)
         return result;
-    Reader r{bytes, size, head.records};
-
     // Every record, before anything is published: replay never meets bad data halfway.
-    uint64_t events = 0;
-    uint64_t tick_count = 0;
-    uint64_t retrace_count = 0;
-    bool tick_settings = false; // a SETTINGS record since the last TICK
-    for (;;) {
-        Record rec;
-        if (!read_record(r, port_count, version, rec))
-            return SL_ERROR_INVALID_ARGUMENT;
-        if (rec.type == Record::rec_end)
-            break;
-        if (rec.type == Record::rec_event) {
-            ++events;
-            continue;
-        }
-        if (rec.type == Record::rec_settings) {
-            if (tick_settings)
-                return SL_ERROR_INVALID_ARGUMENT;
-            tick_settings = true;
-            continue;
-        }
-        if (rec.type == Record::rec_tick)
-            tick_settings = false;
-        uint64_t& count = rec.type == Record::rec_tick ? tick_count : retrace_count;
-        if (rec.delta > events - count)
-            return SL_ERROR_INVALID_ARGUMENT;
-        count += rec.delta;
-    }
-    if (r.pos != size || head.lead > events)
-        return SL_ERROR_INVALID_ARGUMENT;
+    RecordCounts counts;
+    if (const sl_result result = check_records({bytes, size}, head, counts); result != SL_OK)
+        return result;
 
     // The published snapshots start as the header's states, without edges.
     tick_view = head.tick;
@@ -556,7 +580,8 @@ sl_result Player::start(const void* data, size_t size, uint32_t port_count) {
     }
 
     data_ = bytes;
-    size_ = size;
+    size_ = counts.end;
+    counts_ = counts;
     port_count_ = port_count;
     version_ = version;
     records_ = head.records;
@@ -601,7 +626,7 @@ void Player::advance(EventCursor& cursor, uint64_t count, View& view) {
     while (cursor.events < count) {
         Record rec;
         if (!read_record(r, port_count_, version_, rec) || rec.type == Record::rec_end)
-            break; // start() checked every record, so this does not happen
+            break; // start() checked the count against every record, so this does not happen
         if (rec.type != Record::rec_event)
             continue;
         view.apply(rec.event);

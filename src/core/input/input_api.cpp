@@ -302,6 +302,10 @@ sl_result begin_replay(void* user, input::Player& player) {
     }
     if (start.has_program)
         warn_other_program(start);
+    if (!player.counts().complete)
+        SL_WARN(log_module,
+                "replay: the recording was cut short: the run that wrote it did not end it. It holds %llu ticks",
+                static_cast<unsigned long long>(player.counts().ticks));
     settings_replay_begin();
     if (start.has_settings)
         input::read_pairs(start.settings, start.setting_count, replay_pair, nullptr);
@@ -700,6 +704,15 @@ sl_result sl_input_replay_read_info(const void* data, size_t size, sl_input_repl
         value.has_saves = 1;
         value.save_count = static_cast<uint32_t>(start.save_count);
     }
+    input::RecordCounts counts;
+    if (const sl_result result = input::check_records({static_cast<const uint8_t*>(data), size}, head, counts);
+        result != SL_OK) {
+        value = {};
+        SL_SIZED_WRITE(sl_input_replay_info, out, value);
+        return result;
+    }
+    value.complete = counts.complete ? 1 : 0;
+    value.tick_count = counts.ticks;
     SL_SIZED_WRITE(sl_input_replay_info, out, value);
     return SL_OK;
 }

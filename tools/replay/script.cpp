@@ -576,18 +576,18 @@ bool show(const std::vector<uint8_t>& bytes, std::string& out, std::string& reas
             result == SL_ERROR_UNSUPPORTED ? "not a recording version this sl-replay reads" : "not a valid recording";
         return false;
     }
-    input::Player player; // checks what read_head leaves to it: every record and their counts
-    if (player.start(bytes.data(), bytes.size(), head.port_count) != SL_OK) {
+    input::RecordCounts counts; // what read_head leaves unchecked: every record and their counts
+    if (input::check_records(bytes, head, counts) != SL_OK) {
         reason = "not a valid recording";
         return false;
     }
-    player.stop();
+    const std::span<const uint8_t> whole(bytes.data(), counts.end); // to the last whole record of one cut short
 
     // The markers' counts first: an event's tick and retrace are the markers after it.
     std::vector<uint64_t> ticks, retraces;
     uint64_t events = 0;
     input::Record rec;
-    for (size_t pos = head.records; input::next_record(bytes, pos, head, rec) && rec.type != input::Record::rec_end;) {
+    for (size_t pos = head.records; input::next_record(whole, pos, head, rec) && rec.type != input::Record::rec_end;) {
         if (rec.type == input::Record::rec_event)
             ++events;
         else if (rec.type == input::Record::rec_tick)
@@ -599,6 +599,8 @@ bool show(const std::vector<uint8_t>& bytes, std::string& out, std::string& reas
     out += "ports " + std::to_string(head.port_count) + "\n";
     out += "ticks " + std::to_string(ticks.size()) + " retraces " + std::to_string(retraces.size()) + " events " +
            std::to_string(events) + "\n";
+    if (!counts.complete)
+        out += "cut short: the run that wrote it did not end it\n";
     show_start(head.start, out);
 
     const ProfileDesc* profiles[SL_INPUT_MAX_PORTS] = {};
@@ -606,7 +608,7 @@ bool show(const std::vector<uint8_t>& bytes, std::string& out, std::string& reas
         profiles[p] = input::find_profile(head.tick.ports[p].profile);
     uint64_t n = 0;
     size_t tick = 0; // TICKs read so far
-    for (size_t pos = head.records; input::next_record(bytes, pos, head, rec) && rec.type != input::Record::rec_end;) {
+    for (size_t pos = head.records; input::next_record(whole, pos, head, rec) && rec.type != input::Record::rec_end;) {
         if (rec.type == input::Record::rec_tick) {
             ++tick;
         } else if (rec.type == input::Record::rec_settings) {

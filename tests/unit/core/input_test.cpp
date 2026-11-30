@@ -1233,10 +1233,13 @@ TEST_CASE("a recording's bytes follow the documented format") {
     const sl_input_record_desc record = sink.desc();
     REQUIRE_EQ(rig.in.record_start(&record), SL_OK);
     CHECK_EQ(rig.in.record_start(&record), SL_ERROR_BUSY);
+    const size_t at_start = sink.bytes.size(); // the start writes the header and the start block
     const sl_input_device pad = rig.add(10);
     rig.button(pad, 20, SL_INPUT_GAMEPAD_SOUTH, true);
     rig.axis(pad, 30, SL_INPUT_GAMEPAD_LEFT_X, -32767);
+    CHECK_EQ(sink.bytes.size(), at_start);
     rig.in.begin_tick(100);
+    const size_t at_tick = sink.bytes.size(); // a tick writes its events and its marker as it begins
     REQUIRE_EQ(rig.in.record_stop(), SL_OK);
     CHECK_EQ(rig.in.record_stop(), SL_ERROR_NOT_FOUND);
 
@@ -1255,6 +1258,8 @@ TEST_CASE("a recording's bytes follow the documented format") {
     };
     REQUIRE_EQ(sink.bytes.size(), sizeof expected);
     CHECK(std::memcmp(sink.bytes.data(), expected, sizeof expected) == 0);
+    CHECK_EQ(at_start, size_t{32});
+    CHECK_EQ(at_tick, sizeof expected - 1);
 }
 
 namespace {
@@ -1287,7 +1292,9 @@ TEST_CASE("version 2's bytes") {
     rig.button(pad, 20, SL_INPUT_GAMEPAD_SOUTH, true);
     rig.in.begin_tick(100);
     Collect collect{"2"};
+    const size_t at_tick = sink.bytes.size();
     rig.in.record_boundary(&Collect::fill, &collect);
+    CHECK_EQ(sink.bytes.size(), at_tick + 8); // the boundary's SETTINGS record is written at the boundary
     rig.in.begin_tick(200);
     collect.value = "";
     rig.in.record_boundary(&Collect::fill, &collect); // nothing changed: no record
@@ -1340,6 +1347,8 @@ TEST_CASE("a recording's info") {
     REQUIRE_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
     CHECK_EQ(info.version, 2u);
     CHECK_EQ(info.port_count, 1u);
+    CHECK_EQ(info.complete, 1);
+    CHECK_EQ(info.tick_count, uint64_t{0});
     CHECK_EQ(info.has_program, 1);
     CHECK_EQ(info.library_version, 5u);
     CHECK(std::strcmp(info.app, "app") == 0);
@@ -1372,6 +1381,29 @@ TEST_CASE("a recording's info") {
     CHECK_EQ(info.has_calendar, 0);
     CHECK(info.port_data == nullptr);
     CHECK_EQ(info.port_data_size, size_t{0});
+
+    // Its ticks, and whether its run ended it: with two ticks and a retrace, whole, without its END, and cut
+    // within the last TICK, which then does not count.
+    std::vector<uint8_t> ticked = bare;
+    ticked.pop_back();
+    ticked.insert(ticked.end(), {0xC8, 1, 0x01, 1, 0x02, 1, 0x01, 0x80, 0x00, 0x00}); // the last delta: 2 bytes
+    REQUIRE_EQ(sl_input_replay_read_info(ticked.data(), ticked.size(), &info), SL_OK);
+    CHECK_EQ(info.complete, 1);
+    CHECK_EQ(info.tick_count, uint64_t{2});
+    REQUIRE_EQ(sl_input_replay_read_info(ticked.data(), ticked.size() - 1, &info), SL_OK);
+    CHECK_EQ(info.complete, 0);
+    CHECK_EQ(info.tick_count, uint64_t{2});
+    REQUIRE_EQ(sl_input_replay_read_info(ticked.data(), ticked.size() - 2, &info), SL_OK);
+    CHECK_EQ(info.complete, 0);
+    CHECK_EQ(info.tick_count, uint64_t{1});
+    // Records that are not valid are refused: a marker past the events before it, and a byte that starts none.
+    std::vector<uint8_t> marked = ticked;
+    marked[marked.size() - 8] = 2; // the first TICK's delta
+    CHECK_EQ(sl_input_replay_read_info(marked.data(), marked.size(), &info), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(info.version, 0u);
+    marked = ticked;
+    marked.back() = 0x07;
+    CHECK_EQ(sl_input_replay_read_info(marked.data(), marked.size(), &info), SL_ERROR_INVALID_ARGUMENT);
 
     // Refused: a chunk running past the bytes, a known chunk twice, a calendar with a byte past its fields,
     // another version, and no place to write.
@@ -1430,6 +1462,7 @@ TEST_CASE("replay reproduces every recorded snapshot") {
     // Record a live run from the middle of a tick (so the retrace view is ahead of the tick view).
     Sink sink;
     Snapshots live;
+    size_t written = 0; // the bytes written before the recording's end
     {
         Rig rig;
         build_script(rig.backend, end);
@@ -1441,13 +1474,17 @@ TEST_CASE("replay reproduces every recorded snapshot") {
             loop.step(now);
             now += 1000000000 / 60;
         }
+        written = sink.bytes.size();
         REQUIRE_EQ(rig.in.record_stop(), SL_OK);
     }
     REQUIRE(sink.bytes.size() > 100);
+    // Every partition was written as it began: the stop added END alone.
+    REQUIRE_EQ(sink.bytes.size(), written + 1);
 
-    // Replay it into a module whose own device does something else, at another display rate.
-    Snapshots replayed;
-    {
+    // Replay it into a module whose own device does something else, at another display rate: whole, and cut short
+    // as a run that stopped without ending it leaves it, which plays the same partitions.
+    for (const size_t size : {sink.bytes.size(), written}) {
+        Snapshots replayed;
         Rig rig;
         REQUIRE(rig.backend.add(0, 0, SL_INPUT_DEVICE_GAMEPAD));
         REQUIRE(rig.backend.button(5 * ms, 0, SL_INPUT_GAMEPAD_EAST, true));
@@ -1458,12 +1495,12 @@ TEST_CASE("replay reproduces every recorded snapshot") {
             loop.step(now);
             now += 1000000000 / 144;
         }
-        REQUIRE_EQ(rig.in.replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
+        REQUIRE_EQ(rig.in.replay_start(sink.bytes.data(), size), SL_OK);
         CHECK(rig.in.replay_active());
         Sink other;
         const sl_input_record_desc busy = other.desc();
         CHECK_EQ(rig.in.record_start(&busy), SL_ERROR_BUSY);
-        CHECK_EQ(rig.in.replay_start(sink.bytes.data(), sink.bytes.size()), SL_ERROR_BUSY);
+        CHECK_EQ(rig.in.replay_start(sink.bytes.data(), size), SL_ERROR_BUSY);
         loop.out = &replayed;
         while (rig.in.replay_active()) {
             loop.step(now);
@@ -1471,19 +1508,20 @@ TEST_CASE("replay reproduces every recorded snapshot") {
         }
         // Live input again: the device's own button.
         CHECK_EQ(rig.pad().buttons, uint16_t{SL_INPUT_GC_BUTTON_X});
-    }
 
-    // Retraces 32.. and ticks 11.. were recorded; the replay ended at the first tick past the last recorded one.
-    const size_t first_tick = 11, first_retrace = 32;
-    REQUIRE(live.ticks.size() > first_tick);
-    REQUIRE(replayed.ticks.size() >= 1);
-    const size_t tick_count = replayed.ticks.size() - 1;
-    REQUIRE_EQ(tick_count, live.ticks.size() - first_tick);
-    for (size_t i = 0; i < tick_count; ++i)
-        CHECK(same(replayed.ticks[i], live.ticks[first_tick + i]));
-    REQUIRE(replayed.retraces.size() >= live.retraces.size() - first_retrace);
-    for (size_t i = 0; i < live.retraces.size() - first_retrace; ++i)
-        CHECK(same(replayed.retraces[i], live.retraces[first_retrace + i]));
+        // Retraces 32.. and ticks 11.. were recorded; the replay ended at the first tick past the last recorded
+        // one.
+        const size_t first_tick = 11, first_retrace = 32;
+        REQUIRE(live.ticks.size() > first_tick);
+        REQUIRE(replayed.ticks.size() >= 1);
+        const size_t tick_count = replayed.ticks.size() - 1;
+        REQUIRE_EQ(tick_count, live.ticks.size() - first_tick);
+        for (size_t i = 0; i < tick_count; ++i)
+            CHECK(same(replayed.ticks[i], live.ticks[first_tick + i]));
+        REQUIRE(replayed.retraces.size() >= live.retraces.size() - first_retrace);
+        for (size_t i = 0; i < live.retraces.size() - first_retrace; ++i)
+            CHECK(same(replayed.retraces[i], live.retraces[first_retrace + i]));
+    }
 }
 
 TEST_CASE("replay refuses data that is not a valid recording") {
@@ -1500,9 +1538,29 @@ TEST_CASE("replay refuses data that is not a valid recording") {
     REQUIRE_EQ(rig.in.record_stop(), SL_OK);
     const size_t size = sink.bytes.size();
 
-    // Every proper prefix is refused.
-    for (size_t n = 0; n < size; ++n)
-        CHECK_EQ(rig.in.replay_start(sink.bytes.data(), n), SL_ERROR_INVALID_ARGUMENT);
+    // A prefix that ends within the header or the start block is refused. A longer one is a recording cut short,
+    // within a record or after one, and holds the ticks whose TICK it has whole.
+    RecordHead head;
+    REQUIRE_EQ(read_head(sink.bytes.data(), size, head), SL_OK);
+    // The records: CONNECTION (2 bytes), AXIS (4: its value takes two), RETRACE (2), TICK (2), END. A prefix's
+    // last whole record ends here, from the records' start.
+    const size_t ends[] = {0, 0, 2, 2, 2, 2, 6, 6, 8, 8, 10};
+    REQUIRE_EQ(head.records + std::size(ends), size);
+    for (size_t n = 0; n < size; ++n) {
+        const sl_result result = rig.in.replay_start(sink.bytes.data(), n);
+        CHECK_EQ(result, n < head.records ? SL_ERROR_INVALID_ARGUMENT : SL_OK);
+        if (result != SL_OK)
+            continue;
+        RecordCounts counts;
+        REQUIRE_EQ(check_records({sink.bytes.data(), n}, head, counts), SL_OK);
+        CHECK(!counts.complete);
+        CHECK_EQ(counts.ticks, uint64_t{n == size - 1 ? 1u : 0u});
+        CHECK_EQ(counts.retraces, uint64_t{n >= size - 3 ? 1u : 0u});
+        CHECK_EQ(counts.end, head.records + ends[n - head.records]);
+        rig.in.begin_tick(0);
+        CHECK_EQ(rig.in.replay_active(), n == size - 1); // its one tick, when it has it
+        rig.in.replay_stop();
+    }
     CHECK_EQ(rig.in.replay_start(nullptr, size), SL_ERROR_INVALID_ARGUMENT);
 
     Vector<uint8_t> copy;

@@ -301,11 +301,12 @@ exactly its fields, makes the recording invalid.
 
 ### Records
 
-Records follow until `END`. A byte below 0x40 is a marker or `END`; a byte from 0x40 up starts an event.
+Records follow until `END`, or until the bytes run out in a recording cut short. A byte below 0x40 is a marker or
+`END`; a byte from 0x40 up starts an event.
 
 | First byte | Then | Record |
 |---|---|---|
-| `0x00` | nothing | `END`: the last byte of the recording |
+| `0x00` | nothing | `END`: the last byte of a recording its run ended |
 | `0x01` | varint delta | `TICK`: a tick was published once the tick view had applied the previous `TICK`'s count plus delta events (0 at first) |
 | `0x02` | varint delta | `RETRACE`: the same for a retrace and the retrace view |
 | `0x03` | varint count, then count pairs of string key and string value | `SETTINGS`, version 2 only: the tick settings that changed at a tick boundary, at most one a tick |
@@ -317,6 +318,12 @@ Events are numbered from 0 in record order. The port is below the port count, bi
 are 0, and so is bit 3 of an axis event's. A marker's count never exceeds the events before it. A `SETTINGS` record
 belongs to the tick of the last `TICK` before it, or to the tick the recording started in. Anything else makes the
 recording invalid.
+
+A recording is written as its run goes: the header, the start block and the lead's events at the start, then each
+tick's and each retrace's records as it begins. A run that stops without ending its recording leaves one cut short,
+whose bytes run out before `END`, after a whole record or within one. It is valid when the lead's events are among
+its whole records, and it reads as a recording that ended after the last of them. `sl-replay show` prints a
+`cut short` line for it.
 
 ### The GameCube profile
 

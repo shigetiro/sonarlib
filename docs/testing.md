@@ -123,9 +123,9 @@ ports 1
 | `RETRACE PORT press BUTTON... HOLD` | Buttons held for `HOLD` retraces: `a`, `b`, `x`, `y`, `z`, `l`, `r`, `start`, `up`, `down`, `left`, `right` |
 | `RETRACE PORT move AXIS=VALUE... HOLD` | Axes held for `HOLD` retraces: `stick-x`, `stick-y`, `substick-x`, `substick-y` (-128 to 127), `trigger-l`, `trigger-r` (0 to 255) |
 
-`sl-replay show RECORDING` prints a recording: its start block, then each event and setting change with the tick and
-retrace it landed in. Both exit with 0 on success, 1 when a script or recording is refused or a file cannot be read or
-written, and 2 on wrong arguments.
+`sl-replay show RECORDING` prints a recording: its counts, a `cut short` line when its run did not end it, its start
+block, then each event and setting change with the tick and retrace it landed in. Both exit with 0 on success, 1 when
+a script or recording is refused or a file cannot be read or written, and 2 on wrong arguments.
 
 ### Device scripts
 

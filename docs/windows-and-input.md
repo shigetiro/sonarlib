@@ -427,6 +427,13 @@ holds:
 `sl_input_record_stop` ends it at the next tick boundary while the runtime runs, and `sl_input_record_get_state` says
 when it has ended and whether every write succeeded.
 
+The callback receives each tick's and each retrace's bytes as it begins. A program that crashes, hangs or is killed
+has therefore written the recording up to the partition the game was in, when the callback writes to the file itself
+and keeps nothing in a buffer of its own. Such a recording is cut short: it has no end record, and it is still valid.
+It replays to its last whole record, which brings a deterministic game back to where it stopped, so a port can record
+every run and play a failure again. `sl_input_replay_read_info` gives `complete` as 0 for it, and `tick_count` is the
+ticks it holds.
+
 To replay, a port reads the start block with `sl_input_replay_read_info`, starts the OS model at the recorded calendar
 and applies its own data. It seeds an empty memory save store with `sl_input_replay_import_saves`, so the replay never
 reads or changes the player's saves. Then `sl_input_replay_start` publishes the recorded partitions in place of live

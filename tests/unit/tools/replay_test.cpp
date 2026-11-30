@@ -437,6 +437,16 @@ TEST_CASE("show prints a recording worked by hand") {
                     "event 0 tick 0 retrace 0 port 0 connected gamecube\n",
              out);
 
+    // A recording cut short, here within its last event: shown to its last whole record, with a line that says so.
+    std::vector<uint8_t> cut = bytes;
+    cut.resize(cut.size() - 2);
+    out.clear();
+    REQUIRE(replay_script::show(cut, out, reason));
+    CHECK_AT(out.starts_with("version 2\nports 1\nticks 2 retraces 2 events 3\n"
+                             "cut short: the run that wrote it did not end it\nprogram library "),
+             out);
+    CHECK_AT(out.ends_with("event 2 tick 1 retrace 1 port 0 stick-x -5\n"), out);
+
     // Bytes that are no recording, a record past what the header allows, and another version.
     std::vector<uint8_t> bad = bytes;
     bad.back() = 0x07;

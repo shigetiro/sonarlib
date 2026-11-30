@@ -1185,7 +1185,11 @@ TEST_CASE("kit ninja screen: the game's 3D's arguments, what draws nothing and w
     const sl_mat34 flat{}; // no inverse
     bad = world_of(&flat, 1);
     CHECK_EQ(world(&bad, scene, &base), SL_ERROR_INVALID_ARGUMENT);
-    bad = world_of(nullptr, 1, 0, static_cast<sl_draw_class>(SL_DRAW_CLASS_HUD + 1));
+    // A class past the last, as a C caller can pass it: C++ forbids the constant cast (-Wconversion), so its bytes.
+    bad = world_of(nullptr, 1);
+    const int past_hud = SL_DRAW_CLASS_HUD + 1;
+    static_assert(sizeof bad.cls == sizeof past_hud);
+    std::memcpy(&bad.cls, &past_hud, sizeof past_hud);
     CHECK_EQ(world(&bad, scene, &base), SL_ERROR_INVALID_ARGUMENT);
     sl_ninja_screen_state s = base;
     s.blend_mode = 4;

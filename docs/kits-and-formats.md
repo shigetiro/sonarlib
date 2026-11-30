@@ -501,14 +501,22 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   with the GX format module's decoder under the vertex state they set. Display lists and vertex arrays are read
   big-endian, as GX reads them. Its counts say which records read state no record set before them, which parameters
   the console's handlers would misread, and which draw commands it left out.
-- **The Ginja draw.** `sl_ninja_draw_ginja` records a compiled Ginja model as one core instance. Each record's
-  lighting channels, TEV stages (PASSCLR or MODULATE), texture generators and their matrices, textures, blend,
-  depth and alpha test come from its parameters, the records before it, the desc's start state, list mask and
-  render flags, as `apply_ginja_material_params` and `draw_ginja_model_lists` set them. Logic ops core has no write
-  for are drawn with a blend close to them, as Dolphin draws them, and counted (`logic_blends`). The result gives the
-  cache and GX state the draw leaves. A motion walk's draw loads its normals and its environment matrix as
+- **The Ginja draw.** `sl_ninja_draw_ginja` records a compiled Ginja model as one core instance. Each record's lighting
+  channels, TEV stages (PASSCLR or MODULATE, and the game's post stages below), texture generators and their matrices,
+  textures, blend, depth and alpha test come from its parameters, the records before it, the desc's start state, list
+  mask and render flags, as `apply_ginja_material_params` and `draw_ginja_model_lists` set them. Logic ops core has no
+  write for are drawn with a blend close to them, as Dolphin draws them, and counted (`logic_blends`). The result gives
+  the cache and GX state the draw leaves. A motion walk's draw loads its normals and its environment matrix as
   `draw_ginja_motion` does and ends with `end_ginja_model_draw`'s reset; with `SL_NINJA_GINJA_QUEUED` it is drawn as
   Ginja's model queue draws a tree (`draw_ginja_model_with_motion`): each node's own matrix for both, and no reset.
+- **The game's post stages.** A game that sets Ginja's post counts (`set_ginja_channel_counts` under the render flag
+  0x80000) draws more stages and generators after each record's own, set by the game on GX before the draw, as a
+  projected shadow's decal is. With `SL_NINJA_DRAW_EXTRA_STAGES` the desc's `extra_stage_count` and
+  `extra_texgen_count` are added to every record's counts, and `stages` and `texgens` give the game's: a stage's
+  coordinates, texture map, channel and `GXSetTevOp` mode (`sl_ninja_tev_mode`: MODULATE, DECAL, BLEND, REPLACE or
+  PASSCLR) and its texture, which may be a copy target, and a generator's function, source and matrix as
+  `GXSetTexCoordGen` takes them. A stage or generator the record sets is the record's; one neither sets is GXInit's.
+  The result counts the sections drawn so (`extra_drawn`).
 - **Every node.** Both compiles leave out a hidden node's lists (`SL_NINJA_EVAL_HIDE`), as the console's walks do.
   With `SL_NINJA_COMPILE_ALL_NODES` they compile every node's, in the walk's order as if none were hidden, so that a
   draw can leave out the nodes a game hides frame by frame. A static walk still leaves out a broken-off node's
@@ -583,7 +591,8 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
 What the kit draws otherwise than the console, and counts:
 
 - A textured strip that asks for the game's own extra TEV stages (`SL_NINJA_DRAW_EXTRA_STAGES`) is drawn without
-  them (`extra_stages`).
+  them (`extra_stages`), and so is a Ginja record whose desc gives no extra counts, or whose own counts and the extra
+  ones pass 16 stages or 8 generators.
 - A section whose strips' masked flags ask for another path than the compile took, the environment flag among them,
   is drawn with the compile's path (`path_changes`).
 - A section whose texture is not in the list, or has a zero handle, is not drawn (`missing_textures`).

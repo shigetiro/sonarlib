@@ -9,6 +9,13 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `extra_stage_count`, `extra_texgen_count`, `stages`, `stage_count`, `texgens` and `texgen_count`, appended to
+  `sl_ninja_ginja_desc`, with `sl_ninja_ginja_stage`, `sl_ninja_ginja_texgen` and `sl_ninja_tev_mode`, and
+  `extra_drawn`, appended to `sl_ninja_ginja_result`: under `SL_NINJA_DRAW_EXTRA_STAGES` a Ginja draw adds the game's
+  post stages and generators (`set_ginja_channel_counts` under the render flag 0x80000) after each record's own, each
+  stage with its `GXSetTevOp` mode (MODULATE, DECAL, BLEND, REPLACE or PASSCLR) and its texture, which may be a copy
+  target. A desc or result of the size before them is read as before, its new fields zero; a draw without the flag
+  makes the same keys as before.
 - `sl_ninja_model_check_skin` and `sl_ninja_skin_check`, appended to `sonar/kit/ninja/ninja.h`: a chunk model's
   GPU vertices in one pose as core's skinning draws them from the joints a draw sets, against the console's sum of
   their cache entries' writes, both in eye space: the vertices compared, those off by more than a tolerance, and the

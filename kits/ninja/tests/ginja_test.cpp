@@ -686,6 +686,220 @@ TEST_CASE("kit ninja: Ginja's texture generators take their matrices, matrix 4 t
     }
 }
 
+TEST_CASE("kit ninja: Ginja's post stages and generators draw after a record's own, as the desc gives them") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = ginja_model(im, {{textured(im, texture0, modulate), textured_triangle(im)}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    const sl_mat34 texture_matrices[1] = {translate(0.5f, 0.25f, 1)};
+    Texture rgba;
+    sl_texture_desc td{};
+    td.width = 256;
+    td.height = 256;
+    td.format = SL_TEXTURE_RGBA8;
+    td.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copy = sl_texture_create(&td);
+    REQUIRE(copy.id != 0);
+    // A projected shadow's: stage 1 DECAL of map 1 at coordinates 1 and COLOR0A0, coordinates 1 GX_TG_MTX3x4 of
+    // GX_TG_POS through GX_TEXMTX0; and a stage 0 the record's own stage 0 stands in front of.
+    sl_ninja_ginja_stage stages[2] = {};
+    stages[0] = {0, 0xFF, 0xFF, 4, SL_NINJA_TEV_REPLACE, {}, {}};
+    stages[1] = {1, 1, 1, 4, SL_NINJA_TEV_DECAL, {}, {}};
+    stages[1].texture.texture = copy;
+    const sl_ninja_ginja_texgen texgens[1] = {{1, 0, 0, 30}};
+    const auto desc = [&](uint32_t flags, uint8_t extra_stages, uint8_t extra_texgens) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, &rgba.entry, 1);
+        d.flags = flags;
+        d.texture_matrices = texture_matrices;
+        d.texture_matrix_count = 1;
+        d.extra_stage_count = extra_stages;
+        d.extra_texgen_count = extra_texgens;
+        d.stages = stages;
+        d.stage_count = 2;
+        d.texgens = texgens;
+        d.texgen_count = 1;
+        return d;
+    };
+    {
+        GinjaFrame f(draw.get(), c.model, desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.out.extra_drawn, 1u);
+        CHECK_EQ(f.out.extra_stages, 0u);
+        const sl_capture_draw& x = f.draw(0);
+        const sl_combiner_desc& cd = x.combiner;
+        REQUIRE_EQ(cd.stage_count, 2u);
+        // The record's MODULATE of map 0 at stage 0, not the desc's REPLACE.
+        CHECK_EQ(cd.stages[0].texture, 0u);
+        CHECK_EQ(cd.stages[0].color.b, SL_CC_TEXC);
+        CHECK_EQ(cd.stages[0].color.c, SL_CC_RASC);
+        // GX_DECAL: the copy over the colour before by its alpha, the alpha before.
+        const sl_combiner_stage& s = cd.stages[1];
+        CHECK_EQ(s.texture, 1u);
+        CHECK_EQ(s.texcoord, 1u);
+        CHECK_EQ(s.channel, SL_COLOR0A0);
+        CHECK_EQ(s.color.a, SL_CC_CPREV);
+        CHECK_EQ(s.color.b, SL_CC_TEXC);
+        CHECK_EQ(s.color.c, SL_CC_TEXA);
+        CHECK_EQ(s.color.d, SL_CC_ZERO);
+        CHECK_EQ(s.alpha.a, SL_CA_ZERO);
+        CHECK_EQ(s.alpha.b, SL_CA_ZERO);
+        CHECK_EQ(s.alpha.c, SL_CA_ZERO);
+        CHECK_EQ(s.alpha.d, SL_CA_APREV);
+        REQUIRE_EQ(x.texture_count, 2u);
+        CHECK(x.textures[0].hash != 0);
+        CHECK_EQ(x.textures[1].hash, 0u);
+        CHECK_EQ(x.textures[1].width, 256u);
+        CHECK_EQ(x.textures[1].flags & SL_TEXTURE_COPY_TARGET, SL_TEXTURE_COPY_TARGET);
+        // Generator 1, as the capture applies it: TEXMTX0 of the position, x + 0.5 and y + 0.25 over z + 1.
+        for (const sl_capture_triangle* t : f.triangles(0))
+            for (uint32_t k = 0; k < 3; ++k) {
+                CHECK_NEAR(t->v[k].texcoord[1][0], t->v[k].clip[0] + 0.5f, 1e-6f);
+                CHECK_NEAR(t->v[k].texcoord[1][1], t->v[k].clip[1] + 0.25f, 1e-6f);
+            }
+    }
+    // Each GXSetTevOp mode of stage 1: color a, b, c, d and alpha a, b, c, d.
+    struct Mode {
+        uint8_t mode;
+        uint8_t color[4], alpha[4];
+    };
+    const Mode modes[] = {
+        {SL_NINJA_TEV_MODULATE,
+         {SL_CC_ZERO, SL_CC_TEXC, SL_CC_CPREV, SL_CC_ZERO},
+         {SL_CA_ZERO, SL_CA_TEXA, SL_CA_APREV, SL_CA_ZERO}},
+        {SL_NINJA_TEV_BLEND,
+         {SL_CC_CPREV, SL_CC_ONE, SL_CC_TEXC, SL_CC_ZERO},
+         {SL_CA_ZERO, SL_CA_TEXA, SL_CA_APREV, SL_CA_ZERO}},
+        {SL_NINJA_TEV_REPLACE,
+         {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC},
+         {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA}},
+        {SL_NINJA_TEV_PASSCLR,
+         {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_CPREV},
+         {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_APREV}},
+    };
+    for (const Mode& md : modes) {
+        stages[1].mode = md.mode;
+        GinjaFrame f(draw.get(), c.model, desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_combiner_stage& s = f.draw(0).combiner.stages[1];
+        CHECK_EQ(s.color.a, md.color[0]);
+        CHECK_EQ(s.color.b, md.color[1]);
+        CHECK_EQ(s.color.c, md.color[2]);
+        CHECK_EQ(s.color.d, md.color[3]);
+        CHECK_EQ(s.alpha.a, md.alpha[0]);
+        CHECK_EQ(s.alpha.b, md.alpha[1]);
+        CHECK_EQ(s.alpha.c, md.alpha[2]);
+        CHECK_EQ(s.alpha.d, md.alpha[3]);
+        // PASSCLR samples nothing: the copy is not bound.
+        CHECK_EQ(f.draw(0).texture_count, md.mode == SL_NINJA_TEV_PASSCLR ? 1u : 2u);
+    }
+    stages[1].mode = SL_NINJA_TEV_DECAL;
+    // Without the flag, without counts, and past 8 generators: the record's own counts, and those last two counted.
+    struct Row {
+        uint32_t flags;
+        uint8_t extra_stages, extra_texgens;
+        uint32_t extra_stages_out;
+    };
+    const Row rows[] = {{0, 1, 1, 0}, {SL_NINJA_DRAW_EXTRA_STAGES, 0, 0, 1}, {SL_NINJA_DRAW_EXTRA_STAGES, 1, 8, 1}};
+    for (const Row& r : rows) {
+        GinjaFrame f(draw.get(), c.model, desc(r.flags, r.extra_stages, r.extra_texgens));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.draw(0).combiner.stage_count, 1u);
+        CHECK_EQ(f.draw(0).texture_count, 1u);
+        for (const sl_capture_triangle* t : f.triangles(0)) // no generator 1: coordinates 1 read 0
+            for (uint32_t k = 0; k < 3; ++k) {
+                CHECK_EQ(t->v[k].texcoord[1][0], 0.0f);
+                CHECK_EQ(t->v[k].texcoord[1][1], 0.0f);
+            }
+        CHECK_EQ(f.out.extra_drawn, 0u);
+        CHECK_EQ(f.out.extra_stages, r.extra_stages_out);
+    }
+    {
+        // A map no parameter and no given stage holds a texture for: not drawn.
+        stages[1].texture.texture = sl_texture{};
+        GinjaFrame f(draw.get(), c.model, desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1));
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.draws(), 0u);
+        CHECK_EQ(f.out.missing_textures, 1u);
+        stages[1].texture.texture = copy;
+    }
+    // What GX would misread: refused.
+    const auto refused = [&](sl_ninja_ginja_desc d) {
+        GinjaFrame f(draw.get(), c.model, d);
+        CHECK_EQ(f.result, SL_ERROR_INVALID_ARGUMENT);
+    };
+    sl_ninja_ginja_desc d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 16, 1); // 16 extra stages
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 9); // 9 extra generators
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1);
+    d.stages = nullptr;
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1);
+    d.texgens = nullptr;
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1);
+    d.stage_count = 17;
+    refused(d);
+    const sl_ninja_ginja_stage stage1 = stages[1];
+    const sl_ninja_ginja_stage bad_stages[] = {
+        {16, 1, 1, 4, SL_NINJA_TEV_DECAL, {}, {}},
+        {1, 8, 1, 4, SL_NINJA_TEV_DECAL, {}, {}},
+        {1, 1, 8, 4, SL_NINJA_TEV_DECAL, {}, {}},
+        {1, 1, 1, 9, SL_NINJA_TEV_DECAL, {}, {}},
+        {1, 1, 1, 4, 5, {}, {}},
+        stage1, // a stage given twice
+    };
+    for (const sl_ninja_ginja_stage& bs : bad_stages) {
+        stages[0] = bs;
+        refused(desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1));
+    }
+    stages[0] = {0, 0xFF, 0xFF, 4, SL_NINJA_TEV_REPLACE, {}, {}};
+    const sl_ninja_ginja_texgen bad_texgens[][2] = {
+        {{1, 0, 0, 31}, {}},            // no matrix
+        {{1, 0, 0, 63}, {}},            // past GX_IDENTITY
+        {{8, 0, 0, 30}, {}},            // no coordinate
+        {{1, 0, 21, 30}, {}},           // no source
+        {{1, 11, 0, 30}, {}},           // no function
+        {{1, 2, 13, 30}, {}},           // an emboss of a later coordinate
+        {{1, 0, 0, 30}, {1, 0, 0, 60}}, // a coordinate given twice
+    };
+    for (const auto& bt : bad_texgens) {
+        d = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1);
+        d.texgens = bt;
+        d.texgen_count = bt[1].matrix ? 2 : 1;
+        refused(d);
+    }
+    {
+        // A desc of the size before extra_stage_count and a result before extra_drawn: no extras, nothing written past.
+        sl_ninja_ginja_desc old = desc(SL_NINJA_DRAW_EXTRA_STAGES, 1, 1);
+        old.struct_size = offsetof(sl_ninja_ginja_desc, extra_stage_count);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame);
+        sl_view_desc vd{};
+        vd.camera.view = identity;
+        vd.camera.projection = sonar::Mat44{};
+        vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+        const sl_view view = sl_frame_view(frame, &vd);
+        sl_ninja_ginja_result out{};
+        out.struct_size = offsetof(sl_ninja_ginja_result, extra_drawn);
+        out.extra_drawn = 55;
+        CHECK_EQ(sl_ninja_draw_ginja(draw.get(), frame, view, c.model, &old, &out), SL_OK);
+        CHECK_EQ(out.sections, 1u);
+        CHECK_EQ(out.extra_stages, 1u);
+        CHECK_EQ(out.extra_drawn, 55u);
+        CHECK_EQ(sl_frame_submit(frame), SL_OK);
+        sl_capture_destroy(sl_capture_take());
+    }
+    sl_texture_release(copy);
+}
+
 TEST_CASE("kit ninja: a Ginja motion walk's normals take the inverse transpose of each node's matrix") {
     Library lib;
     Draw draw;

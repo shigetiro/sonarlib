@@ -520,7 +520,8 @@ SL_API void sl_ninja_draw_advance(sl_ninja_draw* draw);
 /** Ginja's draw only: every blend parameter reads as blend_override (set_color_blend_mode's word), and an
     SL_NINJA_DRAW_ALPHA draw's secondary records set their depth and alpha test from the material color. */
 #define SL_NINJA_DRAW_BLEND_OVERRIDE 0x8000u
-/** The game adds TEV stages and texture generators to textured strips: the kit draws them without, and counts them. */
+/** The game adds TEV stages and texture generators to textured strips: the kit draws them without, and counts them;
+    Ginja's draw adds those sl_ninja_ginja_desc gives. */
 #define SL_NINJA_DRAW_EXTRA_STAGES 0x80000u
 /** The environment matrix is the draw's own: s = 0.5 - x / 2 and t = 0.5 - y / 2 of the normal in eye space. Without
     it, sl_ninja_chunk_desc.environment. */
@@ -716,6 +717,41 @@ typedef struct sl_ninja_ginja_state {
     blend word and generator count of 0, as Ginja's cache starts. NULL is ignored. */
 SL_API void sl_ninja_ginja_state_default(sl_ninja_ginja_state* out);
 
+/** GXSetTevOp's modes, as GX numbers them: what a TEV stage makes of its texture and the colour before it, the
+    rasterized colour at stage 0 and the stage before's after it. */
+typedef enum sl_ninja_tev_mode {
+    SL_NINJA_TEV_MODULATE = 0, /**< the texture times the colour before, alpha too */
+    SL_NINJA_TEV_DECAL = 1,    /**< the texture over the colour before by the texture's alpha; the alpha before */
+    SL_NINJA_TEV_BLEND = 2,    /**< the colour before towards white by the texture's colour; alpha as MODULATE */
+    SL_NINJA_TEV_REPLACE = 3,  /**< the texture, alpha too */
+    SL_NINJA_TEV_PASSCLR = 4   /**< the colour before, alpha too */
+} sl_ninja_tev_mode;
+
+/** A TEV stage as the game set it with GXSetTevOrder and GXSetTevOp, outside a Ginja draw. */
+typedef struct sl_ninja_ginja_stage {
+    uint8_t stage;       /**< GX_TEVSTAGE0 to GX_TEVSTAGE15: 0 to 15 */
+    uint8_t texcoord;    /**< GX_TEXCOORD0 to GX_TEXCOORD7: 0 to 7, or 0xFF, GX_TEXCOORD_NULL */
+    uint8_t texture_map; /**< GX_TEXMAP0 to GX_TEXMAP7: 0 to 7, or 0xFF, GX_TEXMAP_NULL for none */
+    /** The rasterized colour it reads, GXChannelID as GX numbers it: GX_COLOR0 0 to GX_ALPHA_BUMPN 8 (sl_gx_channel),
+        or 0xFF, GX_COLOR_NULL, which reads 0. */
+    uint8_t channel;
+    uint8_t mode;        /**< sl_ninja_tev_mode */
+    uint8_t reserved[3]; /**< 0 */
+    /** The texture the game loaded at texture_map, sampled as given; a zero handle where it loaded none. */
+    sl_texture_binding texture;
+} sl_ninja_ginja_stage;
+
+/** A texture coordinate generator as the game set it with GXSetTexCoordGen, outside a Ginja draw: its arguments as GX
+    numbers them. */
+typedef struct sl_ninja_ginja_texgen {
+    uint8_t texcoord; /**< GX_TEXCOORD0 to GX_TEXCOORD7: 0 to 7 */
+    uint8_t function; /**< GXTexGenType: GX_TG_MTX3x4 0, GX_TG_MTX2x4 1, GX_TG_BUMP0 to 7 2 to 9, GX_TG_SRTG 10 */
+    /** GXTexGenSrc: GX_TG_POS 0, GX_TG_NRM 1, GX_TG_BINRM 2, GX_TG_TANGENT 3, GX_TG_TEX0 to 7 4 to 11,
+        GX_TG_TEXCOORD0 to 6 12 to 18, GX_TG_COLOR0 19 and GX_TG_COLOR1 20. */
+    uint8_t source;
+    uint8_t matrix; /**< GX_TEXMTX0 to GX_TEXMTX9: 30 to 57 in steps of 3, or GX_IDENTITY, 60 */
+} sl_ninja_ginja_texgen;
+
 /** One draw of a compiled Ginja model. */
 typedef struct sl_ninja_ginja_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_ginja_desc); /**< in C: SL_SIZE(sl_ninja_ginja_desc) */
@@ -763,6 +799,24 @@ typedef struct sl_ninja_ginja_desc {
     const uint32_t* drawn_nodes;
     sl_draw_class cls;   /**< as sl_ninja_chunk_desc.cls */
     uint32_t draw_flags; /**< as sl_ninja_chunk_desc.draw_flags */
+    /** With SL_NINJA_DRAW_EXTRA_STAGES, the TEV stages and texture generators the game adds after each record's, as
+        Ginja's post counts add them (set_ginja_post_tev_stage_count and set_ginja_post_texgen_count): every record
+        that sets its counts draws extra_stage_count more stages and extra_texgen_count more generators, which read
+        stages and texgens. 0 and 0, or a record they would take past 16 stages or 8 generators: the record draws
+        without them (sl_ninja_ginja_result.extra_stages). At most 15. */
+    uint8_t extra_stage_count;
+    uint8_t extra_texgen_count; /**< at most 8 */
+    uint16_t reserved2;         /**< 0 */
+    /** GX's TEV stages as the game set them before the draw, each stage at most once: a record's stage that neither
+        its parameters nor those before it in the draw set reads the one given here, and a stage given none reads
+        GXInit's, PASSCLR of COLOR0A0. A stage's texture is the one its texture map holds: a texture parameter's of the
+        draw where one bound that map, else a given stage's texture of that map, else desc.start's. NULL: none. */
+    const sl_ninja_ginja_stage* stages;
+    uint32_t stage_count; /**< entries in stages, at most 16 */
+    /** GX's texture generators as the game set them before the draw, each coordinate at most once, read as stages
+        are: one given none is GXInit's, GX_TG_MTX2x4 of its own coordinates through GX_IDENTITY. NULL: none. */
+    const sl_ninja_ginja_texgen* texgens;
+    uint32_t texgen_count; /**< entries in texgens, at most 8 */
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */
@@ -775,7 +829,8 @@ typedef struct sl_ninja_ginja_result {
     uint32_t passed_over;
     /** Sections not drawn: a texture map their stages sample has no texture in the list, or a zero handle. */
     uint32_t missing_textures;
-    /** Sections drawn under SL_NINJA_DRAW_EXTRA_STAGES, without the stages and generators the game adds there. */
+    /** Sections drawn under SL_NINJA_DRAW_EXTRA_STAGES without the stages and generators the game adds there: the
+        desc gives no extra counts, or the record's would pass 16 stages or 8 generators with them. */
     uint32_t extra_stages;
     /** Sections drawn with a blend close to a logic op core has no exact write for, as Dolphin draws logic ops on
         hosts without them: AND, REVAND, INVAND, XOR, OR, NOR, EQUIV, REVOR, INVOR or NAND. CLEAR, COPY, INVCOPY, SET
@@ -784,6 +839,8 @@ typedef struct sl_ninja_ginja_result {
     sl_ninja_ginja_state end; /**< the state the draw leaves */
     /** Sections not drawn because desc.drawn_nodes leaves their node out, as sl_ninja_chunk_result's. */
     uint32_t hidden_sections;
+    /** Sections drawn under SL_NINJA_DRAW_EXTRA_STAGES with the desc's extra stages and generators added. */
+    uint32_t extra_drawn;
 } sl_ninja_ginja_result;
 
 /** Records one draw of model, a compiled Ginja model, in view as one core instance, as Ginja's draw draws it
@@ -792,8 +849,9 @@ typedef struct sl_ninja_ginja_result {
     each node joint's matrix is the view's inverse times the node's, and a motion walk's normals take the inverse
     transpose of the node's matrix, as Ginja loads them, but the matrix itself through the queue. Each record's
     sections draw with its lighting channels, TEV stages (PASSCLR or MODULATE of the rasterized color, with the
-    stage's texture), texture generators, textures, blend, depth and alpha test, as its parameters, the records before
-    it, desc.start and the flags set them, through materials the draw keeps:
+    stage's texture, or a stage desc.stages gives), texture generators, textures, blend, depth and alpha test, as its
+    parameters, the records before it, desc.start, desc.stages, desc.texgens and the flags set them, through
+    materials the draw keeps:
 
     - SL_NINJA_DRAW_BLEND_OVERRIDE: every blend parameter reads as blend_override;
     - SL_NINJA_DRAW_MATERIAL_COLOR and SL_NINJA_DRAW_MATERIAL_ADD: the material colour parameter, and the alpha of
@@ -805,7 +863,9 @@ typedef struct sl_ninja_ginja_result {
       against alpha_reference;
     - SL_NINJA_DRAW_ENVIRONMENT: texture matrix 4 of a static walk's, a single model's or a queued draw's node is
       the inverse transpose of its matrix, scaled by -0.5 and moved by 0.5 in s and t;
-    - SL_NINJA_DRAW_EXTRA_STAGES: the game's own stages and generators, which the kit leaves out and counts.
+    - SL_NINJA_DRAW_EXTRA_STAGES: the game's own stages and generators after each record's, desc.extra_stage_count
+      and extra_texgen_count of them, read from desc.stages and texgens; without counts the kit leaves them out and
+      counts them.
 
     Every record of the lists runs its parameters; a record whose display list Ginja skips draws nothing. A texture
     parameter binds its texture to its map, sampled as Ginja binds it (sl_ninja_sampler), and a map no parameter of
@@ -824,8 +884,12 @@ typedef struct sl_ninja_ginja_result {
     model a chunk compile made, a desc or result of a size the kit does not know, matrix_count other than the model's
     nodes, NULL matrices, NULL texture_matrices with a count or more than 10, NULL lights with a light_count, more
     than 8 lights, textures NULL with a count, lists, flags or ginja_flags bits the kit does not know, a cull past
-    SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a start state with a value past its GX field, or
-    a view with no inverse; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model,
+    SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a start state with a value past its GX field,
+    a view with no inverse, an extra_stage_count past 15 or extra_texgen_count past 8, NULL stages or texgens with a
+    count, more than 16 stages or 8 generators, a stage or generator given twice, or one with a value past its GX
+    argument's (a generator GXSetTexCoordGen would misread: a coordinate past 7, a matrix that is not one of GX's ten
+    or GX_IDENTITY, a source its function does not read, an emboss of a later coordinate);
+    SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model,
     as when it was compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's
     transforms; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,

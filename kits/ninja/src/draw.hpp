@@ -41,7 +41,7 @@ struct GinjaKey {
     uint8_t texgen_count = 0;   // 0 to 8
     uint8_t channel_count = 0;  // 0 to 2
     uint8_t lights = 0;         // the lit channels' lights
-    uint8_t stages[16][4] = {}; // per stage: its binding or SL_COMBINER_NO_TEXTURE, coordinates, sl_channel, MODULATE
+    uint8_t stages[16][4] = {}; // per stage: its binding or SL_COMBINER_NO_TEXTURE, coordinates, sl_channel, GX op
     uint8_t texgens[8][5] = {}; // per generator: sl_texgen_type, source, projected, abc1, light
     uint8_t lit = 0;            // both channels' lighting, as one kind 2 word sets them
     uint8_t ambient_source = 0; // sl_channel_source

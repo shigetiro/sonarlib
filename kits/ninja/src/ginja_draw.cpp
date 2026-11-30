@@ -44,6 +44,58 @@ constexpr uint32_t stage_null = 8;
 constexpr uint8_t stage_channel[9] = {SL_COLOR0A0, SL_COLOR1A1,   SL_COLOR0A0,   SL_COLOR1A1,   SL_COLOR0A0,
                                       SL_COLOR1A1, SL_COLOR_ZERO, SL_ALPHA_BUMP, SL_ALPHA_BUMPN};
 
+// GX's null coordinate, texture map and channel, as a given stage names them.
+constexpr uint8_t gx_null = 0xFF;
+constexpr uint32_t gx_texmtx0 = 30, gx_identity = 60; // GX_TEXMTX0 (each next 3 on) and GX_IDENTITY
+
+// GinjaKey's stage modes, which keep the bytes of PASSCLR (0) and MODULATE (1) as the keys were before the others,
+// and sl_ninja_tev_mode's as them.
+constexpr uint8_t key_passclr = 0, key_modulate = 1, key_decal = 2, key_blend = 3, key_replace = 4;
+constexpr uint8_t mode_key[5] = {key_modulate, key_decal, key_blend, key_replace, key_passclr};
+
+// The stages and generators a desc gives, by stage and coordinate, and the texture each map holds by them.
+struct Given {
+    const sl_ninja_ginja_stage* stages[SL_COMBINER_MAX_STAGES] = {};
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {}; // as kind 10 words
+    uint8_t texgen_set = 0;                         // bit n: texgens[n] was given
+    const sl_texture_binding* maps[8] = {};         // the first given stage's texture of each map
+};
+
+// Reads the desc's stages and generators into given: false for one GX would misread, or one given twice.
+bool given_of(const sl_ninja_ginja_desc& d, Given& given) {
+    if (d.extra_stage_count > SL_COMBINER_MAX_STAGES - 1 || d.extra_texgen_count > SL_COMBINER_MAX_TEXGENS ||
+        d.stage_count > SL_COMBINER_MAX_STAGES || d.texgen_count > SL_COMBINER_MAX_TEXGENS ||
+        (!d.stages && d.stage_count) || (!d.texgens && d.texgen_count))
+        return false;
+    for (uint32_t i = 0; i < d.stage_count; ++i) {
+        const sl_ninja_ginja_stage& s = d.stages[i];
+        if (s.stage >= SL_COMBINER_MAX_STAGES || given.stages[s.stage] || (s.texcoord > 7 && s.texcoord != gx_null) ||
+            (s.texture_map > 7 && s.texture_map != gx_null) || (s.channel > 8 && s.channel != gx_null) ||
+            s.mode > SL_NINJA_TEV_PASSCLR)
+            return false;
+        given.stages[s.stage] = &s;
+        if (s.texture_map != gx_null && s.texture.texture.id != 0 && !given.maps[s.texture_map])
+            given.maps[s.texture_map] = &s.texture;
+    }
+    for (uint32_t i = 0; i < d.texgen_count; ++i) {
+        const sl_ninja_ginja_texgen& t = d.texgens[i];
+        uint32_t k = 10; // GX_IDENTITY, as a kind 10 word names it
+        if (t.matrix != gx_identity) {
+            if (t.matrix < gx_texmtx0 || (t.matrix - gx_texmtx0) % 3 != 0 || (t.matrix - gx_texmtx0) / 3 >= 10)
+                return false;
+            k = (t.matrix - gx_texmtx0) / 3u;
+        }
+        const uint32_t word = static_cast<uint32_t>(t.texcoord) << 16 | static_cast<uint32_t>(t.function) << 12 |
+                              static_cast<uint32_t>(t.source) << 4 | k;
+        if (t.texcoord > 7 || t.function > 10 || t.source > 20 || !texgen_valid(word) ||
+            (given.texgen_set & (1u << t.texcoord)))
+            return false;
+        given.texgens[t.texcoord] = word;
+        given.texgen_set = static_cast<uint8_t>(given.texgen_set | 1u << t.texcoord);
+    }
+    return true;
+}
+
 Gx gx_of(const sl_ninja_ginja_state& s) {
     Gx gx;
     gx.blend(s.blend_mode, s.blend_source, s.blend_destination, s.logic_op);
@@ -298,13 +350,28 @@ void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
         const uint8_t* from = k.stages[i];
         // GXSetTevOp: stage 0 reads the rasterized colour, the stages after it the previous stage's.
         const uint8_t carg = i == 0 ? SL_CC_RASC : SL_CC_CPREV, aarg = i == 0 ? SL_CA_RASA : SL_CA_APREV;
-        if (from[3]) { // GX_MODULATE
-            s.color = {SL_CC_ZERO, SL_CC_TEXC, carg, SL_CC_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
-            s.alpha = {SL_CA_ZERO, SL_CA_TEXA, aarg, SL_CA_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
-        } else { // GX_PASSCLR
-            s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, carg, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
-            s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, aarg, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+        uint8_t cc[4] = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, carg}; // GX_PASSCLR
+        uint8_t ca[4] = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, aarg};
+        switch (from[3]) {
+        case key_modulate:
+            cc[1] = SL_CC_TEXC, cc[2] = carg, cc[3] = SL_CC_ZERO;
+            ca[1] = SL_CA_TEXA, ca[2] = aarg, ca[3] = SL_CA_ZERO;
+            break;
+        case key_decal: // the texture over the colour before by its alpha; the alpha before
+            cc[0] = carg, cc[1] = SL_CC_TEXC, cc[2] = SL_CC_TEXA, cc[3] = SL_CC_ZERO;
+            break;
+        case key_blend: // the colour before towards white by the texture's colour; alpha as MODULATE
+            cc[0] = carg, cc[1] = SL_CC_ONE, cc[2] = SL_CC_TEXC, cc[3] = SL_CC_ZERO;
+            ca[1] = SL_CA_TEXA, ca[2] = aarg, ca[3] = SL_CA_ZERO;
+            break;
+        case key_replace:
+            cc[3] = SL_CC_TEXC;
+            ca[3] = SL_CA_TEXA;
+            break;
+        default: break;
         }
+        s.color = {cc[0], cc[1], cc[2], cc[3], SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+        s.alpha = {ca[0], ca[1], ca[2], ca[3], SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
         s.texture = from[0];
         s.texcoord = from[1];
         s.channel = from[2];
@@ -375,6 +442,9 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         !valid_ginja(*model, *desc))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_ginja_desc& d = *desc;
+    Given given;
+    if (!given_of(d, given))
+        return SL_ERROR_INVALID_ARGUMENT;
     sl_mat34 inverse = identity;
     if (d.view && !invert(*d.view, inverse))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -443,6 +513,15 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         k.channel_count = static_cast<uint8_t>(f & 3);
         k.texgen_count = static_cast<uint8_t>((f >> 4) & 0xF);
         k.stage_count = static_cast<uint8_t>((f >> 16) & 0xF);
+        // set_ginja_channel_counts under the render flag 0x80000: the post counts after the record's.
+        const bool extra = (d.flags & SL_NINJA_DRAW_EXTRA_STAGES) != 0;
+        const bool added = extra && (d.extra_stage_count != 0 || d.extra_texgen_count != 0) &&
+                           k.stage_count + d.extra_stage_count <= SL_COMBINER_MAX_STAGES &&
+                           k.texgen_count + d.extra_texgen_count <= SL_COMBINER_MAX_TEXGENS;
+        if (added) {
+            k.stage_count = static_cast<uint8_t>(k.stage_count + d.extra_stage_count);
+            k.texgen_count = static_cast<uint8_t>(k.texgen_count + d.extra_texgen_count);
+        }
         if (k.channel_count != 0) {
             if (shadow) { // unlit, both colours from the registers
                 k.ambient_source = k.material_source = SL_CHANNEL_FROM_REGISTER;
@@ -458,30 +537,49 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
 
         // Each stage's texture: a binding per texture map, the first stage to sample it making it.
-        int8_t map_binding[4] = {-1, -1, -1, -1};
+        int8_t map_binding[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
         bool missing = false;
         for (uint32_t s = 0; s < k.stage_count && !missing; ++s) {
             uint8_t* st = k.stages[s];
-            if (!(n.stage_set & (1u << s))) { // GXInit's order
-                st[0] = SL_COMBINER_NO_TEXTURE;
+            st[0] = SL_COMBINER_NO_TEXTURE;
+            uint32_t map = stage_null;
+            if (n.stage_set & (1u << s)) { // set_ginja_tev_order: MODULATE of a map, PASSCLR of none
+                const uint32_t p = n.stages[s];
+                const uint32_t coord = (p >> 8) & 0xF;
+                map = (p >> 4) & 0xF;
+                st[1] = static_cast<uint8_t>(coord == stage_null ? 0 : coord);
+                st[2] = stage_channel[p & 0xF];
+                st[3] = map != stage_null ? key_modulate : key_passclr;
+            } else if (const sl_ninja_ginja_stage* gs = given.stages[s]) { // the game's own
+                st[1] = static_cast<uint8_t>(gs->texcoord == gx_null ? 0 : gs->texcoord);
+                st[2] = gs->channel == gx_null ? static_cast<uint8_t>(SL_COLOR_ZERO) : stage_channel[gs->channel];
+                st[3] = mode_key[gs->mode];
+                if (gs->texture_map != gx_null && st[3] != key_passclr)
+                    map = gs->texture_map;
+            } else { // GXInit's order
                 st[2] = SL_COLOR0A0;
                 continue;
             }
-            const uint32_t p = n.stages[s];
-            const uint32_t coord = (p >> 8) & 0xF, map = (p >> 4) & 0xF;
-            st[0] = SL_COMBINER_NO_TEXTURE;
-            st[1] = static_cast<uint8_t>(coord == stage_null ? 0 : coord);
-            st[2] = stage_channel[p & 0xF];
-            st[3] = map != stage_null;
             if (map == stage_null)
                 continue;
-            if (map >= 4) { // no parameter binds it
+            if (map >= 8) { // no GX map
                 missing = true;
                 break;
             }
             if (map_binding[map] < 0) {
+                // The map's texture: a texture parameter's of the draw, else the game's, else the start's.
+                if (!(map < 4 && (n.map_set & (1u << map))) && given.maps[map]) {
+                    vd.bindings[vd.binding_count] = *given.maps[map];
+                    map_binding[map] = static_cast<int8_t>(vd.binding_count++);
+                    st[0] = static_cast<uint8_t>(map_binding[map]);
+                    continue;
+                }
                 int32_t index = -1;
                 uint8_t wrap_s = 1, wrap_t = 1;
+                if (map >= 4) { // no parameter binds it
+                    missing = true;
+                    break;
+                }
                 if (n.map_set & (1u << map)) {
                     const uint32_t w = n.maps[map];
                     index = static_cast<int32_t>(w & 0x1FFF);
@@ -512,12 +610,13 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         bool emboss = false;
         for (uint32_t t = 0; t < k.texgen_count; ++t) {
             uint8_t* gen = k.texgens[t];
-            if (!(n.texgen_set & (1u << t))) { // GXInit's: GX_TG_MTX2x4 of GX_TG_TEX0 + t, GX_IDENTITY
+            const bool own = (n.texgen_set & (1u << t)) != 0;
+            if (!own && !(given.texgen_set & (1u << t))) { // GXInit's: GX_TG_MTX2x4 of GX_TG_TEX0 + t, GX_IDENTITY
                 gen[0] = SL_TEXGEN_MATRIX;
                 gen[1] = static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + t);
                 continue;
             }
-            texgen_of(n.texgens[t], environment, d, gen, vd.matrices[t]);
+            texgen_of(own ? n.texgens[t] : given.texgens[t], environment, d, gen, vd.matrices[t]);
             emboss = emboss || gen[0] == SL_TEXGEN_EMBOSS;
         }
 
@@ -552,7 +651,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         any_drawn = true;
         out.sections += v.count;
         out.logic_blends += logic ? v.count : 0u;
-        out.extra_stages += d.flags & SL_NINJA_DRAW_EXTRA_STAGES ? v.count : 0u;
+        out.extra_stages += extra && !added ? v.count : 0u;
+        out.extra_drawn += added ? v.count : 0u;
     }
 
     // What the draw leaves: the cache, GX's mode, and end_ginja_model_draw's reset after a motion or model draw not

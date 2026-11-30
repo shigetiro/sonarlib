@@ -10,8 +10,9 @@ change is listed with what callers have to do.
 ### Added
 
 - `sl_import_leave`, with `sl_import_left` and `SL_IMPORT_REASON_SIZE`, in `sonar/import.h`: an importer records a
-  path of the disc that it leaves out of the package, as not converted yet (`SL_IMPORT_LEFT_PENDING`) or as of no use
-  to the port (`SL_IMPORT_LEFT_UNUSED`), with a reason. The path is claimed as an entry's is. The package's
+  path of the disc that it leaves out of the package, as not converted yet (`SL_IMPORT_LEFT_PENDING`), as of no use
+  to the port (`SL_IMPORT_LEFT_UNUSED`) or as not converted yet and asked for by the game ahead of its use
+  (`SL_IMPORT_LEFT_DEFERRED`), with a reason. The path is claimed as an entry's is. The package's
   provenance holds a `left` line for each after its `source` line, in path order; the format's version does not
   change, and a package without them reads as before. `sl-package list --provenance` prints them.
 - `sl_fs_left_out` and `sl_fs_left_info`, appended to `sonar/fs.h`: whether a package mounted under a path's name
@@ -353,8 +354,9 @@ change is listed with what callers have to do.
 
 - The Dolphin SDK kit's DVD library reports each path the disc's mount does not have, once for a name and up to 256
   names a run, from `DVDOpen`, `DVDConvertPathToEntrynum` and `DVDChangeDir`: an error and the end of the program for
-  a file the package's importer recorded as not converted yet (`SL_IMPORT_LEFT_PENDING`), a line with the reason for
-  one it recorded as of no use to the port, and a warning for any other. Before, only the first missing path of a
+  a file the package's importer recorded as not converted yet (`SL_IMPORT_LEFT_PENDING`), an error and a failed open
+  for one it recorded as asked for ahead of its use (`SL_IMPORT_LEFT_DEFERRED`), a line with the reason for one it
+  recorded as of no use to the port, and a warning for any other. Before, only the first missing path of a
   run was logged, so a game that asks for a file it can do without at boot hid every later miss, and a game went on
   without a file the disc has until it crashed somewhere else. A port whose importer records nothing sees one warning
   for each missing name in place of one a run.

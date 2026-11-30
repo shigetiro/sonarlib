@@ -1001,12 +1001,16 @@ reporting each that differs, so the importer can name the files of a disc that i
 A file of the disc that the importer does not put in the package is recorded with
 `sl_import_leave(imp, "files/stage/boss.arc", SL_IMPORT_LEFT_PENDING, "the boss stage is not converted yet")`:
 `SL_IMPORT_LEFT_PENDING` for one the port does not convert yet, `SL_IMPORT_LEFT_UNUSED` for one the port has no use
-for, each with a reason of up to 255 bytes. The path is the one the file would have in the package, and it is claimed
+for, `SL_IMPORT_LEFT_DEFERRED` for one it does not convert yet that the game asks for ahead of its use, each with a
+reason of up to 255 bytes. The path is the one the file would have in the package, and it is claimed
 as an entry's is: adding it too, or leaving it twice, fails the import. The package keeps the records,
 `sl_fs_left_out` answers from them for a path of the mount, and the SDK kit's DVD library reads them when the game
 asks for a file the package lacks. A pending file stops the program with its path and the reason, because the game
 cannot go on as it did on the console; an unused one is refused with one line in the log; a path no record names is
-warned of once. An importer that records every file of the disc it does not add leaves no miss unexplained, and a
+warned of once. A deferred file is refused with an error in the log and the game goes on: it is for a file the game
+loads ahead of its use, such as a table every stage loads for a counter few runs visit, which as a pending file
+would stop every run of a port that otherwise works. What uses it still fails, so the record's reason should say
+what that is. An importer that records every file of the disc it does not add leaves no miss unexplained, and a
 game that runs on without a file stops being a crash somewhere else.
 
 A file whose structures point to one another, such as a model or a motion, is converted with `sl_schema_walk`

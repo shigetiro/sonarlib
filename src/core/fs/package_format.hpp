@@ -40,11 +40,11 @@
 // inside a mount (fs.h, Virtual paths), and no two paths are equal under ASCII case folding, nor is one equal so to
 // a directory of another. The provenance follows the names: UTF-8 lines of tab-separated fields, each ending in a
 // newline. The first is "source", the disc's ID, its disc number (0 for the first disc) and its revision; then for
-// each path the importer left out (sl_import_leave), in byte-wise order of the paths, "left", the path, "pending" or
-// "unused", and the reason; then for each entry in table order "entry", its path, its recipe and the recipe's
-// version, followed by one "input" line per input: the disc path as found, the offset, the size and the SHA-1 of the
-// bytes in hex. Numbers are decimal. A left path is no entry's, nor equal under ASCII case folding to one or to a
-// directory of one.
+// each path the importer left out (sl_import_leave), in byte-wise order of the paths, "left", the path, "pending",
+// "unused" or "deferred", and the reason; then for each entry in table order "entry", its path, its recipe and the
+// recipe's version, followed by one "input" line per input: the disc path as found, the offset, the size and the SHA-1
+// of the bytes in hex. Numbers are decimal. A left path is no entry's, nor equal under ASCII case folding to one or to
+// a directory of one.
 //
 // Data follows the provenance, in table order. Each entry's data starts at the first multiple of 32 at or after the
 // end of the one before it (the first after the provenance's end); the gaps are zero bytes, and the file ends where

@@ -606,6 +606,7 @@ TEST_CASE("a path left out is recorded after the source in path order, whatever 
         {"stage/later.bin", SL_IMPORT_LEFT_PENDING, "step 16: the scene's models"},
         {"Boot.dol", SL_IMPORT_LEFT_UNUSED, "the console's executable"},
         {"stage//./a.bin", SL_IMPORT_LEFT_PENDING, longest.c_str()},
+        {"shop.bin", SL_IMPORT_LEFT_DEFERRED, "step 17: the shop's stock"},
     };
     const auto run = [&](const std::string& output, const std::string& cache, bool left_first) {
         const sl_import_desc desc = desc_for(sources.image, output, cache);
@@ -634,6 +635,7 @@ TEST_CASE("a path left out is recorded after the source in path order, whatever 
     const Package package = read_package(tmp / "a.slpack");
     const std::string expected = "source\tSLTE01\t0\t2\n"
                                  "left\tBoot.dol\tunused\tthe console's executable\n"
+                                 "left\tshop.bin\tdeferred\tstep 17: the shop's stock\n"
                                  "left\tstage/a.bin\tpending\t" +
                                  longest +
                                  "\n"
@@ -658,8 +660,8 @@ TEST_CASE("a left path is claimed as an entry's is, and each refusal of one fail
     CHECK_EQ(sl_import_leave(nullptr, "a.bin", SL_IMPORT_LEFT_UNUSED, "why"), SL_ERROR_INVALID_ARGUMENT);
     // A value that is no sl_import_left, as a C caller can pass.
     sl_import_left no_kind{};
-    const int two = 2;
-    std::memcpy(&no_kind, &two, sizeof no_kind);
+    const int three = 3;
+    std::memcpy(&no_kind, &three, sizeof no_kind);
 
     // Each call that is refused, after an entry at stage/forest.bin and a left path at Scene/Map.rel.
     const std::vector<std::function<sl_result(sl_import*)>> refused = {

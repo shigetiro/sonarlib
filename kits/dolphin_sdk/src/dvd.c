@@ -13,8 +13,9 @@
    kit asks sl_fs_left_out why. A file the port's importer left out as not converted yet (SL_IMPORT_LEFT_PENDING)
    ends the program with an error that names it and the importer's reason, as OSPanic ends it: the console had the
    file, so whatever the game does next is a path the original never took. A file the importer left out as unused
-   fails to open as on a disc without it, and is logged once with its reason. Any other name is warned of once, up
-   to MISSING_NAMES distinct names in a run.
+   fails to open as on a disc without it, and is logged once with its reason; so does one it left out as asked for
+   ahead of its use (SL_IMPORT_LEFT_DEFERRED), as an error, since what uses the file will fail. Any other name is
+   warned of once, up to MISSING_NAMES distinct names in a run.
 
    Reads copy the bytes when they are issued; past the file's end, up to the SDK's 32 bytes, they read zeros. A
    synchronous read returns at once. An asynchronous read is queued as the drive queued it: the first block is
@@ -503,7 +504,7 @@ static void report_missing(const char* function, const char* asked) {
         return;
     if (!has_path || sl_fs_left_out(full, &info) != SL_OK) {
         info.reason[0] = '\0';
-    } else if (info.pending) {
+    } else if (info.pending && !info.deferred) {
         SL_ERROR("dvd",
                  "%s(): '%s' is not in the package: the port does not convert it yet (%s). The game cannot go on "
                  "without a file the disc has.",
@@ -521,7 +522,12 @@ static void report_missing(const char* function, const char* asked) {
     sl_os_irq_restore(disabled);
     if (logged)
         return;
-    if (info.reason[0] != '\0')
+    if (info.reason[0] != '\0' && info.pending)
+        SL_ERROR("dvd",
+                 "%s(): '%s' is not in the package: the port does not convert it yet (%s). The game goes on until "
+                 "what uses the file, which fails.",
+                 function, full, info.reason);
+    else if (info.reason[0] != '\0')
         SL_INFO("dvd", "%s(): '%s' is not in the package: the port has no use for it (%s)", function, full,
                 info.reason);
     else

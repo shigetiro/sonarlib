@@ -828,7 +828,7 @@ sl_result sl_import::leave(const char* text, sl_import_left kind, const char* re
     const sl_result result = entry_path(text, path, folded_path);
     if (result != SL_OK)
         return result;
-    if ((kind != SL_IMPORT_LEFT_PENDING && kind != SL_IMPORT_LEFT_UNUSED) || !reason)
+    if ((kind != SL_IMPORT_LEFT_PENDING && kind != SL_IMPORT_LEFT_UNUSED && kind != SL_IMPORT_LEFT_DEFERRED) || !reason)
         return SL_ERROR_INVALID_ARGUMENT;
     std::string why(reason);
     if (why.empty() || why.size() >= SL_IMPORT_REASON_SIZE || has_control(why))
@@ -891,8 +891,10 @@ sl_result sl_import::write_package(const std::string& temporary, uint64_t& size)
         "source\t" + id + "\t" + std::to_string(disc_number) + "\t" + std::to_string(revision) + "\n";
     std::sort(left.begin(), left.end(), [](const Left& a, const Left& b) { return a.path < b.path; });
     for (const Left& l : left) {
-        provenance += std::string("left\t") + l.path +
-                      (l.kind == SL_IMPORT_LEFT_PENDING ? "\tpending\t" : "\tunused\t") + l.reason + "\n";
+        const char* const kind = l.kind == SL_IMPORT_LEFT_PENDING  ? "\tpending\t"
+                                 : l.kind == SL_IMPORT_LEFT_UNUSED ? "\tunused\t"
+                                                                   : "\tdeferred\t";
+        provenance += std::string("left\t") + l.path + kind + l.reason + "\n";
     }
     std::vector<size_t> sha1_at(entries.size()); // where a copy's input SHA-1 goes in the provenance
     for (size_t i = 0; i < entries.size(); ++i) {

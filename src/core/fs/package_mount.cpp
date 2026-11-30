@@ -144,6 +144,7 @@ class PackageBackend final : public MountBackend {
         if (at == left_.end() || package::compare_paths(at->path, at->path_size, path, size, true) != 0)
             return SL_ERROR_NOT_FOUND;
         info->pending = at->pending ? 1 : 0;
+        info->deferred = at->deferred ? 1 : 0;
         const size_t reason_size = std::min(at->reason_size, sizeof info->reason - 1);
         std::memcpy(info->reason, at->reason, reason_size);
         info->reason[reason_size] = '\0';
@@ -164,7 +165,8 @@ class PackageBackend final : public MountBackend {
         size_t path_size;
         const char* reason;
         size_t reason_size;
-        bool pending;
+        bool pending;  // not converted yet: "pending" or "deferred"
+        bool deferred; // and the game goes on without it
     };
 
     // Reads the provenance's "left" lines, which follow its "source" line, into left_ in the folded order of their
@@ -189,7 +191,8 @@ class PackageBackend final : public MountBackend {
                 continue;
             const std::string_view kind = line.substr(path_end + 1, kind_end - path_end - 1);
             if (!left_.push_back(Left{line.data() + 5, path_end - 5, line.data() + kind_end + 1,
-                                      line.size() - kind_end - 1, kind == "pending"}))
+                                      line.size() - kind_end - 1, kind == "pending" || kind == "deferred",
+                                      kind == "deferred"}))
                 return false;
         }
         std::sort(left_.begin(), left_.end(), [](const Left& a, const Left& b) {

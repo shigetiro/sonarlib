@@ -242,9 +242,13 @@ SL_API sl_result sl_fs_list(const char* path, sl_fs_list_fn fn, void* user);
 /** Why a package has no entry at a path, as its importer recorded it (sonar/import.h, sl_import_leave). */
 typedef struct sl_fs_left_info {
     uint32_t struct_size SL_SIZE_INIT(sl_fs_left_info); /**< in C: SL_SIZE(sl_fs_left_info) */
-    /** Nonzero when the port does not convert the file yet (SL_IMPORT_LEFT_PENDING), so a game that asks for it
-        cannot go on as the original did; 0 when the port has no use for the file (SL_IMPORT_LEFT_UNUSED). */
+    /** Nonzero when the port does not convert the file yet (SL_IMPORT_LEFT_PENDING, SL_IMPORT_LEFT_DEFERRED), so a
+        game that asks for it cannot go on as the original did; 0 when the port has no use for the file
+        (SL_IMPORT_LEFT_UNUSED). */
     int32_t pending;
+    /** Nonzero when the game asks for the pending file ahead of its use (SL_IMPORT_LEFT_DEFERRED): it goes on
+        without the file until what uses it. 0 for any other. */
+    int32_t deferred;
     /** The importer's reason, NUL-terminated. */
     char reason[SL_FS_LEFT_REASON_SIZE];
 } sl_fs_left_info;

@@ -184,12 +184,13 @@ decimal numbers.
 | Line | Fields |
 |---|---|
 | `source` | the disc's ID, its disc number (0 for the first disc), its revision |
-| `left` | one per path the importer left out, in byte order of the paths: the path, `pending` or `unused`, the reason |
+| `left` | one per path the importer left out, in byte order of the paths: the path, `pending`, `unused` or `deferred`, the reason |
 | `entry` | one per entry in table order: its path, its recipe, the recipe's version |
 | `input` | one per input of the entry before it: the disc path, the offset, the size, the SHA-1 of the bytes in hex |
 
 A `left` line records a file of the disc that the package does not hold: `pending` for one the port does not convert
-yet, `unused` for one the port has no use for (`sl_import_leave`,
+yet, `unused` for one the port has no use for, `deferred` for a pending one the game asks for ahead of its use
+(`sl_import_leave`,
 [Assets and the importer](porting.md#assets-and-the-importer)). Its path is normalized as an entry's is, and folded it equals no entry's
 path, no directory of one and no other left path. Its reason is 1 to 255 bytes with no control character. The lines
 are optional and do not change the format's version: a package without them reads as before, and a mount answers

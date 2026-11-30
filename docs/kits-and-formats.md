@@ -215,7 +215,7 @@ each function in it follows a comment with the SDK's prototype. In outline:
 | Library | What it does |
 |---|---|
 | OS, os_alloc | Real, on the dolphin_os kit: queues, threads, mutexes, alarms, interrupts, time, the arena, the SDK's heaps and their blocks' sizes (under AddressSanitizer, poisoned outside the blocks the game asked for) and its clocks and memory sizes in low memory. Partial where the host has nothing to do: the caches do nothing, contexts hold no registers, `OSLink` links nothing and returns `FALSE`, `OSReport` writes to the log, and `OSPanic` logs and stops the program. |
-| DVD | Real, on the files of the disc's mount. A path the mount does not have is logged once for a name, up to 256 names: an error that stops the program, as `OSPanic` does, for a file the package's importer recorded as not converted yet; a line with the reason for one it recorded as of no use to the port; a warning for any other. |
+| DVD | Real, on the files of the disc's mount. A path the mount does not have is logged once for a name, up to 256 names: an error that stops the program, as `OSPanic` does, for a file the package's importer recorded as not converted yet; an error and a failed open for one it recorded as asked for ahead of its use; a line with the reason for one it recorded as of no use to the port; a warning for any other. |
 | CARD | Real, on the card kit |
 | VI | Real, on the vi kit |
 | PAD | Real, on the pad kit; `PADReset` and `PADRecalibrate` succeed and do nothing |

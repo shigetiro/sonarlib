@@ -22,6 +22,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -361,6 +362,7 @@ TEST_CASE("a package's files open, and one its importer left out as unused is re
     const std::vector<LeftPath> left = {
         {"files/Data/Scene.rel", SL_IMPORT_LEFT_PENDING, "step 16: the scenes"},
         {"files/movie.rel", SL_IMPORT_LEFT_UNUSED, "the port plays no movies"},
+        {"files/Data/Shop.rel", SL_IMPORT_LEFT_DEFERRED, "step 17: the shop's stock"},
     };
     Disc disc("left", true, true, &left);
     Capture log;
@@ -388,6 +390,14 @@ TEST_CASE("a package's files open, and one its importer left out as unused is re
     CHECK_EQ(log.records[1].level, SL_LOG_WARN);
     CHECK_EQ(log.records[1].message.c_str(),
              "DVDOpen(): 'dvdtest:files/Data/other.rel' was not found (each name is logged once)");
+    // A file not converted yet that the game asks for ahead of its use is refused too, as an error, once.
+    CHECK(!DVDOpen(path("Data/Shop.rel"), &file));
+    CHECK_EQ(DVDConvertPathToEntrynum(path("data/shop.REL")), -1);
+    REQUIRE_EQ(log.records.size(), size_t{3});
+    CHECK_EQ(log.records[2].level, SL_LOG_ERROR);
+    CHECK_EQ(log.records[2].message.c_str(),
+             "DVDOpen(): 'dvdtest:files/Data/Shop.rel' is not in the package: the port does not convert it yet (step "
+             "17: the shop's stock). The game goes on until what uses the file, which fails.");
 }
 
 #if !defined(_WIN32)
@@ -405,6 +415,9 @@ int ask_in_child(void (*ask)(), std::string* said) {
         close(fds[0]);
         dup2(fds[1], STDERR_FILENO);
         close(fds[1]);
+        // The child's end is the one the test expects: the host keeps no core dump of it.
+        const rlimit no_core{0, 0};
+        setrlimit(RLIMIT_CORE, &no_core);
         // Nothing leaves this block but by ending the child: a failed REQUIRE would otherwise run the rest of the
         // test program a second time.
         try {

@@ -218,7 +218,12 @@ typedef enum sl_import_left {
     SL_IMPORT_LEFT_PENDING = 0,
     /** The port has no use for the file, such as the console's executable or a file only code the port replaced
         read: a game that asks for it is told it does not exist, as the port means. */
-    SL_IMPORT_LEFT_UNUSED = 1
+    SL_IMPORT_LEFT_UNUSED = 1,
+    /** The port does not convert the file yet either, but the game asks for it ahead of its use, such as a table a
+        stage loads for a counter the player may never visit: the game is told it does not exist and goes on until
+        what uses the file, which fails. For a file whose absence would otherwise stop every run of a port that
+        works without it; SL_IMPORT_LEFT_PENDING is the kind for any other. */
+    SL_IMPORT_LEFT_DEFERRED = 2
 } sl_import_left;
 
 /** Longest reason sl_import_leave takes, including the terminating NUL. */

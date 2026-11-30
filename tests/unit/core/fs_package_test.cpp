@@ -370,6 +370,7 @@ TEST_CASE("a package mount tells why its importer left a path out, the newest la
                       {{"files/Scene/Map.rel", SL_IMPORT_LEFT_PENDING, "step 16: the scene's models"},
                        {"files/movie.rel", SL_IMPORT_LEFT_UNUSED, "the port plays no movies"},
                        {"Zeta.bin", SL_IMPORT_LEFT_PENDING, longest.c_str()},
+                       {"files/shop.rel", SL_IMPORT_LEFT_DEFERRED, "step 17: the shop's stock"},
                        {"alpha.bin", SL_IMPORT_LEFT_UNUSED, "a"}});
     make_left_package(tmp, "new.slpack", {{"files/scene/map.rel", SL_IMPORT_LEFT_UNUSED, "replaced"}});
     make_package(tmp);
@@ -385,6 +386,7 @@ TEST_CASE("a package mount tells why its importer left a path out, the newest la
     REQUIRE_EQ(mount_package(fs, tmp / "old.slpack"), SL_OK);
     REQUIRE_EQ(fs.left_out("game:files/Scene/Map.rel", &info), SL_OK);
     CHECK_EQ(info.pending, 1);
+    CHECK_EQ(info.deferred, 0);
     CHECK_EQ(info.reason, "step 16: the scene's models");
     info = {};
     REQUIRE_EQ(fs.left_out("game:FILES\\scene/./x/../MAP.REL", &info), SL_OK);
@@ -392,7 +394,12 @@ TEST_CASE("a package mount tells why its importer left a path out, the newest la
     CHECK_EQ(info.reason, "step 16: the scene's models");
     REQUIRE_EQ(fs.left_out("game:files/movie.rel", &info), SL_OK);
     CHECK_EQ(info.pending, 0);
+    CHECK_EQ(info.deferred, 0);
     CHECK_EQ(info.reason, "the port plays no movies");
+    REQUIRE_EQ(fs.left_out("game:files/SHOP.rel", &info), SL_OK);
+    CHECK_EQ(info.pending, 1);
+    CHECK_EQ(info.deferred, 1);
+    CHECK_EQ(info.reason, "step 17: the shop's stock");
     REQUIRE_EQ(fs.left_out("game:zeta.BIN", &info), SL_OK);
     CHECK_EQ(info.pending, 1);
     CHECK(longest == info.reason);
@@ -435,7 +442,8 @@ TEST_CASE("a package mount tells why its importer left a path out, the newest la
                                           "\n"
                                           "left unused alpha.bin: a\n"
                                           "left pending files/Scene/Map.rel: step 16: the scene's models\n"
-                                          "left unused files/movie.rel: the port plays no movies\n");
+                                          "left unused files/movie.rel: the port plays no movies\n"
+                                          "left deferred files/shop.rel: step 17: the shop's stock\n");
     CHECK(left_at != std::string::npos);
     const size_t entry_at = list_text.find(" a.bin\n    recipe a 1\n");
     CHECK(entry_at != std::string::npos);

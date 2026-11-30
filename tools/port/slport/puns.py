@@ -142,7 +142,8 @@ def _clean(text):
 class Walk:
     """The facts of a parse's puns, into ctx's buckets by each declaration's file."""
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, conf=None):
+        """conf: [puns]'s settings, ctx's own where None; the layout pass follows parameters with its defaults."""
         self.ctx = ctx
         ci = ctx.ci
         self.ci = ci
@@ -164,7 +165,7 @@ class Walk:
         self.casts = {K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR, K.CXX_REINTERPRET_CAST_EXPR,
                       K.CXX_FUNCTIONAL_CAST_EXPR, K.CXX_CONST_CAST_EXPR}
         _, _, self.named = locate._scopes(ci)
-        conf = ctx.config
+        conf = ctx.config if conf is None else conf
         self.copies = set(_COPIES) | set(conf["copies"])
         self.host_order = set(conf["host_order"])
         self.macros = set(conf["macros"])
@@ -184,6 +185,7 @@ class Walk:
         self.params = {}
         # The expression source() ended at, where it ended at a pointer: what a parameter's use is found by.
         self.base = None
+        self.addends = []
         # The member accesses an assignment writes a constant to whose bytes are the same in either order.
         self.symmetric = set()
 
@@ -681,42 +683,7 @@ class Walk:
             e, inner = stack.pop()
             k = e.kind
             kids = list(e.get_children())
-            if k == K.MEMBER_REF_EXPR or k == K.ARRAY_SUBSCRIPT_EXPR:
-                if not inner:
-                    self.path(e)
-                if k == K.ARRAY_SUBSCRIPT_EXPR:
-                    self.mark(kids[0] if kids else None, kids[1] if len(kids) > 1 else None)
-            elif k == K.UNARY_OPERATOR:
-                operator = self.unary(e)
-                if operator == _DEREF:
-                    self.mark(self.only(e), None, deref=True)
-                elif operator in (_POST_INC, _POST_DEC, _PRE_INC, _PRE_DEC) and self.params:
-                    self.moved(self.only(e))
-            elif k == K.CALL_EXPR:
-                self.call(e)
-            elif k in self.casts:
-                self.cast(e, explicit=True)
-            elif k == K.UNEXPOSED_EXPR:
-                self.cast(e, explicit=False)
-            elif k == K.VAR_DECL:
-                self.initializer(e)
-                self.alias(e)
-            elif k == K.BINARY_OPERATOR and e.binary_operator == self.ci.BinaryOperator.Assign:
-                found = self.children(e)
-                if len(found) == 2:
-                    if self.same_bytes(found[1], found[0].type.get_canonical().get_size()):
-                        self.symmetric.add(self.strip(found[0]).hash)
-                    if self.params:
-                        self.assigned(found[0], found[1])
-            elif k == K.COMPOUND_ASSIGNMENT_OPERATOR and self.params:
-                found = self.children(e)
-                if found:
-                    self.moved(found[0])
-            elif k == K.RETURN_STMT and self.params:
-                found = self.children(e)
-                at = self.reaches(found[0]) if found else None
-                if at is not None:
-                    self.escape(at)
+            self.expression(e, k, kids, inner)
             for index in range(len(kids) - 1, -1, -1):
                 child = kids[index]
                 flag = False
@@ -729,6 +696,47 @@ class Walk:
                 elif k == K.PAREN_EXPR or (k == K.UNEXPOSED_EXPR and len(kids) == 1):
                     flag = inner
                 stack.append((child, flag))
+
+    def expression(self, e, k, kids, inner):
+        """What the walk takes from one expression e of kind k and children kids, visited before them: the follower's
+        facts and the casts', copies' and unions'. The layout pass calls it from its own walk."""
+        K = self.K
+        if k == K.MEMBER_REF_EXPR or k == K.ARRAY_SUBSCRIPT_EXPR:
+            if not inner:
+                self.path(e)
+            if k == K.ARRAY_SUBSCRIPT_EXPR:
+                self.mark(kids[0] if kids else None, kids[1] if len(kids) > 1 else None)
+        elif k == K.UNARY_OPERATOR:
+            operator = self.unary(e)
+            if operator == _DEREF:
+                self.mark(self.only(e), None, deref=True)
+            elif operator in (_POST_INC, _POST_DEC, _PRE_INC, _PRE_DEC) and self.params:
+                self.moved(self.only(e))
+        elif k == K.CALL_EXPR:
+            self.call(e)
+        elif k in self.casts:
+            self.cast(e, explicit=True)
+        elif k == K.UNEXPOSED_EXPR:
+            self.cast(e, explicit=False)
+        elif k == K.VAR_DECL:
+            self.initializer(e)
+            self.alias(e)
+        elif k == K.BINARY_OPERATOR and e.binary_operator == self.ci.BinaryOperator.Assign:
+            found = self.children(e)
+            if len(found) == 2:
+                if self.same_bytes(found[1], found[0].type.get_canonical().get_size()):
+                    self.symmetric.add(self.strip(found[0]).hash)
+                if self.params:
+                    self.assigned(found[0], found[1])
+        elif k == K.COMPOUND_ASSIGNMENT_OPERATOR and self.params:
+            found = self.children(e)
+            if found:
+                self.moved(found[0])
+        elif k == K.RETURN_STMT and self.params:
+            found = self.children(e)
+            at = self.reaches(found[0]) if found else None
+            if at is not None:
+                self.escape(at)
 
     def emit(self, pattern, types, cursor):
         if self.facts is not None and self.function is not None and not self.exempt(cursor):
@@ -843,6 +851,7 @@ class Walk:
         K, T = self.K, self.T
         offset = 0
         self.base = None
+        self.addends = []  # the offset's terms: (the expression, its step in bytes, whether it is added)
         for _ in range(64):
             k = e.kind
             if k == K.PAREN_EXPR:
@@ -885,6 +894,7 @@ class Walk:
                     break
                 step = pointer.type.get_canonical().get_pointee().get_canonical().get_size()
                 value = self.integer(number)
+                self.addends.append((number, step, e.binary_operator == self.ci.BinaryOperator.Add))
                 if offset is not None and value is not None and step > 0:
                     offset += (value if e.binary_operator == self.ci.BinaryOperator.Add else -value) * step
                 else:
@@ -903,6 +913,7 @@ class Walk:
                         step = inner.type.get_canonical().get_size()
                         value = self.integer(kids[1])
                         size = array.type.get_canonical().get_size()
+                        self.addends.append((kids[1], step, True))
                         if offset is not None and value is not None and step > 0:
                             offset += value * step
                         else:
@@ -913,6 +924,7 @@ class Walk:
                         pointer = kids[0]
                         step = inner.type.get_canonical().get_size()
                         value = self.integer(kids[1])
+                        self.addends.append((kids[1], step, True))
                         if offset is not None and value is not None and step > 0:
                             offset += value * step
                         else:
@@ -1453,16 +1465,83 @@ class Result:
         self.exempt = {}  # a macro of [puns] macros: the places its text would be a finding at
 
 
+class Calls:
+    """The follower's facts over every unit, joined: each byte or void pointer parameter's reads, the parameters of
+    the callees it is passed on to, whether its bytes reach code the walk does not follow, and its callers. The layout
+    pass's solve joins its follower's the same way."""
+
+    def __init__(self):
+        self.done = set()
+        self.defined = set()
+        self.reads = {}  # (callee's key, parameter's index): its reads
+        self.forwards = {}  # (callee's key, parameter's index): [(the callee it passes it to, that parameter, offset)]
+        self.escaped = set()  # (callee's key, parameter's index): its bytes reach code the walk does not follow
+        self.callers = {}  # (callee's key, parameter's index): [whether the caller shows its object, or the parameter]
+        self.effective = {}
+
+    def add(self, fact):
+        """Joins a D, R, W, A or E fact: whether it is new, as a header's facts come once from each unit."""
+        if fact in self.done:
+            return False
+        self.done.add(fact)
+        kind = fact[0]
+        if kind == "D":
+            self.defined.update(fact[1])
+        elif kind == "R":
+            for key in fact[1]:
+                self.reads.setdefault((key, fact[2]), []).append(fact)
+        elif kind == "W":
+            _, keys, index, usr, to, offset = fact
+            for key in keys:
+                self.forwards.setdefault((key, index), []).append((usr, to, offset))
+            self.callers.setdefault((usr, to), []).append((keys, index))
+        elif kind == "A":
+            self.callers.setdefault((fact[1], fact[2]), []).append(fact[3] is not None)
+        elif kind == "E":
+            self.escaped.update((key, fact[2]) for key in fact[1])
+        return True
+
+    def reach(self, key, depth=0, visiting=frozenset()):
+        """(a parameter's reads, its own and those of the parameters it is passed on to, each with its offset;
+        whether its bytes reach code the walk does not follow: a callee not defined, or one stored or returned)."""
+        if depth == 0 and key in self.effective:
+            return self.effective[key]
+        out = [(fact, 0) for fact in self.reads.get(key, ())]
+        unseen = key in self.escaped
+        for usr, to, offset in self.forwards.get(key, ()):
+            if usr not in self.defined or depth >= _DEPTH:
+                unseen = True
+                continue
+            if (usr, to) in visiting or (usr, to) == key:
+                continue
+            found, deeper = self.reach((usr, to), depth + 1, visiting | {key})
+            unseen = unseen or deeper
+            for fact, extra in found:
+                out.append((fact, None if offset is None or extra is None else offset + extra))
+        if depth == 0:
+            self.effective[key] = out, unseen
+        return out, unseen
+
+    def shown(self, keys, index, depth=0, visiting=frozenset()):
+        """Whether every call of a parameter, and there is one, shows the object it passes, or passes on a
+        parameter whose calls do."""
+        found = [caller for key in keys for caller in self.callers.get((key, index), ())]
+        if not found or depth > _DEPTH:
+            return False
+        for caller in found:
+            if caller is True:
+                continue
+            if caller is False or (caller[0], caller[1]) in visiting or \
+                    not self.shown(caller[0], caller[1], depth + 1, visiting | {(keys, index)}):
+                return False
+        return True
+
+
 def solve(facts, conf):
     result = Result()
     seen = set()
     unions = {}
-    done = set()
-    defined = set()
-    reads = {}  # (callee's key, parameter's index): its reads
-    forwards = {}  # (callee's key, parameter's index): [(the callee it passes it to, that parameter, offset)]
-    escaped = set()  # (callee's key, parameter's index): its bytes reach code the walk does not follow
-    callers = {}  # (callee's key, parameter's index): [whether the caller shows its object, or the parameter]
+    calls = Calls()
     arguments = []
     own = []
 
@@ -1483,63 +1562,13 @@ def solve(facts, conf):
             accesses.setdefault((fact[3], fact[4], fact[5], fact[7]), fact)
         elif kind == "X":
             result.exempt.setdefault(fact[1], set()).add(fact[2])
-        elif fact in done:
-            continue
-        else:
-            done.add(fact)
-            if kind == "D":
-                defined.update(fact[1])
-            elif kind == "R":
+        elif calls.add(fact):
+            if kind == "R":
                 own.append(fact)
-                for key in fact[1]:
-                    reads.setdefault((key, fact[2]), []).append(fact)
-            elif kind == "W":
-                _, keys, index, usr, to, offset = fact
-                for key in keys:
-                    forwards.setdefault((key, index), []).append((usr, to, offset))
-                callers.setdefault((usr, to), []).append((keys, index))
             elif kind == "A":
                 arguments.append(fact)
-                callers.setdefault((fact[1], fact[2]), []).append(fact[3] is not None)
-            elif kind == "E":
-                escaped.update((key, fact[2]) for key in fact[1])
 
-    effective = {}
-
-    def reach(key, depth=0, visiting=frozenset()):
-        """(a parameter's reads, its own and those of the parameters it is passed on to, each with its offset;
-        whether its bytes reach code the walk does not follow: a callee not defined, or one stored or returned)."""
-        if depth == 0 and key in effective:
-            return effective[key]
-        out = [(fact, 0) for fact in reads.get(key, ())]
-        unseen = key in escaped
-        for usr, to, offset in forwards.get(key, ()):
-            if usr not in defined or depth >= _DEPTH:
-                unseen = True
-                continue
-            if (usr, to) in visiting or (usr, to) == key:
-                continue
-            found, deeper = reach((usr, to), depth + 1, visiting | {key})
-            unseen = unseen or deeper
-            for fact, extra in found:
-                out.append((fact, None if offset is None or extra is None else offset + extra))
-        if depth == 0:
-            effective[key] = out, unseen
-        return out, unseen
-
-    def shown(keys, index, depth=0, visiting=frozenset()):
-        """Whether every call of a parameter, and there is one, shows the object it passes, or passes on a
-        parameter whose calls do."""
-        found = [caller for key in keys for caller in callers.get((key, index), ())]
-        if not found or depth > _DEPTH:
-            return False
-        for caller in found:
-            if caller is True:
-                continue
-            if caller is False or (caller[0], caller[1]) in visiting or \
-                    not shown(caller[0], caller[1], depth + 1, visiting | {(keys, index)}):
-                return False
-        return True
+    reach, shown, defined = calls.reach, calls.shown, calls.defined
 
     # A call to a function the walk saw defined is judged by how the callee reads what it passes; another, or one
     # passing a byte pointer that is no object's, is judged as the cast it holds, and the callee's reads as theirs.

@@ -119,6 +119,8 @@ command = ["python3", "gate.py"]
 | `rewrite.layout.allocators` | The game's own allocators, beside C++'s and CodeWarrior's, whose size the `layout` pass names by `sizeof` ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.aggregate_alignment` | The size and alignment of the `layout` pass's alignment rule, 32 by default, a power of two; 0 turns the rule off ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.in_bounds` | The casts of a variable's address to a larger type that a review found stay in the variable's bytes, each `<file> <function> <variable>`, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.punned` | The reads of an object as a type the host lays out otherwise that a review found safe, each `<file> <function> <what>` as the report keys it, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.data` | The reads through a pointer member of an object of another type than the member's, each `<file> <function> <what> as <type>`, the report's key and the type the object is, which the `layout` pass spells as that type's member at the bytes the console read ([The layout pass](#the-layout-pass)). |
 | `rewrite.convert.function` | The name of the console's conversion of a float to an unsigned 32-bit integer, `__cvt_fp2unsigned` by default, which the `convert` pass calls ([The convert pass](#the-convert-pass)). |
 | `rewrite.convert.include` | The header each file with a wrapped conversion to unsigned includes for it, `sonar/legacy/runtime.h` by default. |
 | `rewrite.convert.reviewed` | The functions a review found the console converts to unsigned another way than the conversions the pass found, each `<file> <function> <the console's calls>`, which `rewrite --faults` passes ([The convert pass](#the-convert-pass)). |
@@ -474,6 +476,10 @@ at the offset, and names it, at every build, so it keeps up with upstream.
   `(n * sizeof(T))` for an allocator of one argument. The allocators are `operator new`, `operator new[]`,
   CodeWarrior's `__construct_new_array`, `malloc`, `calloc` and `realloc`, and those the port names in
   `[rewrite.layout] allocators`.
+- **A scalar read at a record's start through a cast of its pointer**, `*(u16 *)entry |= 2`, where the console has
+  the record's first field and the host, which puts a vtable pointer first, has that pointer, becomes the field's
+  offset: `*(u16 *)((char *)(entry) + __builtin_offsetof(Entry, flags)) |= 2`. Only a field of the read's size and
+  kind at offset 0 on the console that the host places elsewhere is named; any other such read stays.
 
 The console's layout is CodeWarrior's: the bases in order, each at its whole size, and an empty base at none; the
 vtable pointer is the first base's when that base has one, and otherwise sits where, among its fields, the class
@@ -525,6 +531,65 @@ The report lists the casts and the reviewed ones apart. `sl_port.py rewrite --ou
 build/compile_commands.json` fails on each cast neither an override nor `in_bounds` takes, and on an `in_bounds`
 entry that names no cast, so that a review leaves with the code it reviewed; a port's gate runs it. The build prints
 the count and goes on. A change to `in_bounds` alone parses nothing again.
+
+The pass also checks each object the game reads as another type than it declares: a placement read as a window's
+descriptor, a table of words read as one, a model read through a pointer member typed as another kind of model. The
+console's code agreed on where each field lay as CodeWarrior laid both types out; on the host a pointer takes 8 bytes,
+aligned, and fields after it move, so the two types' fields meet elsewhere or not at all, and the code reads a float as
+a pointer's half. The pass follows every object of static storage, and every object a call passes by a byte or `void *`
+pointer, as the `puns` check follows it: through casts, byte and `void *` pointers, and calls across units, and into a
+method called on it through a cast to an unrelated class, as `((TLobby *)&header)->bswap_vec3()`, where the method's
+reads of its own members and its casts of `this` are reads of the object. Each type the object is read as is compared
+with its own at the bytes the code reads, the fields no code names left out. A read whose fields meet the object's on
+the console and not on the host is a finding:
+
+- **A variable of static storage read as one other type, of its size,** is declared as that type in the build's tree,
+  its initializer's values placed where the console had them: `WindowPlacement place = {1.0f, 2.0f, 0.5f, 0, 3};`
+  read only as a `WindowDescriptor` becomes `WindowDescriptor place = { { 1.0f, 2.0f }, 0.5f, 0, (unsigned int)(3) };`.
+  An array of words becomes as many of the type as its bytes hold, each word's bits read as the field they fill:
+  `void *layout[5] = {(void *)0x439c0000, ...}` read as a 20-byte descriptor becomes
+  `WindowDescriptor layout[1] = { { { 312.0f, ...`. The declarations in other units change with it, and each unit that
+  declares it includes the type's header.
+- **A step past a record by its console size**, `rows += 8`, given to code that reads the step as that record, becomes
+  `rows += sizeof(Row)`.
+- **A pointer member typed as one record whose object the code reads through another**, `model->chunk_model->r` where
+  `chunk_model` holds a Ginja model, at a field a host pointer moves, is listed: no declaration says which record the
+  object is. Where `[rewrite.layout] data` names the read with the type its object is, the read becomes that type's
+  member at the bytes the console read, `((SceneModel *)(model->chunk_model))->center[0]`, and the file includes the
+  type's header; a read that is that type's already, or that meets one scalar of the same kind at the same bytes on
+  both, is listed as reviewed and left.
+- **A count of bytes into an object a call passes by a byte or `void *` pointer**, `*(s32 *)((char *)p + 0xd4)`, at
+  which the console has a field of the read's size and kind and the host has another member, is a finding. Where every
+  call the walk sees passes a whole record, and the records share a base at their start that holds that field, the
+  count becomes the field's offset in the most derived such base, `(char *)p + (__builtin_offsetof(Chara, hp))`, and
+  the file includes the base's header; otherwise it is listed.
+- **Byte storage cast to a record**, `((Header *)(work + 8))->flags` where `work` is a `u8[0x40]`, is a finding only
+  where the host's layout of the record, to the bytes the code reads, outgrows the storage; a read the host's layout
+  still fits is counted and left.
+- **Any other read**, of a variable read as two types, of one whose initializer cannot be placed, or of an object the
+  code passes by pointer, is listed.
+
+Two shapes are no finding: a union's member read as another of its members, which the union declares the object may
+be, and a method called on an object through a cast to the class its pointer names, a base of it or a class derived
+from it, whose reads are that hierarchy's own.
+
+A cast of a pointer with no object behind it, such as a parameter's, says only what the code takes the object for,
+so it is a finding only where a field meets one value of the same kind on the console, and never within one class
+hierarchy, where a pointer typed as one class may hold any class derived from their shared base. A read in an
+override's text, or the port's, is listed apart and not a fault: its author writes it for the host. A port fixes a
+listed read with an override that reads the object as the host lays it out, or, where a review finds it safe, names
+it in `[rewrite.layout] punned` as `<file> <function> <what>`, as the report keys it, its reason in a comment above:
+
+```toml
+[rewrite.layout]
+# The scene's model is a Ginja model whose center no code reads through the chunk's view.
+punned = ["src/game/scene.cpp Scene::bounds SceneModel.center through model"]
+# The chunk model member holds a scene model: its radius is the scene model's center's first float on the console.
+data = ["src/game/rock.cpp Rock::Rock ChunkModel.r through chunk_model as SceneModel"]
+```
+
+`rewrite --faults` fails on each listed read none of them names, and on a `punned` or `data` entry that names no read.
+A change to `punned` or `data` alone parses nothing again.
 
 `__builtin_offsetof` of a class that is not standard-layout makes GCC and Clang warn `-Winvalid-offsetof`; the class
 has no virtual base, so the offset is the one their ABIs give, and `sonar_decomp_add_units` adds

@@ -1771,6 +1771,195 @@ class Neighbors(unittest.TestCase):
                        "<variable>'", "rewrite", "--out", out, "--pass", "layout", commands)
 
 
+PUNNED = os.path.join(FIXTURE, "punned")
+PUNNED_SPLITS = ("\nmain/punned.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
+                 "\nmain/punned_window.cpp:\n\t.text       start:0x80003C00 end:0x80003D00\n")
+PUNNED_SYMBOLS = "pun_overridden__FP12PunPlacement = .text:0x80003B80; // type:function size:0x40 scope:global\n"
+# The data list: a read already of the type it names, one the decompilation no longer has, and the chunk's radius,
+# which the test adds once the pass has listed it.
+PUNNED_DATA = "src/main/punned.cpp pun_scene_center PunScene.center through model as PunScene"
+PUNNED_DATA_GONE = "src/main/punned.cpp pun_gone PunChunk.r through chunk as PunScene"
+PUNNED_TYPED = "src/main/punned.cpp pun_chunk_radius PunChunk.r through chunk as PunScene"
+PUNNED_TABLE = ('\n[rewrite.layout]\npunned = ["src/main/punned.cpp pun_gone PunPlacement as PunDescriptor"]\n'
+                f'data = ["{PUNNED_DATA}", "{PUNNED_DATA_GONE}"]\n')
+# Each read the pass lists and fails on: (its function, what it reads, the rest of its line).
+PUNNED_FAULTS = (("pun_open_counted", "PunPlacement as PunDescriptor",
+                  "PunPlacement pun_counted read as PunDescriptor by pun_window_open: rows (const void *) at 0xc, 0x10 "
+                  "on the host, is entry_count on the console and flags on the host: entry_count (int), 0x2, read as a "
+                  "pointer"),
+                 ("pun_chunk_radius", "PunChunk.r through chunk",
+                  "PunChunk.r (float) through chunk, at 0x14 on the console and 0x1c on the host, is "
+                  "PunScene.center[0] at 0x28 on the host: the object's type is the data's, which no declaration "
+                  "shows"),
+                 ("pun_small_flags", "u8[32] as PunDescriptor",
+                  "u8[32] pun_small_buffer cast to PunDescriptor: storage of 0x20 bytes, read to 0x28 bytes on the "
+                  "host: storage the host's layout of the type it holds outgrows"),
+                 ("pun_badge_level", "PunBadge as s16",
+                  "PunBadge read as s16 by pun_second_half at 0x2: level on the console, at 0xa on the host: records "
+                  "that share no base at their start holding one member at the count"),
+                 ("pun_entry_half", "PunEntry as s16",
+                  "PunEntry read as s16 by pun_second_half at 0x2: client on the console, at 0xa on the host: records "
+                  "that share no base at their start holding one member at the count"))
+PUNNED_MAIN = """#include <stdio.h>
+
+int pun_run(void);
+
+int main(void)
+{
+    printf("punned %d\\n", pun_run());
+    return 0;
+}
+"""
+
+
+class Punned(unittest.TestCase):
+    """The layout pass's objects read as a type the host lays out otherwise: an object of static storage declared as
+    the one type it is read as, a step past a record named by sizeof, and the reads it cannot fix listed, rewrite
+    --faults failing on each one no review names."""
+
+    def test_found_and_fixed(self):
+        ws = fixture_workspace(self, PUNNED, PUNNED_SPLITS, PUNNED_TABLE, PUNNED_SYMBOLS)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, entries = compile_commands(ws, out)
+        result = ws.fails(self, "rewrite --faults failed: 7 faults", "rewrite", "--out", out, "--pass", "layout",
+                          "--faults", commands)
+        found = "objects read as a type the host lays out otherwise, where the console's layouts agree"
+        for function, what, text in PUNNED_FAULTS:
+            self.assertRegex(result.stdout, rf"src/main/punned\.cpp:\d+: layout: {re.escape(found)}: "
+                                            rf"{re.escape(text)}: src/main/punned\.cpp {function} {re.escape(what)}\n")
+        self.assertIn("port.toml: layout: [rewrite.layout] punned entries that name no such read: "
+                      "src/main/punned.cpp pun_gone PunPlacement as PunDescriptor\n", result.stdout)
+        self.assertIn(f"port.toml: layout: [rewrite.layout] data entries that name no such read: {PUNNED_DATA_GONE}\n",
+                      result.stdout)
+        # A variable retyped is no longer read past; nor is a cursor of words a type's object.
+        self.assertNotIn("read past it", result.stdout)
+        self.assertNotIn("pun_sum_marks", result.stdout)
+        # Nor a table of functions read as its entry, a union as its word, a chunk's pointer as a Ginja model, a
+        # header a tool's method reads as itself, a walker's pointer read as a flyer, the override's text, nodes given
+        # back as the cells of a union they are members of, a lobby's method called on a record's bytes, storage the
+        # host's descriptor stays in, a read the data list types as it is, or an entry's start or client read by name.
+        for function in ("pun_call_handler", "pun_value_word", "pun_claim", "pun_header_count", "header_count",
+                         "pun_height", "pun_overridden", "pun_free_text", "pun_free_item", "PunLobby::row_count",
+                         "pun_set_rows", "pun_work_open", "pun_scene_center", "pun_entry_hide", "pun_entry_client",
+                         "pun_marked_client"):
+            self.assertNotIn(f" {function} ", result.stdout)
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite layout: 18 edits in 3 files, 0 sites left", result.stdout)
+        punned = read(os.path.join(out, "tree", "src/main/punned.cpp")).decode()
+        window = read(os.path.join(out, "tree", "src/main/punned_window.cpp")).decode()
+        header = read(os.path.join(out, "tree", "include/game/punned.h")).decode()
+        # Each declared as the type it is read as, its initializer converted; the counted one left. The words, an
+        # array, declared as one descriptor where both declare them, each word's bits spelled as its member's.
+        for text in ("PunDescriptor pun_placement = { { PUN_X, 2.5f }, 0.5f, 0, (unsigned int)(3) };\n",
+                     "PunDescriptor pun_direct = { { 1.0f, 1.0f }, 0.25f, 0, (unsigned int)(4) };\n",
+                     "PunDescriptor pun_method = { { 1.0f, 1.0f }, 0.25f, 0, (unsigned int)(8) };\n",
+                     "PunPlacement pun_counted = {1.0f, 1.0f, 0.25f, 2, 1};\n",
+                     "PunDescriptor PunStatus::layout[1] __attribute__((aligned(32))) = "
+                     "{ { { 312.0f, 160.0f }, 50050.0f, 0, (unsigned int)0x3 } };\n"):
+            self.assertIn(text, punned)
+        self.assertIn("    static PunDescriptor layout[1];\n", header)
+        # A value read at an entry's start, its flags on the console and its vtable pointer on the host, read by the
+        # name of the member it is on the console.
+        self.assertIn("    *(u16 *)((char *)(entry) + __builtin_offsetof(PunEntry, flags)) |= 2;\n", punned)
+        # A count of bytes into an entry passed as bytes, its client on the console and in its vtable pointer on the
+        # host, named by the member every call's entry holds there; the count no one name spells left.
+        self.assertIn("    return *(s16 *)((char *)entry + (__builtin_offsetof(PunEntry, client)));\n", punned)
+        self.assertIn("    return *(s16 *)((char *)p + 2);\n", punned)
+        # The steps past a row named by its size; the step past a mark, the same on both, left.
+        for text in ("        rows += sizeof(PunRow);\n", "            marks += (sizeof(PunRow) / 4);\n",
+                     "            marks += 8 / 4;\n"):
+            self.assertIn(text, window)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        retyped = report.split("such objects of static storage the pass declares as the type they are read as: ")[1]
+        self.assertEqual(re.sub(r":\d+:", ":N:", retyped.split("\n\n")[0]),
+                         "4\n  src/main/punned.cpp:N: pun_direct: as PunDescriptor\n"
+                         "  src/main/punned.cpp:N: layout: as PunDescriptor\n"
+                         "  src/main/punned.cpp:N: pun_placement: as PunDescriptor\n"
+                         "  src/main/punned.cpp:N: pun_method: as PunDescriptor")
+        self.assertIn("  reads of byte storage the host's type fits: 1\n", report)
+        self.assertIn("  starts named: 1\n", report)
+        self.assertRegex(report, r"counts of bytes into a parameter's object that the host's layout moves, which the "
+                                 r"pass names by the field each caller's object holds there on the console: 1\n"
+                                 r"  src/main/punned\.cpp:\d+: 2 to __builtin_offsetof\(PunEntry, client\): 2 calls\n")
+        # The override's read, its author's for the host, listed apart.
+        self.assertRegex(report, r"such reads in the port's text, which its author writes for the host: 1\n"
+                                 r"  override/pun_overridden\.cpp:\d+: PunPlacement cast to PunDescriptor: flags "
+                                 r"\(unsigned int\) at 0x10, 0x18 on the host, is flags on the console and nothing of "
+                                 r"it on the host\n")
+        self.assertRegex(report, r"such reads \[rewrite.layout\] data types as the type they read, or as one with the "
+                                 r"same scalar at the same bytes on both: 1\n"
+                                 r"  src/main/punned\.cpp:\d+: PunScene\.center \(float\) through model, at 0x14 on "
+                                 r"the console and 0x28 on the host, is PunChunk\.r at 0x1c on the host: "
+                                 + re.escape(PUNNED_DATA) + "\n")
+        self.assertRegex(report, r"steps past a record by the console's size of it, which the pass names by sizeof: 2\n"
+                                 r"  src/main/punned_window\.cpp:\d+: 8 to sizeof\(PunRow\): PunRow\n"
+                                 r"  src/main/punned_window\.cpp:\d+: 8 / 4 to \(sizeof\(PunRow\) / 4\): PunRow\n")
+        # The data list says the chunk's model is a scene: its radius read as the scene's member at its bytes on the
+        # console. The rest reviewed, each passes; and a change to the lists alone parses nothing again.
+        reviews = ", ".join(f'"src/main/punned.cpp {function} {what}"' for function, what, _ in PUNNED_FAULTS
+                            if function != "pun_chunk_radius")
+        ws.edit("port.toml", '"src/main/punned.cpp pun_gone PunPlacement as PunDescriptor"', reviews)
+        ws.edit("port.toml", PUNNED_DATA_GONE, PUNNED_TYPED)
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", "--faults", commands)
+        self.assertRegex(result.stdout, r"parsed 0 of \d+ units")
+        self.assertIn("sl_port: rewrite layout: 19 edits in 3 files, 0 sites left", result.stdout)
+        self.assertIn("sl_port: rewrite --faults passed", result.stdout)
+        # --faults writes nothing; the build's rewrite writes the typed read.
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertIn("sl_port: rewrite layout: 19 edits in 3 files, 0 sites left; parsed 0 of", result.stdout)
+        punned = read(os.path.join(out, "tree", "src/main/punned.cpp")).decode()
+        self.assertIn("    return ((PunScene *)(node->chunk))->center[0];\n", punned)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertRegex(report, r"members read through another view of their object, which \[rewrite.layout\] data "
+                                 r"types as the data's type: read as it: 1\n"
+                                 r"  src/main/punned\.cpp:\d+: node->chunk->r to \(\(PunScene \*\)\(node->chunk\)\)"
+                                 r"->center\[0\]: " + re.escape(PUNNED_TYPED) + "\n")
+        self.assertIn("such reads [rewrite.layout] punned names, which a review found safe: 4\n", report)
+        # Built by the host's compiler, the retyped objects read as the console reads them, the walk steps past each
+        # row, and the radius is the scene's member the console reads.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cc or not cxx or sys.platform == "win32":
+            return
+        main = os.path.join(ws.root, "main.c")
+        write(main, PUNNED_MAIN)
+        subprocess.run([cc, "-c", main, "-o", main + ".o"], check=True)
+        # The decompilation's own text, built as it is, reads the placement's flags as the rows.
+        for tree, printed in ((True, "punned 1\n"), (False, "punned 0\n")):
+            objects = []
+            for entry in entries:
+                source = entry["file"]
+                if not source.endswith(("/src/main/punned.cpp", "/src/main/punned_window.cpp")):
+                    continue
+                if not tree:
+                    source = os.path.join(ws.decomp, "src", "main", os.path.basename(source))
+                # The decompilation's text reads its own headers, not the tree's that declare what it retypes.
+                arguments = [source if a == entry["file"] else a for a in entry["arguments"][1:]
+                             if tree or not a.startswith("-I" + os.path.join(out, "tree"))]
+                arguments[arguments.index("-o") + 1] = source + ".o"
+                result = subprocess.run([cxx, "-Werror", "-Wno-invalid-offsetof", *arguments], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+                objects.append(source + ".o")
+            program = os.path.join(ws.root, "punned_run")
+            result = subprocess.run([cxx, "-o", program, main + ".o", *objects], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, printed)
+
+    def test_entry_has_three_parts(self):
+        ws = fixture_workspace(self, PUNNED, PUNNED_SPLITS, "\n[rewrite.layout]\n", PUNNED_SYMBOLS)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, _ = compile_commands(ws, out)
+        table = read(ws.path("port.toml"))
+        write(ws.path("port.toml"), table + b'punned = ["src/main/punned.cpp pun_open"]\n')
+        ws.fails(self, "rewrite.layout.punned entry 'src/main/punned.cpp pun_open' is not '<file> <function> "
+                       "<what>'", "rewrite", "--out", out, "--pass", "layout", commands)
+        # A data entry names the type after its read, as one name.
+        write(ws.path("port.toml"), table + b'data = ["src/main/punned.cpp pun_chunk_radius PunChunk.r through chunk"]\n')
+        ws.fails(self, "rewrite.layout.data entry 'src/main/punned.cpp pun_chunk_radius PunChunk.r through chunk' is "
+                       "not '<file> <function> <what> as <type>'", "rewrite", "--out", out, "--pass", "layout", commands)
+
+
 def ppc_object(path, functions=None):
     """A big-endian 32-bit PowerPC ELF object, as a decompilation's split writes the console's: functions,
     {symbol: [each symbol it calls, a call each, or FCTIWZ, a fctiwz instruction]}, in .text, each call an

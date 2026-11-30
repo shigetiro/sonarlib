@@ -7,7 +7,9 @@ members of the first class in a hierarchy that declares a virtual function, wher
 where the Itanium and Microsoft ABIs put it first. The console's layout is modeled here, from the declarations, by
 CodeWarrior's rules for the GameCube and Wii. A size in the console's bytes of a whole number of records, given to an
 allocator, becomes sizeof; one given to any other function is listed, and so is an array of them given to an
-allocator of more than one argument.
+allocator of more than one argument. A scalar read at a record's start through a cast of its pointer, `*(u16 *)p`,
+where the console has a field of that size and kind and the host, which puts any vtable pointer first, places it
+elsewhere, becomes `*(u16 *)((char *)(p) + __builtin_offsetof(T, m_flags))`.
 
 Every definition of static storage whose type is an aggregate, an array or a record, of at least
 `aggregate_alignment` bytes on the host as the decompilation declares it, before host64 widens it, and aligned below
@@ -21,6 +23,30 @@ larger than the variable is listed: on the host it reads past the variable, wher
 neighbors. One `in_bounds` names, which a review found stays in the variable, is listed apart; the others, and an
 entry that names no cast, are the faults rewrite --faults fails on.
 
+An object read as another type than it is declared as is checked against both layouts: the console's code agreed on
+where each scalar it read lay, as the console laid both types out, and the host's places a pointer in 8 bytes,
+aligned, and any vtable pointer first. Each object of static storage, and each object a call passes by a byte or
+`void *` pointer, is followed as the puns check follows it, by its _Follow over puns.Walk: through casts, byte and
+void pointers and calls by USR across units, up to puns' depth, and into a method called on it through a cast to an
+unrelated class, `((TLobby *)&header)->bswap_vec3()`, where the method's reads of its own members and its casts of
+`this` are the object's. Each type it is reached as is compared with its own at the bytes the code reads, the fields
+no code names left out: a pair whose scalars meet on the console and not on the host is a finding, keyed
+`<file> <function> <what>`. A cast of a pointer with no object behind it is compared only where a scalar meets one
+datum of the same kind on the console, and not within one class hierarchy, where the pointer's type says only that its
+object is of the base they share. So is a pointer member typed as one record whose object the
+code stores as another and reads through the first, `model->chunk_model->r` where `chunk_model` holds a GinjaModel,
+at a field a host pointer moves; byte storage, `u8 work[0x40]`, cast to a record whose host layout, to the bytes the
+code reads, outgrows it; and a step past a record by its console size, `p += 0x14`, given to code that reads it as
+that record. A union's member read as another of its members, and a method called through a cast to its object's
+own hierarchy, are no finding. The fixes are mechanical where they are sound: a variable of static storage that every
+read takes as one other type of its size is declared as that type, its initializer's values placed where the console
+had them, an array of words as as many of the type as it holds, each word's bits read as the field they fill; a read
+through a pointer member that `[rewrite.layout] data` says holds another type is spelled as that type's member at the
+bytes the console read; a step becomes sizeof. Each other finding is a fault until an override replaces its function
+or `[rewrite.layout] punned` names it, with the reason a review found it safe. This is the layout pass's, not puns',
+since the comparison is of the layouts this pass models, and the fixes are edits of the build's tree; puns judges
+byte order and edits nothing.
+
 An offset inside a scalar field, at the vtable pointer, in padding or beyond the record stays as it is and is
 listed: no name says on the host what it says on the console, so the decompilation's text is what to fix.
 
@@ -29,30 +55,37 @@ where it declares its first virtual function, and each site. The solve lays each
 and finds, for each site, the field at its offset.
 """
 
+import decimal
 import os
 import re
+import struct
 
+from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 2
+VERSION = 3
+# compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
+_MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
 # the whole record its result is cast to a pointer to is that record's size. aggregate_alignment: the size in the host's
 # bytes from which an aggregate of static storage is aligned to it, as GCC aligns them; 0 turns the rule off.
 # in_bounds: the casts of a variable's address to a larger type that a review found stay in the variable's bytes, each
 # '<file> <function> <variable>', the file from the decompilation's root.
-DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": []}
+DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": [], "punned": [], "data": []}
 # The keys only the solve reads, which a parse's facts do not depend on.
-SOLVE_KEYS = ("in_bounds",)
+SOLVE_KEYS = ("in_bounds", "punned", "data")
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
 CHECKED = ()
 CHECK_FLAGS = []
+SOURCES = ("puns.py", "locate.py")
 
 _INT = re.compile(rb"\s*(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)[uUlL]*\s*")
 _TOKEN = re.compile(rb"(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)[uUlL]*\b")
 # The tokens that end a variable's declarator: its initializer's, an attribute's or an asm label's.
 _DECLARATOR_ENDS = ("=", "{", ",", ";", "__attribute__", "asm", "__asm", "__asm__")
 _ALIGNED = re.compile(rb"aligned\s*\(\s*(0[xX][0-9a-fA-F]+|[0-9]+)\s*\)")
+_INCLUDE = re.compile(rb'#\s*include\s*[<"]([^>"\n]+)[>"]')
 
 
 def config(table):
@@ -61,7 +94,27 @@ def config(table):
     for entry in out["in_bounds"]:
         if len(entry.split()) != 3:
             raise Error(f"port.toml: rewrite.layout.in_bounds entry {entry!r} is not '<file> <function> <variable>'")
+    for entry in out["punned"]:
+        if len(entry.split(None, 2)) != 3:
+            raise Error(f"port.toml: rewrite.layout.punned entry {entry!r} is not '<file> <function> <what>'")
+    for entry in out["data"]:
+        if _data_entry(entry) is None:
+            raise Error(f"port.toml: rewrite.layout.data entry {entry!r} is not '<file> <function> <what> as <type>'")
     return out
+
+
+def _usr(key):
+    """The USR of a record's key, "{usr}@{original}:{offset}": a USR holds '@'s of its own."""
+    return key.rsplit("@", 1)[0]
+
+
+def _data_entry(entry):
+    """((file, function, what), type) of a [rewrite.layout] data entry, or None."""
+    parts = entry.rsplit(" as ", 1)
+    if len(parts) != 2 or not re.fullmatch(r"[A-Za-z_]\w*(::[A-Za-z_]\w*)*", parts[1].strip()):
+        return None
+    key = parts[0].split(None, 2)
+    return (tuple(key), parts[1].strip()) if len(key) == 3 else None
 
 
 class Walk:
@@ -97,6 +150,8 @@ class Walk:
         self.tmpl = False
         self.function = None  # the function whose body the walk is in
         self.emitted = {}
+        self.steps = {}  # a local pointer's hash: the record the function last read where it points
+        self.follow = _Follow(self)
 
     # places
 
@@ -214,30 +269,32 @@ class Walk:
         return text
 
     def describe(self, t, depth=0):
-        """The console's description of a type: ('s', size, align), ('a', element, count), ('r', key) or
-        ('u', why)."""
+        """The console's description of a type: ('s', size, align, host size, spelling) of a value, ('p', size,
+        align, host size, spelling) of a pointer, ('a', element, count), ('r', key) or ('u', why)."""
         T = self.T
         t = t.get_canonical()
         k = t.kind
         if depth > 32:
             return ("u", "nested too deep")
+        host = t.get_size()
         if k in self.pointers:
-            return ("s", 4, 4)
+            return ("p", 4, 4, host, t.spelling)
         if k == T.MEMBERPOINTER:
             pointee = t.get_pointee().get_canonical()
-            return ("s", 12, 4) if pointee.kind in (T.FUNCTIONPROTO, T.FUNCTIONNOPROTO) else ("s", 4, 4)
+            return ("p", 12, 4, host, t.spelling) if pointee.kind in (T.FUNCTIONPROTO, T.FUNCTIONNOPROTO) else \
+                ("p", 4, 4, host, t.spelling)
         if k in (T.LONG, T.ULONG):
-            return ("s", 4, 4)
+            return ("s", 4, 4, host, t.spelling)
         if k == T.LONGDOUBLE:
-            return ("s", 8, 8)
+            return ("s", 8, 8, host, t.spelling)
         if k == T.ENUM:
             size = t.get_size()
-            return ("s", size, size) if size in (1, 2, 4, 8) else ("u", "an enumeration")
+            return ("s", size, size, host, t.spelling) if size in (1, 2, 4, 8) else ("u", "an enumeration")
         if k in self.ints or k in self.floats:
             size = t.get_size()
             if size <= 0:
                 return ("u", t.spelling)
-            return ("s", size, min(size, 8))
+            return ("s", size, min(size, 8), host, t.spelling)
         if k == T.WCHAR:
             return ("u", "wchar_t")
         if k == T.CONSTANTARRAY:
@@ -250,7 +307,8 @@ class Walk:
 
     def emit(self, rt, depth=0):
         """A record's fact, once a walk, and the records it holds: ('REC', key, spelling, union, bases, virtual,
-        packed, align, fields, complete); a base is (key, virtual), a field (name, description, bit width, align)."""
+        packed, align, fields, complete, before, host); a base is (key, virtual), a field (name, description, bit
+        width, align), and host the host's layout: (size, each base's offset in bits, each field's, pointer size)."""
         key = self.key(rt)
         if key is None:
             return None
@@ -262,6 +320,7 @@ class Walk:
         complete = rt.get_size() >= 0
         union = decl.kind == K.UNION_DECL
         bases = []
+        host_bases = []
         virtual = False
         packed = False
         align = 0
@@ -273,6 +332,7 @@ class Walk:
                     bt = child.type.get_canonical()
                     bkey = self.emit(bt, depth + 1) if bt.kind == self.T.RECORD else None
                     bases.append((bkey, bool(child.is_virtual_base())))
+                    host_bases.append(-1 if child.is_virtual_base() else child.get_base_offsetof(decl))
                 elif k in (K.CXX_METHOD, K.DESTRUCTOR) and child.is_virtual_method():
                     if not virtual:
                         first_virtual = self.ctx.file_location(child.extent.start)
@@ -282,6 +342,7 @@ class Walk:
                 elif k == K.ALIGNED_ATTR:
                     align = max(align, self.aligned(child))
         fields = []
+        host_fields = []
         before = 0  # the fields declared before the first virtual function, where the console puts the vtable pointer
         if complete:
             for field in rt.get_fields():
@@ -298,8 +359,10 @@ class Walk:
                 if not name or "(" in name:
                     name = ""
                 fields.append((name, self.describe(field.type, depth + 1), width, falign))
+                host_fields.append(field.get_field_offsetof())
+        host = (rt.get_size(), tuple(host_bases), tuple(host_fields), self.ctx.pointer_width // 8)
         self.facts.append(("REC", key, self.spelling(rt), union, tuple(bases), virtual, packed, align,
-                           tuple(fields), complete, before))
+                           tuple(fields), complete, before, host))
         return key
 
     def aligned(self, attr):
@@ -383,6 +446,36 @@ class Walk:
         key = self.emit(rt)
         self.add_site(e, lit, key, self.spelling(rt, operand.type), "index", size)
 
+    def deref(self, e):
+        """`*(u16 *)entry`, a value read at the start of the record a pointer points at: the cast's operand, which the
+        solve names by the field the console's record starts with where the host's starts with another."""
+        if self.follow.unary(e) != puns._DEREF:
+            return
+        children = list(e.get_children())
+        if len(children) != 1:
+            return
+        cast = self.inner(children[0])
+        if cast.kind not in self.casts:
+            return
+        operand = self.operand(cast)
+        if operand is None:
+            return
+        rt = self.record_of(operand.type)
+        t = cast.type.get_canonical()
+        if rt is None or t.kind != self.T.POINTER or rt.get_size() < 0:
+            return
+        element = t.get_pointee().get_canonical()
+        size = element.get_size()
+        if size <= 0 or element.kind not in self.ints | self.floats | {self.T.ENUM}:
+            return
+        where = self.site(cast)
+        span = self.span(operand)
+        if where is None or isinstance(span, str):
+            return
+        self.facts.append(("DEREF", where[0], where[1], span[1], span[2], self.emit(rt),
+                           self.spelling(rt, operand.type), size, element.spelling, span[3].decode("latin-1"),
+                           self.tmpl))
+
     def add_site(self, e, lit, key, spelling, form, scale=1):
         value, cursor = lit
         span = self.span(cursor)
@@ -465,7 +558,8 @@ class Walk:
         if where is None or where[0] != "decomp":
             return  # an override's text or the port's, which reads as its author writes it
         self.facts.append(("NEIGHBOR", where[1], where[2], e.referenced.spelling, own, t.get_pointee().spelling, size,
-                           self.ctx.relative(where[1]).replace(os.sep, "/"), self.qualified(self.function)))
+                           self.ctx.relative(where[1]).replace(os.sep, "/"), self.qualified(self.function),
+                           e.referenced.get_usr()))
 
     def qualified(self, cursor):
         """A function's name with its classes' and namespaces', as C++ spells it; an anonymous one's left out."""
@@ -567,10 +661,504 @@ class Walk:
             return None
         return end, False
 
+    # objects read as another type
+
+    def static(self, var):
+        """Whether a variable is of static storage and its type an aggregate: an object the solve may retype."""
+        if var is None or var.kind != self.K.VAR_DECL:
+            return False
+        parent = var.semantic_parent
+        if parent is not None and parent.kind in self.functions and var.storage_class != self.storage.STATIC:
+            return False
+        return var.type.get_canonical().kind in (self.T.RECORD, self.T.CONSTANTARRAY, self.T.INCOMPLETEARRAY)
+
+    def used(self, e):
+        """A use of a variable the solve may retype: each must be one the follower saw read as the type it gets. One
+        in a template is one the follower does not see, so it keeps the variable's type."""
+        var = e.referenced
+        if not self.static(var) or self.facts is None:
+            return
+        usr = var.get_usr()
+        if usr:
+            self.facts.append(("USE", usr, self.follow.place(e)))
+
+    def initializer_uses(self, cursor):
+        """The uses of variables in the initializer of one of static storage, as another's address in a table."""
+        for child in cursor.walk_preorder():
+            if child.kind == self.K.DECL_REF_EXPR:
+                self.used(child)
+
+    def declared(self, cursor):
+        """A declaration of a variable the solve may retype: where its type is spelled, and its initializer's values by
+        their host offsets, or why the solve cannot spell it as another type."""
+        if self.tmpl or self.facts is None or not self.static(cursor):
+            return
+        usr = cursor.get_usr()
+        if not usr:
+            return
+        place = self.follow.place(cursor)
+        kind = cursor.type.get_canonical().kind
+        if kind == self.T.INCOMPLETEARRAY:
+            self.facts.append(("VAR", usr, place, "an array declared with no bound", None))
+            return
+        found = self.type_span(cursor, kind == self.T.CONSTANTARRAY)
+        lists = self.initializers(cursor)
+        init = None
+        if lists:
+            init = "an initializer" if isinstance(found, str) else \
+                self.initializer_values(cursor.type, lists[-1]) if len(lists) == 1 else "an initializer of parts"
+        self.facts.append(("VAR", usr, place, found, init))
+
+    def initializers(self, cursor):
+        """The expressions that initialize a variable: its expression children, less an array's bounds, which come
+        before the first '=', '{' or '(' past its name."""
+        children = [child for child in cursor.get_children() if child.kind.is_expression()]
+        if not children or cursor.type.get_canonical().kind not in (self.T.CONSTANTARRAY, self.T.INCOMPLETEARRAY):
+            return children
+        name_file, name_at, _ = self.at(cursor.location)
+        if name_file is None:
+            return children
+        depth = 0
+        start = None
+        for token in cursor.get_tokens():
+            file, offset = self.ctx.file_location(token.location)
+            if file is None or self.ctx.name(file) != name_file or offset <= name_at:
+                continue
+            if token.spelling == "[":
+                depth += 1
+            elif token.spelling == "]":
+                depth -= 1
+            elif depth == 0 and token.spelling in ("=", "{", "("):
+                start = offset
+                break
+        if start is None:
+            return []
+        out = []
+        for child in children:
+            file, offset = self.ctx.file_location(child.extent.start)
+            if file is None or self.ctx.name(file) != name_file or offset >= start:
+                out.append(child)
+        return out
+
+    def type_span(self, cursor, array=False):
+        """(original, begin, end) of the name of the type a variable's declaration spells, which a retype replaces,
+        and for an array of one bound, its element's type with a pointer's stars and (begin, end) of the bound's
+        brackets; or why there is none: a declarator that adds to the type, a type spelled by more than its name, or a
+        macro."""
+        name_file, name_at, _ = self.at(cursor.location)
+        if name_file is None:
+            return "no place"
+        before = []
+        after = []
+        for token in cursor.get_tokens():
+            file, offset = self.ctx.file_location(token.location)
+            if file is None or self.ctx.name(file) != name_file:
+                return "in a macro"
+            if offset < name_at:
+                before.append((token.spelling, offset, token.extent))
+            elif offset > name_at:
+                after.append((token.spelling, offset, token.extent))
+                if len(after) > 4:
+                    break
+        bound = None
+        spelled_before = list(before)
+        if array:
+            # name[N] or name[], and then what ends the declarator.
+            spelled = [token[0] for token in after]
+            close = 2 if spelled[1:2] == ["]"] else 3
+            if spelled[:1] != ["["] or spelled[close - 1:close] != ["]"] or \
+                    (close == 3 and not re.fullmatch(r"[0-9]+|0[xX][0-9a-fA-F]+", spelled[1])):
+                return "an array's declarator other than one bound"
+            _, end = self.ctx.file_location(after[close - 1][2].end)
+            bound = (after[0][1], end)
+            after = after[close:]
+        if after and after[0][0] not in ("=", ";", "{", "__attribute__", "asm", "__asm", "__asm__"):
+            return "a declarator that adds to the type"
+        # The name's own qualifier, Class::name, is not the type's.
+        while len(before) >= 2 and before[-1][0] == "::" and re.fullmatch(r"[A-Za-z_]\w*", before[-2][0]):
+            before = before[:-2]
+            if before and before[-1][0] == ">":
+                return "a template's member"
+        kept = [item for item in before if item[0] not in _QUALIFIERS]
+        if not kept or kept[0][0] in ("__declspec", "__attribute__", "alignas", "_Alignas"):
+            return "a type spelled with an attribute"
+        named = kept
+        if bound is not None:
+            while len(named) > 1 and named[-1][0] == "*":
+                named = named[:-1]  # an array of pointers: the stars are its element's type's
+        if not all(re.fullmatch(r"[A-Za-z_]\w*|::", item[0]) for item in named):
+            return "a type spelled by more than its name"
+        begin = kept[0][1]
+        _, end = self.ctx.file_location(kept[-1][2].end)
+        if bound is not None:
+            # An array's element type and its stars, to what follows them: the name, or its class's, or a qualifier.
+            # The retype spells the type and a space.
+            following = [item[1] for item in spelled_before if item[1] > kept[-1][1]]
+            end = following[0] if following else name_at
+        first = self.ctx.origin(name_file, begin)
+        last = self.ctx.origin(name_file, end)
+        if first is None or last is None or first[0] != "decomp" or last[0] != "decomp":
+            return "in the port's text"
+        if bound is None:
+            return first[1], first[2], last[2]
+        opened = self.ctx.origin(name_file, bound[0])
+        closed = self.ctx.origin(name_file, bound[1])
+        if opened is None or closed is None or opened[1] != first[1] or closed[1] != first[1]:
+            return "in the port's text"
+        return first[1], first[2], last[2], opened[2], closed[2]
+
+    def text(self, e):
+        """(original, begin, end, text) of an expression's text in one file, a macro's use as it is spelled; or None."""
+        a_file, a = self.ctx.file_location(e.extent.start)
+        b_file, b = self.ctx.file_location(e.extent.end)
+        if a_file is None or a_file != b_file or b <= a:
+            return None
+        path = self.ctx.name(a_file)
+        first = self.ctx.origin(path, a)
+        last = self.ctx.origin(path, b)
+        if first is None or last is None or first[0] != "decomp" or last[0] != "decomp":
+            return None
+        return first[1], first[2], last[2], self.ctx.data(path)[a:b].decode("latin-1")
+
+    def initializer_values(self, t, e):
+        """(original, begin, end, values) of a record's initializer list, each value (host offset, host size, its text
+        or None where it is zero): its elements as C's brace elision gives them to the record's scalars; or why the
+        solve cannot spell them as another type's."""
+        e = self.inner(e)
+        if e.kind != self.K.INIT_LIST_EXPR:
+            return "an initializer that is no list"
+        where = self.text(e)
+        if where is None:
+            return "an initializer in a macro or the port's text"
+        out = []
+        try:
+            self.fill(t, [e], 0, 0, out, 0)
+        except _Unsound as why:
+            return str(why)
+        return where[0], where[1], where[2], tuple(out)
+
+    def fill(self, t, items, i, host, out, depth):
+        """Gives items from i to the scalars of an object of type t at host, as C's brace elision does: an object a
+        list's braces hold takes that list; else its scalars take the items in turn. The next item's index."""
+        K, T = self.K, self.T
+        t = t.get_canonical()
+        if depth > 32:
+            raise _Unsound("nested too deep")
+        if i >= len(items):
+            return i
+        item = items[i]
+        inner = self.inner(item)
+        tokens = [token.spelling for token in item.get_tokens()][:1]
+        if tokens and tokens[0] in (".", "["):
+            raise _Unsound("a designated initializer")
+        if t.kind == T.RECORD:
+            decl = self.definition(t)
+            if decl.kind == K.UNION_DECL:
+                raise _Unsound("a union")
+            if any(child.kind == K.CXX_BASE_SPECIFIER for child in decl.get_children()):
+                raise _Unsound("a record with bases")
+            fields = list(t.get_fields())
+            if any(field.is_bitfield() for field in fields):
+                raise _Unsound("a bit-field")
+            if inner.kind == K.INIT_LIST_EXPR:
+                sub = [child for child in inner.get_children() if child.kind.is_expression()]
+                j = 0
+                for field in fields:
+                    j = self.fill(field.type, sub, j, host + field.get_field_offsetof() // 8, out, depth + 1)
+                if j < len(sub):
+                    raise _Unsound("more values than members")
+                return i + 1
+            if inner.type.get_canonical().kind == T.RECORD:
+                raise _Unsound("a record's value")
+            for field in fields:
+                i = self.fill(field.type, items, i, host + field.get_field_offsetof() // 8, out, depth + 1)
+            return i
+        if t.kind == T.CONSTANTARRAY:
+            element = t.element_type
+            step = element.get_canonical().get_size()
+            if inner.kind == K.STRING_LITERAL:
+                raise _Unsound("a string")
+            if inner.kind == K.INIT_LIST_EXPR:
+                sub = [child for child in inner.get_children() if child.kind.is_expression()]
+                j = 0
+                for index in range(t.element_count):
+                    if j >= len(sub):
+                        break
+                    j = self.fill(element, sub, j, host + index * step, out, depth + 1)
+                if j < len(sub):
+                    raise _Unsound("more values than elements")
+                return i + 1
+            for index in range(t.element_count):
+                if i >= len(items):
+                    break
+                i = self.fill(element, items, i, host + index * step, out, depth + 1)
+            return i
+        if t.kind in self.ints or t.kind in self.floats or t.kind in self.pointers or t.kind == T.ENUM:
+            if inner.kind == K.INIT_LIST_EXPR:
+                sub = [child for child in inner.get_children() if child.kind.is_expression()]
+                if len(sub) > 1:
+                    raise _Unsound("more values than a scalar")
+                item = sub[0] if sub else None
+            if item is None or self.follow.zero(item) or self.follow.null(item):
+                out.append((host, t.get_size(), None, 0))
+            else:
+                found = self.text(item)
+                if found is None:
+                    raise _Unsound("a value in the port's text")
+                # An integer's value, or a pointer's an integer is cast to: the bits a retype reads as another scalar.
+                value = self.follow.integer(item)
+                if value is None and t.kind in self.pointers:
+                    value = self.follow.integer(self.stripped(item))
+                out.append((host, t.get_size(), found[3], value))
+            return i + 1
+        raise _Unsound(f"a member of type {t.spelling}")
+
+    # a pointer member's views
+
+    def stripped(self, e):
+        """e under its parentheses, conversions and casts."""
+        for _ in range(64):
+            e = self.inner(e)
+            if e.kind not in self.casts:
+                return e
+            found = self.operand(e)
+            if found is None:
+                return e
+            e = found
+        return e
+
+    def pointer_member(self, e):
+        """The member e reads, under parentheses and conversions, where it is a pointer: its declaration, or None."""
+        e = self.inner(e)
+        if e.kind != self.K.MEMBER_REF_EXPR:
+            return None
+        m = e.referenced
+        if m is None or m.kind != self.K.FIELD_DECL or m.type.get_canonical().kind != self.T.POINTER:
+            return None
+        return m
+
+    def views(self, m):
+        """The key of the views of the object a pointer member points to: its union's, whose pointer members each
+        view one pointer's object, or the member's own; with the VIEW facts of the union's members, once a walk."""
+        parent = m.semantic_parent
+        if parent is None or parent.kind != self.K.UNION_DECL:
+            usr = m.get_usr()
+            if not usr:
+                return None
+            key = f"member {usr}"
+            if ("views", key) not in self.emitted:
+                self.emitted[("views", key)] = True
+                self.view(key, m, m.type.get_canonical().get_pointee(), m)
+            return key
+        key = self.key(parent.type.get_canonical())
+        if key is None:
+            return None
+        if ("views", key) not in self.emitted:
+            self.emitted[("views", key)] = True
+            for field in parent.type.get_canonical().get_fields():
+                if field.type.get_canonical().kind == self.T.POINTER:
+                    self.view(key, field, field.type.get_canonical().get_pointee(), field)
+        return key
+
+    def view(self, key, m, t, cursor):
+        """A fact that the object member m points to is one of type t, where t is a complete record: as m declares
+        it, or a cast or an assignment shows it."""
+        t = t.get_canonical()
+        if t.kind != self.T.RECORD or t.get_size() <= 0:
+            return
+        rkey = self.emit(t)
+        if rkey is not None:
+            self.facts.append(("VIEW", key, m.spelling, rkey, self.follow.place(cursor)))
+
+    def view_cast(self, e):
+        """A cast of a pointer member's value to a pointer to a record: a view of its object."""
+        if self.tmpl:
+            return
+        operand = self.operand(e)
+        m = self.pointer_member(operand) if operand is not None else None
+        t = e.type.get_canonical()
+        if m is None or t.kind != self.T.POINTER or self.follow.same(t.get_pointee(), m.type.get_pointee()):
+            return  # a cast to a base or a derived class is the compiler's, which moves the pointer to it
+        key = self.views(m)
+        if key is not None:
+            self.view(key, m, t.get_pointee(), e)
+
+    def view_store(self, e):
+        """An assignment of a pointer to a record to a pointer member: a view of the object it points to."""
+        found = [child for child in e.get_children() if child.kind.is_expression()]
+        if self.tmpl or len(found) != 2:
+            return
+        m = self.pointer_member(found[0])
+        if m is None:
+            return
+        value = self.stripped(found[1]).type.get_canonical()
+        if value.kind != self.T.POINTER or self.follow.same(value.get_pointee(), m.type.get_pointee()):
+            return
+        key = self.views(m)
+        if key is not None:
+            self.view(key, m, value.get_pointee(), e)
+
+    def view_read(self, e):
+        """A member read through a pointer member's value, or through a cast of it, `p->model->r`: the member's
+        offsets, which each other view of the object is compared at."""
+        if self.tmpl:
+            return
+        f = e.referenced
+        found = [child for child in e.get_children() if child.kind.is_expression()]
+        if f is None or f.kind != self.K.FIELD_DECL or not found:
+            return
+        base = found[0]
+        t = base.type.get_canonical()
+        if t.kind != self.T.POINTER:
+            return
+        rt = t.get_pointee().get_canonical()
+        if rt.kind != self.T.RECORD or rt.get_size() <= 0:
+            return
+        inner = self.inner(base)
+        operand = inner
+        if inner.kind in self.casts:
+            operand = self.operand(inner)
+            m = self.pointer_member(operand) if operand is not None else None
+            if m is not None and self.follow.same(rt, m.type.get_pointee()):
+                m = None
+        else:
+            m = self.pointer_member(inner)
+        if m is None:
+            return
+        key = self.views(m)
+        owner = f.semantic_parent
+        if key is None or owner is None or owner.kind not in self.records:
+            return
+        okey = self.key(owner.type.get_canonical())
+        fields = list(owner.type.get_canonical().get_fields())
+        index = next((i for i, field in enumerate(fields) if field == f), None)
+        rkey = self.emit(rt)
+        if okey is None or rkey is None or index is None:
+            return
+        self.emit(owner.type.get_canonical())
+        if inner.kind in self.casts:
+            self.view(key, m, rt, inner)
+        # The read's text and its pointer member's, which a read the port's data list types otherwise is spelled from.
+        self.facts.append(("V", key, m.spelling, rkey, okey, index, f.spelling, self.follow.place(e),
+                           self.qualified(self.function), self.span(e), self.span(operand)))
+
+    def named(self, e):
+        """A field the code names, read or written, by its record's key: which of a punned record's fields any code
+        reads at all. In a template, by its name alone, since its record may be the template's."""
+        f = e.referenced
+        if f is None or f.kind != self.K.FIELD_DECL or not f.spelling:
+            return
+        owner = f.semantic_parent
+        key = None if self.tmpl or owner is None or owner.kind not in self.records else \
+            self.key(owner.type.get_canonical())
+        if ("named", key, f.spelling) not in self.emitted:
+            self.emitted[("named", key, f.spelling)] = True
+            self.facts.append(("FIELD", key, f.spelling))
+
+    # steps past a record
+
+    def local_pointer(self, e):
+        """The local variable or parameter of pointer type e names, under parentheses and conversions, or None."""
+        if e is None:
+            return None
+        e = self.inner(e)
+        if e.kind != self.K.DECL_REF_EXPR:
+            return None
+        var = e.referenced
+        if var is None or var.kind not in (self.K.VAR_DECL, self.K.PARM_DECL) or \
+                var.type.get_canonical().kind != self.T.POINTER:
+            return None
+        parent = var.semantic_parent
+        if var.kind == self.K.VAR_DECL and (parent is None or parent.kind not in self.functions or
+                                            var.storage_class == self.storage.STATIC):
+            return None
+        return var
+
+    def stride_cast(self, e):
+        """A cast of a local pointer's value to a pointer to a record: the record a later step of it may step past."""
+        if self.tmpl:
+            return
+        t = e.type.get_canonical()
+        operand = self.operand(e)
+        var = self.local_pointer(operand)
+        if var is None or t.kind != self.T.POINTER:
+            return
+        rt = t.get_pointee().get_canonical()
+        if rt.kind != self.T.RECORD or rt.get_size() <= 0 or \
+                self.follow.same(rt, var.type.get_canonical().get_pointee()):
+            return
+        key = self.emit(rt)
+        if key is not None:
+            self.steps[var.hash] = ("cast", key)
+
+    def stride_call(self, e):
+        """A call given a local pointer as a byte or void pointer: the record its callee reads there is the one a
+        later step of the pointer may step past."""
+        callee = e.referenced
+        if self.tmpl or callee is None or callee.kind not in self.functions:
+            return
+        usr = callee.get_usr()
+        if not usr:
+            return
+        for index, (arg, param) in enumerate(zip(e.get_arguments(), callee.get_arguments())):
+            if arg is None or param is None or not self.follow.byte_pointer(param.type):
+                continue
+            var = self.local_pointer(self.stripped(arg))
+            if var is not None:
+                self.steps[var.hash] = ("call", usr, index)
+
+    def stride(self, e):
+        """`p += K` where the last the function did with its local pointer p was to read a record there, by a cast or
+        a call: a step past that record by K of p's elements, which the solve compares with its size."""
+        if self.tmpl or e.binary_operator != self.ci.BinaryOperator.AddAssign:
+            return
+        found = [child for child in e.get_children() if child.kind.is_expression()]
+        var = self.local_pointer(found[0]) if len(found) == 2 else None
+        how = self.steps.pop(var.hash, None) if var is not None else None
+        if how is None:
+            return
+        element = self.describe(var.type.get_canonical().get_pointee())
+        if element[0] != "s" or element[1] != element[3]:
+            return  # an element the host sizes otherwise
+        value = self.follow.integer(found[1])
+        if value is None or value <= 0:
+            return
+        span = self.span(found[1])
+        if not isinstance(span, str):
+            text = span[3].decode("latin-1")
+            span = "named by sizeof" if "sizeof" in text else (span[0], span[1], span[2], text)
+        self.facts.append(("STRIDE", how, element[1], value, span, self.follow.place(e), self.qualified(self.function)))
+
+    def headers(self, main):
+        """INC (header, name): each name the unit includes a header of the decompilation's by, which a retype's
+        edit includes the header of its type by. In its main file's facts, as host64's visibility is."""
+        facts = self.ctx.bucket(main)
+        if facts is None:
+            return
+        seen = set()
+        for source, location, included in self.ctx.inclusions:
+            original = self.ctx.origin_path(included)
+            file, offset = self.ctx.file_location(location)
+            if original is None or file is None:
+                continue
+            data = self.ctx.data(source)
+            begin = data.rfind(b"\n", 0, offset) + 1
+            end = data.find(b"\n", offset)
+            match = _INCLUDE.search(data[begin:end if end >= 0 else len(data)])
+            if match is None:
+                continue
+            name = match.group(1).decode("latin-1")
+            if name.startswith(".") or not included.replace(os.sep, "/").endswith("/" + name):
+                continue
+            if (original, name) not in seen:
+                seen.add((original, name))
+                facts.append(("INC", original, name))
+
     # the walk
 
     def run(self, tu):
         self.top(tu.cursor)
+        self.headers(tu.spelling)
 
     def top(self, cursor):
         K = self.K
@@ -586,6 +1174,7 @@ class Walk:
             if facts is None:
                 continue
             self.facts = facts
+            self.follow.facts = facts
             self.emitted = {}
             self.tmpl = child.kind in self.templates or child.kind == K.FUNCTION_TEMPLATE
             self.declaration(child)
@@ -595,21 +1184,34 @@ class Walk:
         k = cursor.kind
         if k in self.functions:
             if cursor.is_definition():
-                saved, function = self.tmpl, self.function
+                saved, function, steps = self.tmpl, self.function, self.steps
+                self.steps = {}
+                follow = self.follow
+                followed = follow.tmpl, follow.function, follow.keys, follow.params
                 self.tmpl = self.tmpl or k == K.FUNCTION_TEMPLATE
                 self.function = cursor
+                follow.tmpl, follow.function = self.tmpl, self.qualified(cursor)
+                follow.enter(cursor)
                 for child in cursor.get_children():
                     if child.kind == K.COMPOUND_STMT or (child.kind.is_expression() and k == K.CONSTRUCTOR):
                         self.visit(child)
-                self.tmpl, self.function = saved, function
+                    elif child.kind == K.MEMBER_REF:
+                        self.named(child)  # a constructor's member initializer
+                self.tmpl, self.function, self.steps = saved, function, steps
+                follow.tmpl, follow.function, follow.keys, follow.params = followed
         elif k == K.VAR_DECL:
             self.variable(cursor)
+            self.declared(cursor)
+            self.initializer_uses(cursor)
         elif k in self.records or k in self.templates:
             saved = self.tmpl
             self.tmpl = self.tmpl or k in self.templates
             for child in cursor.get_children():
                 if child.kind in self.functions or child.kind in self.records or child.kind in self.templates:
                     self.declaration(child)
+                elif child.kind == K.VAR_DECL:
+                    self.declared(child)  # a static member's declaration
+                    self.initializer_uses(child)
             self.tmpl = saved
         elif k in (K.NAMESPACE, K.LINKAGE_SPEC, K.UNEXPOSED_DECL):
             for child in cursor.get_children():
@@ -617,22 +1219,298 @@ class Walk:
 
     def visit(self, cursor):
         K = self.K
+        follow = self.follow
         stack = [cursor]
         while stack:
             e = stack.pop()
             k = e.kind
+            kids = list(e.get_children())
             if k == K.BINARY_OPERATOR:
                 self.binary(e)
+                if e.binary_operator == self.ci.BinaryOperator.Assign:
+                    self.view_store(e)
+            elif k == K.COMPOUND_ASSIGNMENT_OPERATOR:
+                self.stride(e)
             elif k == K.ARRAY_SUBSCRIPT_EXPR:
                 self.subscript(e)
+            elif k == K.UNARY_OPERATOR:
+                self.deref(e)
+            elif k == K.CALL_EXPR:
+                self.stride_call(e)
             elif k in self.casts:
                 self.sized(e)
                 self.neighbor(e)
+                self.view_cast(e)
+                self.stride_cast(e)
+            elif k == K.MEMBER_REF_EXPR:
+                self.view_read(e)
+                self.named(e)
+            elif k == K.MEMBER_REF:
+                self.named(e)
             elif k == K.VAR_DECL and e.storage_class == self.storage.STATIC:
                 self.variable(e)
-            elif k in (K.LAMBDA_EXPR,):
-                pass
-            stack.extend(reversed(list(e.get_children())))
+                self.declared(e)
+            elif k == K.DECL_REF_EXPR:
+                self.used(e)
+            if not self.tmpl:
+                follow.expression(e, k, kids, False)
+            stack.extend(reversed(kids))
+
+
+_QUALIFIERS = ("static", "extern", "const", "volatile", "struct", "class", "union", "enum", "inline", "thread_local",
+               "__thread", "constexpr")
+
+
+class _Unsound(Exception):
+    """Why the solve cannot spell an initializer as another type's."""
+
+
+_THIS = -1  # the index of a method's object among its parameters, as the follower follows it
+
+
+class _Follow(puns.Walk):
+    """puns' follower of byte and void pointers, as that pass follows them (through casts, offsets, local pointers and
+    calls, by USR over every unit), with the layout pass's facts in place of the byte order's: each type a parameter's
+    bytes are read as (R), each argument's object, the variable it is where it is one (A), and each cast of an object's
+    pointer to another type's in the function that holds it (C)."""
+
+    def __init__(self, walk):
+        super().__init__(walk.ctx, puns.config({}))
+        self.walk = walk
+        self.var = None  # the variable of static storage the last source() ended at: (USR, place of its use, name)
+        self.this = None  # the type of the method's object the walk is in, whose this it follows as a parameter
+        self.this_read = False  # whether the method names a member of its object's directly
+
+    # A method's object, its this, is followed as a parameter, _THIS among them: a call of the method on another
+    # type's object cast to its class, `((TLobby *)&header)->bswap_vec3()`, passes that object, and what the method
+    # reads of this is what the object is read as, the members it names directly as its class's.
+
+    def enter(self, cursor):
+        super().enter(cursor)
+        self.this, self.this_read = None, False
+        K = self.K
+        if self.tmpl or cursor.kind != K.CXX_METHOD or cursor.is_static_method():
+            return
+        parent = cursor.semantic_parent
+        if parent is None or parent.kind not in self.records:
+            return
+        if self.keys is None:
+            usr = cursor.get_usr()
+            if not usr:
+                return
+            keys = [usr] + [found for found in self.ctx.overridden(cursor) if found and found != usr]
+            self.keys = tuple(keys)
+            if self.facts is not None:
+                self.facts.append(("D", self.keys))
+        self.params[_THIS] = (_THIS, 0)
+        self.this = parent.type
+
+    def followed(self, e):
+        if e is not None and e.kind == self.K.CXX_THIS_EXPR:
+            return self.params.get(_THIS)
+        return super().followed(e)
+
+    def expression(self, e, k, kids, inner):
+        super().expression(e, k, kids, inner)
+        if k == self.K.MEMBER_REF_EXPR and self.this is not None and not self.this_read and \
+                self.facts is not None and self.keys is not None:
+            field = e.referenced
+            if field is not None and field.kind == self.K.FIELD_DECL and \
+                    (not kids or self.bare(kids[0]).kind == self.K.CXX_THIS_EXPR):
+                self.this_read = True
+                self.facts.append(("R", self.keys, _THIS, self.walk.describe(self.this), self.written(self.this),
+                                   ("none",), 0, self.place(e), self.function))
+
+    def bare(self, e):
+        """e under its parentheses and implicit conversions, not its casts."""
+        for _ in range(64):
+            if e.kind not in (self.K.PAREN_EXPR, self.K.UNEXPOSED_EXPR):
+                return e
+            found = self.children(e)
+            if len(found) != 1:
+                return e
+            e = found[0]
+        return e
+
+    def call(self, e):
+        super().call(e)
+        K = self.K
+        callee = e.referenced
+        if self.tmpl or self.facts is None or self.function is None or callee is None or \
+                callee.kind != K.CXX_METHOD or callee.is_static_method():
+            return
+        usr = callee.get_usr()
+        member = next((child for child in self.children(e) if child.kind == K.MEMBER_REF_EXPR), None)
+        if not usr or member is None:
+            return
+        found = self.children(member)
+        target = self.bare(found[0]) if found else None
+        if target is None or target.kind == K.CXX_THIS_EXPR:
+            # The method's own object, passed on to another of its class's methods.
+            if self.this is not None and self.keys is not None:
+                self.facts.append(("W", self.keys, _THIS, usr, _THIS, 0))
+            self.facts.append(("OWN", usr))
+            return
+        if target.kind not in self.casts or target.type.get_canonical().kind != self.T.POINTER:
+            # A call on an object of the method's class: its casts of this read the class's own objects.
+            self.facts.append(("OWN", usr))
+            return
+        operand = self.operand(target)
+        if operand is None or operand.type.get_canonical().kind not in (self.T.POINTER,) + tuple(self.arrays):
+            self.facts.append(("OWN", usr))
+            return
+        found = self.source(operand)
+        if found is None:
+            return
+        if self.unknown(found[0]) or found[0].get_canonical().kind in self.chars:
+            # Bytes given to the method as its class's object: the class is the method's vehicle, and its casts of
+            # this read no object of the class's.
+            self.facts.append(("VEH", usr))
+            return
+        cls = self.definition(target.type.get_canonical().get_pointee())
+        other = self.definition(found[0].get_canonical())
+        if cls is not None and other is not None and (cls == other or self.base_offset(cls, other) is not None or
+                                                      self.base_offset(other, cls) is not None):
+            self.facts.append(("OWN", usr))
+            return  # one class's object as its own, a base's or a derived class's, which the compiler adjusts
+        # Another type's object given to the method as its class's: the class is the method's vehicle.
+        self.facts.append(("VEH", usr))
+        if cls is None or other is None:
+            return
+        self.consumed.add(target.hash)  # the cast reads nothing of it there: the method's reads of this do
+        at = self.followed(self.base)
+        if at is not None:
+            if self.keys is not None:
+                self.facts.append(("W", self.keys, at[0], usr, _THIS,
+                                   None if at[1] is None or found[2] is None else at[1] + found[2]))
+            return
+        self.facts.append(("A", usr, _THIS, self.shown(found), found[2], self.written(found[0]), None,
+                           self.callee_name(callee), self.place(target), self.function))
+
+    def place(self, cursor):
+        """(original, offset, the original's path from the decompilation's root) where a cursor's text begins: the
+        decompilation's file, or the port's."""
+        file, offset, _ = self.walk.at(cursor.extent.start)
+        found = self.ctx.origin(file, offset) if file is not None else None
+        if found is None:
+            path, line, column = puns.Walk.place(self, cursor)
+            if not path:
+                return None, 0, ""
+            data = self.ctx.data(path)
+            at = 0
+            for _ in range(max(0, line - 1)):
+                at = data.find(b"\n", at) + 1
+                if at <= 0:
+                    at = 0
+                    break
+            found = (None, path, at + max(0, column - 1) if at or line <= 1 else 0)
+        return found[1], found[2], self.ctx.relative(found[1]).replace(os.sep, "/")
+
+    def emit(self, pattern, types, cursor):
+        pass  # a byte-order pun, the puns check's
+
+    def path(self, top):
+        pass  # a union's member, the puns check's
+
+    def initializer(self, var):
+        pass
+
+    def exempt(self, cursor):
+        return False
+
+    def pun_types(self, target, found, mark):
+        return None
+
+    def source(self, e):
+        found = super().source(e)
+        self.var = self.static_object(e) if found is not None else None
+        return found
+
+    def static_object(self, e):
+        """(USR, place) of the variable of static storage a pointer expression points into, or None."""
+        K = self.K
+        for _ in range(64):
+            k = e.kind
+            if k in (K.PAREN_EXPR, K.UNEXPOSED_EXPR) or k in self.casts:
+                found = self.children(e)
+                if not found:
+                    return None
+                e = found[-1]
+                continue
+            if k == K.BINARY_OPERATOR and e.binary_operator in (self.ci.BinaryOperator.Add,
+                                                                self.ci.BinaryOperator.Sub):
+                found = [child for child in self.children(e) if child.type.get_canonical().kind == self.T.POINTER]
+                if len(found) != 1:
+                    return None
+                e = found[0]
+                continue
+            if k == K.UNARY_OPERATOR and self.unary(e) == puns._ADDR_OF:
+                e = self.only(e)
+                if e is None:
+                    return None
+                continue
+            if k == K.ARRAY_SUBSCRIPT_EXPR:
+                found = self.children(e)
+                if not found:
+                    return None
+                e = found[0]
+                continue
+            break
+        if e.kind != K.DECL_REF_EXPR or not self.walk.static(e.referenced):
+            return None
+        usr = e.referenced.get_usr()
+        return (usr, self.place(e), e.referenced.spelling) if usr else None
+
+    def shown(self, found):
+        """What an argument or a cast shows of its object: (its description, its size or None, the variable it is or
+        None, its type as written), or None where it shows none: void, a byte pointer that is no object's."""
+        t, size, _ = found
+        if self.unknown(t):
+            return None
+        if t.get_canonical().kind in self.chars:
+            return None
+        return self.walk.describe(t), size, self.var, self.written(t)
+
+    def read(self, cursor, at, t, extent, pattern, fallback, how=""):
+        """A read of a parameter's bytes as type t: what its callers' arguments' objects are laid out against."""
+        if self.facts is None or self.function is None or self.keys is None:
+            return
+        if self.unknown(t) or t.get_canonical().kind in self.chars:
+            return
+        index, offset = at
+        self.facts.append(("R", self.keys, index, self.walk.describe(t), self.written(t), extent, offset,
+                           self.place(cursor), self.function))
+        if pattern == "cast" and offset and len(self.addends) == 1:
+            # `*(s32 *)((char *)p + 0xd4)`: a parameter's bytes read at one literal count of bytes, which the solve
+            # names by the field its callers' objects hold there on the console.
+            number, step, added = self.addends[0]
+            literal = self.walk.inner(number)
+            if added and step == 1 and literal.kind == self.K.INTEGER_LITERAL and self.integer(literal) == offset:
+                span = self.walk.span(literal)
+                if not isinstance(span, str):
+                    self.facts.append(("LIT", self.place(cursor), span[0], span[1], span[2],
+                                       span[3].decode("latin-1")))
+        if index == _THIS and cursor.kind in self.casts and self.this is not None:
+            # A method's this cast to another type: its class's object read as that type, as any cast of an object's
+            # pointer is, where its callers pass their own.
+            self.facts.append(("C", self.walk.describe(t), self.written(t),
+                               (self.walk.describe(self.this), None, None, self.written(self.this)), offset, extent,
+                               self.place(cursor), self.function, self.keys))
+
+    def pun(self, e, target, found, mark):
+        """A cast in the function walked of a pointer to an object to a pointer to another type."""
+        if self.facts is None or self.function is None:
+            return
+        source, _, offset = found
+        if self.unknown(target) or self.unknown(source) or self.same(target, source) or \
+                target.get_canonical().kind in self.chars:
+            return
+        shown = self.shown(found)
+        if shown is None:
+            return
+        extent = ("none",) if mark == "none" else ("any",) if mark is None else ("at", mark)
+        self.facts.append(("C", self.walk.describe(target), self.written(target), shown, offset, extent,
+                           self.place(e), self.function))
 
 
 # The solve
@@ -647,15 +1525,19 @@ class _Layouts:
     one at none; fields in order; the vtable pointer the first base's when it has one, else, in a class that declares
     a virtual function, where among its fields it declares the first."""
 
-    def __init__(self, records):
+    def __init__(self, records, named=None):
         self.records = records
         self.done = {}
         self.busy = set()
+        # The fields some code names, (record's key, name), and in a template by name alone (None, name); None
+        # where every field counts.
+        self.named = named
+        self.lineage = {}  # a record's key: its own and its bases' keys
 
     def describe(self, d):
         """(size, align) of a description, or a reason."""
         kind = d[0]
-        if kind == "s":
+        if kind == "s" or kind == "p":
             return d[1], d[2]
         if kind == "a":
             found = self.describe(d[1])
@@ -688,7 +1570,7 @@ class _Layouts:
         return found
 
     def _lay(self, rec):
-        _, key, name, union, bases, virtual, packed, attr_align, fields, complete, before = rec
+        _, key, name, union, bases, virtual, packed, attr_align, fields, complete, before = rec[:11]
         if not complete:
             return "an incomplete record"
         entries = []
@@ -705,10 +1587,10 @@ class _Layouts:
             if isinstance(base, str):
                 return base
             if base["empty"]:
-                entries.append((offset, 0, "base", bkey))
+                entries.append((offset, 0, "base", bkey, i))
                 continue
             offset = _up(offset, base["align"])
-            entries.append((offset, base["size"], "base", bkey))
+            entries.append((offset, base["size"], "base", bkey, i))
             if base["dynamic"]:
                 if i == 0:
                     dynamic = True
@@ -726,7 +1608,7 @@ class _Layouts:
                 dynamic = True
                 offset = _up(max(offset, _up(bit, 8) // 8), 4)
                 vptr = offset
-                entries.append((offset, 4, "vptr", None))
+                entries.append((offset, 4, "vptr", None, None))
                 offset += 4
                 bit = offset * 8
                 unit_end = -1
@@ -739,7 +1621,7 @@ class _Layouts:
             fa = 1 if packed or falign == -1 else max(falign_natural, falign)
             if width >= 0:
                 if union:
-                    entries.append((0, size, "bits", fname))
+                    entries.append((0, size, "bits", fname, index))
                     align = max(align, fa)
                     offset = max(offset, size)
                     continue
@@ -756,18 +1638,18 @@ class _Layouts:
                     bit = start
                     unit_end = (bit // unit_bits + 1) * unit_bits
                 byte = bit // 8
-                entries.append((byte - byte % size, size, "bits", fname))
+                entries.append((byte - byte % size, size, "bits", fname, index))
                 bit += width
                 offset = max(offset, _up(bit, 8) // 8)
                 align = max(align, fa)
                 continue
             unit_end = -1
             if union:
-                entries.append((0, size, "field", (fname, d)))
+                entries.append((0, size, "field", (fname, d), index))
                 offset = max(offset, size)
             else:
                 offset = _up(offset, fa)
-                entries.append((offset, size, "field", (fname, d)))
+                entries.append((offset, size, "field", (fname, d), index))
                 offset += size
                 bit = offset * 8
             align = max(align, fa)
@@ -775,7 +1657,7 @@ class _Layouts:
             dynamic = True
             offset = _up(offset, 4)
             vptr = offset
-            entries.append((offset, 4, "vptr", None))
+            entries.append((offset, 4, "vptr", None, None))
             offset += 4
             align = max(align, 4)
         if attr_align:
@@ -784,6 +1666,223 @@ class _Layouts:
         size = _up(offset, align)
         return {"size": size, "align": align, "entries": entries, "dynamic": dynamic, "vptr": vptr,
                 "name": name, "own": own, "empty": empty and not dynamic}
+
+    def host_size(self, d):
+        """The host's size of a description, or None where the walk did not see it."""
+        kind = d[0]
+        if kind == "s" or kind == "p":
+            return d[3]
+        if kind == "a":
+            found = self.host_size(d[1])
+            return None if found is None else found * d[2]
+        if kind == "r":
+            rec = self.records.get(d[1])
+            return rec[11][0] if rec is not None and rec[11][0] > 0 else None
+        return None
+
+    def leaves(self, d, c, h, lo, hi, out, name="", depth=0, host=False, used=False):
+        """Adds to out each scalar of an object of description d, at the console's offset c and the host's h, that
+        overlaps the bytes [lo, hi), the console's or, with host, the host's: (console's offset, size, host's offset,
+        host's size, kind, spelling, name); kind 's' a value, 'p' a pointer, 'v' a vtable pointer. With used, only
+        the fields some code names: what a read of the record can reach. A reason where the object is not
+        modeled."""
+        kind = d[0]
+        if depth > 32:
+            return "nested too deep"
+        if kind == "s" or kind == "p":
+            at, size = (h, d[3]) if host else (c, d[1])
+            if at < hi and at + size > lo:
+                out.append((c, d[1], h, d[3], kind, d[4], name))
+            return None
+        if kind == "a":
+            sized = self.describe(d[1])
+            if isinstance(sized, str):
+                return sized
+            step, host_step = sized[0], self.host_size(d[1])
+            if host_step is None:
+                return "an element the walk did not see"
+            by, at = (host_step, h) if host else (step, c)
+            if by <= 0:
+                return None
+            first = max(0, (lo - at) // by)
+            last = min(d[2], (hi - at + by - 1) // by)
+            for index in range(first, last):
+                found = self.leaves(d[1], c + index * step, h + index * host_step, lo, hi, out, f"{name}[{index}]",
+                                    depth + 1, host, used)
+                if found is not None:
+                    return found
+            return None
+        if kind != "r":
+            return f"a field of type {d[1]}"
+        lay = self.get(d[1])
+        if isinstance(lay, str):
+            return lay
+        placed = self.records[d[1]][11]
+        at, size = (h, placed[0]) if host else (c, lay["size"])
+        if at >= hi or at + size <= lo:
+            return None
+        for start, size, entry, payload, index in lay["entries"]:
+            if entry == "vptr":
+                # The host's vtable pointer is first in the class that has its own: the Itanium and Microsoft ABIs'.
+                at, size = (h, placed[3]) if host else (c + start, 4)
+                if at < hi and at + size > lo:
+                    out.append((c + start, 4, h, placed[3], "v", "",
+                                f"{name}.<vtable pointer>" if name else "<vtable pointer>"))
+            elif entry == "base":
+                if placed[1][index] < 0:
+                    return "a virtual base"
+                found = self.leaves(("r", payload), c + start, h + placed[1][index] // 8, lo, hi, out, name,
+                                    depth + 1, host, used)
+                if found is not None:
+                    return found
+            elif entry == "field":
+                fname, fd = payload
+                if used and fname and self.named is not None and (d[1], fname) not in self.named and \
+                        (None, fname) not in self.named:
+                    continue  # a field no code names, which no read reaches
+                if placed[2][index] < 0:
+                    return "a field the host does not place"
+                inner = (f"{name}.{fname}" if name else fname) if fname else name
+                found = self.leaves(fd, c + start, h + placed[2][index] // 8, lo, hi, out, inner, depth + 1, host,
+                                    used)
+                if found is not None:
+                    return found
+            # A bit-field's storage unit: the host packs one as the console does, at the record's own offsets.
+        return None
+
+    def host_at(self, d, c, depth=0):
+        """The host's offset of the console's offset c in an object of description d where c begins a member, an
+        element or the object's end; None where it is inside a scalar, in padding or not modeled."""
+        if c == 0:
+            return 0
+        if depth > 32:
+            return None
+        kind = d[0]
+        if kind == "a":
+            sized = self.describe(d[1])
+            host_step = self.host_size(d[1])
+            if isinstance(sized, str) or host_step is None or sized[0] <= 0:
+                return None
+            index, rest = divmod(c, sized[0])
+            if index > d[2] or (index == d[2] and rest):
+                return None
+            inner = self.host_at(d[1], rest, depth + 1)
+            return None if inner is None else index * host_step + inner
+        if kind != "r":
+            return None
+        lay = self.get(d[1])
+        if isinstance(lay, str):
+            return None
+        placed = self.records[d[1]][11]
+        for start, size, entry, payload, index in lay["entries"]:
+            if not start <= c < start + size:
+                continue
+            if entry == "base":
+                inner = self.host_at(("r", payload), c - start, depth + 1)
+                return None if inner is None or placed[1][index] < 0 else placed[1][index] // 8 + inner
+            if entry == "field":
+                inner = self.host_at(payload[1], c - start, depth + 1)
+                return None if inner is None or placed[2][index] < 0 else placed[2][index] // 8 + inner
+            return None
+        return placed[0] if c == lay["size"] else None
+
+    def compare(self, d, size, r, offset, extent, alike=False):
+        """How a read as r, over extent from offset, of the object of description d a pointer shows, of size bytes
+        or None where it points into objects of d of no known count, lays out: None where each scalar r reads meets
+        the same of the object's on the host as on the console; else (the read's scalar, the object's it meets on the
+        console, those it meets on the host) of the first that differs; or a reason the read is not modeled. A scalar
+        of r's that no code names is none it reads. With alike, where d is only a pointer's type and no object's, a
+        scalar differs only where it meets one datum of d's on the console, as the same pointer's or value's bytes:
+        else the pointer's type is not its object's there, whichever the object's is."""
+        if offset is None:
+            return "at an offset that is not constant"
+        if alike and self.related(d, r):
+            # A cast within a class hierarchy, down or across: the pointer's type says only that its object is of
+            # the base they share, which both lay out alike.
+            return None
+        if offset == 0 and extent[0] in ("none", "at") and (extent[0] == "none" or extent[1] == 0) and \
+                self.member_of(d, r):
+            # An object read as a union that has a member of its type: the union holds it, at its start on both.
+            return None
+        sized = self.describe(r)
+        if isinstance(sized, str):
+            return sized
+        step, host_step = sized[0], self.host_size(r)
+        if host_step is None:
+            return "a type the walk did not see"
+        if step <= 0:
+            return None
+        if d[0] != "r" and size is None:
+            d = ("a", d, 1 << 30)
+        if offset:
+            # The offset is the code's bytes, as its pointer's arithmetic counts them on the host; where the host
+            # puts the object's member there as the console does, it is the same member on both.
+            at = self.host_at(d, offset)
+            if at != offset:
+                return _MOVED if at is not None else "at an offset inside a member"
+        kind = extent[0]
+        if kind in ("none", "bytes"):
+            if kind == "bytes" and extent[2]:
+                return "a copy into a member"
+            elements = (0,)
+        elif kind == "at":
+            if extent[1] < 0:
+                return "before the pointer"
+            elements = (extent[1],)
+        else:
+            whole = self.describe(d)
+            count = (whole[0] - offset) // step if size is not None and not isinstance(whole, str) else 2
+            elements = range(max(1, min(count, 16)))
+        for element in elements:
+            console, host = offset + element * step, offset + element * host_step
+            mine, theirs, placed = [], [], []
+            for found in (self.leaves(r, console, host, console, console + step, mine, used=True),
+                          self.leaves(d, 0, 0, console, console + step, theirs),
+                          self.leaves(d, 0, 0, host, host + host_step, placed, host=True)):
+                if found is not None:
+                    return found
+            for leaf in mine:
+                c, s, h, n = leaf[:4]
+                on_console = [x for x in theirs if x[0] < c + s and x[0] + x[1] > c]
+                on_host = [x for x in placed if x[2] < h + n and x[2] + x[3] > h]
+                if not on_console and not on_host:
+                    continue  # past the object on both, or in its padding on both
+                if any(x[:4] == (c, s, h, n) for x in on_console if x in on_host):
+                    continue  # a member of the object's at the same bytes on both, a union's among others
+                if set(on_console) == set(on_host) and s == n and \
+                        all(x[1] == x[3] and x[2] - x[0] == h - c for x in on_console):
+                    continue  # bytes the host places as the console does, whatever their types
+                if alike and not (len(on_console) == 1 and _datum(leaf, on_console[0])):
+                    continue
+                return leaf, tuple(on_console), tuple(on_host)
+        return None
+
+    def member_of(self, d, r):
+        """Whether r is a union one of whose members is of description d."""
+        if r[0] != "r" or r[1] not in self.records or not self.records[r[1]][3]:
+            return False
+        if d[0] == "r" and not d[1]:
+            return False
+        same = (lambda x: x[0] == "r" and bool(x[1]) and _usr(x[1]) == _usr(d[1])) \
+            if d[0] == "r" else (lambda x: x == d)
+        return any(same(field[1]) for field in self.records[r[1]][8])
+
+    def bases(self, key):
+        """A record's key with its bases', theirs and so on."""
+        found = self.lineage.get(key)
+        if found is not None:
+            return found
+        self.lineage[key] = found = {key}
+        lay = self.get(key)
+        if not isinstance(lay, str):
+            for entry in lay["entries"]:
+                if entry[2] == "base":
+                    found |= self.bases(entry[3])
+        return found
+
+    def related(self, a, b):
+        """Whether two descriptions are records of one hierarchy: one derives from the other, or both from a base."""
+        return a[0] == "r" and b[0] == "r" and bool(self.bases(a[1]) & self.bases(b[1]))
 
     def resolve(self, key, offset, path=(), shadow=frozenset()):
         """(designator, remainder, note) for the field at a byte offset, or a reason."""
@@ -795,7 +1894,7 @@ class _Layouts:
         if offset >= lay["size"]:
             return "beyond the record" if not path else "beyond a field's record"
         best = None
-        for start, size, kind, payload in lay["entries"]:
+        for start, size, kind, payload, _ in lay["entries"]:
             if start <= offset < start + size:
                 if kind == "field" and best is not None and best[2] == "field":
                     continue
@@ -859,14 +1958,30 @@ class Result:
                 ("unaligned", "aggregates of static storage the alignment rule leaves as they are"),
                 ("neighbors", "casts of a variable's address to a pointer to a larger type, which read past it"),
                 ("in_bounds", "such casts [rewrite.layout] in_bounds names, which a review found stay in the variable"),
-                ("stale", "[rewrite.layout] in_bounds entries that name no such cast"))
-    # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, and a
-    # review of a cast the decompilation no longer has.
-    FAULTS = ("neighbors", "stale")
+                ("stale", "[rewrite.layout] in_bounds entries that name no such cast"),
+                ("punned", "objects read as a type the host lays out otherwise, where the console's layouts agree"),
+                ("retyped", "such objects of static storage the pass declares as the type they are read as"),
+                ("punned_reviewed", "such reads [rewrite.layout] punned names, which a review found safe"),
+                ("typed", "members read through another view of their object, which [rewrite.layout] data types as "
+                          "the data's type: read as it"),
+                ("typed_reviewed", "such reads [rewrite.layout] data types as the type they read, or as one with the "
+                                   "same scalar at the same bytes on both"),
+                ("strides", "steps past a record by the console's size of it, which the pass names by sizeof"),
+                ("offsets_named", "counts of bytes into a parameter's object that the host's layout moves, which the "
+                                  "pass names by the field each caller's object holds there on the console"),
+                ("punned_stale", "[rewrite.layout] punned entries that name no such read"),
+                ("data_stale", "[rewrite.layout] data entries that name no such read"),
+                ("punned_port", "such reads in the port's text, which its author writes for the host"),
+                ("punned_left", "reads of an object as another type the pass does not model"))
+    # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, an
+    # object read as a type the host lays out otherwise that the pass neither retypes nor types by the data list and no
+    # review names, and a review or a data entry of a cast or a read the decompilation no longer has.
+    FAULTS = ("neighbors", "stale", "punned", "punned_stale", "data_stale")
 
     def __init__(self):
         self.edits = {}
         self.counts = {}
+        self.includes = {}  # {file holding an edit: the headers it and each unit that reads it include first}
         self.left = []  # (file, offset, reason)
         self.sizes = []  # (file, offset, record, size, call)
         self.vptrs = []  # (file, offset, record, vptr, size)
@@ -874,6 +1989,17 @@ class Result:
         self.neighbors = []  # (file, offset, variable, what it is read as, its in_bounds entry)
         self.in_bounds = []  # the same
         self.stale = []  # (None, 0, the entry)
+        self.punned = []  # (file, offset, what differs, why the pass does not retype it, its punned entry)
+        self.retyped = []  # (file, offset, variable, the type it is declared as)
+        self.punned_reviewed = []  # (file, offset, what differs, its punned entry)
+        self.strides = []  # (file, offset, the step, the record)
+        self.offsets_named = []  # (file, offset, the count to its new text, the calls)
+        self.punned_stale = []  # (None, 0, the entry)
+        self.typed = []  # (file, offset, the read's text to its new text, its data entry)
+        self.typed_reviewed = []  # (file, offset, what, its data entry)
+        self.data_stale = []  # (None, 0, the entry)
+        self.punned_left = []  # (file, offset, what, why it is not modeled)
+        self.punned_port = []  # (file, offset, what differs)
 
 
 def solve(facts, conf):
@@ -882,6 +2008,8 @@ def solve(facts, conf):
     sizes = {}
     aligns = {}
     neighbors = {}
+    derefs = {}
+    named = set()
     for fact in facts:
         if fact[0] == "REC":
             records.setdefault(fact[1], fact)
@@ -896,7 +2024,11 @@ def solve(facts, conf):
                 aligns[(fact[1], fact[2])] = fact
         elif fact[0] == "NEIGHBOR":
             neighbors.setdefault((fact[1], fact[2]), fact)
-    layouts = _Layouts(records)
+        elif fact[0] == "FIELD":
+            named.add((fact[1], fact[2]))
+        elif fact[0] == "DEREF":
+            derefs.setdefault((fact[1], fact[2]), fact)
+    layouts = _Layouts(records, named)
     result = Result()
     counts = result.counts
     edits = {}
@@ -966,11 +2098,36 @@ def solve(facts, conf):
         placed.add((file, at))
         edits.setdefault(file, []).append((at, at, text))
         counts["aggregates aligned"] = counts.get("aggregates aligned", 0) + 1
+    # A value read at the start of the record a pointer points at, `*(u16 *)entry`, where the console's record starts
+    # with a field of the value's size and kind and the host's puts that field elsewhere, past its vtable pointer: the
+    # field named, as a raw offset is.
+    starts = set()
+    for where in sorted(derefs):
+        _, file, offset, begin, end, key, spelling, size, element, text, tmpl = derefs[where]
+        if tmpl or not spelling:
+            continue
+        found = layouts.resolve(key, 0)
+        if isinstance(found, str) or found[1] or found[2]:
+            continue
+        first = []
+        if layouts.leaves(("r", key), 0, 0, 0, size, first) is not None or len(first) != 1:
+            continue
+        leaf = first[0]
+        if not _datum((0, size, 0, size, "s", element, ""), leaf) or leaf[3] != size or leaf[2] == 0:
+            continue
+        edits.setdefault(file, []).append(
+            (begin, end, f"((char *)({text}) + __builtin_offsetof({spelling}, {_designator(found[0])}))".encode()))
+        starts.add((file, offset))
+        counts["starts named"] = counts.get("starts named", 0) + 1
+    # A variable the pass declares as the type it is read as is no longer read past.
+    retyped = _punned(facts, conf, layouts, records, result, edits, starts)
     reviewed = {tuple(entry.split()): entry for entry in conf["in_bounds"]}
     named = set()
     for where in sorted(neighbors):
-        _, file, offset, name, own, spelling, size, relative, function = neighbors[where]
+        _, file, offset, name, own, spelling, size, relative, function, usr = neighbors[where]
         key = (relative, function, name)
+        if usr in retyped:
+            continue
         entry = (file, offset, name, f"{own:#x} bytes, read as {spelling} of {size:#x}", " ".join(key))
         if key in reviewed:
             named.add(key)
@@ -993,3 +2150,656 @@ def solve(facts, conf):
     counts["records modeled"] = sum(1 for k in records if not isinstance(layouts.get(k), str))
     counts["records not modeled"] = sum(1 for k in records if isinstance(layouts.get(k), str))
     return result
+
+
+# Objects read as another type
+
+
+_FLOATS = ("float", "double", "long double")
+
+
+def _leaf_text(leaf):
+    return leaf[6] or leaf[5] or "the value"
+
+
+def _differs(leaf, on_console, on_host):
+    """What a read's scalar meets on the console and on the host, where the two differ."""
+    console = " and ".join(_leaf_text(x) for x in on_console) or "nothing of it"
+    host = " and ".join(_leaf_text(x) for x in on_host) or "nothing of it"
+    return f"{_leaf_text(leaf)} ({leaf[5]}) at {leaf[0]:#x}, {leaf[2]:#x} on the host, is {console} on the console " \
+           f"and {host} on the host"
+
+
+def _datum(a, b):
+    """Whether two scalars are one datum on the console: the same bytes, both pointers or both values of one kind."""
+    return a[0] == b[0] and a[1] == b[1] and a[4] == b[4] and (a[5] in _FLOATS) == (b[5] in _FLOATS)
+
+
+def _key(place, function, what):
+    return place[2], (function or "").replace(" ", ""), what
+
+
+def _float_text(bits, size, what):
+    """The shortest literal of a float of size bytes whose bits are bits, or _Unsound where it is no finite value."""
+    if size not in (4, 8):
+        raise _Unsound(f"{what} read as a float of {size} bytes")
+    form = "<f" if size == 4 else "<d"
+    raw = bits.to_bytes(size, "little")
+    value = struct.unpack(form, raw)[0]
+    if value != value or value in (float("inf"), float("-inf")):
+        raise _Unsound(f"{what}, {bits:#x}, read as a float that is no finite value")
+    for digits in range(1, 18):
+        text = f"{value:.{digits}g}"
+        try:
+            if struct.pack(form, float(text)) == raw:
+                break
+        except OverflowError:
+            continue  # rounded past the largest float
+    if "e" in text and 1e-4 <= abs(value) < 1e16:
+        text = format(decimal.Decimal(text), "f")  # 1.6e+02 as 160
+    if "." not in text and "e" not in text:
+        text += ".0"
+    return text + ("f" if size == 4 else "")
+
+
+class _Retype:
+    """Whether a variable of static storage can be declared as the one type the code reads it as, and the edits that
+    do it: its declarations' type, its initializer's values placed as that type's, and the header of the type."""
+
+    def __init__(self, layouts, records, headers):
+        self.layouts = layouts
+        self.records = records
+        self.headers = headers
+
+    def check(self, usr, d, reads, uses, declarations):
+        """(edits {original: [(begin, end, bytes)]}, includes {original: [name]}, the type's name) or a reason."""
+        if not declarations:
+            return "no declaration the walk saw"
+        if uses - {read[0] for read in reads}:
+            return "used otherwise than as the reads show"
+        if not all(read[4] for read in reads):
+            return "passed to code the walk does not follow"
+        types = {read[1] for read in reads}
+        if len(types) != 1:
+            return "read as more than one type"
+        r = next(iter(types))
+        if r[0] != "r" or any(read[2] != 0 or read[3] not in (("none",), ("at", 0)) for read in reads):
+            return "read at an offset or as an array"
+        lay = self.layouts.get(r[1])
+        whole = self.layouts.describe(d)
+        if isinstance(lay, str) or isinstance(whole, str):
+            return lay if isinstance(lay, str) else whole
+        if lay["size"] != whole[0]:
+            return "of another size on the console than the type it is read as"
+        if not lay["name"]:
+            return "read as a type with no name"
+        definition = r[1].rsplit("@", 1)[-1].rsplit(":", 1)[0] if "@" in r[1] else None
+        edits = {}
+        includes = {}
+        inits = [found for found in declarations if found[4] is not None]
+        array = d[0] == "a"
+        for _, _, _, span, init in declarations:
+            if isinstance(span, str):
+                return span
+            if span is None:
+                return "a declaration of no type"
+            edits.setdefault(span[0], []).append((span[1], span[2], lay["name"].encode() + (b" " if array else b"")))
+            if array != (len(span) == 5):
+                return "declared as an array and as no array"
+            if array:
+                # An array keeps its name's meaning, its first element's address: one element of the type it is read
+                # as, whose size the console's array has.
+                edits[span[0]].append((span[3], span[4], b"[1]"))
+            if definition != span[0]:
+                name = self.headers.get(definition)
+                if name is None:
+                    return "a type whose header no unit includes by a name"
+                includes[span[0]] = [name]
+        if len(inits) > 1:
+            return "more than one initializer"
+        if inits:
+            init = inits[0][4]
+            if isinstance(init, str):
+                return init
+            text = self.convert(d, r, init[3])
+            if not isinstance(text, bytes):
+                return text
+            edits.setdefault(init[0], []).append((init[1], init[2], b"{ " + text + b" }" if array else text))
+        return edits, includes, lay["name"]
+
+    def convert(self, d, r, values):
+        """The text of an initializer of type r that puts each value an initializer of d has where the console has
+        it, as bytes; or why none does."""
+        mine, theirs = [], []
+        for found in (self.layouts.leaves(d, 0, 0, 0, 1 << 40, mine), self.layouts.leaves(r, 0, 0, 0, 1 << 40, theirs)):
+            if found is not None:
+                return found
+        by_host = {(leaf[2], leaf[3]): leaf for leaf in mine}
+        placed = {}
+        for host, size, text, *value in values:
+            leaf = by_host.get((host, size))
+            if leaf is None:
+                return "a value at a place of its type the layouts do not show"
+            placed[(leaf[0], leaf[1])] = (leaf, text, value[0] if value else None)
+        targets = {(leaf[0], leaf[1]): leaf for leaf in theirs}
+        for at, (leaf, text, _) in placed.items():
+            if text is not None and at not in targets:
+                return f"a value of {_leaf_text(leaf)} where the type read has no member"
+        try:
+            return self.spell(r, 0, placed, 0).encode()
+        except _Unsound as why:
+            return str(why)
+
+    def spell(self, d, c, placed, depth):
+        if depth > 32:
+            raise _Unsound("nested too deep")
+        kind = d[0]
+        if kind in ("s", "p"):
+            found = placed.get((c, d[1]))
+            if found is None or found[1] is None:
+                return "0"
+            leaf, text, value = found
+            if leaf[5] == d[4]:
+                return text
+            if leaf[4] == kind and not (kind == "s" and (leaf[5] in _FLOATS or d[4] in _FLOATS)):
+                return f"({d[4]})({text})"
+            # A word the console holds as an integer or a pointer, read as another scalar of its size: its bits.
+            if value is None or leaf[1] != d[1] or leaf[5] in _FLOATS:
+                raise _Unsound(f"{_leaf_text(leaf)} ({leaf[5]}) read as {d[4]}")
+            bits = value & ((1 << (8 * d[1])) - 1)
+            if kind == "p":
+                raise _Unsound(f"{_leaf_text(leaf)} ({leaf[5]}), {bits:#x}, read as a pointer")
+            if d[4] in _FLOATS:
+                return _float_text(bits, d[1], f"{_leaf_text(leaf)} ({leaf[5]})")
+            return f"({d[4]}){bits:#x}"
+        if kind == "a":
+            step = self.layouts.describe(d[1])
+            if isinstance(step, str):
+                raise _Unsound(step)
+            return "{ " + ", ".join(self.spell(d[1], c + i * step[0], placed, depth + 1) for i in range(d[2])) + " }"
+        if kind != "r":
+            raise _Unsound(f"a member of type {d[1]}")
+        lay = self.layouts.get(d[1])
+        if isinstance(lay, str):
+            raise _Unsound(lay)
+        if lay["dynamic"]:
+            raise _Unsound("a type with a vtable pointer")
+        rec = self.records[d[1]]
+        parts = []
+        for start, size, entry, payload, _ in lay["entries"]:
+            if entry == "base":
+                raise _Unsound("a type with a base")
+            if entry == "bits":
+                raise _Unsound("a type with a bit-field")
+            if rec[3] and parts:
+                # A union's initializer is its first member's: a value in another's bytes has no place in it.
+                first = []
+                self.layouts.leaves(lay["entries"][0][3][1], c, 0, c, c + lay["size"], first)
+                kept = {(leaf[0], leaf[1]) for leaf in first}
+                if any(text is not None and c <= at[0] < c + lay["size"] and at not in kept
+                       for at, (_, text, _) in placed.items()):
+                    raise _Unsound("a value in a union's member past its first")
+                break
+            parts.append(self.spell(payload[1], c + start, placed, depth + 1))
+        return "{ " + ", ".join(parts) + " }" if parts else "{}"
+
+
+class _Typer:
+    """A member read through a pointer member's view of an object the port's data list says is of another type: the
+    read spelled as that type's member at the same bytes on the console, `((T *)(p->member))->field`."""
+
+    def __init__(self, layouts, records, headers):
+        self.layouts = layouts
+        self.records = records
+        self.headers = headers
+        self.names = None
+
+    def named(self, name):
+        """The key of the one record of a name, or a reason."""
+        if self.names is None:
+            self.names = {}
+            for key in self.records:
+                lay = self.layouts.get(key)
+                if not isinstance(lay, str) and lay["name"]:
+                    self.names.setdefault(lay["name"], set()).add(key)
+        keys = self.names.get(name)
+        if not keys:
+            return "no record of that name the walk saw"
+        if len({_usr(key) for key in keys}) != 1:
+            return "a name more than one record has"
+        return sorted(keys)[0]
+
+    def type(self, mine, rkey, name, espan, bspan):
+        """('reviewed',) where the read is the type's already or meets the same scalar at the same bytes on both;
+        ('typed', the read's span, its new text, the header the file needs or None); or a reason."""
+        tkey = self.named(name)
+        if tkey not in self.records:
+            return tkey
+        if _usr(tkey) == _usr(rkey):
+            return ("reviewed",)
+        pairs = []
+        for leaf in mine:
+            theirs = []
+            found = self.layouts.leaves(("r", tkey), 0, 0, leaf[0], leaf[0] + leaf[1], theirs)
+            if found is not None:
+                return found
+            same = [x for x in theirs if _datum(leaf, x) and (leaf[4] != "p" or x[5] == leaf[5])]
+            if len(same) != 1:
+                return f"no one member of it is {_leaf_text(leaf)}'s datum on the console"
+            pairs.append((leaf, same[0]))
+        if all((x[2], x[3]) == (leaf[2], leaf[3]) for leaf, x in pairs):
+            return ("reviewed",)
+        if len(pairs) != 1:
+            return "a read of more than one scalar, which no one member of it spells"
+        x = pairs[0][1]
+        if not x[6]:
+            return "a member with no name to spell"
+        if isinstance(espan, str):
+            return f"a read {espan}"
+        if isinstance(bspan, str):
+            return f"a pointer {bspan}"
+        if bspan[0] != espan[0] or not espan[1] <= bspan[1] <= bspan[2] <= espan[2]:
+            return "a pointer spelled apart from its read"
+        new = f"(({name} *)({bspan[3].decode('latin-1')}))->{x[6]}"
+        definition = tkey.rsplit("@", 1)[-1].rsplit(":", 1)[0]
+        include = None
+        if definition != espan[0]:
+            include = self.headers.get(definition)
+            if include is None:
+                return "a type whose header no unit includes by a name"
+        return "typed", espan, new, include
+
+
+def _punned(facts, conf, layouts, records, result, edits, starts):
+    """Objects read as a type the host lays out otherwise: arguments a callee reads as another type, casts of an
+    object's pointer, members read through another view of a pointer member's object, and steps past a record by its
+    console size. The fixes: a variable of static storage read as one type is declared as it, and a step named by
+    sizeof; what is left is listed, a fault unless a review names it. starts: the casts whose read the solve named by
+    the record's first field."""
+    calls = puns.Calls()
+    arguments, casts, reads, strides = [], set(), set(), set()
+    vehicles, owned = set(), set()  # methods called on bytes or another class's object; on their class's own
+    views, uses, declarations, headers = {}, {}, {}, {}
+    literals = {}  # a parameter's read's place: its LIT fact, the literal count of bytes it is read at
+    for fact in facts:
+        kind = fact[0]
+        if kind in ("D", "R", "W", "E"):
+            calls.add(fact)
+        elif kind == "LIT":
+            literals.setdefault(fact[1], fact)
+        elif kind == "A":
+            if calls.add(fact):
+                arguments.append(fact)
+        elif kind == "C":
+            casts.add(fact)
+        elif kind == "VIEW":
+            views.setdefault(fact[1], {}).setdefault(fact[3], fact)
+        elif kind == "V":
+            reads.add(fact)
+        elif kind == "STRIDE":
+            strides.add(fact)
+        elif kind == "VEH":
+            vehicles.add(fact[1])
+        elif kind == "OWN":
+            owned.add(fact[1])
+        elif kind == "USE":
+            uses.setdefault(fact[1], set()).add(fact[2])
+        elif kind == "VAR":
+            declarations.setdefault(fact[1], {}).setdefault(fact[2], fact)
+        elif kind == "INC":
+            known = headers.get(fact[1])
+            if known is None or len(fact[2]) > len(known):
+                headers[fact[1]] = fact[2]
+    counts = result.counts
+    found = {}  # key: (place, what, function, var)
+    kept = set()  # reads of storage that stay in it on the host
+    left = {}
+    seen_reads = {}  # a variable's USR: [(its use's place, the type read, offset, extent, whether all is seen)]
+    types = {}  # a variable's USR: its description
+    counted = {}  # a read at a literal count of bytes, by its place: [(callee, parameter, read, object, offsets)]
+    moved = {}  # the same: the findings' keys where the count meets another member on the host
+
+    def finding(place, function, what, var, why=None, port=False):
+        key = _key(place, function, what[0])
+        if key not in found:
+            found[key] = (place, what, var, why, port)
+
+    def storage(var, d):
+        """Whether a variable is storage, which holds no object of its own type: an array of bytes of static storage
+        that no declaration initializes, at a size the alignment rule aligns."""
+        if var is None or d[0] != "a" or d[1][0] != "s" or d[1][1] != 1 or d[2] < max(1, conf["aggregate_alignment"]):
+            return False
+        decls = declarations.get(var[0], {}).values()
+        return bool(decls) and all(f[4] is None for f in decls)
+
+    def stored(place, function, d, r, at, extent, what, text):
+        """A read of storage as r: kept where it stays in the storage as the host lays r out, else a finding. A type
+        the host sizes as the console does reads the same bytes on both, where they lie past the storage or not."""
+        host = layouts.host_size(r)
+        console = layouts.describe(r)
+        if host is not None and not isinstance(console, str) and console[0] == host:
+            return
+        count = 1 if extent[0] == "none" else extent[1] + 1 if extent[0] == "at" and extent[1] >= 0 else None
+        if at is not None and host is not None and count is not None and at + host * count <= d[2]:
+            kept.add((place[0], place[1], what))
+            return
+        need = f"to {at + host * count:#x} bytes" if at is not None and host is not None and count is not None else \
+            "by bytes no constant counts"
+        finding(place, function, (what, f"{text}: storage of {d[2]:#x} bytes, read {need} on the host"), None,
+                "storage the host's layout of the type it holds outgrows")
+
+    for fact in arguments:
+        _, usr, index, shown, offset, written, _, name, place, function = fact
+        if shown is None or usr not in calls.defined:
+            continue
+        d, size, var, _ = shown
+        if var is None and d[0] in ("s", "p"):
+            continue  # a cursor of scalars or pointers, which shows no object's type
+        reach, unseen = calls.reach((usr, index))
+        if var is not None:
+            types.setdefault(var[0], d)
+        if var is not None and not reach:
+            seen_reads.setdefault(var[0], []).append((var[1], None, None, None, False))
+        for read, extra in reach:
+            r, read_written, extent, at = read[3], read[4], read[5], read[6]
+            total = None if offset is None or extra is None or at is None else offset + extra + at
+            if storage(var, d):
+                stored(place, function, d, r, total, extent, f"{written} as {read_written}",
+                       f"{written} {var[2]} read as {read_written} by {name}")
+                continue
+            if var is not None:
+                seen_reads.setdefault(var[0], []).append((var[1], r, total, extent, not unseen))
+            outcome = layouts.compare(d, size, r, total, extent, var is None and size is None)
+            if read[7] in literals:
+                counted.setdefault(read[7], []).append((usr, index, read, d, offset, extra))
+            if outcome is None:
+                continue
+            what = f"{written} as {read_written}"
+            if outcome == _MOVED and d[0] == "r":
+                # The code counts the console's bytes to a member the host places elsewhere: it reads another.
+                at = layouts.resolve(d[1], total)
+                member = _designator(at[0]) if not isinstance(at, str) and at[0] else "a member"
+                host = layouts.host_at(d, total)
+                finding(place, function, (what, f"{written}{' ' + var[2] if var else ''} read as {read_written} by "
+                                                f"{name} at {total:#x}: {member} on the console, at {host:#x} on "
+                                                f"the host"), None, "a count of bytes into the object that the "
+                                                                    "host's layout moves",
+                        port=read[-2][2].startswith("../"))
+                moved.setdefault(read[7], []).append(_key(place, function, what))
+                continue
+            if isinstance(outcome, str):
+                left.setdefault((place[0], place[1], what), (place, f"{what} by {name}: {outcome}"))
+                continue
+            # A read in the port's text, an override's, is its author's for the host.
+            finding(place, function, (what, f"{written}{' ' + var[2] if var else ''} read as {read_written} by "
+                                            f"{name}: {_differs(*outcome)}"), var,
+                    port=read[-2][2].startswith("../"))
+    for fact in sorted(casts, key=repr):
+        _, r, read_written, shown, offset, extent, place, function, *method = fact
+        if method and set(method[0]) & vehicles and not set(method[0]) & owned:
+            # A method's this cast to another type, where every call seen gives the method bytes or another class's
+            # object: no object of its class's is read, and its callers' arguments are laid out against the cast.
+            continue
+        d, size, var, written = shown
+        if var is None and d[0] in ("s", "p"):
+            continue  # a cursor of scalars or pointers, which shows no object's type
+        if (place[0], place[1]) in starts:
+            continue  # read by the field's name
+        if storage(var, d):
+            stored(place, function, d, r, offset, extent, f"{written} as {read_written}",
+                   f"{written} {var[2]} cast to {read_written}")
+            continue
+        if var is not None:
+            types.setdefault(var[0], d)
+            seen_reads.setdefault(var[0], []).append((var[1], r, offset, extent, True))
+        outcome = layouts.compare(d, size, r, offset, extent, var is None and size is None)
+        if outcome is None:
+            continue
+        what = f"{written} as {read_written}"
+        if isinstance(outcome, str):
+            left.setdefault((place[0], place[1], what), (place, f"{what}: {outcome}"))
+            continue
+        finding(place, function, (what, f"{written}{' ' + var[2] if var else ''} cast to {read_written}: "
+                                        f"{_differs(*outcome)}"), var)
+    data = {}
+    for entry in conf["data"]:
+        key, type_name = _data_entry(entry)
+        data[key] = (type_name, entry)
+    typer = _Typer(layouts, records, headers)
+    typed = set()
+    for fact in sorted(reads, key=repr):
+        _, group, member, rkey, okey, index, field, place, function, espan, bspan = fact
+        mine = _field_leaves(layouts, records, rkey, okey, index)
+        if isinstance(mine, str):
+            continue
+        rname = _name(layouts, rkey)
+        against = []
+        for other, view in sorted(views.get(group, {}).items()):
+            if other == rkey:
+                continue
+            for leaf in mine:
+                theirs = []
+                if layouts.leaves(("r", other), 0, 0, leaf[0], leaf[0] + leaf[1], theirs) is not None:
+                    break
+                for x in theirs:
+                    if _datum(leaf, x) and (x[2], x[3]) != (leaf[2], leaf[3]):
+                        against.append(f"{_name(layouts, other)}.{_leaf_text(x)} at {x[2]:#x} on the host")
+        if against:
+            what = f"{rname}.{field} through {member}"
+            leaf = mine[0]
+            text = f"{rname}.{field} ({leaf[5]}) through {member}, at {leaf[0]:#x} on the console and " \
+                   f"{leaf[2]:#x} on the host, is {', '.join(sorted(set(against)))}"
+            why = "the object's type is the data's, which no declaration shows"
+            key = _key(place, function, what)
+            if key in data and not place[2].startswith("../"):
+                # The port's data list says which type the object is: the read is spelled as that type's.
+                type_name, entry = data[key]
+                if key in typed:
+                    continue
+                typed.add(key)
+                outcome = typer.type(mine, rkey, type_name, espan, bspan)
+                if isinstance(outcome, str):
+                    finding(place, function, (what, text), None, f"[rewrite.layout] data types it as {type_name}: "
+                                                                 f"{outcome}")
+                    continue
+                if outcome[0] == "reviewed":
+                    result.typed_reviewed.append((place[0], place[1], text, entry))
+                    counts["reads typed by data, already that type's"] = \
+                        counts.get("reads typed by data, already that type's", 0) + 1
+                    continue
+                _, span, new, include = outcome
+                if (span[1], span[2]) not in {(a, b) for a, b, _ in edits.get(span[0], [])}:
+                    edits.setdefault(span[0], []).append((span[1], span[2], new.encode()))
+                if include:
+                    names = result.includes.setdefault(span[0], [])
+                    if include not in names:
+                        names.append(include)
+                result.typed.append((place[0], place[1], f"{span[3].decode('latin-1')} to {new}", entry))
+                counts["reads typed by data"] = counts.get("reads typed by data", 0) + 1
+                continue
+            finding(place, function, (what, text), None, why)
+    for fact in sorted(strides, key=repr):
+        _, how, element, value, span, place, function = fact
+        if how[0] == "cast":
+            rkeys = {how[1]}
+        else:
+            reach, _ = calls.reach((how[1], how[2]))
+            rkeys = {read[3][1] for read, extra in reach if read[3][0] == "r" and read[6] == 0 and extra == 0}
+        if len(rkeys) != 1:
+            continue
+        rkey = next(iter(rkeys))
+        lay = layouts.get(rkey)
+        if isinstance(lay, str) or value * element != lay["size"] or rkey not in records:
+            continue
+        host = records[rkey][11][0]
+        if host == lay["size"]:
+            continue
+        name = lay["name"]
+        what = f"a step past {name or 'a record'}"
+        step = f"{value} * {element} bytes, {host:#x} on the host"
+        if isinstance(span, str) or not name or host % element:
+            why = span if isinstance(span, str) else "a record with no name" if not name else \
+                "a host size that is no whole number of elements"
+            finding(place, function, (what, f"{what} by {step}"), None, why)
+            continue
+        new = f"sizeof({name})" if element == 1 else f"(sizeof({name}) / {element})"
+        edits.setdefault(span[0], []).append((span[1], span[2], new.encode()))
+        result.strides.append((place[0], place[1], f"{span[3]} to {new}", name))
+        counts["strides named"] = counts.get("strides named", 0) + 1
+    # A parameter's bytes read at a literal count of bytes that every call's object holds one member at on the
+    # console, which the host places elsewhere: the count named by that member, as a raw offset is.
+    for where in sorted(moved):
+        outcome = _name_count(layouts, records, calls, typer, headers, literals[where], counted[where])
+        keys = [key for key in moved[where] if key in found]
+        if isinstance(outcome, str):
+            for key in keys:
+                place, what, var, _, port = found[key]
+                found[key] = (place, what, var, outcome, port)
+            continue
+        file, begin, end, new, include, text = outcome
+        edits.setdefault(file, []).append((begin, end, f"({new})".encode()))
+        if include:
+            names = result.includes.setdefault(file, [])
+            if include not in names:
+                names.append(include)
+        for key in keys:
+            del found[key]
+        result.offsets_named.append((where[0], where[1], f"{text} to {new}", f"{len(counted[where])} calls"))
+        counts["counts of bytes named"] = counts.get("counts of bytes named", 0) + 1
+    # A variable whose every read is as one other type is declared as it.
+    retype = _Retype(layouts, records, headers)
+    retyped = {}
+    for key, (place, what, var, why, _) in found.items():
+        if var is None or var[0] in retyped:
+            continue
+        d = types.get(var[0])
+        outcome = retype.check(var[0], d, seen_reads.get(var[0], []), uses.get(var[0], set()),
+                               list(declarations.get(var[0], {}).values())) if d is not None else "no type"
+        retyped[var[0]] = outcome
+        if isinstance(outcome, str):
+            continue
+        more, includes, name = outcome
+        for path, spans in more.items():
+            edits.setdefault(path, []).extend(spans)
+        for path, names in includes.items():
+            result.includes.setdefault(path, []).extend(n for n in names if n not in result.includes.get(path, []))
+        decl = sorted(declarations[var[0]].values(), key=lambda f: f[4] is None)[0]
+        result.retyped.append((decl[2][0], decl[2][1], var[2], f"as {name}"))
+        counts["objects retyped"] = counts.get("objects retyped", 0) + 1
+    reviewed = {tuple(entry.split(None, 2)): entry for entry in conf["punned"]}
+    named = set()
+    for key in sorted(found, key=lambda k: (k[0], found[k][0][1], k[2])):
+        place, what, var, why, port = found[key]
+        counts["punned found"] = counts.get("punned found", 0) + 1
+        if var is not None and not isinstance(retyped.get(var[0]), str):
+            continue
+        if port or place[2].startswith("../"):
+            # The port's text, an override's, reads as its author writes it for the host, as a neighbor's does.
+            counts["punned in the port's text"] = counts.get("punned in the port's text", 0) + 1
+            result.punned_port.append((place[0], place[1], what[1]))
+            continue
+        if why is None:
+            why = retyped.get(var[0]) if var is not None else "no variable of static storage"
+        entry = " ".join(key)
+        if key in reviewed:
+            named.add(key)
+            result.punned_reviewed.append((place[0], place[1], what[1], entry))
+        else:
+            result.punned.append((place[0], place[1], what[1], why, entry))
+    for key in sorted(set(reviewed) - named):
+        result.punned_stale.append((None, 0, reviewed[key]))
+    for key in sorted(set(data) - typed):
+        result.data_stale.append((None, 0, data[key][1]))
+    if kept:
+        counts["reads of byte storage the host's type fits"] = len(kept)
+    for where in sorted(left):
+        place, text = left[where]
+        result.punned_left.append((place[0], place[1], text))
+    return {usr for usr, outcome in retyped.items() if not isinstance(outcome, str)}
+
+
+def _name_count(layouts, records, calls, typer, headers, literal, uses):
+    """(file, begin, end, the count's new text, the header the file needs or None, its text) for a literal count of
+    bytes a parameter is read at, where each call of its function passes an object of a record that holds one base at
+    its start on both, which holds one member at the count on the console; or a reason."""
+    _, _, file, begin, end, text = literal
+    keys, index = uses[0][2][1], uses[0][2][2]
+    callers = [caller for key in keys for caller in calls.callers.get((key, index), ())]
+    if not all(caller is True for caller in callers) or len(callers) != len(uses):
+        return "a function some of whose calls the walk does not see pass an object"
+    value = uses[0][2][6]
+    rkeys = set()
+    for usr, _, read, d, offset, extra in uses:
+        if usr not in read[1] or offset != 0 or extra != 0 or read[6] != value:
+            return "a function some of whose calls pass a pointer into an object"
+        if d[0] != "r":
+            return "a function some of whose calls pass no record"
+        rkeys.add(d[1])
+    common = None
+    for rkey in rkeys:
+        common = layouts.bases(rkey) if common is None else common & layouts.bases(rkey)
+    reason = "records that share no base at their start holding one member at the count"
+    for base in sorted(common or (), key=lambda k: (-len(layouts.bases(k)), k)):
+        lay = layouts.get(base)
+        if isinstance(lay, str) or not lay["name"]:
+            continue
+        named = typer.named(lay["name"])
+        if named not in records or _usr(named) != _usr(base):
+            continue
+        at = layouts.resolve(base, value)
+        if isinstance(at, str) or at[1] or at[2] or not at[0]:
+            continue
+        designator = _designator(at[0])
+        if any(_base_at(layouts, records, rkey, base, 0, 0, 0) != (0, 0) for rkey in rkeys):
+            continue
+        definition = base.rsplit("@", 1)[-1].rsplit(":", 1)[0]
+        include = None
+        if definition != file:
+            include = headers.get(definition)
+            if include is None:
+                reason = "a record whose header no unit includes by a name"
+                continue
+        return file, begin, end, f"__builtin_offsetof({lay['name']}, {designator})", include, text
+    return reason
+
+
+def _name(layouts, key):
+    lay = layouts.get(key)
+    return lay["name"] if not isinstance(lay, str) and lay["name"] else "an unnamed record"
+
+
+def _field_leaves(layouts, records, rkey, okey, index):
+    """The scalars of field index of record okey, where record rkey is or holds it as a base, by the console's and
+    the host's offsets in rkey; or a reason."""
+    at = _base_at(layouts, records, rkey, okey, 0, 0, 0)
+    if at is None:
+        return "a member of no base of the type read"
+    lay = layouts.get(okey)
+    if isinstance(lay, str):
+        return lay
+    placed = records[okey][11]
+    for start, size, entry, payload, i in lay["entries"]:
+        if entry == "field" and i == index:
+            if placed[2][index] < 0:
+                return "a field the host does not place"
+            out = []
+            found = layouts.leaves(payload[1], at[0] + start, at[1] + placed[2][index] // 8, 0, 1 << 40, out,
+                                   payload[0])
+            return found if found is not None else out
+    return "a bit-field"
+
+
+def _base_at(layouts, records, rkey, okey, c, h, depth):
+    """(console's offset, host's) of base okey in record rkey, or None."""
+    if rkey == okey:
+        return c, h
+    lay = layouts.get(rkey)
+    if depth > 32 or isinstance(lay, str) or rkey not in records:
+        return None
+    placed = records[rkey][11]
+    for start, size, entry, payload, index in lay["entries"]:
+        if entry == "base" and placed[1][index] >= 0:
+            found = _base_at(layouts, records, payload, okey, c + start, h + placed[1][index] // 8, depth + 1)
+            if found is not None:
+                return found
+    return None

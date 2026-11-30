@@ -107,6 +107,22 @@ change is listed with what callers have to do.
   `[rewrite.layout] in_bounds` names the casts a review found stay in the variable, and
   `sl_port.py rewrite --faults`, the build's parse writing nothing, fails on any other cast no override replaces
   and on an `in_bounds` entry that names no cast.
+- The `layout` pass checks each object the game reads as another type than it declares, where the host's layout of the
+  two differs: every object of static storage, and every object a call passes by a byte or `void *` pointer, followed as
+  `puns` follows it, through casts, calls across units and a method called through a cast to an unrelated class. A
+  variable of static storage read only as one other type of its size is declared as that type in the build's tree, its
+  initializer's values placed where the console had them, and an array of words as an array of as many of the type as
+  its bytes hold; a step past a record by its console size becomes `sizeof`. A member read through a pointer member
+  whose object is of another type, `model->chunk_model->r`, becomes that type's member at the bytes the console read
+  where `[rewrite.layout] data` names its type; byte storage cast to a record the host lays out past its end is listed.
+  `[rewrite.layout] punned` names the reads a review found safe, and `rewrite --faults` fails on any other read no
+  override replaces and on a `punned` or `data` entry that names no read.
+- The `layout` pass names the field a scalar read at a record's start through a cast of its pointer reads on the
+  console, `*(u16 *)entry` becoming `*(u16 *)((char *)(entry) + __builtin_offsetof(Entry, flags))`, where the host
+  puts a vtable pointer there and the field elsewhere.
+- The `layout` pass names the field a count of bytes into an object passed by a byte or `void *` pointer reads on the
+  console, `(char *)p + 0xd4` becoming `(char *)p + (__builtin_offsetof(Chara, hp))`, where the host places the field
+  elsewhere and every call passes a record whose base at its start holds it; a count no such base names is a finding.
 - The `convert` rewrite pass, which wraps each conversion of a floating value to an unsigned 32-bit integer in a
   decompilation's functions in `__cvt_fp2unsigned`, as CodeWarrior's compiler called its runtime, so a value below 0
   or past the range converts as on the console, not as x86-64; and each to a signed integer of 32 bits or fewer, or

@@ -543,6 +543,13 @@ SL_API void sl_ninja_draw_advance(sl_ninja_draw* draw);
 /** sl_ninja_chunk_desc.ginja_flags: the shadow pass (Ginja's draw flag 2): no fog, a material chunk sets the material
     colour 0, 0, 0, 127, and SL_NINJA_DRAW_BLEND_DEPTH is off. */
 #define SL_NINJA_GINJA_SHADOW 0x2u
+/** sl_ninja_ginja_desc.ginja_flags, Ginja's draw only and the kit's own bit, not one of the game's: the model is drawn
+    through Ginja's model queue, as draw_ginja_object and draw_ginja_model_with_motion draw a tree
+    (queue_model_draw_matrix, draw_queued_models). Each node's normals take its matrix itself, a motion walk's too;
+    with SL_NINJA_DRAW_ENVIRONMENT, texture matrix 4 is each node's own environment matrix, a motion walk's too; and
+    the draw ends as its last record left GX, without end_ginja_model_draw's reset. A static walk's draw is the same
+    with it or without it. */
+#define SL_NINJA_GINJA_QUEUED 0x10000u
 
 /** A texture of the list a model's texture chunks index, as the game bound it. */
 typedef struct sl_ninja_draw_texture {
@@ -592,7 +599,7 @@ typedef struct sl_ninja_chunk_desc {
     const sl_combiner_params* params;
     uint32_t pass;             /**< SL_NINJA_PASS_*; 0: every strip */
     uint32_t flags;            /**< SL_NINJA_DRAW_* */
-    uint32_t ginja_flags;      /**< SL_NINJA_GINJA_* */
+    uint32_t ginja_flags;      /**< SL_NINJA_GINJA_SHADOW; SL_NINJA_GINJA_QUEUED is the Ginja draw's alone */
     uint16_t and_mask;         /**< with SL_NINJA_DRAW_MASK: what each strip's header keeps */
     uint16_t or_mask;          /**< then what it sets */
     sl_ninja_draw_state start; /**< the state the draw begins with */
@@ -725,8 +732,8 @@ typedef struct sl_ninja_ginja_desc {
         for a view whose world is eye space. */
     const sl_mat34* view;
     /** GX's texture matrices 0 to texture_matrix_count - 1, which texture generators name, as the game loaded them;
-        those past the count are the identity. With SL_NINJA_DRAW_ENVIRONMENT, matrix 4 of a static walk's or an
-        SL_NINJA_COMPILE_MODEL model's draw is each node's own, as Ginja loads it. */
+        those past the count are the identity. With SL_NINJA_DRAW_ENVIRONMENT, matrix 4 of a static walk's, an
+        SL_NINJA_COMPILE_MODEL model's or an SL_NINJA_GINJA_QUEUED draw is each node's own, as Ginja loads it. */
     const sl_mat34* texture_matrices;
     uint32_t texture_matrix_count;         /**< at most 10 */
     const sl_ninja_draw_texture* textures; /**< the list texture parameters index */
@@ -748,7 +755,7 @@ typedef struct sl_ninja_ginja_desc {
     /** SL_NINJA_DRAW_* that Ginja's draw reads: ALPHA, MATERIAL_COLOR, MATERIAL_ADD, NO_DEPTH_WRITE, BLEND_OVERRIDE,
         EXTRA_STAGES, ENVIRONMENT, DEPTH_ALWAYS and BLEND_DEPTH, as sl_ninja_draw_ginja reads them. */
     uint32_t flags;
-    uint32_t ginja_flags;       /**< SL_NINJA_GINJA_* */
+    uint32_t ginja_flags;       /**< SL_NINJA_GINJA_SHADOW and SL_NINJA_GINJA_QUEUED */
     uint16_t blend_override;    /**< the blend word of SL_NINJA_DRAW_BLEND_OVERRIDE; the console boots with 0x250F */
     uint16_t reserved;          /**< 0 */
     sl_ninja_ginja_state start; /**< the state the draw begins with */
@@ -785,12 +792,13 @@ typedef struct sl_ninja_ginja_result {
 } sl_ninja_ginja_result;
 
 /** Records one draw of model, a compiled Ginja model, in view as one core instance, as Ginja's draw draws it
-    (draw_ginja_object, draw_ginja_motion or draw_ginja_model, after the model's compile flags; draw_ginja_model_lists,
-    apply_ginja_material_params): each node joint's matrix is the view's inverse times the node's, and a motion
-    walk's normals take the inverse transpose of the node's matrix, as Ginja loads them. Each record's sections draw
-    with its lighting channels, TEV stages (PASSCLR or MODULATE of the rasterized color, with the stage's texture),
-    texture generators, textures, blend, depth and alpha test, as its parameters, the records before it, desc.start
-    and the flags set them, through materials the draw keeps:
+    (draw_ginja_object, draw_ginja_motion or draw_ginja_model, after the model's compile flags, or
+    draw_ginja_model_with_motion with SL_NINJA_GINJA_QUEUED; draw_ginja_model_lists, apply_ginja_material_params):
+    each node joint's matrix is the view's inverse times the node's, and a motion walk's normals take the inverse
+    transpose of the node's matrix, as Ginja loads them, but the matrix itself through the queue. Each record's
+    sections draw with its lighting channels, TEV stages (PASSCLR or MODULATE of the rasterized color, with the
+    stage's texture), texture generators, textures, blend, depth and alpha test, as its parameters, the records before
+    it, desc.start and the flags set them, through materials the draw keeps:
 
     - SL_NINJA_DRAW_BLEND_OVERRIDE: every blend parameter reads as blend_override;
     - SL_NINJA_DRAW_MATERIAL_COLOR and SL_NINJA_DRAW_MATERIAL_ADD: the material colour parameter, and the alpha of
@@ -800,8 +808,8 @@ typedef struct sl_ninja_ginja_result {
       test as the state before it left them;
     - SL_NINJA_DRAW_BLEND_DEPTH: outside the shadow pass, blended textured records write depth and test alpha
       against alpha_reference;
-    - SL_NINJA_DRAW_ENVIRONMENT: texture matrix 4 of a static walk's or a single model's node is the inverse
-      transpose of its matrix, scaled by -0.5 and moved by 0.5 in s and t;
+    - SL_NINJA_DRAW_ENVIRONMENT: texture matrix 4 of a static walk's, a single model's or a queued draw's node is
+      the inverse transpose of its matrix, scaled by -0.5 and moved by 0.5 in s and t;
     - SL_NINJA_DRAW_EXTRA_STAGES: the game's own stages and generators, which the kit leaves out and counts.
 
     Every record of the lists runs its parameters; a record whose display list Ginja skips draws nothing. A texture
@@ -810,10 +818,10 @@ typedef struct sl_ninja_ginja_result {
     lighting channels are unlit, from the registers. With both list bits, a record the mode skips is drawn anyway, in
     the blend and depth the records before it left, as Ginja draws both lists. A motion walk's or a single model's
     draw without SL_NINJA_DRAW_ALPHA ends as end_ginja_model_draw resets GX: depth tested LESS, written and early, the
-    alpha test GREATER than 0; a static walk's ends as its last record left it, as the console's does. A node matrix
-    with no inverse gives a motion walk zero normals, and an environment matrix that maps every normal to (0.5, 0.5).
-    The records of the nodes drawn_nodes leaves out run nothing, and the instance takes desc.cls and draw_flags. The
-    draw has been tested on models built to the console's layout, not on a game's.
+    alpha test GREATER than 0; a static walk's or a queued draw's ends as its last record left it, as the console's
+    does. A node matrix with no inverse gives a motion walk zero normals, and an environment matrix that maps every
+    normal to (0.5, 0.5). The records of the nodes drawn_nodes leaves out run nothing, and the instance takes desc.cls
+    and draw_flags. The draw has been tested on models built to the console's layout, not on a game's.
 
     A model with no sections records nothing and returns SL_OK, with the state the draw leaves.
 

@@ -22,7 +22,7 @@ constexpr uint32_t known_flags = SL_NINJA_DRAW_ALPHA | SL_NINJA_DRAW_MATERIAL_CO
                                  SL_NINJA_DRAW_EXTRA_STAGES | SL_NINJA_DRAW_ENVIRONMENT | SL_NINJA_DRAW_DEPTH_ALWAYS |
                                  SL_NINJA_DRAW_BLEND_DEPTH;
 constexpr uint32_t known_lists = SL_NINJA_LISTS_PRIMARY | SL_NINJA_LISTS_SECONDARY;
-constexpr uint32_t known_ginja_flags = SL_NINJA_GINJA_SHADOW;
+constexpr uint32_t known_ginja_flags = SL_NINJA_GINJA_SHADOW | SL_NINJA_GINJA_QUEUED;
 constexpr uint32_t texture_matrices = 10; // GX_TEXMTX0 to GX_TEXMTX9, which a generator's table names
 constexpr uint32_t environment_matrix = 4;
 
@@ -380,7 +380,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         return SL_ERROR_INVALID_ARGUMENT;
     const Ginja& g = *model->ginja;
     const bool shadow = (d.ginja_flags & SL_NINJA_GINJA_SHADOW) != 0;
-    const bool motion = (model->flags & SL_NINJA_COMPILE_MOTION) && !(model->flags & SL_NINJA_COMPILE_MODEL);
+    // Through the queue (draw_ginja_model_with_motion), a motion walk loads each node's matrix as its normal matrix
+    // and its environment matrix, as the static walk does, and nothing resets GX after it.
+    const bool queued = (d.ginja_flags & SL_NINJA_GINJA_QUEUED) != 0;
+    const bool motion = (model->flags & SL_NINJA_COMPILE_MOTION) && !(model->flags & SL_NINJA_COMPILE_MODEL) && !queued;
     const bool environment = (d.flags & SL_NINJA_DRAW_ENVIRONMENT) && !motion;
 
     // The run the lists pick: draw_ginja_model_lists runs the primary list under bit 1, then the secondary under
@@ -552,7 +555,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         out.extra_stages += d.flags & SL_NINJA_DRAW_EXTRA_STAGES ? v.count : 0u;
     }
 
-    // What the draw leaves: the cache, GX's mode, and end_ginja_model_draw's reset after a motion or model draw.
+    // What the draw leaves: the cache, GX's mode, and end_ginja_model_draw's reset after a motion or model draw not
+    // drawn through the queue.
     sl_ninja_ginja_state& e = out.end;
     std::memcpy(e.material, last.material, sizeof e.material);
     e.texture = last.texture;
@@ -561,7 +565,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     e.wrap_t = last.wrap_t;
     e.textured = last.textured;
     e.blend = static_cast<uint16_t>(last.blend);
-    if ((model->flags & (SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL)) && !(d.flags & SL_NINJA_DRAW_ALPHA)) {
+    if ((model->flags & (SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MODEL)) && !(d.flags & SL_NINJA_DRAW_ALPHA) &&
+        !queued) {
         gx.early = 1;
         gx.z(1, SL_GX_LESS, 1);
         gx.alpha_greater(0);

@@ -733,6 +733,117 @@ TEST_CASE("kit ninja: a Ginja motion walk's normals take the inverse transpose o
     }
 }
 
+TEST_CASE("kit ninja: a Ginja motion walk drawn through the queue takes each node's matrix for its normals and "
+          "environment, and ends as its last record left GX") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const float r5 = 1.0f / std::sqrt(5.0f);
+    {
+        // Lit and untextured: the record sets depth tested LESS and written, late, and no alpha test.
+        const Params p = params(im, {{k_descriptor, direct_pos | direct_nrm},
+                                     {k_format, pos_f32},
+                                     {k_format, nrm_f32},
+                                     {k_counts, 0x10001},
+                                     {k_stage, pass_colour}});
+        const List list =
+            triangles(im, with_normal, {{{0, 0, 0}, {1, 1, 0}}, {{1, 0, 0}, {1, 1, 0}}, {{0, 1, 0}, {1, 1, 0}}});
+        const uint32_t root = object(im, 0x7);
+        set_model(im, root, ginja_model(im, {{p, list}}));
+        Compiled walk(b.src(), root, 0, sl_ninja_compile_ginja);
+        Compiled motion(b.src(), root, SL_NINJA_COMPILE_MOTION, sl_ninja_compile_ginja);
+        REQUIRE_EQ(walk.result, SL_OK);
+        REQUIRE_EQ(motion.result, SL_OK);
+        const sl_mat34 matrices[1] = {scale(2, 1, 1)};
+        sl_light light{};
+        struct Row {
+            const sl_ninja_model* model;
+            uint32_t ginja_flags;
+            float x, y; // the unit normal's
+            bool reset; // end_ginja_model_draw's
+        };
+        const Row rows[] = {
+            {motion.model, 0, r5, 2 * r5, true},                      // draw_ginja_motion's
+            {motion.model, SL_NINJA_GINJA_QUEUED, 2 * r5, r5, false}, // draw_ginja_model_with_motion's
+            {walk.model, 0, 2 * r5, r5, false},                       // draw_ginja_object's, with the flag or not
+            {walk.model, SL_NINJA_GINJA_QUEUED, 2 * r5, r5, false},
+        };
+        for (const Row& r : rows) {
+            sl_ninja_ginja_desc d = ginja_desc(r.model, matrices);
+            d.light_mask = 1;
+            d.ginja_flags = r.ginja_flags;
+            GinjaFrame f(draw.get(), r.model, d, AddLight{&light});
+            REQUIRE_EQ(f.result, SL_OK);
+            REQUIRE_EQ(f.draws(), 1u);
+            for (const sl_capture_triangle* t : f.triangles(0)) {
+                for (uint32_t k = 0; k < 3; ++k) {
+                    CHECK_NEAR(t->v[k].normal[0], r.x, 1e-5f);
+                    CHECK_NEAR(t->v[k].normal[1], r.y, 1e-5f);
+                    CHECK_NEAR(t->v[k].normal[2], 0.0f, 1e-5f);
+                }
+            }
+            const sl_ninja_ginja_state& e = f.out.end;
+            CHECK_EQ(e.depth_test, 1u);
+            CHECK_EQ(e.depth_compare, SL_GX_LESS);
+            CHECK_EQ(e.depth_write, 1u);
+            CHECK_EQ(e.early_depth, r.reset ? 1u : 0u);
+            CHECK_EQ(e.alpha_compare[0], r.reset ? SL_GX_GREATER : SL_GX_ALWAYS);
+            CHECK_EQ(e.alpha_reference[0], 0u);
+        }
+    }
+    {
+        // A generator of the normal through matrix 4, as in the static walk's test above.
+        const Params p = params(im, {{k_descriptor, direct_pos | direct_nrm | direct_tex0},
+                                     {k_format, pos_f32},
+                                     {k_format, nrm_f32},
+                                     {k_format, tex0_f32},
+                                     {k_counts, 0x20121},
+                                     {k_texture, texture0},
+                                     {k_stage, modulate},
+                                     {k_stage, 0x1104},
+                                     {k_texgen, 0x1040},
+                                     {k_texgen, 0x11014}});
+        const List list = triangles(im, with_normal | with_texcoord,
+                                    {{{0, 0, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}},
+                                     {{1, 0, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}},
+                                     {{0, 1, 0}, {1, 0, 0}, {}, {0.25f, 0.5f}}});
+        const uint32_t root = object(im, 0x7);
+        set_model(im, root, ginja_model(im, {{p, list}}));
+        Compiled motion(b.src(), root, SL_NINJA_COMPILE_MOTION, sl_ninja_compile_ginja);
+        REQUIRE_EQ(motion.result, SL_OK);
+        const sl_mat34 matrices[1] = {rotate_z90};
+        const sl_mat34 texture_matrices[5] = {scale(2, 3, 1), identity, identity, identity, translate(0.25f, 0, 0)};
+        Texture rgba;
+        struct Row {
+            uint32_t ginja_flags;
+            float s, t; // generator 1's
+        };
+        const Row rows[] = {
+            {0, 1.25f, 0.0f},                    // draw_ginja_motion's: the game's matrix 4
+            {SL_NINJA_GINJA_QUEUED, 0.5f, 0.0f}, // the queue's: the node's, 0.5 - x / 2, 0.5 - y / 2
+        };
+        for (const Row& r : rows) {
+            sl_ninja_ginja_desc d = ginja_desc(motion.model, matrices, &rgba.entry, 1);
+            d.flags = SL_NINJA_DRAW_ENVIRONMENT;
+            d.ginja_flags = r.ginja_flags;
+            d.texture_matrices = texture_matrices;
+            d.texture_matrix_count = 5;
+            GinjaFrame f(draw.get(), motion.model, d);
+            REQUIRE_EQ(f.result, SL_OK);
+            REQUIRE_EQ(f.draws(), 1u);
+            for (const sl_capture_triangle* t : f.triangles(0)) {
+                for (uint32_t k = 0; k < 3; ++k) {
+                    CHECK_NEAR(t->v[k].texcoord[0][0], 0.5f, 1e-6f);
+                    CHECK_NEAR(t->v[k].texcoord[0][1], 1.5f, 1e-6f);
+                    CHECK_NEAR(t->v[k].texcoord[1][0], r.s, 1e-6f);
+                    CHECK_NEAR(t->v[k].texcoord[1][1], r.t, 1e-6f);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("kit ninja: Ginja's shadow pass draws the primary records in its material colour, without fog") {
     Library lib;
     Draw draw;

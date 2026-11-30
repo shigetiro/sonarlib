@@ -36,6 +36,11 @@ change is listed with what callers have to do.
   draw, their strips or records setting none of the state the draw follows, and gives its instance a class and
   flags. `cls` and `flags`, appended to `sl_instance_desc`: an instance's class replaces each section's and its flags
   add to theirs. A desc or result of the size before them is read as before, its new fields zero.
+- `SL_NINJA_GINJA_QUEUED`, a bit of `sl_ninja_ginja_desc.ginja_flags` of the kit's own: the Ginja draw draws a tree
+  as Ginja's model queue does (`draw_ginja_object`, `draw_ginja_model_with_motion`), each node's normals taking its
+  matrix itself and, with `SL_NINJA_DRAW_ENVIRONMENT`, texture matrix 4 its own environment matrix, a motion walk's
+  too, and nothing resetting GX's depth and alpha test after it. A static walk draws the same with it or without it.
+  The chunk draw refuses it.
 - The bindings, appended to `sonar/kit/ninja/ninja.h`: an `sl_ninja_bindings` table binds a tree's root, under the
   walk it was compiled for, to a compiled model, with each node's model address and index (`sl_ninja_bindings_bind`),
   finds a binding by its root (`sl_ninja_bindings_find`), its nodes by a model's address

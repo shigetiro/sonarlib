@@ -131,6 +131,22 @@ void check_draws(const sl_ninja_model* a, const sl_ninja_model* b) {
     CHECK_EQ(da.capture->skipped, db.capture->skipped);
     CHECK_EQ(std::memcmp(&da.chunk, &db.chunk, sizeof da.chunk), 0);
     CHECK_EQ(std::memcmp(da.ginja, db.ginja, sizeof da.ginja), 0);
+    // A list with only the model's textures and the start's (the chunk draw's texture 0) draws the same.
+    std::vector<sl_ninja_draw_texture> used(textures.size());
+    const uint32_t* indices = nullptr;
+    const uint32_t count = sl_ninja_model_textures(a, &indices);
+    for (uint32_t i = 0; i < count; ++i) {
+        REQUIRE(indices[i] < used.size());
+        used[indices[i]] = texture.entry;
+    }
+    if (!a->ginja)
+        used[0] = texture.entry;
+    Drawn du;
+    if (!draw_frame(a, used, du))
+        return;
+    CHECK_EQ(sl_capture_compare(da.capture, du.capture, &exact, &difference), 1);
+    CHECK_EQ(std::memcmp(&da.chunk, &du.chunk, sizeof da.chunk), 0);
+    CHECK_EQ(std::memcmp(da.ginja, du.ginja, sizeof da.ginja), 0);
     ++compared;
 }
 
@@ -151,7 +167,14 @@ sl_ninja_model* read_back(const sl_ninja_model* a) {
     const uint32_t n = sl_ninja_model_nodes(a, &na);
     REQUIRE_EQ(sl_ninja_model_nodes(b, &nb), n);
     CHECK_EQ(std::memcmp(na, nb, n * sizeof *na), 0);
-    CHECK(written(b) == bytes); // every field written read back as it was
+    const uint32_t* ta = nullptr;
+    const uint32_t* tb = nullptr;
+    const uint32_t t = sl_ninja_model_textures(a, &ta);
+    REQUIRE_EQ(sl_ninja_model_textures(b, &tb), t);
+    CHECK((t == 0 ? ta == nullptr && tb == nullptr : std::memcmp(ta, tb, t * sizeof *ta) == 0));
+    for (uint32_t i = 1; i < t; ++i)
+        CHECK(ta[i - 1] < ta[i]); // ascending, each once
+    CHECK(written(b) == bytes);   // every field written read back as it was
     check_derived(*a, *b);
     check_draws(a, b);
     return b;

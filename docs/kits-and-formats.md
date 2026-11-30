@@ -514,6 +514,10 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   node's strips read, the console's draw without that node reads what the entries held before it, which the model
   does not keep: the chunk compile counts those strips (`hidden_reads`). Without the flag a compile makes the same
   model as before the flag.
+- **The textures a model reads.** `sl_ninja_model_textures` gives the indices into the texture list that a compiled
+  model's strips, or its Ginja records' texture parameters, bind, each once. A draw reads the list's entries at those
+  indices, and at its start state's texture where a strip or record binds none, and no others, so a port can fill
+  just those entries of a long list each draw.
 - **The store.** `sl_ninja_model_write` writes a compiled model, chunk or Ginja, as bytes an importer keeps, and
   `sl_ninja_model_read` makes the model again from them at load, without the console's bytes. The bytes are the same
   on every host, 32-bit or 64-bit, and in every write: every field little-endian at a fixed place, floats by their

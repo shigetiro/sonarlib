@@ -859,6 +859,17 @@ bool GinjaCompiler::build() {
 
 bool make_ginja_meshes(sl_ninja_model& m) {
     Ginja& g = *m.ginja;
+    // The list indices the records' texture parameters bind, as the draw's cache and maps read them
+    // (sl_ninja_model_textures).
+    m.textures.clear();
+    for (const Snapshot& n : g.snapshots) {
+        if ((n.set & snapshot_texture) && !m.textures.push_back(n.texture & 0x1FFFu))
+            return false;
+        for (uint32_t map = 0; map < 4; ++map)
+            if ((n.map_set & (1u << map)) && !m.textures.push_back(n.maps[map] & 0x1FFFu))
+                return false;
+    }
+    sort_textures(m.textures);
     if (g.sections.empty())
         return true;
     uint32_t mesh_of[ginja_layouts] = {};

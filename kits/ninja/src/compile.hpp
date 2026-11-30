@@ -169,16 +169,19 @@ bool evaluate(const sl_ninja_model& model, uint32_t value, const sl_mat34* matri
 bool invert(const sl_mat34& a, sl_mat34& out);
 
 // Makes a chunk model's core mesh and model from its sections, vertices, indices and joint maps, as the compile and
-// the store's read do, setting each section's mesh_first and the vertex size; with the render module stopped, none.
-// False when out of memory.
+// the store's read do, setting each section's mesh_first and the vertex size and listing the textures its strips bind;
+// with the render module stopped, no mesh or model. False when out of memory.
 bool make_chunk_mesh(sl_ninja_model& model);
+// Sorts a model's texture indices and leaves each once.
+void sort_textures(Vector<uint32_t>& indices);
 
 // A compiled Ginja model's records, meshes and core model (ginja.hpp), which a Ginja compile hangs on its model.
 struct Ginja;
 // Releases it and its core resources; NULL is ignored.
 void destroy_ginja(Ginja* ginja);
 // Makes a Ginja model's core meshes, one per layout that has indices, and model from its layouts and sections, as the
-// compile and the store's read do; with the render module stopped, none. False when out of memory.
+// compile and the store's read do, listing the textures its records' parameters bind; with the render module stopped,
+// no meshes or model. False when out of memory.
 bool make_ginja_meshes(sl_ninja_model& model);
 
 } // namespace sonar::ninja
@@ -188,6 +191,7 @@ struct sl_ninja_model {
     uint64_t key = 0;
     sl_ninja_model_counts counts{};
     sonar::Vector<sl_ninja_model_node> nodes;
+    sonar::Vector<uint32_t> textures;     // the list indices its strips or records bind, each once, ascending
     sonar::Vector<sl_mat34> rest;         // each node's rest matrix, sl_ninja_pose's from the identity
     sonar::Vector<uint32_t> rest_joints;  // the nodes that have a rest joint: joint nodes.size() + i
     sonar::Vector<sl_mat34> rest_inverse; // their rest matrices' inverses

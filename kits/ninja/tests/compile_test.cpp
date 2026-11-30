@@ -38,6 +38,9 @@ TEST_CASE("kit ninja: a bare chunk model compiles into one section of its strip'
     CHECK_EQ(nodes[0].model, m);
     CHECK_EQ(nodes[0].parent, -1);
     CHECK_EQ(nodes[0].flags, SL_NINJA_MODEL_NODE_DRAWN);
+    const uint32_t* textures = reinterpret_cast<const uint32_t*>(&b);
+    CHECK_EQ(sl_ninja_model_textures(c.model, &textures), 0u); // no texture chunk
+    CHECK(textures == nullptr);
 
     const sl_ninja_model& model = *c.model;
     REQUIRE_EQ(model.sections.size(), size_t{1});
@@ -85,6 +88,10 @@ TEST_CASE("kit ninja: the compile refuses bad arguments and a root it cannot rea
     const sl_ninja_model_node* nodes = reinterpret_cast<const sl_ninja_model_node*>(&b);
     CHECK_EQ(sl_ninja_model_nodes(nullptr, &nodes), 0u);
     CHECK(nodes == nullptr);
+    const uint32_t* textures = reinterpret_cast<const uint32_t*>(&b);
+    CHECK_EQ(sl_ninja_model_textures(nullptr, &textures), 0u);
+    CHECK(textures == nullptr);
+    CHECK_EQ(sl_ninja_model_textures(nullptr, nullptr), 0u);
     sl_ninja_model_counts counts{};
     CHECK_EQ(sl_ninja_model_get_counts(nullptr, &counts), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_ninja_pose(nullptr, nullptr, nullptr, nullptr, 0), 0u);
@@ -588,6 +595,10 @@ TEST_CASE("kit ninja: material, texture and blend chunks set the state of the st
     CHECK_EQ(t.material[2], 0x30);
     CHECK_EQ(t.material[3], 0x80);
     CHECK_EQ(t.texture, 0x123);
+    const uint32_t* textures = nullptr;
+    REQUIRE_EQ(sl_ninja_model_textures(c.model, &textures), 1u); // the texture chunk's, the untextured strips none
+    CHECK_EQ(textures[0], 0x123u);
+    CHECK_EQ(sl_ninja_model_textures(c.model, nullptr), 1u);
     CHECK_EQ(t.wrap_s, 0);
     CHECK_EQ(t.wrap_t, 2);
     CHECK_EQ(t.blend, 0x0000); // the volume chunk's

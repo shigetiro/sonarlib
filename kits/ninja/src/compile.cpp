@@ -13,6 +13,7 @@
 #include <sonar/base/sized.h>
 #include <sonar/fmt/gx/display_list.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -1095,9 +1096,20 @@ bool Compiler::make_sections() {
 
 } // namespace
 
+void sort_textures(Vector<uint32_t>& indices) {
+    std::sort(indices.begin(), indices.end());
+    const size_t kept = static_cast<size_t>(std::unique(indices.begin(), indices.end()) - indices.begin());
+    (void)indices.resize(kept); // shrinking allocates nothing
+}
+
 // The core mesh of the GPU sections' vertices, and the model: a CPU section draws a degenerate triangle until an
-// instance gives its frame mesh.
+// instance gives its frame mesh. First the list indices the strips bind (sl_ninja_model_textures).
 bool make_chunk_mesh(sl_ninja_model& m) {
+    m.textures.clear();
+    for (const Strip& s : m.strips)
+        if (s.texture >= 0 && !m.textures.push_back(static_cast<uint32_t>(s.texture)))
+            return false;
+    sort_textures(m.textures);
     if (m.sections.empty())
         return true;
     bool weighted = false;
@@ -1336,6 +1348,16 @@ void sl_ninja_model_release(sl_ninja_model* model) {
 }
 
 uint64_t sl_ninja_model_key(const sl_ninja_model* model) { return model ? model->key : 0; }
+
+uint32_t sl_ninja_model_textures(const sl_ninja_model* model, const uint32_t** out) {
+    if (out)
+        *out = nullptr;
+    if (!model)
+        return 0;
+    if (out && !model->textures.empty())
+        *out = model->textures.data();
+    return static_cast<uint32_t>(model->textures.size());
+}
 
 uint32_t sl_ninja_model_nodes(const sl_ninja_model* model, const sl_ninja_model_node** out) {
     if (out)

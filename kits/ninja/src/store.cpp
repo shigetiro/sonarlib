@@ -12,7 +12,8 @@
 //   a Ginja model: the snapshots, the three runs' visits, the visit sections, the sections, then the 12 layouts, each
 //     its vertex and index counts, its vertices' words and its indices.
 // Each record's fields are listed in put() below, in their order; what the compile derives again is not written: the
-// sections' mesh_first and the vertex size, which make_chunk_mesh sets, the Ginja node ids, and the core resources.
+// sections' mesh_first and the vertex size, which make_chunk_mesh sets, the texture indices, the Ginja node ids, and
+// the core resources.
 #include "compile.hpp"
 #include "ginja.hpp"
 

@@ -954,6 +954,31 @@ TEST_CASE("kit ninja: a Ginja record whose stages sample a map with no texture i
     }
 }
 
+TEST_CASE("kit ninja: a Ginja model's textures are those its records' texture parameters bind, each once") {
+    Built b;
+    Image& im = b.image;
+    const List tri = textured_triangle(im);
+    // Texture 5 on map 0, texture 0 on map 0, texture 5 again, texture 9 on map 1 sampled by the stage, and an
+    // untextured record.
+    const uint32_t model = ginja_model(im, {{textured(im, 0x50005, modulate), tri},
+                                            {textured(im, texture0, modulate), tri},
+                                            {textured(im, 0x50005, modulate), tri},
+                                            {textured(im, 0x50000 | 1u << 13 | 9, 0x0014), tri},
+                                            {unlit(im), plain_triangle(im)}});
+    const uint32_t bare = ginja_model(im, {{unlit(im), plain_triangle(im)}});
+    Compiled c(b.src(), model, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    Compiled none(b.src(), bare, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    REQUIRE_EQ(none.result, SL_OK);
+    const uint32_t* textures = nullptr;
+    REQUIRE_EQ(sl_ninja_model_textures(c.model, &textures), 3u);
+    CHECK_EQ(textures[0], 0u);
+    CHECK_EQ(textures[1], 5u);
+    CHECK_EQ(textures[2], 9u);
+    CHECK_EQ(sl_ninja_model_textures(none.model, &textures), 0u);
+    CHECK(textures == nullptr);
+}
+
 TEST_CASE("kit ninja: the Ginja compile counts what it leaves out and what the console would misread") {
     Library lib;
     Draw draw;

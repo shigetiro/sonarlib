@@ -476,6 +476,13 @@ SL_API uint64_t sl_ninja_model_key(const sl_ninja_model* model);
     nodes stay until the model is released. NULL out only returns the count. */
 SL_API uint32_t sl_ninja_model_nodes(const sl_ninja_model* model, const sl_ninja_model_node** out);
 
+/** Points *out at the indices into a draw's texture list that the model's strips, or its Ginja records' texture
+    parameters, bind, each once and ascending, NULL for none, and returns their count; 0, writing NULL, for a NULL
+    model. A draw of the model reads the list's entries at these indices, and at its desc's start texture where a
+    strip or record binds none, and no others, so a caller may fill those alone. The indices stay until the model is
+    released. NULL out only returns the count. */
+SL_API uint32_t sl_ninja_model_textures(const sl_ninja_model* model, const uint32_t** out);
+
 /** Writes the model's counts into out. SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL model or out, or an out of a size
     the kit does not know. */
 SL_API sl_result sl_ninja_model_get_counts(const sl_ninja_model* model, sl_ninja_model_counts* out);

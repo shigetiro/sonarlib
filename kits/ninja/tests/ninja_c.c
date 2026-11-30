@@ -19,6 +19,7 @@ int sl_test_ninja_c(void) {
     sl_ninja_model* model = NULL;
     sl_ninja_model_counts counts = {SL_SIZE(sl_ninja_model_counts)};
     const sl_ninja_model_node* nodes = NULL;
+    const uint32_t* textures = NULL;
     static const uint32_t drawn[1] = {1};
     sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc),
                                 .matrices = &m,
@@ -64,6 +65,7 @@ int sl_test_ninja_c(void) {
         return 5;
     if (sl_ninja_model_get_counts(model, &counts) != SL_OK || counts.nodes != 1 || counts.sections != 0 ||
         sl_ninja_model_nodes(model, &nodes) != 1 || !nodes || nodes[0].model != 0x200 ||
+        sl_ninja_model_textures(model, &textures) != 0 || textures != NULL ||
         sl_ninja_pose(model, NULL, NULL, &m, 1) != 1 || sl_ninja_model_key(model) == 0) {
         sl_ninja_model_release(model);
         return 6;

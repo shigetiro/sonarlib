@@ -235,6 +235,18 @@ TEST_CASE("sl_dolphin_sdk_shutdown forgets the heaps") {
 }
 
 #ifdef OS_ALLOC_TEST_ASAN
+namespace {
+
+// The poisoned bytes of [p, p + size), asked byte by byte.
+std::size_t poisoned(const unsigned char* p, std::size_t size) {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < size; i++)
+        count += __asan_address_is_poisoned(p + i) ? 1u : 0u;
+    return count;
+}
+
+} // namespace
+
 TEST_CASE("under AddressSanitizer only the bytes asked for are addressable") {
     int heap = one_heap();
     auto* a = static_cast<unsigned char*>(OSAllocFromHeap(heap, 40));
@@ -257,5 +269,94 @@ TEST_CASE("under AddressSanitizer only the bytes asked for are addressable") {
     one_heap();
     sl_dolphin_sdk_shutdown();
     CHECK(!__asan_region_is_poisoned(arena + 64, kArenaSize - 64)); // the shutdown takes the poison off
+}
+
+TEST_CASE("under AddressSanitizer each byte of a cell is marked, at the addresses of any build") {
+    void* lo = OSInitAlloc(arena, arena_end(), 4);
+    REQUIRE_EQ(addr(lo), addr(arena) + 64);
+    CHECK_EQ(poisoned(arena, kArenaSize), 0u); // an arena with no heap has no marks
+    int heap = OSCreateHeap(lo, arena_end());
+    REQUIRE_EQ(heap, 0);
+    // A new heap is one free cell, poisoned whole, its header too; the descriptors before it are not.
+    CHECK_EQ(poisoned(arena, 64), 0u);
+    CHECK_EQ(poisoned(arena + 64, kArenaSize - 64), kArenaSize - 64);
+    unsigned char* next = arena + 64;
+    for (std::uint32_t size : {0u, 1u, 7u, 8u, 9u, 31u, 32u, 33u, 40u, 63u, 64u, 65u, 100u, 1000u}) {
+        auto* block = static_cast<unsigned char*>(OSAllocFromHeap(heap, size));
+        REQUIRE(block != nullptr);
+        const std::uint32_t cell = (size + 32u + 31u) & ~31u; // the cell a build without the sanitizer gives
+        CHECK_EQ(addr(block), addr(next) + 32);
+        CHECK_EQ(OSReferentSize(block), cell - 32u);
+        CHECK_EQ(poisoned(block - 32, 32), 32u); // the header, the byte before the block too
+        CHECK_EQ(poisoned(block, size), 0u);     // each byte asked for
+        CHECK_EQ(poisoned(block + size, cell - 32u - size),
+                 cell - 32u - size);                           // each byte after them, to the cell's end
+        CHECK(__asan_address_is_poisoned(block + cell - 32u)); // the next cell's header
+        next += cell;
+    }
+    // Everything after the last block is still the free cell.
+    CHECK_EQ(poisoned(next, static_cast<std::size_t>(arena_end() - next)),
+             static_cast<std::size_t>(arena_end() - next));
+
+    // A freed block is poisoned whole, and a block that takes its cell again has the marks of its own size. The
+    // heap's own functions read and write the headers under the poison without a report.
+    auto* a = static_cast<unsigned char*>(OSAllocFromHeap(heap, 100));
+    auto* b = static_cast<unsigned char*>(OSAllocFromHeap(heap, 100));
+    auto* c = static_cast<unsigned char*>(OSAllocFromHeap(heap, 100));
+    auto* d = static_cast<unsigned char*>(OSAllocFromHeap(heap, 100));
+    REQUIRE(d != nullptr);
+    CHECK_EQ(addr(a), addr(next) + 32);
+    OSFreeToHeap(heap, b);
+    CHECK_EQ(poisoned(b - 32, 160), 160u);
+    CHECK_EQ(poisoned(a, 100), 0u);
+    CHECK_EQ(poisoned(c, 100), 0u);
+    CHECK_EQ(OSReferentSize(b), 128u); // a freed block's header is still read without a report
+    auto* again = static_cast<unsigned char*>(OSAllocFromHeap(heap, 3));
+    CHECK_EQ(addr(again), addr(b));
+    CHECK_EQ(poisoned(again - 32, 32), 32u);
+    CHECK_EQ(poisoned(again, 3), 0u);
+    CHECK_EQ(poisoned(again + 3, 125), 125u);
+    // Cells joined by frees in any order are one poisoned range, and one block over them is marked as any other.
+    OSFreeToHeap(heap, c);
+    OSFreeToHeap(heap, a);
+    OSFreeToHeap(heap, again);
+    CHECK_EQ(poisoned(a - 32, 480), 480u);
+    CHECK_EQ(poisoned(d, 100), 0u);
+    auto* wide = static_cast<unsigned char*>(OSAllocFromHeap(heap, 441));
+    CHECK_EQ(addr(wide), addr(a));
+    CHECK_EQ(OSReferentSize(wide), 448u); // the three cells, joined
+    CHECK_EQ(poisoned(wide - 32, 32), 32u);
+    CHECK_EQ(poisoned(wide, 441), 0u);
+    CHECK_EQ(poisoned(wide + 441, 7), 7u);
+    CHECK_EQ(poisoned(d - 32, 32), 32u);
+    CHECK_EQ(poisoned(d, 100), 0u);
+    sl_dolphin_sdk_shutdown();
+    CHECK_EQ(poisoned(arena, kArenaSize), 0u);
+}
+
+TEST_CASE("under AddressSanitizer a destroyed heap loses its marks and the other heaps keep theirs") {
+    void* lo = OSInitAlloc(arena, arena_end(), 2);
+    REQUIRE(lo != nullptr);
+    auto* base = static_cast<unsigned char*>(lo);
+    int first = OSCreateHeap(base, base + 4096);
+    int second = OSCreateHeap(base + 4096, base + 8192);
+    REQUIRE_EQ(first, 0);
+    REQUIRE_EQ(second, 1);
+    auto* in_first = static_cast<unsigned char*>(OSAllocFromHeap(first, 50));
+    auto* in_second = static_cast<unsigned char*>(OSAllocFromHeap(second, 50));
+    REQUIRE(in_first != nullptr);
+    REQUIRE(in_second != nullptr);
+    CHECK_EQ(poisoned(base, 4096), 4096u - 50u);
+    CHECK_EQ(poisoned(base + 4096, 4096), 4096u - 50u);
+    CHECK_EQ(poisoned(base + 8192, 4096), 0u); // the arena after the heaps is the game's
+    OSDestroyHeap(first);
+    CHECK_EQ(poisoned(base, 4096), 0u);
+    CHECK_EQ(poisoned(base + 4096, 4096), 4096u - 50u);
+    // The range made a heap again is poisoned again, and a new arena starts without marks.
+    REQUIRE_EQ(OSCreateHeap(base, base + 4096), first);
+    CHECK_EQ(poisoned(base, 4096), 4096u);
+    REQUIRE(OSInitAlloc(arena, arena_end(), 2) != nullptr);
+    CHECK_EQ(poisoned(arena, kArenaSize), 0u);
+    sl_dolphin_sdk_shutdown();
 }
 #endif

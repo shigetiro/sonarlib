@@ -192,8 +192,9 @@ change is listed with what callers have to do.
 - Under AddressSanitizer the SDK's heaps in `kits/dolphin_sdk` poison what the game did not ask for: each free cell,
   each cell's header, and each block's bytes past the size `OSAllocFromHeap` was given. A read or write of them is
   reported where it is made, as when a game sizes a block in the console's bytes for structures the host lays out
-  larger. `OSDestroyHeap` and the kit's shutdown make the range addressable again. Without the sanitizer nothing
-  changes.
+  larger. The addresses and sizes are those of any other build: the headers are the red zones, and nothing is added.
+  `OSDestroyHeap`, a new `OSInitAlloc` and the kit's shutdown make the range addressable again. Without the sanitizer
+  the marks are not compiled, and the object is that of a source without them.
 - `kits/musyx`, MusyX's hardware layer on core audio: the functions the rest of MusyX calls to drive the DSP, under
   MusyX's names with C linkage, as the static library `sonar::kit_musyx`. A port leaves the layer's six units out and
   links it. `sl_musyx_init` optionally gives it the ARAM to play from, and the byte order of the game's 16-bit PCM

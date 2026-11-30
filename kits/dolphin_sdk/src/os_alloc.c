@@ -13,8 +13,10 @@
 
    Under AddressSanitizer the bytes of a heap the game did not ask for are poisoned: each free cell, each cell's header,
    and each block's bytes past the size asked for. A read or write of them is reported where it is made, as when a game
-   sizes a block in the console's bytes for structures the host lays out larger. The functions that walk the cells'
-   headers are not instrumented. Without the sanitizer the marks compile to nothing. */
+   sizes a block in the console's bytes for structures the host lays out larger. The addresses and sizes are those of
+   a build without the sanitizer: the headers are the red zones, and nothing is added. The functions that read or write
+   the cells' headers are not instrumented. Without the sanitizer each mark is nothing, and the code is that of a
+   source without them. */
 #include "internal.h"
 
 #include <sonar/log.h>
@@ -32,16 +34,12 @@
 
 #ifdef OS_ALLOC_ASAN
 #include <sanitizer/asan_interface.h>
-#define POISON(address, size) ASAN_POISON_MEMORY_REGION((const void*)(address), (size_t)(size))
-#define UNPOISON(address, size) ASAN_UNPOISON_MEMORY_REGION((const void*)(address), (size_t)(size))
 #if defined(_MSC_VER) && !defined(__clang__)
 #define CELLS __declspec(no_sanitize_address)
 #else
 #define CELLS __attribute__((no_sanitize("address")))
 #endif
 #else
-#define POISON(address, size) ((void)(address), (void)(size))
-#define UNPOISON(address, size) ((void)(address), (void)(size))
 #define CELLS
 #endif
 
@@ -172,8 +170,24 @@ CELLS static cell* insert(cell* list, cell* c) {
 /* A cell's size, read from its header, which is poisoned under the sanitizer. */
 CELLS static uint32_t cell_size(const cell* c) { return (uint32_t)c->size; }
 
-/* The lowest cell of a heap, the start of its range: its cells cover the range. */
-CELLS static uintptr_t heap_start(const heap_desc* hd) {
+/* The marks: functions under the sanitizer, nothing without it, their arguments not evaluated. */
+#ifdef OS_ALLOC_ASAN
+/* A new heap is one free cell: all of its range is poisoned, the cell's header too. */
+static void mark_heap(uintptr_t lo, uintptr_t hi) { ASAN_POISON_MEMORY_REGION((const void*)lo, hi - lo); }
+
+/* A block given out: the bytes asked for are addressable, and the rest of its cell stays poisoned. */
+static void mark_block(const cell* c, uint32_t size) {
+    ASAN_UNPOISON_MEMORY_REGION((const char*)c + HEADER_SIZE, size);
+}
+
+/* A block freed: all of its cell after the header is poisoned again. */
+static void mark_freed(const cell* c) {
+    ASAN_POISON_MEMORY_REGION((const char*)c + HEADER_SIZE, cell_size(c) - HEADER_SIZE);
+}
+
+/* A heap destroyed: the game may use its range again as it likes. Its cells cover the range, so the lowest cell of
+   its two lists is the range's start. */
+CELLS static void mark_destroyed(const heap_desc* hd) {
     uintptr_t start = UINTPTR_MAX;
     for (const cell* c = list_get(hd->free); c; c = c->next)
         if ((uintptr_t)c < start)
@@ -181,14 +195,22 @@ CELLS static uintptr_t heap_start(const heap_desc* hd) {
     for (const cell* c = list_get(hd->allocated); c; c = c->next)
         if ((uintptr_t)c < start)
             start = (uintptr_t)c;
-    return start;
+    if (start != UINTPTR_MAX)
+        ASAN_UNPOISON_MEMORY_REGION((const void*)start, (uint32_t)hd->size);
 }
 
-/* Takes the poison off the last arena's heaps, before the arena is given again or forgotten. */
-static void unpoison_arena(void) {
+/* The arena given again or forgotten: the poison comes off its heaps. */
+static void mark_arena_forgotten(void) {
     if (arena_hi > arena_lo)
-        UNPOISON(arena_lo, arena_hi - arena_lo);
+        ASAN_UNPOISON_MEMORY_REGION((const void*)arena_lo, arena_hi - arena_lo);
 }
+#else
+#define mark_heap(lo, hi) ((void)0)
+#define mark_block(c, size) ((void)0)
+#define mark_freed(c) ((void)0)
+#define mark_destroyed(hd) ((void)0)
+#define mark_arena_forgotten() ((void)0)
+#endif
 
 static heap_desc* valid_heap(int heap, const char* function) {
     if (heap_array == NULL) {
@@ -220,7 +242,7 @@ void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps) {
             SL_ERROR(CHANNEL, "OSInitAlloc: arena %p to %p too small", arena_start, arena_end);
         return NULL;
     }
-    unpoison_arena();
+    mark_arena_forgotten();
     heap_array = (heap_desc*)arena_start;
     num_heaps = max_heaps;
     for (int i = 0; i < num_heaps; i++) {
@@ -257,7 +279,7 @@ CELLS int OSCreateHeap(void* start, void* end) {
             c->size = hd->size;
             hd->free = list_put(c);
             hd->allocated = 0;
-            POISON(lo, hi - lo);
+            mark_heap(lo, hi);
             return heap;
         }
     }
@@ -270,10 +292,7 @@ void OSDestroyHeap(int heap) {
     heap_desc* hd = valid_heap(heap, "OSDestroyHeap");
     if (hd == NULL)
         return;
-    /* The game may use the range again as it likes. */
-    uintptr_t start = heap_start(hd);
-    if (start != UINTPTR_MAX)
-        UNPOISON(start, (uint32_t)hd->size);
+    mark_destroyed(hd);
     hd->size = -1;
     hd->free = 0;
     hd->allocated = 0;
@@ -324,7 +343,7 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     }
     hd->free = list_put(free_list);
     hd->allocated = list_put(add_front(list_get(hd->allocated), c));
-    UNPOISON((char*)c + HEADER_SIZE, size);
+    mark_block(c, size);
     return (char*)c + HEADER_SIZE;
 }
 
@@ -339,7 +358,7 @@ void OSFreeToHeap(int heap, void* ptr) {
         return;
     }
     cell* c = (cell*)(address - HEADER_SIZE);
-    POISON(address, cell_size(c) - HEADER_SIZE);
+    mark_freed(c);
     hd->allocated = list_put(extract(list_get(hd->allocated), c));
     hd->free = list_put(insert(list_get(hd->free), c));
 }
@@ -359,7 +378,7 @@ CELLS uint32_t OSReferentSize(void* ptr) {
 }
 
 void sl_dsdk_os_alloc_shutdown(void) {
-    unpoison_arena();
+    mark_arena_forgotten();
     heap_array = NULL;
     num_heaps = 0;
     arena_lo = 0;

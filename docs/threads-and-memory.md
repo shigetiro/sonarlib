@@ -303,6 +303,16 @@ without the SDK kit calls `sl_dolphin_os_memory_create` itself.
 The SDK's own heaps (`OSCreateHeap` and `OSAlloc`) run in the arena as the SDK's did, first fit in 32-byte cells, and
 are no safer between threads than the SDK's were.
 
+In a build with AddressSanitizer the kit marks these heaps for it, since to the sanitizer the arena is one valid
+block. A heap's free cells, each cell's 32-byte header and each block's bytes past the size asked for are poisoned, so
+a read or write outside what the game asked for is reported where it is made, as a `use-after-poison`: a write past a
+block, a use after `OSFree`, or a structure the host lays out larger than the size the game asked for. A block is
+addressable for exactly the bytes asked for, and a freed block is poisoned whole. The addresses and sizes are those
+of any other build, so a sanitized run is the same run. `OSDestroyHeap`, a new `OSInitAlloc` and the kit's shutdown
+take the marks off. A game's own allocator that carves its blocks from one of these can mark them the same way, with
+`ASAN_POISON_MEMORY_REGION` and `ASAN_UNPOISON_MEMORY_REGION` of `<sanitizer/asan_interface.h>`, in the sanitized
+build only.
+
 ARAM is host memory of `sl_dolphin_sdk_desc.aram_size`, 16 MB at most, allocated at the first `ARInit`. It is not an
 arena. Addresses in it stay the console's offsets, and an `ARQ` request copies at once, with its callback in interrupt
 context after `ARQPostRequest` returns ([Audio](audio.md#the-dolphin-sdk-kit)).

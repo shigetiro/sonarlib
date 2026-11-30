@@ -129,7 +129,9 @@ class Device {
     virtual void draw_indexed_indirect(RenderPass* pass, Buffer* buffer, uint32_t offset, uint32_t count) = 0;
     virtual void end_render_pass(RenderPass* pass) = 0;
 
-    // Copies a region between textures, scaling and converting formats, outside any pass. False when invalid.
+    // Copies a region between textures, scaling and converting formats, outside any pass. The source needs sampler
+    // usage and a color format, a block-compressed one only where caps().blit_compressed; the destination color
+    // target usage. False when invalid.
     bool blit(CommandBuffer* cmd, const BlitDesc& desc);
     // Makes each level of a 2D texture past the first from the one above, by a linear blit, each side halved down
     // to 1, outside any pass. The texture needs more than one level, sampler and color target usage and an

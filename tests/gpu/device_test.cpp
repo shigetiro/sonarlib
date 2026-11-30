@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace gpu = sonar::gpu;
@@ -164,6 +165,65 @@ TEST_CASE("gpu: clear, upload, copy and read back a texture") {
     REQUIRE_EQ(gpu::read_texture(*device, corner, row, sizeof row), SL_OK);
     const uint8_t expected[12] = {255, 0, 255, 255, 255, 0, 255, 255, 0x11, 0x11, 0x11, 0x11};
     CHECK_EQ(std::memcmp(row, expected, sizeof row), 0);
+
+    device->release(transfer);
+    device->release(image);
+    device->release(target);
+    close(device);
+}
+
+TEST_CASE("gpu: a blit from a block-compressed texture decodes it") {
+    gpu::Device* device = open();
+    if (!device->caps().texture_bc || !device->caps().blit_compressed) {
+        std::fprintf(stderr, "  skipped: the device samples no BC1 texture, or its blit takes none\n");
+        close(device);
+        return;
+    }
+    // Two BC1 blocks side by side. The first: red and green, four colors (its first endpoint the greater), its
+    // texels the two by turns. The second: blue and white, three colors and a clear one (its first endpoint the
+    // smaller), its first row blue, white and two clear texels, the rest the two by turns.
+    const uint8_t blocks[16] = {0x00, 0xF8, 0xE0, 0x07, 0x44, 0x11, 0x44, 0x11,
+                                0x1F, 0x00, 0xFF, 0xFF, 0xF4, 0x11, 0x44, 0x11};
+    const uint8_t colors[5][4] = {
+        {255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}, {0, 0, 0, 0}};
+    const auto expected = [&](uint32_t x, uint32_t y) -> const uint8_t* {
+        const uint32_t turn = (x + y) & 1;
+        if (x < 4)
+            return colors[turn];
+        return y == 0 && x >= 6 ? colors[4] : colors[2 + turn];
+    };
+    gpu::TextureDesc desc{};
+    desc.format = gpu::Format::bc1_unorm;
+    desc.usage = gpu::texture_sampler;
+    desc.width = width;
+    desc.height = height;
+    gpu::Texture* image = device->create_texture(desc);
+    REQUIRE(image != nullptr);
+    gpu::Texture* target = make_texture(*device, gpu::texture_color_target | gpu::texture_sampler, width, height);
+    gpu::TransferBuffer* transfer = staged(*device, blocks, sizeof blocks);
+
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+    REQUIRE(copy != nullptr);
+    CHECK(device->upload(copy, {transfer, 0, 0, 0}, {image, 0, 0, 0, 0, 0, width, height, 1}, false));
+    device->end_copy_pass(copy);
+    gpu::BlitDesc blit{};
+    blit.source = {image, 0, 0, 0, 0, 0, width, height, 1};
+    blit.destination = {target, 0, 0, 0, 0, 0, width, height, 1};
+    blit.filter = gpu::Filter::nearest;
+    blit.load = gpu::LoadOp::dont_care;
+    CHECK(device->blit(cmd, blit));
+    finish(*device, cmd);
+
+    uint8_t out[width * height * 4];
+    std::memset(out, 0xAA, sizeof out);
+    REQUIRE_EQ(gpu::read_texture(*device, {target, 0, 0, 0, 0, 0, width, height, 1}, out, 0), SL_OK);
+    uint32_t wrong = 0;
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+            wrong += std::memcmp(&out[(y * width + x) * 4], expected(x, y), 4) != 0 ? 1u : 0u;
+    CHECK_EQ(wrong, 0u);
 
     device->release(transfer);
     device->release(image);

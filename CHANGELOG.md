@@ -468,6 +468,13 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- Generated mipmaps (`sonar.video.mipmaps`, `sl_render_set_mipmaps`) gave no levels to a block-compressed texture
+  of the game's: only a texture of one level held as RGBA8, R8, RG8 or B5G6R5 took them, so a GameCube game whose
+  textures are mostly CMPR, held as BC1, looked the same with the setting on, and anisotropic filtering had no
+  levels to read on them. A BC1, BC2, BC3 or BC7 texture of one level now takes them too, where the device's blit
+  reads a compressed texture: its levels are held in RGBA8 beside it, the first the device's decoding of it and the
+  rest made from that as any texture's. While the setting is on they take 8 times a BC1 texture's bytes of video
+  memory, or 4 times another's, and a third more; with it off nothing is made or held, as before.
 - A game thread that waited for a retrace or a tick with interrupts disabled (`sl_os_irq_disable`) came back from
   the wait, in normal mode, before the retrace's interrupt had run: `sl_retrace_count` and the retrace callbacks were
   one retrace behind until the thread next let interrupts in, while deterministic mode delivered them. A game that

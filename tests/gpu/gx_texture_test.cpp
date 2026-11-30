@@ -6,9 +6,9 @@
 // read their palettes as GX does, loaded in the host's byte order; and a texture pack's BC1, BC7
 // and PNG replacements, written by the test, sample in place of the textures they replace, an I8 texture's with the
 // replacement's own channels, until packs go off. The textures' detail on a plane leaning away: a texture's levels
-// made by the GPU, and a pack's BC7 replacement's on its load, draw as the levels the test makes by the mean, nearest
-// as without them; anisotropy changes the far part but for both filters nearest; a bias of a level draws as the
-// game's; and with all three off, as before. Needs a GPU.
+// made by the GPU, a CMPR texture's among them, and a pack's BC7 replacement's on its load, draw as the levels the
+// test makes by the mean, nearest as without them; anisotropy changes the far part but for both filters nearest; a
+// bias of a level draws as the game's; and with all three off, as before. Needs a GPU.
 #include <sonar/dev/render.h>
 #include <sonar/hash.h>
 #include <sonar/base/math.hpp>
@@ -402,6 +402,30 @@ std::vector<uint8_t> gx_rgba8(const std::vector<uint8_t>& texels, uint32_t side)
     return out;
 }
 
+// GX's CMPR of side x side texels, side a multiple of 8, each 4 x 4 block's texels its two endpoints by turns, so
+// BC1 holds them exactly: red changing every texel, green every block and blue every 2 blocks, each from 0 to a
+// value whose mean with 0 is whole.
+std::vector<uint8_t> cmpr_checkers(uint32_t side) {
+    std::vector<uint8_t> out;
+    for (uint32_t ty = 0; ty < side; ty += 8)
+        for (uint32_t tx = 0; tx < side; tx += 8)
+            for (uint32_t sub = 0; sub < 4; ++sub) {
+                const uint32_t bx = tx / 4 + sub % 2, by = ty / 4 + sub / 2;
+                // 5 bits of 24 are 198 of 255, and 6 of 32 are 130.
+                const uint32_t green = ((bx + by) & 1) ? 32u : 0u, blue = ((bx / 2 + by / 2) & 1) ? 24u : 0u;
+                const uint32_t low = green << 5 | blue, high = 24u << 11 | low;
+                // The greater endpoint first: a block of four colors, none of them clear.
+                for (uint32_t endpoint : {high, low}) {
+                    out.push_back(static_cast<uint8_t>(endpoint >> 8));
+                    out.push_back(static_cast<uint8_t>(endpoint));
+                }
+                // A row's texels from its top bits: the two endpoints by turns, the smaller at the block's corner.
+                for (uint32_t row = 0; row < 4; ++row)
+                    out.push_back(row % 2 ? 0x11 : 0x44);
+            }
+    return out;
+}
+
 // Every level of a side x side RGBA8 image, each texel the rounded mean of the four above it.
 std::vector<uint8_t> mean_chain(const std::vector<uint8_t>& texels, uint32_t side, uint32_t* levels) {
     std::vector<uint8_t> out = texels;
@@ -787,6 +811,62 @@ TEST_CASE("gpu gx textures: generated levels, anisotropy and a LOD bias draw a l
     CHECK_EQ(differing(plane.settled(linear), off_linear, 0), 0u);
     CHECK_EQ(differing(plane.settled(nearest), off_nearest, 0), 0u);
     CHECK_EQ(differing(plane.settled(reference_linear), off_reference, 0), 0u);
+    sl_texture_release(reference);
+    sl_gx_texture_cache_destroy(cache);
+}
+
+TEST_CASE("gpu gx textures: a CMPR texture of one level is drawn with levels the GPU makes of its texels, and without "
+          "them as before") {
+    Library library;
+    Plane plane;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    const uint32_t side = 64;
+    const std::vector<uint8_t> blocks = cmpr_checkers(side);
+    sl_gx_texture t{};
+    t.format = SL_GX_TF_CMPR;
+    t.width = t.height = side;
+    t.data = blocks.data();
+    t.size = blocks.size();
+    const std::vector<uint8_t> texels = decoded(t);
+    REQUIRE_EQ(texels.size(), size_t{side} * side * 4);
+    // Its first texels: red by turns; and green and blue from 0 in the first block.
+    CHECK_EQ(texels[0], 0u);
+    CHECK_EQ(texels[4], 198u);
+    CHECK_EQ(texels[4 * 4 + 1], 130u);
+    CHECK_EQ(texels[8 * 4 + 2], 198u);
+    const sl_texture game = sl_gx_texture_cache_get(cache, &t, 1);
+    REQUIRE(game.id != 0);
+    // The same texels, uncompressed, with their levels made by the test.
+    const sl_texture reference = mean_texture(texels, side);
+    const sl_texture_binding linear = game_sampled(game, SL_GX_LINEAR, SL_GX_LINEAR);
+    const sl_texture_binding nearest = game_sampled(game, SL_GX_NEAR, SL_GX_LINEAR);
+    const auto mipmapped = [] {
+        sl_render_stats s{};
+        sl_render_get_stats(&s);
+        return s.mipmapped;
+    };
+
+    // Off: its one level.
+    const std::vector<uint8_t> off_linear = plane.settled(linear);
+    const std::vector<uint8_t> off_nearest = plane.settled(nearest);
+    const std::vector<uint8_t> off_reference = plane.settled(every_level(reference, SL_FILTER_LINEAR));
+    CHECK_EQ(mipmapped(), 0u);
+
+    // On: its levels sample as the test's by the mean; a draw that minifies by nearest samples the texture itself.
+    REQUIRE_EQ(sl_render_set_mipmaps(1), SL_OK);
+    const std::vector<uint8_t> on_linear = plane.settled(linear);
+    CHECK_EQ(mipmapped(), 1u);
+    int most = 0;
+    CHECK_EQ(differing(on_linear, off_reference, 1, 0, size, &most), 0u);
+    std::fprintf(stderr, "  the CMPR texture's made levels drawn: %d at most from the mean's\n", most);
+    CHECK(differing(on_linear, off_linear, 1, far_first, far_last) > 0);
+    CHECK_EQ(differing(plane.settled(nearest), off_nearest, 0), 0u);
+
+    // Off again: as before.
+    REQUIRE_EQ(sl_render_set_mipmaps(0), SL_OK);
+    CHECK_EQ(differing(plane.settled(linear), off_linear, 0), 0u);
+    CHECK_EQ(differing(plane.settled(nearest), off_nearest, 0), 0u);
     sl_texture_release(reference);
     sl_gx_texture_cache_destroy(cache);
 }

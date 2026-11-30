@@ -575,13 +575,20 @@ struct TextureMirror {
     bool copy_target = false;
     uint8_t scale = 1; // a copy target's render scale when it was made
     // Game thread, for made levels (GpuSink::stage_levels): its format on the device; whether it can have them, of
-    // one level in a format the device draws into; the pack generation its entry gave no replacement at
-    // (texture_kept), 0 for none; and the levels serial it was queued or given levels at, 0 for neither.
+    // one level with levels_format a format the device draws into; the pack generation its entry gave no
+    // replacement at (texture_kept), 0 for none; and the levels serial it was queued or given levels at, 0 for
+    // neither.
     gpu::Format format = gpu::Format::invalid;
     bool levels_fit = false;
     uint32_t kept_generation = 0;
     uint64_t levels_serial = 0;
 };
+
+// The format a texture's made levels are held in: its own, or RGBA8 for a block-compressed one, which no device
+// draws into.
+gpu::Format levels_format(gpu::Format format) {
+    return gpu::format_info(format).block_size != 1 ? gpu::Format::rgba8_unorm : format;
+}
 
 // What stands in for the game thread's texture (GpuSink::device_texture): a copy target made again after a change of
 // render scale, or a texture pack's replacement once its upload is submitted; and its made levels once their
@@ -2957,6 +2964,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint64_t levels_formats_ = 0;                            // bit f: gpu::Format f takes made levels; fixed after init
     std::atomic<uint64_t> mipmapped_{0};                     // sl_render_stats::mipmapped
     static constexpr uint64_t levels_frame_bytes = 8u << 20; // the most levels made a frame past the first texture's
+    // A block-compressed texture takes made levels, held in RGBA8; fixed after init.
+    bool levels_decode_ = false;
     // Serializes what records the main target or the shared draw state: present() and read_pixels(),
     // read_motion() and wait_gpu() on the main thread, draw_unpresented() on the main or the game thread, and each
     // window's present from begin_draw() to submitted(). After the renderer's present lock, never before it.
@@ -2988,6 +2997,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint64_t serial = 0;          // the levels serial they were made at
         Making making = Making::waiting;
         uint32_t width = 0, height = 0; // and the texture's size
+        bool decode = false;            // and whether it is block-compressed: its first level is blitted, not copied
     };
     struct Staged {
         std::mutex mutex; // guards bytes, copies, the recorded counts and replacements
@@ -3599,6 +3609,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
          {gpu::Format::rgba8_unorm, gpu::Format::r8_unorm, gpu::Format::rg8_unorm, gpu::Format::b5g6r5_unorm})
         if (device_->supports_format(f, gpu::TextureType::tex2d, gpu::texture_sampler | gpu::texture_color_target))
             levels_formats_ |= uint64_t{1} << static_cast<uint32_t>(f);
+    // A block-compressed texture's are RGBA8, where the device's blit decodes its first level into them.
+    levels_decode_ = device_->caps().blit_compressed;
 
     if (desc.flags & SL_RENDER_MOTION_VECTORS) {
         motion_vectors_ = device_->supports_format(motion_format, gpu::TextureType::tex2d,
@@ -4051,12 +4063,12 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
                                                     : gpu::Format::bc7_unorm;
         break;
     }
-    // Made levels are for a texture of one level held uncompressed, in a format the device draws into.
+    // Made levels are for a texture of one level, held in a format the device draws into: its own, or RGBA8 for a
+    // block-compressed one where the device's blit decodes it.
     t.format = format;
     t.levels_fit = !t.copy_target && texture.mip_count <= 1 && (texture.width > 1 || texture.height > 1) &&
-                   (texture.format == SL_TEXTURE_RGBA8 || texture.format == SL_TEXTURE_R8 ||
-                    texture.format == SL_TEXTURE_RG8 || texture.format == SL_TEXTURE_RGB565) &&
-                   (levels_formats_ >> static_cast<uint32_t>(format) & 1) != 0;
+                   (levels_format(format) == format || levels_decode_) &&
+                   (levels_formats_ >> static_cast<uint32_t>(levels_format(format)) & 1) != 0;
 
     const uint64_t total = upload_bytes(format, texture);
     if (total > UINT32_MAX) {
@@ -4260,18 +4272,30 @@ bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
                        : device_->upload(pass, transfer, c.from, {c.buffer, c.to, c.size}, false);
     }
     // Made levels: the texture's first level copied into its stand-in, after the uploads that may write it, and
-    // the rest made from it once the pass ends.
+    // the rest made from it once the pass ends. A block-compressed texture's first level is blitted there instead,
+    // texel for texel, which decodes it.
     for (Replacement& r : staged_.replacements) {
         if (!ok || !r.from || r.cancelled || r.making != Making::waiting)
             continue;
-        ok = device_->copy(pass, {r.from, 0, 0, 0, 0, 0, r.width, r.height, 1}, {r.texture, 0, 0, 0, 0, 0}, false);
+        if (!r.decode)
+            ok = device_->copy(pass, {r.from, 0, 0, 0, 0, 0, r.width, r.height, 1}, {r.texture, 0, 0, 0, 0, 0}, false);
         r.making = Making::recording;
     }
     if (pass)
         device_->end_copy_pass(pass);
-    for (const Replacement& r : staged_.replacements)
-        if (ok && r.making == Making::recording)
-            ok = device_->generate_mipmaps(cmd, r.texture);
+    for (const Replacement& r : staged_.replacements) {
+        if (!ok || r.making != Making::recording)
+            continue;
+        if (r.decode) {
+            gpu::BlitDesc first{};
+            first.source = {r.from, 0, 0, 0, 0, 0, r.width, r.height, 1};
+            first.destination = {r.texture, 0, 0, 0, 0, 0, r.width, r.height, 1};
+            first.filter = gpu::Filter::nearest;
+            first.load = gpu::LoadOp::dont_care;
+            ok = device_->blit(cmd, first);
+        }
+        ok = ok && device_->generate_mipmaps(cmd, r.texture);
+    }
     if (own)
         device_->release(transfer); // freed once the copies finished
     if (ok) {
@@ -4439,15 +4463,16 @@ void GpuSink::stage_levels(const Resources& resources) {
         }
         const uint32_t width = t.size & 0xFFFFu, height = t.size >> 16;
         const uint32_t levels = texture_max_levels(width, height);
+        const gpu::Format format = levels_format(t.format);
         uint64_t chain = 0;
         for (uint32_t level = 0; level < levels; ++level)
-            chain += gpu::format_bytes(t.format, texture_level_side(width, level), texture_level_side(height, level));
+            chain += gpu::format_bytes(format, texture_level_side(width, level), texture_level_side(height, level));
         if (bytes && bytes + chain > levels_frame_bytes)
             break; // the rest at the next submits
         bytes += chain;
         gpu::TextureDesc desc{};
         desc.type = gpu::TextureType::tex2d;
-        desc.format = t.format;
+        desc.format = format;
         desc.usage = gpu::texture_sampler | gpu::texture_color_target;
         desc.width = width;
         desc.height = height;
@@ -4457,8 +4482,8 @@ void GpuSink::stage_levels(const Resources& resources) {
         bool kept = made != nullptr;
         if (kept) {
             const std::lock_guard<std::mutex> lock(staged_.mutex);
-            kept = staged_.replacements.push_back(
-                {id, made, false, stand_in_levels, t.texture, serial, Making::waiting, width, height});
+            kept = staged_.replacements.push_back({id, made, false, stand_in_levels, t.texture, serial, Making::waiting,
+                                                   width, height, format != t.format});
         }
         if (!kept) {
             device_->release(made);

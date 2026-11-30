@@ -197,7 +197,13 @@ the chain the bound window's settings give.
   The textures are `.png` and `.dds` files named as Dolphin names them. Only textures the game makes through the GX
   format's texture cache are replaced. With no game ID no pack is used.
 - `sonar.video.mipmaps` gives each texture made with one level, the game's or a pack's, the rest of its levels, made
-  by the GPU or when a pack's file loads. Far and slanted surfaces then shimmer less, and the GPU reads less.
+  by the GPU or when a pack's file loads. Far and slanted surfaces then shimmer less, and the GPU reads less. A
+  frame costs no more with it on, but video memory does: an uncompressed texture's levels take a third of its bytes
+  more. A block-compressed texture of the game's, as a GameCube's CMPR, has its levels held uncompressed beside
+  it, since no device draws into a compressed one: 8 times a BC1 texture's bytes, or 4 times a BC2, BC3 or BC7
+  one's, and a third more. Their first level is the device's decoding of the texture, rounded to 8 bits a channel.
+  A device whose blit reads no compressed texture leaves those as they are. With the setting off none of this is
+  made or held.
 - `sonar.video.anisotropy` is the anisotropic filtering of every sampler with a linear filter: it keeps textures sharp
   on surfaces seen at a slant.
 - `sonar.video.lod_bias` is added to each texture's own LOD bias, in hundredths of a level: below 0 sharper, above 0

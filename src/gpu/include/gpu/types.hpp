@@ -92,6 +92,7 @@ struct Caps {
     bool texture_bc;        // BC1 to BC3 sampled 2D textures
     bool texture_bc7;       // BC7 sampled 2D textures
     bool texture_b5g6r5;    // b5g6r5_unorm sampled 2D textures
+    bool blit_compressed;   // blit takes a block-compressed source, decoding it
     bool depth24_stencil8;  // d24_unorm_s8_uint depth targets
     bool compute;           // compute pipelines and passes
     // A thread may query fences (`signaled`) while another submits: the query takes no lock a submit takes.

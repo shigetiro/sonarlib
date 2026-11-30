@@ -452,8 +452,10 @@ bool Device::blit(CommandBuffer* cmd, const BlitDesc& desc) {
         return reject(call, nullptr, "a blit covers one plane");
     const TextureDesc& s = texture_desc(desc.source.texture);
     const TextureDesc& d = texture_desc(desc.destination.texture);
-    if (!(s.usage & texture_sampler) || !color_format(s.format) || format_info(s.format).block_size != 1)
-        return reject(call, nullptr, "the source needs sampler usage and an uncompressed color format");
+    if (!(s.usage & texture_sampler) || !color_format(s.format))
+        return reject(call, nullptr, "the source needs sampler usage and a color format");
+    if (format_info(s.format).block_size != 1 && !caps_.blit_compressed)
+        return reject(call, nullptr, "this device's blit takes no block-compressed source");
     if (!(d.usage & texture_color_target))
         return reject(call, nullptr, "the destination needs color target usage");
     if (!valid(desc.filter, Filter::linear) || !valid(desc.load, LoadOp::dont_care))

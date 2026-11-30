@@ -176,17 +176,19 @@ SL_DEV_API sl_result sl_render_set_texture_packs(int on);
    are prepared again; SL_ERROR_BUSY while the target follows a window, whose sonar.video.mipmaps, anisotropy and
    lod_bias set them (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main thread.
 
-   Generated mipmaps, on or off. On, a texture of one level that is not a copy target, has a side longer than 1 and
-   is held uncompressed in a format the device draws into (RGBA8, R8, RG8 or B5G6R5) is drawn with every level down
-   to 1 x 1, made on the GPU from its first by a linear blit each: from the frame submitted after it is made or the
-   setting turns on, at most 8 MiB of levels a frame past the first texture. A texture pack's replacement of one
-   level is given its levels on a worker, each texel the rounded mean of the four above it, RGBA8 staying RGBA8 and
-   BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept from a BC7 file. It is drawn at its file's level
-   from the frame its load is taken at, as with the setting off, and with its levels from a later frame, once they
-   are made; where the device cannot sample its file's format, with its levels from the first. A draw that minifies
-   one by a linear filter samples every level by a linear level filter; one that minifies by nearest samples the
-   first level alone. A change while a pack is in use changes sl_texture_get_pack_generation, so its replacements load
-   again. Off, every texture is drawn as it is again. */
+   Generated mipmaps, on or off. On, a texture of one level that is not a copy target, has a side longer than 1 and is
+   held uncompressed in a format the device draws into (RGBA8, R8, RG8 or B5G6R5), or block-compressed (BC1, BC2, BC3 or
+   BC7) where the device's blit reads one, is drawn with every level down to 1 x 1, made on the GPU from its first by a
+   linear blit each: from the frame submitted after it is made or the setting turns on, at most 8 MiB of levels a frame
+   past the first texture. A block-compressed texture's levels are held in RGBA8 beside it, the first of them the
+   device's decoding of it, texel for texel: 8 times a BC1 texture's bytes, 4 times another's, and a third more, while
+   the setting is on. A texture pack's replacement of one level is given its levels on a worker, each texel the rounded
+   mean of the four above it, RGBA8 staying RGBA8 and BC1, BC2, BC3 and BC7 becoming BC7, its first level's bytes kept
+   from a BC7 file. It is drawn at its file's level from the frame its load is taken at, as with the setting off, and
+   with its levels from a later frame, once they are made; where the device cannot sample its file's format, with its
+   levels from the first. A draw that minifies one by a linear filter samples every level by a linear level filter; one
+   that minifies by nearest samples the first level alone. A change while a pack is in use changes
+   sl_texture_get_pack_generation, so its replacements load again. Off, every texture is drawn as it is again. */
 SL_DEV_API sl_result sl_render_set_mipmaps(int on);
 /* Anisotropic filtering: 0 or 1 off, or 2, 4, 8 or 16 samples. On, each sampler a draw uses whose minifying or
    magnifying filter is linear is made with both linear, its level filter linear unless the draw samples a first

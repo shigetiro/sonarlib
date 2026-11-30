@@ -309,6 +309,10 @@ class SdlDevice final : public Device {
                            supports_format(Format::bc3_unorm, TextureType::tex2d, texture_sampler);
         caps_.texture_bc7 = supports_format(Format::bc7_unorm, TextureType::tex2d, texture_sampler);
         caps_.texture_b5g6r5 = supports_format(Format::b5g6r5_unorm, TextureType::tex2d, texture_sampler);
+        // SDL_GPU's blit reads any texture with sampler usage (SDL 3.4.18): Vulkan's blits the image, and NVIDIA's
+        // driver and lavapipe list every BC format as a blit's source; Direct3D 12's and Metal's draw it sampled,
+        // not tested.
+        caps_.blit_compressed = caps_.texture_bc || caps_.texture_bc7;
         caps_.depth24_stencil8 = supports_format(Format::d24_unorm_s8_uint, TextureType::tex2d, texture_depth_target);
         caps_.compute = true;
         // SDL 3.4 queries a fence without a lock on each backend: vkGetFenceStatus, the Direct3D 12 fence's

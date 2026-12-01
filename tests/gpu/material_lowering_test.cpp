@@ -2392,8 +2392,10 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
 }
 
 // The reflections' scene (17k): the shadows' camera over a floor of water the kit states, prelit a dark grey, and a
-// white box standing on it where the camera's forward meets it, both in specialized combiner materials. Each step sets
-// a choice and presents that many frames; the last one's pixels, hash and stats are kept.
+// white box standing on it where the camera's forward meets it, both in specialized combiner materials, made under the
+// first step's choice: a mesh made while reflections are off keeps no shape to find a plane by, and turning them off
+// drops the shapes kept. Each step sets a choice and presents that many frames; the last one's pixels, hash and stats
+// are kept.
 struct ReflectStep {
     sl_reflections mode;
     uint32_t presents;
@@ -2426,6 +2428,8 @@ ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
     sl_effects_tuning tuning{};
     tuning.reflection_strength = 2.0f;
     REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    REQUIRE(!steps.empty());
+    REQUIRE_EQ(sl_render_set_reflections(steps.front().mode), SL_OK);
 
     // The floor, at y = 0 and wider than the view reaches; the box, the unit cube.
     const float floor_vertices[4][3] = {{-400, 0, 10}, {400, 0, 10}, {400, 0, -400}, {-400, 0, -400}};
@@ -2527,50 +2531,54 @@ ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
     return out;
 }
 
-// The pixels of `on` that differ from `off`'s; false if any of them was not the water's in `off`, or is darker in any
-// byte, or changes its alpha: what the white box adds reflects only into the water.
-bool water_brightened(const std::vector<uint8_t>& on, const std::vector<uint8_t>& off, uint32_t& changed) {
-    changed = 0;
+// The pixels of `on` that differ from `off`'s, and of them those brighter in every color byte; false if any changed
+// pixel was not the water's in `off`, or changes its alpha: reflections change only the water, which blends toward
+// what it reflects, the white box brighter and the black clear darker.
+bool water_reflects(const std::vector<uint8_t>& on, const std::vector<uint8_t>& off, uint32_t& changed,
+                    uint32_t& brighter) {
+    changed = brighter = 0;
+    bool only_water = true;
     for (size_t p = 0; p + 4 <= off.size(); p += 4) {
         if (std::equal(&on[p], &on[p] + 4, &off[p]))
             continue;
         ++changed;
         if (off[p] != water_grey || off[p + 1] != water_grey || off[p + 2] != water_grey || on[p + 3] != off[p + 3])
-            return false;
-        for (size_t k = 0; k < 3; ++k)
-            if (on[p + k] < off[p + k])
-                return false;
+            only_water = false;
+        if (on[p] > off[p] && on[p + 1] > off[p + 1] && on[p + 2] > off[p + 2])
+            ++brighter;
     }
-    return true;
+    return only_water;
 }
 
 TEST_CASE("material lowering: water reflects the box on it, from the screen and in the mirror") {
-    const ReflectFrames r = draw_reflections({{SL_REFLECTIONS_OFF, 3},
-                                              {SL_REFLECTIONS_SCREEN, 1},
-                                              {SL_REFLECTIONS_SCREEN, 1},
-                                              {SL_REFLECTIONS_OFF, 2},
-                                              {SL_REFLECTIONS_PLANAR, 3}});
-    REQUIRE_EQ(r.pixels.size(), size_t{5});
-    const std::vector<uint8_t>& off = r.pixels[0];
+    // Off throughout: the console's picture.
+    const ReflectFrames base = draw_reflections({{SL_REFLECTIONS_OFF, 3}});
+    REQUIRE_EQ(base.pixels.size(), size_t{1});
+    const std::vector<uint8_t>& off = base.pixels[0];
+    const ReflectFrames r = draw_reflections(
+        {{SL_REFLECTIONS_SCREEN, 1}, {SL_REFLECTIONS_SCREEN, 1}, {SL_REFLECTIONS_PLANAR, 3}, {SL_REFLECTIONS_OFF, 2}});
+    REQUIRE_EQ(r.pixels.size(), size_t{4});
     for (uint64_t hash : r.hashes)
-        CHECK_EQ(hash, r.hashes[0]);
+        CHECK_EQ(hash, base.hashes[0]);
     // The first present has nothing kept: the picture of reflections off.
-    CHECK(r.pixels[1] == off);
-    CHECK_EQ(r.stats[1].reflect_screen_presents, 0u);
+    CHECK(r.pixels[0] == off);
+    CHECK_EQ(r.stats[0].reflect_screen_presents, 0u);
     // The second reads what the first kept: the box shows in the water before it, and nowhere else changes.
-    uint32_t screen = 0, planar = 0;
-    CHECK(water_brightened(r.pixels[2], off, screen));
-    CHECK_EQ(r.stats[2].reflect_screen_presents, 1u);
-    CHECK_EQ(r.stats[2].reflect_presents, 0u);
-    // Off: the picture of the first, and nothing kept counted.
-    CHECK(r.pixels[3] == off);
-    CHECK_EQ(r.stats[3].reflect_screen_presents, 1u);
+    uint32_t screen = 0, screen_brighter = 0, planar = 0, planar_brighter = 0;
+    CHECK(water_reflects(r.pixels[1], off, screen, screen_brighter));
+    CHECK_EQ(r.stats[1].reflect_screen_presents, 1u);
+    CHECK_EQ(r.stats[1].reflect_presents, 0u);
     // Planar: the water is the plane, mirrored.
-    CHECK(water_brightened(r.pixels[4], off, planar));
-    CHECK(r.stats[4].reflect_presents >= 2u);
-    std::printf("  reflections: %u pixels changed from the screen, %u in the mirror\n", screen, planar);
-    CHECK(screen > 20u);
-    CHECK(planar > 20u);
+    CHECK(water_reflects(r.pixels[2], off, planar, planar_brighter));
+    CHECK(r.stats[2].reflect_presents >= 2u);
+    // Off again: the console's picture, and no mirror or kept scene counted.
+    CHECK(r.pixels[3] == off);
+    CHECK_EQ(r.stats[3].reflect_presents, r.stats[2].reflect_presents);
+    CHECK_EQ(r.stats[3].reflect_screen_presents, r.stats[2].reflect_screen_presents);
+    std::printf("  reflections: %u pixels changed from the screen, %u brighter; %u in the mirror, %u brighter\n",
+                screen, screen_brighter, planar, planar_brighter);
+    CHECK(screen_brighter > 20u);
+    CHECK(planar_brighter > 20u);
 }
 
 // ---- Smoothed text --------------------------------------------------------------------------------------------------

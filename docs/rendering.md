@@ -837,6 +837,10 @@ A reflective draw takes Fresnel's share of what it reflects at its angle to the 
 blended, a dielectric's (f0 0.04) where it is opaque, times `sl_effects_tuning.reflection_strength`. Seen from above, a
 floor shows its own paint with a faint reflection; at a low angle the reflection grows.
 
+Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
+shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three
+were off reflects nothing, and turning all three off drops the shapes kept.
+
 There are two modes:
 
 - **Planar.** The largest reflective plane in view, kept until another is 1.5 times larger, is mirrored: the frame's

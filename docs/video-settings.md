@@ -253,7 +253,8 @@ the chain the bound window's settings give.
   none, unless the port marks what should ([Rendering](rendering.md#lighting-and-shadows)).
 - `sonar.video.reflections` makes water and polished floors reflect the scene. `screen` reflects what is on the
   screen, the cheaper; `planar` also mirrors the whole world in the largest such surface in view, so it shows what is
-  off the screen too, at the cost of drawing the world twice ([Rendering](rendering.md#reflections)).
+  off the screen too, at the cost of drawing the world twice ([Rendering](rendering.md#reflections)). Shapes made
+  before it is turned on reflect nothing.
 
 How strong the effects are, and which of a game's draws they treat as world, sky or effect, is the port's to tune; see
 [Rendering](rendering.md).

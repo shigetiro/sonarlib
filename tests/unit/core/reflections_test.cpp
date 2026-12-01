@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -213,7 +214,7 @@ TEST_CASE("the surface's block") {
     ReflectPlane plane;
     plane.f0 = sonar::render::reflect_f0;
     ReflectUniforms u;
-    sonar::render::reflect_uniforms(&plane, view, projection, 1920, 1080, 1.0f, u);
+    sonar::render::reflect_uniforms(&plane, nullptr, view, projection, 1920, 1080, 1.0f, u);
     // The camera, the eye's origin, is 10 above the plane.
     CHECK_NEAR(u.plane[3], 10.0, 1e-4);
     // A point of the world on the plane lies on it in eye space.
@@ -228,11 +229,70 @@ TEST_CASE("the surface's block") {
     CHECK_NEAR(u.mirror[3], 0.02, 1e-7);
     // A polished plane's own.
     plane.f0 = sonar::render::polished_f0;
-    sonar::render::reflect_uniforms(&plane, view, projection, 1920, 1080, 1.0f, u);
+    sonar::render::reflect_uniforms(&plane, nullptr, view, projection, 1920, 1080, 1.0f, u);
     CHECK_NEAR(u.mirror[3], 0.04, 1e-7);
     // No plane: no share.
-    sonar::render::reflect_uniforms(nullptr, view, projection, 1920, 1080, 1.0f, u);
+    sonar::render::reflect_uniforms(nullptr, nullptr, view, projection, 1920, 1080, 1.0f, u);
     CHECK_NEAR(u.mirror[2], 0.0, 0.0);
+    CHECK_NEAR(u.trace[0], 0.0, 0.0);
+}
+
+TEST_CASE("the march's rows") {
+    using sonar::render::ScreenHistory;
+    const double at[3] = {0.0, 10.0, 20.0}, before[3] = {2.0, 11.0, 23.0};
+    const sl_mat34 view = camera(at, 0.5235987755982988), previous = camera(before, 0.4);
+    const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    ScreenHistory history;
+    history.kept = true;
+    sonar::render::clip_from_world(projection, previous, history.clip_from_world);
+    const float screen[4] = {0.25f, 0.25f, -0.25f, 0.25f}, limit[4] = {0.001f, 0.002f, 0.499f, 0.498f};
+    std::memcpy(history.screen, screen, sizeof screen);
+    std::memcpy(history.limit, limit, sizeof limit);
+    ReflectUniforms u;
+    // A scene kept and no plane: the march, and the plane of none.
+    sonar::render::reflect_uniforms(nullptr, &history, view, projection, 1920, 1080, 0.5f, u);
+    CHECK_NEAR(u.mirror[2], 0.5, 0.0);
+    CHECK_NEAR(u.mirror[3], 0.0, 0.0);
+    CHECK(u.plane[0] == 0.0f);
+    CHECK(u.plane[1] == 0.0f);
+    CHECK(u.plane[2] == 0.0f);
+    CHECK(u.plane[3] == sonar::render::no_plane_d);
+    CHECK(u.trace[0] == sonar::render::march_steps);
+    CHECK(u.trace[1] == sonar::render::march_length);
+    CHECK(u.trace[2] == sonar::render::march_thickness);
+    for (int k = 0; k < 4; ++k) {
+        CHECK(u.screen[k] == screen[k]);
+        CHECK(u.limit[k] == limit[k]);
+    }
+    // A point of the world, from this view's eye space, lands where the previous view's clip has it.
+    const double p[3] = {3.0, 1.0, -4.0};
+    double e[3];
+    for (int r = 0; r < 3; ++r)
+        e[r] = view.m[r][0] * p[0] + view.m[r][1] * p[1] + view.m[r][2] * p[2] + view.m[r][3];
+    double clip[4], eye_before[4] = {0.0, 0.0, 0.0, 1.0};
+    for (int r = 0; r < 3; ++r)
+        eye_before[r] =
+            previous.m[r][0] * p[0] + previous.m[r][1] * p[1] + previous.m[r][2] * p[2] + previous.m[r][3];
+    for (int r = 0; r < 4; ++r)
+        clip[r] = projection.m[r][0] * eye_before[0] + projection.m[r][1] * eye_before[1] +
+                  projection.m[r][2] * eye_before[2] + projection.m[r][3];
+    const int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r) {
+        const double got = u.march[r][0] * e[0] + u.march[r][1] * e[1] + u.march[r][2] * e[2] + u.march[r][3];
+        CHECK_NEAR(got, clip[rows[r]], 1e-3);
+    }
+    // A history not kept: no march, and with no plane, no share.
+    history.kept = false;
+    sonar::render::reflect_uniforms(nullptr, &history, view, projection, 1920, 1080, 0.5f, u);
+    CHECK_NEAR(u.mirror[2], 0.0, 0.0);
+    CHECK_NEAR(u.trace[0], 0.0, 0.0);
+    // A plane and a scene kept: both.
+    history.kept = true;
+    ReflectPlane plane;
+    plane.f0 = sonar::render::reflect_f0;
+    sonar::render::reflect_uniforms(&plane, &history, view, projection, 1920, 1080, 1.0f, u);
+    CHECK_NEAR(u.plane[3], 10.0, 1e-4);
+    CHECK(u.trace[0] == sonar::render::march_steps);
 }
 
 TEST_CASE("the paint's busyness") {

@@ -234,6 +234,7 @@ the chain the bound window's settings give.
 | `sonar.video.made_normals` | Made normals | on, off | off | free |
 | `sonar.video.added_lights` | Added lights | on, off | off | moderate |
 | `sonar.video.shadows` | Shadows | `off`, `low`, `medium`, `high` | `off` | heavy |
+| `sonar.video.reflections` | Reflections | `off`, `planar`, `screen` | `off` | planar heavy, screen moderate |
 
 - `sonar.video.bloom` makes the scene's brightest parts, those near white, glow into what is around them, by that
   strength. The rest of the picture keeps its brightness.
@@ -250,6 +251,9 @@ the chain the bound window's settings give.
   low draws 2 cascades of 1024 by 1024 texels, medium 3 of 2048, and high 4 of 4096. Characters always cast. The
   world casts where the game lights it; a world whose shade is painted into its colors receives shadows but casts
   none, unless the port marks what should ([Rendering](rendering.md#lighting-and-shadows)).
+- `sonar.video.reflections` makes water and polished floors reflect the scene. `screen` reflects what is on the
+  screen, the cheaper; `planar` also mirrors the whole world in the largest such surface in view, so it shows what is
+  off the screen too, at the cost of drawing the world twice ([Rendering](rendering.md#reflections)).
 
 How strong the effects are, and which of a game's draws they treat as world, sky or effect, is the port's to tune; see
 [Rendering](rendering.md).

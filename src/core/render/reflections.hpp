@@ -72,10 +72,6 @@ class PlaneChooser {
 // plane is edge on to the view.
 bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
 
-// The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2).
-constexpr float reflect_f0 = 0.02f;
-constexpr float polished_f0 = 0.04f;
-
 // A texture's paint's busyness (17k.2), pso-rewritten's painted detail: its first level read on a grid of at most 64
 // cells each way, each cell the mean luminance of its covered texels (alpha at least half) in a box of at most 4 x 4
 // at its middle; then the mean difference between each covered cell and the mean of its covered neighbours, the
@@ -91,10 +87,35 @@ constexpr uint8_t polished_detail = 12;
 // Whether a material makes its texture coordinates from the normals: an environment map, a shine its maker gave it.
 bool env_mapped(const Material& material);
 
+// The scene a present kept at the effects' point for the next present's reflective draws (17k.3): the GPU sink's
+// effect chain draws its color and w at half its size (effect_chain.hpp, History), and the sink keeps this with them.
+struct ScreenHistory {
+    bool kept = false;
+    // That present's scene view: its projection as its draws had it, times its view.
+    double clip_from_world[4][4] = {};
+    // Its textures' places for its clip's x / w and y / w, and the part drawn (ReflectUniforms::screen and ::limit).
+    float screen[4] = {};
+    float limit[4] = {};
+};
+
+// The clip from the world of a view: its projection times its eye from the world.
+void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&out)[4][4]);
+
+// The march through a kept scene (ReflectUniforms::trace): pso-rewritten's medium, its steps, then 4 halvings, with a
+// length that scales with the fragment's distance in place of its world units.
+constexpr float march_steps = 24.0f;
+constexpr float march_length = 2.0f;     // times the fragment's eye distance
+constexpr float march_thickness = 0.02f; // times the scene's w there; at least a step's w
+
+// The plane of a block with none: a normal of 0 and a d no point's eye distance is a hundred times.
+constexpr float no_plane_d = 3.0e38f;
+
 // The block of a view: its eye from the world and its projection as its draws have it, the main target's size, the
-// strength (sl_effects_tuning::reflection_strength) and the plane's f0. A null plane, or a projection whose rows of x,
-// y and w cannot be inverted, gives the block of no mirror.
-void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_mat44& projection, uint32_t width,
-                      uint32_t height, float strength, ReflectUniforms& out);
+// strength (sl_effects_tuning::reflection_strength), the plane chosen and the scene kept. A null plane gives the plane
+// of none; a null history, or one not kept, a march of no steps; with neither, or a projection whose rows of x, y and
+// w cannot be inverted, or a view that cannot, the block of no reflection, strength 0.
+void reflect_uniforms(const ReflectPlane* plane, const ScreenHistory* history, const sl_mat34& view,
+                      const sl_mat44& projection, uint32_t width, uint32_t height, float strength,
+                      ReflectUniforms& out);
 
 } // namespace sonar::render

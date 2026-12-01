@@ -1446,8 +1446,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         }
         ++mirrors;
     }
-    // A reflective surface's: the material's 8 textures, the maps' slot, and the mirror at 9, which one level-0 sample
-    // reads; one fragment block of the shadows' rows and the mirror's after them, whether it receives or not.
+    // A reflective surface's: the material's 8 textures, the maps' slot, the mirror at 9, which one level-0 sample
+    // reads, and the kept scene's color and w at 10 and 11; one fragment block of the shadows' rows and the mirror's
+    // after them, whether it receives or not.
     size_t surfaces = 0;
     for (const Lowered& c : reflects_corpus()) {
         const int before = sonar::test::case_failures();
@@ -1457,7 +1458,7 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
             return;
         }
         const ir::Program& f = programs.fragment;
-        CHECK_EQ(f.textures(), 10u);
+        CHECK_EQ(f.textures(), 12u);
         CHECK_EQ(f.shadow_textures(), c.variant.shadows != 0 ? 1u << 8 : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0],

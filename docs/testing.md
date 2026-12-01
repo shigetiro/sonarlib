@@ -369,6 +369,7 @@ and followed, these return `SL_ERROR_BUSY` ([Hosts without a window](video-setti
 | `sl_render_set_bloom`, `sl_render_set_ambient_occlusion` | `sonar.video.bloom`, `ambient_occlusion` |
 | `sl_render_set_lighting` | `sonar.video.pixel_lighting`, `added_lights`, `made_normals` |
 | `sl_render_set_shadows` | `sonar.video.shadows` |
+| `sl_render_set_reflections` | `sonar.video.reflections` |
 | `sl_render_set_hidden_classes` | `sonar.video.hidden_classes` |
 | `sl_render_set_shader_wait` | none: a draw waits for its own shaders instead of drawing without them |
 | `sl_render_set_draw_scale` | none: a fixed draw scale between whole render scales |

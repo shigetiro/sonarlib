@@ -167,6 +167,9 @@ typedef struct sl_render_stats {
     uint64_t reflect_planeless; /**< presents drawn without a mirror: no reflective plane the camera is over */
     uint64_t reflect_batches;   /**< batches drawn in the mirror */
     uint64_t reflect_unmade;    /**< batches not drawn in the mirror, pipeline unmade or refused */
+    /** Presents whose reflective draws read the previous present's scene (SL_REFLECTIONS_SCREEN, and
+        SL_REFLECTIONS_PLANAR off the mirror's plane), while reflections are on. 0 on the null sink. */
+    uint64_t reflect_screen_presents;
 } sl_render_stats;
 
 /** The counters since sl_render_init. While stopped, zeros and SL_ERROR_NOT_INITIALIZED; SL_ERROR_INVALID_ARGUMENT for

@@ -195,8 +195,8 @@ constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHAD
 constexpr uint32_t shadows_count = std::size(shadows_names);
 static_assert(std::size(shadows_levels) == shadows_count);
 // sonar.video.reflections's, read by name, and the choice each is: the first, the default.
-constexpr const char* reflections_names[] = {"off", "planar"};
-constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR};
+constexpr const char* reflections_names[] = {"off", "planar", "screen"};
+constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR, SL_REFLECTIONS_SCREEN};
 constexpr uint32_t reflections_count = std::size(reflections_names);
 static_assert(std::size(reflections_modes) == reflections_count);
 // sonar.video.draw_distance's, read by name, and the factor on the game's distances each is
@@ -234,7 +234,7 @@ static_assert(std::size(anisotropy_labels) == anisotropy_count);
 static_assert(std::size(bloom_costs) == bloom_count);
 constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
 static_assert(std::size(shadows_costs) == shadows_count);
-constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy};
+constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy, cost_moderate};
 static_assert(std::size(reflections_costs) == reflections_count);
 // Not measured: what the far plane adds is the port's draws of what the game hid, which depends on the scene.
 constexpr const char* draw_distance_labels[] = {"Game's", "Far plane"};
@@ -626,7 +626,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result = register_choice(
             video_key::reflections, "Reflections", reflections_names, reflections_count, 0,
             "Water and other flat reflective surfaces mirror what stands over them; planar draws the scene again, "
-            "mirrored about the largest one in view, for more GPU",
+            "mirrored about the largest one in view, for more GPU; screen reflects what the screen shows, for less",
             {.cost = cost_heavy, .costs = reflections_costs});
         if (result != SL_OK)
             return result;

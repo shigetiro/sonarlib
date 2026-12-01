@@ -16,13 +16,19 @@ change is listed with what callers have to do.
   `motion_frame` and `motion_frames`, appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`: a motion draw
   gives its joints that phase. A desc of the size before them, or one that gives no length, draws as before.
 
-- `sonar.video.reflections`, a choice of off and planar, off by default, and `sl_render_set_reflections` in
+- `sonar.video.reflections`, a choice of off, planar and screen, off by default, and `sl_render_set_reflections` in
   `sonar/dev/render.h`: with planar reflections the GPU sink draws the frame again, mirrored about the plane of the
   largest reflective draw in view (`SL_DRAW_REFLECTIVE`, which core sets on flat, level water), into a target half the
   main target's size, and that draw blends the mirror in by Fresnel's share. A plane stays chosen until another is
   1.5 times larger. `reflection_strength`, appended to `sl_effects_tuning`, scales the share, 1 by default, 0 to 2; a
   tuning of the size before it is read as before, with 1. `sl_render_stats` gains `reflect_presents`,
   `reflect_planeless`, `reflect_batches` and `reflect_unmade`. With reflections off nothing changes.
+  A polished floor reflects too: a flat, level, opaque part of the world whose material makes texture coordinates
+  from the normals, or whose paint is smooth (measured once per texture as it is made), at a dielectric's Fresnel
+  share. `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw marches its reflected view through the
+  previous present's scene, its color and depth kept at the effect point at bloom's first level's size; with planar,
+  every reflective draw off the mirror's plane does so ([Reflections](docs/rendering.md#reflections)).
+  `sl_render_stats` gains `reflect_screen_presents`.
 
 - With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core sets
   `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as on

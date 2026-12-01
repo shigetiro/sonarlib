@@ -3145,12 +3145,14 @@ TEST_CASE("window: the reflections setting") {
     CHECK_EQ(info.type, SL_SETTING_CHOICE);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Reflections"), 0);
-    REQUIRE_EQ(info.choice_count, 2u);
+    REQUIRE_EQ(info.choice_count, 3u);
     CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 0), "off"), 0);
     CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 1), "planar"), 0);
+    CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 2), "screen"), 0);
     CHECK_EQ(sl_settings_get_choice(reflections), 0u);
     CHECK_EQ(sl_settings_get_cost(reflections, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(reflections, 1), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(reflections, 2), SL_SETTING_COST_MODERATE);
 
     // What the bound window's frames record: off by default, planar by the next frame's begin, then off again.
     sonar::WindowSystem* windows = sonar::window_system();

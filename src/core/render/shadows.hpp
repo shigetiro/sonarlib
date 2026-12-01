@@ -127,10 +127,27 @@ struct ReflectUniforms {
     // The plane in the view's eye space: its unit normal toward the camera's side, and d.
     float plane[4];
     // 1 / the main target's width and height, so a fragment's position reads the mirror; the share's strength, 0
-    // for a view with no mirror, which draws as before; and f0.
+    // for a view with neither a mirror nor a scene kept, which draws as before; and the plane's f0.
     float mirror[4];
+    // The scene the previous present kept (reflections.hpp, ScreenHistory), which a reflective fragment off the plane
+    // marches its reflected ray through: the rows of x, y and w of that present's clip for a point in this view's eye
+    // space, each times (x, y, z, 1).
+    float march[3][4];
+    // A point's place in the kept textures from that clip's x / w and y / w: u = x sx + ox and v = y sy + oy, as
+    // (sx, ox, sy, oy).
+    float screen[4];
+    // The part of the kept textures drawn, as u and v low, then high.
+    float limit[4];
+    // The march: its steps, 0 with nothing kept, which reflects nothing; its length over the fragment's eye distance;
+    // the thickness a surface is taken to have behind its w, over that w; and 0.
+    float trace[4];
 };
-static_assert(sizeof(ReflectUniforms) == 5 * 16);
+static_assert(sizeof(ReflectUniforms) == 11 * 16);
+
+// The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): the plane's in
+// ReflectUniforms::mirror, and the one a reflective fragment off the plane takes.
+constexpr float reflect_f0 = 0.02f;
+constexpr float polished_f0 = 0.04f;
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];

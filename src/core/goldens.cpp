@@ -534,7 +534,7 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     const sl_setting reflections = sl_settings_find("sonar.video.reflections");
     const char* const reflections_name =
         reflections.id ? sl_settings_get_choice_name(reflections, sl_settings_get_choice(reflections)) : nullptr;
-    constexpr const char* reflections_names[] = {"off", "planar"};
+    constexpr const char* reflections_names[] = {"off", "planar", "screen"};
     for (uint32_t i = 0; reflections_name && i < std::size(reflections_names); ++i)
         if (!std::strcmp(reflections_name, reflections_names[i]))
             (void)sl_render_set_reflections(static_cast<sl_reflections>(i));

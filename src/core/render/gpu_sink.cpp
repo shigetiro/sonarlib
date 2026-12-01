@@ -1980,6 +1980,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.reflect_planeless = reflect_planeless_.load(std::memory_order_relaxed);
         out.reflect_batches = reflect_batches_.load(std::memory_order_relaxed);
         out.reflect_unmade = reflect_unmade_.load(std::memory_order_relaxed);
+        out.reflect_screen_presents = reflect_screen_presents_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -3023,6 +3024,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> reflect_planeless_{0};     // ::reflect_planeless
     std::atomic<uint64_t> reflect_batches_{0};       // ::reflect_batches
     std::atomic<uint64_t> reflect_unmade_{0};        // ::reflect_unmade
+    std::atomic<uint64_t> reflect_screen_presents_{0}; // ::reflect_screen_presents
     // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
     uint32_t load_view_ = 0;
     sl_vec4 load_color_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -3496,6 +3498,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         ReflectPlane plane;
         bool drawn = false; // the present's mirror pass drew about plane
     } mirror_;
+    // The scene the effect chain kept at this present, and the one the last present kept, which this one's reflective
+    // draws march (17k.3).
+    ScreenHistory screen_kept_, screen_history_;
+    bool screen_kept() const {
+        return reflections_ && screen_history_.kept && effects_chain_ &&
+               effects_chain_->history().color && effects_chain_->history().w;
+    }
     bool mirror_logged_ = false;
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
     std::atomic<bool> stopping_{false};    // the sink is being destroyed: a job still queued makes nothing
@@ -5227,8 +5236,14 @@ void GpuSink::use_shadows(uint32_t level) {
 void GpuSink::use_reflections(uint32_t mode) {
     if (!special_ready_)
         return;
-    // The targets go as reflections turn off, and are made at the first present that draws a mirror.
+    // The targets go as their mode turns off, and are made at the first present that draws them: the kept scene's,
+    // which either mode marches off the mirror's plane, and the mirror's for planar reflections.
     if (!mode) {
+        if (effects_chain_)
+            effects_chain_->release_history();
+        screen_kept_ = screen_history_ = {};
+    }
+    if (mode != SL_REFLECTIONS_PLANAR) {
         device_->release(mirror_.color);
         device_->release(mirror_.depth);
         mirror_.color = mirror_.depth = nullptr;
@@ -5695,8 +5710,12 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
     Mat44 projection = view.camera.projection;
     if (view_area(view, map).at.stretched)
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-    reflect_uniforms(mirror_.drawn ? &mirror_.plane : nullptr, view.camera.view, projection, 2 * mirror_.width,
-                     2 * mirror_.height, effects_.tuning.reflection_strength, out.reflect);
+    // The mirror is read at half the target's size, the kept scene by its own mapping.
+    const bool screen = screen_kept();
+    reflect_uniforms(mirror_.drawn ? &mirror_.plane : nullptr, screen ? &screen_history_ : nullptr, view.camera.view,
+                     projection, mirror_.width ? 2 * mirror_.width : target_width_,
+                     mirror_.height ? 2 * mirror_.height : target_height_, effects_.tuning.reflection_strength,
+                     out.reflect);
 }
 
 uint32_t GpuSink::make_claimed() {
@@ -8321,7 +8340,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     bool began = false, held = false;
     // A present's effects, drawn when it has a scene view before their point; the main pass then keeps its attachments
     // across the split, as it does at a copy.
-    const Effects effects = presented && effects_chain_ ? effects_ : Effects{};
+    Effects effects = presented && effects_chain_ ? effects_ : Effects{};
+    effects.history = presented && effects_chain_ && reflections_ != 0;
     EffectPoint effects_at{views, EffectPoint::no_scene};
     if (effects.on())
         effects_at = effect_point(frame.views, views, [&](uint32_t v) {
@@ -8419,9 +8439,16 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The shadow maps, which the main pass's receivers read.
         if (shadow_level_)
             draw_shadows(cmd, frame, current, views, prepared, map, recorded, presented);
-        // The mirror, which the main pass's reflective draws blend in.
+        // The mirror, which the main pass's reflective draws blend in; or the scene the last present kept, which
+        // they march.
         mirror_.drawn = false;
-        if (reflections_)
+        if (presented) {
+            screen_history_ = screen_kept_;
+            screen_kept_ = {};
+            if (screen_kept())
+                reflect_screen_presents_.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (reflections_ == SL_REFLECTIONS_PLANAR)
             draw_reflection(cmd, frame, current, views, prepared, map, recorded, presented);
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
@@ -8617,6 +8644,14 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     device_->end_render_pass(pass);
     const bool drew =
         effects_chain_->draw(cmd, m.effects, {color_, depth, cover_, target_width_, target_height_}, scene);
+    // The scene kept for the next present's screen-space reflections, with the camera it was drawn from.
+    if (effects_chain_->drew_history()) {
+        const EffectChain::History& h = effects_chain_->history();
+        screen_kept_.kept = true;
+        clip_from_world(projection, view.camera.view, screen_kept_.clip_from_world);
+        std::memcpy(screen_kept_.screen, h.screen, sizeof h.screen);
+        std::memcpy(screen_kept_.limit, h.limit, sizeof h.limit);
+    }
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)
         return nullptr;
@@ -9487,7 +9522,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // follow at shadow_slot; a reflective draw's the same, the maps' slot white where it does not receive, and the
     // mirror after them, or white where none was drawn.
     constexpr uint32_t shadow_slot = SL_DRAW_MAX_TEXTURES, mirror_slot = shadow_slot + 1;
-    gpu::TextureSamplerBinding bound_samplers[mirror_slot + 1] = {};
+    static_assert(mirror_slot == reflect_texture_slot && kept_w_slot == mirror_slot + 2);
+    gpu::TextureSamplerBinding bound_samplers[kept_w_slot + 1] = {};
     uint32_t bound_set = UINT32_MAX;
     // What the maps' slot holds: 0 nothing yet, 1 the maps, 2 white; a receiver's reads the maps as a shadow
     // texture, a reflective draw's that receives none declares it as any other.
@@ -9578,7 +9614,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         const uint8_t at_shadow = receives ? 1 : reflects ? 2 : 0;
         if ((entry.has_samplers && entry.samplers != bound_set) || (at_shadow && at_shadow != bound_shadow) ||
             (reflects && !bound_reflects)) {
-            gpu::TextureSamplerBinding bindings[mirror_slot + 1];
+            gpu::TextureSamplerBinding bindings[kept_w_slot + 1];
             uint32_t count = 0;
             if (entry.has_samplers) {
                 const SamplerSet& set = prepared.sampler_sets[entry.samplers];
@@ -9599,7 +9635,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             if (reflects) {
                 bindings[mirror_slot] = mirror_.drawn ? gpu::TextureSamplerBinding{mirror_.color, mirror_.sampler}
                                                       : gpu::TextureSamplerBinding{white_, white_sampler_};
-                count = mirror_slot + 1;
+                const bool kept = screen_kept();
+                const EffectChain::History* h = kept ? &effects_chain_->history() : nullptr;
+                bindings[kept_color_slot] = kept ? gpu::TextureSamplerBinding{h->color, effects_chain_->linear_sampler()}
+                                                 : gpu::TextureSamplerBinding{white_, white_sampler_};
+                bindings[kept_w_slot] = kept ? gpu::TextureSamplerBinding{h->w, effects_chain_->point_sampler()}
+                                             : gpu::TextureSamplerBinding{white_, white_sampler_};
+                count = kept_w_slot + 1;
             }
             if (std::memcmp(bindings, bound_samplers, count * sizeof bindings[0]) != 0) {
                 device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, count);

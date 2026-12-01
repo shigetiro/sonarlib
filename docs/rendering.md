@@ -821,6 +821,43 @@ Shadows cost GPU time while they are on: each pixel that receives reads the shad
 high 12 times more at a shadow's edge, and 4 times more where one cascade blends into the next. With shadows off,
 nothing of them is drawn or read.
 
+### Reflections
+
+Reflections need native shaders, like lighting and shadows. What reflects is found from what the frames already
+state, with no list of a game's assets:
+
+- **Water** that is flat and level.
+- **A polished floor**: a flat, level, opaque part of the world whose maker gave it a shine (its material makes
+  texture coordinates from the normals, an environment map), or whose paint is smooth enough. A texture's paint is
+  measured once, when it is made: its luminance on a grid of at most 64 cells each way, and the mean difference between
+  each cell and its neighbours over the mean luminance. Polished stone and panels read low, grass, soil and rock high.
+- **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)).
+
+A reflective draw takes Fresnel's share of what it reflects at its angle to the view: water's (f0 0.02) where it is
+blended, a dielectric's (f0 0.04) where it is opaque, times `sl_effects_tuning.reflection_strength`. Seen from above, a
+floor shows its own paint with a faint reflection; at a low angle the reflection grows.
+
+There are two modes:
+
+- **Planar.** The largest reflective plane in view, kept until another is 1.5 times larger, is mirrored: the frame's
+  views of the world are drawn again, mirrored about it, into a target half the main target's size. A draw on that
+  plane reads the mirror at its pixel. Every other reflective draw reads the screen, as below.
+- **Screen.** Every reflective draw reads the screen. At the effect point, the GPU sink keeps the scene's color and
+  its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, a
+  reflective draw's fragment follows its view reflected about its face's normal through what was kept: 24 steps over
+  twice its distance from the eye, the first offset by a per-pixel noise, then 4 halvings once a step lands behind
+  the kept scene. A ray that leaves what was kept, or reaches its end, fades out. The kept scene is in the world's
+  place for the camera it was drawn from, so the camera's move between the two presents does not shift it.
+
+Screen reflections show only what the screen showed: a floor cannot reflect what is behind the camera or hidden
+behind something else. Planar reflections show all of the world above the plane, at the cost of drawing the world
+again. The first present after reflections turn on, or after the target's size changes, has nothing kept and draws
+as before.
+
+Both cost GPU time while they are on: the screen march reads the kept depth up to 29 times at each reflective pixel
+and keeps the scene once a present; the planar mirror draws the world's views once more. With reflections off,
+nothing of them is drawn, kept or read.
+
 ### Draw classes and rule files
 
 Added lights and shadows need to know what each draw is: the world, a character, the sky, water, an effect, a blob

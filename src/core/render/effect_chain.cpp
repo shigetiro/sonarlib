@@ -87,6 +87,7 @@ uint32_t next_side(uint32_t side) { return std::max(1u, (side + 1) / 2); }
 
 EffectChain::~EffectChain() {
     release_textures();
+    release_history();
     for (gpu::GraphicsPipeline* p :
          {bright_, tent_, tent_add_, occlusion_w_, occlusion_, occlusion_blur_, upsample_, composite_})
         device_.release(p);
@@ -172,6 +173,36 @@ void EffectChain::release_occlusion() {
 void EffectChain::release_textures() {
     release_bloom();
     release_occlusion();
+}
+
+void EffectChain::release_history() {
+    device_.release(history_.color);
+    device_.release(history_.w);
+    history_ = {};
+    history_width_ = history_height_ = 0;
+    history_failed_ = false;
+}
+
+bool EffectChain::history_textures(uint32_t width, uint32_t height) {
+    if (history_width_ == width && history_height_ == height)
+        return !history_failed_;
+    release_history();
+    history_width_ = width;
+    history_height_ = height;
+    const uint32_t w = level_side(width), h = level_side(height);
+    bool made = occlusion_w_ || (occlusion_w_ = pipeline(stage_occlusion_w, w_format, false));
+    made = made && (history_.color = create_target(device_, bloom_format, w, h, "effects kept color")) != nullptr;
+    made = made && (history_.w = create_target(device_, w_format, w, h, "effects kept w")) != nullptr;
+    if (made)
+        return true;
+    device_.release(history_.color);
+    device_.release(history_.w);
+    history_ = {};
+    history_failed_ = true; // at this size
+    fail("the GPU sink's effects cannot make the kept scene's textures or pipeline: screen-space reflections are not "
+         "drawn",
+         logged_);
+    return false;
 }
 
 bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
@@ -262,6 +293,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         release_bloom();
     if (!effects.occlusion)
         release_occlusion();
+    if (!effects.history)
+        release_history();
     const gpu::Rect& region = scene.region;
     if (!ready_ || !effects.on() || !target.color || region.width <= 0 || region.height <= 0)
         return false;
@@ -273,7 +306,13 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     const bool bloom = bloom_on && bloom_textures(target.width, target.height);
     const bool occlusion = effects.occlusion && target.depth && to.valid && scene.viewport.height != 0.0f &&
                            occlusion_textures(target.width, target.height);
-    if (!bloom && !occlusion)
+    if (effects.history && !target.depth)
+        fail("the GPU cannot sample the GPU sink's depth, or resolve it as a color when multisampled: screen-space "
+             "reflections are not drawn",
+             depth_logged_);
+    const bool history = effects.history && target.depth && to.valid && scene.viewport.width != 0.0f &&
+                         scene.viewport.height != 0.0f && history_textures(target.width, target.height);
+    if (!bloom && !occlusion && !history)
         return false;
 
     // The first level's part: half the region, at most most_level on its longer side.
@@ -285,6 +324,49 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     const auto top_left = [](uint32_t w, uint32_t h) {
         return gpu::Rect{0, 0, static_cast<int32_t>(w), static_cast<int32_t>(h)};
     };
+
+    if (history) {
+        // The color, the region scaled to the first level's part.
+        gpu::BlitDesc blit{};
+        blit.source = {target.color, 0, 0, static_cast<uint32_t>(region.x), static_cast<uint32_t>(region.y), 0, rw, rh, 1};
+        blit.destination = {history_.color, 0, 0, 0, 0, 0, lw, lh, 1};
+        blit.filter = gpu::Filter::linear;
+        blit.load = gpu::LoadOp::dont_care;
+        blit.cycle = true;
+        device_.blit(cmd, blit);
+        // The w, as the occlusion's.
+        OcclusionUniforms u{};
+        u.origin[0] = fx;
+        u.origin[1] = fy;
+        u.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
+        u.ratio[1] = static_cast<float>(rh) / static_cast<float>(lh);
+        u.low[0] = region.x;
+        u.low[1] = region.y;
+        u.high[0] = region.x + region.width - 1;
+        u.high[1] = region.y + region.height - 1;
+        u.numerator = to.numerator;
+        u.p32 = to.p32;
+        u.p22 = to.p22;
+        u.min_depth = to.min_depth;
+        u.depth_scale = to.scale;
+        const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
+        if (!record(cmd, {history_.w, top_left(lw, lh), false, occlusion_w_, w_in, 1, &u, sizeof u}))
+            return false;
+        // A clip's x/w and y/w to the kept textures' u and v: the scene's pixel by its viewport, then the region's
+        // pixel scaled to the first level's.
+        const gpu::Viewport& vp = scene.viewport;
+        const double tw = level_side(target.width), th = level_side(target.height);
+        const double su = static_cast<double>(lw) / (rw * tw), sv = static_cast<double>(lh) / (rh * th);
+        history_.screen[0] = static_cast<float>(0.5 * vp.width * su);
+        history_.screen[1] = static_cast<float>((vp.x - fx + 0.5 * vp.width) * su);
+        history_.screen[2] = static_cast<float>(-0.5 * vp.height * sv);
+        history_.screen[3] = static_cast<float>((vp.y - fy + 0.5 * vp.height) * sv);
+        history_.limit[0] = static_cast<float>(0.5 / tw);
+        history_.limit[1] = static_cast<float>(0.5 / th);
+        history_.limit[2] = static_cast<float>((lw - 0.5) / tw);
+        history_.limit[3] = static_cast<float>((lh - 0.5) / th);
+        drawn_.history = true;
+    }
 
     if (bloom) {
         const sl_effects_tuning& t = effects.tuning;
@@ -414,7 +496,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
 
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
     if (!drawn_.bloom && !drawn_.occlusion)
-        return false;
+        return false; // nothing to composite, the kept scene alone or nothing
     if (!composite_ || !(composite_for_ == a)) {
         if (composite_for_ == a && composite_failed_)
             return false;

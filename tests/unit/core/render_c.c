@@ -205,7 +205,7 @@ int sl_test_render_c(void) {
          stats.shadow_keyless == 0 && stats.shadow_casters == 0 && stats.shadow_casters_unmade == 0 &&
          stats.blob_shadows_hidden == 0;
     /* Reflections: the null sink draws none, and an undefined mode is refused first. */
-    ok = ok && sl_render_set_reflections((sl_reflections)2) == SL_ERROR_INVALID_ARGUMENT &&
+    ok = ok && sl_render_set_reflections((sl_reflections)3) == SL_ERROR_INVALID_ARGUMENT &&
          sl_render_set_reflections(SL_REFLECTIONS_OFF) == SL_ERROR_UNSUPPORTED &&
          sl_render_set_reflections(SL_REFLECTIONS_PLANAR) == SL_ERROR_UNSUPPORTED && stats.reflect_presents == 0 &&
          stats.reflect_planeless == 0 && stats.reflect_batches == 0 && stats.reflect_unmade == 0;

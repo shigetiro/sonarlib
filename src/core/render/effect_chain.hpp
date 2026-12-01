@@ -13,11 +13,15 @@
 // then an upsample to the target's size (effects_upsample.frag), weighted by how close each half-size texel's w is to
 // the pixel's, which keeps from the darkening what the main target's cover marks as hidden by see-through layers.
 //
+// The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
+// first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn.
+//
 // The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level
 // as the color, added, and the occlusion as the alpha, which the blend multiplies the target by.
 //
 // Textures. Made at the first draw with an effect on, for the target's size at its ceiling, and again when it
-// changes; below the ceiling the passes draw into their top-left part. An effect turned off releases its own.
+// changes; below the ceiling the passes draw into their top-left part. An effect turned off releases its own, the
+// kept scene at release_history().
 //
 // Failures. Shaders, pipelines and textures the device cannot make leave the effect undrawn, logged once. Main
 // thread.
@@ -73,6 +77,19 @@ class EffectChain {
     // What draw() drew last.
     bool drew_bloom() const { return drawn_.bloom; }
     bool drew_occlusion() const { return drawn_.occlusion; }
+    bool drew_history() const { return drawn_.history; }
+
+    // The scene kept for the next present's reflections, as draw() left it when drew_history().
+    struct History {
+        gpu::Texture* color = nullptr; // rgba16_float, read linearly
+        gpu::Texture* w = nullptr;     // r32_float, the scene's w, 0 where nothing was drawn; read by its texels
+        float screen[4] = {};          // (sx, ox, sy, oy): u = x/w sx + ox and v = y/w sy + oy of the scene's clip
+        float limit[4] = {};           // u and v low, then high, of the part drawn
+    };
+    const History& history() const { return history_; }
+    // The clamped samplers the kept textures are read with.
+    gpu::Sampler* linear_sampler() const { return linear_; }
+    gpu::Sampler* point_sampler() const { return point_; }
 
     // The main pass's attachments, which the composite's pipeline is made for.
     struct Attachments {
@@ -87,8 +104,10 @@ class EffectChain {
     // After a draw() that drew, records the composite into pass, the main pass begun again on the target. False,
     // logged once, when its pipeline cannot be made.
     bool composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& attachments);
-    // Releases every texture: both effects are off.
+    // Releases bloom's and the occlusion's textures: both effects are off.
     void release_textures();
+    // Releases the kept scene's: screen-space reflections are off.
+    void release_history();
 
   private:
     enum Stage : uint32_t {
@@ -116,7 +135,7 @@ class EffectChain {
     };
     // What the composite draws, as draw() left it.
     struct Drawn {
-        bool bloom = false, occlusion = false;
+        bool bloom = false, occlusion = false, history = false;
         float strength = 0.0f;
         gpu::Rect region{};
         uint32_t level_width = 0, level_height = 0; // the first level's part drawn
@@ -126,6 +145,7 @@ class EffectChain {
     // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
     bool bloom_textures(uint32_t width, uint32_t height);
     bool occlusion_textures(uint32_t width, uint32_t height);
+    bool history_textures(uint32_t width, uint32_t height);
     void release_bloom();
     void release_occlusion();
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
@@ -156,7 +176,9 @@ class EffectChain {
     gpu::Texture* occlusion_half_[2] = {};
     gpu::Texture* occlusion_full_ = nullptr;
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
-    bool bloom_failed_ = false, occlusion_failed_ = false; // logged, for their sizes
+    History history_;
+    uint32_t history_width_ = 0, history_height_ = 0;
+    bool bloom_failed_ = false, occlusion_failed_ = false, history_failed_ = false; // logged, for their sizes
     Drawn drawn_;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };

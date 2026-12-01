@@ -248,11 +248,15 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
     bool occlusion = false;
+    // The scene kept at the point for the next present's reflective draws (reflections.hpp, ScreenHistory): while
+    // reflections are on.
+    bool history = false;
     sl_effects_tuning tuning = default_effects_tuning;
-    bool on() const { return bloom != SL_BLOOM_OFF || occlusion; }
+    bool on() const { return bloom != SL_BLOOM_OFF || occlusion || history; }
     bool operator==(const Effects& other) const {
         const sl_effects_tuning &a = tuning, &b = other.tuning;
-        return bloom == other.bloom && occlusion == other.occlusion && a.bloom_threshold == b.bloom_threshold &&
+        return bloom == other.bloom && occlusion == other.occlusion && history == other.history &&
+               a.bloom_threshold == b.bloom_threshold &&
                a.bloom_knee == b.bloom_knee && a.bloom_subtle == b.bloom_subtle && a.bloom_strong == b.bloom_strong &&
                a.occlusion_radius == b.occlusion_radius && a.occlusion_strength == b.occlusion_strength &&
                a.occlusion_fade == b.occlusion_fade && a.bloom_faint == b.bloom_faint &&

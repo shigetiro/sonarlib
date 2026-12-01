@@ -2391,6 +2391,188 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
     }
 }
 
+// The reflections' scene (17k): the shadows' camera over a floor of water the kit states, prelit a dark grey, and a
+// white box standing on it where the camera's forward meets it, both in specialized combiner materials. Each step sets
+// a choice and presents that many frames; the last one's pixels, hash and stats are kept.
+struct ReflectStep {
+    sl_reflections mode;
+    uint32_t presents;
+};
+struct ReflectFrames {
+    std::vector<std::vector<uint8_t>> pixels;
+    std::vector<uint64_t> hashes;
+    std::vector<sl_render_stats> stats;
+};
+constexpr uint8_t water_grey = 40;
+
+ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
+    ReflectFrames out;
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = shadow_target;
+    desc.height = shadow_target;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    // The most of the share, so that water's Fresnel shows in 8 bits.
+    sl_effects_tuning tuning{};
+    tuning.reflection_strength = 2.0f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+
+    // The floor, at y = 0 and wider than the view reaches; the box, the unit cube.
+    const float floor_vertices[4][3] = {{-400, 0, 10}, {400, 0, 10}, {400, 0, -400}, {-400, 0, -400}};
+    const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    const sl_vertex_attribute position_only[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = 12;
+    md.attributes = position_only;
+    md.attribute_count = 1;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = floor_vertices;
+    md.indices = quad_indices;
+    const sl_mesh floor = sl_mesh_create(&md);
+    REQUIRE(floor.id != 0);
+    float cube[8][3];
+    for (uint32_t v = 0; v < 8; ++v) {
+        cube[v][0] = static_cast<float>((v & 1) ^ ((v >> 1) & 1));
+        cube[v][1] = static_cast<float>((v >> 1) & 1);
+        cube[v][2] = static_cast<float>((v >> 2) & 1);
+    }
+    const uint16_t cube_indices[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                       3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    sl_mesh_desc cd = md;
+    cd.vertex_count = 8;
+    cd.index_count = 36;
+    cd.vertices = cube;
+    cd.indices = cube_indices;
+    const sl_mesh box = sl_mesh_create(&cd);
+    REQUIRE(box.id != 0);
+
+    // Both: register 0's color, with no channel.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR_ZERO;
+    sl_material_desc material{};
+    material.cull = SL_CULL_NONE;
+    material.combiner = &combiner;
+    const sl_material unlit = sl_material_create(&material);
+    REQUIRE(unlit.id != 0);
+    sl_combiner_params water_params{}, box_params{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        water_params.registers[1][k] = k < 3 ? water_grey : 255;
+        box_params.registers[1][k] = 255;
+    }
+
+    const sl_view_desc vd = shadow_view();
+    const double w = 10.0, h = w * tip;
+    const double lo[3] = {-0.1 * w, -h, -h - 0.1 * w}, hi[3] = {0.1 * w, -h + 0.15 * w, -h + 0.1 * w};
+    const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
+    for (const ReflectStep& step : steps) {
+        REQUIRE_EQ(sl_render_set_reflections(step.mode), SL_OK);
+        for (uint32_t pass = 0; pass < step.presents; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view view = sl_frame_view(frame, &vd);
+            REQUIRE(view.id != 0);
+            const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
+            const sl_xform floor_xf = sl_xform_set(frame, 0xB00u, &floor_at, 0);
+            const sl_mat34 box_at = span(lo, hi);
+            const sl_xform box_xf = sl_xform_set(frame, 0xB01u, &box_at, 0);
+            REQUIRE((floor_xf.id && box_xf.id));
+            sl_draw_desc d{};
+            d.mesh = floor;
+            d.material = unlit;
+            d.xforms = &floor_xf;
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WATER;
+            d.combiner_params = &water_params;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            d.mesh = box;
+            d.xforms = &box_xf;
+            d.cls = SL_DRAW_CLASS_CHARACTER;
+            d.combiner_params = &box_params;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        std::vector<uint8_t> pixels(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        out.pixels.push_back(std::move(pixels));
+        out.hashes.push_back(sl_render_frame_hash());
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        out.stats.push_back(stats);
+    }
+    return out;
+}
+
+// The pixels of `on` that differ from `off`'s; false if any of them was not the water's in `off`, or is darker in any
+// byte, or changes its alpha: what the white box adds reflects only into the water.
+bool water_brightened(const std::vector<uint8_t>& on, const std::vector<uint8_t>& off, uint32_t& changed) {
+    changed = 0;
+    for (size_t p = 0; p + 4 <= off.size(); p += 4) {
+        if (std::equal(&on[p], &on[p] + 4, &off[p]))
+            continue;
+        ++changed;
+        if (off[p] != water_grey || off[p + 1] != water_grey || off[p + 2] != water_grey || on[p + 3] != off[p + 3])
+            return false;
+        for (size_t k = 0; k < 3; ++k)
+            if (on[p + k] < off[p + k])
+                return false;
+    }
+    return true;
+}
+
+TEST_CASE("material lowering: water reflects the box on it, from the screen and in the mirror") {
+    const ReflectFrames r = draw_reflections({{SL_REFLECTIONS_OFF, 3},
+                                              {SL_REFLECTIONS_SCREEN, 1},
+                                              {SL_REFLECTIONS_SCREEN, 1},
+                                              {SL_REFLECTIONS_OFF, 2},
+                                              {SL_REFLECTIONS_PLANAR, 3}});
+    REQUIRE_EQ(r.pixels.size(), size_t{5});
+    const std::vector<uint8_t>& off = r.pixels[0];
+    for (uint64_t hash : r.hashes)
+        CHECK_EQ(hash, r.hashes[0]);
+    // The first present has nothing kept: the picture of reflections off.
+    CHECK(r.pixels[1] == off);
+    CHECK_EQ(r.stats[1].reflect_screen_presents, 0u);
+    // The second reads what the first kept: the box shows in the water before it, and nowhere else changes.
+    uint32_t screen = 0, planar = 0;
+    CHECK(water_brightened(r.pixels[2], off, screen));
+    CHECK_EQ(r.stats[2].reflect_screen_presents, 1u);
+    CHECK_EQ(r.stats[2].reflect_presents, 0u);
+    // Off: the picture of the first, and nothing kept counted.
+    CHECK(r.pixels[3] == off);
+    CHECK_EQ(r.stats[3].reflect_screen_presents, 1u);
+    // Planar: the water is the plane, mirrored.
+    CHECK(water_brightened(r.pixels[4], off, planar));
+    CHECK(r.stats[4].reflect_presents >= 2u);
+    std::printf("  reflections: %u pixels changed from the screen, %u in the mirror\n", screen, planar);
+    CHECK(screen > 20u);
+    CHECK(planar > 20u);
+}
+
 // ---- Smoothed text --------------------------------------------------------------------------------------------------
 
 // The page smoothed text is read from, 8 by 8 texels, drawn over a 64 by 64 target, so that each texel covers 8 by 8

@@ -126,7 +126,9 @@ struct ShaderVariant {
     bool mirrored;
     // A reflective mesh's share of the mirror (reflects_opaque or reflects_blended): its color mixed with the mirror's
     // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (reflections.hpp, ReflectUniforms),
-    // the mirror at texture slot 9 (reflect_texture_slot). 0: none. Never a caster's, a particle's or a mirrored one's.
+    // the mirror at texture slot 9 (reflect_texture_slot); off the mirror's plane, with what its reflected ray meets
+    // in the scene the previous present kept, its color at slot 10 and its w at 11 (kept_color_slot, kept_w_slot).
+    // 0: none. Never a caster's, a particle's or a mirrored one's.
     uint8_t reflects;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
@@ -135,6 +137,8 @@ enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended };
 // The mirror's texture slot, after the shadow maps' 8, read or not.
 constexpr uint32_t reflect_texture_slot = 9;
+// The kept scene's texture slots (17k.3): its color, sampled linearly, and its w, by its texels.
+constexpr uint32_t kept_color_slot = 10, kept_w_slot = 11;
 // The rows of vertex uniform slot 0 a mirrored variant reads.
 constexpr uint32_t mirror_vertex_rows = 5;
 

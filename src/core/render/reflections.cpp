@@ -297,40 +297,71 @@ bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, f
     return true;
 }
 
-void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_mat44& projection, uint32_t width,
-                      uint32_t height, float strength, ReflectUniforms& out) {
-    if (!plane || width == 0 || height == 0 || !clip_eye_rows(projection, out.eye)) {
-        std::memset(&out, 0, sizeof out);
-        return;
-    }
-    // The plane in eye space: a point p = W e of the world from the eye W = [Rw | tw] has n · p + d =
-    // (Rwᵀ n) · e + (n · tw + d).
-    double full[4][4] = {}, inverse[4][4];
+void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&out)[4][4]) {
+    for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 4; ++k) {
+            double sum = k == 3 ? static_cast<double>(projection.m[r][3]) : 0.0;
+            for (int j = 0; j < 3; ++j)
+                sum += static_cast<double>(projection.m[r][j]) * view.m[j][k];
+            out[r][k] = sum;
+        }
+}
+
+void reflect_uniforms(const ReflectPlane* plane, const ScreenHistory* history, const sl_mat34& view,
+                      const sl_mat44& projection, uint32_t width, uint32_t height, float strength,
+                      ReflectUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    const bool kept = history && history->kept;
+    // The world from the eye, W = [Rw | tw], the view inverted.
+    double full[4][4] = {}, world[4][4];
     for (int r = 0; r < 3; ++r)
         for (int k = 0; k < 4; ++k)
             full[r][k] = view.m[r][k];
     full[3][3] = 1.0;
-    if (!invert4(full, inverse)) {
+    if ((!plane && !kept) || width == 0 || height == 0 || !clip_eye_rows(projection, out.eye) ||
+        !invert4(full, world)) {
         std::memset(&out, 0, sizeof out);
         return;
     }
-    double n[3], d = plane->d;
-    for (int k = 0; k < 3; ++k) {
-        n[k] = inverse[0][k] * plane->normal[0] + inverse[1][k] * plane->normal[1] + inverse[2][k] * plane->normal[2];
-        d += plane->normal[k] * inverse[k][3];
+    out.plane[3] = no_plane_d;
+    if (plane) {
+        // The plane in eye space: a point p = W e of the world has n · p + d = (Rwᵀ n) · e + (n · tw + d).
+        double n[3], d = plane->d;
+        for (int k = 0; k < 3; ++k) {
+            n[k] = world[0][k] * plane->normal[0] + world[1][k] * plane->normal[1] + world[2][k] * plane->normal[2];
+            d += plane->normal[k] * world[k][3];
+        }
+        const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (length > 0.0 && std::isfinite(length) && std::isfinite(d)) {
+            for (int k = 0; k < 3; ++k)
+                out.plane[k] = static_cast<float>(n[k] / length);
+            out.plane[3] = static_cast<float>(d / length);
+            out.mirror[3] = plane->f0;
+        }
     }
-    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    if (!(length > 0.0) || !std::isfinite(length)) {
-        std::memset(&out, 0, sizeof out);
-        return;
-    }
-    for (int k = 0; k < 3; ++k)
-        out.plane[k] = static_cast<float>(n[k] / length);
-    out.plane[3] = static_cast<float>(d / length);
     out.mirror[0] = 1.0f / static_cast<float>(width);
     out.mirror[1] = 1.0f / static_cast<float>(height);
     out.mirror[2] = strength;
-    out.mirror[3] = plane->f0;
+    if (!kept)
+        return;
+    // The kept clip of a point in this view's eye space: C W e, its rows of x, y and w.
+    static constexpr int rows[3] = {0, 1, 3};
+    float march[3][4];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k) {
+            double sum = 0.0;
+            for (int j = 0; j < 4; ++j)
+                sum += history->clip_from_world[rows[r]][j] * world[j][k];
+            if (!std::isfinite(sum))
+                return; // no march
+            march[r][k] = static_cast<float>(sum);
+        }
+    std::memcpy(out.march, march, sizeof march);
+    std::memcpy(out.screen, history->screen, sizeof out.screen);
+    std::memcpy(out.limit, history->limit, sizeof out.limit);
+    out.trace[0] = march_steps;
+    out.trace[1] = march_length;
+    out.trace[2] = march_thickness;
 }
 
 } // namespace sonar::render

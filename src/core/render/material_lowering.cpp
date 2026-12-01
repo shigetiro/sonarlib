@@ -1231,7 +1231,12 @@ static_assert(reflect_texture_slot == shadow_texture_slot + 1);
 constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUniforms, eye) / 16,
                    reflect_plane_row = shadow_uniform_rows + offsetof(ReflectUniforms, plane) / 16,
                    reflect_mirror_row = shadow_uniform_rows + offsetof(ReflectUniforms, mirror) / 16,
+                   reflect_march_row = shadow_uniform_rows + offsetof(ReflectUniforms, march) / 16,
+                   reflect_screen_row = shadow_uniform_rows + offsetof(ReflectUniforms, screen) / 16,
+                   reflect_limit_row = shadow_uniform_rows + offsetof(ReflectUniforms, limit) / 16,
+                   reflect_trace_row = shadow_uniform_rows + offsetof(ReflectUniforms, trace) / 16,
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
+static_assert(kept_color_slot == reflect_texture_slot + 1 && kept_w_slot == kept_color_slot + 1);
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
 // position moved along its unit normal by a texel of that cascade, and the cascade's map read by taps of the Poisson
@@ -1454,6 +1459,9 @@ class FragmentLowering {
     // Its eye position, where it is lit per pixel the lighting's, else its clip x, y and w at location 13 by the eye
     // rows of fragment uniform slot 0 from row `first`.
     F3 eye_from_clip(uint32_t first);
+    // A reflects variant's eye position and its face's unit normal toward the eye, read before anything is discarded.
+    void read_reflection();
+    F3 reflect_eye_{}, reflect_face_{};
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
@@ -1922,6 +1930,9 @@ Value FragmentLowering::fog_density(Value ze, Value fog_c) {
 
 void FragmentLowering::run() {
     read_row();
+    if (variant_.reflects != reflects_none) {
+        read_reflection();
+    }
     const Type i3 = of(i32, 3), i4 = of(i32, 4);
 
     // The indirect lookups: each its texture's alpha, blue and green.
@@ -2192,49 +2203,192 @@ void FragmentLowering::run() {
     finish(g_.construct(out), writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : g_.extract(position(), 2));
 }
 
+void FragmentLowering::read_reflection() {
+    reflect_eye_ = eye_from_clip(reflect_eye_row);
+    // The face's normal from how the eye position changes across pixels, any surface's, lit or not, with normals or
+    // not; turned toward the eye, the origin.
+    std::array<Value, 3> dx{}, dy{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        dx[k] = g_.ddx(reflect_eye_[k]);
+        dy[k] = g_.ddy(reflect_eye_[k]);
+    }
+    F3 n{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const uint32_t a = (k + 1) % 3, b = (k + 2) % 3;
+        n[k] = g_.sub(g_.mul(dx[a], dy[b]), g_.mul(dx[b], dy[a]));
+    }
+    Value toward = g_.mul(n[0], reflect_eye_[0]), length = g_.mul(n[0], n[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        toward = g_.add(toward, g_.mul(n[k], reflect_eye_[k]));
+        length = g_.add(length, g_.mul(n[k], n[k]));
+    }
+    const Value scale = g_.mul(g_.rsqrt(g_.max(length, g_.cf(1e-30f))),
+                               g_.sel(g_.gt(toward, g_.cf(0.0f)), g_.cf(-1.0f), g_.cf(1.0f)));
+    for (uint32_t k = 0; k < 3; ++k) {
+        reflect_face_[k] = g_.mul(n[k], scale);
+    }
+}
+
 Value FragmentLowering::reflected(Value color) {
     const auto row = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
-    const F3 eye = eye_from_clip(reflect_eye_row);
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+    };
+    const F3& eye = reflect_eye_;
     const Value plane = row(reflect_plane_row), mirror = row(reflect_mirror_row);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    Value np = g_.mul(g_.extract(plane, 0), eye[0]), lengths = g_.mul(eye[0], eye[0]);
-    for (uint32_t k = 1; k < 3; ++k) {
-        np = g_.add(np, g_.mul(g_.extract(plane, k), eye[k]));
-        lengths = g_.add(lengths, g_.mul(eye[k], eye[k]));
-    }
-    const Value distance = g_.sqrt(lengths);
-    // On the plane: within 1 % of its eye distance. A block of no plane has strength 0.
+    const F3 plane_normal{g_.extract(plane, 0), g_.extract(plane, 1), g_.extract(plane, 2)};
+    const Value np = dot3(plane_normal, eye);
+    const Value distance = g_.sqrt(dot3(eye, eye));
+    const Value inverse_distance = g_.div(one, g_.max(distance, g_.cf(1e-6f)));
+    // On the plane: within 1 % of its eye distance. A block with no plane has one no point is on.
     const Value on = g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
-    // Karis's analytic environment BRDF at roughness 0, of f0 at the angle to the plane's normal.
-    const Value nv = g_.clamp(g_.div(g_.neg(np), g_.max(distance, g_.cf(1e-6f))), zero, one);
+    // Karis's analytic environment BRDF at roughness 0, of f0 at the angle to the normal: the plane's on it, the
+    // face's off it, whose f0 is a dielectric's where it is opaque and water's where it is blended.
+    const Value facing = g_.sel(on, g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
+    const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
+    const Value f0 = g_.sel(on, g_.extract(mirror, 3),
+                            g_.cf(variant_.reflects == reflects_blended ? reflect_f0 : polished_f0));
     const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
     const Value scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
     const Value bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
-    const Value fresnel = g_.clamp(g_.add(g_.mul(g_.extract(mirror, 3), scale), bias), zero, one);
-    const Value share = g_.sel(on, g_.clamp(g_.mul(fresnel, g_.extract(mirror, 2)), zero, one), zero);
+    const Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
     // The mirror at the pixel over the main target's size.
     const Value frag = g_.frag_coord();
     const Value at = g_.construct(
         {g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
-    const Value m = g_.sample_level(reflect_texture_slot, at, zero);
+    const Value mirrored = g_.sample_level(reflect_texture_slot, at, zero);
+
+    // Off the plane, the reflected ray through the kept scene (pso-rewritten's SceneReflections.hlsli): from the
+    // fragment lifted off its face, its kept clip c0 + t dc for t along it, linear in t.
+    const Value march_x = row(reflect_march_row), march_y = row(reflect_march_row + 1),
+                march_w = row(reflect_march_row + 2);
+    const Value screen = row(reflect_screen_row), limit = row(reflect_limit_row), trace = row(reflect_trace_row);
+    F3 view_dir{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        view_dir[k] = g_.mul(eye[k], inverse_distance);
+    }
+    const Value twice = g_.mul(g_.cf(2.0f), dot3(view_dir, reflect_face_));
+    F3 ray{}, start{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        ray[k] = g_.sub(view_dir[k], g_.mul(twice, reflect_face_[k]));
+        start[k] = g_.add(eye[k], g_.mul(reflect_face_[k], g_.mul(distance, g_.cf(0.004f))));
+    }
+    const auto kept = [&](Value r, const F3& p, bool point) {
+        Value sum = g_.mul(g_.extract(r, 0), p[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            sum = g_.add(sum, g_.mul(g_.extract(r, k), p[k]));
+        }
+        return point ? g_.add(sum, g_.extract(r, 3)) : sum;
+    };
+    const Value x0 = kept(march_x, start, true), y0 = kept(march_y, start, true), w0 = kept(march_w, start, true);
+    const Value dx = kept(march_x, ray, false), dy = kept(march_y, ray, false), dw = kept(march_w, ray, false);
+    // Its length: its share of the eye distance, and where it heads toward the kept eye, short of three quarters of
+    // the way there.
+    const Value steps = g_.extract(trace, 0);
+    const Value toward = g_.div(g_.mul(g_.cf(0.75f), w0), g_.max(g_.neg(dw), g_.cf(1e-6f)));
+    const Value length =
+        g_.sel(g_.lt(dw, zero), g_.min(g_.mul(g_.extract(trace, 1), distance), toward),
+               g_.mul(g_.extract(trace, 1), distance));
+    const Value step = g_.div(length, g_.max(steps, one));
+    // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
+    const auto fraction = [this](Value v) { return g_.sub(v, g_.round_even(g_.sub(v, g_.cf(0.5f)))); };
+    const Value noise = fraction(g_.mul(
+        g_.cf(52.9829189f), fraction(g_.add(g_.mul(g_.extract(frag, 0), g_.cf(0.06711056f)),
+                                            g_.mul(g_.extract(frag, 1), g_.cf(0.00583715f))))));
+    // A point at t: its place in the kept textures, whether that lies in their drawn part in front of the kept eye,
+    // and how far behind the kept scene there it is, in w.
+    struct Probe {
+        Value at, inside, behind, scene;
+    };
+    const auto probe = [&](Value t) {
+        const Value w = g_.add(w0, g_.mul(dw, t));
+        const Value safe = g_.max(w, g_.cf(1e-6f));
+        const Value u = g_.add(g_.mul(g_.div(g_.add(x0, g_.mul(dx, t)), safe), g_.extract(screen, 0)),
+                               g_.extract(screen, 1));
+        const Value v = g_.add(g_.mul(g_.div(g_.add(y0, g_.mul(dy, t)), safe), g_.extract(screen, 2)),
+                               g_.extract(screen, 3));
+        const Value inside =
+            g_.land(g_.land(g_.gt(w, g_.cf(1e-6f)), g_.land(g_.ge(u, g_.extract(limit, 0)), g_.le(u, g_.extract(limit, 2)))),
+                    g_.land(g_.ge(v, g_.extract(limit, 1)), g_.le(v, g_.extract(limit, 3))));
+        const Value place = g_.construct({u, v});
+        const Value scene = g_.extract(g_.sample_level(kept_w_slot, place, zero), 0);
+        return Probe{place, g_.land(inside, g_.gt(scene, zero)), g_.sub(w, scene), scene};
+    };
+    // The march: the first step that lands behind the kept scene by less than its thickness. On the plane, where the
+    // mirror is read, none.
+    const Value count = g_.sel(on, g_.cu(0), g_.to(steps, u32));
+    const Value i = g_.loop_begin(count);
+    const Value found = g_.loop_carry(zero);
+    const Value hit = g_.loop_carry(zero);
+    const Value before = g_.loop_carry(zero);
+    const Value last = g_.loop_carry(zero);
+    {
+        const Value t = g_.mul(g_.add(g_.to(i, f32), noise), step);
+        const Probe p = probe(t);
+        const Value thickness = g_.max(g_.mul(g_.extract(trace, 2), p.scene), g_.abs(g_.mul(dw, step)));
+        const Value lands = g_.land(p.inside, g_.land(g_.gt(p.behind, zero), g_.lt(p.behind, thickness)));
+        const Value first = g_.land(lands, g_.eq(found, zero));
+        g_.loop_next(found, g_.sel(lands, one, found));
+        g_.loop_next(hit, g_.sel(first, t, hit));
+        g_.loop_next(before, g_.sel(first, last, before));
+        g_.loop_next(last, t);
+    }
+    g_.loop_end();
+    // Then 4 halvings between the step before and the step that landed.
+    const Value h = g_.loop_begin(g_.sel(g_.gt(found, zero), g_.cu(4), g_.cu(0)));
+    const Value low = g_.loop_carry(before);
+    const Value high = g_.loop_carry(hit);
+    {
+        (void)h;
+        const Value middle = g_.mul(g_.add(low, high), g_.cf(0.5f));
+        const Probe p = probe(middle);
+        const Value past = g_.land(p.inside, g_.gt(p.behind, zero));
+        g_.loop_next(low, g_.sel(past, low, middle));
+        g_.loop_next(high, g_.sel(past, middle, high));
+    }
+    g_.loop_end();
+    const Probe landed = probe(high);
+    const Value seen = g_.sample_level(kept_color_slot, landed.at, zero);
+    // Faded where the ray nears the kept part's edges or the end of its length.
+    const Value ndc_x = g_.div(g_.sub(g_.extract(landed.at, 0), g_.extract(screen, 1)), g_.extract(screen, 0));
+    const Value ndc_y = g_.div(g_.sub(g_.extract(landed.at, 1), g_.extract(screen, 3)), g_.extract(screen, 2));
+    const Value edge = g_.clamp(
+        g_.mul(g_.min(g_.sub(one, g_.abs(ndc_x)), g_.sub(one, g_.abs(ndc_y))), g_.cf(12.0f)), zero, one);
+    const Value along = g_.clamp(g_.div(g_.sub(g_.div(high, g_.max(length, g_.cf(1e-6f))), g_.cf(0.7f)), g_.cf(0.3f)),
+                                 zero, one);
+    const Value end = g_.sub(one, g_.mul(g_.mul(along, along), g_.sub(g_.cf(3.0f), g_.mul(g_.cf(2.0f), along))));
+    const Value screen_share = g_.sel(g_.land(g_.gt(found, zero), landed.inside), g_.mul(edge, end), zero);
+
+    const Value share =
+        g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), g_.sel(on, one, screen_share)), zero, one);
+    std::array<Value, 3> m{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        m[k] = g_.sel(on, g_.extract(mirrored, k), g_.extract(seen, k));
+    }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
     if (variant_.reflects == reflects_blended) {
-        // What the layer lets through dimmed by the share the mirror takes: alpha 1 - (1 - a)(1 - F), and its color
+        // What the layer lets through dimmed by the share the reflection takes: alpha 1 - (1 - a)(1 - F), and its color
         // what the blend over it gives back c a (1 - F) + m F.
         const Value a = g_.extract(color, 3);
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
-        const Value kept = g_.mul(a, keep);
+        const Value kept_share = g_.mul(a, keep);
         for (uint32_t k = 0; k < 3; ++k) {
-            out[k] = g_.mul(g_.add(g_.mul(g_.extract(color, k), kept), g_.mul(g_.extract(m, k), share)), inverse);
+            out[k] = g_.mul(g_.add(g_.mul(g_.extract(color, k), kept_share), g_.mul(m[k], share)), inverse);
         }
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
-            out[k] = g_.add(g_.mul(g_.extract(color, k), keep), g_.mul(g_.extract(m, k), share));
+            out[k] = g_.add(g_.mul(g_.extract(color, k), keep), g_.mul(m[k], share));
         }
         out[3] = g_.extract(color, 3);
+    }
+    // Where nothing is reflected, the color as it was, bit for bit: 1 - (1 - a) is not always a.
+    const Value reflects = g_.gt(share, zero);
+    for (uint32_t k = 0; k < 4; ++k) {
+        out[k] = g_.sel(reflects, out[k], g_.extract(color, k));
     }
     return g_.construct(out);
 }
@@ -2340,6 +2494,9 @@ Value FragmentLowering::float_fog(Value color) {
 void FragmentLowering::run_floats() {
     floats_ = true;
     read_row();
+    if (variant_.reflects != reflects_none) {
+        read_reflection();
+    }
     const Type f4 = of(f32, 4);
     const auto saturate = [this](Value v) { return g_.clamp(v, g_.cf(0.0f), g_.cf(1.0f)); };
 

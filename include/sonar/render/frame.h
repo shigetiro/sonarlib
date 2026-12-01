@@ -282,7 +282,10 @@ typedef enum sl_draw_class {
     material that lights a channel, with SL_DRAW_LIT, on the key light's share of its lighting; in one that lights
     none, a prelit one, on its color (sl_render_set_shadows, dev/render.h). */
 #define SL_DRAW_RECEIVES_SHADOWS 0x8u
-/** A flat, level water draw. Found by core, as SL_DRAW_STATIC is. No sink reads it. */
+/** A draw that reflects: flat, level water, or a polished floor (a flat, level, opaque world draw whose material is
+    environment-mapped or whose paint is smooth). Found by core, as SL_DRAW_STATIC is; a rule file's
+    +reflective or -reflective sets it. With reflections on (sonar.video.reflections, window.h), the GPU sink blends
+    Fresnel's share of what such a draw reflects into it. */
 #define SL_DRAW_REFLECTIVE 0x10u
 /** The draw may be drawn in any order among the order-independent draws recorded next to it in its view, with no other
     draw of the view between them; draws without it keep their place. Sinks draw such a run's draws that differ only in

@@ -674,6 +674,7 @@ sl_view_ids_destroy
 sl_view_ids_next
 sl_view_snap
 sl_view_spans_width
+sl_view_tie_to_rect
 sl_vi_flush
 sl_vi_get_pan
 sl_vi_init

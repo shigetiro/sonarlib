@@ -201,6 +201,19 @@ SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width
 SL_API sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_t frame_width,
                                    uint32_t frame_height);
 
+/** Ties a view to a rectangle of the game's 2D laid out in a logical frame frame_width by frame_height pixels, x and y
+    its top left corner: the rule a kit marks a view by that the game draws inside a HUD window or gauge through a
+    camera of its own, a radar's map, an area map or a portrait. The view takes SL_VIEW_2D and the rectangle's anchor
+    (sl_anchor_of_rect), so its viewport and scissor are placed on the display as the 2D drawn in that rectangle is:
+    against the same edge or corner, at the same UI scale about it (sonar.video.ui_scale, window.h). Its camera,
+    viewport and scissor are left as given, so what it draws scales with them and keeps its shape, and its other flags
+    are kept. As any view of the game's 2D, its draws are the HUD's (SL_DRAW_CLASS_HUD), and the effects and the added
+    lights take it for no view of the scene. SL_ERROR_INVALID_ARGUMENT for a NULL view, or one whose struct_size is
+    not this library's, which it leaves as it was. It reads and writes only its arguments. Any thread, with or without
+    the render module. */
+SL_API sl_result sl_view_tie_to_rect(sl_view_desc* view, float x, float y, float width, float height,
+                                     uint32_t frame_width, uint32_t frame_height);
+
 /** The ids of a frame's views by their kind: the ids a recorder gives its views so that each pairs with the last
     frame's view of the same kind, and a view the game adds or drops moves no view of another kind to its place.
     A view's kind is its tag, its target, whether its projection is orthographic (its last row's first three columns

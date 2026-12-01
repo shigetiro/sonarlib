@@ -640,6 +640,15 @@ sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_
     return static_cast<sl_anchor>(column | row);
 }
 
+sl_result sl_view_tie_to_rect(sl_view_desc* view, float x, float y, float width, float height, uint32_t frame_width,
+                              uint32_t frame_height) {
+    if (!view || !SL_SIZED_CHECK(sl_view_desc, view))
+        return SL_ERROR_INVALID_ARGUMENT;
+    view->flags |= SL_VIEW_2D;
+    view->anchor = sl_anchor_of_rect(x, y, width, height, frame_width, frame_height);
+    return SL_OK;
+}
+
 sl_result sl_render_get_samples(uint32_t* samples) {
     Use r;
     return r ? r->samples(samples) : SL_ERROR_NOT_INITIALIZED;

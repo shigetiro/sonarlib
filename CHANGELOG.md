@@ -419,6 +419,9 @@ change is listed with what callers have to do.
 - `sl_anchor_of_rect` in `sonar/render/frame.h`: the anchor nearest a rectangle in a logical frame, by the thirds of
   the frame its center is in, for a kit that marks a HUD window by where the game placed it on the console's frame: a
   corner's window against the display's corner, a middle one centered.
+- `sl_view_tie_to_rect` in `sonar/render/frame.h`: ties a view to a rectangle of the game's 2D, by `SL_VIEW_2D` and
+  the rectangle's anchor (`sl_anchor_of_rect`), so a 3D view a game draws inside a HUD window, a radar's map or a
+  portrait, keeps to the window's edge or corner at its UI scale. The view's camera, viewport and scissor stay as given.
 - `flags`, appended to `sl_save_write_desc`, and `SL_SAVE_WRITE_KEEP_BACKUPS`: a write that continues the save the
   last one began replaces the save alone and keeps the backups as they are, so a save made in several writes keeps
   the backups of the saves before it. A copy from a newer build is still kept. A desc of the size before the field is

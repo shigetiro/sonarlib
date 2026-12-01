@@ -6401,6 +6401,37 @@ TEST_CASE("a rectangle's nearest anchor") {
     CHECK_EQ(static_cast<int>(sl_anchor_of_rect(424, 400, 200, 64, 1920, 1080)), left);
 }
 
+TEST_CASE("a view tied to a rectangle of the game's 2D") {
+    // A radar's view: a perspective camera drawn into a corner's square of the console's 640 x 480.
+    sl_view_desc v = perspective_view_desc();
+    v.flags = SL_VIEW_CLEAR_DEPTH;
+    v.anchor = SL_ANCHOR_STRETCH;
+    v.viewport = {224.0f, -112.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    v.scissor = {480, 64, 128, 128};
+    const sl_view_desc before = v;
+    REQUIRE(sl_view_tie_to_rect(&v, 480, 64, 128, 128, 640, 480) == SL_OK);
+    // It takes the 2D's flag and the rectangle's anchor, and keeps its other flags, its camera and its rectangles.
+    CHECK_EQ(v.flags, SL_VIEW_CLEAR_DEPTH | SL_VIEW_2D);
+    CHECK_EQ(static_cast<int>(v.anchor), SL_ANCHOR_RIGHT | SL_ANCHOR_TOP);
+    CHECK(std::memcmp(&v.camera, &before.camera, sizeof v.camera) == 0);
+    CHECK(std::memcmp(&v.viewport, &before.viewport, sizeof v.viewport) == 0);
+    CHECK(std::memcmp(&v.scissor, &before.scissor, sizeof v.scissor) == 0);
+    CHECK_EQ(v.id, before.id);
+    CHECK_EQ(v.target, before.target);
+    // The anchor is the rectangle's, as sl_anchor_of_rect gives it, not the view's: a map across the middle centers.
+    REQUIRE(sl_view_tie_to_rect(&v, 96, 176, 448, 128, 640, 480) == SL_OK);
+    CHECK_EQ(static_cast<int>(v.anchor), SL_ANCHOR_CENTER);
+    REQUIRE(sl_view_tie_to_rect(&v, 32, 288, 448, 128, 640, 480) == SL_OK);
+    CHECK_EQ(static_cast<int>(v.anchor), SL_ANCHOR_CENTER | SL_ANCHOR_BOTTOM);
+    // Nothing to tie, and a desc of another size, which it leaves as it was.
+    CHECK_EQ(sl_view_tie_to_rect(nullptr, 480, 64, 128, 128, 640, 480), SL_ERROR_INVALID_ARGUMENT);
+    sl_view_desc other = before;
+    other.struct_size = 8;
+    CHECK_EQ(sl_view_tie_to_rect(&other, 480, 64, 128, 128, 640, 480), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(other.flags, before.flags);
+    CHECK_EQ(other.anchor, before.anchor);
+}
+
 TEST_CASE("a 2D view's place on the display") {
     // Numbers alone: no render module runs here. A logical 640 x 480, which a 21:9 display shows on 1120 columns.
     namespace render = sonar::render;

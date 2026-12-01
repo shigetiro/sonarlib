@@ -620,6 +620,10 @@ where a middleware gives a view no more than a projection, a viewport and a scis
   thirds of the frame its center is in: `SL_ANCHOR_LEFT` or `SL_ANCHOR_RIGHT` in the side thirds, joined with
   `SL_ANCHOR_TOP` or `SL_ANCHOR_BOTTOM` in the top or bottom third. A kit or port marks a HUD window by it where the
   game places the window by a position on the console's frame, so a status in a corner keeps to the display's corner.
+- `sl_view_tie_to_rect(view, x, y, width, height, frame_width, frame_height)` ties a view to a rectangle of the
+  game's 2D: the view takes `SL_VIEW_2D` and that rectangle's anchor, so a 3D view the game draws inside a HUD window,
+  a radar's map, an area map or a portrait, is placed and scaled with the window around it. Its camera, viewport and
+  scissor stay as given ([The game's 2D and the UI scale](#the-games-2d-and-the-ui-scale)).
 
 A port marks through its kit only the few elements only the game knows, such as a clock that belongs in a corner. The
 JSystem and emu64 kits mark their middleware's 2D themselves ([Kits and formats](kits-and-formats.md)).

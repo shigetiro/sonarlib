@@ -795,6 +795,53 @@ TEST_CASE("kit ninja: missing textures, extra stages, culling and fog") {
     }
 }
 
+TEST_CASE(
+    "kit ninja: GX's swap reads a chunk draw's stage 0 through its tables; a desc of the size before reads none") {
+    // As the Gol Dragon's draw under set_tev_swap_channels(3, 3, 3, 3): alpha in every channel of both colours.
+    Library lib;
+    Draw draw;
+    Built b;
+    const uint32_t textured = textured_model(b.image, 0x01);
+    Compiled c(b.src(), textured, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    Texture rgba;
+    const sl_mat34 matrices[1] = {identity};
+    const uint8_t alpha[4] = {3, 3, 3, 3}, red[4] = {0, 0, 0, 3}, same[4] = {0, 1, 2, 3};
+    const auto desc = [&](uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]) {
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices, &rgba.entry, 1);
+        d.swapped = swapped;
+        std::memcpy(d.ras_swap, ras, sizeof d.ras_swap);
+        std::memcpy(d.texture_swap, texture, sizeof d.texture_swap);
+        return d;
+    };
+    {
+        Frame f(draw.get(), c.model, desc(1, alpha, red));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_combiner_desc& x = f.draw(0).combiner;
+        CHECK_EQ(x.stages[0].color.b, SL_CC_TEXC); // still MODULATE
+        CHECK_EQ(x.stages[0].color.c, SL_CC_RASC);
+        const uint8_t ras = x.stages[0].ras_swap, tex = x.stages[0].tex_swap;
+        REQUIRE(ras < 4);
+        REQUIRE(tex < 4);
+        CHECK(std::memcmp(x.swap[ras], alpha, sizeof alpha) == 0);
+        CHECK(std::memcmp(x.swap[tex], red, sizeof red) == 0);
+    }
+    // Unswapped, swapped through the identity, a desc of the size before the fields: each channel as itself.
+    sl_ninja_chunk_desc old = desc(1, alpha, red);
+    old.struct_size = static_cast<uint32_t>(offsetof(sl_ninja_chunk_desc, swapped));
+    const sl_ninja_chunk_desc plain[] = {desc(0, alpha, red), desc(1, same, same), old};
+    for (const sl_ninja_chunk_desc& d : plain) {
+        Frame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_combiner_desc& x = f.draw(0).combiner;
+        CHECK_EQ(x.stages[0].ras_swap, 0u);
+        CHECK_EQ(x.stages[0].tex_swap, 0u);
+        CHECK(std::memcmp(x.swap[0], same, sizeof same) == 0);
+    }
+}
+
 // A texture chunk of the console's layout: type 8 with its wrap bits, and the texture's index.
 void texture_chunk(Image& im, uint32_t bits, uint32_t texture) {
     im.u16(0x08 | bits);
@@ -1096,6 +1143,9 @@ TEST_CASE("kit ninja: the draw refuses bad arguments and a model with no core mo
         [](sl_ninja_chunk_desc& d) { d.motion_frames = -1.0f; },
         [](sl_ninja_chunk_desc& d) { d.motion_frames = std::numeric_limits<float>::infinity(); },
         [](sl_ninja_chunk_desc& d) { d.motion_frame = std::numeric_limits<float>::quiet_NaN(); },
+        [](sl_ninja_chunk_desc& d) { d.swapped = 2; },
+        [](sl_ninja_chunk_desc& d) { d.swapped = 1, d.ras_swap[1] = 4; },
+        [](sl_ninja_chunk_desc& d) { d.swapped = 1, d.texture_swap[3] = 4; },
     };
     for (const Change change : changes) {
         sl_ninja_chunk_desc d = good;

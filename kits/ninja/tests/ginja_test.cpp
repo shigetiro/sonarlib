@@ -421,6 +421,51 @@ TEST_CASE("kit ninja: a Ginja tree draws each node's model through its matrix, t
     CHECK_EQ(f.out.sections, 2u);
 }
 
+TEST_CASE(
+    "kit ninja: GX's swap reads a Ginja record's stage 0 through its tables; a desc of the size before reads none") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const List tri = textured_triangle(im);
+    const uint32_t model = ginja_model(im, {{textured(im, texture0, modulate), tri}}, {});
+    Compiled c(b.src(), model, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    Texture rgba;
+    const uint8_t alpha[4] = {3, 3, 3, 3}, red[4] = {0, 0, 0, 3}, same[4] = {0, 1, 2, 3};
+    const auto desc = [&](uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, &rgba.entry, 1);
+        d.swapped = swapped;
+        std::memcpy(d.ras_swap, ras, sizeof d.ras_swap);
+        std::memcpy(d.texture_swap, texture, sizeof d.texture_swap);
+        return d;
+    };
+    {
+        GinjaFrame f(draw.get(), c.model, desc(1, red, alpha));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_combiner_desc& x = f.draw(0).combiner;
+        CHECK_EQ(x.stages[0].color.b, SL_CC_TEXC);
+        const uint8_t ras = x.stages[0].ras_swap, tex = x.stages[0].tex_swap;
+        REQUIRE(ras < 4);
+        REQUIRE(tex < 4);
+        CHECK(std::memcmp(x.swap[ras], red, sizeof red) == 0);
+        CHECK(std::memcmp(x.swap[tex], alpha, sizeof alpha) == 0);
+    }
+    sl_ninja_ginja_desc old = desc(1, red, alpha);
+    old.struct_size = static_cast<uint32_t>(offsetof(sl_ninja_ginja_desc, swapped));
+    const sl_ninja_ginja_desc plain[] = {desc(0, red, alpha), desc(1, same, same), old};
+    for (const sl_ninja_ginja_desc& d : plain) {
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        const sl_combiner_desc& x = f.draw(0).combiner;
+        CHECK_EQ(x.stages[0].ras_swap, 0u);
+        CHECK_EQ(x.stages[0].tex_swap, 0u);
+    }
+}
+
 TEST_CASE("kit ninja: Ginja's list masks draw the primary records, then the secondary records the mode leaves them") {
     Library lib;
     Draw draw;
@@ -1641,6 +1686,9 @@ TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a 
         [](sl_ninja_ginja_desc& d) { d.motion_frames = -1.0f; },
         [](sl_ninja_ginja_desc& d) { d.motion_frames = std::numeric_limits<float>::infinity(); },
         [](sl_ninja_ginja_desc& d) { d.motion_frame = std::numeric_limits<float>::quiet_NaN(); },
+        [](sl_ninja_ginja_desc& d) { d.swapped = 2; },
+        [](sl_ninja_ginja_desc& d) { d.swapped = 1, d.ras_swap[1] = 4; },
+        [](sl_ninja_ginja_desc& d) { d.swapped = 1, d.texture_swap[3] = 4; },
     };
     for (const Change change : changes) {
         sl_ninja_ginja_desc d = good;

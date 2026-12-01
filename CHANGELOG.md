@@ -484,6 +484,10 @@ change is listed with what callers have to do.
   draw's stage, the rasterized color's and the sample's channel selects (GXSetTevSwapModeTable as GXSetTevSwapMode
   picked them), so a seam draws what a game's swap makes, such as alpha read in every channel. A swapped draw is a
   material of its own. A state of the size before them, or unswapped, draws as before.
+- `swapped`, `ras_swap` and `texture_swap`, appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`: GX's swap
+  tables for a model draw's stage 0, as `sl_ninja_screen_state` gives them, so a game that reads a model's alpha in
+  every channel draws it so. A swapped draw is a material of its own. A desc of the size before them, or unswapped,
+  draws as before.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 

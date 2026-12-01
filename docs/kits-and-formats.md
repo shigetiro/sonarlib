@@ -520,6 +520,13 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   ([Looping motions](time-and-frames.md#looping-motions)). A draw that poses by two motions at once gives none. Zero
   frames, and a desc of the size before the fields, give none; a frame that is not finite, or a negative length, is
   refused. The fields were appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`.
+- **GX's swap on a model.** A chunk or Ginja desc's `swapped`, `ras_swap` and `texture_swap` are GX's swap tables for
+  stage 0 as the game's state picked them when the draw's nodes were drawn, the rasterized color's and the sample's
+  channel selects, as `sl_ninja_screen_state` gives them for the screen's draws: a game that reads alpha in every
+  channel of a model (a swap of 3, 3, 3, 3) draws it so. The draw's first stage reads through them as a combiner's
+  swap tables 1 and 2; the later stages read as before (only stage 0's swap is given). A swapped draw is a material
+  of its own. A desc of the size before the fields, an unswapped one and one whose tables read each channel as itself
+  draw as before; an entry past 3 is refused. The fields were appended to both descs.
 - **The Ginja compile.** `sl_ninja_compile_ginja` reads a tree's Ginja models, or one with `SL_NINJA_COMPILE_MODEL`:
   each a list of vertex arrays and two lists of draw records, a record being a display list and the parameters Ginja
   applies before it. It follows each draw the console runs (both lists, the secondary alone, the shadow pass) once,

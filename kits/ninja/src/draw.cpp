@@ -56,6 +56,36 @@ Path masked_path(Path compiled, int32_t flags, bool has_vc) {
 
 } // namespace
 
+bool valid_swap(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]) {
+    if (swapped > 1)
+        return false;
+    for (int i = 0; swapped && i < 4; ++i)
+        if (ras[i] > 3 || texture[i] > 3)
+            return false;
+    return true;
+}
+
+Swap swap_of(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]) {
+    static constexpr uint8_t identity[4] = {0, 1, 2, 3};
+    Swap s;
+    if (!swapped ||
+        (std::memcmp(ras, identity, sizeof identity) == 0 && std::memcmp(texture, identity, sizeof identity) == 0))
+        return s;
+    s.swapped = 1;
+    std::memcpy(s.ras, ras, sizeof s.ras);
+    std::memcpy(s.texture, texture, sizeof s.texture);
+    return s;
+}
+
+void apply_swap(const Swap& swap, sl_combiner_desc& c) {
+    if (!swap.swapped || c.stage_count == 0)
+        return;
+    std::memcpy(c.swap[1], swap.ras, sizeof swap.ras);
+    std::memcpy(c.swap[2], swap.texture, sizeof swap.texture);
+    c.stages[0].ras_swap = 1;
+    c.stages[0].tex_swap = 2;
+}
+
 // The combiner and material a key draws with: GXInit's state where Ginja sets none.
 void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
     c = sl_combiner_desc{};
@@ -80,6 +110,7 @@ void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
     s.konst_alpha = SL_KCSEL_1;
     static constexpr uint8_t swaps[4][4] = {{0, 1, 2, 3}, {0, 0, 0, 3}, {1, 1, 1, 3}, {2, 2, 2, 3}};
     std::memcpy(c.swap, swaps, sizeof c.swap);
+    apply_swap(k.swap, c);
     c.alpha_test = 1;
     c.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
     c.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
@@ -143,7 +174,7 @@ bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
            (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0 &&
            valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
-           valid_motion(d.motion_frame, d.motion_frames);
+           valid_motion(d.motion_frame, d.motion_frames) && valid_swap(d.swapped, d.ras_swap, d.texture_swap);
 }
 
 } // namespace
@@ -190,6 +221,7 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
                         !((d.flags & SL_NINJA_DRAW_MATERIAL_ADD) && alpha != 0.0f);
     const uint8_t cull = core_cull(d.cull);
     const uint8_t fog = shadow ? static_cast<uint8_t>(SL_FOG_NONE) : d.fog;
+    const Swap swap = swap_of(d.swapped, d.ras_swap, d.texture_swap);
     int32_t prev = 0, dirty = -1;
     bool lit = false, material_vtx = false;
     uint8_t reference = d.start.alpha_reference;
@@ -289,6 +321,7 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
         k.cull = cull;
         k.fog = fog;
         k.fog_range = fog != SL_FOG_NONE ? d.fog_range : 0;
+        k.swap = swap;
 
         if (shadow)
             std::memcpy(st.material, s.bits & strip_material_chunk ? shadow_material : d.start.material, 4);

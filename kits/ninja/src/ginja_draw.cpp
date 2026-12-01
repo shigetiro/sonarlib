@@ -346,7 +346,7 @@ bool valid_ginja(const sl_ninja_model& model, const sl_ninja_ginja_desc& d) {
            (d.ginja_flags & ~known_ginja_flags) == 0 && valid_start(d.start) &&
            valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
            valid_writes(d.texture_writes, d.texture_write_count, model.nodes.size()) &&
-           valid_motion(d.motion_frame, d.motion_frames);
+           valid_motion(d.motion_frame, d.motion_frames) && valid_swap(d.swapped, d.ras_swap, d.texture_swap);
 }
 
 // GX's normal matrix for an eye-space matrix m, as a motion walk loads it, in world space: the view's inverse
@@ -416,12 +416,7 @@ void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
     }
     static constexpr uint8_t swaps[4][4] = {{0, 1, 2, 3}, {0, 0, 0, 3}, {1, 1, 1, 3}, {2, 2, 2, 3}};
     std::memcpy(c.swap, swaps, sizeof c.swap);
-    if (k.swapped && k.stage_count) { // stage 0's swaps, in tables 1 and 2 in place of GXInit's
-        std::memcpy(c.swap[1], k.ras_swap, sizeof k.ras_swap);
-        std::memcpy(c.swap[2], k.texture_swap, sizeof k.texture_swap);
-        c.stages[0].ras_swap = 1;
-        c.stages[0].tex_swap = 2;
-    }
+    apply_swap(k.swap, c);
     c.alpha_test = k.alpha_test;
     std::memcpy(c.alpha_comp, k.alpha_comp, sizeof c.alpha_comp);
     std::memcpy(c.alpha_ref, k.alpha_ref, sizeof c.alpha_ref);
@@ -525,6 +520,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     Cache last = cache_of(nullptr, d, written, shadow);
     const uint8_t cull = core_cull(d.cull);
     const uint8_t fog = shadow ? static_cast<uint8_t>(SL_FOG_NONE) : d.fog;
+    const Swap swap = swap_of(d.swapped, d.ras_swap, d.texture_swap);
     const uint32_t both = d.lists == known_lists ? pass_both : 0;
     bool any_drawn = false;
     for (uint32_t vi = 0; vi < visit_count; ++vi) {
@@ -681,6 +677,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         k.fog = fog;
         k.fog_range = fog != SL_FOG_NONE ? d.fog_range : 0;
         k.cull = cull;
+        k.swap = swap;
         vd.lights = k.lights != 0 || emboss;
 
         sl_combiner_params& p = vd.params;

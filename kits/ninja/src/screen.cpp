@@ -55,10 +55,8 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 && s.swapped <= 1 &&
-           (!s.swapped ||
-            (s.ras_swap[0] <= 3 && s.ras_swap[1] <= 3 && s.ras_swap[2] <= 3 && s.ras_swap[3] <= 3 &&
-             s.texture_swap[0] <= 3 && s.texture_swap[1] <= 3 && s.texture_swap[2] <= 3 && s.texture_swap[3] <= 3));
+           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 &&
+           sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap);
 }
 
 // The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
@@ -336,11 +334,7 @@ sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool
     k.channel_count = 1;
     k.ambient_source = SL_CHANNEL_FROM_REGISTER;
     k.material_source = SL_CHANNEL_FROM_VERTEX;
-    if (s.swapped) {
-        k.swapped = 1;
-        std::memcpy(k.ras_swap, s.ras_swap, sizeof k.ras_swap);
-        std::memcpy(k.texture_swap, s.texture_swap, sizeof k.texture_swap);
-    }
+    k.swap = sonar::ninja::swap_of(s.swapped, s.ras_swap, s.texture_swap);
 
     Gx gx;
     gx.blend(s.blend_mode, s.blend_source, s.blend_destination, s.logic_op);

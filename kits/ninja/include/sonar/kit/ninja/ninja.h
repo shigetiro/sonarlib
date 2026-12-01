@@ -743,6 +743,13 @@ typedef struct sl_ninja_chunk_desc {
         motion_frames 0: no motion, as a desc of the size before these fields. */
     float motion_frame;
     float motion_frames; /**< 0, or finite and above 0; motion_frame finite */
+    /** GX's swaps for stage 0, as GXSetTevSwapMode picked them of GXSetTevSwapModeTable's tables: swapped 1 reads the
+        rasterized colour through ras_swap and the texture's sample through texture_swap, each the channel red, green,
+        blue and alpha read, 0 red to 3 alpha, as sl_ninja_screen_state's. A swapped draw is a material of its own.
+        swapped 0, or a desc of the size before these fields: each channel as itself, the tables not read. */
+    uint8_t swapped;
+    uint8_t ras_swap[4];     /**< with swapped, each 0 to 3 */
+    uint8_t texture_swap[4]; /**< with swapped, each 0 to 3 */
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -982,6 +989,11 @@ typedef struct sl_ninja_ginja_desc {
         transform takes it as its phase. motion_frames 0: no motion, as a desc of the size before these fields. */
     float motion_frame;
     float motion_frames; /**< 0, or finite and above 0; motion_frame finite */
+    /** Stage 0's swaps, as sl_ninja_chunk_desc.swapped gives them: the record's first stage reads through them.
+        swapped 0, or a desc of the size before these fields: no swap. */
+    uint8_t swapped;
+    uint8_t ras_swap[4];     /**< with swapped, each 0 to 3 */
+    uint8_t texture_swap[4]; /**< with swapped, each 0 to 3 */
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */

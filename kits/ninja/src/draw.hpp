@@ -16,6 +16,24 @@
 
 namespace sonar::ninja {
 
+// Stage 0's swaps (GXSetTevSwapMode of GXSetTevSwapModeTable's tables): swapped, it reads the rasterized colour through
+// ras and its texture's sample through texture, each the channel red, green, blue and alpha read, 0 red to 3 alpha;
+// unswapped, each channel as itself, and the tables are zero.
+struct Swap {
+    uint8_t swapped = 0;
+    uint8_t ras[4] = {};
+    uint8_t texture[4] = {};
+    bool operator==(const Swap&) const = default;
+};
+static_assert(sizeof(Swap) == 9);
+
+// A desc's swap fields: swapped 0 or 1, and swapped, each channel 0 to 3.
+bool valid_swap(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]);
+// The swap of a desc's valid fields, Swap{} where unswapped or where both tables are the identity.
+Swap swap_of(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]);
+// A swapped key's stage 0 reads through tables 1 and 2, which take its swaps in place of GXInit's; c has its stages.
+void apply_swap(const Swap& swap, sl_combiner_desc& c);
+
 // What a chunk section draws with: the material's key.
 struct Key {
     uint8_t textured = 0;     // MODULATE with texture 0, not PASSCLR
@@ -31,10 +49,10 @@ struct Key {
     uint8_t cull = 0;         // sl_cull
     uint8_t fog = 0;          // sl_fog
     uint8_t fog_range = 0;
-    uint8_t reserved[2] = {};
+    Swap swap; // stage 0's
     bool operator==(const Key&) const = default;
 };
-static_assert(sizeof(Key) == 16);
+static_assert(sizeof(Key) == 23);
 
 // What a Ginja record draws with: the material's key, its combiner and material as fields, each 0 where unused.
 struct GinjaKey {
@@ -61,11 +79,7 @@ struct GinjaKey {
     uint8_t fog_range = 0;
     uint8_t cull = 0; // sl_cull
     uint8_t reserved = 0;
-    // 1: stage 0 reads the rasterized colour and its texture's sample through these swaps (GXSetTevSwapMode), each
-    // the channel red, green, blue and alpha read, 0 red to 3 alpha; 0: each channel as itself.
-    uint8_t swapped = 0;
-    uint8_t ras_swap[4] = {};
-    uint8_t texture_swap[4] = {};
+    Swap swap; // stage 0's
     bool operator==(const GinjaKey&) const = default;
 };
 static_assert(sizeof(GinjaKey) == 141);

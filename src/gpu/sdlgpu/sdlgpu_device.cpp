@@ -101,6 +101,7 @@ constexpr SDL_GPUTextureFormat texture_formats[] = {
     SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
     SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT,
     SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
+    SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT,
 };
 static_assert(sizeof(texture_formats) / sizeof(texture_formats[0]) == static_cast<size_t>(Format::count));
 

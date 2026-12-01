@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 // The GPU sink's ambient occlusion's estimator, drawn with fullscreen.vert into the top-left of a half-size texture.
-// Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the half-size w
-// (effects_occlusion_depth.frag), read by its texels.
+// Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the half-size w and the share of
+// each texel's footprint its surface covers (effects_occlusion_depth.frag), read by its texels.
 //
 // Ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) as XeGTAO computes it at its medium quality:
 // 2 slices of the view's hemisphere, turned by an R2 sequence over a 4 x 4 ordered pattern that does not change from
@@ -13,7 +13,10 @@
 // of low-poly ground, where faces meet at shallow angles, are not drawn as lines. And the slices turn evenly about
 // the texel's own ray where XeGTAO turns them evenly across the screen, so open ground off the screen's center is not
 // darkened or lightened by the angle it is seen at. The visibility, raised to 2.2 times the strength and kept above
-// 0.03, fades out toward the far distance. It writes the occlusion and the texel's w; a texel at the far plane, (1, 0).
+// 0.03, fades out toward the far distance. Each tap's weight is scaled by the share of its texel's footprint the
+// texel's surface covers, and the texel keeps its own share of its darkening: where leaves smaller than a texel lie
+// against the sky, the darkening follows how much of each texel they fill, which changes little as they move, and not
+// whether they touch it. It writes the occlusion and the texel's w; a texel at the far plane, (1, 0).
 //
 // Adapted from XeGTAO (github.com/GameTechDev/XeGTAO, commit a5b1686c), Source/Rendering/Shaders/XeGTAO.hlsli:
 // XeGTAO_MainPass and XeGTAO_FastACos, under MIT:
@@ -53,6 +56,13 @@ static const float power = 2.2;
 
 float w_at(int2 q) { return source_texture.Load(int3(q, 0)).r; }
 
+// A texel's w and the share of its footprint its surface covers; a share of 0, from a w drawn without one
+// (effects_occlusion_w.frag), is taken as all of it.
+float2 texel_at(int2 q) {
+    const float2 s = source_texture.Load(int3(q, 0)).rg;
+    return float2(s.x, s.y > 0.0 ? s.y : 1.0);
+}
+
 // The center, in the target's pixels, of the footprint a half-size texel holds the w of, within the scene's pixels.
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
 
@@ -82,7 +92,8 @@ float biased(float e) { return e >= half_pi ? e : max(e - angle_bias, 0.0) * (ha
 
 float4 estimate(float2 position) {
     const int2 q = int2(position);
-    const float w = w_at(q);
+    const float2 texel = texel_at(q);
+    const float w = texel.x;
     if (w <= 0.0)
         return float4(1.0, 0.0, 0.0, 0.0);
     const float2 pc = pixel_of(q);
@@ -132,13 +143,14 @@ float4 estimate(float2 position) {
             const int2 offset = int2(round(s * omega));
             const int2 t0 = clamp(q + offset, int2(0, 0), half_high);
             const int2 t1 = clamp(q - offset, int2(0, 0), half_high);
-            const float w0 = w_at(t0);
-            const float w1 = w_at(t1);
+            const float2 s0 = texel_at(t0);
+            const float2 s1 = texel_at(t1);
+            const float w0 = s0.x, w1 = s1.x;
             const float3 d0 = view_position(pixel_of(t0), w0) - c;
             const float3 d1 = view_position(pixel_of(t1), w1) - c;
             const float l0 = length(d0), l1 = length(d1);
-            const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) : 0.0;
-            const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) : 0.0;
+            const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) * s0.y : 0.0;
+            const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) * s1.y : 0.0;
             h0c = max(h0c, lerp(low0, dot(d0, view) / max(l0, 1.0e-20), wt0));
             h1c = max(h1c, lerp(low1, dot(d1, view) / max(l1, 1.0e-20), wt1));
         }
@@ -151,7 +163,7 @@ float4 estimate(float2 position) {
         visibility += projected_length * (a0 + a1);
     }
     visibility /= float(slices);
-    float ao = max(0.03, pow(max(visibility, 0.0), power * strength));
+    float ao = 1.0 - (1.0 - max(0.03, pow(max(visibility, 0.0), power * strength))) * texel.y;
     if (far_w > 0.0)
         ao = lerp(ao, 1.0, smoothstep(fade * far_w, far_w, w));
     return float4(ao, min(w * w_unit, 65000.0), 0.0, 0.0);

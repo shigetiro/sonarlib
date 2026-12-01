@@ -7734,6 +7734,66 @@ TEST_CASE("gpu render: a cut-out moved by part of an occlusion texel darkens the
     CHECK_NEAR(box_apart(on[0], on[1], 22, 40, 42, 48), 0, 1);
 }
 
+TEST_CASE("gpu render: leaves filling part of each occlusion texel darken by part as much, and as much moved") {
+    Library lib;
+    // A bar 4 from the eye, rows 10 to 12, in front of leaves 5 from it against the clear background, the wall's top 6
+    // from it below them: at w 5 a pixel is 5/32 across. The leaves fill rows 8 to 15 and columns 20 to 43, or are a
+    // pixel in each 2 by 2, a quarter of each occlusion texel, as at a canopy's edge, and that pixel moved by a column.
+    // The strongest occlusion, at a reach the 64-pixel target shows.
+    sl_effects_tuning tuning{};
+    tuning.occlusion_radius = 0.25f;
+    tuning.occlusion_strength = 4.0f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    const auto leaves = [](bool sparse, int shift) {
+        std::vector<float> v;
+        const auto rect = [&v](float x0, float y0, float x1, float y1, float z) {
+            const float r[] = {x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z};
+            v.insert(v.end(), std::begin(r), std::end(r));
+        };
+        constexpr float s = 5.0f / 32.0f;
+        rect(-1.0f, 2.4f, 1.0f, 2.8f, -4.0f);
+        if (!sparse)
+            rect(-12.0f * s, 16.0f * s, 12.0f * s, 24.0f * s, -5.0f);
+        for (int r = 8; sparse && r < 16; r += 2)
+            for (int c = 20 + shift; c < 44; c += 2) {
+                const float x = static_cast<float>(c - 32), y = static_cast<float>(31 - r);
+                rect((x + 0.25f) * s, (y + 0.25f) * s, (x + 0.75f) * s, (y + 0.75f) * s, -5.0f);
+            }
+        return mesh(v.data(), static_cast<uint32_t>(v.size() / 3));
+    };
+    const sl_mesh at[3] = {leaves(false, 0), leaves(true, 0), leaves(true, 1)};
+    const EffectScene scene;
+    std::vector<uint8_t> off[3], on[3];
+    for (int k = 0; k < 3; ++k) {
+        scene.present(0.3f, false, false, {0}, {0}, at[k]);
+        off[k] = target_pixels();
+    }
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    for (int k = 0; k < 3; ++k) {
+        scene.present(0.3f, false, false, {0}, {0}, at[k]);
+        on[k] = target_pixels();
+    }
+    // The darkening summed over the leaves' pixels in row r from column 24 + shift to 38 + shift.
+    const auto darkening = [&](int k, int shift, int r) {
+        int sum = 0;
+        for (int c = 24 + shift; c < 40; c += 2) {
+            const size_t i = (static_cast<size_t>(r) * size + static_cast<size_t>(c)) * 4;
+            sum += int{off[k][i]} - int{on[k][i]};
+        }
+        return sum;
+    };
+    // Row 14, below the bar: the leaves filling it darken, those filling a quarter of each texel by part of that, where
+    // a texel taking its nearest w darkened them as much; moved by a column, by as much. Row 16, the wall's top below
+    // the leaves: they darken it by part of what filling it does, and as much moved.
+    for (const int r : {14, 16}) {
+        const int filled = darkening(0, 0, r), quarter = darkening(1, 0, r), moved = darkening(2, 1, r);
+        CHECK(filled > 300);
+        CHECK(quarter > 0);
+        CHECK(quarter * 3 < filled);
+        CHECK_NEAR(moved, quarter, filled / 16);
+    }
+}
+
 TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it") {
     Library lib;
     const sl_mesh white = quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);

@@ -169,8 +169,9 @@ class EffectChain {
     gpu::Sampler* linear_ = nullptr; // clamped
     gpu::Sampler* point_ = nullptr;  // clamped
     bool ready_ = false;
-    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the kept scene's w and the
-    // occlusion's into r32_float; the occlusion and its blur into rg16_float; the upsample into r8_unorm.
+    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the kept scene's w into
+    // r32_float; the occlusion's w and the share of each texel its surface covers into rg32_float; the occlusion and
+    // its blur into rg16_float; the upsample into r8_unorm.
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;

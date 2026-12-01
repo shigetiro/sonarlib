@@ -754,6 +754,15 @@ change is listed with what callers have to do.
   bilinearly, the texels whose w is within 1/20 of its own, or all of them where none is. It reads all of the main
   depth once a present where it read one pixel a texel. With it off nothing changes, and the screen reflections' kept
   w is as before ([Bloom and ambient occlusion](docs/rendering.md#bloom-and-ambient-occlusion)).
+- Ambient occlusion still flickered at a canopy's edge, where leaves smaller than one of its texels share it with
+  the sky: the texel took the nearest leaf's w and all of its darkening, or the sky's and none, as they moved. Each
+  texel now also holds the share of its pixels its surface covers, counted in full within the occlusion's reach behind
+  the nearest and less to twice that, and the estimator weighs the texels it samples by their shares and darkens each
+  by its own, so such leaves darken the less the less of a texel they cover, and about as much as they move. The
+  texels an outline crosses, of a near surface against a far one, darken by their share too: a rim a texel wide is
+  lighter than before. The half-size w takes two channels of 32-bit float where it took one, twice the GPU memory:
+  7.4 MB at 1280 x 720 texels. With it off nothing changes
+  ([Bloom and ambient occlusion](docs/rendering.md#bloom-and-ambient-occlusion)).
 - `shader_cross` writes ESSL 310 for a shader that gathers texels, which ESSL 300 cannot, and SPIRV-Cross's GLSL 330
   asks for `GL_ARB_texture_gather` for it. The ambient occlusion's depth pass is the first built-in shader that does;
   a backend that cannot make it has the occlusion read one pixel a texel, as before, and logs a warning.

@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The GPU sink's ambient occlusion's w, drawn with fullscreen.vert into the top-left of a half-size r32_float texture,
-// which the estimator (effects_occlusion.frag) reads at every tap in place of the depth and its projection: each
-// texel the w of the nearest surface in its footprint, the main depth's pixels it covers. Four gathers of 2 x 2
-// pixels about the footprint's center read all of a footprint 4 pixels on a side, the 2 x 2 of one 2 on a side twice
-// over, and 16 spread over a wider one. The texel's w is the mean of those within 1/20 of the nearest; 0 when all
-// are at the far plane. A single pixel's w, as the w of the kept scene is (effects_occlusion_w.frag), flips between
-// a cut-out's leaves and what lies behind them as the cut-out moves by less than a texel, which the darkening showed
-// as texels flickering where nothing moved; the nearest surface holds the texel wherever its leaves lie within it.
+// The GPU sink's ambient occlusion's w, drawn with fullscreen.vert into the top-left of a half-size rg32_float
+// texture, which the estimator (effects_occlusion.frag) reads at every tap in place of the depth and its projection:
+// each texel the w of the nearest surface in its footprint, the main depth's pixels it covers, and the share of the
+// footprint that surface covers. Four gathers of 2 x 2 pixels about the footprint's center read all of a footprint 4
+// pixels on a side, the 2 x 2 of one 2 on a side twice over, and 16 spread over a wider one. The texel's w is the mean
+// of those within 1/20 of the nearest; 0 when all are at the far plane. A single pixel's w, as the w of the kept scene
+// is (effects_occlusion_w.frag), flips between a cut-out's leaves and what lies behind them as the cut-out moves by
+// less than a texel, which the darkening showed as texels flickering where nothing moved; the nearest surface holds
+// the texel wherever its leaves lie within it.
+//
+// Where leaves smaller than a texel lie against the sky or against what is far behind them, as at a canopy's edge,
+// the nearest surface still comes and goes from texels as they move. The share says how much of the footprint is of
+// it: each pixel counts wholly within the estimator's reach behind the nearest, less out to twice that, and not at all
+// at the far plane or past it. The estimator weights each tap's texel by its share and keeps that share of the
+// texel's own darkening, so a texel a leaf barely touches darkens and casts barely at all, and one it fills as before.
 // Fragment uniform buffer 0 holds the occlusion (effects.hlsli); fragment texture 0 is the main depth, or its
 // resolved color.
 #include "effects.hlsli"
@@ -15,6 +22,7 @@ Texture2D<float4> depth_texture : register(t0, space2);
 SamplerState depth_sampler : register(s0, space2);
 
 static const float layer = 0.05; // a share of the nearest w, within which a pixel is of its surface
+static const float radius_multiplier = 1.457; // the estimator's, which its reach is from
 
 // The two pixel corners along one axis that the gathers are centered on, a quarter of the footprint either side of
 // its center c, for a footprint r pixels wide: each gather reads the pixels on either side of its corner. They keep
@@ -47,11 +55,14 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         nearest = w[k] > 0.0 ? min(nearest, w[k]) : nearest;
     if (nearest >= 3.0e38)
         return float4(0.0, 0.0, 0.0, 0.0);
-    float sum = 0.0, count = 0.0;
+    // The estimator's reach at the nearest w, and at least the nearest's layer.
+    const float reach = max(radius_multiplier * radius * nearest / abs(focal.y), nearest * layer);
+    float sum = 0.0, count = 0.0, cover = 0.0;
     [unroll] for (int j = 0; j < 16; ++j) {
         const bool in_layer = w[j] > 0.0 && w[j] <= nearest * (1.0 + layer);
         sum += in_layer ? w[j] : 0.0;
         count += in_layer ? 1.0 : 0.0;
+        cover += w[j] > 0.0 ? saturate(2.0 - (w[j] - nearest) / reach) : 0.0;
     }
-    return float4(sum / count, 0.0, 0.0, 0.0);
+    return float4(sum / count, cover / 16.0, 0.0, 0.0);
 }

@@ -140,7 +140,8 @@ enum class Format : uint8_t {
     d32_float,
     d24_unorm_s8_uint,
     d32_float_s8_uint,
-    bc7_unorm, // last, so the formats before it keep their numbers
+    bc7_unorm, // after the others, so the formats before it keep their numbers
+    rg32_float,
     count
 };
 

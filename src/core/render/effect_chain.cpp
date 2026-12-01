@@ -64,6 +64,7 @@ static_assert(sizeof(CompositeUniforms) == 48);
 constexpr gpu::Format bloom_format = gpu::Format::rgba16_float;
 constexpr gpu::Format half_format = gpu::Format::rg16_float;
 constexpr gpu::Format w_format = gpu::Format::r32_float;
+constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion's w and the share its surface covers
 constexpr gpu::Format full_format = gpu::Format::r8_unorm;
 constexpr uint32_t most_level = 1280; // the first level's longer side, at most
 
@@ -320,9 +321,9 @@ bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
                 (occlusion_depth_ ||
                  (occlusion_depth_ =
                       pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_occlusion_w,
-                               w_format, false))) &&
+                               w_cover_format, false))) &&
                 (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false)));
-    made = made && (w_half_ = create_target(device_, w_format, w, h, "effects occlusion w")) != nullptr;
+    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
     for (gpu::Texture*& t : occlusion_half_)
         made = made && (t = create_target(device_, half_format, w, h, "effects occlusion")) != nullptr;
     made = made && (occlusion_full_ = create_target(device_, full_format, width, height, "effects occlusion full"));
@@ -538,7 +539,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        // The half-size w, which the estimator reads at every tap: each texel's nearest surface.
+        // The half-size w, which the estimator reads at every tap: each texel's nearest surface and the share of the
+        // texel it covers.
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
         if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1, &u, sizeof u}))
             return false;

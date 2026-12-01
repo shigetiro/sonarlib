@@ -804,7 +804,9 @@ library finds each draw's class while something reads them, in this order:
 1. **HUD**, from the hardware's view of the draw: a view flagged `SL_VIEW_2D`, an orthographic projection, or a draw
    anchored left or right in a stretched view.
 2. **A rule file's rule** for the draw's first texture.
-3. **The kit's** `cls`, where it states one.
+3. **The kit's** `cls`, where it states one. A kit's `world` that the game scrolls under a blend that does not add,
+   standing still, is water, as the frame would find it: a kit that draws a map from its format knows the draw is the
+   map's, not that its maker meant water.
 4. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
    surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
 

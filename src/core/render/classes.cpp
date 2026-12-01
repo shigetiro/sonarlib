@@ -1258,6 +1258,15 @@ void Classes::classify(Frame& f, Resources& r) {
             else
                 cls = SL_DRAW_CLASS_WORLD, reason = ClassReason::world;
         }
+        // A kit's world that the game scrolls under a blend that does not add, standing still, is water: a kit that
+        // draws a map from its format knows the draw is the map's, not that its maker meant water, and what the game
+        // does with it each tick says so. A scrolling glow, which adds, stays world.
+        const bool additive = material && (material->blend == SL_BLEND_ADD ||
+                                           (material->blend == SL_BLEND_CUSTOM &&
+                                            material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+                                            material->blend_equation.color_op == SL_BLEND_OP_ADD));
+        if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && blended && !additive && scrolled && !moved)
+            cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
 
         // The flags.
         uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
@@ -1280,10 +1289,6 @@ void Classes::classify(Frame& f, Resources& r) {
         // particles' too; of the world, one that moves, an object's glow (a door's panel, a switch), and a static one
         // its material fogs, the glows a map's maker set in it (a lamp's halo, a panel's light). A static unfogged one
         // is left out: a beam or a shaft seen from afar, which lights nothing near it.
-        const bool additive = material && (material->blend == SL_BLEND_ADD ||
-                                           (material->blend == SL_BLEND_CUSTOM &&
-                                            material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
-                                            material->blend_equation.color_op == SL_BLEND_OP_ADD));
         if (additive && !(flags & SL_DRAW_LIT) &&
             (cls == SL_DRAW_CLASS_EFFECT ||
              (cls == SL_DRAW_CLASS_WORLD &&

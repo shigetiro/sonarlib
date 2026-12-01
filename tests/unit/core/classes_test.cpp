@@ -464,6 +464,7 @@ TEST_CASE("classes come from each source in order") {
     const sl_mesh jointed = make_jointed_cube();
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
     const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material adds = make_material(SL_BLEND_ADD);
     const sl_material ground = make_material(SL_BLEND_ALPHA, no_depth_write);
     const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
     const sl_material mask = make_material(SL_BLEND_ALPHA, no_depth_write | SL_MATERIAL_NO_COLOR_WRITE);
@@ -520,6 +521,8 @@ TEST_CASE("classes come from each source in order") {
         d_scroll_moving,
         d_kit_world,
         d_kit_water,
+        d_kit_scroll,
+        d_kit_glow,
         d_ruled,
         d_by_slot,
         d_second_name,
@@ -563,6 +566,9 @@ TEST_CASE("classes come from each source in order") {
         {d_scroll_moving, SL_DRAW_CLASS_EFFECT, R::moving, 0},
         {d_kit_world, SL_DRAW_CLASS_WORLD, R::kit, f_receives},
         {d_kit_water, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_reflective | f_static},
+        // The kit's world that the game scrolls under a blend that does not add, still: water; one that adds stays.
+        {d_kit_scroll, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static},
+        {d_kit_glow, SL_DRAW_CLASS_WORLD, R::kit, f_receives | f_static},
         {d_ruled, SL_DRAW_CLASS_WATER, R::rule, f_receives | f_reflective},
         {d_by_slot, SL_DRAW_CLASS_SKY, R::rule, f_static},
         {d_second_name, SL_DRAW_CLASS_EFFECT, R::rule, f_lit | f_casts | f_static},
@@ -586,8 +592,10 @@ TEST_CASE("classes come from each source in order") {
         const sl_view flat2d = r.view(world_view(0.0f, SL_VIEW_2D));
         const sl_view ortho = r.view(ortho_view());
         const sl_view wide = r.view(world_view(0.0f, 0, SL_ANCHOR_STRETCH));
-        const sl_xform scroll[2] = {r.place(xid(30), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP),
-                                    r.place(xid(31), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP)};
+        const sl_xform scroll[4] = {r.place(xid(30), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP),
+                                    r.place(xid(31), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP),
+                                    r.place(xid(32), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP),
+                                    r.place(xid(33), 0.1f * walk, 0.0f, 0.0f, SL_XFORM_LERP)};
         const auto still = [&](uint32_t owner) { return r.place(xid(owner), 0.0f); };
         const auto moving = [&](uint32_t owner) { return r.place(xid(owner), walk); };
         sl_xform xf[2] = {};
@@ -676,6 +684,18 @@ TEST_CASE("classes come from each source in order") {
         d = draw_of(flat, opaque, xf, 1);
         d.cls = SL_DRAW_CLASS_WATER;
         r.draw_at(d_kit_water, w, d);
+        xf[0] = still(28);
+        d = draw_of(flat, alpha, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.texture_xforms = &scroll[2];
+        d.texture_xform_count = 1;
+        r.draw_at(d_kit_scroll, w, d);
+        xf[0] = still(29);
+        d = draw_of(flat, adds, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.texture_xforms = &scroll[3];
+        d.texture_xform_count = 1;
+        r.draw_at(d_kit_glow, w, d);
 
         // A rule, over the kit's; by slot; by a texture's later name.
         xf[0] = still(25);
@@ -747,10 +767,10 @@ TEST_CASE("classes come from each source in order") {
     CHECK_EQ(snap.rows[d_world].rule, "");
     CHECK_EQ(snap.rows[d_ruled].view, main_view);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_UNKNOWN], 0u);
-    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WORLD], 11u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WORLD], 12u);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_CHARACTER], 3u);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_SKY], 2u);
-    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WATER], 3u);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_WATER], 4u);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_EFFECT], 5u);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_BLOB_SHADOW], 5u);
     CHECK_EQ(snap.counts[SL_DRAW_CLASS_HUD], 4u);

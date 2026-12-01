@@ -408,6 +408,11 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- A kit's `world` draw that the game scrolls under a blend that does not add, standing still, is classed water, as the
+  frame finds water in a draw no kit classes, where before the kit's class stood. A kit that draws a map from its
+  format, as the Ninja kit does, so has its map's water receive shadows as water and marked reflective when flat and
+  level. A rule file's class still comes first.
+
 - Shadows fall on a prelit world. A world, character or water draw whose material lights no channel, with its shade
   in its colors, now receives the key light's shadow: its color is darkened where the maps shadow it and its surface
   faces the light, by half by default (`sl_effects_tuning.shadow_prelit`). Before, only draws in a material that

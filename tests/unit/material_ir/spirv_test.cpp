@@ -744,6 +744,11 @@ void check_entry(const Program& program, const Module& m) {
     CHECK_EQ(m.has_mode(spec::DepthReplacing), depth);
     // Shader, and with a ray scene RayQueryKHR and its extension.
     CHECK_EQ(m.count(spec::Capability), size_t{program.ray_scenes() > 0 ? 2u : 1u});
+    bool ray_capability = false;
+    for (const Inst& in : m.insts) {
+        ray_capability = ray_capability || (in.opcode == spec::Capability && in[1] == spec::RayQueryCapability);
+    }
+    CHECK_EQ(ray_capability, program.ray_scenes() > 0);
     CHECK_EQ(m.count(spec::Extension), size_t{program.ray_scenes() > 0 ? 1u : 0u});
     CHECK_EQ(m.count(spec::Return), size_t{1});
 }

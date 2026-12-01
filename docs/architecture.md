@@ -195,7 +195,7 @@ floating-point contraction off on every compiler, so simulation code gives the s
 | Module | What it does |
 |---|---|
 | `SonarTargets.cmake` | `sl_target_defaults`, `sl_add_test` with the test tiers, and `sl_finalize_tests` for `check-tests` |
-| `SonarSdl3.cmake` | SDL3: an installed SDL 3.4 or later, else a pinned release built from source; with `SONAR_SDL3_RAYS`, the pinned release patched by `SonarApplyPatches.cmake` |
+| `SonarSdl3.cmake` | SDL3: an installed SDL 3.4 or later, else a pinned release built from source, patched by `SonarApplyPatches.cmake` with sonarlib's fixes, and with `SONAR_SDL3_RAYS` (always from source) its ray query patches too |
 | `SonarRmlUi.cmake` | RmlUi for the overlay: a pinned release built from source, with FreeType installed or pinned |
 | `SonarBasisu.cmake` | basis_universal's transcoder from `third_party/basisu`, for texture packs' BC7 levels |
 | `SonarShaders.cmake` | The shader build and `sonar_add_shaders`: glslang (installed or pinned), `sl-shader-cross` on SPIRV-Cross, and an installed DXC; GLSL ray query shaders, Vulkan only |

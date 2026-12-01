@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SDL3 for the platform and GPU backends: an installed SDL 3.4 or later, else a pinned release built from source as
-# a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link.
+# a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link, and
+# SONAR_SDL3_FIXES to whether that SDL carries sonarlib's fixes.
 #
-# SONAR_SDL3_RAYS always builds the pinned release, with sonarlib's own patches applied in order: ray queries on
-# SDL_GPU (third_party/sdl3/patches, step 17l.1). An installed SDL cannot carry them.
+# SDL built from source carries sonarlib's own patches (third_party/sdl3/patches), applied in name order: its fixes to
+# SDL always (0003: Vulkan defragments its memory only while no other command buffer is being recorded), and with
+# SONAR_SDL3_RAYS, which always builds the pinned release, ray queries on SDL_GPU too (the patches named *-rays-*,
+# step 17l.1). An installed SDL carries none of them.
 
 set(SONAR_SDL3_VERSION 3.4.18)
 set(SONAR_SDL3_SHA256 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3)
+set(SONAR_SDL3_FIXES OFF)
 
 if(SONAR_SDL3_RAYS)
     if(NOT SONAR_FETCH_SDL3)
@@ -58,13 +62,22 @@ set(SDL_POWER OFF CACHE BOOL "" FORCE)
 set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 set(_sl_sdl3_patch)
-if(SONAR_SDL3_RAYS)
-    # The patched tree lives apart from a plain one, so turning the option off never builds a patched SDL, and is
-    # named by its patches, so a changed patch is applied to a fresh tree instead of skipped on one patched before.
+file(GLOB _sl_sdl3_patches "${PROJECT_SOURCE_DIR}/third_party/sdl3/patches/*.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_sl_sdl3_patches})
+set(_sl_sdl3_fixes ${_sl_sdl3_patches})
+list(FILTER _sl_sdl3_fixes EXCLUDE REGEX "-rays-[^/]*$")
+set(_sl_sdl3_kind rays)
+set(_sl_sdl3_skip)
+if(NOT SONAR_SDL3_RAYS)
+    set(_sl_sdl3_kind fixes)
+    set(_sl_sdl3_skip "-DSKIP=-rays-")
+    set(_sl_sdl3_patches ${_sl_sdl3_fixes})
+endif()
+if(_sl_sdl3_patches)
+    # Each set of patches has a tree of its own, so turning the rays off never builds them, and the tree is named by
+    # its patches, so a changed patch is applied to a fresh tree instead of skipped on one patched before.
     find_package(Git REQUIRED)
-    file(GLOB _sl_sdl3_patches "${PROJECT_SOURCE_DIR}/third_party/sdl3/patches/*.patch")
     list(SORT _sl_sdl3_patches)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_sl_sdl3_patches})
     set(_sl_sdl3_sums)
     foreach(_sl_sdl3_file IN LISTS _sl_sdl3_patches)
         file(SHA256 "${_sl_sdl3_file}" _sl_sdl3_sum)
@@ -73,13 +86,17 @@ if(SONAR_SDL3_RAYS)
     string(SHA256 _sl_sdl3_id "${_sl_sdl3_sums}")
     string(SUBSTRING "${_sl_sdl3_id}" 0 12 _sl_sdl3_id)
     set(_sl_sdl3_patch
-        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-src"
-        BINARY_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-build"
-        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-subbuild"
+        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-${_sl_sdl3_kind}-${_sl_sdl3_id}-src"
+        BINARY_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-${_sl_sdl3_kind}-${_sl_sdl3_id}-build"
+        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-${_sl_sdl3_kind}-${_sl_sdl3_id}-subbuild"
         PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
-                      "-DPATCH_DIR=${PROJECT_SOURCE_DIR}/third_party/sdl3/patches" -DSOURCE_DIR=<SOURCE_DIR>
-                      -P "${PROJECT_SOURCE_DIR}/cmake/SonarApplyPatches.cmake")
-    message(STATUS "sonarlib: SDL ${SONAR_SDL3_VERSION} with sonarlib's ray query patches")
+                      "-DPATCH_DIR=${PROJECT_SOURCE_DIR}/third_party/sdl3/patches" ${_sl_sdl3_skip}
+                      -DSOURCE_DIR=<SOURCE_DIR> -P "${PROJECT_SOURCE_DIR}/cmake/SonarApplyPatches.cmake")
+    if(SONAR_SDL3_RAYS)
+        message(STATUS "sonarlib: SDL ${SONAR_SDL3_VERSION} with sonarlib's fixes and ray query patches")
+    else()
+        message(STATUS "sonarlib: SDL ${SONAR_SDL3_VERSION} with sonarlib's fixes")
+    endif()
 endif()
 FetchContent_Declare(SDL3
     URL "https://github.com/libsdl-org/SDL/releases/download/release-${SONAR_SDL3_VERSION}/SDL3-${SONAR_SDL3_VERSION}.tar.gz"
@@ -89,3 +106,6 @@ FetchContent_Declare(SDL3
     SYSTEM)
 FetchContent_MakeAvailable(SDL3)
 set(SONAR_SDL3_TARGET SDL3::SDL3-static)
+if(_sl_sdl3_fixes)
+    set(SONAR_SDL3_FIXES ON)
+endif()

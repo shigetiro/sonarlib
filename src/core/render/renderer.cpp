@@ -1908,10 +1908,11 @@ sl_result Renderer::submit(Frame* frame) {
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
     // them. latest_ is written on this thread alone, so it is read here without the lock. That draw runs with no
-    // preparation beside it, this frame's starting after it: SDL_GPU's Vulkan defragmentation (3.4), which any submit
-    // runs while no window is claimed, moves a transfer buffer to new memory without its contents, so a buffer another
-    // thread has mapped and not yet copied from would copy stale data. This frame's preparation starts before the
-    // swap, which lets a present find it.
+    // preparation beside it, this frame's starting after it: SDL_GPU's Vulkan backend (3.4) defragments memory in any
+    // submit while no window is claimed, and moves resources that a command buffer another thread still records then
+    // writes into their old memory, lost. sonarlib's SDL fix (third_party/sdl3/patches) defers that while any command
+    // buffer is being recorded; an installed SDL lacks it, so this wait stays. This frame's preparation starts before
+    // the swap, which lets a present find it.
     const uint32_t replaced = latest_[0];
     const auto prepare_and_swap = [&] {
         jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);

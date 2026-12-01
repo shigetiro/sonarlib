@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU device, headless on the host's GPU: clears, uploads, copies and readbacks checked to the byte, a triangle
-// drawn with the built-in shaders, indirect draws, fences, and the descriptors the device refuses. Needs a GPU the
+// drawn with the built-in shaders, indirect draws, fences, the descriptors the device refuses, and, on an SDL that
+// carries sonarlib's fixes, a command buffer's writes kept while other submits defragment memory. Needs a GPU the
 // sdlgpu backend can use; without one every case fails rather than skips.
 #include <gpu/device.hpp>
 #include <sonar/shaders/builtin_shaders.hpp>
@@ -806,3 +807,85 @@ TEST_CASE("gpu: two devices, one after the other and at once") {
     close(second);
     close(open());
 }
+
+// SDL's Vulkan backend defragments its memory inside a submit: it moves a block's resources to new memory, copies
+// their contents there and re-points their handles. sonarlib's SDL fix 0003 (third_party/sdl3/patches) lets it do so
+// only while no other command buffer is being recorded. Without it, another command buffer's submit moves targets a
+// command buffer still being recorded has cleared, and the clears land in the old memory: the targets read back
+// without them. An installed SDL lacks the fix, so the case is built only on SDL built from source.
+#if SONAR_TEST_SDL3_FIXES
+TEST_CASE("gpu: a command buffer being recorded keeps its writes through other submits") {
+    gpu::Device* device = open();
+    auto clear = [&](gpu::CommandBuffer* cmd, gpu::Texture* target, float value) {
+        gpu::RenderPassDesc pass{};
+        pass.color_count = 1;
+        pass.color[0].texture = target;
+        pass.color[0].load = gpu::LoadOp::clear;
+        pass.color[0].store = gpu::StoreOp::store;
+        pass.color[0].clear = {value, value, value, 1.0f};
+        gpu::RenderPass* render = device->begin_render_pass(cmd, pass);
+        REQUIRE(render != nullptr);
+        device->end_render_pass(render);
+    };
+    auto submit_others = [&] {
+        for (int i = 0; i < 16; ++i) {
+            gpu::CommandBuffer* other = device->acquire_command_buffer();
+            REQUIRE(other != nullptr);
+            finish(*device, other);
+        }
+    };
+
+    // Small targets side by side in one block of memory, cleared to black. Releasing every other one leaves holes in
+    // the block, so the next new block marks it for defragmentation.
+    constexpr uint32_t side = 64;
+    constexpr uint32_t count = 8;
+    gpu::Texture* targets[count];
+    for (gpu::Texture*& target : targets)
+        target = make_texture(*device, gpu::texture_color_target | gpu::texture_sampler, side, side);
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    for (uint32_t i = 0; i < count; i += 2)
+        clear(cmd, targets[i], 0.0f);
+    finish(*device, cmd);
+    for (uint32_t i = 1; i < count; i += 2) {
+        device->release(targets[i]);
+        targets[i] = nullptr;
+    }
+    CHECK(device->wait_idle());
+    submit_others(); // blocks the device marked before are defragmented now
+
+    // Clear the kept targets to white in a command buffer that stays open while others are submitted. A buffer
+    // larger than any block needs a new one, which marks the fragmented blocks; each submit may then move one.
+    gpu::CommandBuffer* open_cmd = device->acquire_command_buffer();
+    REQUIRE(open_cmd != nullptr);
+    for (uint32_t i = 0; i < count; i += 2)
+        clear(open_cmd, targets[i], 1.0f);
+    gpu::Buffer* large = device->create_buffer({gpu::buffer_vertex, 20u << 20, "large"});
+    REQUIRE(large != nullptr);
+    submit_others();
+    finish(*device, open_cmd);
+
+    uint32_t lost = 0;
+    static uint8_t out[side * side * 4];
+    for (uint32_t i = 0; i < count; i += 2) {
+        gpu::TextureRegion whole{};
+        whole.texture = targets[i];
+        whole.width = side;
+        whole.height = side;
+        std::memset(out, 0, sizeof out);
+        REQUIRE_EQ(gpu::read_texture(*device, whole, out, 0), SL_OK);
+        for (const uint8_t byte : out)
+            if (byte != 255) {
+                ++lost;
+                break;
+            }
+    }
+    CHECK_EQ(lost, 0u);
+
+    device->release(large);
+    for (gpu::Texture* target : targets)
+        if (target)
+            device->release(target);
+    close(device);
+}
+#endif

@@ -32,8 +32,14 @@ downloads pinned releases, checks each by SHA-256 and builds them:
 
 For a build without network access, `FETCHCONTENT_SOURCE_DIR_RMLUI` and `FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS` may
 name local copies of the same releases. SDL built from source is a static library with only the subsystems sonarlib
-uses, and it installs beside sonarlib. With `SONAR_SDL3_RAYS`, SDL is always built from source, with sonarlib's own
-ray query patches from `third_party/sdl3/patches` applied to the pinned release; an installed SDL lacks them.
+uses, and it installs beside sonarlib. SDL built from source carries sonarlib's own patches from
+`third_party/sdl3/patches`, applied to the pinned release in name order: its fixes to SDL always, and with
+`SONAR_SDL3_RAYS`, which always builds SDL from source, the ray query patches (`*-rays-*`) too. An installed SDL lacks
+them all. The one fix today, `0003-gpu-vulkan-defrag-alone.patch`, lets SDL_GPU's Vulkan backend defragment its
+memory only while no other command buffer is being recorded: SDL 3.4 moves resources in any submit, and a command
+buffer recorded meanwhile, on any thread, writes into their old memory, lost. Against an installed SDL the renderer
+keeps its own cover for the path where sonarlib met it, a frame drawn for its copies with no preparation beside it
+([Copies](rendering.md#copies)); with SDL from source the `gpu_device` test checks the fix.
 
 ## Building sonarlib
 

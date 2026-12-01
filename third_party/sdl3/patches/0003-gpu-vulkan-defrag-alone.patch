@@ -1,0 +1,59 @@
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 2782f41..f7a76c3 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1223,6 +1223,8 @@ struct VulkanRenderer
+     SDL_RWLock *defragLock;
+ 
+     Uint8 defragInProgress;
++    // sonarlib patch 0003: command buffers acquired and not yet submitted or cancelled, under acquireCommandBufferLock
++    Uint32 sonarRecordingCommandBufferCount;
+ 
+     VulkanMemoryAllocation **allocationsToDefrag;
+     Uint32 allocationsToDefragCount;
+@@ -9693,6 +9695,8 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
+     DescriptorSetCache *descriptorSetCache =
+         VULKAN_INTERNAL_AcquireDescriptorSetCache(renderer);
+ 
++    renderer->sonarRecordingCommandBufferCount += 1; // sonarlib patch 0003
++
+     SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+ 
+     commandBuffer->descriptorSetCache = descriptorSetCache;
+@@ -10851,14 +10855,25 @@ static bool VULKAN_Submit(
+             swapchainTextureSubresource);
+     }
+ 
++    /* sonarlib patch 0003: defragment only when no other command buffer is being recorded. The defrag moves
++     * resources to new memory and re-points their containers, so a command buffer recorded meanwhile, on any thread,
++     * would go on recording into the old ones: its writes lost to later readers, its pushed uniform data written to
++     * the new uniform buffer while its descriptor sets read the old. Holding acquireCommandBufferLock keeps a command
++     * buffer from being acquired during the defrag, and disposeLock a container from being released in it. */
++    SDL_LockMutex(renderer->acquireCommandBufferLock);
++    renderer->sonarRecordingCommandBufferCount -= 1;
+     if (performCleanups &&
++        renderer->sonarRecordingCommandBufferCount == 0 &&
+         renderer->allocationsToDefragCount > 0 &&
+         !renderer->defragInProgress) {
++        SDL_LockMutex(renderer->disposeLock);
+         if (!VULKAN_INTERNAL_DefragmentMemory(renderer, vulkanCommandBuffer))
+         {
+             SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s", "Failed to defragment memory, likely OOM!");
+         }
++        SDL_UnlockMutex(renderer->disposeLock);
+     }
++    SDL_UnlockMutex(renderer->acquireCommandBufferLock);
+ 
+     if (!VULKAN_INTERNAL_EndCommandBuffer(renderer, vulkanCommandBuffer)) {
+         SDL_UnlockMutex(renderer->submitLock);
+@@ -11002,6 +11017,10 @@ static bool VULKAN_Cancel(
+     vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+     renderer = vulkanCommandBuffer->renderer;
+ 
++    SDL_LockMutex(renderer->acquireCommandBufferLock);
++    renderer->sonarRecordingCommandBufferCount -= 1; // sonarlib patch 0003
++    SDL_UnlockMutex(renderer->acquireCommandBufferLock);
++
+     result = renderer->vkResetCommandBuffer(
+         vulkanCommandBuffer->commandBuffer,
+         VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);

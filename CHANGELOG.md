@@ -584,10 +584,21 @@ change is listed with what callers have to do.
 
 - A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the
   next frame. SDL_GPU's Vulkan backend (3.4) defragments its memory in any submit while no window is claimed, as in a
-  goldens run, and moves a transfer buffer to new memory without its contents, so one thread's submit could leave
-  another's mapped and not yet copied data stale: a skinned draw then read its joints' handles from another frame's
-  list, which faulted on lavapipe. That draw now waits for every preparation, and the next frame's starts after it
-  ([Copies](docs/rendering.md#copies)).
+  goldens run: it moves a block's buffers and textures to new memory and re-points them, and a command buffer
+  another thread is still recording goes on writing their old memory, so its uploads are lost to later readers. A
+  skinned draw then read its joints' handles from another frame's list, which faulted on lavapipe. That draw now waits
+  for every preparation, and the next frame's starts after it ([Copies](docs/rendering.md#copies)).
+- SDL built from source carries sonarlib's fixes to SDL, not only with `SONAR_SDL3_RAYS`: the patches in
+  `third_party/sdl3/patches` apply in name order, those named `*-rays-*` only with the rays. The first fix,
+  `0003-gpu-vulkan-defrag-alone.patch`, lets SDL_GPU's Vulkan backend defragment its memory only in a submit that
+  leaves no other command buffer being recorded, and holds off acquires and releases while it does. SDL 3.4 (and its
+  main branch when read, 2026-12-01) defragments in any submit, and a command buffer recorded meanwhile on any thread,
+  or another open one on the same thread, writes into the moved resources' old memory, and pushes uniform data to a
+  new uniform buffer its descriptor sets do not read. Its defragmentation also took the allocator's lock before the
+  release lock, the reverse of its cleanup's order; the fix takes them in the cleanup's order. An installed SDL lacks
+  the fix; the renderer's wait above covers the path sonarlib met it on. `gpu_device` checks it where SDL is built
+  from source: targets cleared in a command buffer kept open across submits that defragment their memory keep the
+  clears ([Building](docs/building.md)).
 - Added lights (`sonar.video.added_lights`) are placed in the space of their draw's view: a light an effect gave in a
   view whose camera does not move, its vertices in eye space, was placed by another view's camera as if in its world, so
   a spell lit a fixed spot or nothing. Views of one target, projection and viewport now take a light at its place in the

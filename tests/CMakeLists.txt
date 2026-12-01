@@ -278,6 +278,10 @@ sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    # Its case for SDL's defragmentation runs only on an SDL that carries sonarlib's fixes (cmake/SonarSdl3.cmake).
+    if(TARGET gpu_device)
+        target_compile_definitions(gpu_device PRIVATE SONAR_TEST_SDL3_FIXES=$<BOOL:${SONAR_SDL3_FIXES}>)
+    endif()
     # Ray queries (D51): structures traced by a compute and a fragment shader, hit by hit against a CPU tracer; in a
     # build without SONAR_SDL3_RAYS, that no device has them. On Linux it runs again on lavapipe, which must be the
     # device it gets.

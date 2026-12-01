@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Applies every PATCH_DIR/*.patch to SOURCE_DIR in name order, with git apply outside any repository: FetchContent's
-# patch step for a pinned third-party release (cmake/SonarSdl3.cmake). A patch already applied is skipped, so the
-# step can run again on the same tree; one that applies neither way stops the configure.
-#   cmake -DGIT_EXECUTABLE=git -DPATCH_DIR=<patches> -DSOURCE_DIR=<tree> -P SonarApplyPatches.cmake
+# patch step for a pinned third-party release (cmake/SonarSdl3.cmake). A patch whose name matches the regular
+# expression SKIP, if given, is left out. A patch already applied is skipped, so the step can run again on the same
+# tree; one that applies neither way stops the configure.
+#   cmake -DGIT_EXECUTABLE=git -DPATCH_DIR=<patches> [-DSKIP=<regex>] -DSOURCE_DIR=<tree> -P SonarApplyPatches.cmake
 
 foreach(_var GIT_EXECUTABLE PATCH_DIR SOURCE_DIR)
     if(NOT DEFINED ${_var})
@@ -17,6 +18,9 @@ get_filename_component(_above "${_tree}" DIRECTORY)
 set(ENV{GIT_CEILING_DIRECTORIES} "${_above}")
 
 file(GLOB _patches "${PATCH_DIR}/*.patch")
+if(DEFINED SKIP)
+    list(FILTER _patches EXCLUDE REGEX "${SKIP}[^/]*$")
+endif()
 list(SORT _patches)
 if(NOT _patches)
     message(FATAL_ERROR "SonarApplyPatches: no patches in ${PATCH_DIR}")

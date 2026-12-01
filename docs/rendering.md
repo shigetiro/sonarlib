@@ -556,7 +556,10 @@ the display's added columns.
 
 A frame with a copy that no present shows, as when the game submits two frames between presents, is still drawn once
 so its copies run before a later frame reads their targets (`sl_render_get_stats`' `frames_drawn_unpresented`). When
-the game's next submit draws it, no frame's preparation runs beside that draw, and the next frame's starts after it.
+the game's next submit draws it, no frame's preparation runs beside that draw, and the next frame's starts after it:
+SDL_GPU's Vulkan backend (3.4) defragments memory in any submit while no window is claimed, and a command buffer
+recorded beside such a submit writes into the moved resources' old memory. SDL built from source carries sonarlib's
+fix for it ([Building](building.md)); this wait covers an installed SDL.
 
 The null sink checks each copy's texture and source against the main target, and the frame hash covers copies. Copies
 run only from the main target, never from the 2D layer, and there are no render targets other than the main target

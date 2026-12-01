@@ -115,7 +115,8 @@ struct InstanceKey {
 struct DrawClass {
     uint8_t cls;    // sl_draw_class
     uint8_t reason; // ClassReason
-    uint16_t pad;
+    uint8_t rough;  // a reflective one's step of roughness (reflect_roughness), 0 for any other
+    uint8_t pad;
     uint32_t flags; // SL_DRAW_*: STATIC to REFLECTIVE found, ORDER_INDEPENDENT the draw's
     uint32_t rule;  // the rule's index + 1 in the rules loaded; 0: none
 };

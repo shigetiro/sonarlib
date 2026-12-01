@@ -148,7 +148,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
            a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage &&
-           a.mirrored == b.mirrored && a.reflects == b.reflects;
+           a.mirrored == b.mirrored && a.reflects == b.reflects && a.reflect_rough == b.reflect_rough;
 }
 
 // The unit's corpus drawn in floats.
@@ -341,6 +341,8 @@ std::vector<Lowered> reflects_corpus() {
                 continue;
             }
             c.variant.reflects = static_cast<uint8_t>(1 + out.size() % 2);
+            // Each step of roughness in turn, with each blend.
+            c.variant.reflect_rough = static_cast<uint8_t>(out.size() / 2 % sonar::render::reflect_rough_steps);
             out.push_back(std::move(c));
         }
     }
@@ -1496,6 +1498,13 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
         v = c.variant;
         v.reflects = 3;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        // A step of roughness past the table's, or without a blend of the mirror.
+        v.reflects = 1;
+        v.reflect_rough = sonar::render::reflect_rough_steps;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        v.reflects = 0;
+        v.reflect_rough = 1;
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
         break;
     }

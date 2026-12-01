@@ -130,6 +130,10 @@ struct ShaderVariant {
     // in the scene the previous present kept, its color at slot 10 and its w at 11 (kept_color_slot, kept_w_slot).
     // 0: none. Never a caster's, a particle's or a mirrored one's.
     uint8_t reflects;
+    // A reflective mesh's step of roughness (shadows.hpp, reflect_roughness): 0 sharp, water's and a shine's; 1 to 3
+    // a polished floor's, whose share is Karis's at that roughness, the mirror read blurred and the kept scene's
+    // faded. 0 where it does not reflect.
+    uint8_t reflect_rough;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's

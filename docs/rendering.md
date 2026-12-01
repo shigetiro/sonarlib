@@ -831,11 +831,16 @@ state, with no list of a game's assets:
   texture coordinates from the normals, an environment map), or whose paint is smooth enough. A texture's paint is
   measured once, when it is made: its luminance on a grid of at most 64 cells each way, and the mean difference between
   each cell and its neighbours over the mean luminance. Polished stone and panels read low, grass, soil and rock high.
+  The busyness gives the paint a roughness: 0.45 at or under 0.03, rising on a smoothstep to 0.95 at 0.15. A floor
+  whose paint is under 0.75 is polished and reflects, at a polished surface's roughness: 0.08 to 0.3 as the paint's
+  goes from 0.45 to 0.95, taken to the nearest of 0.08, 0.14 and 0.2.
 - **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)).
 
-A reflective draw takes Fresnel's share of what it reflects at its angle to the view: water's (f0 0.02) where it is
-blended, a dielectric's (f0 0.04) where it is opaque, times `sl_effects_tuning.reflection_strength`. Seen from above, a
-floor shows its own paint with a faint reflection; at a low angle the reflection grows.
+A reflective draw takes Fresnel's share of what it reflects at its angle to the view and its roughness (Karis's
+analytic environment term): water's (f0 0.02) where it is blended, a dielectric's (f0 0.04) where it is opaque, times
+`sl_effects_tuning.reflection_strength`. Seen from above, a floor shows its own paint with a faint reflection; at a low
+angle the reflection grows. Water and an environment-mapped floor are sharp. A polished floor reads the mirror blurred,
+at its roughness squared times the mirror's levels.
 
 Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
 shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three
@@ -844,8 +849,9 @@ were off reflects nothing, and turning all three off drops the shapes kept.
 There are two modes:
 
 - **Planar.** The largest reflective plane in view, kept until another is 1.5 times larger, is mirrored: the frame's
-  views of the world are drawn again, mirrored about it, into a target half the main target's size. A draw on that
-  plane reads the mirror at its pixel. Every other reflective draw reads the screen, as below.
+  views of the world are drawn again, mirrored about it, into a target half the main target's size, whose levels are
+  made after it is drawn. A draw on that plane reads the mirror at its pixel. Every other reflective draw reads the
+  screen, as below.
 - **Screen.** Every reflective draw reads the screen. At the effect point, the GPU sink keeps the scene's color and
   its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, a
   reflective draw's fragment follows its view reflected about its face's normal through what was kept: 24 steps over

@@ -2,6 +2,7 @@
 // Planar reflections on the CPU (render/reflections.hpp): the planes merged and chosen, held by a margin, and the
 // mirror's matrix that draws the frame again about the chosen one.
 #include "render/reflections.hpp"
+#include "render/shadows.hpp"
 
 #include <sonar/render.h>
 
@@ -352,4 +353,49 @@ TEST_CASE("the paint's busyness") {
             blocks.insert(blocks.end(), block, block + 8);
         CHECK(paint_detail(texture(16, 16, SL_TEXTURE_BC1), blocks.data()) == 0);
     }
+}
+
+TEST_CASE("the paint's roughness") {
+    using sonar::render::detail_unmeasured;
+    using sonar::render::paint_roughness;
+    using sonar::render::polished_detail;
+    using sonar::render::polished_roughness;
+    using sonar::render::reflect_rough_steps;
+    using sonar::render::reflect_roughness;
+    using sonar::render::roughness_step;
+
+    // pso-rewritten's paintedRoughness: 0.45 at or under 0.03 of busyness (12), 0.95 at or over 0.15 (60), a
+    // smoothstep between, rising; 0.6 unmeasured.
+    CHECK(paint_roughness(0) == 0.45f);
+    CHECK(paint_roughness(12) == 0.45f);
+    CHECK(paint_roughness(60) == 0.95f);
+    CHECK(paint_roughness(254) == 0.95f);
+    CHECK_NEAR(paint_roughness(36), 0.7, 1e-6);
+    CHECK(paint_roughness(detail_unmeasured) == 0.6f);
+    for (uint8_t d = 12; d < 60; ++d)
+        CHECK(paint_roughness(d) < paint_roughness(static_cast<uint8_t>(d + 1)));
+    // Polished: under 0.75, where pso-rewritten stops reflecting the screen.
+    CHECK(paint_roughness(polished_detail) < 0.75f);
+    CHECK(paint_roughness(polished_detail + 1) >= 0.75f);
+    // A polished floor's: pso-rewritten's polished class, 0.08 to 0.3 over paint 0.45 to 0.95, rising.
+    CHECK(polished_roughness(0) == 0.08f);
+    CHECK(polished_roughness(254) == 0.3f);
+    CHECK_NEAR(polished_roughness(detail_unmeasured), 0.146, 1e-6);
+    for (uint8_t d = 12; d < 60; ++d)
+        CHECK(polished_roughness(d) < polished_roughness(static_cast<uint8_t>(d + 1)));
+    // Its step, the nearest of the table's polished three, which rise, all under pso-rewritten's fade from 0.55.
+    CHECK(reflect_roughness[0] == 0.0f);
+    for (uint8_t s = 1; s < reflect_rough_steps; ++s)
+        CHECK(reflect_roughness[s] > reflect_roughness[s - 1]);
+    CHECK(reflect_roughness[reflect_rough_steps - 1] < 0.55f);
+    for (uint8_t d = 0; d <= polished_detail; ++d) {
+        const uint8_t s = roughness_step(d);
+        REQUIRE(s >= 1);
+        REQUIRE(s < reflect_rough_steps);
+        for (uint8_t o = 1; o < reflect_rough_steps; ++o)
+            CHECK(std::fabs(reflect_roughness[s] - polished_roughness(d)) <=
+                  std::fabs(reflect_roughness[o] - polished_roughness(d)) + 1e-6f);
+    }
+    CHECK(roughness_step(0) == 1);
+    CHECK(roughness_step(polished_detail) == 3);
 }

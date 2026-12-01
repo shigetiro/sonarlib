@@ -28,7 +28,8 @@ change is listed with what callers have to do.
   share. `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw marches its reflected view through the
   previous present's scene, its color and depth kept at the effect point at bloom's first level's size; with planar,
   every reflective draw off the mirror's plane does so ([Reflections](docs/rendering.md#reflections)).
-  `sl_render_stats` gains `reflect_screen_presents`.
+  `sl_render_stats` gains `reflect_screen_presents`. A polished floor's roughness comes from its paint's busyness
+  (0.08 to 0.2): Fresnel's share at that roughness, and the mirror read blurred from its levels.
 
 - With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core sets
   `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as on

@@ -2243,21 +2243,37 @@ Value FragmentLowering::reflected(Value color) {
     const Value inverse_distance = g_.div(one, g_.max(distance, g_.cf(1e-6f)));
     // On the plane: within 1 % of its eye distance. A block with no plane has one no point is on.
     const Value on = g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
-    // Karis's analytic environment BRDF at roughness 0, of f0 at the angle to the normal: the plane's on it, the
-    // face's off it, whose f0 is a dielectric's where it is opaque and water's where it is blended.
+    // Karis's analytic environment BRDF at the surface's roughness (ShaderVariant::reflect_rough), of f0 at the angle
+    // to the normal: the plane's on it, the face's off it, whose f0 is a dielectric's where it is opaque and water's
+    // where it is blended. Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04),
+    // folded here; at 0, the sharp surface's, as they always were.
+    const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
+    const float roughness = reflect_roughness[rough_step];
     const Value facing = g_.sel(on, g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
     const Value f0 =
         g_.sel(on, g_.extract(mirror, 3), g_.cf(variant_.reflects == reflects_blended ? reflect_f0 : polished_f0));
-    const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
-    const Value scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
-    const Value bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
+    Value scale, bias;
+    if (rough_step == 0) {
+        const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
+        scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
+        bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
+    } else {
+        const float x = 1.0f - roughness;
+        const Value a004 = g_.add(g_.mul(g_.min(g_.cf(x * x), g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(x)),
+                                  g_.cf(0.0425f - 0.0275f * roughness));
+        scale = g_.sub(g_.cf(1.04f - 0.572f * roughness), g_.mul(a004, g_.cf(1.04f)));
+        bias = g_.add(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.022f * roughness - 0.04f));
+    }
     const Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
-    // The mirror at the pixel over the main target's size.
+    // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
+    // the mirror's levels (pso-rewritten's planarSample).
     const Value frag = g_.frag_coord();
     const Value at = g_.construct(
         {g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
-    const Value mirrored = g_.sample_level(reflect_texture_slot, at, zero);
+    const Value mirror_level =
+        rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 3));
+    const Value mirrored = g_.sample_level(reflect_texture_slot, at, mirror_level);
 
     // Off the plane, the reflected ray through the kept scene (pso-rewritten's SceneReflections.hlsli): from the
     // fragment lifted off its face, its kept clip c0 + t dc for t along it, linear in t.
@@ -3645,7 +3661,8 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
                              variant.cover != cover_none || variant.coverage != 0 || variant.edges)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (variant.reflects > reflects_blended) {
+    if (variant.reflects > reflects_blended || variant.reflect_rough >= reflect_rough_steps ||
+        (variant.reflect_rough != 0 && variant.reflects == reflects_none)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -3763,11 +3780,12 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                         : 0u,
         unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
-    // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects.
-    const unsigned extra[10] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
+    // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects; reflect_rough.
+    const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
                                 variant.shadows,  variant.smooth_text, variant.edges,        variant.coverage,
-                                variant.mirrored, variant.reflects};
-    const uint32_t extras = variant.mirrored || variant.reflects != 0                       ? 10
+                                variant.mirrored, variant.reflects,    variant.reflect_rough};
+    const uint32_t extras = variant.reflect_rough != 0                                      ? 11
+                            : variant.mirrored || variant.reflects != 0                     ? 10
                             : variant.coverage != 0                                         ? 8
                             : variant.edges                                                 ? 7
                             : variant.smooth_text                                           ? 6
@@ -3817,10 +3835,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
     // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five; then
     // edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven; then the mirror and
-    // reflects, when either is not 0, after all eight.
-    uint32_t extra[10] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0};
+    // reflects, when either is not 0, after all eight; then reflect_rough, when it is not 0, after all ten.
+    uint32_t extra[11] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 11 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -3836,8 +3854,9 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
         (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
-        (extras == 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
-                          extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0)))) {
+        (extras >= 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
+                          extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0))) ||
+        (extras == 11 && (extra[10] == 0 || extra[10] >= reflect_rough_steps || extra[9] == reflects_none))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -3875,6 +3894,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->coverage = static_cast<uint8_t>(extra[7]);
     variant->mirrored = extra[8] != 0;
     variant->reflects = static_cast<uint8_t>(extra[9]);
+    variant->reflect_rough = static_cast<uint8_t>(extra[10]);
     return true;
 }
 

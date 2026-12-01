@@ -139,7 +139,9 @@ struct ReflectUniforms {
     // The part of the kept textures drawn, as u and v low, then high.
     float limit[4];
     // The march: its steps, 0 with nothing kept, which reflects nothing; its length over the fragment's eye distance;
-    // the thickness a surface is taken to have behind its w, over that w; and 0.
+    // the thickness a surface is taken to have behind its w, over that w; and the mirror's levels, which a rough
+    // surface reads it blurred by (its roughness squared times them, pso-rewritten's planarSample), 0 where it has
+    // its first alone.
     float trace[4];
 };
 static_assert(sizeof(ReflectUniforms) == 11 * 16);
@@ -148,6 +150,11 @@ static_assert(sizeof(ReflectUniforms) == 11 * 16);
 // ReflectUniforms::mirror, and the one a reflective fragment off the plane takes.
 constexpr float reflect_f0 = 0.02f;
 constexpr float polished_f0 = 0.04f;
+// A reflective surface's roughness by its step (DrawClass::rough, ShaderVariant::reflect_rough): 0 sharp, water's and
+// an environment map's; 1 to 3 a polished floor's, from its paint (reflections.hpp, roughness_step), all under 0.55,
+// where pso-rewritten starts to fade a march through the screen.
+constexpr uint8_t reflect_rough_steps = 4;
+constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.08f, 0.14f, 0.2f};
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];

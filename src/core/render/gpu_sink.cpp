@@ -123,10 +123,13 @@ constexpr uint8_t combiner_edges = 0x04;
 constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit |
                                           combiner_added_lights | combiner_smooth_text | combiner_edges;
 // PipelineKey::shadows' parts: a shadow receiver's level, a smoothed cutout's coverage, and a reflective surface's
-// blend of the mirror (ShaderVariant::reflects: 1 opaque, 2 blended by its alpha).
+// blend of the mirror (ShaderVariant::reflects: 1 opaque, 2 blended by its alpha) with its step of roughness above it
+// (ShaderVariant::reflect_rough), its reflect mode (reflect_mode()).
 constexpr uint8_t key_shadow_levels = 0x03;
 constexpr uint8_t key_coverage = 0x04;
-constexpr uint8_t key_reflects_shift = 3, key_reflects = 3u << key_reflects_shift;
+constexpr uint8_t key_reflects_shift = 3, key_reflects = 15u << key_reflects_shift;
+// A reflect mode: the blend of the mirror in its low 2 bits, the roughness's step in the 2 above.
+constexpr uint32_t reflect_mode(uint32_t blend, uint32_t rough) { return blend == 0 ? 0u : blend | rough << 2; }
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -173,7 +176,7 @@ struct PipelineKey {
     // 3, whose fragment program reads the shadow maps, lit at each pixel. key_coverage: an opaque cutout's while
     // cutouts are smoothed and the target is multisampled, whose fragment program writes the samples its alpha
     // test's edge covers (ShaderVariant::coverage). key_reflects: a reflective surface's while reflections are on,
-    // whose fragment program blends the mirror in (ShaderVariant::reflects).
+    // whose fragment program blends the mirror in (ShaderVariant::reflects) at its roughness (reflect_rough).
     uint8_t shadows = 0;
     // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
     // (MeshMirror::weights) and blends its joints by them. 2: a triangle mesh with terms (sl_mesh_desc::terms) and no
@@ -386,7 +389,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     extras = extras && (key.shadows & ~(key_shadow_levels | key_coverage | key_reflects)) == 0 &&
              (key.shadows == 0 || (key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES)) &&
              (!(key.shadows & key_coverage) || (key.blend == SL_BLEND_OPAQUE && shader != combiner_early_depth)) &&
-             reflects <= 2 && (reflects == 0 || shader != combiner_writes_depth);
+             (reflects & 3u) <= reflects_blended && ((reflects & 3u) != 0 || reflects == 0) &&
+             (reflects == 0 || shader != combiner_writes_depth);
     // The mirror draws a specialized combiner mesh, unshadowed, by the vertices' clip in the view, without the edges'
     // moves, the added lights or its own depth.
     const bool mirror = key.target == mirror_target;
@@ -942,7 +946,7 @@ struct PreparedBatch {
     gpu::GraphicsPipeline* caster = nullptr;
     // Reflections: it is drawn in the mirror (mirrors) by its first pass's mirrored pipeline once that is made, which
     // reads the mesh's made normals from vertex buffer 1 with mirror_normals; and its first pass's pipeline is its
-    // reflects one, of this blend of the mirror (ShaderVariant::reflects), or 0 for none.
+    // reflects one, of this reflect mode (reflect_mode()), or 0 for none.
     gpu::GraphicsPipeline* mirrored = nullptr;
     bool mirrors = false;
     bool mirror_normals = false;
@@ -2061,7 +2065,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_smooth_text = 1u << 23;
     static constexpr uint32_t own_edges = 1u << 24;
     static constexpr uint32_t own_coverage = 1u << 25;
-    static constexpr uint32_t own_reflects_shift = 26, own_reflects = 3u << own_reflects_shift;
+    static constexpr uint32_t own_reflects_shift = 26, own_reflects = 15u << own_reflects_shift;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
@@ -2198,10 +2202,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return own_pipeline(d, mesh, material) &
                ~(own_coverage | own_shadows | own_added_lights | own_edges | own_reflects);
     }
-    // The blend of the mirror frame's draw i takes while reflections are on (ShaderVariant::reflects), by its first
-    // pass's key, once its classes are made: reflective (SL_DRAW_REFLECTIVE) in a view of the world, a specialized
-    // combiner material's that writes its color, opaque, or blending its color by its alpha; reflects_none for any
-    // other, which draws as it would without.
+    // The reflect mode of frame's draw i while reflections are on (reflect_mode()): the blend of the mirror it takes
+    // (ShaderVariant::reflects), by its first pass's key, once its classes are made, and its step of roughness
+    // (DrawClass::rough): reflective (SL_DRAW_REFLECTIVE) in a view of the world, a specialized combiner material's
+    // that writes its color, opaque, or blending its color by its alpha; reflects_none for any other, which draws as
+    // it would without.
     uint32_t reflect_blend(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
                            const PipelineKey& key) const {
         if (!reflections_ || i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
@@ -2211,13 +2216,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint32_t view = frame.draws[i].view.id - 1;
         if (view >= frame.view_count || !lights_view(frame.views[view]))
             return reflects_none;
+        const uint32_t rough = frame.classes[i].rough < reflect_rough_steps ? frame.classes[i].rough : 0u;
         if (key.blend == SL_BLEND_OPAQUE)
-            return reflects_opaque;
+            return reflect_mode(reflects_opaque, rough);
         const sl_blend_equation e = custom_equation(key.blend, key.equation);
         return e.color_op == SL_BLEND_OP_ADD && e.color_src == SL_BLEND_FACTOR_SRC_ALPHA &&
                        e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA
-                   ? reflects_blended
-                   : reflects_none;
+                   ? reflect_mode(reflects_blended, rough)
+                   : uint32_t{reflects_none};
     }
     // A caster's key: its pass's general key drawn opaquely into the maps, and the draw's own pipeline unlit by pixels,
     // as its alpha test reads the channels the vertices light, and its textures read as the game reads them.
@@ -3494,8 +3500,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct Mirror {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
-        gpu::Sampler* sampler = nullptr; // linear, clamped to the edge; kept once made
+        gpu::Sampler* sampler = nullptr; // linear, its levels too, clamped to the edge; kept once made
         uint32_t width = 0, height = 0;
+        // Its levels: a full chain, made after its pass, that a rough surface reads blurred (ReflectUniforms::trace);
+        // 1 where the device cannot make them.
+        uint32_t levels = 1;
         gpu::Format format = gpu::Format::invalid; // the main target's when made
         Vector<PlacedReflector> placed;            // the present's reflectors
         PlaneChooser chooser;
@@ -5006,7 +5015,9 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.caster = key.target == shadow_target;
     v.mirrored = key.target == mirror_target;
     v.shadows = static_cast<uint8_t>(key.shadows & key_shadow_levels);
-    v.reflects = main ? static_cast<uint8_t>((key.shadows & key_reflects) >> key_reflects_shift) : uint8_t{0};
+    const uint32_t reflects = main ? (key.shadows & key_reflects) >> key_reflects_shift : 0u;
+    v.reflects = static_cast<uint8_t>(reflects & 3u);
+    v.reflect_rough = static_cast<uint8_t>(reflects >> 2);
     // A smoothed cutout covers the main target's samples, a count baked as its pipeline's is.
     v.coverage =
         (key.shadows & key_coverage) != 0 && main && samples_ > 1 ? static_cast<uint8_t>(samples_) : uint8_t{0};
@@ -5288,9 +5299,12 @@ bool GpuSink::mirror_targets() {
     desc.width = width;
     desc.height = height;
     desc.depth_or_layers = 1;
-    desc.mip_levels = 1;
+    // A full chain of levels where the device makes them from the first by its blits, as pso-rewritten's mirror.
+    const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+    desc.mip_levels = levels;
     desc.debug_name = "mirror";
     mirror_.color = device_->create_texture(desc);
+    desc.mip_levels = 1;
     desc.format = depth_format_;
     desc.usage = gpu::texture_depth_target;
     desc.debug_name = "mirror depth";
@@ -5299,7 +5313,7 @@ bool GpuSink::mirror_targets() {
         gpu::SamplerDesc d{};
         d.min_filter = gpu::Filter::linear;
         d.mag_filter = gpu::Filter::linear;
-        d.mipmap_mode = gpu::MipmapMode::nearest;
+        d.mipmap_mode = gpu::MipmapMode::linear;
         d.address_u = gpu::AddressMode::clamp_to_edge;
         d.address_v = gpu::AddressMode::clamp_to_edge;
         d.address_w = gpu::AddressMode::clamp_to_edge;
@@ -5317,6 +5331,7 @@ bool GpuSink::mirror_targets() {
     }
     mirror_.width = width;
     mirror_.height = height;
+    mirror_.levels = levels;
     mirror_.format = color_format_;
     return true;
 }
@@ -5709,6 +5724,9 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         }
     }
     device_->end_render_pass(pass);
+    // Its levels, which rough surfaces read: where the device cannot make them, the first stands in for them.
+    if (mirror_.levels > 1 && !device_->generate_mipmaps(cmd, mirror_.color))
+        mirror_.levels = 1;
     mirror_.drawn = true;
     reflect_batches_.fetch_add(batches, std::memory_order_relaxed);
     reflect_unmade_.fetch_add(unmade, std::memory_order_relaxed);
@@ -5733,6 +5751,7 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
                      view.camera.view, projection, mirror_.width ? 2 * mirror_.width : target_width_,
                      mirror_.height ? 2 * mirror_.height : target_height_, effects_.tuning.reflection_strength,
                      out.reflect);
+    out.reflect.trace[3] = mirror_.levels > 1 ? static_cast<float>(mirror_.levels) : 0.0f;
 }
 
 uint32_t GpuSink::make_claimed() {

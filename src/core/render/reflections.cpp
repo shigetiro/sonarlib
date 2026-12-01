@@ -172,6 +172,23 @@ uint8_t paint_detail(const Texture& t, const void* data) {
     return static_cast<uint8_t>(std::clamp(std::round(detail * detail_scale), 0.0, 254.0));
 }
 
+float paint_roughness(uint8_t detail) {
+    if (detail == detail_unmeasured)
+        return 0.6f;
+    constexpr float smooth = 0.03f * static_cast<float>(detail_scale), busy = 0.15f * static_cast<float>(detail_scale);
+    const float t = std::clamp((static_cast<float>(detail) - smooth) / (busy - smooth), 0.0f, 1.0f);
+    return 0.45f + 0.5f * t * t * (3.0f - 2.0f * t);
+}
+
+float polished_roughness(uint8_t detail) {
+    return 0.08f + 0.22f * std::clamp((paint_roughness(detail) - 0.45f) / 0.5f, 0.0f, 1.0f);
+}
+
+uint8_t roughness_step(uint8_t detail) {
+    const float r = polished_roughness(detail);
+    return r < 0.11f ? 1 : r < 0.17f ? 2 : 3;
+}
+
 bool env_mapped(const Material& material) {
     if (!material.has_combiner)
         return false;

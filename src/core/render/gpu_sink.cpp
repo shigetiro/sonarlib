@@ -2727,6 +2727,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // A view of the world's fragment block while reflections are on (ReflectBlock): the shadows' as draw_view() pushes
     // them, and the mirror's of the present's plane, or of none where no mirror was drawn.
     void reflect_block(const sl_view_desc& view, uint32_t v, const Mapping& map, ReflectBlock& out) const;
+    // Whether a view sees the world from an eye: its eye from the world the same, bit for bit.
+    static bool same_eye(const sl_view_desc& view, const sl_mat34& eye) {
+        return std::memcmp(&view.camera.view, &eye, sizeof eye) == 0;
+    }
     // The first view of the world among the first views, or UINT32_MAX.
     uint32_t first_world_view(const sl_view_desc* views, uint32_t count) const {
         for (uint32_t v = 0; v < count; ++v)
@@ -3496,6 +3500,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<PlacedReflector> placed;            // the present's reflectors
         PlaneChooser chooser;
         ReflectPlane plane;
+        // The present's first view of the world's eye from the world: the views with it reflect, by the mirror and
+        // the kept scene, and its planes are chosen from; a view of another world, a map's or a portrait's, does not.
+        sl_mat34 eye{};
+        bool eyed = false;
         bool drawn = false; // the present's mirror pass drew about plane
     } mirror_;
     // The scene the effect chain kept at this present, and the one the last present kept, which this one's reflective
@@ -5535,10 +5543,18 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
 void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
                               uint32_t views, const PreparedDraws& prepared, const Mapping& map, bool recorded,
                               bool presented) {
-    // The plane, chosen from the first view of the world's camera among those this present placed.
+    // The plane, chosen from the first view of the world's camera among those this present placed in a view with
+    // that camera's eye (Mirror::eye): a view of another world places its planes in its own.
     mirror_.drawn = false;
     const uint32_t fv = first_world_view(frame.views, views);
     KeyReach reach{};
+    if (fv != UINT32_MAX) {
+        size_t seen = 0;
+        for (const PlacedReflector& p : mirror_.placed)
+            if (p.view < views && same_eye(frame.views[p.view], mirror_.eye))
+                mirror_.placed[seen++] = p;
+        (void)mirror_.placed.resize(seen);
+    }
     if (fv == UINT32_MAX || !key_reach(frame.views[fv], reach) ||
         !mirror_.chooser.choose(mirror_.placed.data(), mirror_.placed.size(), reach.camera, mirror_.plane)) {
         if (presented)
@@ -5594,7 +5610,7 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         const sl_view_desc& view = frame.views[w];
         const ViewRecords& records = r.views[w];
         if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
-            records.first == records.end)
+            records.first == records.end || !same_eye(view, mirror_.eye))
             continue;
         float rows[5][4];
         float (&matrix)[4][4] = *reinterpret_cast<float (*)[4][4]>(rows);
@@ -5711,9 +5727,10 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
     if (view_area(view, map).at.stretched)
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
     // The mirror is read at half the target's size, the kept scene by its own mapping.
-    const bool screen = screen_kept();
-    reflect_uniforms(mirror_.drawn ? &mirror_.plane : nullptr, screen ? &screen_history_ : nullptr, view.camera.view,
-                     projection, mirror_.width ? 2 * mirror_.width : target_width_,
+    const bool seen = mirror_.eyed && same_eye(view, mirror_.eye);
+    const bool screen = seen && screen_kept();
+    reflect_uniforms(seen && mirror_.drawn ? &mirror_.plane : nullptr, screen ? &screen_history_ : nullptr,
+                     view.camera.view, projection, mirror_.width ? 2 * mirror_.width : target_width_,
                      mirror_.height ? 2 * mirror_.height : target_height_, effects_.tuning.reflection_strength,
                      out.reflect);
 }
@@ -8442,6 +8459,10 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The mirror, which the main pass's reflective draws blend in; or the scene the last present kept, which
         // they march.
         mirror_.drawn = false;
+        const uint32_t fv = first_world_view(frame.views, views);
+        mirror_.eyed = fv != UINT32_MAX;
+        if (mirror_.eyed)
+            mirror_.eye = frame.views[fv].camera.view;
         if (presented) {
             screen_history_ = screen_kept_;
             screen_kept_ = {};

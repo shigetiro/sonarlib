@@ -23,11 +23,12 @@ struct PlacedReflector {
     double at[3];     // its box's center in the world
     double largest;   // its box's largest side, in the world's units
     float f0;         // its Fresnel reflectance (FrameReflector::f0)
+    uint32_t view;    // its draw's view, an index into the frame's views
 };
 
 // Places the current frame's reflectors at a present, by their draws' first transforms as lights are placed
 // (lights.hpp, presented_world): one for each of a view of the world (lights_view) whose transform turns its axis to
-// a length above 0. False when out of memory.
+// a length above 0, with its draw's view. False when out of memory.
 bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
                       const Pairing* pairing, Vector<PlacedReflector>& out);
 

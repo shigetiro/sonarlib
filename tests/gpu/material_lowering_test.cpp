@@ -2395,7 +2395,10 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
 // white box standing on it where the camera's forward meets it, both in specialized combiner materials, made under the
 // first step's choice: a mesh made while reflections are off keeps no shape to find a plane by, and turning them off
 // drops the shapes kept. Each step sets a choice and presents that many frames; the last one's pixels, hash and stats
-// are kept.
+// are kept. Still, the floor is drawn where it lies, with no transform. With another world, a second view from another
+// eye draws over the top left corner (other_corner pixels a side) a water of its own 40 under the camera, so much
+// nearer that it would be the plane chosen if its view's planes were the first view's.
+constexpr uint32_t other_corner = 32;
 struct ReflectStep {
     sl_reflections mode;
     uint32_t presents;
@@ -2407,7 +2410,7 @@ struct ReflectFrames {
 };
 constexpr uint8_t water_grey = 40;
 
-ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
+ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps, bool still = false, bool other_world = false) {
     ReflectFrames out;
     const Library library(nullptr);
     sl_init_desc init{};
@@ -2432,7 +2435,9 @@ ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
     REQUIRE_EQ(sl_render_set_reflections(steps.front().mode), SL_OK);
 
     // The floor, at y = 0 and wider than the view reaches; the box, the unit cube.
-    const float floor_vertices[4][3] = {{-400, 0, 10}, {400, 0, 10}, {400, 0, -400}, {-400, 0, -400}};
+    const double w = 10.0, h = w * tip;
+    const float fy = still ? static_cast<float>(-h) : 0.0f;
+    const float floor_vertices[4][3] = {{-400, fy, 10}, {400, fy, 10}, {400, fy, -400}, {-400, fy, -400}};
     const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
     const sl_vertex_attribute position_only[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
     sl_mesh_desc md{};
@@ -2488,7 +2493,9 @@ ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
     }
 
     const sl_view_desc vd = shadow_view();
-    const double w = 10.0, h = w * tip;
+    sl_view_desc other_vd = shadow_view();
+    other_vd.camera.view.m[0][3] = 3.0f;
+    other_vd.viewport = {0.0f, 0.0f, float{other_corner}, float{other_corner}, 0.0f, 1.0f};
     const double lo[3] = {-0.1 * w, -h, -h - 0.1 * w}, hi[3] = {0.1 * w, -h + 0.15 * w, -h + 0.1 * w};
     const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
     for (const ReflectStep& step : steps) {
@@ -2506,17 +2513,31 @@ ReflectFrames draw_reflections(const std::vector<ReflectStep>& steps) {
             sl_draw_desc d{};
             d.mesh = floor;
             d.material = unlit;
-            d.xforms = &floor_xf;
-            d.xform_count = 1;
+            d.xforms = still ? nullptr : &floor_xf;
+            d.xform_count = still ? 0 : 1;
             d.color = {1, 1, 1, 1};
             d.cls = SL_DRAW_CLASS_WATER;
             d.combiner_params = &water_params;
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             d.mesh = box;
             d.xforms = &box_xf;
+            d.xform_count = 1;
             d.cls = SL_DRAW_CLASS_CHARACTER;
             d.combiner_params = &box_params;
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            if (other_world) {
+                const sl_view other = sl_frame_view(frame, &other_vd);
+                REQUIRE(other.id != 0);
+                const sl_mat34 other_at = translation(0.0f, static_cast<float>(-h - 40.0), 195.0f);
+                const sl_xform other_xf = sl_xform_set(frame, 0xB02u, &other_at, 0);
+                REQUIRE(other_xf.id != 0);
+                d.mesh = floor;
+                d.xforms = &other_xf;
+                d.xform_count = 1;
+                d.cls = SL_DRAW_CLASS_WATER;
+                d.combiner_params = &water_params;
+                REQUIRE_EQ(sl_frame_draw(frame, other, &d), SL_OK);
+            }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
             REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
@@ -2579,6 +2600,51 @@ TEST_CASE("material lowering: water reflects the box on it, from the screen and 
                 screen, screen_brighter, planar, planar_brighter);
     CHECK(screen_brighter > 20u);
     CHECK(planar_brighter > 20u);
+}
+
+TEST_CASE("material lowering: still water with no transform reflects the box as moved water does") {
+    const ReflectFrames base = draw_reflections({{SL_REFLECTIONS_OFF, 3}}, true);
+    const std::vector<uint8_t>& off = base.pixels[0];
+    const ReflectFrames r = draw_reflections({{SL_REFLECTIONS_SCREEN, 2}, {SL_REFLECTIONS_PLANAR, 3}}, true);
+    uint32_t screen = 0, screen_brighter = 0, planar = 0, planar_brighter = 0;
+    CHECK(water_reflects(r.pixels[0], off, screen, screen_brighter));
+    CHECK(water_reflects(r.pixels[1], off, planar, planar_brighter));
+    std::printf("  still reflections: %u pixels changed from the screen, %u brighter; %u in the mirror, %u brighter\n",
+                screen, screen_brighter, planar, planar_brighter);
+    CHECK(screen_brighter > 20u);
+    CHECK(planar_brighter > 20u);
+}
+
+TEST_CASE("material lowering: a view from another eye neither takes the mirror nor reflects") {
+    const ReflectFrames off = draw_reflections({{SL_REFLECTIONS_OFF, 3}}, false, true);
+    const ReflectFrames alone = draw_reflections({{SL_REFLECTIONS_PLANAR, 3}});
+    const ReflectFrames both = draw_reflections({{SL_REFLECTIONS_PLANAR, 3}, {SL_REFLECTIONS_SCREEN, 2}}, false, true);
+    REQUIRE_EQ(both.pixels.size(), size_t{2});
+    const auto corner = [](size_t p) {
+        const size_t i = p / 4;
+        return i % shadow_target < other_corner && i / shadow_target < other_corner;
+    };
+    // The other view draws in its corner alone, and its pixels there are the same with reflections off, planar and
+    // screen: neither the mirror nor the kept scene is its eye's.
+    uint32_t outside = 0, mirror_moved = 0, corner_changed = 0, corner_drawn = 0;
+    const std::vector<uint8_t> lone_off = draw_reflections({{SL_REFLECTIONS_OFF, 3}}).pixels[0];
+    for (size_t p = 0; p + 4 <= off.pixels[0].size(); p += 4) {
+        const bool same_off = std::equal(&off.pixels[0][p], &off.pixels[0][p] + 4, &lone_off[p]);
+        if (corner(p)) {
+            corner_drawn += !same_off;
+            for (const std::vector<uint8_t>& on : both.pixels)
+                corner_changed += !std::equal(&on[p], &on[p] + 4, &off.pixels[0][p]);
+        } else {
+            outside += !same_off;
+            // Outside it, the first view's water is mirrored about its own plane, as with no other view.
+            mirror_moved += !std::equal(&both.pixels[0][p], &both.pixels[0][p] + 4, &alone.pixels[0][p]);
+        }
+    }
+    CHECK_EQ(outside, 0u);
+    CHECK(corner_drawn > 0u);
+    CHECK_EQ(corner_changed, 0u);
+    CHECK_EQ(mirror_moved, 0u);
+    CHECK(both.stats[0].reflect_presents >= 2u);
 }
 
 // ---- Smoothed text --------------------------------------------------------------------------------------------------

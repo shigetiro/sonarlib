@@ -75,7 +75,7 @@ void times(const sl_mat44& m, const double (&p)[4], double (&out)[4]) {
 }
 
 PlacedReflector level(double x, double y, double z, double largest, float f0 = sonar::render::reflect_f0) {
-    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest, f0};
+    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest, f0, 0};
 }
 
 Texture texture(uint32_t width, uint32_t height, sl_texture_format format) {
@@ -145,7 +145,7 @@ TEST_CASE("the planes") {
     // A wall, not level, faces the camera whatever way its normal was turned.
     {
         PlaneChooser chooser;
-        const PlacedReflector wall{{1.0, 0.0, 0.0}, {5.0, 0.0, 0.0}, 4.0, sonar::render::reflect_f0};
+        const PlacedReflector wall{{1.0, 0.0, 0.0}, {5.0, 0.0, 0.0}, 4.0, sonar::render::reflect_f0, 0};
         REQUIRE(chooser.choose(&wall, 1, camera_at, plane));
         CHECK_NEAR(plane.normal[0], -1.0, 1e-12);
         CHECK_NEAR(plane.d, 5.0, 1e-12);

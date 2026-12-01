@@ -53,7 +53,7 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
             continue;
         for (double& c : n)
             c /= length;
-        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0});
+        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0, v});
     }
     return true;
 }

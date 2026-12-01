@@ -500,8 +500,8 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     }
     SL_INFO("goldens", "a display of %u x %u", width, height);
     // The window's sonar.video.texture_packs decides (sl_goldens_open), from now, as a player's window has its packs
-    // from its first frame: the target follows the display only from the first capture's, after the game made most
-    // of its textures.
+    // from its first frame: a present makes them follow the display, and none comes before the first capture's,
+    // after the game made most of its textures.
     sonar::render_hold_texture_packs_off(false);
     const sl_setting packs = sl_settings_find("sonar.video.texture_packs");
     (void)sl_render_set_texture_packs(packs.id && sl_settings_get_bool(packs) != 0);
@@ -512,8 +512,7 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     // And its sonar.video.bloom and ambient_occlusion, for a picture to look at.
     sonar::render_hold_effects_off(false);
     sonar::render_take_display_effects();
-    // And its lighting, applied now, as the target follows the display only from the first capture's present, and
-    // meshes made before it would be given no normals, nor the first capture's draws their added lights.
+    // And its lighting, applied now, before the game makes its meshes, which would otherwise be given no normals.
     sonar::render_hold_lighting_off(false);
     const auto on = [](const char* key) {
         const sl_setting setting = sl_settings_find(key);
@@ -538,6 +537,12 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     for (uint32_t i = 0; reflections_name && i < std::size(reflections_names); ++i)
         if (!std::strcmp(reflections_name, reflections_names[i]))
             (void)sl_render_set_reflections(static_cast<sl_reflections>(i));
+    // The display's first frame begins now, and the main target follows it from here, at its size, samples and
+    // settings, as it follows a player's window from its first frame: the game's frames are submitted, and their
+    // draws' pipelines claimed, under them, so the first capture's frame takes those its settings choose, as a
+    // multisampled cutout's smoothed edge. After the setters above, which a followed target refuses.
+    (void)sl_window_frame_begin(window);
+    sonar::render_follow_display();
     g.display = window;
     return SL_OK;
 }

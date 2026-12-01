@@ -21,6 +21,7 @@
 #include "sl_test.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -597,6 +598,73 @@ TEST_CASE("gpu goldens: a display's window pictures") {
         CHECK(std::filesystem::exists(frame_of(none, scene)));
         CHECK(!std::filesystem::exists(window_of(none, scene)));
     }
+}
+
+TEST_CASE("gpu goldens: a display's samples and smoothed cutouts are the first capture's too") {
+    const std::filesystem::path dir = case_dir("display_cutouts");
+    const std::string scenes = write_scenes(dir, "title scene=1 tick=2\n");
+    Library lib(SL_RENDER_SINK_GPU, true);
+    // The left half by an opaque cutout: one stage of konst white, kept where its alpha is over 127, an alpha the same
+    // everywhere (gpu window: smoothed cutouts).
+    Resources resources;
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_1;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    combiner.alpha_test = 1;
+    combiner.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+    combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
+    combiner.alpha_ref[0] = 127;
+    combiner.alpha_op = SL_AOP_AND;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    resources.opaque = sl_material_create(&material);
+    REQUIRE(resources.opaque.id != 0);
+    const auto samples = [] {
+        uint32_t got = 0;
+        REQUIRE_EQ(sl_render_get_samples(&got), SL_OK);
+        return got;
+    };
+
+    // The main target follows the display from its bind, before any frame, as it follows a player's window from its
+    // first: the game's frames are submitted at its samples, with smoothed cutouts on by default.
+    REQUIRE_EQ(sl_settings_override("sonar.video.msaa=4x"), SL_OK);
+    REQUIRE_EQ(sl_goldens_open(scenes.c_str(), (dir / "out").string().c_str()), SL_OK);
+    REQUIRE_EQ(sl_goldens_display(display_width, size), SL_OK);
+    const uint32_t bound = samples();
+    const sl_goldens_rect shown = {0, 0, size, size};
+    Game game(resources, 4, shown);
+    CHECK_EQ(sl_goldens_serve(), SL_OK);
+    game.join();
+    sl_goldens_close();
+    for (size_t i = 0; i < game.results.size(); ++i) {
+        CHECK(game.submitted[i]);
+        CHECK_EQ(game.results[i], SL_OK);
+    }
+    if (samples() == 1) {
+        std::printf("  the device gives one sample a pixel: the multisampled case is skipped\n");
+        return;
+    }
+    CHECK_EQ(bound, samples());
+    // So each frame claimed the cutout's own pipeline, which covers the samples, and the capture's frame, the first
+    // presented, drew with it: no other was made.
+    sl_render_stats run{};
+    sl_render_get_stats(&run);
+    CHECK_EQ(run.pipelines_specialized, 1u);
+    CHECK_EQ(run.pipelines_specializing, 0u);
+    CHECK(run.draws_specialized >= 1);
+    CHECK_EQ(run.draws_specialized, run.draws);
+    const Ppm title = read_ppm(dir / "out/title.ppm");
+    CHECK_EQ(others(title, 16, 48, 255, 255, 255), 0u);
 }
 
 TEST_CASE("gpu goldens: a display is refused where it cannot be made") {

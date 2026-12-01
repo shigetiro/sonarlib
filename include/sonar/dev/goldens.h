@@ -82,11 +82,14 @@ SL_DEV_API sl_result sl_goldens_open(const char* scenes, const char* out_dir);
    is then sonar.video.pacing's, which takes the window's as its default: no capture waits for a refresh unless the run
    set that setting or registered it first. The main target follows it through the video settings, as it follows a
    player's window, so a capture at a display's ratio runs what a window of that ratio runs, and widescreen off in it is
-   the setting itself. Each capture begins a frame of the display (sl_window_frame_begin) before its present, so the
-   settings apply and the target follows from the first capture; but the texture packs follow sonar.video.texture_packs
-   from this call, as a player's window has them from its first frame, and turn off at sl_goldens_close
-   (sl_render_set_texture_packs), and so do generated mipmaps, anisotropy and the LOD bias, which follow
-   sonar.video.mipmaps, anisotropy and lod_bias (sl_render_set_mipmaps), and bloom and ambient occlusion, which
+   the setting itself. This call begins the display's first frame (sl_window_frame_begin) and the target follows it
+   from here, at its size, samples and settings, as a player's window's target follows it from its first frame: the
+   game's frames are submitted under them, so the first capture's draws take the pipelines they choose, as a
+   multisampled cutout's smoothed edge (sonar.video.smooth_cutouts) and smoothed text. Each capture begins a frame of
+   the display before its present too, so a setting changed since applies. The texture packs follow
+   sonar.video.texture_packs from this call, as a player's window has them from its first frame, and turn off at
+   sl_goldens_close (sl_render_set_texture_packs), and so do generated mipmaps, anisotropy and the LOD bias, which
+   follow sonar.video.mipmaps, anisotropy and lod_bias (sl_render_set_mipmaps), and bloom and ambient occlusion, which
    follow sonar.video.bloom and ambient_occlusion (sl_render_set_bloom). With packs on, a capture draws the
    replacements loaded so far, though its frame was prepared before they stood in, as a player's frames are prepared
    after them. A scene's PPM is still read from the main target. After it is written the capture

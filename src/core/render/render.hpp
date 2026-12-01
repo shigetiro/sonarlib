@@ -283,6 +283,7 @@ class Renderer {
     sl_result set_effects_tuning(const sl_effects_tuning* tuning);
     void hold_effects_off(bool hold) { effects_held_off_.store(hold, std::memory_order_relaxed); }
     void take_display_effects(); // render_take_display_effects
+    void follow_display();       // render_follow_display
     sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
@@ -624,6 +625,10 @@ void render_hold_effects_off(bool hold);
 // Goldens' display (sl_goldens_display): asks for the bound window's sonar.video.bloom and ambient_occlusion, as its
 // bind read them, from the next present. Nothing while stopped. Main thread.
 void render_take_display_effects();
+// Goldens' display (sl_goldens_display), once its frame has begun: makes the main target the display's, at its size,
+// samples and video settings, now, as a player's window has them from its first frame, so the game's frames are
+// submitted and their pipelines claimed under them. Nothing while stopped. Main thread.
+void render_follow_display();
 // Goldens' capture, before its present, while the game thread waits: with packs in use or generated mipmaps on, the
 // replacements loaded and the levels staged so far are drawn from that present on, the captured frame's too
 // (Sink::settle_replacements). A player's window presents every frame, each drawing those its frame was prepared

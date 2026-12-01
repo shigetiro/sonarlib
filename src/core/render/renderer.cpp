@@ -2093,6 +2093,12 @@ void Renderer::take_display_effects() {
     }
 }
 
+void Renderer::follow_display() {
+    const std::lock_guard presenting(present_mutex_);
+    apply_effects(); // the target keeps a cover while the occlusion is on, as at a present
+    sink_->fit_target();
+}
+
 void Renderer::apply_effects() {
     Effects effects = effects_asked_;
     if (const WindowSystem* windows = window_system(); windows)

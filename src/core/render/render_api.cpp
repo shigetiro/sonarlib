@@ -252,6 +252,11 @@ void render_take_display_effects() {
         r->take_display_effects();
 }
 
+void render_follow_display() {
+    if (Use r; r)
+        r->follow_display();
+}
+
 void render_settle_texture_packs() {
     if (Use r; r)
         r->settle_texture_packs();

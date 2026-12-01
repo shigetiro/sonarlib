@@ -282,8 +282,9 @@ shown rectangle as `SCENE.ppm`, beside `frames.tsv` and `scenes.tsv`. A goldens 
 shaders and never with one still compiling, always in GX's exact steps, with texture packs, generated mipmaps,
 anisotropy, the LOD bias, bloom, ambient occlusion, lighting and shadows off. `sl_goldens_display` gives the run a
 virtual window of a chosen size, bound to the video settings, so a capture shows what a player's window of that size
-shows: those choices then follow the window's settings, and each scene also gets `SCENE.window.ppm`, which the port's
-own tests compare with each other. Goldens need the GPU sink.
+shows: those choices then follow the window's settings, and the main target follows the window from the run's first
+frame, as it follows a player's window, so the first capture is drawn as the later ones are. Each scene also gets
+`SCENE.window.ppm`, which the port's own tests compare with each other. Goldens need the GPU sink.
 
 ### Comparing
 

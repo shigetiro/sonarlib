@@ -83,7 +83,8 @@ change is listed with what callers have to do.
 - `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
   multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by
   writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline
-  list's key version is now 13: a list an older build wrote is not read, and is written again.
+  list's key version is now 13: a list an older build wrote is not read, and is written again. A goldens run with a
+  display smooths them from its first capture (below, under Fixed).
 - `shadow_prelit`, appended to `sl_effects_tuning`: how much of its color the key light's shadow takes from a draw
   whose material lights no channel, 0 to 1; 0, the default, takes the key light's share of the light of the lit draws
   it lights, its luminance against the mean of their ambient's, or a half where none are. A tuning of the size before
@@ -612,6 +613,13 @@ change is listed with what callers have to do.
   whose game winds its fronts the other way receives the lights on the side seen. A prelit surface whose colors are near
   white keeps the added light its channel's clamp at 255 took: its stages' color is scaled by the sum over 255, where
   before a spell lit no sunlit floor. With added lights off nothing changes.
+- A goldens run's display (`sl_goldens_display`) was followed only from the first capture's present, so the frame
+  that capture showed had been submitted, and its draws' pipelines chosen, under the settings before the display's:
+  with `sonar.video.msaa` set, an opaque cutout drew with its general shader and its edge stayed hard, so
+  `sonar.video.smooth_cutouts` changed none of the capture's pixels, and with `sonar.video.smooth_text` on its text
+  drew unsmoothed. The main target now follows the display from `sl_goldens_display`, at its size, samples and
+  settings, as it follows a player's window from its first frame, and every capture's draws take the pipelines the
+  settings choose.
 - A transform with a single axis, the other two scaled to nothing, as a light's direction alone is, could snap as a
   turn of more than 90 degrees when its axis turned by a fraction of a degree. The two hidden axes that decomposing
   it picks around the axis switch where the axis crosses a fixed direction, and the presenter judged and blended the

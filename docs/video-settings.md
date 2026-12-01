@@ -240,7 +240,7 @@ the chain the bound window's settings give.
 | `sonar.video.pixel_lighting` | Per-pixel lighting | on, off | off | moderate |
 | `sonar.video.made_normals` | Made normals | on, off | off | free |
 | `sonar.video.added_lights` | Added lights | on, off | off | moderate |
-| `sonar.video.shadows` | Shadows | `off`, `low`, `medium`, `high` | `off` | heavy |
+| `sonar.video.shadows` | Shadows | `off`, `low`, `medium`, `high`, `rays` | `off` | heavy |
 | `sonar.video.reflections` | Reflections | `off`, `planar`, `screen` | `off` | planar heavy, screen moderate |
 
 - `sonar.video.bloom` makes the scene's brightest parts, those near white, glow into what is around them, by that
@@ -257,7 +257,10 @@ the chain the bound window's settings give.
   themselves and what is under them, in place of the game's round shadows. Each level is sharper and reaches farther:
   low draws 2 cascades of 1024 by 1024 texels, medium 3 of 2048, and high 4 of 4096. Characters always cast. The
   world casts where the game lights it; a world whose shade is painted into its colors receives shadows but casts
-  none, unless the port marks what should ([Rendering](rendering.md#lighting-and-shadows)).
+  none, unless the port marks what should ([Rendering](rendering.md#lighting-and-shadows)). `rays` draws no maps but
+  traces each shadow toward the light, sharp where a caster meets the ground and softer the farther it falls, at any
+  distance, on a GPU with ray queries and a library built with `SONAR_SDL3_RAYS`; it takes effect from the next start
+  when it was not chosen at this one, and until then, or on a GPU without them, shadows are medium.
 - `sonar.video.reflections` makes water and polished floors reflect the scene. `screen` reflects what is on the
   screen, the cheaper; `planar` also mirrors the whole world in the largest such surface in view, so it shows what is
   off the screen too, at the cost of drawing the world twice ([Rendering](rendering.md#reflections)). Shapes made

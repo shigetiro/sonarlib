@@ -230,6 +230,11 @@ const char* settings_check_text(std::string_view key, std::string_view text) {
     return state().settings.check_text(key, text);
 }
 
+bool settings_chosen(std::string_view key, std::string_view name) {
+    std::lock_guard lock(state().mutex);
+    return state().settings.chosen(key, name);
+}
+
 bool settings_tick_values(bool all, uint32_t& since, SettingsValueFn fn, void* user) {
     std::lock_guard lock(state().mutex);
     const Settings& settings = state().settings;

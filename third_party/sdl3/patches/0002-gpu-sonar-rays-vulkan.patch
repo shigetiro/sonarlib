@@ -1656,14 +1656,14 @@ index 0000000..360e793
 +    }
 +
 +    scratch = SONAR_VULKAN_RAYS_AcquirePoolBuffer(renderer, vulkanCommandBuffer, scratchSize + alignment, false);
-+    if (scratch != NULL && instanceTotal > 0) {
++    if (scratch != NULL && topCount > 0) {
 +        instanceBuffer = SONAR_VULKAN_RAYS_AcquirePoolBuffer(
 +            renderer,
 +            vulkanCommandBuffer,
-+            (VkDeviceSize)instanceTotal * sizeof(VkAccelerationStructureInstanceKHR),
++            (VkDeviceSize)SDL_max(instanceTotal, 1u) * sizeof(VkAccelerationStructureInstanceKHR),
 +            true);
 +    }
-+    if (scratch == NULL || (instanceTotal > 0 && instanceBuffer == NULL)) {
++    if (scratch == NULL || (topCount > 0 && instanceBuffer == NULL)) {
 +        SDL_free(buildInfos);
 +        SDL_free((void *)rangePointers);
 +        SDL_free(geometries);

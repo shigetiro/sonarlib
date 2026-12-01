@@ -800,6 +800,23 @@ const char* Settings::check_text(std::string_view key, std::string_view text) co
     return convert_text(*slots_.get(id), text, value, scratch);
 }
 
+bool Settings::chosen(std::string_view key, std::string_view name) const {
+    const Slot* slot = slots_.get(find_any(key));
+    if (!slot)
+        return false;
+    if (slot->registered())
+        return slot->type == SL_SETTING_CHOICE &&
+               slot->choices[static_cast<size_t>(slot->player_target().i)].view() == name;
+    if (slot->has_override) {
+        toml::Entry value;
+        toml::Error error;
+        if (toml::parse_value(slot->override_text.view(), value, error))
+            return value.type == toml::Type::string && value.string.view() == name;
+        return slot->override_text.view() == name; // bare text, as convert_text takes it
+    }
+    return slot->has_file && slot->file.type == toml::Type::string && slot->file.string.view() == name;
+}
+
 bool Settings::current_text(uint32_t id, String& out) const {
     const Slot* slot = registered_slot(id);
     if (!slot)

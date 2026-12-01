@@ -98,6 +98,9 @@ class Settings {
     // a STRING as a TOML string, a CHOICE as its bare name. False for an id that names no registered setting, or
     // out of memory.
     [[nodiscard]] bool current_text(uint32_t id, String& out) const;
+    // Whether `name` is the player's choice for the CHOICE setting `key`, registered or not yet: an override, else
+    // the file's value, else, once registered, its default. For what must know a choice before it is registered.
+    bool chosen(std::string_view key, std::string_view name) const;
 
   private:
     struct Scalar {
@@ -217,6 +220,8 @@ bool settings_default_text(sl_setting setting, char* out, size_t capacity);
 bool settings_default_number(sl_setting setting, int64_t& i, double& f);
 // Settings::check_text on the library's store; "not a registered setting" for a key no one registered.
 const char* settings_check_text(std::string_view key, std::string_view text);
+// Settings::chosen on the library's store, under the settings lock. Any thread.
+bool settings_chosen(std::string_view key, std::string_view name);
 // Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with
 // `all`, every registered one; otherwise those the last apply(TICK) changed and those registered at index `since`
 // or later. Then sets `since` to the registered count, for the next call. `fn` must not call into settings. False

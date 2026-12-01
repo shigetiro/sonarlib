@@ -434,6 +434,10 @@ bool window_display(WindowDisplay* out);
 // INFINITY for the far plane. As sl_window_settings_bind read it and then each sl_window_frame_begin of that window, so
 // it changes only at those calls. 1 with no bound window and once the bound window is destroyed. Any thread.
 float window_draw_distance();
+// Whether the player chose "rays" for sonar.video.shadows, by the settings file or the command line, registered or
+// not yet: render init asks it before a window registers the setting, to know whether to make the scene of rays.
+// Any thread.
+bool window_shadows_rays_chosen();
 // False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
 bool window_interpolates(sl_window window);
 // True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.

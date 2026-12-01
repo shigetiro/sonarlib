@@ -20,8 +20,7 @@ change is listed with what callers have to do.
 - `SONAR_SDL3_RAYS`, off by default: SDL built from source with sonarlib's own patches on SDL_GPU for ray queries on
   Vulkan (acceleration structures, their builds and refits, read by compute and fragment shaders), and
   `sonar_add_shaders(... RAY_SOURCES ...)` for GLSL ray query shaders. `acceleration_structures`, appended to
-  `sl_shader_blob_resources` in `sonar/base/shader_blob.h`. No effect traces rays yet; with the option off nothing
-  changes.
+  `sl_shader_blob_resources` in `sonar/base/shader_blob.h`. With the option off nothing changes.
 
 - `SL_RENDER_RAY_SCENE`, a development flag in `sonar/dev/render.h`: where the device has ray queries, the GPU sink
   keeps the scene's ray structures, each rigid triangle mesh's positions decoded once at its creation, a bottom level
@@ -31,6 +30,15 @@ change is listed with what callers have to do.
   not seen yet. `sl_render_trace_rays` traces rays through the latest one for tests and tools,
   seeing the kinds of draw its `SL_RAY_MASK_*` mask names. Frames and their hashes do not change; without the flag
   nothing is built.
+
+- `SL_SHADOWS_RAYS`, appended to `sl_shadows` in `sonar/dev/render.h`, and `rays`, appended to
+  `sonar.video.shadows`' choices: shadows with no maps, each pixel that receives tracing rays toward the key light
+  through the scene of rays, against the draws that cast (`SL_RAY_MASK_CASTS_SHADOWS`, appended), spread so that a
+  shadow is sharp at its caster and softens away from it, at any distance
+  ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)). The scene of rays is made at `sl_render_init` when
+  rays are chosen there; chosen later, from the next start. Without ray queries it is medium. The shaders at the other
+  levels are unchanged. The pipeline list's key version is now 14: a list an older build wrote is not read, and is
+  written again.
 
 - `sl_xform_set_phase`, in `sonar/render/frame.h`: the frame and length of the looping motion that posed a
   transform. A pair whose phase wrapped and whose step restarts against the step before it holds the current pose

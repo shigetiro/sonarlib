@@ -313,12 +313,12 @@ std::vector<Lowered> terms_corpus() {
 
 // The receivers' variant: lighting_corpus()'s records and added_corpus()'s, then the unit's corpus's meshes that light
 // no channel, the prelit ones, lit by vertices as they are and in GX's steps and in floats in turn; each at the levels
-// of shadows in turn.
+// of shadows in turn, rays among them.
 std::vector<Lowered> receiver_corpus() {
     std::vector<Lowered> out;
     for (std::vector<Lowered> from : {lighting_corpus(), added_corpus()}) {
         for (Lowered& c : from) {
-            c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
+            c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 4);
             out.push_back(std::move(c));
         }
     }
@@ -327,7 +327,7 @@ std::vector<Lowered> receiver_corpus() {
             continue;
         }
         c.variant.floats = (out.size() & 1) != 0;
-        c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
+        c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 4);
         out.push_back(std::move(c));
     }
     return out;
@@ -1372,14 +1372,29 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             return;
         }
         const ir::Program& f = programs.fragment;
-        CHECK_EQ(f.textures(), 9u);
-        CHECK_EQ(f.shadow_textures(), 1u << 8);
+        // The maps at 8, the textures before them declared; or at rays the scene of rays and no shadow texture. Either
+        // reads the same block. A shadowed one compares with the maps, or traces rays (compares, for what follows).
+        const bool rays = c.variant.shadows == sonar::render::shadow_rays;
+        if (rays) {
+            CHECK_EQ(f.shadow_textures(), 0u);
+            CHECK_EQ(f.ray_scenes(), 1u);
+            CHECK_EQ(count_of(f, Op::sample_compare), 0u);
+        } else {
+            CHECK_EQ(f.textures(), 9u);
+            CHECK_EQ(f.shadow_textures(), 1u << 8);
+            CHECK_EQ(f.ray_scenes(), 0u);
+        }
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>(sizeof(sonar::render::ShadowUniforms) / 16));
         bool compares = false;
         for (const ir::Instruction& in : f.instructions()) {
             if (in.op == Op::sample_compare) {
                 CHECK_EQ(in.literals[0], 8u);
+                compares = true;
+            }
+            if (in.op == Op::ray_blocked) {
+                CHECK(rays);
+                CHECK_EQ(in.literals[0], 0u);
                 compares = true;
             }
         }
@@ -1484,7 +1499,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         }
         const ir::Program& f = programs.fragment;
         CHECK_EQ(f.textures(), 11u);
-        CHECK_EQ(f.shadow_textures(), c.variant.shadows != 0 ? 1u << 8 : 0u);
+        const bool maps = c.variant.shadows != 0 && c.variant.shadows != sonar::render::shadow_rays;
+        CHECK_EQ(f.shadow_textures(), maps ? 1u << 8 : 0u);
+        CHECK_EQ(f.ray_scenes(), c.variant.shadows == sonar::render::shadow_rays ? 1u : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0],
                  static_cast<uint32_t>(
@@ -1909,7 +1926,9 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
+    CHECK_EQ(variant.shadows, sonar::render::shadow_rays);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 5").c_str(), &special, &variant));
     // Six fields add the smoothed text, which is then 1, after the five.
     REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 1").c_str(), &special, &variant));
     CHECK_EQ(variant.cover, cover_none);

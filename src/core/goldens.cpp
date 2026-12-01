@@ -525,7 +525,7 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     const sl_setting shadows = sl_settings_find("sonar.video.shadows");
     const char* const shadows_name =
         shadows.id ? sl_settings_get_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;
-    constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
+    constexpr const char* shadows_names[] = {"off", "low", "medium", "high", "rays"};
     for (uint32_t i = 0; shadows_name && i < std::size(shadows_names); ++i)
         if (!std::strcmp(shadows_name, shadows_names[i]))
             (void)sl_render_set_shadows(static_cast<sl_shadows>(i));

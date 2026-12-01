@@ -1909,6 +1909,10 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     desc.width = shadow_target;
     desc.height = shadow_target;
     desc.pipeline_cache = "";
+    // The scene of rays, where a scene's shadows trace them.
+    for (const ShadowScene& s : scenes)
+        if (s.level == SL_SHADOWS_RAYS)
+            desc.flags = SL_RENDER_RAY_SCENE;
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
@@ -2245,24 +2249,35 @@ struct ShadowCheck {
 // caster surely stands between the floor and the key light, a deep pixel, dark's, bit for bit, and without the second
 // light, dark's is the ambient's by hand within 1; between, each channel from dark's to lit's within 1. Surely: by a
 // margin of 6 texels of the pixel's cascade (and of the next, over its last tenth) about the caster from the light,
-// and of 2 pixels from the camera. A prelit scene has no dark frame: a pixel's dark is its lit color less the prelit
-// share, rounded to the nearest and a half to the even, its alpha kept, and a deep pixel is within slack of it.
+// and of 2 pixels from the camera. At SL_SHADOWS_RAYS, which has no cascades, the margin is the rays' spread to the
+// caster's far side and twice their lift off the floor. A prelit scene has no dark frame: a pixel's dark is its lit
+// color less the prelit share, rounded to the nearest and a half to the even, its alpha kept, and a deep pixel is
+// within slack of it.
 ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, const std::vector<uint8_t>& lit,
                          const std::vector<uint8_t>& dark, int slack = 0) {
     ShadowCheck out;
     const sl_view_desc vd = shadow_view();
     double toward[3];
     shadow_toward(s, toward);
+    const bool rays = s.level == SL_SHADOWS_RAYS;
     render::CascadeFit fit;
-    REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, toward, render::shadow_cascades(s.level),
-                                 render::shadow_map_size(s.level), true, 0.0, fit));
+    if (rays) {
+        fit.count = 1;
+        fit.splits[0] = shadow_near;
+        fit.splits[1] = shadow_far;
+    } else {
+        REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, toward, render::shadow_cascades(s.level),
+                                     render::shadow_map_size(s.level), true, 0.0, fit));
+    }
     const ShadowCaster c = shadow_caster(s);
     // The first cascade fitted to the caster would end past the mean split's first, so the mean split holds; the
     // filter's radius is a share of the caster's, and a point moves along its normal by as much.
     const render::FrameCaster sphere = caster_sphere(c);
     const render::FirstSplit first = render::first_split(vd.camera.view, vd.camera.projection, &sphere, 1, 0.0);
-    CHECK(first.split >= fit.splits[1]);
+    if (!rays)
+        CHECK(first.split >= fit.splits[1]);
     const double penumbra = first.radius * render::key_penumbra;
+    const double lift_least = first.radius * render::ray_lift_radius;
     const double h = s.w * tip, eye_margin = s.w / 32.0;
     const int by_hand = (255 * (20 + (20 >> 7))) >> 8;
     for (uint32_t py = 0; py < shadow_target; ++py)
@@ -2282,11 +2297,18 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
                 while (cascade + 1 < fit.count && t > fit.splits[cascade + 1])
                     ++cascade;
                 const double from = fit.splits[cascade + 1] - 0.1 * (fit.splits[cascade + 1] - fit.splits[cascade]);
-                const bool blends = t > from;
-                double margin = 6.0 * fit.cascades[cascade].texel + 2.0 * penumbra;
+                const bool blends = !rays && t > from;
+                double margin = 0.0;
+                if (rays) {
+                    const double reach = (c.hi[1] + h) / toward[1];
+                    margin = 1.25 * render::ray_spread_key * reach +
+                             2.0 * std::max(t * render::ray_lift_depth, lift_least) + 1e-3 * s.w;
+                } else {
+                    margin = 6.0 * fit.cascades[cascade].texel + 2.0 * penumbra;
+                }
                 if (blends && cascade + 1 < fit.count)
                     margin = std::max(margin, 6.0 * fit.cascades[cascade + 1].texel + 2.0 * penumbra);
-                if (meets_caster(c, at, toward, -margin) && !(blends && cascade + 1 == fit.count))
+                if (meets_caster(c, at, toward, -margin) && (rays || !(blends && cascade + 1 == fit.count)))
                     kind = deep;
                 else if (meets_caster(c, at, toward, margin))
                     kind = between;
@@ -2400,6 +2422,47 @@ TEST_CASE("material lowering: a shadow by numbers") {
         // Its frame without shadows differs from it: the shadow is drawn.
         CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
     }
+}
+
+TEST_CASE("material lowering: a shadow by rays by numbers") {
+    // The box over the floor near and far, the key light overhead and slanted 45°, and the box with a second light,
+    // at SL_SHADOWS_RAYS; each drawn with shadows, without, and without with the key light black, and checked as the
+    // maps' shadows are. A cut-out casts no shadow by rays yet (ray_place.hpp), so has no case.
+#if !SONAR_TEST_RAYS
+    MESSAGE("no ray queries in this build");
+#else
+    std::vector<ShadowScene> cases;
+    for (const bool slanted : {false, true})
+        for (const double w : {cascade_w(SL_SHADOWS_HIGH, 0), cascade_w(SL_SHADOWS_HIGH, 2)})
+            cases.push_back({SL_SHADOWS_RAYS, w, slanted, false, true, false, false, 0.0f});
+    cases.push_back({SL_SHADOWS_RAYS, cascade_w(SL_SHADOWS_MEDIUM, 1), true, false, true, true, false, 0.0f});
+    std::vector<ShadowScene> scenes;
+    for (const ShadowScene& c : cases) {
+        ShadowScene off = c;
+        off.level = SL_SHADOWS_OFF;
+        ShadowScene black = off;
+        black.key = false;
+        scenes.insert(scenes.end(), {c, off, black});
+    }
+    const ShadowFrames frames = draw_shadows(scenes);
+    REQUIRE_EQ(frames.pixels.size(), scenes.size());
+    // Shadows by rays draw no maps.
+    CHECK_EQ(frames.stats.shadow_casters, uint64_t{0});
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const ShadowScene& s = cases[i];
+        const ShadowCheck r = check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + 2]);
+        std::printf("  rays, %s, w %.2f%s: %u deep (brightest %d), %u lit, %u between, %u off\n",
+                    s.slanted ? "slanted" : "overhead", s.w, s.second ? ", a second light" : "", r.deep,
+                    r.brightest_deep, r.lit, r.edge, r.off);
+        CHECK_EQ(r.off, 0u);
+        CHECK(r.deep >= 8);
+        if (s.second)
+            CHECK(r.brightest_deep > 20);
+        else
+            CHECK(r.brightest_deep <= 20);
+        CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
+    }
+#endif
 }
 
 TEST_CASE("material lowering: a prelit floor's shadow by numbers") {

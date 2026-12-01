@@ -10,6 +10,7 @@
 
 #include <sonar/render.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace sonar::render {
@@ -21,6 +22,8 @@ constexpr uint32_t shadow_disc_taps = 16;
 // at high (3); 0 and 0 for off or a level past them.
 uint32_t shadow_cascades(uint32_t level);
 uint32_t shadow_map_size(uint32_t level);
+// SL_SHADOWS_RAYS: no maps, rays toward the key light through the scene of rays.
+constexpr uint32_t shadow_rays = 4;
 
 // A light of the frame as the key's choice reads it.
 struct KeyCandidate {
@@ -29,11 +32,12 @@ struct KeyCandidate {
     float color[3];    // 0 to 255
 };
 
-// The camera's place in the world and the distance from it past which a light is far enough to be a candidate:
-// 100 times the view's far distance, in the world's units. False for a view that is not a perspective one
-// (lights.hpp, depth_range) or whose matrix cannot be inverted.
+// The camera's place in the world, the view's far distance in the world's units, and the distance from the camera
+// past which a light is far enough to be a candidate: 100 times the far distance. False for a view that is not a
+// perspective one (lights.hpp, depth_range) or whose matrix cannot be inverted.
 struct KeyReach {
     double camera[3];
+    double far;
     double reach;
 };
 bool key_reach(const sl_view_desc& view, KeyReach& out);
@@ -166,6 +170,36 @@ struct ShadowUniforms {
 };
 static_assert(sizeof(ShadowUniforms) == 30 * 16);
 
+// SL_SHADOWS_RAYS' block (17l.4), in ShadowUniforms' place and of its size, its info, disc, eye and key rows at the
+// same rows: a receiver reads those as at the other levels, and a reflects variant's block follows at the same row.
+// What a receiver's rays toward the key light read.
+struct RayShadowUniforms {
+    float world[3][4]; // a point's world position from its eye position, each row times (x, y, z, 1)
+    float toward[4];   // the unit direction toward the key light in the world, or the sky's +Y; then 0
+    float across[4];   // two directions square to it and to each other, each as long as the tangent of the angle the
+    float up[4];       // rays spread over around it; then 0. A disc tap's offset adds them to toward
+    float lift[4]; // how far a ray starts off its surface along its normal, in eye units: a share of the eye depth, and
+                   // the least; then its greatest length, in the world's; then 0
+    float unused[9][4];
+    float info[4]; // 1 where rays are traced, 0 for a view with none; then as ShadowUniforms::info
+    float unused_radii[4];
+    float disc[shadow_disc_taps / 2][4];
+    float eye[3][4];
+    float key[4];
+};
+static_assert(sizeof(RayShadowUniforms) == sizeof(ShadowUniforms) &&
+              offsetof(RayShadowUniforms, info) == offsetof(ShadowUniforms, info) &&
+              offsetof(RayShadowUniforms, disc) == offsetof(ShadowUniforms, disc) &&
+              offsetof(RayShadowUniforms, eye) == offsetof(ShadowUniforms, eye) &&
+              offsetof(RayShadowUniforms, key) == offsetof(ShadowUniforms, key));
+
+// SL_SHADOWS_RAYS' rays: the tangent of the angle they spread over around a key light, a sun's few times over, and
+// around the sky's, which gives light from much of it above; how far a ray starts off its surface, a share of its eye
+// depth, at least the share of the radius of the caster the first cascade would fit to (first_split); and how far it
+// reaches, the view's far.
+constexpr double ray_spread_key = 0.02, ray_spread_sky = 0.15;
+constexpr double ray_lift_depth = 0.002, ray_lift_radius = 1.0 / 60.0;
+
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each
 // view: what its fragment program reads to blend the mirror in, and the surface variant's to draw its surface.
 struct ReflectUniforms {
@@ -220,5 +254,12 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
                        const ShadowShade& shade, ShadowUniforms& out);
 // The block of a view that has no cascades.
 void empty_receiver_uniforms(ShadowUniforms& out);
+// SL_SHADOWS_RAYS' block of a view: its eye from world and its projection as its draws have it, toward the light at
+// toward in the world, its rays spread by spread (ray_spread_key or ray_spread_sky), lifted at least lift and reaching
+// reach, both in the world's units, shaded by shade. A view whose eye from world cannot be inverted, or a toward of no
+// length, has the block of none, all 0; a projection whose rows of x, y and w cannot be inverted leaves the eye rows
+// and the prelit share 0, as receiver_uniforms does.
+void ray_receiver_uniforms(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], double spread,
+                           double lift, double reach, const ShadowShade& shade, RayShadowUniforms& out);
 
 } // namespace sonar::render

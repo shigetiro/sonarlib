@@ -103,6 +103,12 @@ class RayScene {
         return top_valid_.load(std::memory_order_relaxed) ? static_cast<uint32_t>(built_.size()) : 0;
     }
 
+    // The top level a pass recorded after build reads by ray queries: the one that build recorded, else the latest
+    // submitted, else one of no instances, which the first build records; null before that build. A shader that
+    // queries rays draws only once shader_ready(), from which on this is never null.
+    gpu::AccelerationStructure* shader_top() const;
+    bool shader_ready() const { return empty_ready_.load(std::memory_order_acquire); }
+
   private:
     struct Bottom {
         uint32_t first = 0, count = 0;
@@ -192,6 +198,9 @@ class RayScene {
     uint32_t top_capacity_ = 0;
     bool top_pending_ = false;
     std::atomic<bool> top_valid_{false};
+    gpu::AccelerationStructure* empty_ = nullptr; // a top level of no instances, for shader_top
+    bool empty_pending_ = false;
+    std::atomic<bool> empty_ready_{false};
     std::mutex retire_mutex_; // guards retired_ between mesh_destroyed and build
     Vector<gpu::Buffer*> retired_buffers_;
     Vector<gpu::AccelerationStructure*> retired_structures_;

@@ -192,12 +192,13 @@ constexpr const char* bloom_names[] = {"off", "faint", "subtle", "strong"};
 constexpr sl_bloom bloom_levels[] = {SL_BLOOM_OFF, SL_BLOOM_FAINT, SL_BLOOM_SUBTLE, SL_BLOOM_STRONG};
 constexpr uint32_t bloom_count = std::size(bloom_names);
 static_assert(std::size(bloom_levels) == bloom_count);
-// sonar.video.shadows's, read by name, from none to the most cascades and texels, and the level each is: the first
-// its default.
-constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
-constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH};
+// sonar.video.shadows's, read by name, from none to the most cascades and texels and then rays, and the level each
+// is: the first its default, the last rays (window_shadows_rays_chosen).
+constexpr const char* shadows_names[] = {"off", "low", "medium", "high", "rays"};
+constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH,
+                                         SL_SHADOWS_RAYS};
 constexpr uint32_t shadows_count = std::size(shadows_names);
-static_assert(std::size(shadows_levels) == shadows_count);
+static_assert(std::size(shadows_levels) == shadows_count && shadows_levels[shadows_count - 1] == SL_SHADOWS_RAYS);
 // sonar.video.reflections's, read by name, and the choice each is: the first, the default.
 constexpr const char* reflections_names[] = {"off", "planar", "screen"};
 constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR, SL_REFLECTIONS_SCREEN};
@@ -236,7 +237,7 @@ static_assert(std::size(sharpen_labels) == sharpen_count && std::size(sharpen_co
 static_assert(std::size(msaa_labels) == msaa_count && std::size(msaa_costs) == msaa_count);
 static_assert(std::size(anisotropy_labels) == anisotropy_count);
 static_assert(std::size(bloom_costs) == bloom_count);
-constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
+constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy, cost_heavy};
 static_assert(std::size(shadows_costs) == shadows_count);
 constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy, cost_moderate};
 static_assert(std::size(reflections_costs) == reflections_count);
@@ -629,7 +630,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result = register_choice(
             video_key::shadows, "Shadows", shadows_names, shadows_count, 0,
             "Things cast shadows from the sun or the brightest far light, on themselves and what is under them, in "
-            "place of the game's round ones; higher is sharper and reaches farther, for more GPU",
+            "place of the game's round ones; higher is sharper and reaches farther, for more GPU. Rays trace each "
+            "shadow toward the light instead of drawing maps, on GPUs with ray queries, from the next start",
             {.cost = cost_heavy, .costs = shadows_costs});
         if (result != SL_OK)
             return result;
@@ -824,6 +826,8 @@ void clear_display() {
 } // namespace
 
 float window_draw_distance() { return g_draw_distance.load(std::memory_order_acquire); }
+
+bool window_shadows_rays_chosen() { return settings_chosen(video_key::shadows, shadows_names[shadows_count - 1]); }
 
 bool window_display(WindowDisplay* out) {
     const uint64_t display = g_display.load(std::memory_order_acquire);

@@ -164,6 +164,27 @@ TEST_CASE("a key is taken once and is always a leaf") {
     CHECK_EQ(sl_settings_register(&desc, &out), SL_OK);
 }
 
+TEST_CASE("a choice is known by name before it is registered") {
+    // settings_chosen: the file's value, then an override's, bare or quoted, and once registered the player's target.
+    Library library;
+    CHECK(!sonar::settings_chosen("port.gpu.backend", "metal"));
+    REQUIRE_EQ(load("[port.gpu]\nbackend = \"metal\"\n"), SL_OK);
+    CHECK(sonar::settings_chosen("port.gpu.backend", "metal"));
+    CHECK(!sonar::settings_chosen("port.gpu.backend", "gl"));
+    REQUIRE_EQ(sl_settings_override("port.gpu.backend=gl"), SL_OK);
+    CHECK(sonar::settings_chosen("port.gpu.backend", "gl"));
+    REQUIRE_EQ(sl_settings_override("port.gpu.backend='d3d12'"), SL_OK);
+    CHECK(sonar::settings_chosen("port.gpu.backend", "d3d12"));
+    CHECK(!sonar::settings_chosen("port.gpu.backend", "metal"));
+    const sl_setting backend = add_choice("port.gpu.backend", 0);
+    CHECK_EQ(sl_settings_get_choice(backend), 2u);
+    CHECK(sonar::settings_chosen("port.gpu.backend", "d3d12"));
+    CHECK(!sonar::settings_chosen("port.gpu.backend", "vulkan"));
+    // A registered setting that is no choice is never chosen by name.
+    add_bool("port.gpu.debug", 1);
+    CHECK(!sonar::settings_chosen("port.gpu.debug", "true"));
+}
+
 TEST_CASE("getters and setters check type and range") {
     Library library;
     const sl_setting vsync = add_bool("sonar.video.vsync", 1);

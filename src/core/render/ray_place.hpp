@@ -19,8 +19,9 @@ namespace sonar::render {
 // How a draw's material covers what is behind it.
 enum class RayCover : uint8_t { opaque, cutout, blended };
 
-// The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): one bit, so a query names the kinds
-// it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD.
+// The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): its kind's bit, so a query names the
+// kinds it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD. An
+// opaque draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too (place_ray_draws).
 uint8_t ray_mask(uint32_t cls, RayCover cover);
 
 // A traceable mesh's positions as builds read them: vertex_count of three floats, then with indices index_count of
@@ -79,7 +80,7 @@ struct RayDraw {
     // handle_count 0 for a rigid draw.
     uint32_t handle_first;
     uint32_t handle_count;
-    uint8_t mask; // ray_mask
+    uint8_t mask; // ray_mask, with SL_RAY_MASK_CASTS_SHADOWS where it casts
 };
 
 // The current frame's draws rays see at a present: each draw the sink drew of a traced mesh (traced(handle), its
@@ -110,9 +111,15 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
             continue;
         const auto cls =
             d < current.classes.size() ? uint32_t{current.classes[d].cls} : static_cast<uint32_t>(desc.cls);
-        const uint8_t mask = ray_mask(cls, cover(desc));
+        const RayCover covered = cover(desc);
+        uint8_t mask = ray_mask(cls, covered);
         if (!mask)
             continue;
+        // An opaque caster's shadow is traced (SL_SHADOWS_RAYS); a cut-out's or a blended one's would be its whole
+        // triangles'.
+        if (covered == RayCover::opaque && d < current.classes.size() &&
+            (current.classes[d].flags & SL_DRAW_CASTS_SHADOWS))
+            mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);
         RayDraw* r = out.emplace_back();
         if (!r)
             return false;

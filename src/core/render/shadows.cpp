@@ -188,7 +188,8 @@ bool key_reach(const sl_view_desc& view, KeyReach& out) {
     out.camera[0] = world_from_eye.m[0][3];
     out.camera[1] = world_from_eye.m[1][3];
     out.camera[2] = world_from_eye.m[2][3];
-    out.reach = 100.0 * far / eye_scale(eye_from_world);
+    out.far = far / eye_scale(eye_from_world);
+    out.reach = 100.0 * out.far;
     return true;
 }
 
@@ -428,6 +429,18 @@ ShadowShade shadow_shade(double light, double ambient_sum, uint32_t lit, bool sk
 
 void empty_receiver_uniforms(ShadowUniforms& out) { std::memset(&out, 0, sizeof out); }
 
+namespace {
+
+// The Poisson disc's offsets, two to a row.
+void fill_disc(float (&disc)[shadow_disc_taps / 2][4]) {
+    for (uint32_t k = 0; k < shadow_disc_taps; ++k) {
+        disc[k / 2][(k & 1) * 2] = shadow_disc[k][0];
+        disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1];
+    }
+}
+
+} // namespace
+
 void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
                        const ShadowShade& shade, ShadowUniforms& out) {
     empty_receiver_uniforms(out);
@@ -469,10 +482,7 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.w_row[k] = projection.m[3][k];
     out.info[0] = static_cast<float>(fit.count);
     out.info[1] = std::clamp(shade.ambient, 0.0f, 1.0f);
-    for (uint32_t k = 0; k < shadow_disc_taps; ++k) {
-        out.disc[k / 2][(k & 1) * 2] = shadow_disc[k][0];
-        out.disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1];
-    }
+    fill_disc(out.disc);
     // The eye position of a clip position.
     if (!clip_eye_rows(projection, out.eye))
         return;
@@ -489,6 +499,51 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
     out.key[0] = static_cast<float>(toward.x / scale);
     out.key[1] = static_cast<float>(toward.y / scale);
     out.key[2] = static_cast<float>(toward.z / scale);
+    out.key[3] = std::clamp(shade.prelit, 0.0f, 1.0f);
+}
+
+void ray_receiver_uniforms(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], double spread,
+                           double lift, double reach, const ShadowShade& shade, RayShadowUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    const Affine eye_from_world = affine(view);
+    Affine world_from_eye;
+    const V3 t{toward[0], toward[1], toward[2]};
+    const double size = length(t);
+    if (!(size > 0.0) || !std::isfinite(size) || !invert(eye_from_world, world_from_eye))
+        return;
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            out.world[r][k] = static_cast<float>(world_from_eye.m[r][k]);
+    // Two directions square to the light's, from the world's axis least along it.
+    const V3 n = t * (1.0 / size);
+    const V3 a0 = cross(std::fabs(n.y) < 0.9 ? V3{0.0, 1.0, 0.0} : V3{1.0, 0.0, 0.0}, n);
+    const V3 a = a0 * (1.0 / length(a0)), b = cross(n, a);
+    const V3* const rows[3] = {&n, &a, &b};
+    float (*const into[3])[4] = {&out.toward, &out.across, &out.up};
+    for (int r = 0; r < 3; ++r) {
+        const double s = r == 0 ? 1.0 : spread;
+        (*into[r])[0] = static_cast<float>(rows[r]->x * s);
+        (*into[r])[1] = static_cast<float>(rows[r]->y * s);
+        (*into[r])[2] = static_cast<float>(rows[r]->z * s);
+    }
+    const double scale = eye_scale(eye_from_world);
+    out.lift[0] = static_cast<float>(ray_lift_depth);
+    out.lift[1] = static_cast<float>(lift * scale);
+    out.lift[2] = static_cast<float>(reach);
+    out.info[0] = 1.0f;
+    out.info[1] = std::clamp(shade.ambient, 0.0f, 1.0f);
+    fill_disc(out.disc);
+    if (!clip_eye_rows(projection, out.eye))
+        return;
+    // Toward the light in eye space, at unit length.
+    double e[3] = {};
+    for (int r = 0; r < 3; ++r)
+        e[r] = eye_from_world.m[r][0] * n.x + eye_from_world.m[r][1] * n.y + eye_from_world.m[r][2] * n.z;
+    const double el = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+    if (!(el > 0.0) || !std::isfinite(el))
+        return;
+    for (int r = 0; r < 3; ++r)
+        out.key[r] = static_cast<float>(e[r] / el);
     out.key[3] = std::clamp(shade.prelit, 0.0f, 1.0f);
 }
 

@@ -859,6 +859,19 @@ Shadows cost GPU time while they are on: each pixel that receives reads the shad
 high 12 times more at a shadow's edge, and 4 times more where one cascade blends into the next. With shadows off,
 nothing of them is drawn or read.
 
+At `rays` (`SL_SHADOWS_RAYS`), on a device with ray queries, no maps are drawn. Each pixel that receives traces rays
+from its surface toward the key light through the scene of rays, against the draws that cast, and loses the light by
+the share of them that meet one: the same receivers, casters and darkening as the maps', the same blob shadows hidden.
+The rays spread over a disc turned at each pixel as the maps' taps are, 0.02 of their length to the side under a key
+light and 0.15 under the sky, so that a shadow is sharp where its caster meets the ground and softens the farther it
+falls, as a real one does, and as sharp at the far plane as at the camera. Each starts off its surface along its
+normal by 0.002 of its distance from the camera, at least a sixtieth of the nearest casting character's size, so that
+a surface does not shadow itself. 4 rays a pixel, and 12 more where those 4 disagree, at a shadow's edge. Only what
+the game drew in views from the main camera that frame casts: a caster it culled, behind the camera, casts nothing.
+The scene of rays is made when the render module starts while rays are chosen, by the settings file or the command
+line, or while `SL_RENDER_RAY_SCENE` asks for it; rays chosen later take effect from the next start, and until then,
+or on a device without ray queries, shadows draw at medium.
+
 ### Reflections
 
 Reflections need native shaders, like lighting and shadows. What reflects is found from what the frames already
@@ -983,7 +996,7 @@ texels for the first frames after it is made.
 |---|---|---|---|
 | Native material shaders, per-pixel lighting, added lights, shadows | Yes | No | No |
 | The general shader and the other shaders | SPIR-V | DXIL, when the library is built with DXC | MSL |
-| Ray queries (acceleration structures read by compute and fragment shaders), with `SONAR_SDL3_RAYS` | Yes | No | No |
+| Ray queries (acceleration structures read by compute and fragment shaders), with `SONAR_SDL3_RAYS`; shadows at `rays` | Yes | No | No |
 | Tested | Yes | No | No |
 
 All three run through SDL_GPU. The native shaders are SPIR-V that the library writes itself, and it has no writer for
@@ -991,8 +1004,9 @@ DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back t
 ([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders`, `exact_materials`,
 `smooth_text` and `smooth_cutouts` change nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
 driver but tested only on Vulkan. Ray queries are sonarlib's own patch on SDL_GPU, built only with `SONAR_SDL3_RAYS`; a
-device that lacks them is still made, without them, and no effect traces rays yet. With the development flag
-`SL_RENDER_RAY_SCENE` the GPU sink keeps the scene's ray structures for them: rigid and skinned triangle meshes, not
+device that lacks them is still made, without them. Shadows at `rays` trace them
+([Lighting and shadows](#lighting-and-shadows)); while they are chosen, or with the development flag
+`SL_RENDER_RAY_SCENE`, the GPU sink keeps the scene's ray structures for them: rigid and skinned triangle meshes, not
 yet those with morph targets, the world's draws in views from the main camera placed as each present blends them, the
 skinned ones skinned on the GPU by that present's transforms and their bottom levels refit to them, which
 `sl_render_trace_rays` traces for tests and tools. [Building and packaging](building.md) describes the shader build.

@@ -7094,7 +7094,7 @@ TEST_CASE("gpu render: a list of key version 12 is not read, and the run writes 
     const std::string path = (dir / "pipelines.slpc").string();
     const Listed a = list_scene(path);
     ListFile list(path);
-    REQUIRE_EQ(list.key_version, 13u);
+    REQUIRE_EQ(list.key_version, 14u);
     list.key_version = 12;
     list.write(path);
     {
@@ -7116,7 +7116,7 @@ TEST_CASE("gpu render: a list of key version 12 is not read, and the run writes 
     }
     // Its shutdown wrote version 13 with every key.
     const ListFile rewritten(path);
-    CHECK_EQ(rewritten.key_version, 13u);
+    CHECK_EQ(rewritten.key_version, 14u);
     CHECK_EQ(rewritten.count(1), a.stats.pipelines + a.stats.made);
     std::filesystem::remove_all(dir);
 }
@@ -7152,7 +7152,7 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     const Listed a = list_scene(path);
     const ListFile list(path);
     REQUIRE_EQ(list.format, 2u);
-    REQUIRE_EQ(list.key_version, 13u);
+    REQUIRE_EQ(list.key_version, 14u);
     REQUIRE_EQ(list.sizes.size(), size_t{2});
     REQUIRE_EQ(list.sizes[0], 364u);
     REQUIRE_EQ(list.sizes[1], 64u);
@@ -7231,9 +7231,9 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
              l.set_shadows(key_of(l, 1, false), 1);
              return Refused{0, 1};
          }},
-        {"a shadows level of 4",
+        {"a shadows level past rays",
          [&](ListFile& l) {
-             l.set_shadows(key_of(l, 1, true), 4);
+             l.set_shadows(key_of(l, 1, true), 5);
              return Refused{1, 0};
          }},
         {"a shadows level, not lit at each pixel, for a specialization that lights a channel",
@@ -7248,12 +7248,12 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
          }},
         {"the coverage bit on a key without a combiner",
          [&](ListFile& l) {
-             l.set_shadows(key_of(l, 0, false), 4);
+             l.set_shadows(key_of(l, 0, false), 8);
              return Refused{0, 1};
          }},
         {"the coverage bit on a key that names no specialization",
          [&](ListFile& l) {
-             l.set_shadows(key_of(l, 1, false), 4);
+             l.set_shadows(key_of(l, 1, false), 8);
              return Refused{0, 1};
          }},
         {"the coverage bit for a specialization whose alpha has no edge to smooth",
@@ -7263,12 +7263,12 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
              while (n < l.count(1) && (l.record(1, n)[7] != 1 || l.named(n) != g))
                  ++n;
              REQUIRE(n < l.count(1));
-             l.set_shadows(n, 4);
+             l.set_shadows(n, 8);
              return Refused{1, 0};
          }},
-        {"bit 3 of the shadows byte",
+        {"a reflect roughness without a blend of the mirror",
          [&](ListFile& l) {
-             l.set_shadows(key_of(l, 1, true), 8);
+             l.set_shadows(key_of(l, 1, true), 0x40);
              return Refused{1, 0};
          }},
         {"a depth-writing shader for a specialization with no depth texture",

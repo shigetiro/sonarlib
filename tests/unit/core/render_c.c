@@ -199,9 +199,10 @@ int sl_test_render_c(void) {
          stats.normals_missing == 0 && stats.lights_added == 0 && stats.lights_dropped == 0 &&
          stats.lights_unshaped == 0;
     /* Shadows: the null sink draws none, and an undefined level is refused first. */
-    ok = ok && sl_render_set_shadows((sl_shadows)4) == SL_ERROR_INVALID_ARGUMENT &&
+    ok = ok && sl_render_set_shadows((sl_shadows)5) == SL_ERROR_INVALID_ARGUMENT &&
          sl_render_set_shadows(SL_SHADOWS_OFF) == SL_ERROR_UNSUPPORTED &&
-         sl_render_set_shadows(SL_SHADOWS_HIGH) == SL_ERROR_UNSUPPORTED && stats.shadow_presents == 0 &&
+         sl_render_set_shadows(SL_SHADOWS_HIGH) == SL_ERROR_UNSUPPORTED &&
+         sl_render_set_shadows(SL_SHADOWS_RAYS) == SL_ERROR_UNSUPPORTED && stats.shadow_presents == 0 &&
          stats.shadow_keyless == 0 && stats.shadow_casters == 0 && stats.shadow_casters_unmade == 0 &&
          stats.blob_shadows_hidden == 0;
     /* Reflections: the null sink draws none, and an undefined mode is refused first. */

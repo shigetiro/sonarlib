@@ -119,6 +119,7 @@ struct Resources {
     uint32_t storage_buffers;
     uint32_t uniform_rows;   // 0: no uniform buffer
     uint32_t shadow_texture; // a receiver's shadow texture's slot, declared whether it is read or not; UINT32_MAX: none
+    bool ray_scene;          // a ray receiver's scene of rays, declared after the storage buffers, read or not
 };
 
 // The varyings a fragment program reads: each location's type, interpolation and the components read.
@@ -244,6 +245,11 @@ class Graph {
     // The shadow texture at slot, which finish declares after the textures below it.
     Value sample_compare(uint32_t slot, Value at, Value reference) {
         return make(Op::sample_compare, of(f32), {at, reference}, std::span<const uint32_t>(&slot, 1));
+    }
+    // Whether a ray through the scene of rays at slot, which finish declares, meets a draw of mask: origin and least
+    // length, direction and greatest length.
+    Value ray_blocked(uint32_t slot, Value origin, Value ray, Value mask) {
+        return make(Op::ray_blocked, of(boolean), {origin, ray, mask}, std::span<const uint32_t>(&slot, 1));
     }
 
     // Inputs and fetches.
@@ -877,6 +883,9 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
     for (uint32_t b = 0; b < resources.storage_buffers; ++b) {
         builder.declare_storage_buffer();
     }
+    if (resources.ray_scene) {
+        builder.declare_ray_scene();
+    }
     if (resources.uniform_rows != 0) {
         builder.declare_uniform_buffer(resources.uniform_rows);
     }
@@ -1273,13 +1282,88 @@ constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUnifo
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
 static_assert(march_result_slot == reflect_texture_slot + 1);
 
+// The cosine and sine of the turn of a receiver's disc at a pixel: an interleaved gradient noise of the pixel's
+// position, a fraction from -1/2 to 1/2 of a turn.
+std::pair<Value, Value> disc_turn(Graph& g, Value frag) {
+    const auto fraction = [&g](Value v) { return g.sub(v, g.round_even(v)); };
+    const Value noise = fraction(g.mul(
+        fraction(g.add(g.mul(g.extract(frag, 0), g.cf(0.06711056f)), g.mul(g.extract(frag, 1), g.cf(0.00583715f)))),
+        g.cf(52.9829189f)));
+    const Value angle = g.mul(noise, g.cf(6.28318531f));
+    return {g.cos(angle), g.sin(angle)};
+}
+
+// The rows of SL_SHADOWS_RAYS' block (shadows.hpp, RayShadowUniforms), and the slot of its scene of rays.
+constexpr uint32_t ray_world_row = offsetof(RayShadowUniforms, world) / 16,
+                   ray_toward_row = offsetof(RayShadowUniforms, toward) / 16,
+                   ray_across_row = offsetof(RayShadowUniforms, across) / 16,
+                   ray_up_row = offsetof(RayShadowUniforms, up) / 16,
+                   ray_lift_row = offsetof(RayShadowUniforms, lift) / 16;
+constexpr uint32_t ray_scene_slot = 0;
+
+// A ray receiver's visibility of the key light at a pixel, 0 to 1 (SL_SHADOWS_RAYS): rays from its eye position moved
+// along its unit normal by a share of its eye depth, at least the block's least, taken to the world, toward the light
+// turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast. 4 rays, and 12 more in
+// a loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block traces none.
+Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
+    const Value zero = g.cf(0.0f), one = g.cf(1.0f);
+    const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
+    const Value lift = row(ray_lift_row);
+    const Value depth = g.max(g.mul(g.abs(eye[2]), g.extract(lift, 0)), g.extract(lift, 1));
+    F3 p{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        p[k] = g.add(eye[k], g.mul(normal[k], depth));
+    }
+    std::array<Value, 4> origin{};
+    for (uint32_t r = 0; r < 3; ++r) {
+        const Value m = row(ray_world_row + r);
+        Value sum = g.add(g.mul(g.extract(m, 0), p[0]), g.mul(g.extract(m, 1), p[1]));
+        origin[r] = g.add(g.add(sum, g.mul(g.extract(m, 2), p[2])), g.extract(m, 3));
+    }
+    origin[3] = zero;
+    const Value from = g.construct(origin);
+    const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
+    const Value reach = g.extract(lift, 2);
+    const Value mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS);
+    const auto [cs, sn] = disc_turn(g, frag);
+    // Ray k of the disc's taps, 1 where it meets a caster.
+    const auto blocked = [&](Value k) {
+        const Value r = g.cast(g.uniform_load(0, g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1)))), f32);
+        const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
+        const Value ox = g.sel(odd, g.extract(r, 2), g.extract(r, 0));
+        const Value oy = g.sel(odd, g.extract(r, 3), g.extract(r, 1));
+        const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
+        std::array<Value, 4> d{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            d[c] = g.add(g.add(g.extract(toward, c), g.mul(g.extract(across, c), du)), g.mul(g.extract(up, c), dv));
+        }
+        d[3] = reach;
+        return g.sel(g.ray_blocked(ray_scene_slot, from, g.construct(d), mask), one, zero);
+    };
+    Value hits = blocked(g.cu(0));
+    for (uint32_t k = 1; k < 4; ++k) {
+        hits = g.add(hits, blocked(g.cu(k)));
+    }
+    const Value agree = g.lor(g.le(hits, zero), g.ge(hits, g.cf(4.0f)));
+    const Value i = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps - 4)));
+    const Value inner = g.loop_carry(zero);
+    g.loop_next(inner, g.add(inner, blocked(g.add(i, g.cu(4)))));
+    g.loop_end();
+    const Value visibility =
+        g.sub(one, g.sel(agree, g.mul(hits, g.cf(0.25f)), g.mul(g.add(hits, inner), g.cf(1.0f / shadow_disc_taps))));
+    return g.sel(g.eq(g.extract(row(shadow_info_row), 0), zero), one, visibility);
+}
+
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
 // position moved along its unit normal by that cascade's distance (ShadowUniforms::texels), and the cascade's map read
 // by taps of the Poisson disc at its filter's radius, turned by an angle made from the pixel's position. 4 taps at low;
 // at medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
 // last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
-// out. 1 where the block has no cascades.
+// out. 1 where the block has no cascades. At SL_SHADOWS_RAYS, ray_visibility.
 Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level) {
+    if (level == shadow_rays) {
+        return ray_visibility(g, eye, normal, frag);
+    }
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), quarter = g.cf(0.25f);
     const auto row = [&g](Value r) { return g.cast(g.uniform_load(0, r), f32); };
     const auto dot_point = [&g](Value r, const F3& p) {
@@ -1306,13 +1390,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     }
     const Value last = g.sub(g.max(count, g.cu(1)), g.cu(1));
     const Value cascade = g.min(past, last);
-    // The disc's turn: an interleaved gradient noise of the pixel, a fraction from -1/2 to 1/2 of a turn.
-    const auto fraction = [&g](Value v) { return g.sub(v, g.round_even(v)); };
-    const Value noise = fraction(g.mul(
-        fraction(g.add(g.mul(g.extract(frag, 0), g.cf(0.06711056f)), g.mul(g.extract(frag, 1), g.cf(0.00583715f)))),
-        g.cf(52.9829189f)));
-    const Value angle = g.mul(noise, g.cf(6.28318531f));
-    const Value cs = g.cos(angle), sn = g.sin(angle);
+    const auto [cs, sn] = disc_turn(g, frag);
     // A cascade's map u, v and depth at the point moved along its normal by the cascade's distance, its layer, and
     // its filter's radius.
     struct MapPoint {
@@ -3710,9 +3788,11 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
                                    : receiver                        ? shadow_uniform_rows
                                                                      : 0;
-    const uint32_t shadow_texture = receiver ? shadow_texture_slot : UINT32_MAX;
+    // At SL_SHADOWS_RAYS no maps, but the scene of rays.
+    const bool rays = receiver && variant.shadows == shadow_rays;
+    const uint32_t shadow_texture = receiver && !rays ? shadow_texture_slot : UINT32_MAX;
     sl_result result =
-        fs->finish({fragment_buffers, fragment_rows, shadow_texture}, &lowered.fragment, &varyings, error);
+        fs->finish({fragment_buffers, fragment_rows, shadow_texture, rays}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }
@@ -3723,7 +3803,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         }
     }
     Graph vertex(Stage::vertex);
-    Resources vertex_resources{1, 0, UINT32_MAX};
+    Resources vertex_resources{1, 0, UINT32_MAX, false};
     Value row{};
     if (variant.particles) {
         ParticleVertex lowering(vertex, varyings, variant);
@@ -3862,7 +3942,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     }
     const uint32_t cover = extra[0];
     if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 || extra[3] > 1 ||
-        extra[4] > 3 || (extras == 1 && cover == cover_none) ||
+        extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||

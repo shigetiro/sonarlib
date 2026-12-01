@@ -1776,6 +1776,7 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_cost(shadows, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(shadows, 1), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(shadows, 3), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(shadows, 4), SL_SETTING_COST_HEAVY);
     const sl_setting draw_distance = find("sonar.video.draw_distance");
     CHECK_EQ(label(draw_distance, 0), std::string("Game's"));
     CHECK_EQ(label(draw_distance, 1), std::string("Far plane"));
@@ -3154,9 +3155,12 @@ TEST_CASE("window: the lighting settings") {
 }
 
 TEST_CASE("window: the shadows setting") {
-    // sonar.video.shadows, a choice of off, low, medium and high, off by default, read by its chosen name, applied at
-    // a frame, which the preset never sets.
+    // sonar.video.shadows, a choice of off, low, medium, high and rays, off by default, read by its chosen name,
+    // applied at a frame, which the preset never sets. Rays are known as chosen before the window registers it.
     start();
+    CHECK(!sonar::window_shadows_rays_chosen());
+    REQUIRE_EQ(sl_settings_override("sonar.video.shadows=rays"), SL_OK);
+    CHECK(sonar::window_shadows_rays_chosen());
     sl_window_desc desc{};
     desc.flags = SL_WINDOW_VIRTUAL;
     desc.width = 64;
@@ -3172,11 +3176,13 @@ TEST_CASE("window: the shadows setting") {
     CHECK_EQ(info.type, SL_SETTING_CHOICE);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Shadows"), 0);
-    const char* const names[] = {"off", "low", "medium", "high"};
-    REQUIRE_EQ(info.choice_count, 4u);
-    for (uint32_t i = 0; i < 4; ++i)
+    const char* const names[] = {"off", "low", "medium", "high", "rays"};
+    REQUIRE_EQ(info.choice_count, 5u);
+    for (uint32_t i = 0; i < 5; ++i)
         CHECK_EQ(std::strcmp(sl_settings_get_choice_name(shadows, i), names[i]), 0);
-    CHECK_EQ(sl_settings_get_choice(shadows), 0u);
+    CHECK(sonar::window_shadows_rays_chosen());
+    CHECK_EQ(sl_settings_get_choice(shadows), 4u);
+    REQUIRE_EQ(sl_settings_reset(shadows), SL_OK); // back to off from the next frame
 
     // What the bound window's frames record: off by default, each level by the next frame's begin.
     sonar::WindowSystem* windows = sonar::window_system();
@@ -3185,9 +3191,9 @@ TEST_CASE("window: the shadows setting") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.shadows, SL_SHADOWS_OFF);
-    const sl_shadows levels[] = {SL_SHADOWS_HIGH, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_OFF};
-    const char* const chosen[] = {"high", "low", "medium", "off"};
-    for (uint32_t i = 0; i < 4; ++i) {
+    const sl_shadows levels[] = {SL_SHADOWS_HIGH, SL_SHADOWS_RAYS, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_OFF};
+    const char* const chosen[] = {"high", "rays", "low", "medium", "off"};
+    for (uint32_t i = 0; i < 5; ++i) {
         REQUIRE_EQ(sl_settings_set_text(shadows, chosen[i]), SL_OK);
         present_frame(window);
         REQUIRE(windows->followed(&followed));

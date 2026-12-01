@@ -287,7 +287,8 @@ typedef enum sl_shadows {
     SL_SHADOWS_OFF = 0,
     SL_SHADOWS_LOW = 1,    /* 2 cascades of 1,024 texels a side */
     SL_SHADOWS_MEDIUM = 2, /* 3 of 2,048 */
-    SL_SHADOWS_HIGH = 3    /* 4 of 4,096 */
+    SL_SHADOWS_HIGH = 3,   /* 4 of 4,096 */
+    SL_SHADOWS_RAYS = 4    /* no maps: rays toward the key light through the scene of rays */
 } sl_shadows;
 /* Dynamic shadows from the key light, at a level; off at sl_render_init. The Liberty tier. The key light is one of the
    frame's lights (sl_frame_light), placed by a transform at least 100 times the far distance of the first view of the
@@ -322,7 +323,13 @@ typedef enum sl_shadows {
    (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes
    nothing. SL_ERROR_INVALID_ARGUMENT for a level not defined here; SL_ERROR_BUSY while the target follows a window,
    whose sonar.video.shadows sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
-   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   SL_ERROR_NOT_INITIALIZED while stopped. SL_SHADOWS_RAYS draws no maps: each pixel that receives traces rays toward
+   the key light, or the sky's, through the scene of rays (sl_render_trace_rays) against the draws that cast
+   (SL_RAY_MASK_CASTS_SHADOWS), 4 rays and 12 more where those 4 do not agree, spread over a disc as wide as the light's
+   own, so a shadow is sharp at its caster and softens away from it, at any distance; the same receivers, the same
+   darkening, the same blob shadows hidden. It takes a device with ray queries and a scene of rays, which
+   SL_RENDER_RAY_SCENE asks for at sl_render_init, as does sonar.video.shadows' choice "rays" there; without them it
+   is SL_SHADOWS_MEDIUM. Until the scene's first build is submitted it draws unshadowed. Main thread. */
 SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
 /* sl_render_set_reflections's choices. */
 typedef enum sl_reflections {
@@ -486,13 +493,16 @@ SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
 /* The kinds of draw a ray sees, one bit a draw: sl_render_trace_rays' mask is their union. A draw of the world, a
    character or of no class is its class's when its material is opaque, CUTOUT where it has an alpha test or cutoff,
    BLENDED where it blends; water is WATER whatever its material. The sky, effects, blob shadows and the HUD are never
-   seen. A cut-out is hit over its whole triangles, as if opaque. */
+   seen. A cut-out is hit over its whole triangles, as if opaque. CASTS_SHADOWS is not a kind: an opaque draw whose
+   class casts shadows (SL_DRAW_CASTS_SHADOWS) has it besides its kind's, and SL_SHADOWS_RAYS traces toward the key
+   light against it. */
 #define SL_RAY_MASK_WORLD 0x1u
 #define SL_RAY_MASK_CHARACTER 0x2u
 #define SL_RAY_MASK_WATER 0x4u
 #define SL_RAY_MASK_UNKNOWN 0x8u
 #define SL_RAY_MASK_CUTOUT 0x10u
 #define SL_RAY_MASK_BLENDED 0x20u
+#define SL_RAY_MASK_CASTS_SHADOWS 0x40u
 
 /* A ray in the world's space: a hit lies at origin + t * direction, t from t_min to t_max. */
 typedef struct sl_ray {
@@ -507,7 +517,7 @@ typedef struct sl_ray_hit {
     float t;               /* where along the ray; -1: no hit, and the rest 0 */
     uint32_t draw;         /* the draw hit, its index in the frame the traced present drew */
     uint32_t primitive;    /* the triangle in the draw's range, from 0 */
-    uint32_t mask;         /* the draw's SL_RAY_MASK_* bit */
+    uint32_t mask;         /* the draw's kind, its SL_RAY_MASK_* bit from WORLD to BLENDED */
     float barycentrics[2]; /* the hit's weights of the triangle's second and third corners */
 } sl_ray_hit;
 

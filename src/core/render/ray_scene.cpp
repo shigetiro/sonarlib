@@ -39,6 +39,8 @@ constexpr uint32_t max_instances = 1u << 24;
 // once this many builds have not placed it.
 constexpr uint32_t max_refits = 120;
 constexpr uint64_t skinned_idle = 120;
+// The mask bits that name a draw's kind (SL_RAY_MASK_WORLD to BLENDED), which a hit reports.
+constexpr uint32_t ray_kinds = 0x3Fu;
 // The skinning shader's parameters (rays_skin.comp.glsl).
 struct SkinParams {
     uint32_t vertex_count, terms_at, handle_first, handle_count, out_at, transform_count, unused0, unused1;
@@ -267,6 +269,8 @@ RayScene::~RayScene() {
         device_.release(k.structure);
     if (top_)
         device_.release(top_);
+    if (empty_)
+        device_.release(empty_);
     device_.release(skin_out_);
     device_.release(handle_buffer_);
     device_.release(handle_transfer_);
@@ -573,6 +577,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     outputs_.clear();
     skin_draws_.clear();
     top_pending_ = false;
+    empty_pending_ = false;
     if (!cmd || draws_.size() > max_instances)
         return false;
 
@@ -668,9 +673,11 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         return false;
     };
     const uint32_t instance_count = static_cast<uint32_t>(instances_.size());
-    if (instance_count > top_capacity_) {
+    if (!top_ || instance_count > top_capacity_) {
+        // The top level traced until now is gone: none is until this build is submitted.
         if (top_)
             device_.release(top_);
+        top_valid_.store(false, std::memory_order_relaxed);
         top_ = nullptr;
         top_capacity_ = 0;
         uint32_t capacity = 64;
@@ -689,8 +696,22 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         top_capacity_ = capacity;
     }
 
+    // The top level of no instances, made and built once.
+    if (!empty_ && !empty_ready_.load(std::memory_order_relaxed)) {
+        gpu::AccelerationStructureDesc desc{};
+        desc.level = gpu::AccelerationLevel::top;
+        desc.flags = gpu::accel_fast_build;
+        desc.max_instances = 1;
+        desc.debug_name = "ray empty top level";
+        empty_ = device_.create_acceleration_structure(desc);
+        if (!empty_) {
+            SL_WARN("render", "the GPU cannot make an empty top level: rays are not traced");
+            return undo();
+        }
+    }
+
     const size_t bottoms = pending_.size() + skinned_pending_.size();
-    if (!geometries_.reserve(bottoms) || !builds_.reserve(bottoms + 1))
+    if (!geometries_.reserve(bottoms) || !builds_.reserve(bottoms + 2))
         return undo();
     for (const Pending& p : pending_) {
         const Traced& t = meshes_[p.slot];
@@ -706,13 +727,23 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         if (!g || !builds_.push_back({k.structure, !k.full, g, 1, nullptr, 0}))
             return undo();
     }
-    if (instance_count && !builds_.push_back({top_, false, nullptr, 0, instances_.data(), instance_count}))
+    // The top level is built even of no instances, so a shader reads this present's draws, none included.
+    if (!builds_.push_back({top_, false, nullptr, 0, instances_.data(), instance_count}))
         return undo();
-    if (!builds_.empty() &&
-        !device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size())))
+    const bool empty = !empty_ready_.load(std::memory_order_relaxed);
+    if (empty && !builds_.push_back({empty_, false, nullptr, 0, nullptr, 0}))
+        return undo();
+    if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size())))
         return undo();
     top_pending_ = true;
+    empty_pending_ = empty;
     return true;
+}
+
+gpu::AccelerationStructure* RayScene::shader_top() const {
+    if (top_pending_ || top_valid_.load(std::memory_order_relaxed))
+        return top_;
+    return empty_ready_.load(std::memory_order_relaxed) || empty_pending_ ? empty_ : nullptr;
 }
 
 void RayScene::submitted(bool ok) {
@@ -734,6 +765,9 @@ void RayScene::submitted(bool ok) {
         }
     }
     skinned_pending_.clear();
+    if (empty_pending_ && ok)
+        empty_ready_.store(true, std::memory_order_release);
+    empty_pending_ = false;
     if (!top_pending_)
         return;
     top_pending_ = false;
@@ -810,7 +844,8 @@ sl_result RayScene::trace(const sl_ray* rays, uint32_t count, uint32_t mask, sl_
                     if (h.t < 0.0f || h.draw >= built_.size())
                         continue;
                     const RayDraw& r = built_[h.draw];
-                    hits[i] = sl_ray_hit{h.t, r.draw, h.primitive, r.mask, {h.barycentrics[0], h.barycentrics[1]}};
+                    hits[i] = sl_ray_hit{
+                        h.t, r.draw, h.primitive, r.mask & ray_kinds, {h.barycentrics[0], h.barycentrics[1]}};
                 }
                 device_.unmap(down);
                 result = SL_OK;

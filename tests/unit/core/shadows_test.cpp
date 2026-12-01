@@ -97,6 +97,7 @@ TEST_CASE("the key light") {
     CHECK_NEAR(reach.camera[0], 10.0, 1e-4);
     CHECK_NEAR(reach.camera[1], 2.0, 1e-4);
     CHECK_NEAR(reach.camera[2], -5.0, 1e-4);
+    CHECK_NEAR(reach.far, 1000.0, 1e-2);
     CHECK_NEAR(reach.reach, 100000.0, 1.0);
 
     // A far light over a near one, however bright the near one is.
@@ -525,4 +526,57 @@ TEST_CASE("the shadows' shares") {
     CHECK_NEAR(s.prelit, 0.6 * 0.7, 1e-6);
     CHECK_NEAR(s.ambient, 0.6, 1e-6);
     CHECK_NEAR(sonar::render::shadow_shade(60.0, 0.0, 0, true, 0.0f).prelit, 0.3, 1e-6);
+}
+
+TEST_CASE("the ray shadows' block") {
+    // The eye to world rows, a unit direction toward the light and two square to it at the spread, the lift and
+    // reach, the shares, the disc and eye rows as the maps' block has them, and the light's direction in the eye.
+    const sl_mat44 p = perspective(1.0f, 4.0f / 3.0f, 1.0f, 1000.0f);
+    const double at[3] = {10.0, 2.0, -5.0};
+    const sl_mat34 view = camera(at, 0.3, -0.2);
+    const double toward[3] = {0.0, 2.0, 2.0};
+    ShadowShade shade = prelit(0.4f);
+    shade.ambient = 0.25f;
+    sonar::render::RayShadowUniforms block;
+    sonar::render::ray_receiver_uniforms(view, p, toward, 0.02, 0.1, 500.0, shade, block);
+    CHECK_EQ(block.info[0], 1.0f);
+    CHECK_NEAR(block.info[1], 0.25f, 1e-6);
+    CHECK_NEAR(block.key[3], 0.4f, 1e-6);
+    // The rows take the eye's origin to the camera.
+    for (int r = 0; r < 3; ++r)
+        CHECK_NEAR(block.world[r][3], at[r], 1e-4);
+    const double h = std::sqrt(0.5);
+    CHECK_NEAR(block.toward[0], 0.0, 1e-6);
+    CHECK_NEAR(block.toward[1], h, 1e-6);
+    CHECK_NEAR(block.toward[2], h, 1e-6);
+    double dots[3] = {};
+    for (int k = 0; k < 3; ++k) {
+        dots[0] += static_cast<double>(block.across[k]) * block.toward[k];
+        dots[1] += static_cast<double>(block.up[k]) * block.toward[k];
+        dots[2] += static_cast<double>(block.across[k]) * block.up[k];
+    }
+    for (const double d : dots)
+        CHECK_NEAR(d, 0.0, 1e-6);
+    const auto length = [](const float (&v)[4]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+    CHECK_NEAR(length(block.across), 0.02, 1e-6);
+    CHECK_NEAR(length(block.up), 0.02, 1e-6);
+    CHECK_NEAR(length(block.key), 1.0, 1e-6);
+    CHECK_NEAR(block.lift[0], sonar::render::ray_lift_depth, 1e-9);
+    CHECK_NEAR(block.lift[1], 0.1, 1e-6); // the camera's matrix does not scale
+    CHECK_NEAR(block.lift[2], 500.0, 1e-3);
+    // The same disc and eye rows as the maps' block.
+    sonar::render::ShadowUniforms maps;
+    sonar::render::CascadeFit fit;
+    const double unit[3] = {0.0, h, h}; // the maps fit to a unit direction
+    REQUIRE(sonar::render::fit_cascades(view, p, unit, 4, 4096, true, 0.0, fit));
+    sonar::render::receiver_uniforms(fit, view, p, 4096, shade, maps);
+    CHECK_EQ(std::memcmp(block.disc, maps.disc, sizeof block.disc), 0);
+    CHECK_EQ(std::memcmp(block.eye, maps.eye, sizeof block.eye), 0);
+
+    // No direction, or a camera that cannot be inverted, traces none: the block of a view with none.
+    const double none[3] = {0.0, 0.0, 0.0};
+    sonar::render::ray_receiver_uniforms(view, p, none, 0.02, 0.1, 500.0, shade, block);
+    CHECK_EQ(block.info[0], 0.0f);
+    sonar::render::ray_receiver_uniforms(sl_mat34{}, p, toward, 0.02, 0.1, 500.0, shade, block);
+    CHECK_EQ(block.info[0], 0.0f);
 }

@@ -59,12 +59,23 @@ set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
 set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
 set(_sl_sdl3_patch)
 if(SONAR_SDL3_RAYS)
-    # The patched tree lives apart from a plain one, so turning the option off never builds a patched SDL.
+    # The patched tree lives apart from a plain one, so turning the option off never builds a patched SDL, and is
+    # named by its patches, so a changed patch is applied to a fresh tree instead of skipped on one patched before.
     find_package(Git REQUIRED)
+    file(GLOB _sl_sdl3_patches "${PROJECT_SOURCE_DIR}/third_party/sdl3/patches/*.patch")
+    list(SORT _sl_sdl3_patches)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_sl_sdl3_patches})
+    set(_sl_sdl3_sums)
+    foreach(_sl_sdl3_file IN LISTS _sl_sdl3_patches)
+        file(SHA256 "${_sl_sdl3_file}" _sl_sdl3_sum)
+        string(APPEND _sl_sdl3_sums "${_sl_sdl3_sum}")
+    endforeach()
+    string(SHA256 _sl_sdl3_id "${_sl_sdl3_sums}")
+    string(SUBSTRING "${_sl_sdl3_id}" 0 12 _sl_sdl3_id)
     set(_sl_sdl3_patch
-        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-src"
-        BINARY_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-build"
-        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-subbuild"
+        SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-src"
+        BINARY_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-build"
+        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/sdl3-rays-${_sl_sdl3_id}-subbuild"
         PATCH_COMMAND "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
                       "-DPATCH_DIR=${PROJECT_SOURCE_DIR}/third_party/sdl3/patches" -DSOURCE_DIR=<SOURCE_DIR>
                       -P "${PROJECT_SOURCE_DIR}/cmake/SonarApplyPatches.cmake")

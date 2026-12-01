@@ -249,6 +249,12 @@ struct sl_frame {
     sonar::Vector<sl_vertex_attribute> mesh_attributes;
     sonar::Vector<uint64_t> mesh_ids; // 0: none
     sonar::Vector<uint8_t> mesh_data;
+    // Per frame mesh, 1 where a draw marked SL_DRAW_SMOOTH_2D draws it: the presenter matches it only while smooth
+    // motion is on (resolve.cpp, match()).
+    sonar::Vector<uint8_t> mesh_smooth;
+    // The smooth motion the latest present's match took when the frame was submitted: with it, the GPU sink blends
+    // the marked frame meshes' colors as well as their positions (gpu_sink.cpp, mirror_frame_meshes()).
+    bool smooth_2d = false;
 
     // Owners while recording.
     sonar::Vector<sonar::render::OwnerEntry> owners;

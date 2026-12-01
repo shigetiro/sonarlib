@@ -234,7 +234,7 @@ TEST_CASE("kit ninja screen: a textured quad is a 2D view of GX's camera, its tw
     CHECK_EQ(d.color.x, 1.0f);
     CHECK_EQ(d.color.w, 1.0f);
     CHECK_EQ(static_cast<int>(d.cls), SL_DRAW_CLASS_HUD);
-    CHECK_EQ(d.flags, 0u);
+    CHECK_EQ(d.flags, SL_DRAW_SMOOTH_2D);
     CHECK_EQ(static_cast<int>(d.anchor), SL_ANCHOR_CENTER);
     REQUIRE_EQ(d.texture_count, 1u);
     CHECK_EQ(d.textures[0].texture.id, t.texture.id);
@@ -692,9 +692,79 @@ TEST_CASE("kit ninja screen: a text mark gives its draws SL_DRAW_TEXT, in runs o
     f.present(r);
     REQUIRE_EQ(r.view_count, 1u);
     REQUIRE_EQ(r.draw_count, 2u);
-    CHECK_EQ(r.draws[0].desc.flags, SL_DRAW_TEXT);
+    CHECK_EQ(r.draws[0].desc.flags, SL_DRAW_SMOOTH_2D | SL_DRAW_TEXT);
     CHECK_EQ(r.frame_meshes[0].vertex_count, 12u);
-    CHECK_EQ(r.draws[1].desc.flags, 0u);
+    CHECK_EQ(r.draws[1].desc.flags, SL_DRAW_SMOOTH_2D);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a run pairs with the last frame's that drew the same, while smooth motion is on") {
+    Fixture f;
+    Texture t;
+    REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    sl_ninja_screen_state plain = base_state();
+    sl_ninja_screen_state textured = base_state();
+    textured.texture = t.texture;
+    // Each frame: a quad that moves and fades, a textured one between, and the first's like again, a run of its own
+    // with the same signature; in the third frame the second quad's coordinates scroll.
+    const auto record = [&](int frame_no) {
+        const float x = 10.0f * static_cast<float>(frame_no);
+        Quad moving = quad(100 + x, 50, 200 + x, 150);
+        for (sl_ninja_screen_vertex& v : moving.v)
+            v.color[3] = static_cast<uint8_t>(255 - 50 * frame_no);
+        draw_quad(f, plain, moving);
+        Quad scrolled = quad(300, 50, 400, 150);
+        if (frame_no == 2)
+            for (sl_ninja_screen_vertex& v : scrolled.v)
+                v.uv[0] += 0.25f;
+        draw_quad(f, textured, scrolled);
+        draw_quad(f, plain, quad(500, 50, 600, 150));
+    };
+    sl_snap_cause snaps[3][3] = {};
+    for (int frame_no = 0; frame_no < 3; ++frame_no) {
+        if (frame_no != 0) {
+            f.frame = sl_frame_begin();
+            REQUIRE(f.frame != nullptr);
+        }
+        record(frame_no);
+        sl_ninja_screen_end_frame(f.screen);
+        REQUIRE_EQ(sl_frame_submit(f.frame), SL_OK);
+        f.frame = nullptr;
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        REQUIRE_EQ(r.frame_mesh_count, 3u);
+        for (uint32_t i = 0; i < 3; ++i) {
+            snaps[frame_no][i] = static_cast<sl_snap_cause>(r.frame_mesh_snaps[i]);
+            CHECK_EQ(r.draws[i].desc.flags, SL_DRAW_SMOOTH_2D);
+        }
+        if (frame_no == 1) {
+            // The moving quad blends from where the last frame drew it, its colors with it.
+            REQUIRE_EQ(r.previous_frame_meshes[0].vertex_count, 6u);
+            const auto* before = static_cast<const sl_ninja_screen_vertex*>(r.previous_frame_meshes[0].vertices);
+            CHECK_EQ(before[0].position[0], 100.0f);
+            CHECK_EQ(mesh_vertices(r, 0)[0].position[0], 110.0f);
+            CHECK_EQ(before[0].color[3], 255);
+            CHECK_EQ(mesh_vertices(r, 0)[0].color[3], 205);
+        }
+    }
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK(snaps[0][i] != SL_SNAP_NONE); // the first frame has none before it
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(static_cast<int>(snaps[1][i]), SL_SNAP_NONE); // the two alike told apart by their order
+    CHECK_EQ(static_cast<int>(snaps[2][0]), SL_SNAP_NONE);
+    CHECK_EQ(static_cast<int>(snaps[2][1]), SL_SNAP_UNMATCHED); // its coordinates scrolled
+    CHECK_EQ(static_cast<int>(snaps[2][2]), SL_SNAP_NONE);
+
+    // Off, a run pairs with nothing and shows as recorded.
+    REQUIRE_EQ(sl_render_set_smooth_motion(0), SL_OK);
+    f.frame = sl_frame_begin();
+    REQUIRE(f.frame != nullptr);
+    record(2);
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.frame_mesh_count, 3u);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(static_cast<int>(r.frame_mesh_snaps[i]), SL_SNAP_UNMATCHED);
     CHECK_EQ(problems(), 0u);
 }
 

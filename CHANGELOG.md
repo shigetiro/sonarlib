@@ -16,6 +16,15 @@ change is listed with what callers have to do.
   ([time-and-frames.md](docs/time-and-frames.md)). Off, the hold as before. `sl_render_set_smooth_motion`, in
   `sonar/dev/render.h`, sets it for a renderer that follows no window. No shader changes.
 
+- `SL_DRAW_SMOOTH_2D`, a draw flag (`sonar/render/frame.h`): the draw's frame mesh is 2D a kit records each tick under
+  an id of its own making. With `sonar.video.smooth_motion` on, the presenter pairs such meshes by their ids and blends
+  their vertex colors as well as their positions, so menus slide, fades fade and a chat balloon moves into place
+  between ticks and follows the head it is placed on; off, each tick's 2D shows as recorded, as before. The GPU sink
+  blends the colors in two new vertex programs, `mesh_combiner_blend_color` and `mesh_combiner_blend_color_motion`,
+  and in the native shaders' blended-color variant; programs already built are byte-identical. The Ninja kit's screen
+  draws mark their runs with it and give each an id made from its view, material, texture, kind, vertex count and
+  texture coordinates ([time-and-frames.md](docs/time-and-frames.md#2d)).
+
 - `sonar.video.present_delay`, a bool, on by default: while frames blend, a presenter that is not the tick thread
   shows the game a little late, by how far into their ticks the latest frames were submitted, up to a quarter of a
   tick. A present no longer holds the latest frame at alpha 1 while the current tick's frame is still being made, which

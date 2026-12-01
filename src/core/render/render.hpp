@@ -458,6 +458,9 @@ class Renderer {
     // sl_render_set_smooth_motion's, or the followed window's sonar.video.smooth_motion, as the pair's match read it.
     bool smooth_motion_asked_ = false;
     bool smooth_motion_ = false;
+    // smooth_motion_ as the latest present's match took it, for submit(), which marks the frame with it (Frame::
+    // smooth_2d): written by the present, read by the game thread.
+    std::atomic<bool> smooth_shown_{false};
     // Each phased transform's step at the last two pairs matched, by the index of its current transform in the frame
     // whose serial is beside it; 0 for none.
     Vector<MotionStep> steps_[2];

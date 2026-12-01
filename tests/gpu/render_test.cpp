@@ -2,7 +2,8 @@
 // The GPU sink through the C API (render.h), headless: frames drawn into a 64 x 64 main target
 // and read back. Clears, winding and culling, depth, blending, alpha cutoff, viewports and scissors, vertex formats,
 // textures, interpolation at alpha, draws' colors and combiner constants blended, motion vectors, multisampling,
-// order-independent draws as instances, frame meshes and their vertices blended, frame hashes equal to the null sink's,
+// order-independent draws as instances, frame meshes and their vertices blended, a kit's 2D's colors with them while
+// smooth motion is on, frame hashes equal to the null sink's,
 // the pipeline list, a combiner's pipeline included and written while the sink runs, the render scale, at init and
 // changed while running, and a display wider than the logical size, with views, draws and copies placed by their
 // anchors, and a copy of the display's whole width drawn back across it. A frame whose copy no present shows, drawn
@@ -1631,6 +1632,75 @@ sl_combiner_desc one_stage() {
 }
 
 } // namespace
+
+TEST_CASE("gpu render: with smooth motion on, a frame mesh a draw marks as 2D blends its vertex colors too") {
+    // A full-target frame mesh, red at one tick and blue at the next, drawn by the raster color through a combiner:
+    // halfway between the ticks, purple where the draw marks it SL_DRAW_SMOOTH_2D and smooth motion is on; blue,
+    // the current frame's, where either is off, or for a draw without a combiner, whose shader blends positions
+    // alone.
+    struct Vertex {
+        float x, y, z;
+        uint8_t rgba[4];
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12}};
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = SL_COMBINER_NO_TEXTURE;
+    s.channel = SL_COLOR0A0;
+    combiner.channel_count = 1;
+    combiner.lighting[0] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_VERTEX, 0, SL_DIFFUSE_NONE, SL_ATTENUATION_NONE};
+    combiner.lighting[2] = combiner.lighting[0];
+    // The middle pixel halfway from red to blue, or blue.
+    const auto shown = [&](bool smooth, uint32_t flags, bool by_combiner) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_smooth_motion(smooth ? 1 : 0), SL_OK);
+        sl_material_desc md{};
+        md.combiner = by_combiner ? &combiner : nullptr;
+        const sl_material m = sl_material_create(&md);
+        REQUIRE(m.id != 0);
+        const auto submit = [&](uint8_t red, uint8_t blue) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            std::vector<Vertex> vertices;
+            for (const auto& c : {std::array<float, 2>{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}})
+                vertices.push_back({c[0], c[1], 0.5f, {red, 0, blue, 255}});
+            sl_mesh_desc desc{};
+            desc.vertex_count = static_cast<uint32_t>(vertices.size());
+            desc.vertex_stride = sizeof(Vertex);
+            desc.attributes = attributes;
+            desc.attribute_count = 2;
+            desc.vertices = vertices.data();
+            sl_draw_desc d{};
+            d.mesh = sl_frame_mesh(frame, 7, &desc);
+            REQUIRE(d.mesh.id != 0);
+            d.material = m;
+            d.color = {1, 1, 1, 1};
+            d.flags = flags;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        submit(255, 0);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        submit(0, 255);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
+        const Rgba half = Pixels().at(32, 32);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        CHECK_PIXEL(Pixels(), 32, 32, 0, 0, 255, 255);
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        CHECK_EQ(st.problems, 0u);
+        return half;
+    };
+    CHECK(near(shown(true, SL_DRAW_SMOOTH_2D, true), {128, 0, 128, 255}, 2));
+    CHECK(near(shown(false, SL_DRAW_SMOOTH_2D, true), {0, 0, 255, 255}));
+    CHECK(near(shown(true, 0, true), {0, 0, 255, 255}));
+    CHECK(near(shown(true, SL_DRAW_SMOOTH_2D, false), {0, 0, 255, 255}));
+}
 
 TEST_CASE("gpu render: a mesh with joints draws each vertex by its joint's transform, as rigid draws by each, at "
           "alpha and with motion vectors") {

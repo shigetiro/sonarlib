@@ -137,6 +137,10 @@ struct ShaderVariant {
     // a polished floor's, whose share is Karis's at that roughness, the mirror read blurred and the kept scene's
     // faded. 0 where it does not reflect.
     uint8_t reflect_rough;
+    // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
+    // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth
+    // motion is on (gpu_sink.cpp, PipelineKey::vertex_blend 2). Never skinned, a particle set's or a point list's.
+    bool blended_color;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
@@ -168,8 +172,8 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms), blended, points, gradients and
-// floats, then
+// combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms), blended (2 with blended_color),
+// points, gradients and floats, then
 // cover where it is not cover_none, or where lighting, made_normals, caster, shadows, smooth_text, edges or coverage
 // is not 0, and then lighting and made_normals where one of those is not 0, and then caster and shadows where caster,
 // shadows, smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0,

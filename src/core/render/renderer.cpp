@@ -36,9 +36,9 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            draw_ok.resize(caps.draws) && copies.resize(caps.copies) && copy_ok.resize(caps.copies) &&
            mesh_descs.resize(caps.frame_meshes) &&
            mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
-           mesh_ids.resize(caps.frame_meshes) && mesh_data.resize(caps.frame_mesh_bytes) &&
-           mesh_snap_cause.resize(caps.frame_meshes) && mesh_sorted.resize(caps.frame_meshes) &&
-           mesh_particles.resize(caps.frame_meshes) &&
+           mesh_ids.resize(caps.frame_meshes) && mesh_smooth.resize(caps.frame_meshes) &&
+           mesh_data.resize(caps.frame_mesh_bytes) && mesh_snap_cause.resize(caps.frame_meshes) &&
+           mesh_sorted.resize(caps.frame_meshes) && mesh_particles.resize(caps.frame_meshes) &&
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
            light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms) &&
            phases.resize(caps.xforms) && labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
@@ -1390,6 +1390,8 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     d.desc.texture_xforms = desc.texture_xform_count ? texture_refs : nullptr;
     d.desc.lights = desc.light_count ? lights : nullptr;
     d.desc.morph_weights = desc.morph_weight_count ? weights : nullptr;
+    if ((desc.flags & SL_DRAW_SMOOTH_2D) && is_frame_mesh(desc.mesh.id) && desc.mesh.id <= frame->mesh_count)
+        frame->mesh_smooth[desc.mesh.id - 1] = 1;
 }
 
 sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
@@ -1481,6 +1483,7 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
     m.debug_name = nullptr;
     m.morph_positions = m.morph_normals = nullptr;
     frame->mesh_ids[i] = id;
+    frame->mesh_smooth[i] = 0;
     return {i + 1};
 }
 
@@ -1890,6 +1893,7 @@ sl_result Renderer::submit(Frame* frame) {
     std::sort(frame->snaps.data(), frame->snaps.data() + frame->snap_count);
     std::sort(frame->owner_snaps.data(), frame->owner_snaps.data() + frame->owner_snap_count);
     std::sort(frame->forgets.data(), frame->forgets.data() + frame->forget_count);
+    frame->smooth_2d = smooth_shown_.load(std::memory_order_relaxed);
     sink_->submitted(*frame, resources_);
     // The capture, after the sink's checks and before a worker derives the rest; the last one not taken is freed.
     free_capture(capture_);

@@ -419,7 +419,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
     }
 
     // Frame meshes match by id as transforms do, when their vertices line up, and snap with what their draws' views
-    // cut.
+    // cut. Those a kit marks SL_DRAW_SMOOTH_2D match only while smooth motion is on; off, each shows as recorded.
     for (uint32_t i = 0; i < cur.mesh_count; ++i) {
         mesh_match_[i] = none;
         mesh_cause_[i] = cur.mesh_snap_cause[i];
@@ -432,7 +432,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             const IdIndex& c = cur.mesh_sorted[k];
             while (j < prev->mesh_sorted_count && prev->mesh_sorted[j].id < c.id)
                 ++j;
-            if (mesh_cause_[c.index] != SL_SNAP_NONE || j == prev->mesh_sorted_count || prev->mesh_sorted[j].id != c.id)
+            if (mesh_cause_[c.index] != SL_SNAP_NONE || j == prev->mesh_sorted_count ||
+                prev->mesh_sorted[j].id != c.id || (cur.mesh_smooth[c.index] && !smooth_motion_))
                 continue;
             if (j + 1 < prev->mesh_sorted_count && prev->mesh_sorted[j + 1].id == c.id)
                 mesh_cause_[c.index] = SL_SNAP_DUPLICATE;
@@ -870,6 +871,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         draw_unpresented(prev_slot);
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial) {
         smooth_motion_ = smooth;
+        smooth_shown_.store(smooth, std::memory_order_relaxed);
         match(prev, cur);
     }
 

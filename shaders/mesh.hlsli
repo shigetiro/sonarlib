@@ -9,6 +9,9 @@
 // block, and its coordinates go out as s, t and q. MESH_MOTION adds the last present's transforms and the motion
 // varyings (motion.hlsli). MESH_BLEND, for a frame mesh, adds attribute 11, the previous frame's position from vertex
 // buffer 1, which the present's blend in records row 0 blends toward the current one; its table is vertex buffer 2.
+// MESH_BLEND_COLOR, with MESH_BLEND and MESH_COMBINER for a 2D frame mesh with color 0 and no color 1
+// (SL_DRAW_SMOOTH_2D), puts the previous frame's color 0 at attribute 3, from vertex buffer 1, and blends color 0 as
+// the position; color 1 is 0.
 // MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints, moves the table entry to attribute 11, and
 // adds the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the last
 // present's transforms: the transform x of its joints names takes the vertex to world space, its normal matrix takes
@@ -196,6 +199,21 @@ float3 blend_position(float3 previous, float3 current, float a) {
 }
 #endif
 
+#ifdef MESH_BLEND_COLOR
+// Color 0 between the previous frame's and the current one, as blend_position. The input colors read through the
+// blend: color 1 is none.
+float4 blend_color(float4 previous, float4 current, float a) {
+    precise const float4 blended =
+        a < 0.5 ? previous + a * (current - previous) : current + (1.0 - a) * (previous - current);
+    return blended;
+}
+#define MESH_INPUT_COLOR blended_color
+#define MESH_INPUT_COLOR1 float4(0.0, 0.0, 0.0, 0.0)
+#else
+#define MESH_INPUT_COLOR input.color
+#define MESH_INPUT_COLOR1 input.color1
+#endif
+
 #ifdef MESH_COMBINER
 // The material's coordinate generators and the draw's matrices for them, packed as the GPU sink packs them
 // (gpu_sink.cpp, GenerateUniforms), from the record's generate row: texgen_count, vertex_inputs, channel_count and
@@ -234,8 +252,12 @@ struct Input {
 #ifdef MESH_UV
     [[vk::location(2)]] float2 uv : TEXCOORD2;
 #endif
-#ifdef MESH_COMBINER
+#ifdef MESH_BLEND_COLOR
+    [[vk::location(3)]] float4 previous_color : TEXCOORD3;
+#elif defined(MESH_COMBINER)
     [[vk::location(3)]] float4 color1 : TEXCOORD3;
+#endif
+#ifdef MESH_COMBINER
     [[vk::location(4)]] float2 uv1 : TEXCOORD4;
     [[vk::location(5)]] float2 uv2 : TEXCOORD5;
     [[vk::location(6)]] float2 uv3 : TEXCOORD6;
@@ -446,11 +468,14 @@ Output main(Input input) {
 #else
     precise const float3 position = input.position;
 #endif
+#ifdef MESH_BLEND_COLOR
+    precise const float4 blended_color = blend_color(input.previous_color, input.color, record_float4(0u).x);
+#endif
     precise const float4 clip = record_times(record + 1u, float4(position, 1.0));
     output.position = clip;
     output.fragment = input.table.y;
 #ifdef MESH_COLOR
-    output.color = input.color;
+    output.color = MESH_INPUT_COLOR;
 #else
     output.color = float4(1.0, 1.0, 1.0, 1.0);
 #endif
@@ -466,12 +491,13 @@ Output main(Input input) {
         channels = record_uint4(light_row);
         light_colors = record_uint4(light_row + 1u);
     }
-    output.color1 = input.color1;
+    output.color1 = MESH_INPUT_COLOR1;
     precise float2 uvs[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
     precise float3 stq[8];
     // Colors as the combiner reads them, 0 to 1.
-    precise float4 colors[2] = {(vertex_inputs & 0x100u) != 0u ? saturate(input.color) : float4(0.0, 0.0, 0.0, 0.0),
-                        (vertex_inputs & 0x200u) != 0u ? saturate(input.color1) : float4(0.0, 0.0, 0.0, 0.0)};
+    precise float4 colors[2] = {
+        (vertex_inputs & 0x100u) != 0u ? saturate(MESH_INPUT_COLOR) : float4(0.0, 0.0, 0.0, 0.0),
+        (vertex_inputs & 0x200u) != 0u ? saturate(MESH_INPUT_COLOR1) : float4(0.0, 0.0, 0.0, 0.0)};
 #ifdef MESH_TERMS
     // To world space by each term's joint's normal matrix, its rows' first three components, summed by their weights:
     // each term's own normal, and the vertex's binormal and tangent.

@@ -303,7 +303,7 @@ previous and current frames by identity and blends each matched pair at alpha:
 | Draw parameters | The draw's color, the combiner's registers and konst colors, the fog values, the indirect matrices, and the lighting channels' ambient and material colors. Integers are lerped and rounded to the nearest. A value that cannot be blended, such as a fog coefficient that is not finite, is the current frame's. |
 | Texture matrices (`sl_draw_desc.texture_xforms`) | As transforms. A scroll that wraps blends the short way across the wrap, so a scrolling texture never runs backward. |
 | Lights (`sl_frame_light`) | Their position and direction with their transform; their color and coefficients are the current frame's |
-| Frame meshes (`sl_frame_mesh`) | Vertex positions, when the id matches and the vertex count, stride and attributes agree; other attributes are the current frame's |
+| Frame meshes (`sl_frame_mesh`) | Vertex positions, when the id matches and the vertex count, stride and attributes agree; other attributes are the current frame's. A kit's 2D, marked `SL_DRAW_SMOOTH_2D`, blends its vertex colors too, and matches only while `sonar.video.smooth_motion` is on ([2D](#2d)) |
 | Particles (`sl_frame_particles`) | Each particle by its own id within the set: position, size, color, and rotation the short way. A particle without a match appears unblended. |
 
 The rotation blend uses no math library calls, so it gives the same result on every host. At alpha 1 every transform
@@ -315,6 +315,21 @@ frame, the two latest frames are the previous tick's and the current one's. Once
 during a load or a stall, the presenter holds the latest frame at alpha 1 until the next arrives, rather than replay
 the last step on every tick of the wait. A window presenting late ([Presentation delay](#presentation-delay)) holds
 only when the tick its alpha is in has no frame yet.
+
+### 2D
+
+A game builds its menus, HUD and text anew each tick, with no identity: drawn at the tick's place, a moving window or
+balloon steps at the tick rate while the scene around it glides, and is a tick ahead of the 3D it follows at a present
+before the tick's end. A kit that records such 2D gives each run its own id, made from what it draws (its view, its
+material, its texture, its kind, its vertex count and texture coordinates) and its order among the frame's runs alike,
+and marks its draws `SL_DRAW_SMOOTH_2D`. With `sonar.video.smooth_motion` on, the presenter matches the runs by those
+ids and blends their positions and their vertex colors, so a window slides, a fade fades and a window that scales
+grows between the ticks, and a balloon placed from a head that blends follows it with no tick of lead. A run whose
+drawing changed, text being typed, a texture that scrolled or a slice whose texture coordinates follow its size (a
+balloon whose rounded ends are cropped to its height while it opens), pairs with nothing and shows as recorded, as
+does every run with the switch off. The GPU sink blends the colors in the general and native shaders of a mesh with
+one color set that draws triangles or lines; other marked meshes blend their positions alone. The Ninja kit's screen
+draws are such a kit ([Kits and formats](kits-and-formats.md)).
 
 ### Identity
 
@@ -444,6 +459,7 @@ motion compiled where the present runs; the library goes on from the poses inste
 | Part | Supplied by | Work per game |
 |---|---|---|
 | Identity of middleware-drawn objects, joints and particles | The kit | None |
+| Identity of the 2D drawn through the middleware's screen draws: menus, HUD, text | The kit | None |
 | An owner hook at the game's draw dispatcher | The port | One edit |
 | Snaps at camera cuts, teleports, respawns and warps | The port, or the kit where the middleware owns the camera | Edits at the game's cut and warp sites; the unexplained-snap log finds the missing ones |
 | Blending, snapping rules, pacing | sonarlib | None |

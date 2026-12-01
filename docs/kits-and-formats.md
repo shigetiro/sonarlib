@@ -631,9 +631,13 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   frame's edges and so reach the display's ([Rendering](rendering.md#a-views-edges)), though with `SL_ANCHOR_STRETCH`
   it is stretched without the flag, and a fill is a fill whatever the kind; and `text` marks a font's glyphs with
   `SL_DRAW_TEXT`. A kind past `SL_NINJA_SCREEN_EDGES` is refused. Each view's id is its kind's, its flags among them,
-  so it pairs with the last frame's of its kind. The port
-  calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws
-  that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
+  so it pairs with the last frame's of its kind. Each run's frame mesh has an id made from what it draws, its view's
+  id, its material, its texture, its kind, its vertex count and texture coordinates, and its order among the frame's
+  runs alike, and is marked `SL_DRAW_SMOOTH_2D`: with `sonar.video.smooth_motion` on, it pairs with the last frame's
+  run that drew the same and blends its positions and colors, so menus slide and fade between the ticks; a run whose
+  drawing changed, as text being typed, pairs with none ([2D](time-and-frames.md#2d)). The port calls
+  `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a frame. Draws that
+  draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 - **The game's 3D drawn through GX** (`sl_ninja_screen_draw_world`, the same header). The 3D a game writes with
   `GXBegin` each frame, its trails, particle strips, lines and fans in the camera's space, draws in the same
   material as the screen's 2D, into the scene view the port recorded, as one frame mesh a draw under an id the port

@@ -22,7 +22,14 @@
    primitive, triangles or lines, are the open run's joins it, and a draw whose view alone is the last recorded view's
    records into that view. Every draw keeps its place in the order. The view is the main target, an identity view
    matrix, the game's projection, viewport and scissor and no clear; its frame mesh of position, color and texture
-   coordinate is id 0, drawn white, as triangles or lines.
+   coordinate is drawn white, as triangles or lines, marked SL_DRAW_SMOOTH_2D (frame.h).
+
+   A run's frame mesh id is its signature, of its view's id, its material, its texture, its kind of primitive and its
+   vertices' count and texture coordinates, with its order among the frame's runs of that signature. So a run pairs
+   with the last frame's that drew the same, wherever the game moved it or however it faded it, and the presenter
+   blends its positions and colors while smooth motion is on (sonar.video.smooth_motion). A run that changes what it
+   draws, a glyph more of text that types out or coordinates that scroll, pairs with none and shows as recorded. A run
+   in a view of id 0 has the id 0.
 
    A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
    orthographic, under the kit's owner, with its order among the frame's views of that kind. So a view pairs with the

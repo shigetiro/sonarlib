@@ -9,6 +9,7 @@
 // its wide lines widened into quads as GX widens them.
 #include "draw.hpp"
 
+#include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/sized.h>
 #include <sonar/base/vector.hpp>
@@ -581,6 +582,9 @@ struct sl_ninja_screen {
     ViewKind view_kinds[max_view_kinds]{};
     uint32_t view_kind_count = 0;
 
+    // The frame's runs of each signature so far (run_id); reset each frame.
+    sonar::HashMap<uint64_t, uint32_t> run_counts;
+
     // The game's 3D's vertices, as recorded last (record_world), and its tev's.
     sonar::Vector<sl_ninja_screen_vertex> world;
     WorldTev tev;
@@ -590,6 +594,7 @@ struct sl_ninja_screen {
     sl_frame* view_frame = nullptr;
     sl_view_desc view_desc{};
     sl_view view{};
+    uint64_t view_id = 0; // its id (add_view), which its runs' ids are made from
 
     sl_ninja_screen() = default;
     sl_ninja_screen(const sl_ninja_screen&) = delete;
@@ -616,8 +621,11 @@ struct sl_ninja_screen {
         return r;
     }
 
-    // Starts the next frame's view kinds.
-    void end_frame() { view_kind_count = 0; }
+    // Starts the next frame's view kinds and runs.
+    void end_frame() {
+        view_kind_count = 0;
+        run_counts.clear();
+    }
 
     // The game's 3D (sl_ninja_screen_draw_world), its arguments checked and drawing something: the open run closed,
     // then one frame mesh of world's id and its draw into view, of the state's key, or of drawn_tev's where world gives
@@ -748,12 +756,41 @@ struct sl_ninja_screen {
         d.id = named ? sl_id_make(view_owner + key, view_kinds[k].count) : 0;
         const sl_view v = sl_frame_view(frame, &d);
         if (v.id != 0) {
+            view_id = d.id;
             if (named)
                 ++view_kinds[k].count;
             else
                 ++stats.views_over;
         }
         return v;
+    }
+
+    // The open run's frame mesh id (screen.h): its signature, of its view's id, its material, its texture, its kind and
+    // its vertices' count and texture coordinates, with its order among the frame's runs of that signature. 0 when its
+    // view has none or the order cannot be kept.
+    uint64_t run_id(const sl_material& material) {
+        if (view_id == 0)
+            return 0;
+        // FNV-1a over 32-bit words: the coordinates' bits, the rest's halves.
+        uint64_t h = 0xcbf29ce484222325ull;
+        const auto mix = [&h](uint64_t word) {
+            h = (h ^ (word & 0xFFFFFFFFu)) * 0x100000001b3ull;
+            h = (h ^ (word >> 32)) * 0x100000001b3ull;
+        };
+        mix(view_id);
+        mix(material.id);
+        mix(run.binding.texture.id);
+        mix(uint64_t{run.lines} << 32 | run.vertices.size());
+        for (const sl_ninja_screen_vertex& v : run.vertices) {
+            uint32_t uv[2];
+            std::memcpy(uv, v.uv, sizeof uv);
+            h = (h ^ uv[0]) * 0x100000001b3ull;
+            h = (h ^ uv[1]) * 0x100000001b3ull;
+        }
+        uint32_t* count = run_counts.find(h);
+        if (!count && !(count = run_counts.try_emplace(h, 0u).value))
+            return 0;
+        return sl_id_make(h, (*count)++);
     }
 
     sl_result record_run() {
@@ -785,7 +822,7 @@ struct sl_ninja_screen {
         m.primitive = run.lines ? SL_PRIMITIVE_LINES : SL_PRIMITIVE_TRIANGLES;
         m.vertices = run.vertices.data();
         m.debug_name = "ninja screen";
-        const sl_mesh mesh = sl_frame_mesh(frame, 0, &m);
+        const sl_mesh mesh = sl_frame_mesh(frame, run_id(material), &m);
         if (mesh.id == 0)
             return SL_ERROR_BUSY;
         sl_draw_desc d{};
@@ -794,7 +831,7 @@ struct sl_ninja_screen {
         d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
         d.cls =
             run.place == Place::game_2d && (run.view.flags & SL_VIEW_2D) ? SL_DRAW_CLASS_HUD : SL_DRAW_CLASS_UNKNOWN;
-        d.flags = run.text ? SL_DRAW_TEXT : 0u;
+        d.flags = SL_DRAW_SMOOTH_2D | (run.text ? SL_DRAW_TEXT : 0u);
         d.anchor = run.anchor;
         if (run.binding.texture.id != 0) {
             d.textures = &run.binding;

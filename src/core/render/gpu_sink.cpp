@@ -162,7 +162,9 @@ struct PipelineKey {
     // window's image of this gpu::Format, without depth.
     uint8_t target = 0;
     // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
-    // particle set's, whose shader blends each particle with its previous record from instance buffer 1.
+    // particle set's, whose shader blends each particle with its previous record from instance buffer 1. 2: a frame
+    // mesh's that a kit marks SL_DRAW_SMOOTH_2D while smooth motion is on (Frame::smooth_2d), whose shader blends color
+    // 0 the same, a combiner's with no color 1 drawing triangles or lines (blends_colors()).
     uint8_t vertex_blend = 0;
     // The normal, binormal and tangent, for a combiner draw with coordinate generators alone; the normal made_normal
     // for one lit by made normals.
@@ -198,6 +200,13 @@ static_assert(sizeof(PipelineKey) == 64 && std::has_unique_object_representation
 
 // PipelineKey::weights of a mesh with terms.
 constexpr uint8_t key_terms = 2;
+
+// Whether a frame mesh's key may blend its color 0 with the previous frame's as well (PipelineKey::vertex_blend 2):
+// it has color 0 and no color 1, whose place, location 3, the previous color takes, and draws triangles or lines.
+constexpr bool blends_colors(const PipelineKey& key) {
+    return key.color_format != no_color && key.color1_format == no_color &&
+           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.primitive == SL_PRIMITIVE_LINES);
+}
 // A key whose shader takes the vertex to world space by the draw's transforms: a mesh with joints or terms.
 constexpr bool skinned_key(const PipelineKey& key) {
     return key.joints_offset != no_joints || key.weights == key_terms;
@@ -411,6 +420,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     // The mirror draws a specialized combiner mesh, unshadowed, by the vertices' clip in the view, without the edges'
     // moves, the added lights or its own depth.
     const bool mirror = key.target == mirror_target;
+    // A combiner's frame mesh that blends its colors reads the previous color 0 where color 1 would be.
+    extras = extras && (key.vertex_blend != 2 || (key.combiner != 0 && blends_colors(key)));
     extras = extras && (!mirror || (key.shadows == 0 && key.combiner != 0 && key.specialization != 0 &&
                                     shader != combiner_writes_depth && key.primitive != SL_PRIMITIVE_PARTICLES &&
                                     (key.combiner & (combiner_added_lights | combiner_edges)) == 0));
@@ -418,7 +429,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || key.target == shadow_target || mirror || surfaced || layer_format(key.target)) &&
-           key.vertex_blend <= 1 && key.cull <= SL_CULL_NONE &&
+           key.vertex_blend <= 2 && key.cull <= SL_CULL_NONE &&
            (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
@@ -1310,6 +1321,10 @@ enum ShaderId : uint32_t {
     vs_particles_combiner,
     vs_particles_motion,
     vs_particles_combiner_motion,
+    // A combiner's frame mesh that blends color 0 as well (PipelineKey::vertex_blend 2, MESH_BLEND_COLOR), without
+    // motion vectors, then with them.
+    vs_mesh_combiner_blend_color,
+    vs_mesh_combiner_blend_color_motion,
     vs_clear,
     vs_fullscreen,
     fs_mesh,
@@ -1429,6 +1444,8 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "particles_combiner.vert",
                                                     "particles_motion.vert",
                                                     "particles_combiner_motion.vert",
+                                                    "mesh_combiner_blend_color.vert",
+                                                    "mesh_combiner_blend_color_motion.vert",
                                                     "clear.vert",
                                                     "fullscreen.vert",
                                                     "mesh.frag",
@@ -2066,6 +2083,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                 key.uv_formats[i] = no_uv;
                 key.uv_offsets[i] = 0;
             }
+            // Only the combiner's shaders blend colors.
+            key.vertex_blend = std::min(key.vertex_blend, uint8_t{1});
         }
         key.blend = material.blend;
         key.equation = material.equation;
@@ -5158,6 +5177,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.weighted = key.weights == 1;
     v.terms = key.weights == key_terms;
     v.blended = key.vertex_blend != 0;
+    v.blended_color = key.vertex_blend == 2;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
     v.mirrored = key.target == mirror_target;
@@ -6456,10 +6476,12 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shaders ignore (inputs).
-        d.vertex = shaders_[(skinned  ? vs_mesh_combiner_skin
-                             : points ? vs_mesh_combiner_points
-                                      : vs_mesh_combiner) +
-                            vs];
+        d.vertex = key.vertex_blend == 2
+                       ? shaders_[motion ? vs_mesh_combiner_blend_color_motion : vs_mesh_combiner_blend_color]
+                       : shaders_[(skinned  ? vs_mesh_combiner_skin
+                                   : points ? vs_mesh_combiner_points
+                                            : vs_mesh_combiner) +
+                                  vs];
         d.fragment = shaders_[fs_mesh_combiner + ((key.combiner & ~combiner_variant_bits) - combiner_plain) + fs];
         const auto add = [&d, &key](uint32_t location, uint8_t format, uint16_t offset, bool missing) {
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {
@@ -6468,7 +6490,11 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         };
         add(1, key.color_format, key.color_offset, !colored);
         add(2, key.uv_format, key.uv_offset, !textured);
-        add(3, key.color1_format, key.color1_offset, key.color1_format == no_color);
+        if (key.vertex_blend == 2) // the previous frame's color 0, from vertex buffer 1, in color 1's place
+            d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {3, 1, vertex_format(key.color_format),
+                                                                             key.color_offset};
+        else
+            add(3, key.color1_format, key.color1_offset, key.color1_format == no_color);
         for (uint32_t i = 0; i < extra_uvs; ++i)
             add(4 + i, key.uv_formats[i], key.uv_offsets[i], key.uv_formats[i] == no_uv);
         // The normal, binormal and tangent at 12 to 14, for the generators; or the made normals at 12, from vertex
@@ -7099,7 +7125,8 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         }
         const uint8_t* base = frame.mesh_data.data();
         m.id = i + 1;
-        m.layout.vertex_blend = 1;
+        // A marked 2D mesh blends its colors too while smooth motion is on, where the shaders can.
+        m.layout.vertex_blend = frame.smooth_2d && frame.mesh_smooth[i] && blends_colors(m.layout) ? 2 : 1;
         m.vertices = s.data;
         m.vertex_offset = static_cast<uint32_t>(static_cast<const uint8_t*>(desc.vertices) - base);
         if (desc.index_format != SL_INDEX_NONE) {

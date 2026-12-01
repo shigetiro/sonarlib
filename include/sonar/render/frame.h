@@ -310,6 +310,13 @@ typedef enum sl_draw_class {
     neither adds nor removes it. The GPU sink smooths such a draw's glyphs while sl_render_set_smooth_text asks
     (sonar/dev/render.h, sonar.video.smooth_text). */
 #define SL_DRAW_TEXT 0x80u
+/** The draw's frame mesh is 2D that the game builds anew each tick, a menu's, a HUD's or text's, and its id is the
+    kit's, made from what the mesh is and its place among the frame's like meshes rather than given by the game. A kit
+    states it. While sl_render_set_smooth_motion asks (sonar/dev/render.h, sonar.video.smooth_motion), the presenter
+    matches such a frame mesh as any other (sl_frame_mesh) and blends its vertex colors as well as its positions;
+    otherwise it matches nothing and each frame's shows as recorded. Core classes nothing by it, and a rule file neither
+    adds nor removes it. */
+#define SL_DRAW_SMOOTH_2D 0x100u
 /** @} */
 
 /** Most textures one draw binds. */
@@ -575,11 +582,12 @@ SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_insta
     it in this frame only, as sl_draw_desc.mesh. `id` is its identity, as a transform's: 0 inside an owner gives
     SL_ID(owner, n), n counting that owner's frame meshes from 0 apart from its transforms, and 0 outside any owner
     gives none. The presenter matches it with the previous frame's mesh of the same id, vertex count, stride and
-    attributes, and blends its vertices. sl_xform_snap, sl_owner_snap, sl_owner_forget, sl_frame_snap_all and a cut of
-    a view that draws it snap it as they snap a transform. The zero handle when the module is stopped or the desc is
+    attributes, and blends its vertices' positions, and their colors too when a draw marks it SL_DRAW_SMOOTH_2D, which
+    matches only while smooth motion is on. sl_xform_snap, sl_owner_snap, sl_owner_forget, sl_frame_snap_all and a cut
+    of a view that draws it snap it as they snap a transform. The zero handle when the module is stopped or the desc is
     NULL; when the frame is not the one being recorded, NULL included, or the desc is invalid, counted as a problem;
-    and, counted as an overflow, when the frame has max_frame_meshes meshes or its data would pass
-    max_frame_mesh_bytes. Game thread. */
+    and, counted as an overflow, when the frame has max_frame_meshes meshes or its data would pass max_frame_mesh_bytes.
+    Game thread. */
 SL_API sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc);
 
 /** One particle of a particle set (sl_frame_particles): a quad facing the camera, centered on its position. */

@@ -3151,8 +3151,16 @@ void MeshVertex::run() {
     // Lit at each pixel: the vertex passes its colors before lighting, and the point and normal to light.
     const bool per_pixel = lit_per_pixel(special_, variant_);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    const F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
-    const F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
+    F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
+    F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
+    if (blended && variant_.blended_color) {
+        // A marked 2D frame mesh's color 0 blended as its position is, the previous frame's in color 1's place.
+        const Value a = fload(0, g_.cu(0));
+        for (uint32_t k = 0; k < 4; ++k) {
+            input_color[k] = blend(input_color1[k], input_color[k], a);
+        }
+        input_color1 = F4{zero, zero, zero, zero};
+    }
     for (uint32_t n = 0; n < 8; ++n) {
         const Value uv = g_.attribute(n == 0 ? 2 : n + 3, of(f32, 2));
         uvs_[n] = {g_.extract(uv, 0), g_.extract(uv, 1)};
@@ -3872,15 +3880,16 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
     for (const uint32_t word : words) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, "%08x", word));
     }
-    at += static_cast<size_t>(std::snprintf(
-        out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x", unsigned{variant.vertex_inputs},
-        variant.inputs, unsigned{variant.combiner}, unsigned{variant.motion}, unsigned{variant.depth_color},
-        unsigned{variant.particles},
-        variant.skinned ? (variant.terms      ? 3u
-                           : variant.weighted ? 2u
-                                              : 1u)
-                        : 0u,
-        unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
+    at += static_cast<size_t>(
+        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x",
+                      unsigned{variant.vertex_inputs}, variant.inputs, unsigned{variant.combiner},
+                      unsigned{variant.motion}, unsigned{variant.depth_color}, unsigned{variant.particles},
+                      variant.skinned ? (variant.terms      ? 3u
+                                         : variant.weighted ? 2u
+                                                            : 1u)
+                                      : 0u,
+                      variant.blended ? (variant.blended_color ? 2u : 1u) : 0u, unsigned{variant.points},
+                      unsigned{variant.gradients}, unsigned{variant.floats}));
     // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
     // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects; reflect_rough.
     const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
@@ -3964,11 +3973,12 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
-    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0)) {
+    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0) ||
+        (fields[7] == 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > (f == 6 ? 3u : 1u)) {
+        if (fields[f] > (f == 6 ? 3u : f == 7 ? 2u : 1u)) { // skinned 0 to 3, blended 0 to 2
             return false;
         }
     }
@@ -3983,6 +3993,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->weighted = fields[6] == 2;
     variant->terms = fields[6] == 3;
     variant->blended = fields[7] != 0;
+    variant->blended_color = fields[7] == 2;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;

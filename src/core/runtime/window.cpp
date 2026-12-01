@@ -438,7 +438,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result = register_bool(
             video_key::smooth_motion, "Smooth motion",
             "While frames blend, carries a looping motion that starts over, as of gates and lights, on to its last "
-            "pose and in from its first; off holds the new pose for the whole frame, a small hitch at each loop");
+            "pose and in from its first, and blends menus, HUD and chat balloons; off holds the new pose for the "
+            "whole frame, a small hitch at each loop, and steps the 2D at each tick");
         if (result != SL_OK)
             return result;
     }

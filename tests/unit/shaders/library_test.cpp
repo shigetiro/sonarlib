@@ -70,6 +70,8 @@ constexpr Expected expected_shaders[] = {
     {"mesh_combiner.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
     {"mesh_combiner.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
     {"mesh_combiner_blend.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
+    {"mesh_combiner_blend_color.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
+    {"mesh_combiner_blend_color_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
     {"mesh_combiner_blend_motion.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
     {"mesh_combiner_depth.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},
     {"mesh_combiner_depth_motion.frag", SL_SHADER_BLOB_FRAGMENT, {8, 0, 1, 0, 0, 0, {0, 0, 0}, 0}},

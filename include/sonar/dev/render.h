@@ -483,10 +483,13 @@ SL_DEV_API sl_result sl_render_set_smooth_text(int on);
    pose less that step up to the current pose, reaching the loop's start as far before the tick as the step takes to
    reach the current frame. A joint's parts are under its blended root, and its normal matrix is the current frame's.
    A motion played backward, or whose step before covered none of its frames or over half its period, holds the
-   current pose as it does off. Off, a restart holds its current pose between the ticks. Frames and their hashes do
-   not change, nor does a present at alpha 0 or 1. Each pair takes the choice when it is matched. SL_ERROR_BUSY while
-   the target follows a window, whose sonar.video.smooth_motion sets it (sl_window_settings_bind, window.h);
-   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   current pose as it does off. Off, a restart holds its current pose between the ticks. On, too, the 2D a kit marks
+   SL_DRAW_SMOOTH_2D (frame.h) is matched by its frame meshes' ids and blends, vertex colors with positions, where the
+   GPU sink's general and native shaders can, on a mesh with one color set that draws triangles or lines; off, each
+   frame's shows as recorded. Frames and their hashes do not change, nor does a present at alpha 0 or 1. Each pair
+   takes the choice when it is matched. SL_ERROR_BUSY while the target follows a window, whose
+   sonar.video.smooth_motion sets it (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main
+   thread. */
 SL_DEV_API sl_result sl_render_set_smooth_motion(int on);
 
 /* Whether opaque cutouts are smoothed over a multisampled target's samples, on or off; off at sl_render_init. A cutout

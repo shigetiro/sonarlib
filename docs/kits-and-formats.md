@@ -608,10 +608,12 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   handed: the vertices, the primitive (quads, triangles, strips, fans, lines or line strips) and an
   `sl_ninja_screen_state` it keeps from the game's own state calls: the position matrix, GX's projection, viewport,
   scissor and scissor box offset, the texture and its sampler, the blend mode with its logic op, the depth mode and
-  early depth, the alpha test and the cull. Each vertex is transformed on the CPU, and drawn through the game's own
-  projection with row 3 added to row 2, so 2D keeps its depth against 3D. The material is one stage, the texture
-  times the vertex color or the vertex color alone, with the blend, depth and alpha test mapped as the Ginja draw maps
-  them, one mapping for both. Draws batch: a draw of the open run's view, material, texture, sampler and kind joins
+  early depth, the alpha test, the cull and GX's swap tables for the stage. Each vertex is transformed on the CPU, and
+  drawn through the game's own projection with row 3 added to row 2, so 2D keeps its depth against 3D. The material is
+  one stage, the texture times the vertex color or the vertex color alone, with the blend, depth and alpha test mapped
+  as the Ginja draw maps them, one mapping for both. A swapped state (`swapped`) reads the rasterized color through
+  `ras_swap` and the sample through `texture_swap`, each GX's four channel selects, as a combiner's swap tables; a
+  swapped material is a material of its own. Draws batch: a draw of the open run's view, material, texture, sampler and kind joins
   it, and a run of the last recorded view records into it. A quad that covers the frame is a fill anchored
   `SL_ANCHOR_STRETCH`, by the JSystem kit's rule; every other view is `SL_VIEW_2D`, so it scales with the UI, centered
   unless the seam marks it. The state's marks say what the console's 4:3 frame cannot: an `anchor` puts the game's 2D

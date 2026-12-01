@@ -12,6 +12,7 @@
 
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -304,6 +305,64 @@ TEST_CASE("kit ninja screen: no texture is GX_PASSCLR of the vertex color, unlit
     CHECK_EQ(capture->triangles[0].v[0].color[0][0], 10);
     CHECK_EQ(capture->triangles[0].v[0].color[0][1], 20);
     CHECK_EQ(capture->triangles[0].v[0].color[0][2], 30);
+    sl_capture_destroy(capture);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: GX's swap reads stage 0's colors through their tables, in a material of its own") {
+    // As set_tev_swap_channels(3, 3, 3, 3) sets it: both the rasterized color and the sample read alpha in every
+    // channel. Unswapped, the same state draws as before; the swap is a material of its own, which closes the run.
+    Fixture f;
+    Texture t;
+    sl_ninja_screen_state s = base_state();
+    s.texture = t.texture;
+    draw_quad(f, s, quad(0, 0, 10, 10));
+    s.swapped = 1;
+    const uint8_t alpha[4] = {3, 3, 3, 3}, green[4] = {1, 1, 1, 3};
+    std::memcpy(s.ras_swap, alpha, sizeof alpha);
+    std::memcpy(s.texture_swap, green, sizeof green);
+    draw_quad(f, s, quad(20, 0, 30, 10));
+    // Unswapped again, the swaps are not read: a table past 3 draws as the first.
+    sl_ninja_screen_state unswapped = s;
+    unswapped.swapped = 0;
+    unswapped.ras_swap[0] = 9;
+    draw_quad(f, unswapped, quad(40, 0, 50, 10));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 3u);
+    CHECK(r.draws[0].desc.material.id != r.draws[1].desc.material.id);
+    CHECK_EQ(r.draws[2].desc.material.id, r.draws[0].desc.material.id);
+
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 3u);
+    const sl_combiner_desc& plain = capture->draws[0].combiner;
+    CHECK_EQ(plain.stages[0].ras_swap, 0u);
+    CHECK_EQ(plain.stages[0].tex_swap, 0u);
+    const sl_combiner_desc& c = capture->draws[1].combiner;
+    REQUIRE_EQ(c.stage_count, 1u);
+    CHECK_EQ(c.stages[0].color.b, SL_CC_TEXC); // still GX_MODULATE
+    CHECK_EQ(c.stages[0].color.c, SL_CC_RASC);
+    const uint8_t ras = c.stages[0].ras_swap, tex = c.stages[0].tex_swap;
+    REQUIRE(ras < 4);
+    REQUIRE(tex < 4);
+    CHECK(std::memcmp(c.swap[ras], alpha, sizeof alpha) == 0);
+    CHECK(std::memcmp(c.swap[tex], green, sizeof green) == 0);
+    sl_capture_destroy(capture);
+
+    // A caller built before the swap fields reads as unswapped: the state's size ends before them.
+    sl_ninja_screen_state old = s;
+    old.struct_size = static_cast<uint32_t>(offsetof(sl_ninja_screen_state, swapped));
+    f.frame = sl_frame_begin();
+    REQUIRE(f.frame != nullptr);
+    draw_quad(f, old, quad(40, 0, 50, 10));
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 1u);
+    capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 1u);
+    CHECK_EQ(capture->draws[0].combiner.stages[0].ras_swap, 0u);
+    CHECK_EQ(capture->draws[0].combiner.stages[0].tex_swap, 0u);
     sl_capture_destroy(capture);
     CHECK_EQ(problems(), 0u);
 }
@@ -867,6 +926,11 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 3; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 2; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.ras_swap[2] = 4; }),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.texture_swap[3] = 4; }),
+             SL_ERROR_INVALID_ARGUMENT);
     sl_result unknown[2] = {SL_OK, SL_OK};
     sl_test_ninja_screen_unknown_primitive(f.screen, f.frame, &base, many, unknown);
     CHECK_EQ(unknown[0], SL_ERROR_INVALID_ARGUMENT);

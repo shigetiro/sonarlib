@@ -416,6 +416,12 @@ void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
     }
     static constexpr uint8_t swaps[4][4] = {{0, 1, 2, 3}, {0, 0, 0, 3}, {1, 1, 1, 3}, {2, 2, 2, 3}};
     std::memcpy(c.swap, swaps, sizeof c.swap);
+    if (k.swapped && k.stage_count) { // stage 0's swaps, in tables 1 and 2 in place of GXInit's
+        std::memcpy(c.swap[1], k.ras_swap, sizeof k.ras_swap);
+        std::memcpy(c.swap[2], k.texture_swap, sizeof k.texture_swap);
+        c.stages[0].ras_swap = 1;
+        c.stages[0].tex_swap = 2;
+    }
     c.alpha_test = k.alpha_test;
     std::memcpy(c.alpha_comp, k.alpha_comp, sizeof c.alpha_comp);
     std::memcpy(c.alpha_ref, k.alpha_ref, sizeof c.alpha_ref);

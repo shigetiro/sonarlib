@@ -61,9 +61,14 @@ struct GinjaKey {
     uint8_t fog_range = 0;
     uint8_t cull = 0; // sl_cull
     uint8_t reserved = 0;
+    // 1: stage 0 reads the rasterized colour and its texture's sample through these swaps (GXSetTevSwapMode), each
+    // the channel red, green, blue and alpha read, 0 red to 3 alpha; 0: each channel as itself.
+    uint8_t swapped = 0;
+    uint8_t ras_swap[4] = {};
+    uint8_t texture_swap[4] = {};
     bool operator==(const GinjaKey&) const = default;
 };
-static_assert(sizeof(GinjaKey) == 132);
+static_assert(sizeof(GinjaKey) == 141);
 
 struct Entry {
     sl_material material{};

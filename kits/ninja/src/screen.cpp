@@ -55,7 +55,10 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1;
+           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 && s.swapped <= 1 &&
+           (!s.swapped ||
+            (s.ras_swap[0] <= 3 && s.ras_swap[1] <= 3 && s.ras_swap[2] <= 3 && s.ras_swap[3] <= 3 &&
+             s.texture_swap[0] <= 3 && s.texture_swap[1] <= 3 && s.texture_swap[2] <= 3 && s.texture_swap[3] <= 3));
 }
 
 // The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
@@ -315,7 +318,8 @@ void transform(const sl_mat34& m, const float v[3], float out[3]) {
 }
 
 // The state's material as a Ginja key: one stage, MODULATE of texture 0 at coordinates 0 or PASSCLR, the colour
-// channel unlit from the vertex; GX's blend, depth, alpha test and cull. Outcome::draws unless it draws nothing.
+// channel unlit from the vertex, through the state's swaps; GX's blend, depth, alpha test and cull. Outcome::draws
+// unless it draws nothing.
 sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool lines, GinjaKey& k) {
     k = GinjaKey{};
     k.stage_count = 1;
@@ -332,6 +336,11 @@ sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool
     k.channel_count = 1;
     k.ambient_source = SL_CHANNEL_FROM_REGISTER;
     k.material_source = SL_CHANNEL_FROM_VERTEX;
+    if (s.swapped) {
+        k.swapped = 1;
+        std::memcpy(k.ras_swap, s.ras_swap, sizeof k.ras_swap);
+        std::memcpy(k.texture_swap, s.texture_swap, sizeof k.texture_swap);
+    }
 
     Gx gx;
     gx.blend(s.blend_mode, s.blend_source, s.blend_destination, s.logic_op);
@@ -603,7 +612,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     sl_ninja_screen_state scratch;
     const uint32_t p = primitive_of(primitive);
     if (!screen || !frame || !state || !vertices || count > max_vertices || !takes(p, count) ||
-        !(state = SL_SIZED_READ(sl_ninja_screen_state, state, &scratch)) || !valid(*state))
+        !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) || !valid(*state))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_screen_state& s = *state;
     const bool lines = is_lines(p);
@@ -685,8 +694,8 @@ sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, s
     sl_ninja_screen_world world_scratch;
     const uint32_t p = primitive_of(primitive);
     if (!screen || !frame || !world || !state || !vertices || view.id == 0 || count > max_vertices ||
-        !takes(p, count) || !(state = SL_SIZED_READ(sl_ninja_screen_state, state, &scratch)) || !valid(*state) ||
-        !(world = SL_SIZED_READ(sl_ninja_screen_world, world, &world_scratch)) ||
+        !takes(p, count) || !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) ||
+        !valid(*state) || !(world = SL_SIZED_READ(sl_ninja_screen_world, world, &world_scratch)) ||
         class_of(world->cls) > SL_DRAW_CLASS_HUD)
         return SL_ERROR_INVALID_ARGUMENT;
     sl_mat34 inverse = sl_mat34_identity();

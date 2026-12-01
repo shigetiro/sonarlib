@@ -140,6 +140,13 @@ typedef struct sl_ninja_screen_state {
     uint8_t anchor; /**< an sl_anchor: of the game's 2D view, or of the draws over the scene; 0: centered */
     uint8_t kind;   /**< an sl_ninja_screen_kind */
     uint8_t text;   /**< 1: the draw is a font's glyphs, drawn with SL_DRAW_TEXT */
+    /** 1: the stage reads its colours through GXSetTevSwapMode's swap tables, as GXSetTevSwapModeTable filled them,
+        given in ras_swap and texture_swap. 0 reads each channel as itself, as GXInit leaves GX_TEV_SWAP0, and the two
+        are not read. */
+    uint8_t swapped;
+    /** The rasterized colour's swap: the channel each of red, green, blue and alpha reads, 0 red to 3 alpha. */
+    uint8_t ras_swap[4];
+    uint8_t texture_swap[4]; /**< the texture sample's swap, as ras_swap */
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */

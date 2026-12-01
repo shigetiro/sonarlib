@@ -480,6 +480,10 @@ change is listed with what callers have to do.
   handed where the position matrix is the view's. A line of a width (GXSetLineWidth's sixths of a pixel) is drawn as
   quads that wide, each segment widened across its longer axis on the screen and cut at the near plane. It closes the
   screen's open run first, so the frame keeps the draws' order.
+- `swapped`, `ras_swap` and `texture_swap`, appended to `sl_ninja_screen_state`: GX's swap tables for the screen
+  draw's stage, the rasterized color's and the sample's channel selects (GXSetTevSwapModeTable as GXSetTevSwapMode
+  picked them), so a seam draws what a game's swap makes, such as alpha read in every channel. A swapped draw is a
+  material of its own. A state of the size before them, or unswapped, draws as before.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 

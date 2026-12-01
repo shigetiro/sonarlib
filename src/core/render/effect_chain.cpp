@@ -328,7 +328,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     if (history) {
         // The color, the region scaled to the first level's part.
         gpu::BlitDesc blit{};
-        blit.source = {target.color, 0, 0, static_cast<uint32_t>(region.x), static_cast<uint32_t>(region.y), 0, rw, rh, 1};
+        blit.source = {target.color, 0,  0, static_cast<uint32_t>(region.x), static_cast<uint32_t>(region.y), 0,
+                       rw,           rh, 1};
         blit.destination = {history_.color, 0, 0, 0, 0, 0, lw, lh, 1};
         blit.filter = gpu::Filter::linear;
         blit.load = gpu::LoadOp::dont_care;

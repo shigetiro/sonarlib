@@ -3011,19 +3011,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Ends the main pass at the effect point, draws the effects, and begins it again with their composite drawn.
     // Null when it cannot begin again, logged.
     gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass);
-    std::atomic<uint64_t> bloom_presents_{0};        // sl_render_stats::bloom_presents
-    std::atomic<uint64_t> occlusion_presents_{0};    // ::occlusion_presents
-    std::atomic<uint64_t> effects_unplaced_{0};      // ::effects_unplaced
-    std::atomic<uint64_t> normals_made_{0};          // ::normals_made
-    std::atomic<uint64_t> normals_missing_{0};       // ::normals_missing
-    std::atomic<uint64_t> shadow_presents_{0};       // ::shadow_presents
-    std::atomic<uint64_t> shadow_keyless_{0};        // ::shadow_keyless
-    std::atomic<uint64_t> shadow_casters_{0};        // ::shadow_casters
-    std::atomic<uint64_t> shadow_casters_unmade_{0}; // ::shadow_casters_unmade
-    std::atomic<uint64_t> reflect_presents_{0};      // ::reflect_presents
-    std::atomic<uint64_t> reflect_planeless_{0};     // ::reflect_planeless
-    std::atomic<uint64_t> reflect_batches_{0};       // ::reflect_batches
-    std::atomic<uint64_t> reflect_unmade_{0};        // ::reflect_unmade
+    std::atomic<uint64_t> bloom_presents_{0};          // sl_render_stats::bloom_presents
+    std::atomic<uint64_t> occlusion_presents_{0};      // ::occlusion_presents
+    std::atomic<uint64_t> effects_unplaced_{0};        // ::effects_unplaced
+    std::atomic<uint64_t> normals_made_{0};            // ::normals_made
+    std::atomic<uint64_t> normals_missing_{0};         // ::normals_missing
+    std::atomic<uint64_t> shadow_presents_{0};         // ::shadow_presents
+    std::atomic<uint64_t> shadow_keyless_{0};          // ::shadow_keyless
+    std::atomic<uint64_t> shadow_casters_{0};          // ::shadow_casters
+    std::atomic<uint64_t> shadow_casters_unmade_{0};   // ::shadow_casters_unmade
+    std::atomic<uint64_t> reflect_presents_{0};        // ::reflect_presents
+    std::atomic<uint64_t> reflect_planeless_{0};       // ::reflect_planeless
+    std::atomic<uint64_t> reflect_batches_{0};         // ::reflect_batches
+    std::atomic<uint64_t> reflect_unmade_{0};          // ::reflect_unmade
     std::atomic<uint64_t> reflect_screen_presents_{0}; // ::reflect_screen_presents
     // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
     uint32_t load_view_ = 0;
@@ -3502,8 +3502,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // draws march (17k.3).
     ScreenHistory screen_kept_, screen_history_;
     bool screen_kept() const {
-        return reflections_ && screen_history_.kept && effects_chain_ &&
-               effects_chain_->history().color && effects_chain_->history().w;
+        return reflections_ && screen_history_.kept && effects_chain_ && effects_chain_->history().color &&
+               effects_chain_->history().w;
     }
     bool mirror_logged_ = false;
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
@@ -9637,8 +9637,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                       : gpu::TextureSamplerBinding{white_, white_sampler_};
                 const bool kept = screen_kept();
                 const EffectChain::History* h = kept ? &effects_chain_->history() : nullptr;
-                bindings[kept_color_slot] = kept ? gpu::TextureSamplerBinding{h->color, effects_chain_->linear_sampler()}
-                                                 : gpu::TextureSamplerBinding{white_, white_sampler_};
+                bindings[kept_color_slot] = kept
+                                                ? gpu::TextureSamplerBinding{h->color, effects_chain_->linear_sampler()}
+                                                : gpu::TextureSamplerBinding{white_, white_sampler_};
                 bindings[kept_w_slot] = kept ? gpu::TextureSamplerBinding{h->w, effects_chain_->point_sampler()}
                                              : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = kept_w_slot + 1;

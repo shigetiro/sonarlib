@@ -2222,8 +2222,8 @@ void FragmentLowering::read_reflection() {
         toward = g_.add(toward, g_.mul(n[k], reflect_eye_[k]));
         length = g_.add(length, g_.mul(n[k], n[k]));
     }
-    const Value scale = g_.mul(g_.rsqrt(g_.max(length, g_.cf(1e-30f))),
-                               g_.sel(g_.gt(toward, g_.cf(0.0f)), g_.cf(-1.0f), g_.cf(1.0f)));
+    const Value scale =
+        g_.mul(g_.rsqrt(g_.max(length, g_.cf(1e-30f))), g_.sel(g_.gt(toward, g_.cf(0.0f)), g_.cf(-1.0f), g_.cf(1.0f)));
     for (uint32_t k = 0; k < 3; ++k) {
         reflect_face_[k] = g_.mul(n[k], scale);
     }
@@ -2247,8 +2247,8 @@ Value FragmentLowering::reflected(Value color) {
     // face's off it, whose f0 is a dielectric's where it is opaque and water's where it is blended.
     const Value facing = g_.sel(on, g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
-    const Value f0 = g_.sel(on, g_.extract(mirror, 3),
-                            g_.cf(variant_.reflects == reflects_blended ? reflect_f0 : polished_f0));
+    const Value f0 =
+        g_.sel(on, g_.extract(mirror, 3), g_.cf(variant_.reflects == reflects_blended ? reflect_f0 : polished_f0));
     const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
     const Value scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
     const Value bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
@@ -2287,15 +2287,14 @@ Value FragmentLowering::reflected(Value color) {
     // the way there.
     const Value steps = g_.extract(trace, 0);
     const Value toward = g_.div(g_.mul(g_.cf(0.75f), w0), g_.max(g_.neg(dw), g_.cf(1e-6f)));
-    const Value length =
-        g_.sel(g_.lt(dw, zero), g_.min(g_.mul(g_.extract(trace, 1), distance), toward),
-               g_.mul(g_.extract(trace, 1), distance));
+    const Value length = g_.sel(g_.lt(dw, zero), g_.min(g_.mul(g_.extract(trace, 1), distance), toward),
+                                g_.mul(g_.extract(trace, 1), distance));
     const Value step = g_.div(length, g_.max(steps, one));
     // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
     const auto fraction = [this](Value v) { return g_.sub(v, g_.round_even(g_.sub(v, g_.cf(0.5f)))); };
-    const Value noise = fraction(g_.mul(
-        g_.cf(52.9829189f), fraction(g_.add(g_.mul(g_.extract(frag, 0), g_.cf(0.06711056f)),
-                                            g_.mul(g_.extract(frag, 1), g_.cf(0.00583715f))))));
+    const Value noise =
+        fraction(g_.mul(g_.cf(52.9829189f), fraction(g_.add(g_.mul(g_.extract(frag, 0), g_.cf(0.06711056f)),
+                                                            g_.mul(g_.extract(frag, 1), g_.cf(0.00583715f))))));
     // A point at t: its place in the kept textures, whether that lies in their drawn part in front of the kept eye,
     // and how far behind the kept scene there it is, in w.
     struct Probe {
@@ -2304,13 +2303,13 @@ Value FragmentLowering::reflected(Value color) {
     const auto probe = [&](Value t) {
         const Value w = g_.add(w0, g_.mul(dw, t));
         const Value safe = g_.max(w, g_.cf(1e-6f));
-        const Value u = g_.add(g_.mul(g_.div(g_.add(x0, g_.mul(dx, t)), safe), g_.extract(screen, 0)),
-                               g_.extract(screen, 1));
-        const Value v = g_.add(g_.mul(g_.div(g_.add(y0, g_.mul(dy, t)), safe), g_.extract(screen, 2)),
-                               g_.extract(screen, 3));
-        const Value inside =
-            g_.land(g_.land(g_.gt(w, g_.cf(1e-6f)), g_.land(g_.ge(u, g_.extract(limit, 0)), g_.le(u, g_.extract(limit, 2)))),
-                    g_.land(g_.ge(v, g_.extract(limit, 1)), g_.le(v, g_.extract(limit, 3))));
+        const Value u =
+            g_.add(g_.mul(g_.div(g_.add(x0, g_.mul(dx, t)), safe), g_.extract(screen, 0)), g_.extract(screen, 1));
+        const Value v =
+            g_.add(g_.mul(g_.div(g_.add(y0, g_.mul(dy, t)), safe), g_.extract(screen, 2)), g_.extract(screen, 3));
+        const Value inside = g_.land(
+            g_.land(g_.gt(w, g_.cf(1e-6f)), g_.land(g_.ge(u, g_.extract(limit, 0)), g_.le(u, g_.extract(limit, 2)))),
+            g_.land(g_.ge(v, g_.extract(limit, 1)), g_.le(v, g_.extract(limit, 3))));
         const Value place = g_.construct({u, v});
         const Value scene = g_.extract(g_.sample_level(kept_w_slot, place, zero), 0);
         return Probe{place, g_.land(inside, g_.gt(scene, zero)), g_.sub(w, scene), scene};
@@ -2353,10 +2352,10 @@ Value FragmentLowering::reflected(Value color) {
     // Faded where the ray nears the kept part's edges or the end of its length.
     const Value ndc_x = g_.div(g_.sub(g_.extract(landed.at, 0), g_.extract(screen, 1)), g_.extract(screen, 0));
     const Value ndc_y = g_.div(g_.sub(g_.extract(landed.at, 1), g_.extract(screen, 3)), g_.extract(screen, 2));
-    const Value edge = g_.clamp(
-        g_.mul(g_.min(g_.sub(one, g_.abs(ndc_x)), g_.sub(one, g_.abs(ndc_y))), g_.cf(12.0f)), zero, one);
-    const Value along = g_.clamp(g_.div(g_.sub(g_.div(high, g_.max(length, g_.cf(1e-6f))), g_.cf(0.7f)), g_.cf(0.3f)),
-                                 zero, one);
+    const Value edge =
+        g_.clamp(g_.mul(g_.min(g_.sub(one, g_.abs(ndc_x)), g_.sub(one, g_.abs(ndc_y))), g_.cf(12.0f)), zero, one);
+    const Value along =
+        g_.clamp(g_.div(g_.sub(g_.div(high, g_.max(length, g_.cf(1e-6f))), g_.cf(0.7f)), g_.cf(0.3f)), zero, one);
     const Value end = g_.sub(one, g_.mul(g_.mul(along, along), g_.sub(g_.cf(3.0f), g_.mul(g_.cf(2.0f), along))));
     const Value screen_share = g_.sel(g_.land(g_.gt(found, zero), landed.inside), g_.mul(edge, end), zero);
 

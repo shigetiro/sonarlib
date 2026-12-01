@@ -271,8 +271,7 @@ TEST_CASE("the march's rows") {
         e[r] = view.m[r][0] * p[0] + view.m[r][1] * p[1] + view.m[r][2] * p[2] + view.m[r][3];
     double clip[4], eye_before[4] = {0.0, 0.0, 0.0, 1.0};
     for (int r = 0; r < 3; ++r)
-        eye_before[r] =
-            previous.m[r][0] * p[0] + previous.m[r][1] * p[1] + previous.m[r][2] * p[2] + previous.m[r][3];
+        eye_before[r] = previous.m[r][0] * p[0] + previous.m[r][1] * p[1] + previous.m[r][2] * p[2] + previous.m[r][3];
     for (int r = 0; r < 4; ++r)
         clip[r] = projection.m[r][0] * eye_before[0] + projection.m[r][1] * eye_before[1] +
                   projection.m[r][2] * eye_before[2] + projection.m[r][3];

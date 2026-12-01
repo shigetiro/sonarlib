@@ -642,13 +642,24 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   two are one. A line of a width, `GXSetLineWidth`'s sixths of a pixel, is drawn as quads that wide
   ([Rendering](rendering.md#meshes)): each segment, through the projection and the viewport, widened across its longer
   axis on the screen, half the width on each side, and cut at the near plane, so the mesh's count stays the draw's.
-  The draw closes the screen's open run first, so the frame keeps the order of the 2D and the 3D.
+  The draw closes the screen's open run first, so the frame keeps the order of the 2D and the 3D. A draw the game
+  sets more TEV for than the state's one stage takes it in `sl_ninja_screen_world.tev` (`sl_ninja_screen_tev`): the
+  further stages and texture generators as the Ginja draw takes the stages a game adds, the indirect stages
+  (`sl_ninja_indirect_stage`), each stage's use of one (`sl_ninja_tev_indirect`, `GXSetTevIndirect`'s arguments), the
+  indirect matrices with their scale exponents, the texture matrices the generators name and each map's size, all as
+  GX numbers them, which core's combiner takes as they are. A generator's matrix is a transform of the frame under an
+  id made of the draw's, so it blends with the last frame's; one of `GX_TG_POS` reads the position before the state's
+  position matrix, taken to the view's world. So a refraction draws as on the console: a projected matrix samples a
+  copy of the frame (`sl_frame_copy`), its coordinates offset by an indirect lookup. A stage or indirect stage whose
+  map has no texture draws nothing (`empty`); a tev GX would misread is refused.
 
 What the kit draws otherwise than the console, and counts:
 
 - A textured strip that asks for the game's own extra TEV stages (`SL_NINJA_DRAW_EXTRA_STAGES`) is drawn without
   them (`extra_stages`), and so is a Ginja record whose desc gives no extra counts, or whose own counts and the extra
   ones pass 16 stages or 8 generators.
+- A stage's use of an indirect stage that takes its level of detail from the offset coordinates
+  (`sl_ninja_tev_indirect.utc_lod` 0) takes it from those before the offset, as core draws every stage.
 - A section whose strips' masked flags ask for another path than the compile took, the environment flag among them,
   is drawn with the compile's path (`path_changes`).
 - A section whose texture is not in the list, or has a zero handle, is not drawn (`missing_textures`).

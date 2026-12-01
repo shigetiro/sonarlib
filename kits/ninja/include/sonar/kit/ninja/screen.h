@@ -58,7 +58,10 @@
    space, draws by sl_ninja_screen_draw_world into the scene's view the port recorded, one frame mesh a draw under an id
    the port gives, so the presenter blends it with the last frame's. Its vertices are recorded in that view's world:
    the view matrix's inverse times the state's position matrix times each, as handed where the two matrices are one.
-   Its lines of a width (GXSetLineWidth) are quads that wide, widened as below.
+   Its lines of a width (GXSetLineWidth) are quads that wide, widened as below. Where the game sets more of GX's TEV
+   than the state's one stage, its further stages, texture generators and indirect stages (sl_ninja_screen_tev), the
+   world's draw takes them as the Ginja draw takes the stages the game adds: a refraction that samples a copy of the
+   frame through a projected matrix, its coordinates offset by an indirect lookup, draws as on the console.
 
    Whoever records into the frame by other means calls sl_ninja_screen_flush first, so that the frame keeps the order
    of the screen's draws and the others'. Every frame ends with sl_ninja_screen_end_frame, before it is submitted.
@@ -69,6 +72,7 @@
 #define SONAR_KIT_NINJA_SCREEN_H
 
 #include <sonar/config.h>
+#include <sonar/kit/ninja/ninja.h>
 #include <sonar/math.h>
 #include <sonar/render.h>
 #include <sonar/result.h>
@@ -154,7 +158,8 @@ typedef struct sl_ninja_screen_stats {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_screen_stats); /**< in C: SL_SIZE(sl_ninja_screen_stats) */
     uint64_t draws;                                           /**< draws taken into runs */
     /** draws that draw nothing, recorded as nothing: a viewport or scissor of no area, triangles under GX_CULL_ALL, a
-        depth test that passes nothing, or a blend that changes nothing and writes no depth */
+        depth test that passes nothing, a blend that changes nothing and writes no depth, or a world's tev that samples
+        a map without a texture */
     uint64_t empty;
     uint64_t refused;    /**< runs core refused a material, view, mesh or draw for */
     uint64_t runs;       /**< runs recorded: frame meshes and their draws */
@@ -204,8 +209,54 @@ SL_API void sl_ninja_screen_end_frame(sl_ninja_screen* screen);
     a NULL screen, which gives zeros. Game thread. */
 SL_API sl_result sl_ninja_screen_get_stats(const sl_ninja_screen* screen, sl_ninja_screen_stats* out);
 
+/** GX's TEV for a draw of the game's 3D past the state's one stage (sl_ninja_screen_world.tev): its counts, the stages,
+    texture generators and indirect stages the game set before the draw, as GX numbers them, and the texture matrices
+    and indirect matrices they read. Read as the Ginja draw reads the stages a desc gives (sl_ninja_ginja_desc.stages):
+    - Stage 0 given none is the state's: the state's texture times the vertex color, or the vertex color alone, of
+      texture map 0 at coordinates 0. A later stage given none is GXInit's, PASSCLR of COLOR0A0.
+    - Generator 0 given none is the state's, GX_TG_MTX2x4 of GX_TG_TEX0 through GX_IDENTITY; a later one given none
+      is GXInit's, GX_TG_MTX2x4 of its own coordinates through GX_IDENTITY. The vertices have one set of coordinates,
+      and the position, which a generator of GX_TG_POS reads as GX reads it, before the state's position matrix.
+    - A texture map's texture is the first a given stage or indirect stage gives it, else, for map 0, the state's.
+      A stage that samples a map, other than by PASSCLR, or an indirect stage, whose map has no texture draws
+      nothing, counted in empty.
+    - A stage's use of an indirect stage is GXSetTevDirect's unless stage_indirects gives it one. A stage past
+      stage_count, a generator past texgen_count and an indirect stage past indirect_count are not read. */
+typedef struct sl_ninja_screen_tev {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_screen_tev); /**< in C: SL_SIZE(sl_ninja_screen_tev) */
+    uint8_t stage_count;                                    /**< GXSetNumTevStages: 1 to 16 */
+    uint8_t texgen_count;                                   /**< GXSetNumTexGens: 0 to 8 */
+    uint8_t indirect_count;                                 /**< GXSetNumIndStages: 0 to 4 */
+    uint8_t reserved;                                       /**< 0 */
+    /** The TEV stages the game set, each stage at most once. NULL only with no entries. */
+    const sl_ninja_ginja_stage* stages;
+    uint32_t stage_entries; /**< entries in stages, at most 16 */
+    /** The texture generators the game set, each coordinate at most once. NULL only with no entries. */
+    const sl_ninja_ginja_texgen* texgens;
+    uint32_t texgen_entries; /**< entries in texgens, at most 8 */
+    /** GX's texture matrices 0 to texture_matrix_count - 1, which generators name, as the game loaded them; those past
+        the count are the identity. */
+    const sl_mat34* texture_matrices;
+    uint32_t texture_matrix_count; /**< at most 10 */
+    /** The indirect stages, entry n GX_INDTEXSTAGEn: indirect_count entries. NULL only with a count of 0. */
+    const sl_ninja_indirect_stage* indirects;
+    /** The stages' uses of indirect stages, each stage at most once. NULL only with no entries. */
+    const sl_ninja_tev_indirect* stage_indirects;
+    uint32_t stage_indirect_count; /**< entries in stage_indirects, at most 16 */
+    /** GXSetIndTexMtx's matrices 0 to 2, by the matrix its GX_ITM_n, GX_ITM_Sn and GX_ITM_Tn name, in its floats:
+        each entry is taken to 1024ths as GXSetIndTexMtx takes it, truncated, in signed 11 bits. */
+    float indirect_matrices[3][2][3];
+    int8_t indirect_scale_exp[3]; /**< their scale exponents, each -17 to 14 */
+    uint8_t reserved2;            /**< 0 */
+    /** Each texture map's size in texels, width then height, as its GXTexObj gives it; 0 and 0: not given. GX scales
+        each set of coordinates by the size of a map read at them, the last TEV stage's, else the last indirect
+        stage's; where that map's size is given, the draw's coordinates are scaled by it, as on the console, and
+        otherwise by the size of the texture each read samples. */
+    uint16_t map_sizes[8][2];
+} sl_ninja_screen_tev;
+
 /** A draw of the game's 3D for sl_ninja_screen_draw_world: the view matrix it is drawn under, the frame mesh's id, the
-    width of its lines and its class. */
+    width of its lines, its class, and the TEV the game set past the state's one stage. */
 typedef struct sl_ninja_screen_world {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_screen_world); /**< in C: SL_SIZE(sl_ninja_screen_world) */
     /** The view's view matrix, world to eye, as the port recorded the view with; NULL: the identity. */
@@ -217,25 +268,32 @@ typedef struct sl_ninja_screen_world {
         than 0 are drawn as quads that wide; 0 draws core's lines, one pixel wide. Triangles do not read it. */
     uint32_t line_width;
     sl_draw_class cls; /**< the draw's class; SL_DRAW_CLASS_UNKNOWN for core to class */
+    /** GX's TEV past the state's one stage; NULL: the state's stage alone, as a world of the size before this field. */
+    const sl_ninja_screen_tev* tev;
 } sl_ninja_screen_world;
 
 /** Draws count vertices of primitive in the state as the game's 3D, into view, the scene's view the port recorded
     with world's view matrix: one frame mesh of world's id, its vertices in the view's world (the file's comment), and
     one draw of world's class into view, colored white. It first closes the open run and forgets the last recorded
     view, as sl_ninja_screen_flush does, so the frame keeps the order of the draws. The material is the state's, as
-    sl_ninja_screen_draw makes it. The state's viewport, scissor, scissor box offset and marks are the view's, and place
-    nothing; its projection and its viewport's size are read only for a wide line. A line of a width is drawn as GX
-    widens it: each segment, through the projection and the viewport, is widened across its longer axis on the screen,
-    up and down for a segment wider than it is tall and left and right for one taller, by half the width on each side
-    at each end, as two triangles that are not culled. A segment that crosses the projection's near plane is cut
-    there, and one wholly nearer is six vertices at one point, so the mesh's vertex count is the draw's whatever the
-    camera.
+    sl_ninja_screen_draw makes it, with world's tev where it gives one (sl_ninja_screen_tev): then the draw binds each
+    texture map its stages and indirect stages read, sets each generator's texture matrix as a transform of the frame
+    under an id made of world's id, recorded SL_XFORM_LERP, a generator of GX_TG_POS's taken to the view's world, and
+    passes the indirect matrices, and the coordinates' sizes where the tev gives them, as the combiner's values. The
+    state's viewport, scissor, scissor box offset and marks are the view's, and place nothing; its projection and its
+    viewport's size are read only for a wide line. A line of a width is drawn as GX widens it: each segment, through
+    the projection and the viewport, is widened across its longer axis on the screen, up and down for a segment wider
+    than it is tall and left and right for one taller, by half the width on each side at each end, as two triangles
+    that are not culled. A segment that crosses the projection's near plane is cut there, and one wholly nearer is six
+    vertices at one point, so the mesh's vertex count is the draw's whatever the camera.
     SL_OK when recorded, and when it draws nothing (counted in empty), as sl_ninja_screen_draw.
     SL_ERROR_INVALID_ARGUMENT as sl_ninja_screen_draw, and for a NULL or unsized world, a view of id 0, a view matrix
-    without an inverse, or a class past SL_DRAW_CLASS_HUD. SL_ERROR_BUSY, counted in refused, when core refuses the
-    open run it closes, this draw recorded all the same, or this draw's material, mesh or draw, which leaves it
-    unrecorded. SL_ERROR_OUT_OF_MEMORY, nothing recorded but the closed run, when the kit cannot hold its vertices.
-    Counted in draws, runs and vertices as a run of its own. Tested on the null sink. Game thread. */
+    without an inverse, a class past SL_DRAW_CLASS_HUD, or an unsized tev or one GX would misread: a count out of its
+    range, entries past their most, NULL entries with a count, a stage, generator or stage's use given twice, or a
+    field out of GX's range. SL_ERROR_BUSY, counted in refused, when core refuses the open run it closes, this draw
+    recorded all the same, or this draw's material, mesh, texture transform or draw, which leaves it unrecorded.
+    SL_ERROR_OUT_OF_MEMORY, nothing recorded but the closed run, when the kit cannot hold its vertices. Counted in
+    draws, runs and vertices as a run of its own. Tested on the null sink. Game thread. */
 SL_API sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, sl_view view,
                                             const sl_ninja_screen_world* world, const sl_ninja_screen_state* state,
                                             sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,

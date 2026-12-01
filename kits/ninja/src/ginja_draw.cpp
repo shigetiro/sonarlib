@@ -24,7 +24,6 @@ constexpr uint32_t known_flags = SL_NINJA_DRAW_ALPHA | SL_NINJA_DRAW_MATERIAL_CO
 constexpr uint32_t known_lists = SL_NINJA_LISTS_PRIMARY | SL_NINJA_LISTS_SECONDARY;
 constexpr uint32_t known_ginja_flags = SL_NINJA_GINJA_SHADOW | SL_NINJA_GINJA_QUEUED;
 constexpr uint32_t known_write_flags = SL_NINJA_TEXTURE_WRITE_INDEX | SL_NINJA_TEXTURE_WRITE_REPEAT;
-constexpr uint32_t texture_matrices = 10; // GX_TEXMTX0 to GX_TEXMTX9, which a generator's table names
 constexpr uint32_t environment_matrix = 4;
 
 // draw_ginja_model_lists' state: the list running, and both lists asked for (a skipped record is drawn anyway).
@@ -40,61 +39,11 @@ constexpr uint32_t channel_unlit = 0x100, channel_material_vtx = 0x800, channel_
 // What a stage word's nibbles name past GX's: no coordinate, no texture map (ginja_texcoord_ids, ginja_texmap_ids).
 constexpr uint32_t stage_null = 8;
 
-// GXSetTevOrder's channels as core's: GX_COLOR0, GX_COLOR1, GX_ALPHA0, GX_ALPHA1, GX_COLOR0A0, GX_COLOR1A1,
-// GX_COLOR_ZERO, GX_ALPHA_BUMP and GX_ALPHA_BUMPN, the rasterized colour each stage reads.
-constexpr uint8_t stage_channel[9] = {SL_COLOR0A0, SL_COLOR1A1,   SL_COLOR0A0,   SL_COLOR1A1,   SL_COLOR0A0,
-                                      SL_COLOR1A1, SL_COLOR_ZERO, SL_ALPHA_BUMP, SL_ALPHA_BUMPN};
-
-// GX's null coordinate, texture map and channel, as a given stage names them.
-constexpr uint8_t gx_null = 0xFF;
-constexpr uint32_t gx_texmtx0 = 30, gx_identity = 60; // GX_TEXMTX0 (each next 3 on) and GX_IDENTITY
-
-// GinjaKey's stage modes, which keep the bytes of PASSCLR (0) and MODULATE (1) as the keys were before the others,
-// and sl_ninja_tev_mode's as them.
-constexpr uint8_t key_passclr = 0, key_modulate = 1, key_decal = 2, key_blend = 3, key_replace = 4;
-constexpr uint8_t mode_key[5] = {key_modulate, key_decal, key_blend, key_replace, key_passclr};
-
-// The stages and generators a desc gives, by stage and coordinate, and the texture each map holds by them.
-struct Given {
-    const sl_ninja_ginja_stage* stages[SL_COMBINER_MAX_STAGES] = {};
-    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {}; // as kind 10 words
-    uint8_t texgen_set = 0;                         // bit n: texgens[n] was given
-    const sl_texture_binding* maps[8] = {};         // the first given stage's texture of each map
-};
-
 // Reads the desc's stages and generators into given: false for one GX would misread, or one given twice.
 bool given_of(const sl_ninja_ginja_desc& d, Given& given) {
-    if (d.extra_stage_count > SL_COMBINER_MAX_STAGES - 1 || d.extra_texgen_count > SL_COMBINER_MAX_TEXGENS ||
-        d.stage_count > SL_COMBINER_MAX_STAGES || d.texgen_count > SL_COMBINER_MAX_TEXGENS ||
-        (!d.stages && d.stage_count) || (!d.texgens && d.texgen_count))
+    if (d.extra_stage_count > SL_COMBINER_MAX_STAGES - 1 || d.extra_texgen_count > SL_COMBINER_MAX_TEXGENS)
         return false;
-    for (uint32_t i = 0; i < d.stage_count; ++i) {
-        const sl_ninja_ginja_stage& s = d.stages[i];
-        if (s.stage >= SL_COMBINER_MAX_STAGES || given.stages[s.stage] || (s.texcoord > 7 && s.texcoord != gx_null) ||
-            (s.texture_map > 7 && s.texture_map != gx_null) || (s.channel > 8 && s.channel != gx_null) ||
-            s.mode > SL_NINJA_TEV_PASSCLR)
-            return false;
-        given.stages[s.stage] = &s;
-        if (s.texture_map != gx_null && s.texture.texture.id != 0 && !given.maps[s.texture_map])
-            given.maps[s.texture_map] = &s.texture;
-    }
-    for (uint32_t i = 0; i < d.texgen_count; ++i) {
-        const sl_ninja_ginja_texgen& t = d.texgens[i];
-        uint32_t k = 10; // GX_IDENTITY, as a kind 10 word names it
-        if (t.matrix != gx_identity) {
-            if (t.matrix < gx_texmtx0 || (t.matrix - gx_texmtx0) % 3 != 0 || (t.matrix - gx_texmtx0) / 3 >= 10)
-                return false;
-            k = (t.matrix - gx_texmtx0) / 3u;
-        }
-        const uint32_t word = static_cast<uint32_t>(t.texcoord) << 16 | static_cast<uint32_t>(t.function) << 12 |
-                              static_cast<uint32_t>(t.source) << 4 | k;
-        if (t.texcoord > 7 || t.function > 10 || t.source > 20 || !texgen_valid(word) ||
-            (given.texgen_set & (1u << t.texcoord)))
-            return false;
-        given.texgens[t.texcoord] = word;
-        given.texgen_set = static_cast<uint8_t>(given.texgen_set | 1u << t.texcoord);
-    }
-    return true;
+    return given_stages(d.stages, d.stage_count, d.texgens, d.texgen_count, given);
 }
 
 Gx gx_of(const sl_ninja_ginja_state& s) {
@@ -279,42 +228,6 @@ bool apply_mode(Gx& gx, const Cache& c, const sl_ninja_ginja_desc& d, bool shado
     return false;
 }
 
-// A kind 10 word's generator as core's, and the texture matrix it names (GinjaVisitDraw::matrices). GXSetTexCoordGen2
-// leaves a function past GX_TG_SRTG regular, of the position's x and y.
-void texgen_of(uint32_t word, bool environment, const sl_ninja_ginja_desc& d, uint8_t out[5], uint8_t& matrix) {
-    const uint32_t func = texgen_func(word), src = texgen_source(word), k = word & 0xF;
-    out[0] = SL_TEXGEN_MATRIX;
-    out[1] = out[2] = out[3] = out[4] = 0;
-    matrix = matrix_identity;
-    if (func >= 2 && func <= 9) { // GX_TG_BUMP0 to GX_TG_BUMP7 of GX_TG_TEXCOORD0 to GX_TG_TEXCOORD6
-        out[0] = SL_TEXGEN_EMBOSS;
-        out[1] = static_cast<uint8_t>(src - 12);
-        out[4] = static_cast<uint8_t>(func - 2);
-        return;
-    }
-    if (func == 10) { // GX_TG_SRTG
-        out[0] = src == 19 ? SL_TEXGEN_COLOR0 : SL_TEXGEN_COLOR1;
-        return;
-    }
-    if (func <= 1) {
-        out[2] = func == 0; // GX_TG_MTX3x4
-        if (src <= 3) {     // GX_TG_POS, GX_TG_NRM, GX_TG_BINRM, GX_TG_TANGENT keep their z
-            static constexpr uint8_t sources[4] = {SL_TEXGEN_FROM_POSITION, SL_TEXGEN_FROM_NORMAL,
-                                                   SL_TEXGEN_FROM_BINORMAL, SL_TEXGEN_FROM_TANGENT};
-            out[1] = sources[src];
-            out[3] = 1;
-        } else if (src <= 11) { // GX_TG_TEX0 to GX_TG_TEX7
-            out[1] = static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + (src - 4));
-        } else { // GX_TG_COLOR0 and GX_TG_COLOR1, whose row is color 0's
-            out[1] = SL_TEXGEN_FROM_COLOR;
-        }
-    }
-    if (environment && k == environment_matrix)
-        matrix = matrix_environment;
-    else if (k < d.texture_matrix_count) // 10 is GX_IDENTITY
-        matrix = static_cast<uint8_t>(1 + k);
-}
-
 bool valid_start(const sl_ninja_ginja_state& s) {
     return s.texture >= -1 && s.texture_map <= 3 && s.wrap_s <= 3 && s.wrap_t <= 3 && s.textured <= 15 &&
            s.blend_mode <= 3 && s.blend_source <= 7 && s.blend_destination <= 7 && s.logic_op <= 15 &&
@@ -376,6 +289,76 @@ sl_mat34 environment_of(const sl_mat34& m) {
 }
 
 } // namespace
+
+// Given stages and generators, by stage and coordinate.
+bool given_stages(const sl_ninja_ginja_stage* stages, uint32_t stage_count, const sl_ninja_ginja_texgen* texgens,
+                  uint32_t texgen_count, Given& given) {
+    if (stage_count > SL_COMBINER_MAX_STAGES || texgen_count > SL_COMBINER_MAX_TEXGENS || (!stages && stage_count) ||
+        (!texgens && texgen_count))
+        return false;
+    for (uint32_t i = 0; i < stage_count; ++i) {
+        const sl_ninja_ginja_stage& s = stages[i];
+        if (s.stage >= SL_COMBINER_MAX_STAGES || given.stages[s.stage] || (s.texcoord > 7 && s.texcoord != gx_null) ||
+            (s.texture_map > 7 && s.texture_map != gx_null) || (s.channel > 8 && s.channel != gx_null) ||
+            s.mode > SL_NINJA_TEV_PASSCLR)
+            return false;
+        given.stages[s.stage] = &s;
+        if (s.texture_map != gx_null && s.texture.texture.id != 0 && !given.maps[s.texture_map])
+            given.maps[s.texture_map] = &s.texture;
+    }
+    for (uint32_t i = 0; i < texgen_count; ++i) {
+        const sl_ninja_ginja_texgen& t = texgens[i];
+        uint32_t k = 10; // GX_IDENTITY, as a kind 10 word names it
+        if (t.matrix != gx_identity) {
+            if (t.matrix < gx_texmtx0 || (t.matrix - gx_texmtx0) % 3 != 0 || (t.matrix - gx_texmtx0) / 3 >= 10)
+                return false;
+            k = (t.matrix - gx_texmtx0) / 3u;
+        }
+        const uint32_t word = static_cast<uint32_t>(t.texcoord) << 16 | static_cast<uint32_t>(t.function) << 12 |
+                              static_cast<uint32_t>(t.source) << 4 | k;
+        if (t.texcoord > 7 || t.function > 10 || t.source > 20 || !texgen_valid(word) ||
+            (given.texgen_set & (1u << t.texcoord)))
+            return false;
+        given.texgens[t.texcoord] = word;
+        given.texgen_set = static_cast<uint8_t>(given.texgen_set | 1u << t.texcoord);
+    }
+    return true;
+}
+
+// GXSetTexCoordGen2 leaves a function past GX_TG_SRTG regular, of the position's x and y.
+void texgen_of(uint32_t word, bool environment, uint32_t texture_matrix_count, uint8_t out[5], uint8_t& matrix) {
+    const uint32_t func = texgen_func(word), src = texgen_source(word), k = word & 0xF;
+    out[0] = SL_TEXGEN_MATRIX;
+    out[1] = out[2] = out[3] = out[4] = 0;
+    matrix = matrix_identity;
+    if (func >= 2 && func <= 9) { // GX_TG_BUMP0 to GX_TG_BUMP7 of GX_TG_TEXCOORD0 to GX_TG_TEXCOORD6
+        out[0] = SL_TEXGEN_EMBOSS;
+        out[1] = static_cast<uint8_t>(src - 12);
+        out[4] = static_cast<uint8_t>(func - 2);
+        return;
+    }
+    if (func == 10) { // GX_TG_SRTG
+        out[0] = src == 19 ? SL_TEXGEN_COLOR0 : SL_TEXGEN_COLOR1;
+        return;
+    }
+    if (func <= 1) {
+        out[2] = func == 0; // GX_TG_MTX3x4
+        if (src <= 3) {     // GX_TG_POS, GX_TG_NRM, GX_TG_BINRM, GX_TG_TANGENT keep their z
+            static constexpr uint8_t sources[4] = {SL_TEXGEN_FROM_POSITION, SL_TEXGEN_FROM_NORMAL,
+                                                   SL_TEXGEN_FROM_BINORMAL, SL_TEXGEN_FROM_TANGENT};
+            out[1] = sources[src];
+            out[3] = 1;
+        } else if (src <= 11) { // GX_TG_TEX0 to GX_TG_TEX7
+            out[1] = static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + (src - 4));
+        } else { // GX_TG_COLOR0 and GX_TG_COLOR1, whose row is color 0's
+            out[1] = SL_TEXGEN_FROM_COLOR;
+        }
+    }
+    if (environment && k == environment_matrix)
+        matrix = matrix_environment;
+    else if (k < texture_matrix_count) // 10 is GX_IDENTITY
+        matrix = static_cast<uint8_t>(1 + k);
+}
 
 // The combiner and material a Ginja key draws with: GXInit's state where Ginja sets none.
 void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
@@ -445,6 +428,22 @@ void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
     m.depth_compare = static_cast<sl_depth_compare>(k.depth_compare);
     m.blend = static_cast<sl_blend>(k.blend);
     m.blend_equation = {k.equation[0], k.equation[1], k.equation[2], k.equation[3], k.equation[4], k.equation[5]};
+}
+
+// The combiner and material an indirect key draws with: its Ginja key's, with its lookups and each stage's use of
+// one. A stage's zero use is GXSetTevDirect's.
+void describe(const IndirectKey& k, sl_combiner_desc& c, sl_material_desc& m) {
+    describe(k.base, c, m);
+    c.indirect_count = k.indirect_count;
+    for (uint32_t i = 0; i < k.indirect_count; ++i) {
+        const uint8_t* from = k.indirects[i];
+        c.indirects[i] = {from[0], from[1], from[2], from[3]};
+    }
+    for (uint32_t i = 0; i < c.stage_count; ++i) {
+        const uint8_t* from = k.stage_indirects[i];
+        c.stages[i].indirect = {from[0], from[1], from[2], from[3], from[4], from[5], from[6], from[7]};
+    }
+    m.debug_name = "ninja indirect";
 }
 
 } // namespace sonar::ninja
@@ -662,7 +661,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
                 gen[1] = static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + t);
                 continue;
             }
-            texgen_of(own ? n.texgens[t] : given.texgens[t], environment, d, gen, vd.matrices[t]);
+            texgen_of(own ? n.texgens[t] : given.texgens[t], environment, d.texture_matrix_count, gen, vd.matrices[t]);
             emboss = emboss || gen[0] == SL_TEXGEN_EMBOSS;
         }
 

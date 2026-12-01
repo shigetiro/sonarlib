@@ -492,6 +492,14 @@ change is listed with what callers have to do.
   tables for a model draw's stage 0, as `sl_ninja_screen_state` gives them, so a game that reads a model's alpha in
   every channel draws it so. A swapped draw is a material of its own. A desc of the size before them, or unswapped,
   draws as before.
+- `tev`, appended to `sl_ninja_screen_world`, with `sl_ninja_screen_tev` in `sonar/kit/ninja/screen.h` and
+  `sl_ninja_indirect_stage` and `sl_ninja_tev_indirect` in `sonar/kit/ninja/ninja.h`: a draw of the game's 3D past
+  the state's one TEV stage, its further stages, texture generators (a projected `GX_TG_POS` one among them), indirect
+  stages, the stages' uses of them and the indirect matrices, as GX numbers them, drawn through core's combiner as on
+  the console: a refraction that samples a copy of the frame, its coordinates offset by an indirect lookup. Each
+  generator's matrix is a transform of the frame, so the presenter blends it. A tev GX would misread is refused, and a
+  stage or lookup whose map has no texture draws nothing (`empty`). A world of the size before the field, or a NULL
+  tev, draws as before, with the same materials.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 

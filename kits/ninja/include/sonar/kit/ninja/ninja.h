@@ -891,6 +891,41 @@ typedef struct sl_ninja_ginja_texgen {
     uint8_t matrix; /**< GX_TEXMTX0 to GX_TEXMTX9: 30 to 57 in steps of 3, or GX_IDENTITY, 60 */
 } sl_ninja_ginja_texgen;
 
+/** An indirect texture stage as the game set it with GXSetIndTexOrder and GXSetIndTexCoordScale: its arguments as GX
+    numbers them, and the texture its map holds. */
+typedef struct sl_ninja_indirect_stage {
+    uint8_t texcoord;    /**< GX_TEXCOORD0 to GX_TEXCOORD7: 0 to 7 */
+    uint8_t texture_map; /**< GX_TEXMAP0 to GX_TEXMAP7: 0 to 7 */
+    /** GXIndTexScale of the s coordinates: GX_ITS_1 0 to GX_ITS_256 8, which divide them by 2 to it. */
+    uint8_t scale_s;
+    uint8_t scale_t;     /**< of the t coordinates, the same way */
+    uint8_t reserved[4]; /**< 0 */
+    /** The texture the game loaded at texture_map, sampled as given; a zero handle where it loaded none. */
+    sl_texture_binding texture;
+} sl_ninja_indirect_stage;
+
+/** A TEV stage's use of an indirect stage, as the game set it with GXSetTevIndirect or the calls made of it
+    (GXSetTevIndWarp, GXSetTevIndTile, GXSetTevIndRepeat, GXSetTevDirect and the rest): its arguments as GX numbers
+    them, which core's numbers equal (sl_combiner_stage_indirect). GXSetTevDirect's, all zero, is a stage's use of
+    none. */
+typedef struct sl_ninja_tev_indirect {
+    uint8_t stage;     /**< GX_TEVSTAGE0 to GX_TEVSTAGE15: 0 to 15 */
+    uint8_t ind_stage; /**< GX_INDTEXSTAGE0 to GX_INDTEXSTAGE3: 0 to 3 */
+    uint8_t format;    /**< GXIndTexFormat: GX_ITF_8 0 to GX_ITF_3 3 (sl_indirect_format) */
+    uint8_t bias;      /**< GXIndTexBiasSel: GX_ITB_NONE 0 to GX_ITB_STU 7 (sl_indirect_bias) */
+    /** GXIndTexMtxID: GX_ITM_OFF 0, GX_ITM_0 to GX_ITM_2 1 to 3, GX_ITM_S0 to GX_ITM_S2 5 to 7 and GX_ITM_T0 to
+        GX_ITM_T2 9 to 11 (sl_indirect_matrix). */
+    uint8_t matrix;
+    uint8_t wrap_s;   /**< GXIndTexWrap of s: GX_ITW_OFF 0 to GX_ITW_0 6 (sl_indirect_wrap) */
+    uint8_t wrap_t;   /**< of t, the same way */
+    uint8_t add_prev; /**< 1: the previous stage's coordinates are added */
+    /** 1: the level of detail from the coordinates before their offset; 0, from those after it, is drawn as 1, as core
+        draws every stage. */
+    uint8_t utc_lod;
+    uint8_t bump_alpha;  /**< GXIndTexAlphaSel: GX_ITBA_OFF 0 to GX_ITBA_U 3 (sl_indirect_alpha) */
+    uint8_t reserved[2]; /**< 0 */
+} sl_ninja_tev_indirect;
+
 /** sl_ninja_texture_write.flags: the write set the texture index of the record's texture parameters
     (set_ginja_model_texture_slot). */
 #define SL_NINJA_TEXTURE_WRITE_INDEX 0x1u

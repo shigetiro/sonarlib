@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 extern "C" int sl_test_ninja_screen_c(void);
 extern "C" int sl_test_ninja_screen_world_c(void);
@@ -1277,4 +1278,214 @@ TEST_CASE("kit ninja screen: the game's 3D's arguments, what draws nothing and w
     sl_resolved_frame r;
     f.present(r);
     CHECK_EQ(r.draw_count, 1u);
+}
+
+namespace {
+
+// The telepipe's refraction as TTelepipeMarker::render sets GX: stage 0 the state's texture, stage 1 DECAL of a copy
+// of the frame at map 1, its coordinates 1 the position through texture matrix 0, projected, offset through indirect
+// matrix 0 by an I8 texture at map 5 read at coordinates 0.
+struct Refraction {
+    sl_ninja_ginja_stage stage{};
+    sl_ninja_ginja_texgen texgen{};
+    sl_mat34 texture_matrix{};
+    sl_ninja_indirect_stage indirect{};
+    sl_ninja_tev_indirect use{};
+    sl_ninja_screen_tev tev{};
+
+    Refraction(sl_texture copy, sl_texture lookup) {
+        stage.stage = 1;
+        stage.texcoord = 1;
+        stage.texture_map = 1;
+        stage.channel = 4; // GX_COLOR0A0
+        stage.mode = SL_NINJA_TEV_DECAL;
+        stage.texture.texture = copy;
+        texgen.texcoord = 1;
+        texgen.function = 0; // GX_TG_MTX3x4
+        texgen.source = 0;   // GX_TG_POS
+        texgen.matrix = 30;  // GX_TEXMTX0
+        texture_matrix = sl_mat34{{{0.5f, 0, 0, 0.5f}, {0, -0.5f, 0, 0.5f}, {0, 0, 1, 0}}};
+        indirect.texcoord = 0;
+        indirect.texture_map = 5;
+        indirect.texture.texture = lookup;
+        use.stage = 1;
+        use.matrix = 1; // GX_ITM_0
+        tev.stage_count = 2;
+        tev.texgen_count = 2;
+        tev.indirect_count = 1;
+        tev.stages = &stage;
+        tev.stage_entries = 1;
+        tev.texgens = &texgen;
+        tev.texgen_entries = 1;
+        tev.texture_matrices = &texture_matrix;
+        tev.texture_matrix_count = 1;
+        tev.indirects = &indirect;
+        tev.stage_indirects = &use;
+        tev.stage_indirect_count = 1;
+        // 512, -256, 1024 wrapped to -1024; NaN 0, 1022.976 truncated, 0.
+        const float m[2][3] = {{0.5f, -0.25f, 1.0f}, {std::numeric_limits<float>::quiet_NaN(), 0.999f, 0.0f}};
+        std::memcpy(tev.indirect_matrices[0], m, sizeof m);
+        tev.indirect_scale_exp[0] = -2;
+        const uint16_t sizes[8][2] = {{32, 32}, {640, 480}, {}, {}, {}, {64, 64}, {}, {}};
+        std::memcpy(tev.map_sizes, sizes, sizeof sizes);
+    }
+    Refraction(const Refraction&) = delete;
+    Refraction& operator=(const Refraction&) = delete;
+};
+
+} // namespace
+
+TEST_CASE("kit ninja screen: the game's 3D with a tev draws its stages, generators and indirect stages as GX's") {
+    Fixture f;
+    const Texture particle, copy, lookup;
+    const sl_mat34 v = {{{0, 0, 1, 2}, {0, 1, 0, 3}, {-1, 0, 0, -5}}};
+    const sl_view scene = scene_view(f.frame, v);
+    sl_ninja_screen_state s = perspective_state();
+    s.position = sl_mat34{{{0, 0, 1, 5}, {0, 1, 0, 5}, {-1, 0, 0, -6}}}; // the view times a move of (1, 2, 3)
+    s.texture = particle.texture;
+    const Refraction refraction(copy.texture, lookup.texture);
+    sl_ninja_screen_world w = world_of(&v, 0xabc);
+    w.tev = &refraction.tev;
+    const Quad q = quad(0, 0, 1, 1);
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_QUADS, q.v, 4), SL_OK);
+
+    // A second stage that samples no texture, without indirect: the Ginja key alone, and no values.
+    sl_ninja_ginja_stage passclr = refraction.stage;
+    passclr.mode = SL_NINJA_TEV_PASSCLR;
+    passclr.texture = sl_texture_binding{};
+    sl_ninja_screen_tev plain{};
+    plain.stage_count = 2;
+    plain.texgen_count = 1;
+    plain.stages = &passclr;
+    plain.stage_entries = 1;
+    sl_ninja_screen_world pw = world_of(&v, 0xabd);
+    pw.tev = &plain;
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &pw, &s, SL_NINJA_SCREEN_QUADS, q.v, 4), SL_OK);
+
+    // A lookup whose map holds no texture draws nothing.
+    sl_ninja_screen_tev missing = refraction.tev;
+    sl_ninja_indirect_stage none = refraction.indirect;
+    none.texture = sl_texture_binding{};
+    missing.indirects = &none;
+    sl_ninja_screen_world mw = world_of(&v, 0xabe);
+    mw.tev = &missing;
+    REQUIRE_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &mw, &s, SL_NINJA_SCREEN_QUADS, q.v, 4), SL_OK);
+    CHECK_EQ(f.stats().empty, 1u);
+
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 2u);
+    const sl_draw_desc& d = r.draws[0].desc;
+    // Bindings by first use: the state's at map 0, the copy at map 1, the lookup at map 5.
+    REQUIRE_EQ(d.texture_count, 3u);
+    CHECK_EQ(d.textures[0].texture.id, particle.texture.id);
+    CHECK_EQ(d.textures[1].texture.id, copy.texture.id);
+    CHECK_EQ(d.textures[2].texture.id, lookup.texture.id);
+    // Generator 1's matrix: texture matrix 0 times the move back from the view's world, (-1, -2, -3).
+    REQUIRE_EQ(d.texture_xform_count, 2u);
+    CHECK_EQ(d.texture_xforms[0].id, 0u);
+    const sl_mat34& x = r.xforms[sl_frame_number(d.texture_xforms[1].id) - 1];
+    const float want[3][4] = {{0.5f, 0, 0, 0}, {0, -0.5f, 0, 1.5f}, {0, 0, 1, -3}};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            CHECK_NEAR(x.m[i][j], want[i][j], 1e-5f);
+    // The indirect matrix as GXSetIndTexMtx takes it, and each coordinate's size as GX's last stage reading it sets
+    // it: 0 the state's stage's map 0, over the lookup's map 5.
+    REQUIRE(d.combiner_params != nullptr);
+    const sl_combiner_params& p = *d.combiner_params;
+    const int16_t matrix[2][3] = {{512, -256, -1024}, {0, 1022, 0}};
+    CHECK(std::memcmp(p.ind_matrix[0], matrix, sizeof matrix) == 0);
+    CHECK_EQ(p.ind_scale_exp[0], -2);
+    CHECK_EQ(p.texcoord_size[0][0], 32u);
+    CHECK_EQ(p.texcoord_size[1][0], 640u);
+    CHECK_EQ(p.texcoord_size[1][1], 480u);
+    CHECK_EQ(p.texcoord_size[2][0], 0u);
+    const sl_draw_desc& pd = r.draws[1].desc;
+    CHECK_EQ(pd.texture_count, 1u);
+    CHECK_EQ(pd.texture_xform_count, 0u);
+    CHECK(pd.combiner_params == nullptr);
+
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 2u);
+    const sl_combiner_desc& c = capture->draws[0].combiner;
+    REQUIRE_EQ(c.stage_count, 2u);
+    CHECK_EQ(c.stages[0].texture, 0u);
+    CHECK_EQ(c.stages[0].color.b, SL_CC_TEXC);
+    CHECK_EQ(c.stages[1].texture, 1u);
+    CHECK_EQ(c.stages[1].texcoord, 1u);
+    CHECK_EQ(c.stages[1].color.a, SL_CC_CPREV);
+    CHECK_EQ(c.stages[1].color.b, SL_CC_TEXC);
+    CHECK_EQ(c.stages[1].color.c, SL_CC_TEXA);
+    // The capture bakes the generators into its coordinates: generator 1 shows in the transforms above.
+    REQUIRE_EQ(c.indirect_count, 1u);
+    CHECK_EQ(c.indirects[0].texture, 2u);
+    CHECK_EQ(c.indirects[0].texcoord, 0u);
+    CHECK_EQ(c.stages[0].indirect.matrix, SL_ITM_OFF);
+    CHECK_EQ(c.stages[1].indirect.lookup, 0u);
+    CHECK_EQ(c.stages[1].indirect.matrix, SL_ITM_0);
+    const sl_combiner_desc& pc = capture->draws[1].combiner;
+    CHECK_EQ(pc.stage_count, 2u);
+    CHECK_EQ(pc.indirect_count, 0u);
+    CHECK_EQ(pc.stages[1].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(pc.stages[1].color.d, SL_CC_CPREV);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a tev GX would misread is refused") {
+    Fixture f;
+    const Texture copy, lookup;
+    const sl_view scene = scene_view(f.frame, sl_mat34_identity());
+    const sl_ninja_screen_state s = base_state();
+    const Quad q = quad(0, 0, 1, 1);
+    const Refraction refraction(copy.texture, lookup.texture);
+    const auto world = [&](const sl_ninja_screen_tev& tev) {
+        sl_ninja_screen_world w = world_of(nullptr, 1);
+        w.tev = &tev;
+        return sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &s, SL_NINJA_SCREEN_QUADS, q.v, 4);
+    };
+    sl_ninja_screen_tev t = refraction.tev;
+    t.struct_size = 0;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    t = refraction.tev;
+    t.stage_count = 0;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    t = refraction.tev;
+    t.indirects = nullptr;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    t = refraction.tev;
+    t.indirect_scale_exp[1] = 15;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    t = refraction.tev;
+    t.texture_matrix_count = 11;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_tev_indirect use = refraction.use;
+    use.matrix = 4; // no GXIndTexMtxID
+    t = refraction.tev;
+    t.stage_indirects = &use;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    const sl_ninja_tev_indirect twice[2] = {refraction.use, refraction.use};
+    t = refraction.tev;
+    t.stage_indirects = twice;
+    t.stage_indirect_count = 2;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_indirect_stage far = refraction.indirect;
+    far.scale_s = 9;
+    t = refraction.tev;
+    t.indirects = &far;
+    CHECK_EQ(world(t), SL_ERROR_INVALID_ARGUMENT);
+    const sl_ninja_screen_stats st = f.stats();
+    CHECK_EQ(st.draws, 0u);
+    CHECK_EQ(st.empty, 0u);
+    // A world of the size before tev draws the state's stage alone, whatever lies past it.
+    sl_ninja_screen_world old = world_of(nullptr, 1);
+    old.struct_size = offsetof(sl_ninja_screen_world, tev);
+    t.struct_size = 0;
+    old.tev = &t;
+    CHECK_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &old, &s, SL_NINJA_SCREEN_QUADS, q.v, 4), SL_OK);
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.texture_count, 0u);
+    CHECK(r.draws[0].desc.combiner_params == nullptr);
 }

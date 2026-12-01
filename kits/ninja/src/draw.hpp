@@ -84,6 +84,18 @@ struct GinjaKey {
 };
 static_assert(sizeof(GinjaKey) == 141);
 
+// What a draw with GX's indirect stages draws with: its Ginja key, and its indirect lookups and the stages' uses of
+// them as the combiner's fields. Only draws that use one take it, so the Ginja keys stay as they were.
+struct IndirectKey {
+    GinjaKey base;
+    uint8_t indirect_count = 0;          // 0 to 4
+    uint8_t indirects[4][4] = {};        // per lookup: its binding, coordinates, scale_s and scale_t
+    uint8_t stage_indirects[16][8] = {}; // per stage: sl_combiner_stage_indirect's fields in its order
+    uint8_t reserved[2] = {};
+    bool operator==(const IndirectKey&) const = default;
+};
+static_assert(sizeof(IndirectKey) == 288);
+
 struct Entry {
     sl_material material{};
     uint32_t frame = 0; // the draw's frame it was last found in the cache
@@ -170,6 +182,40 @@ static_assert(sizeof(CpuVertex) == 36);
 // node's environment matrix.
 constexpr uint8_t matrix_identity = 0;
 constexpr uint8_t matrix_environment = 11;
+
+constexpr uint32_t texture_matrices = 10; // GX_TEXMTX0 to GX_TEXMTX9, which a generator's table names
+
+// GXSetTevOrder's channels as core's: GX_COLOR0, GX_COLOR1, GX_ALPHA0, GX_ALPHA1, GX_COLOR0A0, GX_COLOR1A1,
+// GX_COLOR_ZERO, GX_ALPHA_BUMP and GX_ALPHA_BUMPN, the rasterized colour each stage reads.
+inline constexpr uint8_t stage_channel[9] = {SL_COLOR0A0, SL_COLOR1A1,   SL_COLOR0A0,   SL_COLOR1A1,   SL_COLOR0A0,
+                                             SL_COLOR1A1, SL_COLOR_ZERO, SL_ALPHA_BUMP, SL_ALPHA_BUMPN};
+
+// GX's null coordinate, texture map and channel, as a given stage names them.
+constexpr uint8_t gx_null = 0xFF;
+constexpr uint32_t gx_texmtx0 = 30, gx_identity = 60; // GX_TEXMTX0 (each next 3 on) and GX_IDENTITY
+
+// GinjaKey's stage modes, which keep the bytes of PASSCLR (0) and MODULATE (1) as the keys were before the others,
+// and sl_ninja_tev_mode's as them.
+constexpr uint8_t key_passclr = 0, key_modulate = 1, key_decal = 2, key_blend = 3, key_replace = 4;
+inline constexpr uint8_t mode_key[5] = {key_modulate, key_decal, key_blend, key_replace, key_passclr};
+
+// The stages and generators a draw is given (sl_ninja_ginja_desc.stages, sl_ninja_screen_tev.stages), by stage and
+// coordinate, and the texture each map holds by them.
+struct Given {
+    const sl_ninja_ginja_stage* stages[SL_COMBINER_MAX_STAGES] = {};
+    uint32_t texgens[SL_COMBINER_MAX_TEXGENS] = {}; // as kind 10 words
+    uint8_t texgen_set = 0;                         // bit n: texgens[n] was given
+    const sl_texture_binding* maps[8] = {};         // the first given stage's texture of each map
+};
+
+// Reads given stages and generators into given: false for one GX would misread, one given twice, or NULL entries
+// with a count.
+bool given_stages(const sl_ninja_ginja_stage* stages, uint32_t stage_count, const sl_ninja_ginja_texgen* texgens,
+                  uint32_t texgen_count, Given& given);
+
+// A kind 10 word's generator as core's, and the texture matrix it names (GinjaVisitDraw::matrices): of the first
+// texture_matrix_count, and with environment, matrix 4 as the node's environment matrix.
+void texgen_of(uint32_t word, bool environment, uint32_t texture_matrix_count, uint8_t out[5], uint8_t& matrix);
 
 // What a Ginja record's draw takes, per visit: its material, values, textures and texture matrices.
 struct GinjaVisitDraw {
@@ -278,6 +324,7 @@ inline bool node_drawn(const uint32_t* drawn_nodes, uint32_t node) {
 // The combiner and material each key draws with; c is what m.combiner points at.
 void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m);
 void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m);
+void describe(const IndirectKey& k, sl_combiner_desc& c, sl_material_desc& m);
 
 } // namespace sonar::ninja
 
@@ -286,6 +333,7 @@ struct sl_ninja_draw {
     uint32_t frame = 1;
     sonar::HashMap<sonar::ninja::Key, sonar::ninja::Entry> memo;
     sonar::HashMap<sonar::ninja::GinjaKey, sonar::ninja::Entry> ginja_memo;
+    sonar::HashMap<sonar::ninja::IndirectKey, sonar::ninja::Entry> indirect_memo;
     sonar::Vector<sonar::ninja::State> states;
     sonar::Vector<sl_material> materials;
     sonar::Vector<sl_xform> joints;
@@ -311,6 +359,7 @@ struct sl_ninja_draw {
     // The material for a key: found in the cache once a frame, so that the cache keeps it.
     sl_material material(const sonar::ninja::Key& key) { return find(memo, key); }
     sl_material material(const sonar::ninja::GinjaKey& key) { return find(ginja_memo, key); }
+    sl_material material(const sonar::ninja::IndirectKey& key) { return find(indirect_memo, key); }
 
   private:
     template <class K>

@@ -355,6 +355,203 @@ sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool
     return outcome;
 }
 
+// GXSetIndTexMtx's entry as the GPU holds it: 1024 times it, truncated as fctiwz truncates (NaN 0, saturated past
+// 32 bits), its low 11 bits signed.
+int16_t indirect_entry(float x) {
+    const double v = 1024.0 * static_cast<double>(x);
+    int64_t i = 0;
+    if (v >= 2147483647.0)
+        i = 2147483647;
+    else if (v <= -2147483648.0)
+        i = -2147483648LL;
+    else if (v == v)
+        i = static_cast<int64_t>(v);
+    const int32_t low = static_cast<int32_t>(static_cast<uint64_t>(i) & 0x7FFu);
+    return static_cast<int16_t>((low ^ 0x400) - 0x400);
+}
+
+bool indirect_matrix_valid(uint8_t m) { return m <= 11 && m != 4 && m != 8; }
+
+// A world's tev as GX takes it: every count and field in its range, NULL only with no entries, and each stage,
+// generator and stage's use given once; the stages and generators read into given.
+bool valid_tev(const sl_ninja_screen_tev& t, sonar::ninja::Given& given) {
+    if (t.stage_count < 1 || t.stage_count > SL_COMBINER_MAX_STAGES || t.texgen_count > SL_COMBINER_MAX_TEXGENS ||
+        t.indirect_count > SL_COMBINER_MAX_INDIRECTS || t.texture_matrix_count > sonar::ninja::texture_matrices ||
+        (!t.texture_matrices && t.texture_matrix_count) || (!t.indirects && t.indirect_count) ||
+        (!t.stage_indirects && t.stage_indirect_count) || t.stage_indirect_count > SL_COMBINER_MAX_STAGES ||
+        !sonar::ninja::given_stages(t.stages, t.stage_entries, t.texgens, t.texgen_entries, given))
+        return false;
+    for (uint32_t i = 0; i < t.indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = t.indirects[i];
+        if (n.texcoord > 7 || n.texture_map > 7 || n.scale_s > 8 || n.scale_t > 8)
+            return false;
+    }
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < t.stage_indirect_count; ++i) {
+        const sl_ninja_tev_indirect& u = t.stage_indirects[i];
+        if (u.stage >= SL_COMBINER_MAX_STAGES || (used & (1u << u.stage)) || u.ind_stage > 3 || u.format > 3 ||
+            u.bias > 7 || !indirect_matrix_valid(u.matrix) || u.wrap_s > 6 || u.wrap_t > 6 || u.add_prev > 1 ||
+            u.utc_lod > 1 || u.bump_alpha > 3)
+            return false;
+        used |= 1u << u.stage;
+    }
+    for (const int8_t e : t.indirect_scale_exp)
+        if (e < -17 || e > 14)
+            return false;
+    return true;
+}
+
+// What a world's tev draws with: the material's key, the bindings of the texture maps its stages and indirect
+// stages read, each generator's texture matrix, and the combiner's values.
+struct WorldTev {
+    sonar::ninja::IndirectKey key; // key.base alone unless indirect
+    bool indirect = false;         // a lookup, or a stage's use of one: the indirect key
+    sl_texture_binding bindings[SL_DRAW_MAX_TEXTURES] = {};
+    uint32_t binding_count = 0;
+    uint8_t matrices[SL_COMBINER_MAX_TEXGENS] = {}; // per generator: 0 the identity, 1 + k texture matrix k
+    bool params = false;                            // values are passed
+    sl_combiner_params values{};
+};
+
+// The tev's key, bindings and values from the state's key (key_of): false when a stage or indirect stage samples a
+// map without a texture, which draws nothing.
+bool tev_of(const sl_ninja_screen_tev& t, const sonar::ninja::Given& given, const sl_ninja_screen_state& s,
+            const GinjaKey& state_key, WorldTev& out) {
+    using sonar::ninja::gx_null;
+    out = WorldTev{};
+    GinjaKey& k = out.key.base;
+    k = state_key;
+    k.stage_count = t.stage_count;
+    k.texgen_count = t.texgen_count;
+
+    // Each map's texture: the first a given stage or indirect stage gives it, else the state's for map 0.
+    const sl_texture_binding* maps[8] = {};
+    for (uint32_t m = 0; m < 8; ++m)
+        maps[m] = given.maps[m];
+    for (uint32_t i = 0; i < t.indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = t.indirects[i];
+        if (n.texture.texture.id != 0 && !maps[n.texture_map])
+            maps[n.texture_map] = &n.texture;
+    }
+    sl_texture_binding state_binding{};
+    if (!maps[0] && s.texture.id != 0) {
+        state_binding.texture = s.texture;
+        state_binding.sampler = s.sampler;
+        maps[0] = &state_binding;
+    }
+    int8_t map_binding[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    const auto bind = [&](uint32_t map) -> int {
+        if (map_binding[map] < 0) {
+            if (!maps[map])
+                return -1;
+            out.bindings[out.binding_count] = *maps[map];
+            map_binding[map] = static_cast<int8_t>(out.binding_count++);
+        }
+        return map_binding[map];
+    };
+
+    // The stages, and the map each sets the size of its coordinates by (__GXSetSUTexRegs).
+    uint16_t sizes[8][2] = {};
+    for (uint32_t i = 0; i < t.indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = t.indirects[i];
+        std::memcpy(sizes[n.texcoord], t.map_sizes[n.texture_map], sizeof sizes[0]);
+    }
+    for (uint32_t i = 0; i < k.stage_count; ++i) {
+        uint8_t* st = k.stages[i];
+        const sl_ninja_ginja_stage* gs = given.stages[i];
+        uint32_t map = gx_null;
+        if (gs) {
+            st[0] = SL_COMBINER_NO_TEXTURE;
+            st[1] = static_cast<uint8_t>(gs->texcoord == gx_null ? 0 : gs->texcoord);
+            st[2] =
+                gs->channel == gx_null ? static_cast<uint8_t>(SL_COLOR_ZERO) : sonar::ninja::stage_channel[gs->channel];
+            st[3] = sonar::ninja::mode_key[gs->mode];
+            if (gs->texture_map != gx_null && gs->texcoord != gx_null)
+                std::memcpy(sizes[gs->texcoord], t.map_sizes[gs->texture_map], sizeof sizes[0]);
+            if (gs->texture_map != gx_null && st[3] != sonar::ninja::key_passclr)
+                map = gs->texture_map;
+        } else if (i == 0) { // the state's, as key_of set it
+            if (st[3] != sonar::ninja::key_passclr) {
+                map = 0;
+                std::memcpy(sizes[0], t.map_sizes[0], sizeof sizes[0]);
+            }
+        } else { // GXInit's order
+            st[0] = SL_COMBINER_NO_TEXTURE;
+            st[1] = 0;
+            st[2] = SL_COLOR0A0;
+            st[3] = sonar::ninja::key_passclr;
+        }
+        if (map != gx_null) {
+            const int b = bind(map);
+            if (b < 0)
+                return false;
+            st[0] = static_cast<uint8_t>(b);
+        }
+    }
+
+    // The generators: the given, else the state's for coordinates 0, else GXInit's.
+    for (uint32_t i = 0; i < k.texgen_count; ++i) {
+        uint8_t* gen = k.texgens[i];
+        out.matrices[i] = sonar::ninja::matrix_identity;
+        if (given.texgen_set & (1u << i)) {
+            sonar::ninja::texgen_of(given.texgens[i], false, t.texture_matrix_count, gen, out.matrices[i]);
+        } else {
+            std::memset(gen, 0, 5);
+            gen[0] = SL_TEXGEN_MATRIX;
+            gen[1] = static_cast<uint8_t>(SL_TEXGEN_FROM_TEXCOORD0 + i);
+        }
+    }
+    for (uint32_t i = k.texgen_count; i < SL_COMBINER_MAX_TEXGENS; ++i)
+        std::memset(k.texgens[i], 0, 5);
+
+    // The indirect stages and the stages' uses of them.
+    out.key.indirect_count = t.indirect_count;
+    for (uint32_t i = 0; i < t.indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = t.indirects[i];
+        const int b = bind(n.texture_map);
+        if (b < 0)
+            return false;
+        uint8_t* to = out.key.indirects[i];
+        to[0] = static_cast<uint8_t>(b);
+        to[1] = n.texcoord;
+        to[2] = n.scale_s;
+        to[3] = n.scale_t;
+    }
+    bool used = t.indirect_count != 0;
+    for (uint32_t i = 0; i < t.stage_indirect_count; ++i) {
+        const sl_ninja_tev_indirect& u = t.stage_indirects[i];
+        if (u.stage >= k.stage_count)
+            continue;
+        const uint8_t fields[8] = {u.ind_stage, u.format, u.bias,   u.bump_alpha,
+                                   u.matrix,    u.wrap_s, u.wrap_t, u.add_prev};
+        std::memcpy(out.key.stage_indirects[u.stage], fields, sizeof fields);
+        for (const uint8_t f : fields)
+            used = used || f != 0;
+    }
+    out.indirect = used;
+
+    // The combiner's values: the indirect matrices, and the coordinates' sizes where the tev gives them.
+    sl_combiner_params& p = out.values;
+    p = sl_combiner_params{};
+    bool sized = false;
+    for (uint32_t c = 0; c < 8; ++c)
+        if (sizes[c][0] != 0 && sizes[c][1] != 0) {
+            p.texcoord_size[c][0] = sizes[c][0];
+            p.texcoord_size[c][1] = sizes[c][1];
+            sized = true;
+        }
+    if (out.indirect) {
+        for (uint32_t m = 0; m < 3; ++m) {
+            for (uint32_t r = 0; r < 2; ++r)
+                for (uint32_t c = 0; c < 3; ++c)
+                    p.ind_matrix[m][r][c] = indirect_entry(t.indirect_matrices[m][r][c]);
+            p.ind_scale_exp[m] = t.indirect_scale_exp[m];
+        }
+    }
+    out.params = out.indirect || sized;
+    return true;
+}
+
 } // namespace
 
 struct sl_ninja_screen {
@@ -384,8 +581,9 @@ struct sl_ninja_screen {
     ViewKind view_kinds[max_view_kinds]{};
     uint32_t view_kind_count = 0;
 
-    // The game's 3D's vertices, as recorded last (record_world).
+    // The game's 3D's vertices, as recorded last (record_world), and its tev's.
     sonar::Vector<sl_ninja_screen_vertex> world;
+    WorldTev tev;
 
     // The last view recorded, which a run of the same view records into.
     bool viewed = false;
@@ -422,14 +620,18 @@ struct sl_ninja_screen {
     void end_frame() { view_kind_count = 0; }
 
     // The game's 3D (sl_ninja_screen_draw_world), its arguments checked and drawing something: the open run closed,
-    // then one frame mesh of world's id and its draw into view. The result of the closed run unless this draw's is
-    // worse.
+    // then one frame mesh of world's id and its draw into view, of the state's key, or of drawn_tev's where world gives
+    // a tev. The result of the closed run unless this draw's is worse.
     sl_result record_world(sl_frame* frame, sl_view in, const sl_ninja_screen_world& w, const sl_mat34& inverse,
-                           const sl_ninja_screen_state& s, const GinjaKey& key, uint32_t p,
+                           const sl_ninja_screen_state& s, const GinjaKey& key, const WorldTev* drawn_tev, uint32_t p,
                            const sl_ninja_screen_vertex* vertices, uint32_t count) {
         const sl_result closed = flush();
         const bool lines = is_lines(p);
         const bool wide = lines && w.line_width != 0;
+        // The view matrix's inverse times the position matrix, which takes the vertices as handed to the view's world,
+        // or the identity where the two are one.
+        const bool same = w.view != nullptr && std::memcmp(w.view, &s.position, sizeof(sl_mat34)) == 0;
+        const sl_mat34 m = same ? sl_mat34_identity() : sonar::ninja::multiply(inverse, s.position);
         const uint32_t n = wide ? segments_of(p, count) * 6 : expanded(p, count);
         if (!world.resize(n))
             return SL_ERROR_OUT_OF_MEMORY;
@@ -453,9 +655,6 @@ struct sl_ninja_screen {
                 transform(inverse, eye.position, out[i].position);
             }
         } else {
-            // The view matrix's inverse times the position matrix, or the vertices as handed where the two are one.
-            const bool same = w.view != nullptr && std::memcmp(w.view, &s.position, sizeof(sl_mat34)) == 0;
-            const sl_mat34 m = same ? sl_mat34_identity() : sonar::ninja::multiply(inverse, s.position);
             for (uint32_t i = 0; i < n; ++i) {
                 const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
                 out[i] = v;
@@ -464,28 +663,59 @@ struct sl_ninja_screen {
             }
         }
 
-        const sl_material material = draw->material(key);
+        const sl_material material = !drawn_tev            ? draw->material(key)
+                                     : drawn_tev->indirect ? draw->material(drawn_tev->key)
+                                                           : draw->material(drawn_tev->key.base);
         const sl_vertex_attribute attributes[3] = {
             {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(sl_ninja_screen_vertex, position)},
             {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, offsetof(sl_ninja_screen_vertex, color)},
             {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(sl_ninja_screen_vertex, uv)}};
-        sl_mesh_desc m{};
-        m.vertex_count = n;
-        m.vertex_stride = sizeof(sl_ninja_screen_vertex);
-        m.attributes = attributes;
-        m.attribute_count = 3;
-        m.index_format = SL_INDEX_NONE;
-        m.primitive = lines && !wide ? SL_PRIMITIVE_LINES : SL_PRIMITIVE_TRIANGLES;
-        m.vertices = out;
-        m.debug_name = "ninja world";
-        const sl_mesh mesh = material.id != 0 ? sl_frame_mesh(frame, w.id, &m) : sl_mesh{};
+        sl_mesh_desc md{};
+        md.vertex_count = n;
+        md.vertex_stride = sizeof(sl_ninja_screen_vertex);
+        md.attributes = attributes;
+        md.attribute_count = 3;
+        md.index_format = SL_INDEX_NONE;
+        md.primitive = lines && !wide ? SL_PRIMITIVE_LINES : SL_PRIMITIVE_TRIANGLES;
+        md.vertices = out;
+        md.debug_name = "ninja world";
+        const sl_mesh mesh = material.id != 0 ? sl_frame_mesh(frame, w.id, &md) : sl_mesh{};
         sl_texture_binding binding{};
         sl_draw_desc d{};
         d.mesh = mesh;
         d.material = material;
         d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
         d.cls = w.cls;
-        if (s.texture.id != 0) {
+        sl_xform xforms[SL_COMBINER_MAX_TEXGENS] = {};
+        if (drawn_tev) {
+            d.textures = drawn_tev->binding_count ? drawn_tev->bindings : nullptr;
+            d.texture_count = drawn_tev->binding_count;
+            d.combiner_params = drawn_tev->params ? &drawn_tev->values : nullptr;
+            // Each generator's texture matrix, one of GX_TG_POS's taken from the view's world back to the vertices
+            // as handed, which GX's generator reads.
+            sl_mat34 back = sl_mat34{};
+            if (!same && !sonar::ninja::invert(m, back))
+                back = sl_mat34{};
+            uint32_t xform_count = 0;
+            for (uint32_t t = 0; mesh.id != 0 && t < drawn_tev->key.base.texgen_count; ++t) {
+                const uint8_t* gen = drawn_tev->key.base.texgens[t];
+                const uint8_t code = drawn_tev->matrices[t];
+                const bool position = gen[0] == SL_TEXGEN_MATRIX && gen[1] == SL_TEXGEN_FROM_POSITION && !same;
+                if (code == sonar::ninja::matrix_identity && !position)
+                    continue;
+                const sl_mat34& texture =
+                    code == sonar::ninja::matrix_identity ? sl_mat34_identity() : w.tev->texture_matrices[code - 1u];
+                const sl_mat34 x = position ? sonar::ninja::multiply(texture, back) : texture;
+                xforms[t] = sl_xform_set(frame, sonar::ninja::make_id(w.id, t), &x, SL_XFORM_LERP);
+                if (xforms[t].id == 0) {
+                    ++stats.refused;
+                    return SL_ERROR_BUSY;
+                }
+                xform_count = t + 1;
+            }
+            d.texture_xforms = xform_count ? xforms : nullptr;
+            d.texture_xform_count = xform_count;
+        } else if (s.texture.id != 0) {
             binding.texture = s.texture;
             binding.sampler = s.sampler;
             d.textures = &binding;
@@ -686,11 +916,16 @@ sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, s
                                      uint32_t count) {
     sl_ninja_screen_state scratch;
     sl_ninja_screen_world world_scratch;
+    sl_ninja_screen_tev tev_scratch;
+    const sl_ninja_screen_tev* tev = nullptr;
+    sonar::ninja::Given given;
     const uint32_t p = primitive_of(primitive);
     if (!screen || !frame || !world || !state || !vertices || view.id == 0 || count > max_vertices ||
         !takes(p, count) || !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) ||
-        !valid(*state) || !(world = SL_SIZED_READ(sl_ninja_screen_world, world, &world_scratch)) ||
-        class_of(world->cls) > SL_DRAW_CLASS_HUD)
+        !valid(*state) || !(world = SL_SIZED_READ_GROWN(sl_ninja_screen_world, tev, world, &world_scratch)) ||
+        class_of(world->cls) > SL_DRAW_CLASS_HUD ||
+        (world->tev &&
+         (!(tev = SL_SIZED_READ(sl_ninja_screen_tev, world->tev, &tev_scratch)) || !valid_tev(*tev, given))))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_mat34 inverse = sl_mat34_identity();
     if (world->view && !sonar::ninja::invert(*world->view, inverse))
@@ -698,15 +933,24 @@ sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, s
     const sl_ninja_screen_state& s = *state;
     const bool lines = is_lines(p);
 
-    // What draws nothing records nothing, as sl_ninja_screen_draw's.
+    // What draws nothing records nothing, as sl_ninja_screen_draw's; with a tev, also a map it samples without a
+    // texture.
     GinjaKey key;
+    WorldTev* drawn = nullptr;
     if (!(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 || s.scissor.height == 0 ||
         (!lines && s.cull == SL_GX_CULL_ALL) ||
-        key_of(s, s.texture.id != 0, lines, key) != sonar::ninja::Outcome::draws) {
+        key_of(s, s.texture.id != 0, lines, key) != sonar::ninja::Outcome::draws ||
+        (tev && !tev_of(*tev, given, s, key, *(drawn = &screen->tev)))) {
         ++screen->stats.empty;
         return SL_OK;
     }
-    return screen->record_world(frame, view, *world, inverse, s, key, p, vertices, count);
+    if (tev) {
+        // The world as read, its tev the copy read.
+        sl_ninja_screen_world w = *world;
+        w.tev = tev;
+        return screen->record_world(frame, view, w, inverse, s, key, drawn, p, vertices, count);
+    }
+    return screen->record_world(frame, view, *world, inverse, s, key, nullptr, p, vertices, count);
 }
 
 sl_result sl_ninja_screen_flush(sl_ninja_screen* screen) {

@@ -53,5 +53,24 @@ int sl_test_ninja_screen_world_c(void) {
     if (sl_ninja_screen_draw_world(NULL, NULL, view, &world, &state, SL_NINJA_SCREEN_LINES, ends, 2) !=
         SL_ERROR_INVALID_ARGUMENT)
         return 1;
+    /* And with a tev past the state's stage. */
+    const sl_ninja_ginja_stage stage = {.stage = 1, .texcoord = 1, .texture_map = 1, .channel = 4};
+    const sl_ninja_indirect_stage indirect = {.texcoord = 0, .texture_map = 5};
+    const sl_ninja_tev_indirect use = {.stage = 1, .matrix = 1};
+    const sl_ninja_screen_tev tev = {SL_SIZE(sl_ninja_screen_tev),
+                                     .stage_count = 2,
+                                     .indirect_count = 1,
+                                     .stages = &stage,
+                                     .stage_entries = 1,
+                                     .indirects = &indirect,
+                                     .stage_indirects = &use,
+                                     .stage_indirect_count = 1,
+                                     .indirect_matrices = {{{0.5f, 0.0f, 0.0f}, {0.0f, 0.5f, 0.0f}}},
+                                     .indirect_scale_exp = {-2, 0, 0},
+                                     .map_sizes = {{32, 32}, {640, 480}}};
+    const sl_ninja_screen_world with_tev = {SL_SIZE(sl_ninja_screen_world), .id = 1, .tev = &tev};
+    if (sl_ninja_screen_draw_world(NULL, NULL, view, &with_tev, &state, SL_NINJA_SCREEN_LINES, ends, 2) !=
+        SL_ERROR_INVALID_ARGUMENT)
+        return 2;
     return 0;
 }

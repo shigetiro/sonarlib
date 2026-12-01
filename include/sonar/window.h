@@ -326,7 +326,9 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing,
     (sl_render_set_smooth_cutouts), turns texture packs on or off, samples textures by the three settings of their
     detail, draws the effects, lights at each pixel or each vertex, adds lights or not, draws shadows and reflections
     or not, places the game's 2D by the UI scale, and takes the post chain for the windows' presents after it
-    (sl_window_settings_bind). A window with no size, as when minimized, keeps the last it had. */
+    (sl_window_settings_bind). A window with no size, as when minimized, keeps the last it had. It records
+    sonar.video.draw_distance too, for the port's culling hooks (sl_render_get_draw_distance,
+    sonar/render/present.h). */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /** The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
     (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the

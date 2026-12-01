@@ -541,6 +541,7 @@ sl_rate_reduce
 sl_rate_time_ns
 sl_rate_to_double
 sl_render_frame_hash
+sl_render_get_draw_distance
 sl_render_get_features
 sl_render_get_stats
 sl_render_get_target_layout

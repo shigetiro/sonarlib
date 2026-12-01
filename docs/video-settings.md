@@ -254,6 +254,19 @@ the chain the bound window's settings give.
 How strong the effects are, and which of a game's draws they treat as world, sky or effect, is the port's to tune; see
 [Rendering](rendering.md).
 
+## Distance
+
+| Key | Label | Values | Default | Cost |
+|---|---|---|---|---|
+| `sonar.video.draw_distance` | Draw distance | `game`, `far_plane` | `game` | none |
+
+- `sonar.video.draw_distance` is how far the game draws what it hides by its distance from the camera or a player,
+  such as enemies, boxes and marks on the ground. `game` keeps the game's own distances, the console's picture.
+  `far_plane` draws each such thing out to the view's far plane. Only the picture changes: the game plays as it does
+  at `game`. It takes the port's culling hooks, which read it through `sl_render_get_draw_distance`
+  ([Rendering](rendering.md#distance-and-detail)); a port without them draws as at `game`. Its cost is the draws of
+  what the game hid, which depends on the scene, and is not measured.
+
 ## The preset
 
 The last setting the bind registers is `sonar.video.preset`, labelled "Preset". It sets the picture's quality

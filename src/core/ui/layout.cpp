@@ -20,6 +20,7 @@ constexpr const char* light[] = {"sonar.video.bloom",          "sonar.video.ambi
                                  "sonar.video.pixel_lighting", "sonar.video.made_normals",
                                  "sonar.video.added_lights",   "sonar.video.shadows",
                                  "sonar.video.reflections"};
+constexpr const char* distance[] = {"sonar.video.draw_distance"};
 constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----
@@ -41,9 +42,9 @@ constexpr LayoutSection section(const char* title, const char* const (&keys)[N])
     return LayoutSection{title, keys, static_cast<uint32_t>(N)};
 }
 
-constexpr LayoutSection picture[] = {section("Quality", quality), section("Edges and scaling", edges),
+constexpr LayoutSection picture[] = {section("Quality", quality),   section("Edges and scaling", edges),
                                      section("Textures", textures), section("Light", light),
-                                     section("Materials", materials)};
+                                     section("Distance", distance), section("Materials", materials)};
 constexpr LayoutSection display[] = {section("Window", window), section("Timing", timing), section("Overlay", overlay)};
 constexpr LayoutSection audio_input[] = {section("Sound", sound), section("Controllers", controllers)};
 constexpr LayoutSection console[] = {section("System menu", system_menu)};

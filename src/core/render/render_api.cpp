@@ -596,6 +596,8 @@ float sl_render_get_widening(void) {
     return r ? r->widening() : 1.0f;
 }
 
+float sl_render_get_draw_distance(void) { return sonar::window_draw_distance(); }
+
 int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
     sl_view_desc scratch;
     if (!view || !width || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))

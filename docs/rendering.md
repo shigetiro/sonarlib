@@ -691,15 +691,33 @@ target's size. It is what finds the game's frame in the pixels `sl_render_read_p
 
 ## Distance and detail
 
-On the console a game's draw distance and detail are fixed by its own code: it culls by distance, picks a level of
-detail and hides the edge with fog. The library does not change these decisions. It has no draw-distance, level of
-detail or distance-fade setting, and no hook for one; a port that wants such an option adds its own `port.*` setting
-where its game makes the decision, and leaves the game's own result to the code that simulates.
+On the console a game's draw distance and detail are fixed by its own code: it hides what lies past a distance from
+the camera or a player, picks a level of detail and hides the edge with fog. One setting changes the first for
+drawing only, `sonar.video.draw_distance` ([Distance](video-settings.md#distance)): `game`, the default, keeps the
+game's distances, and `far_plane` draws what the game hid by its distance out to the view's far plane. The library
+does not change the level of detail, the fog or the far plane.
 
-What the library gives is the widening for culling hooks ([Culling at the wider edges](#culling-at-the-wider-edges))
-and three texture detail settings for every game, `sonar.video.mipmaps`, `sonar.video.anisotropy` and
-`sonar.video.lod_bias` ([Shaders and textures](video-settings.md#shaders-and-textures)). A port marks nothing for
-them.
+The game makes the decision, so the port supplies the hooks, at the functions where its game decides: a test of a
+distance, a fade by distance, a list of what is near. `sl_render_get_draw_distance` gives the hooks the setting as a
+factor on the game's distances, 1 for the game's own and `INFINITY` for the far plane, and like the widening it
+changes only at the bound window's `sl_window_frame_begin`. A hook returns two results. Game code keeps the game's,
+from the original camera and distances, since many games decide from the same test what updates, what a player can
+reach or what an enemy sees. Drawing takes the other: what lies within the game's distance times the factor, and never
+past the view's far plane, where the GPU clips anyway.
+
+This is the draw-only mode: the simulation is unchanged, provided the code that runs only for the drawing result
+writes no state the simulation reads. A game's draw function often decides inside itself and writes its own object's
+state, such as a flag that it was seen or a fade's step, and some write elsewhere, such as the random numbers' state.
+A port's seam can save that state before such a draw, put it back after, and run the game's draw again for the game's
+result with its draws dropped, so the game keeps what its own draw writes; what it cannot put back it names. The
+check is two runs of the same presses, deterministic, one with the setting and one without: the port's state hashes
+(`sonar/dev/state.h`) of what the simulation reads are the same at each tick. A draw-and-update mode, where what the
+game hid also updates, changes the game's behavior and is not built.
+
+What else the library gives is the widening for culling hooks
+([Culling at the wider edges](#culling-at-the-wider-edges)) and three texture detail settings for every game,
+`sonar.video.mipmaps`, `sonar.video.anisotropy` and `sonar.video.lod_bias`
+([Shaders and textures](video-settings.md#shaders-and-textures)). A port marks nothing for them.
 
 ## Post-processing and upscaling
 

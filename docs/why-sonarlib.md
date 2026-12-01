@@ -122,9 +122,10 @@ that:
 - **The tick rate.** The game's own tick rate never changes. Its movement, physics and timers are tuned per tick.
 - **What stays at tick rate.** Text, flipbook frames, animation keyframes and level-of-detail choices made by game code
   change only on ticks ([What stays at tick rate](time-and-frames.md#what-stays-at-tick-rate)).
-- **Culling.** The game culls by its own frame. A port can widen that cull for drawing at a wider display's edges
-  ([Culling at the wider edges](rendering.md#culling-at-the-wider-edges)), but objects the game has not created, or
-  has deleted, cannot be drawn. There are no draw-distance hooks.
+- **Culling.** The game culls by its own frame and distances. A port can widen that cull for drawing at a wider
+  display's edges ([Culling at the wider edges](rendering.md#culling-at-the-wider-edges)) and draw what the game hid
+  by its distance out to the far plane ([Distance and detail](rendering.md#distance-and-detail)), but objects the
+  game has not created, or has deleted, cannot be drawn.
 - **Reading pixels back.** The library has no depth or occlusion queries: a port whose game reads the framebuffer with
   `GXPeekZ` or similar handles that read itself ([Reading pixels back](rendering.md#reading-pixels-back)).
 - **The same build.** A recording replays the same run only on the same build. Replays across hosts and compilers are

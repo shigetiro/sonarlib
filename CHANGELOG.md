@@ -43,6 +43,12 @@ change is listed with what callers have to do.
   or after another that draws the same model, keeps its ids frame to frame. `sl_owner_retire(owner)` gives an owner
   that ended new ids from its next begin, as for an object made where another was freed. The counts live in a table
   sized by `max_xforms + max_draws + max_frame_meshes`, made at `sl_render_init`. Plain owners are unchanged.
+
+- `sonar.video.draw_distance`, a choice of `game`, the default, and `far_plane`, on the overlay's Picture page under
+  Distance, and `sl_render_get_draw_distance` in `sonar/render/present.h`: the factor a port's culling hooks put on
+  the game's distances for their drawing result, 1 for the game's and `INFINITY` to the view's far plane, while game
+  code keeps the game's result ([Distance and detail](docs/rendering.md#distance-and-detail)).
+
 - `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
   multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by
   writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline

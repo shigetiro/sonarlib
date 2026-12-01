@@ -22,6 +22,7 @@
 #include <bit>
 #include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -139,6 +140,7 @@ constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* added_lights = "sonar.video.added_lights";
 constexpr const char* shadows = "sonar.video.shadows";
 constexpr const char* reflections = "sonar.video.reflections";
+constexpr const char* draw_distance = "sonar.video.draw_distance";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -197,6 +199,12 @@ constexpr const char* reflections_names[] = {"off", "planar"};
 constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR};
 constexpr uint32_t reflections_count = std::size(reflections_names);
 static_assert(std::size(reflections_modes) == reflections_count);
+// sonar.video.draw_distance's, read by name, and the factor on the game's distances each is
+// (sl_render_get_draw_distance): the first, the game's own, its default.
+constexpr const char* draw_distance_names[] = {"game", "far_plane"};
+constexpr float draw_distance_factors[] = {1.0f, INFINITY};
+constexpr uint32_t draw_distance_count = std::size(draw_distance_names);
+static_assert(std::size(draw_distance_factors) == draw_distance_count);
 
 // What the overlay shows for the choices, and what each costs the GPU: the band its share of a frame's GPU time falls
 // in, measured on a reference scene against the same scene with the setting off.
@@ -228,6 +236,11 @@ constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, 
 static_assert(std::size(shadows_costs) == shadows_count);
 constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy};
 static_assert(std::size(reflections_costs) == reflections_count);
+// Not measured: what the far plane adds is the port's draws of what the game hid, which depends on the scene.
+constexpr const char* draw_distance_labels[] = {"Game's", "Far plane"};
+constexpr sl_setting_cost draw_distance_costs[] = {cost_free, cost_unknown};
+static_assert(std::size(draw_distance_labels) == draw_distance_count &&
+              std::size(draw_distance_costs) == draw_distance_count);
 constexpr const char* times = "\u00d7";
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
@@ -618,6 +631,16 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
+    if (!sl_settings_find(video_key::draw_distance).id) {
+        const sl_result result = register_choice(
+            video_key::draw_distance, "Draw distance", draw_distance_names, draw_distance_count, 0,
+            "How far the game draws what it hides by its distance, such as enemies, boxes and marks on the ground: "
+            "at the game's own distances, or out to the far edge of the view. Only the picture changes; the game "
+            "plays as it does with the game's",
+            {.labels = draw_distance_labels, .cost = cost_unknown, .costs = draw_distance_costs});
+        if (result != SL_OK)
+            return result;
+    }
     // Last, so its settings are there to read; applied at once, as it applies nothing itself, and never saved.
     if (sl_settings_find(video_key::preset).id)
         return SL_OK;
@@ -774,9 +797,21 @@ void set_display(uint32_t width, uint32_t height, bool widescreen) {
                     std::memory_order_release);
 }
 
-void clear_display() { g_display.store(0, std::memory_order_release); }
+// window_draw_distance()'s, for any thread: the bound window's sonar.video.draw_distance, from the bind and then each
+// frame_begin of that window. 1, the game's, with no window bound.
+std::atomic<float> g_draw_distance{1.0f};
+
+void set_draw_distance(float factor) { g_draw_distance.store(factor, std::memory_order_release); }
+
+// With no window bound: no display, and the game's draw distance.
+void clear_display() {
+    g_display.store(0, std::memory_order_release);
+    set_draw_distance(1.0f);
+}
 
 } // namespace
+
+float window_draw_distance() { return g_draw_distance.load(std::memory_order_acquire); }
 
 bool window_display(WindowDisplay* out) {
     const uint64_t display = g_display.load(std::memory_order_acquire);
@@ -1492,6 +1527,7 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     // The display, from the bind: a frame recorded before the window's first frame_begin asks for it too.
     if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height)
         set_display(now.pixel_width, now.pixel_height, widescreen_);
+    set_draw_distance(draw_distance_);
     return SL_OK;
 }
 
@@ -1528,7 +1564,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::made_normals)) ||
              same(setting, sl_settings_find(video_key::added_lights)) ||
              same(setting, sl_settings_find(video_key::shadows)) ||
-             same(setting, sl_settings_find(video_key::reflections)))
+             same(setting, sl_settings_find(video_key::reflections)) ||
+             same(setting, sl_settings_find(video_key::draw_distance)))
         apply_video_picture();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
@@ -1706,6 +1743,8 @@ void WindowSystem::apply_video_picture() {
     shadows_ = shadows_levels[read_choice(sl_settings_find(video_key::shadows), shadows_names, shadows_count)];
     reflections_ =
         reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names, reflections_count)];
+    draw_distance_ = draw_distance_factors[read_choice(sl_settings_find(video_key::draw_distance), draw_distance_names,
+                                                       draw_distance_count)];
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1801,6 +1840,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         following_ = true;
         if (followed_.width && followed_.height)
             set_display(followed_.width, followed_.height, followed_.widescreen);
+        set_draw_distance(draw_distance_);
     }
     // Interpolation off: the frame is waited for before the limiter, so its record begins when it may be shown.
     // While the overlay is shown the window presents at its pacing, so the overlay keeps responding.

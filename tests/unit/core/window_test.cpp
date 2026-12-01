@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1774,6 +1775,12 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_cost(shadows, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(shadows, 1), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(shadows, 3), SL_SETTING_COST_HEAVY);
+    const sl_setting draw_distance = find("sonar.video.draw_distance");
+    CHECK_EQ(label(draw_distance, 0), std::string("Game's"));
+    CHECK_EQ(label(draw_distance, 1), std::string("Far plane"));
+    CHECK_EQ(sl_settings_get_cost(draw_distance, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(draw_distance, 1), SL_SETTING_COST_UNKNOWN);
+    CHECK_EQ(sl_settings_get_choice(draw_distance), 0u);
     const sl_setting preset = find("sonar.video.preset");
     CHECK_EQ(sl_settings_get_cost(preset, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(preset, 3), SL_SETTING_COST_HEAVY);
@@ -1787,6 +1794,36 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     sl_window_destroy(window);
     sl_window_shutdown();
     sl_shutdown();
+}
+
+// The culling hooks' input: the game's distances until the bound window's frame begins with far_plane chosen, and
+// again once that window is gone.
+TEST_CASE("window: sonar.video.draw_distance reaches the hooks at the bound window's frame_begin") {
+    start();
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f);
+    sl_window_desc desc{};
+    desc.width = 320;
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f);
+    const sl_setting setting = sl_settings_find("sonar.video.draw_distance");
+    REQUIRE(setting.id != 0);
+    REQUIRE_EQ(sl_settings_set_choice(setting, 1), SL_OK);
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f); // applies with the frame
+    CHECK(sl_window_frame_begin(window) != 0);
+    CHECK(std::isinf(sl_render_get_draw_distance()));
+    REQUIRE_EQ(sl_settings_set_choice(setting, 0), SL_OK);
+    CHECK(sl_window_frame_begin(window) != 0);
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f);
+    REQUIRE_EQ(sl_settings_set_choice(setting, 1), SL_OK);
+    CHECK(sl_window_frame_begin(window) != 0);
+    CHECK(std::isinf(sl_render_get_draw_distance()));
+    sl_window_destroy(window);
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f);
+    sl_window_shutdown();
+    sl_shutdown();
+    CHECK_EQ(sl_render_get_draw_distance(), 1.0f);
 }
 
 TEST_CASE("window: a bind after a failed one finishes it, with one watch") {

@@ -283,7 +283,7 @@ The overlay shows one page at a time, chosen from the rail at its left. sonarlib
 
 | Page | Shows |
 |---|---|
-| Picture | quality, edges and scaling, textures, light, materials |
+| Picture | quality, edges and scaling, textures, light, distance, materials |
 | Display | the window, timing, the overlay's own settings |
 | Audio and input | sound, controllers |
 | Console | the console's system menu settings |

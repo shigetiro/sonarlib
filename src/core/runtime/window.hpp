@@ -391,6 +391,7 @@ class WindowSystem {
     uint32_t lighting_ = 0;                           // the lighting settings, as Followed has them
     sl_shadows shadows_ = SL_SHADOWS_OFF;             // sonar.video.shadows
     sl_reflections reflections_ = SL_REFLECTIONS_OFF; // sonar.video.reflections
+    float draw_distance_ = 1.0f;                      // sonar.video.draw_distance, as window_draw_distance has it
     bool preset_writing_ = false;                     // choose_preset or follow_preset is setting settings
     uint32_t preset_overrode_ = 0;                    // bits of the preset's settings it overrode for the session
     bool following_ = false;                          // the bound window had a frame_begin
@@ -421,6 +422,10 @@ struct WindowDisplay {
 };
 // False with no bound window that has had a size, and once the bound window is destroyed. Any thread.
 bool window_display(WindowDisplay* out);
+// The bound window's sonar.video.draw_distance, as sl_render_get_draw_distance gives it: 1 for the game's distances,
+// INFINITY for the far plane. As sl_window_settings_bind read it and then each sl_window_frame_begin of that window, so
+// it changes only at those calls. 1 with no bound window and once the bound window is destroyed. Any thread.
+float window_draw_distance();
 // False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
 bool window_interpolates(sl_window window);
 // True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.

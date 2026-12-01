@@ -229,6 +229,15 @@ SL_API sl_result sl_render_get_target_layout(sl_target_layout* out);
     hook's objects past its edge are clipped. The render scale is no part of it. Any thread. */
 SL_API float sl_render_get_widening(void);
 
+/** How far a port draws what the game hides by its distance from the camera or a player, by
+    sonar.video.draw_distance (window.h): a factor on the game's own distances, for a culling hook's drawing result.
+    Where game code hides what lies past a distance, the hook draws what lies within the distance times this, but
+    never past the view's far plane, and leaves the game its own result (docs/rendering.md, Distance and detail).
+    1, the game's distances and the setting's default; INFINITY, its far_plane, to the view's far plane. 1 with no
+    window bound and while stopped. It is the bound window's (sl_window_settings_bind), from the bind and then from
+    each sl_window_frame_begin of that window, so it changes only at those calls. Any thread. */
+SL_API float sl_render_get_draw_distance(void);
+
 /** Copies the GPU sink's main target, as the latest sl_render_present left it, to out, capacity bytes: its pixels
     (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4),
     whatever the target's format. They take (height - 1) * row_bytes + width * 4 bytes, which the read checks capacity

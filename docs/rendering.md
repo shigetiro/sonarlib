@@ -764,6 +764,15 @@ over the threshold gives `e * e / (e + knee)` of its color's light, and a pixel 
 nothing. So a light floor or wall stays as it was at any strength, and only lamps, sparks and other near-white parts
 glow into what is around them.
 
+The occlusion works from a w a texel at half the scene view's size, at most 1280 texels across. Each texel holds the
+nearest surface among all the pixels it covers, the mean w of those within 1/20 of the nearest, so a cut-out's leaves
+or a fence that moves by less than a texel leaves the texel's w as it was; and each pixel takes the darkening of the
+texels about it bilinearly, from those whose w is within 1/20 of its own, or from all of them where none is, so sloped
+ground shows no texel steps. Leaves smaller than a texel still come and go from the texels at a canopy's edge as the
+view moves. The occlusion costs GPU time while it is on: it reads every pixel of the main depth once a present, four
+gathers a texel, then the texels' w at each of the estimator's taps, and the darkening in the blur and the full-size
+blend. With it off, none of this is drawn or read.
+
 `sl_render_set_effects_tuning` tunes them for the game: bloom's threshold and knee, the strength of each bloom level,
 the occlusion's radius, strength and fade, and how much of a prelit draw's color a shadow takes
 ([Lighting and shadows](#lighting-and-shadows)). Each field of 0 keeps its default.

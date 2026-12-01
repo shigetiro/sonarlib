@@ -7341,9 +7341,9 @@ sl_mat44 effects_projection() {
 }
 
 // A scene for the effects, in the view's own space: a floor, a wall behind it and a white card standing on the floor,
-// floor and wall at a grey `shade`; with `pane`'s material, a pane after them, nearer, across the card's foot and the
-// wall's, which covers pixels 24 to 39 across and 36 to 44 down; then, with `overlay`, a 2D view drawing a white quad
-// at the top left.
+// floor and wall at a grey `shade`; with `standing`, that mesh drawn white in place of the card; with `pane`'s
+// material, a pane after them, nearer, across the card's foot and the wall's, which covers pixels 24 to 39 across and
+// 36 to 44 down; then, with `overlay`, a 2D view drawing a white quad at the top left.
 class EffectScene {
   public:
     EffectScene()
@@ -7352,15 +7352,17 @@ class EffectScene {
           corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)), opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
 
     // Records the scene's views into `frame`; a copy of the scene view's pixels into `copy` when it is a texture.
-    void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0},
-                sl_material pane = {0}) const {
+    void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0},
+                sl_mesh standing = {0}) const {
         sl_view_desc scene = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.05f, 0.05f, 0.1f, 1.0f});
         scene.camera.projection = effects_projection();
         const sl_view v = sl_frame_view(frame, &scene);
         const sl_vec4 grey{shade, shade, shade, 1.0f};
         draw(frame, v, {floor_, opaque_, grey});
         draw(frame, v, {wall_, opaque_, grey});
-        if (card)
+        if (standing.id)
+            draw(frame, v, {standing, opaque_});
+        else if (card)
             draw(frame, v, {card_, opaque_});
         if (pane.id)
             draw(frame, v, {pane_, pane});
@@ -7376,10 +7378,11 @@ class EffectScene {
             draw(frame, sl_frame_view(frame, &ui), {corner_, opaque_});
         }
     }
-    void present(float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0}) const {
+    void present(float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0},
+                 sl_mesh standing = {0}) const {
         sl_frame* frame = sl_frame_begin();
         REQUIRE(frame != nullptr);
-        record(frame, shade, card, overlay, copy, pane);
+        record(frame, shade, card, overlay, copy, pane, standing);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
@@ -7552,6 +7555,19 @@ bool same_box(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint
     return true;
 }
 
+// The most any color byte of the box differs by between `a` and `b`.
+int box_apart(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t x0, uint32_t y0, uint32_t x1,
+              uint32_t y1) {
+    int most = 0;
+    for (uint32_t y = y0; y < y1; ++y)
+        for (uint32_t x = x0; x < x1; ++x)
+            for (uint32_t c = 0; c < 3; ++c) {
+                const size_t i = (size_t{y} * size + x) * 4 + c;
+                most = std::max(most, std::abs(int{a[i]} - int{b[i]}));
+            }
+    return most;
+}
+
 } // namespace
 
 TEST_CASE("gpu render: a see-through draw hides the occlusion behind it by its share, from the first present on") {
@@ -7612,6 +7628,40 @@ TEST_CASE("gpu render: the occlusion leaves open ground alone at any angle it is
     CHECK(!same_box(on, off, 0, 28, 64, 39));
     CHECK(same_box(on, off, 0, 40, 64, 64));
     CHECK(every_byte(on, off, false));
+}
+
+TEST_CASE("gpu render: a cut-out moved by part of an occlusion texel darkens the ground in front of it as before") {
+    Library lib;
+    // A fence standing on the floor where the card stands, 4 from the eye: 8 slats a pixel wide and a pixel apart, as
+    // a cut-out's leaves with holes finer than the occlusion's texels, 2 pixels on a side at the 64-pixel target. At w
+    // 4 a pixel is 1/8 across, so the slats cover every other column from 24 + shift to 39 + shift, and rows 32 to 39.
+    sl_effects_tuning tuning{};
+    tuning.occlusion_radius = 0.25f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    const auto fence = [](int shift) {
+        std::vector<float> v;
+        for (int k = 0; k < 8; ++k) {
+            const float x0 = static_cast<float>(2 * k + shift - 8) / 8.0f, x1 = x0 + 0.125f;
+            const float slat[] = {x0, -1, -4, x1, -1, -4, x1, 0, -4, x0, -1, -4, x1, 0, -4, x0, 0, -4};
+            v.insert(v.end(), std::begin(slat), std::end(slat));
+        }
+        return mesh(v.data(), static_cast<uint32_t>(v.size() / 3));
+    };
+    const sl_mesh at[2] = {fence(0), fence(1)};
+    const EffectScene scene;
+    scene.present(0.3f, false, false, {0}, {0}, at[0]);
+    const std::vector<uint8_t> off = target_pixels();
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    std::vector<uint8_t> on[2];
+    for (int shift = 0; shift < 2; ++shift) {
+        scene.present(0.3f, false, false, {0}, {0}, at[shift]);
+        on[shift] = target_pixels();
+    }
+    // The floor in front of the fence's foot, rows 40 to 47, from 2 columns left of it to 2 right: the fence darkens
+    // it, and moved by half a texel, by as much within a level.
+    CHECK(!same_box(on[0], off, 22, 40, 42, 48));
+    CHECK(every_byte(on[0], off, false));
+    CHECK_NEAR(box_apart(on[0], on[1], 22, 40, 42, 48), 0, 1);
 }
 
 TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it") {

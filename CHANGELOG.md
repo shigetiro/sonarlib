@@ -721,6 +721,18 @@ change is listed with what callers have to do.
   for good. When the tick thread drove a retrace, the os interrupt the runtime raises handed off to the game's other
   threads while the runtime's lock was held, and a thread that reached the runtime waited on it. The raise is now only
   pended under the lock, and the fixed point after the retrace delivers it.
+- Ambient occlusion (`sonar.video.ambient_occlusion`) flickered on cut-out leaves and fences, and on the ground near
+  them, as they moved by less than one of its texels, and showed its texels' steps on sloped ground. Each texel of the
+  half-size w it works from held the w of the one pixel under its center, which flipped between a leaf and what lay
+  behind it; and the full-size picture took each pixel's darkening almost wholly from the one texel whose w was nearest
+  the pixel's. Each texel now holds the w of the nearest surface among all the pixels it covers, the mean of those
+  within 1/20 of the nearest, read with four gathers (`effects_occlusion_depth.frag`); and each pixel blends,
+  bilinearly, the texels whose w is within 1/20 of its own, or all of them where none is. It reads all of the main
+  depth once a present where it read one pixel a texel. With it off nothing changes, and the screen reflections' kept
+  w is as before ([Bloom and ambient occlusion](docs/rendering.md#bloom-and-ambient-occlusion)).
+- `shader_cross` writes ESSL 310 for a shader that gathers texels, which ESSL 300 cannot, and SPIRV-Cross's GLSL 330
+  asks for `GL_ARB_texture_gather` for it. The ambient occlusion's depth pass is the first built-in shader that does;
+  a backend that cannot make it has the occlusion read one pixel a texel, as before, and logs a warning.
 
 ## [0.3.1] - 2026-11-25
 

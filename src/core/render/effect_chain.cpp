@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace sonar::render {
 namespace {
@@ -88,8 +89,8 @@ uint32_t next_side(uint32_t side) { return std::max(1u, (side + 1) / 2); }
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p :
-         {bright_, tent_, tent_add_, occlusion_w_, occlusion_, occlusion_blur_, upsample_, composite_, march_})
+    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, occlusion_w_, occlusion_depth_, occlusion_,
+                                     occlusion_blur_, upsample_, composite_, march_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(linear_);
@@ -106,8 +107,12 @@ bool EffectChain::init() {
     for (uint32_t i = 0; i < stage_count; ++i) {
         const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, fragment_names[i]);
         fragment_shaders_[i] = fs ? gpu::create_shader(device_, *fs) : nullptr;
-        made = made && fragment_shaders_[i];
+        made = made && (fragment_shaders_[i] || i == stage_occlusion_depth);
     }
+    // The footprint's w gathers, which GLES 3.0 cannot: without it the occlusion reads one pixel a texel, as the kept
+    // scene's w does.
+    if (made && !fragment_shaders_[stage_occlusion_depth])
+        SL_WARN("render", "the GPU sink's ambient occlusion cannot gather the depth: it reads one pixel a texel");
     gpu::SamplerDesc sampler{};
     sampler.min_filter = sampler.mag_filter = gpu::Filter::linear;
     sampler.address_u = sampler.address_v = sampler.address_w = gpu::AddressMode::clamp_to_edge;
@@ -130,9 +135,10 @@ void EffectChain::fail(const char* message, bool& logged) {
 }
 
 gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bool add) {
-    static constexpr const char* names[] = {"effects bright",    "effects tent",           "effects occlusion w",
-                                            "effects occlusion", "effects occlusion blur", "effects upsample",
-                                            "effects composite"};
+    static constexpr const char* names[] = {"effects bright",          "effects tent",      "effects occlusion w",
+                                            "effects occlusion depth", "effects occlusion", "effects occlusion blur",
+                                            "effects upsample",        "effects composite"};
+    static_assert(std::size(names) == stage_count);
     gpu::GraphicsPipelineDesc d{};
     d.vertex = vertex_shader_;
     d.fragment = fragment_shaders_[stage];
@@ -311,7 +317,10 @@ bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
     const uint32_t w = level_side(width), h = level_side(height);
     bool made = (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
                 (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false))) &&
-                (occlusion_w_ || (occlusion_w_ = pipeline(stage_occlusion_w, w_format, false))) &&
+                (occlusion_depth_ ||
+                 (occlusion_depth_ =
+                      pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_occlusion_w,
+                               w_format, false))) &&
                 (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false)));
     made = made && (w_half_ = create_target(device_, w_format, w, h, "effects occlusion w")) != nullptr;
     for (gpu::Texture*& t : occlusion_half_)
@@ -529,9 +538,9 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        // The half-size w, which the estimator reads at every tap.
+        // The half-size w, which the estimator reads at every tap: each texel's nearest surface.
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
-        if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_w_, w_in, 1, &u, sizeof u}))
+        if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1, &u, sizeof u}))
             return false;
         const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}};
         if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))

@@ -310,11 +310,23 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
     return text;
 }
 
-// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests or a sample mask, which ESSL 300
-// lacks; GLSL 330 takes them from GL_ARB_shader_image_load_store and GL_ARB_sample_shading, and ESSL 310 the sample
-// mask from GL_OES_sample_variables. GL binds by name, and its vertex outputs meet fragment inputs by
-// name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform
-// blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
+// Whether the module gathers texels (OpImageGather, OpImageDrefGather or OpImageSparseGather).
+bool gathers(const std::vector<uint32_t>& words) {
+    for (size_t i = 5; i < words.size();) {
+        const uint32_t count = words[i] >> 16, op = words[i] & 0xffffu;
+        if (op == 96 || op == 97 || op == 314)
+            return true;
+        i += count != 0 ? count : 1;
+    }
+    return false;
+}
+
+// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests, a sample mask or a gather, which
+// ESSL 300 lacks; GLSL 330 takes them from GL_ARB_shader_image_load_store, GL_ARB_sample_shading and
+// GL_ARB_texture_gather, and ESSL 310 the sample mask from GL_OES_sample_variables. GL binds by name, and its vertex
+// outputs meet fragment inputs by name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers,
+// sl_vs_ubo<n> and sl_fs_ubo<n> for uniform blocks, and sl_varying<location> between the stages. Vertex shaders map
+// clip-space depth from [0, w] to GL's [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
     if (stage == Stage::compute)
         throw Error(std::string(es ? "ESSL 300" : "GLSL 330") + " has no compute shaders");
@@ -339,7 +351,7 @@ std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Refle
     }
 
     CompilerGLSL::Options options = compiler.get_common_options();
-    bool newer = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests);
+    bool newer = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests) || gathers(words);
     for (const BuiltInResource& output : resources.builtin_outputs)
         newer = newer || output.builtin == spv::BuiltInSampleMask;
     options.version = es ? (newer ? 310 : 300) : 330;

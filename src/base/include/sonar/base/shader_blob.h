@@ -19,8 +19,9 @@ typedef enum sl_shader_blob_format {
     SL_SHADER_BLOB_SPIRV = 0, /* SPIR-V 1.0 for Vulkan 1.0; little-endian 32-bit words, 4-byte aligned */
     SL_SHADER_BLOB_DXIL = 1,  /* DXIL, shader model 6.0, for D3D12 */
     SL_SHADER_BLOB_MSL = 2,   /* Metal Shading Language 2.1 source */
-    SL_SHADER_BLOB_GLSL = 3,  /* GLSL 330 source, for GL 3.3 core */
-    SL_SHADER_BLOB_ESSL = 4,  /* GLSL ES 300 source, for GLES 3.0; 310 for early fragment tests */
+    SL_SHADER_BLOB_GLSL = 3,  /* GLSL 330 source, for GL 3.3 core; a gather needs GL_ARB_texture_gather */
+    SL_SHADER_BLOB_ESSL = 4,  /* GLSL ES 300 source, for GLES 3.0; 310 for early fragment tests, a sample mask or a
+                                 gather */
     SL_SHADER_BLOB_FORMAT_COUNT = 5
 } sl_shader_blob_format;
 

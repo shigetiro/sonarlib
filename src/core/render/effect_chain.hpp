@@ -8,10 +8,11 @@
 // and at most 1280 pixels on the longer side, each level half the one before; each level is the one above it
 // through a 9-tap tent (effects_tent.frag), and from the last up each level's tent is added to the one above it.
 //
-// Ambient occlusion, at the first level's size: the main depth's w (effects_occlusion_w.frag), ground-truth ambient
-// occlusion from it (effects_occlusion.frag), a depth-aware blur across and one down (effects_occlusion_blur.frag),
-// then an upsample to the target's size (effects_upsample.frag), weighted by how close each half-size texel's w is to
-// the pixel's, which keeps from the darkening what the main target's cover marks as hidden by see-through layers.
+// Ambient occlusion, at the first level's size: each texel the w of the nearest surface among the main depth's pixels
+// it covers (effects_occlusion_depth.frag), ground-truth ambient occlusion from it (effects_occlusion.frag), a
+// depth-aware blur across and one down (effects_occlusion_blur.frag), then an upsample to the target's size
+// (effects_upsample.frag), which blends the nearest half-size texels whose w is near the pixel's, or all of them where
+// none is, and keeps from the darkening what the main target's cover marks as hidden by see-through layers.
 //
 // The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
 // first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn. The march through it
@@ -48,9 +49,10 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {
-        "effects_bright.frag",         "effects_tent.frag",     "effects_occlusion_w.frag", "effects_occlusion.frag",
-        "effects_occlusion_blur.frag", "effects_upsample.frag", "effects_composite.frag"};
+    static constexpr const char* fragment_names[] = {"effects_bright.frag",      "effects_tent.frag",
+                                                     "effects_occlusion_w.frag", "effects_occlusion_depth.frag",
+                                                     "effects_occlusion.frag",   "effects_occlusion_blur.frag",
+                                                     "effects_upsample.frag",    "effects_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -123,6 +125,7 @@ class EffectChain {
         stage_bright,
         stage_tent,
         stage_occlusion_w,
+        stage_occlusion_depth,
         stage_occlusion,
         stage_occlusion_blur,
         stage_upsample,
@@ -166,12 +169,13 @@ class EffectChain {
     gpu::Sampler* linear_ = nullptr; // clamped
     gpu::Sampler* point_ = nullptr;  // clamped
     bool ready_ = false;
-    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the w into r32_float; the
-    // occlusion and its blur into rg16_float; the upsample into r8_unorm.
+    // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the kept scene's w and the
+    // occlusion's into r32_float; the occlusion and its blur into rg16_float; the upsample into r8_unorm.
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;
     gpu::GraphicsPipeline* occlusion_w_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_depth_ = nullptr;
     gpu::GraphicsPipeline* occlusion_ = nullptr;
     gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
     gpu::GraphicsPipeline* upsample_ = nullptr;

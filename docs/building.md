@@ -70,7 +70,7 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 | `SONAR_WITH_SDL3` | `ON` | The SDL3 backends: windows, displays, devices and the GPU. `OFF` builds a headless library. |
 | `SONAR_WITH_UI` | `ON` | The overlay, on RmlUi. `OFF` builds no overlay. |
 | `SONAR_BUILD_SHADERS` | `ON` with SDL3, tests or examples | The shader build and `sonar_add_shaders`. |
-| `SONAR_SHADERS_MSL`, `SONAR_SHADERS_GLSL`, `SONAR_SHADERS_ESSL` | `ON` | Shaders for Metal, GL 3.3 and GLES 3.0, made from the SPIR-V. |
+| `SONAR_SHADERS_MSL`, `SONAR_SHADERS_GLSL`, `SONAR_SHADERS_ESSL` | `ON` | Shaders for Metal, GL 3.3 and GLES 3.0, made from the SPIR-V. One that gathers texels, the ambient occlusion's depth pass, needs GL_ARB_texture_gather on GL 3.3 and GLES 3.1; without it the occlusion reads one pixel a texel. |
 | `SONAR_SHADERS_DXIL` | `AUTO` | DXIL shaders for Direct3D 12, with an installed DXC: `AUTO` where one is found, `ON` or `OFF`. |
 | `SONAR_BUILD_TOOLS` | `ON` | The host tools: the package's `Tools` component and the development tools. |
 | `SONAR_BUILD_TESTS`, `SONAR_BUILD_EXAMPLES` | `ON` at the top level | sonarlib's tests and examples. |

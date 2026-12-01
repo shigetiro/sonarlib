@@ -71,8 +71,8 @@ class RayScene {
     // A retained mesh destroyed: its buffer and bottom levels released at the next build, which leaves them out of the
     // top level, and freed once the GPU is done with them.
     void mesh_destroyed(uint32_t id);
-    // How a mesh's ranges are traced: none when they are not. Main thread.
-    RayKind traced(uint32_t id) const;
+    // How a mesh's ranges are traced, none when they are not, and its elements. Main thread.
+    RayMesh traced(uint32_t id) const;
 
     // The draws of the next build, placed at a present (place_ray_draws), and their transforms' handles.
     Vector<RayDraw>& draws() { return draws_; }

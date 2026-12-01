@@ -5,6 +5,7 @@
 #include "render/classes.hpp"
 #include "render/frame.hpp"
 #include "render/lights.hpp"
+#include "render/ray_place.hpp"
 #include "render/reflections.hpp"
 
 #include <sonar/dev/render.h>
@@ -2312,4 +2313,48 @@ TEST_CASE("a floor's plane is at its floor, not midway up its rim") {
     // Its area across its plane: the floor's 100 and the rim's 10, its pieces' largest side the floor's.
     CHECK_EQ(r.f->reflectors[0].area, 110.0f);
     CHECK_EQ(r.f->reflectors[0].side, 10.0f);
+}
+
+TEST_CASE("the draws rays see: a range of count 0 reaches its mesh's end") {
+    // As the sink draws it: the whole cube from 0, its last 24 indices from 12, and 12 from 6 as given.
+    Scene scene("classes_rays");
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    struct Want {
+        uint32_t first, count;
+    };
+    const sl_range ranges[] = {{0, 0}, {12, 0}, {6, 12}};
+    const Want want[] = {{0, 36}, {12, 24}, {6, 12}};
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    for (uint32_t i = 0; i < 3; ++i) {
+        const sl_xform xf[1] = {r.place(xid(300 + i), 10.0f * static_cast<float>(i + 1))};
+        sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.range = ranges[i];
+        r.draw_at(i, w, d);
+    }
+    r.submit();
+
+    std::vector<sl_mat34> worlds(r.f->xform_count);
+    for (uint32_t k = 0; k < r.f->xform_count; ++k)
+        worlds[k] = r.f->xforms[k].world;
+    sl_resolved_frame resolved{};
+    resolved.xform_count = r.f->xform_count;
+    resolved.xforms = worlds.data();
+    sonar::Vector<sonar::render::RayDraw> placed;
+    sonar::Vector<uint32_t> handles;
+    REQUIRE(sonar::render::place_ray_draws(
+        resolved, *r.f, nullptr, nullptr,
+        [&](uint32_t id) {
+            return id == cube.id ? sonar::render::RayMesh{sonar::render::RayKind::rigid, 36} : sonar::render::RayMesh{};
+        },
+        [](const sl_draw_desc&) { return sonar::render::RayCover::opaque; }, placed, handles));
+    REQUIRE_EQ(placed.size(), size_t{3});
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK_EQ(placed[i].draw, i);
+        CHECK_EQ(placed[i].first, want[i].first);
+        CHECK_EQ(placed[i].count, want[i].count);
+    }
+    CHECK(handles.empty());
 }

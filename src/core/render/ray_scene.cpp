@@ -285,9 +285,14 @@ RayScene::Traced* RayScene::slot(uint32_t id) {
     return id && i < meshes_.size() ? &meshes_[i] : nullptr;
 }
 
-RayKind RayScene::traced(uint32_t id) const {
+RayMesh RayScene::traced(uint32_t id) const {
     const uint32_t i = handle_index(id);
-    return id && i < meshes_.size() && meshes_[i].id == id ? meshes_[i].kind : RayKind::none;
+    if (!id || i >= meshes_.size() || meshes_[i].id != id)
+        return {};
+    const Traced& t = meshes_[i];
+    if (t.kind == RayKind::rigid)
+        return {t.kind, t.layout.index_count ? t.layout.index_count : t.layout.vertex_count};
+    return {t.kind, t.skin.index_count ? t.skin.index_count : t.skin.vertex_count};
 }
 
 bool RayScene::make_buffer(Traced& t, size_t size, RayKind kind) {

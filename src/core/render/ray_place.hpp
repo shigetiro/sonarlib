@@ -40,6 +40,11 @@ struct RayPositions {
 // with morph targets, which rays do not see yet.
 enum class RayKind : uint8_t { none, rigid, skinned };
 RayKind ray_kind(const Mesh& mesh);
+// A mesh as placement sees it: how rays see its ranges, and its elements, indices or vertices without them.
+struct RayMesh {
+    RayKind kind = RayKind::none;
+    uint32_t elements = 0;
+};
 // Whether a mesh is rigid as ray_kind finds it.
 bool ray_traceable(const Mesh& mesh);
 
@@ -84,12 +89,12 @@ struct RayDraw {
 };
 
 // The current frame's draws rays see at a present: each draw the sink drew of a traced mesh (traced(handle), its
-// RayKind) in a view of the world from the main camera (lights_view) with a mask. A rigid draw is placed by its first
+// RayMesh) in a view of the world from the main camera (lights_view) with a mask. A rigid draw is placed by its first
 // transform blended from previous as the presenter blends it, or as the resolved frame holds it when pairing is null
 // (presented_world); a skinned draw's transforms' handles are added to handles, and the skinning shader takes its
-// vertices to world space by them as the present blends them. cover(desc) gives its material's cover. A range of fewer
-// than three elements, or not a multiple of three, and a skinned draw without transforms are left out. False when out
-// of memory.
+// vertices to world space by them as the present blends them. cover(desc) gives its material's cover. A range of
+// count 0 reaches the mesh's last element, as the sink draws it. A range of fewer than three elements, or not a
+// multiple of three, and a skinned draw without transforms are left out. False when out of memory.
 template <class Traced, class Cover>
 bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
                      const Pairing* pairing, Traced&& traced, Cover&& cover, Vector<RayDraw>& out,
@@ -104,10 +109,14 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
         const uint32_t v = draw.view.id - 1;
         if (v >= current.view_count || !lights_view(current.views[v]))
             continue;
-        const RayKind kind = traced(desc.mesh.id);
+        const RayMesh mesh = traced(desc.mesh.id);
+        const RayKind kind = mesh.kind;
         if (kind == RayKind::none || (kind == RayKind::skinned && (!desc.xform_count || !desc.xforms)))
             continue;
-        if (desc.range.count < 3 || desc.range.count % 3 != 0)
+        const uint32_t first = desc.range.first;
+        const uint32_t count =
+            desc.range.count ? desc.range.count : (first < mesh.elements ? mesh.elements - first : 0u);
+        if (count < 3 || count % 3 != 0)
             continue;
         const auto cls =
             d < current.classes.size() ? uint32_t{current.classes[d].cls} : static_cast<uint32_t>(desc.cls);
@@ -144,8 +153,8 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
         }
         r->draw = d;
         r->mesh = desc.mesh.id;
-        r->first = desc.range.first;
-        r->count = desc.range.count;
+        r->first = first;
+        r->count = count;
         r->mask = mask;
     }
     return true;

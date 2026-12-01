@@ -119,12 +119,13 @@ struct CascadeFit {
 bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], uint32_t count,
                   uint32_t size, bool depth_clamp, double first, CascadeFit& out);
 
-// The first cascade's split for a view, its camera and its projection as its draws have it, and the caster it
-// fits: the nearest caster, by its center's eye depth w, whose sphere is in front of the near plane and within the
-// view's sides. The split is twice the w of the sphere's far side, rounded up to a quarter power of 2, so the first
-// cascade holds the caster and the space around it; while previous (0: none) is within two quarters of it, previous
-// stays, so the cascade's texels do not change with each step the caster takes. 0, with radius 0, where no caster
-// is in the view.
+// The first cascade's split for a view, its camera and its projection as its draws have it, and the caster it fits: the
+// nearest caster, by its center's eye depth w, whose sphere is in front of the near plane and within the view's sides,
+// one whose center is in the view (in front of the near plane, within the sides) before one whose sphere alone reaches
+// into it, as one the camera stands in or passes. The split is twice the w of the sphere's far side, rounded up to a
+// quarter power of 2, so the first cascade holds the caster and the space around it; while previous (0: none) is within
+// two quarters of it, previous stays, so the cascade's texels do not change with each step the caster takes. 0, with
+// radius 0, where no caster is in the view.
 struct FirstSplit {
     double split = 0.0;
     double radius = 0.0; // the caster's sphere's, in the world's units

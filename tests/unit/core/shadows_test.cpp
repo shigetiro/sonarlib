@@ -489,6 +489,17 @@ TEST_CASE("the first cascade") {
     sl_mat44 ortho{};
     ortho.m[0][0] = ortho.m[1][1] = ortho.m[2][2] = ortho.m[3][3] = 1.0f;
     CHECK_EQ(sonar::render::first_split(view, ortho, casters, 4, 0.0).split, 0.0);
+    // One the camera stands in and one beside it, whose spheres alone reach into the view, come after one whose
+    // center is in it, however much nearer; without such, the nearest of them, the one around the camera: twice its
+    // far side of 14, rounded up to 32.
+    const FrameCaster around[3] = {
+        {{0.0f, 0.0f, -0.5f}, 13.5f}, {{12.0f, 0.0f, -8.0f}, 9.0f}, {{0.0f, 0.0f, -20.0f}, 9.0f}};
+    first = sonar::render::first_split(view, p, around, 3, 0.0);
+    CHECK_NEAR(first.split, 64.0, 1e-9);
+    CHECK_EQ(first.radius, 9.0);
+    first = sonar::render::first_split(view, p, around, 2, 0.0);
+    CHECK_NEAR(first.split, 32.0, 1e-9);
+    CHECK_EQ(first.radius, 13.5);
 
     // Given to the fit: the first split, the others one ratio apart to the far; each slice still begins a tenth of
     // the one before it early.

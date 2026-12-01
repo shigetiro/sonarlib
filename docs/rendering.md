@@ -859,10 +859,12 @@ side or below, such as a cave, has the sky stand in for it: a light straight dow
 draw's ambient light and 0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on
 the ground they stand on.
 
-The first cascade fits the casting character nearest the camera: it ends at twice that character's far side, rounded up
-to a quarter power of 2 so that it does not change at each step, and the others grow from it to the far by one ratio. A
-shadow's edge is as soft in the world, a thirtieth of that character's size under a key light and close to half of it
-under the sky, however far the camera stands, and at least 1.5 texels of its cascade.
+The first cascade fits the casting character nearest the camera whose center is in view, so that a character the camera
+stands in or passes beside does not shrink it around the camera (only where none is centered, the nearest whose bounds
+reach into view): it ends at twice that character's far side, rounded up to a quarter power of 2 so that it does not
+change at each step, and the others grow from it to the far by one ratio. A shadow's edge is as soft in the world, a
+thirtieth of that character's size under a key light and close to half of it under the sky, however far the camera
+stands, and at least 1.5 texels of its cascade.
 
 A game that draws its own shadow, a projected one from a shadow map it renders and copies, marks that view
 `SL_VIEW_SHADOW_MAP` at its seam. While shadows are on, core hides that view's draws, so the copy holds its clear and

@@ -372,6 +372,7 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
     const double reach_y = std::sqrt(p[1][0] * p[1][0] + p[1][1] * p[1][1] + p[1][2] * p[1][2]);
     const double reach_w = std::sqrt(p[3][0] * p[3][0] + p[3][1] * p[3][1] + p[3][2] * p[3][2]);
     double nearest = INFINITY;
+    bool centered = false; // the nearest's center is in the view
     for (uint32_t i = 0; i < count; ++i) {
         const FrameCaster& c = casters[i];
         const V3 eye = apply(eye_from_world, V3{c.center[0], c.center[1], c.center[2]});
@@ -383,8 +384,12 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
         if (!(r > 0.0) || !std::isfinite(w) || !std::isfinite(r) || w + r * reach_w <= near_f ||
             std::fabs(clip[0]) - r * reach_x > w + r * reach_w || std::fabs(clip[1]) - r * reach_y > w + r * reach_w)
             continue;
-        if (w < nearest) {
+        // One whose center is in the view before one whose sphere alone reaches into it, as one the camera stands in
+        // or passes: fitted to that, the first cascade would hold the space around the camera and little else.
+        const bool center = w > near_f && std::fabs(clip[0]) <= w && std::fabs(clip[1]) <= w;
+        if (center != centered ? center : w < nearest) {
             nearest = w;
+            centered = center;
             out.radius = c.radius;
             out.split = w + r * reach_w;
         }

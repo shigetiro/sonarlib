@@ -66,10 +66,10 @@ bool valid_swap(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&textur
 }
 
 Swap swap_of(uint8_t swapped, const uint8_t (&ras)[4], const uint8_t (&texture)[4]) {
-    static constexpr uint8_t identity[4] = {0, 1, 2, 3};
+    static constexpr uint8_t own_channels[4] = {0, 1, 2, 3};
     Swap s;
-    if (!swapped ||
-        (std::memcmp(ras, identity, sizeof identity) == 0 && std::memcmp(texture, identity, sizeof identity) == 0))
+    if (!swapped || (std::memcmp(ras, own_channels, sizeof own_channels) == 0 &&
+                     std::memcmp(texture, own_channels, sizeof own_channels) == 0))
         return s;
     s.swapped = 1;
     std::memcpy(s.ras, ras, sizeof s.ras);

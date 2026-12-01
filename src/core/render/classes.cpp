@@ -3,6 +3,7 @@
 
 #include "render/lights.hpp"
 #include "render/place.hpp"
+#include "render/reflections.hpp"
 #include "render/user_files.hpp"
 
 #include <sonar/base/hash.hpp>
@@ -1288,7 +1289,15 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_CASTS_SHADOWS;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
-        if (cls == SL_DRAW_CLASS_WATER && flat && level)
+        // What reflects: flat, level water, and a flat, level, opaque floor of the world that is polished, its maker
+        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp).
+        bool polished = false;
+        if (cls == SL_DRAW_CLASS_WORLD && flat && level && material && !blended && !no_depth_write) {
+            const Texture* paint =
+                d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr;
+            polished = env_mapped(*material) || (paint && paint->paint_detail <= polished_detail);
+        }
+        if ((cls == SL_DRAW_CLASS_WATER || polished) && flat && level)
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
@@ -1340,7 +1349,8 @@ void Classes::classify(Frame& f, Resources& r) {
                                                             xf ? d.xforms[0].id - 1 : UINT32_MAX,
                                                             {shape.center[0], shape.center[1], shape.center[2]},
                                                             largest,
-                                                            shape.axis});
+                                                            shape.axis,
+                                                            cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0});
         }
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow

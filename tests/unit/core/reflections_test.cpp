@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace {
 
@@ -16,6 +17,7 @@ using sonar::render::PlacedReflector;
 using sonar::render::PlaneChooser;
 using sonar::render::ReflectPlane;
 using sonar::render::ReflectUniforms;
+using sonar::render::Texture;
 
 // A perspective projection as sl_camera has it: looking down -z, y up, depth 0 at near and w at far.
 sl_mat44 perspective(float fov_y, float aspect, float near, float far) {
@@ -71,8 +73,16 @@ void times(const sl_mat44& m, const double (&p)[4], double (&out)[4]) {
         out[r] = m.m[r][0] * p[0] + m.m[r][1] * p[1] + m.m[r][2] * p[2] + m.m[r][3] * p[3];
 }
 
-PlacedReflector level(double x, double y, double z, double largest) {
-    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest};
+PlacedReflector level(double x, double y, double z, double largest, float f0 = sonar::render::reflect_f0) {
+    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest, f0};
+}
+
+Texture texture(uint32_t width, uint32_t height, sl_texture_format format) {
+    Texture t;
+    t.width = width;
+    t.height = height;
+    t.format = format;
+    return t;
 }
 
 } // namespace
@@ -90,6 +100,18 @@ TEST_CASE("the planes") {
         CHECK_NEAR(plane.normal[1], 1.0, 1e-12);
         CHECK_NEAR(plane.d, 0.0, 1e-12);
         CHECK_NEAR(plane.size, 2.0 * 16.0 / 200.0, 1e-9);
+        CHECK_NEAR(plane.f0, sonar::render::reflect_f0, 0.0);
+    }
+
+    // A plane's f0 is its largest draw's: a polished floor with a pool's small piece in it is polished.
+    {
+        PlaneChooser chooser;
+        const PlacedReflector placed[2] = {level(10.0, 0.0, 0.0, 2.0), level(-10.0, 0.0, 0.0, 6.0, 0.04f)};
+        REQUIRE(chooser.choose(placed, 2, camera_at, plane));
+        CHECK_NEAR(plane.f0, sonar::render::polished_f0, 0.0);
+        const PlacedReflector turned[2] = {placed[1], placed[0]};
+        REQUIRE(chooser.choose(turned, 2, camera_at, plane));
+        CHECK_NEAR(plane.f0, sonar::render::polished_f0, 0.0);
     }
 
     // A plane 1.4 times the held one's size does not take over; one 1.6 times it does.
@@ -122,7 +144,7 @@ TEST_CASE("the planes") {
     // A wall, not level, faces the camera whatever way its normal was turned.
     {
         PlaneChooser chooser;
-        const PlacedReflector wall{{1.0, 0.0, 0.0}, {5.0, 0.0, 0.0}, 4.0};
+        const PlacedReflector wall{{1.0, 0.0, 0.0}, {5.0, 0.0, 0.0}, 4.0, sonar::render::reflect_f0};
         REQUIRE(chooser.choose(&wall, 1, camera_at, plane));
         CHECK_NEAR(plane.normal[0], -1.0, 1e-12);
         CHECK_NEAR(plane.d, 5.0, 1e-12);
@@ -189,6 +211,7 @@ TEST_CASE("the surface's block") {
     const sl_mat34 view = camera(at, 0.5235987755982988);
     const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
     ReflectPlane plane;
+    plane.f0 = sonar::render::reflect_f0;
     ReflectUniforms u;
     sonar::render::reflect_uniforms(&plane, view, projection, 1920, 1080, 1.0f, u);
     // The camera, the eye's origin, is 10 above the plane.
@@ -203,7 +226,62 @@ TEST_CASE("the surface's block") {
     CHECK_NEAR(u.mirror[1], 1.0 / 1080.0, 1e-9);
     CHECK_NEAR(u.mirror[2], 1.0, 0.0);
     CHECK_NEAR(u.mirror[3], 0.02, 1e-7);
+    // A polished plane's own.
+    plane.f0 = sonar::render::polished_f0;
+    sonar::render::reflect_uniforms(&plane, view, projection, 1920, 1080, 1.0f, u);
+    CHECK_NEAR(u.mirror[3], 0.04, 1e-7);
     // No plane: no share.
     sonar::render::reflect_uniforms(nullptr, view, projection, 1920, 1080, 1.0f, u);
     CHECK_NEAR(u.mirror[2], 0.0, 0.0);
+}
+
+TEST_CASE("the paint's busyness") {
+    using sonar::render::detail_unmeasured;
+    using sonar::render::paint_detail;
+    using sonar::render::polished_detail;
+
+    // One color: no detail.
+    {
+        std::vector<uint8_t> texels(16 * 16 * 4);
+        for (size_t i = 0; i < texels.size(); i += 4)
+            texels[i] = 90, texels[i + 1] = 120, texels[i + 2] = 60, texels[i + 3] = 255;
+        CHECK(paint_detail(texture(16, 16, SL_TEXTURE_RGBA8), texels.data()) == 0);
+        const uint16_t one = 0x8C47;
+        std::vector<uint16_t> packed(32 * 8, one);
+        CHECK(paint_detail(texture(32, 8, SL_TEXTURE_RGB565), packed.data()) == 0);
+    }
+    // A gradient across the width, wrapping at its edges: smooth enough to be polished.
+    {
+        std::vector<uint8_t> texels(64 * 64);
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 64; ++x)
+                texels[y * 64 + x] = static_cast<uint8_t>(x * 4);
+        const uint8_t detail = paint_detail(texture(64, 64, SL_TEXTURE_R8), texels.data());
+        CHECK(detail <= polished_detail);
+    }
+    // A checker of one texel, grass at its busiest: the most detail kept.
+    {
+        std::vector<uint8_t> texels(64 * 64);
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 64; ++x)
+                texels[y * 64 + x] = ((x ^ y) & 1) ? 255 : 0;
+        CHECK(paint_detail(texture(64, 64, SL_TEXTURE_R8), texels.data()) == 254);
+    }
+    // A cutout mostly holes, a format not read, and no texels: unmeasured.
+    {
+        std::vector<uint8_t> texels(32 * 32 * 2, 0);
+        for (uint32_t i = 0; i < 32 * 3; ++i)
+            texels[i * 2] = 200, texels[i * 2 + 1] = 255;
+        CHECK(paint_detail(texture(32, 32, SL_TEXTURE_RG8), texels.data()) == detail_unmeasured);
+        CHECK(paint_detail(texture(32, 32, SL_TEXTURE_BC7), texels.data()) == detail_unmeasured);
+        CHECK(paint_detail(texture(32, 32, SL_TEXTURE_R8), nullptr) == detail_unmeasured);
+    }
+    // A BC1 texture of one block repeated, one color: no detail.
+    {
+        uint8_t block[8] = {0x47, 0x8C, 0x47, 0x8C, 0, 0, 0, 0};
+        std::vector<uint8_t> blocks;
+        for (int i = 0; i < 16; ++i)
+            blocks.insert(blocks.end(), block, block + 8);
+        CHECK(paint_detail(texture(16, 16, SL_TEXTURE_BC1), blocks.data()) == 0);
+    }
 }

@@ -22,6 +22,7 @@ struct PlacedReflector {
     double normal[3]; // unit, as its transform turns its box's thinnest axis; either way
     double at[3];     // its box's center in the world
     double largest;   // its box's largest side, in the world's units
+    float f0;         // its Fresnel reflectance (FrameReflector::f0)
 };
 
 // Places the current frame's reflectors at a present, by their draws' first transforms as lights are placed
@@ -38,6 +39,7 @@ struct ReflectPlane {
     double size = 0.0;    // its apparent size: its draws' largest sides squared over their distance from the camera
                           // squared, summed
     double largest = 0.0; // its draws' largest side
+    float f0 = 0.0f;      // the Fresnel reflectance of its draw of the largest side, the first of equals
 };
 
 // Whether two planes are one: their normals within a hundredth of a radian, their distances from the origin within a
@@ -70,12 +72,28 @@ class PlaneChooser {
 // plane is edge on to the view.
 bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
 
-// The water's Fresnel reflectance, f0 0.02.
+// The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2).
 constexpr float reflect_f0 = 0.02f;
+constexpr float polished_f0 = 0.04f;
 
-// The block of a view: its eye from the world and its projection as its draws have it, the main target's size and the
-// strength (sl_effects_tuning::reflection_strength). A null plane, or a projection whose rows of x, y and w cannot be
-// inverted, gives the block of no mirror.
+// A texture's paint's busyness (17k.2), pso-rewritten's painted detail: its first level read on a grid of at most 64
+// cells each way, each cell the mean luminance of its covered texels (alpha at least half) in a box of at most 4 x 4
+// at its middle; then the mean difference between each covered cell and the mean of its covered neighbours, the
+// texture tiling, over the mean luminance (at least 0.05). Smooth paint, a polished floor's or a panel's, reads low;
+// grass, soil and rock high. Kept as the detail times 400, at most 254; detail_unmeasured without texels, in BC7, or
+// where under a fifth of the cells are paint, a cutout's holes.
+constexpr uint8_t detail_unmeasured = 255;
+uint8_t paint_detail(const Texture& t, const void* data);
+
+// Paint at or under this busyness is smooth enough to be polished: 0.03, pso-rewritten's glossiest.
+constexpr uint8_t polished_detail = 12;
+
+// Whether a material makes its texture coordinates from the normals: an environment map, a shine its maker gave it.
+bool env_mapped(const Material& material);
+
+// The block of a view: its eye from the world and its projection as its draws have it, the main target's size, the
+// strength (sl_effects_tuning::reflection_strength) and the plane's f0. A null plane, or a projection whose rows of x,
+// y and w cannot be inverted, gives the block of no mirror.
 void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_mat44& projection, uint32_t width,
                       uint32_t height, float strength, ReflectUniforms& out);
 

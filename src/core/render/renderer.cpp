@@ -3,6 +3,7 @@
 #include "render/gpu_sink.hpp"
 #include "render/lights.hpp"
 #include "render/null_sink.hpp"
+#include "render/reflections.hpp"
 #include "render/render.hpp"
 #include "render/valid_combiner.hpp"
 #include "runtime/window.hpp"
@@ -932,6 +933,9 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.mean_color = classes_wanted(classes_want_lights | classes_want_shadows)
                        ? texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color)
                        : 0;
+    // Its paint's busyness, from which a flat, level floor is found polished (reflections.hpp), while reflections are
+    // drawn. A texture made before they were turned on stays unmeasured.
+    t.paint_detail = classes_wanted(classes_want_reflections) ? paint_detail(t, desc.data) : detail_unmeasured;
     // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
     t.pack = 0;
     if (const uint32_t generation = texture_pack_generation();

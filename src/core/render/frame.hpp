@@ -147,6 +147,7 @@ struct FrameReflector {
     float center[3]; // its mesh's box's center, in the mesh's units
     float largest;   // its box's largest side, in the world's units
     uint8_t axis;    // its box's thinnest axis, the plane's normal in the mesh's units: 0 to 2
+    float f0;        // its Fresnel reflectance: water's, or a polished surface's (reflections.hpp)
 };
 
 } // namespace sonar::render

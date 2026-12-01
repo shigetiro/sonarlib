@@ -208,6 +208,9 @@ struct Texture {
     uint32_t mean_color = 0;
     uint8_t mean_alpha = 0;
     uint32_t glow_color = 0;
+    // Made while the scene's classes are wanted, as its means: its paint's busyness (reflections.hpp, paint_detail);
+    // detail_unmeasured otherwise.
+    uint8_t paint_detail = 255;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {

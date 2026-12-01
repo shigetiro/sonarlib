@@ -5,6 +5,7 @@
 #include "render/classes.hpp"
 #include "render/frame.hpp"
 #include "render/lights.hpp"
+#include "render/reflections.hpp"
 
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
@@ -46,6 +47,7 @@ using sonar::render::classes_want;
 using sonar::render::classes_want_goldens;
 using sonar::render::classes_want_lights;
 using sonar::render::classes_want_page;
+using sonar::render::classes_want_reflections;
 using sonar::render::classes_want_shadows;
 using sonar::render::classes_wanted;
 using sonar::render::ClassesRow;
@@ -67,7 +69,9 @@ constexpr uint32_t no_depth_write = SL_MATERIAL_NO_DEPTH_WRITE;
 
 // Wants and hidden classes are the module's, across inits: each case starts and ends with none.
 void unwant() {
-    classes_want(classes_want_page | classes_want_goldens | classes_want_lights | classes_want_shadows, false);
+    classes_want(classes_want_page | classes_want_goldens | classes_want_lights | classes_want_shadows |
+                     classes_want_reflections,
+                 false);
     classes_set_hidden(0);
 }
 
@@ -261,6 +265,51 @@ sl_material lit_material(uint32_t lit) {
     const sl_material material = sl_material_create(&desc);
     REQUIRE(material.id != 0);
     return material;
+}
+
+// An opaque, unlit combiner material whose coordinates come from the normals: an environment map.
+sl_material env_material() {
+    sl_combiner_desc c{};
+    c.stage_count = 1;
+    sl_combiner_stage& s = c.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR_ZERO;
+    s.konst_alpha = SL_KCSEL_1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            c.swap[t][ch] = ch;
+    c.texgen_count = 1;
+    c.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_NORMAL, 0, 0, 0, 0};
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_OPAQUE;
+    desc.cull = SL_CULL_NONE;
+    desc.combiner = &c;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+// A square RGBA8 texture of `side` texels each way, one gray or a checker of one texel.
+sl_texture make_paint(uint32_t side, bool checker) {
+    std::vector<uint8_t> texels(size_t{side} * side * 4);
+    for (uint32_t y = 0; y < side; ++y)
+        for (uint32_t x = 0; x < side; ++x) {
+            const uint8_t v = checker ? (((x ^ y) & 1) ? 230 : 20) : 128;
+            uint8_t* t = &texels[(size_t{y} * side + x) * 4];
+            t[0] = t[1] = t[2] = v;
+            t[3] = 255;
+        }
+    sl_texture_desc desc{};
+    desc.width = side;
+    desc.height = side;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.data = texels.data();
+    const sl_texture texture = sl_texture_create(&desc);
+    REQUIRE(texture.id != 0);
+    return texture;
 }
 
 sl_texture make_texture() {
@@ -1952,3 +2001,48 @@ TEST_CASE("hidden classes") {
 }
 
 } // namespace
+
+TEST_CASE("what reflects: level water, and a polished floor") {
+    // While reflections are drawn, a flat, level, opaque floor of the world reflects where its maker gave it a shine,
+    // an environment map, or its paint is smooth; busy paint, a wall and a texture made before reflections were
+    // wanted do not. Each floor's plane is emitted with a polished surface's f0.
+    Scene scene("classes_polished");
+    const sl_texture t_early = make_paint(8, false);
+    classes_want(classes_want_goldens | classes_want_reflections, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material shiny = env_material();
+    const sl_texture t_smooth = make_paint(8, false), t_busy = make_paint(8, true);
+    const sl_texture_binding smooth_tex[1] = {binding(t_smooth)}, busy_tex[1] = {binding(t_busy)},
+                             early_tex[1] = {binding(t_early)};
+
+    enum : uint32_t { d_smooth, d_busy, d_shiny, d_wall, d_early, d_count };
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const auto floor = [&](uint32_t index, sl_mesh mesh, sl_material material, const sl_texture_binding* tex, float x) {
+        const sl_xform xf[1] = {r.place(xid(200 + index), x)};
+        sl_draw_desc d = draw_of(mesh, material, xf, 1);
+        d.textures = tex;
+        d.texture_count = 1;
+        r.draw_at(index, w, d);
+    };
+    floor(d_smooth, flat, opaque, smooth_tex, 10.0f);
+    floor(d_busy, flat, opaque, busy_tex, 20.0f);
+    floor(d_shiny, flat, shiny, busy_tex, 30.0f);
+    floor(d_wall, upright, opaque, smooth_tex, 40.0f);
+    floor(d_early, flat, opaque, early_tex, 50.0f);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= d_count);
+    CHECK_CLASS(r.f, d_smooth, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_CLASS(r.f, d_busy, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_CLASS(r.f, d_shiny, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_CLASS(r.f, d_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_CLASS(r.f, d_early, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    REQUIRE_EQ(r.f->reflectors.size(), size_t{2});
+    CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_smooth});
+    CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shiny});
+    CHECK_EQ(r.f->reflectors[0].f0, sonar::render::polished_f0);
+    CHECK_EQ(r.f->reflectors[1].f0, sonar::render::polished_f0);
+}

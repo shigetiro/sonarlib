@@ -3,6 +3,7 @@
 
 #include "render/lights.hpp"
 #include "render/shadows.hpp"
+#include "render/texture_convert.hpp"
 
 #include <sonar/base/math.hpp>
 
@@ -52,9 +53,130 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
             continue;
         for (double& c : n)
             c /= length;
-        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest});
+        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0});
     }
     return true;
+}
+
+namespace {
+
+// A texture's texels one at a time, a BC texture's by the block that holds them, the last block kept.
+class Texels {
+  public:
+    Texels(const Texture& t, const uint8_t* bytes) : t_(t), bytes_(bytes) {}
+    void at(uint32_t x, uint32_t y, uint8_t (&c)[4]) {
+        const uint64_t i = uint64_t{y} * t_.width + x;
+        switch (t_.format) {
+        case SL_TEXTURE_RGBA8: std::memcpy(c, bytes_ + i * 4, 4); return;
+        case SL_TEXTURE_R8: c[0] = c[1] = c[2] = c[3] = bytes_[i]; return;
+        case SL_TEXTURE_RG8:
+            c[0] = c[1] = c[2] = bytes_[i * 2];
+            c[3] = bytes_[i * 2 + 1];
+            return;
+        case SL_TEXTURE_RGB565: rgb565_to_rgba8(bytes_ + i * 2, 1, 1, c); return;
+        default: break;
+        }
+        const uint64_t block = uint64_t{y / 4} * ((t_.width + 3) / 4) + x / 4;
+        if (block != cached_) {
+            const uint8_t* in = bytes_ + block * (t_.format == SL_TEXTURE_BC1 ? 8 : 16);
+            if (t_.format == SL_TEXTURE_BC1)
+                bc1_to_rgba8(in, 4, 4, block_);
+            else if (t_.format == SL_TEXTURE_BC2)
+                bc2_to_rgba8(in, 4, 4, block_);
+            else
+                bc3_to_rgba8(in, 4, 4, block_);
+            cached_ = block;
+        }
+        std::memcpy(c, block_ + ((y % 4) * 4 + x % 4) * 4, 4);
+    }
+
+  private:
+    const Texture& t_;
+    const uint8_t* bytes_;
+    uint64_t cached_ = UINT64_MAX;
+    uint8_t block_[64] = {};
+};
+
+constexpr uint32_t detail_grid = 64; // cells each way at most
+constexpr uint32_t detail_box = 4;   // texels each way a cell reads at most
+constexpr double detail_scale = 400.0;
+
+} // namespace
+
+uint8_t paint_detail(const Texture& t, const void* data) {
+    switch (t.format) {
+    case SL_TEXTURE_RGBA8:
+    case SL_TEXTURE_R8:
+    case SL_TEXTURE_RG8:
+    case SL_TEXTURE_RGB565:
+    case SL_TEXTURE_BC1:
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3: break;
+    default: return detail_unmeasured;
+    }
+    if (!data || t.width == 0 || t.height == 0)
+        return detail_unmeasured;
+    Texels texels(t, static_cast<const uint8_t*>(data));
+    const uint32_t gw = std::min(detail_grid, t.width), gh = std::min(detail_grid, t.height);
+    float luminance[detail_grid * detail_grid];
+    bool paint[detail_grid * detail_grid];
+    uint32_t painted = 0;
+    for (uint32_t cy = 0; cy < gh; ++cy) {
+        const uint32_t y0 = static_cast<uint32_t>(uint64_t{cy} * t.height / gh);
+        const uint32_t y1 = static_cast<uint32_t>(uint64_t{cy + 1} * t.height / gh);
+        const uint32_t bh = std::min(detail_box, y1 - y0), by = y0 + (y1 - y0 - bh) / 2;
+        for (uint32_t cx = 0; cx < gw; ++cx) {
+            const uint32_t x0 = static_cast<uint32_t>(uint64_t{cx} * t.width / gw);
+            const uint32_t x1 = static_cast<uint32_t>(uint64_t{cx + 1} * t.width / gw);
+            const uint32_t bw = std::min(detail_box, x1 - x0), bx = x0 + (x1 - x0 - bw) / 2;
+            double sum = 0.0;
+            uint32_t covered = 0;
+            for (uint32_t y = by; y < by + bh; ++y)
+                for (uint32_t x = bx; x < bx + bw; ++x) {
+                    uint8_t c[4];
+                    texels.at(x, y, c);
+                    if (c[3] < 128)
+                        continue;
+                    sum += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255.0;
+                    ++covered;
+                }
+            const uint32_t cell = cy * gw + cx;
+            paint[cell] = covered * 2 >= bw * bh;
+            luminance[cell] = paint[cell] ? static_cast<float>(sum / covered) : 0.0f;
+            painted += paint[cell] ? 1u : 0u;
+        }
+    }
+    if (painted == 0 || painted * 5 < gw * gh)
+        return detail_unmeasured;
+    double difference = 0.0, total = 0.0;
+    for (uint32_t cy = 0; cy < gh; ++cy)
+        for (uint32_t cx = 0; cx < gw; ++cx) {
+            const uint32_t cell = cy * gw + cx;
+            if (!paint[cell])
+                continue;
+            const uint32_t around[4] = {cy * gw + (cx + 1) % gw, cy * gw + (cx + gw - 1) % gw,
+                                        ((cy + 1) % gh) * gw + cx, ((cy + gh - 1) % gh) * gw + cx};
+            double near = 0.0;
+            uint32_t n = 0;
+            for (const uint32_t a : around)
+                if (paint[a] && a != cell)
+                    near += luminance[a], ++n;
+            total += luminance[cell];
+            if (n)
+                difference += std::fabs(luminance[cell] - near / n);
+        }
+    const double detail = difference / painted / std::max(total / painted, 0.05);
+    return static_cast<uint8_t>(std::clamp(std::round(detail * detail_scale), 0.0, 254.0));
+}
+
+bool env_mapped(const Material& material) {
+    if (!material.has_combiner)
+        return false;
+    const sl_combiner_desc& c = material.combiner;
+    for (uint32_t k = 0; k < c.texgen_count && k < SL_COMBINER_MAX_TEXGENS; ++k)
+        if (c.texgens[k].source == SL_TEXGEN_FROM_NORMAL)
+            return true;
+    return false;
 }
 
 bool same_plane(const ReflectPlane& a, const ReflectPlane& b) {
@@ -76,13 +198,15 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
                 c = -c;
         plane.d = -dot3(plane.normal, p.at);
         plane.largest = p.largest;
+        plane.f0 = p.f0;
         const double distance2 = std::max(dot3(toward, toward), 1e-12);
         plane.size = p.largest * p.largest / distance2;
         bool merged = false;
         for (ReflectPlane& q : planes_) {
             if (same_plane(q, plane)) {
                 q.size += plane.size;
-                q.largest = std::max(q.largest, plane.largest);
+                if (plane.largest > q.largest)
+                    q.largest = plane.largest, q.f0 = plane.f0;
                 merged = true;
                 break;
             }
@@ -203,7 +327,7 @@ void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_
     out.mirror[0] = 1.0f / static_cast<float>(width);
     out.mirror[1] = 1.0f / static_cast<float>(height);
     out.mirror[2] = strength;
-    out.mirror[3] = reflect_f0;
+    out.mirror[3] = plane->f0;
 }
 
 } // namespace sonar::render

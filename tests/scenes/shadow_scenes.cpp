@@ -4,7 +4,8 @@
 // off, the floor and the boxes are lit by the key light and the ambient alone; at each level the boxes and the quad
 // cast onto the floor away from the key light, the quad's shadow open where its texture is clear, the boxes' sides
 // away from the light dark as they are off, and the shadows' edges sharper from low to high. The mat, prelit, casts
-// nothing and keeps half its colors where the tall box's shadow crosses it; the quad and the rest of the mat keep
+// nothing and, where the tall box's shadow crosses it, loses the key light's share of the lit floor's light, keeping
+// about a quarter of its colors as the floor in shadow keeps about a third; the quad and the rest of the mat keep
 // theirs.
 #include "scene.hpp"
 

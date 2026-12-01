@@ -68,7 +68,10 @@ class Texels {
         const uint64_t i = uint64_t{y} * t_.width + x;
         switch (t_.format) {
         case SL_TEXTURE_RGBA8: std::memcpy(c, bytes_ + i * 4, 4); return;
-        case SL_TEXTURE_R8: c[0] = c[1] = c[2] = c[3] = bytes_[i]; return;
+        case SL_TEXTURE_R8: // its alpha is its value, which says nothing of where it is painted: covered throughout
+            c[0] = c[1] = c[2] = bytes_[i];
+            c[3] = 255;
+            return;
         case SL_TEXTURE_RG8:
             c[0] = c[1] = c[2] = bytes_[i * 2];
             c[3] = bytes_[i * 2 + 1];

@@ -478,3 +478,22 @@ TEST_CASE("the paint's roughness") {
     CHECK(roughness_step(0) == 1);
     CHECK(roughness_step(polished_detail) == 3);
 }
+
+TEST_CASE("the levels a reflection makes") {
+    using sonar::render::reflect_levels_made;
+    using sonar::render::reflect_rough_steps;
+    using sonar::render::reflect_roughness;
+
+    // The mirror of a 1280x960 window, 640x480, of a full chain of 10: the roughest reads at 3.6, levels 3 and 4.
+    CHECK(reflect_levels_made(10) == 5);
+    CHECK(reflect_levels_made(1) == 1);
+    CHECK(reflect_levels_made(2) == 2);
+    // Every level the roughest reads, the one under its level and the one over, is made, or the whole chain.
+    const float last = reflect_roughness[reflect_rough_steps - 1];
+    for (uint32_t levels = 1; levels <= 16; ++levels) {
+        const uint32_t made = reflect_levels_made(levels);
+        CHECK(made >= 1);
+        CHECK(made <= levels);
+        CHECK((made == levels || static_cast<float>(made - 1) > last * last * static_cast<float>(levels)));
+    }
+}

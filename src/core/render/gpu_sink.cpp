@@ -3612,8 +3612,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
         uint32_t width = 0, height = 0;
-        // Its levels: a full chain, made after its pass, that a rough surface reads blurred (ReflectUniforms::trace);
-        // 1 where the device cannot make them.
+        // Its levels: a full chain's count, which a rough surface reads it blurred by (ReflectUniforms::trace), of
+        // which those it reads are made after its pass (reflect_levels_made); 1 where the device cannot make them.
         uint32_t levels = 1;
         gpu::Format format = gpu::Format::invalid; // the main target's when made
         Vector<PlacedReflector> placed;            // the present's reflectors
@@ -3634,8 +3634,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth = nullptr;
         gpu::Texture* result = nullptr; // rgba16_float: the color met times its share, then the share
         uint32_t width = 0, height = 0;
-        // The result's levels, as the mirror's: a full chain made after the march, which a rough surface reads it
-        // blurred by; 1 where the device cannot make them.
+        // The result's levels, as the mirror's: a full chain's count, which a rough surface reads it blurred by, of
+        // which those it reads are made after the march; 1 where the device cannot make them.
         uint32_t levels = 1;
         bool marched = false; // the present's march drew result
         bool logged = false;
@@ -5489,9 +5489,10 @@ bool GpuSink::mirror_targets() {
     desc.width = width;
     desc.height = height;
     desc.depth_or_layers = 1;
-    // A full chain of levels where the device makes them from the first by its blits, as pso-rewritten's mirror.
+    // A full chain of levels, as pso-rewritten's mirror, which the device makes from the first by its blits: those of
+    // it a rough surface reads.
     const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
-    desc.mip_levels = levels;
+    desc.mip_levels = reflect_levels_made(levels);
     desc.debug_name = "mirror";
     mirror_.color = device_->create_texture(desc);
     desc.mip_levels = 1;
@@ -5543,9 +5544,9 @@ bool GpuSink::surface_targets() {
     };
     surfaces_.eye = make(surface_eye_format, "surface eye");
     surfaces_.face = make(surface_face_format, "surface face");
-    // The result with a full chain of levels, as the mirror's.
+    // The result with the levels of a full chain a rough surface reads, as the mirror's.
     const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
-    desc.mip_levels = levels;
+    desc.mip_levels = reflect_levels_made(levels);
     surfaces_.result = make(gpu::Format::rgba16_float, "march");
     desc.mip_levels = 1;
     desc.usage = gpu::texture_depth_target;

@@ -81,8 +81,8 @@ change is listed with what callers have to do.
   mirror's plane does so ([Reflections](docs/rendering.md#reflections)). `sl_render_stats` gains
   `reflect_screen_presents`. A glossy surface's roughness comes from its paint's busyness (0.3 to 0.6, 0.3 with a
   shine): polish and wet, not mirrors. Fresnel's share at that roughness times its gloss (1 less the roughness), and
-  what it reflects read blurred from its levels, the mirror's or the march's; water and a draw a rule file marks
-  reflective stay sharp.
+  what it reflects read blurred from its levels, the mirror's or the march's, only those the roughest reads made; water
+  and a draw a rule file marks reflective stay sharp.
 
 - With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core sets
   `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as on

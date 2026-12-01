@@ -229,6 +229,14 @@ constexpr float polished_f0 = 0.04f;
 // the screen.
 constexpr uint8_t reflect_rough_steps = 4;
 constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.3f, 0.45f, 0.6f};
+// Of a full chain of `levels`, which a rough surface reads the mirror or the march's result by
+// (ReflectUniforms::trace), the ones made: those the roughest step reads, under its roughness squared times the
+// chain's, and the one over that it blends in. The rest, which nothing reads, are neither made nor kept.
+constexpr uint32_t reflect_levels_made(uint32_t levels) {
+    constexpr float last = reflect_roughness[reflect_rough_steps - 1];
+    const uint32_t read = static_cast<uint32_t>(last * last * static_cast<float>(levels)) + 2;
+    return read < levels ? read : levels;
+}
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];

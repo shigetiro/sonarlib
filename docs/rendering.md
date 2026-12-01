@@ -905,8 +905,9 @@ analytic environment term): water's (f0 0.02) where it is blended, a dielectric'
 `sl_effects_tuning.reflection_strength`. Seen from above, a floor shows its own paint with a faint reflection; at a low
 angle the reflection grows, and a rougher floor's grows less. Water and a draw a rule file marks are sharp, true
 mirrors. A glossy surface takes its gloss, 1 less its roughness, of that share, polish over paint rather than glass,
-and reads what it reflects blurred, at its roughness squared times the levels of what it reads, the mirror's or the
-march's. A glossy wall seen face on shows its own paint with a faint, blurred trace of the room; seen along it, more.
+and reads what it reflects blurred, at its roughness squared times the levels of a full chain of what it reads, the
+mirror's or the march's; only the levels the roughest reads are made. A glossy wall seen face on shows its own paint
+with a faint, blurred trace of the room; seen along it, more.
 
 Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
 shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2141,6 +2142,109 @@ TEST_CASE("window: interpolation off waits for each frame") {
     CHECK(timed_present(window) >= 50'000'000ull);
     sl_ui_shutdown();
 #endif
+    sl_window_destroy(window);
+    sl_shutdown();
+}
+
+namespace {
+
+// The game of "the presentation delay": each tick's frame comes at least 5 ms into its tick, as a game's that runs its
+// tick before it submits, until it is told to stop.
+struct LateGame {
+    std::atomic<bool> stop{false};
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> failed{false}; // a frame was not begun or submitted, on the game thread
+};
+
+bool late_frame_tick(void* user, uint32_t) {
+    auto& game = *static_cast<LateGame*>(user);
+    if (game.stop.load()) {
+        game.stopped.store(true);
+        return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    sl_frame* frame = sl_frame_begin();
+    if (!frame || sl_frame_submit(frame) != SL_OK)
+        game.failed.store(true);
+    return true;
+}
+
+// The window's presents over `ms` of host time, as a port's main loop off the tick thread: the presents held, and
+// in *lagged those whose alpha was not the clock's (a tick begun between two reads of the clock's counts as neither).
+uint64_t held_presents(sl_window window, uint64_t ms, uint32_t* lagged, uint32_t* presents) {
+    sl_render_stats before{};
+    before.struct_size = sizeof before;
+    REQUIRE_EQ(sl_render_get_stats(&before), SL_OK);
+    *lagged = *presents = 0;
+    const uint64_t deadline = sl_time_now_ns() + ms * 1'000'000ull;
+    while (sl_time_now_ns() < deadline) {
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        const uint64_t ns = sl_window_frame_begin(window);
+        const float clock = sl_clock_alpha(ns);
+        const float a = sl_window_alpha(window, ns);
+        if (clock == sl_clock_alpha(ns) && a != clock)
+            ++*lagged;
+        ++*presents;
+        (void)sl_render_present(a);
+        CHECK_EQ(sl_window_present(window, a), SL_OK);
+    }
+    sl_render_stats after{};
+    after.struct_size = sizeof after;
+    REQUIRE_EQ(sl_render_get_stats(&after), SL_OK);
+    return after.presents_held - before.presents_held;
+}
+
+} // namespace
+
+TEST_CASE("window: the presentation delay") {
+    start();
+    sl_window_desc desc{};
+    desc.width = 320;
+    desc.pacing = SL_WINDOW_PACING_LIMITER;
+    desc.frame_limit = {240, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting delay = sl_settings_find("sonar.video.present_delay");
+    REQUIRE(delay.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(delay, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Presentation delay"), 0);
+    CHECK_EQ(sl_settings_get_bool(delay), 1);
+    CHECK_EQ(sl_settings_get_cost(delay, 0), SL_SETTING_COST_UNKNOWN);
+
+    // A game thread at 30 Hz whose frames come at least 5 ms, 0.15 of a tick, into their ticks.
+    REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    LateGame game_state;
+    GameThread game(sl_rate{30, 1}, late_frame_tick, &game_state);
+    REQUIRE(game.started());
+
+    // On: after a few ticks to measure, the window shows the game late, and its presents find their frames. At 240
+    // Hz a present falls in each frame's first 5 ms, which held each of them before.
+    uint32_t lagged = 0, presents = 0;
+    (void)held_presents(window, 150, &lagged, &presents);
+    const uint64_t held_on = held_presents(window, 700, &lagged, &presents);
+    CHECK(presents > 0u);
+    CHECK(lagged > presents / 2);
+
+    // Off, from the presented frame that applies it: the clock's alpha, and a present held in each tick.
+    REQUIRE_EQ(sl_settings_set_bool(delay, 0), SL_OK);
+    present_frame(window);
+    const uint64_t held_off = held_presents(window, 700, &lagged, &presents);
+    CHECK_EQ(lagged, 0u);
+    CHECK(held_off >= 10u);
+    CHECK(held_on < held_off);
+
+    // The game stops ticking before the library shuts down; the window presents meanwhile, so no wait is long.
+    game_state.stop.store(true);
+    const uint64_t deadline = sl_time_now_ns() + 2'000'000'000ull;
+    while (!game_state.stopped.load() && sl_time_now_ns() < deadline)
+        present_frame(window);
+    CHECK(game_state.stopped.load());
+    CHECK(!game_state.failed.load());
     sl_window_destroy(window);
     sl_shutdown();
 }

@@ -199,6 +199,13 @@ class Runtime {
     // A frame presented at host_ns, on the runtime's clock, for alpha: host_ns with a host clock, host_ns less
     // the schedule's offset in a paced run, now() in an unpaced one, and host_ns when stopped. Any thread.
     uint64_t frame_time(uint64_t host_ns) const;
+    // A present at present_ns shown `delay` of a tick late (TickClock::shown); alpha 1 and no tick while stopped. Any
+    // thread.
+    TickClock::Shown shown(uint64_t present_ns, double delay) const;
+    // How far into the current tick host_ns is, on the runtime's clock (frame_time, alpha): false, with nothing set,
+    // while stopped, paused, before the first tick or in a retrace callback. For the presentation delay, at each
+    // frame's submit. Any thread.
+    bool tick_fraction(uint64_t host_ns, double* out) const;
 
   private:
     using Lock = std::unique_lock<std::mutex>;
@@ -273,6 +280,9 @@ uint64_t runtime_frame_time(uint64_t host_ns);
 uint64_t runtime_next_partition_deadline();
 // True on the library's runtime's tick thread (Runtime::is_tick_thread).
 bool runtime_is_tick_thread();
+// The library's runtime's Runtime::shown and Runtime::tick_fraction, for the window's presentation delay.
+TickClock::Shown runtime_shown(uint64_t present_ns, double delay);
+bool runtime_tick_fraction(uint64_t host_ns, double* out);
 // sl_init_desc.app_name as sl_init was given it, cut to 63 bytes, or "sonarlib" for none; "" before sl_init. Main
 // thread, between sl_init and sl_shutdown.
 const char* runtime_app_name();

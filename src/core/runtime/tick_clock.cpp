@@ -127,6 +127,17 @@ double TickClock::alpha(uint64_t present_ns) const noexcept {
     return static_cast<double>(t - start) / static_cast<double>(end - start);
 }
 
+TickClock::Shown TickClock::shown(uint64_t present_ns, double delay) const noexcept {
+    const double a = alpha(present_ns);
+    if (next_ == 0)
+        return {a, UINT64_MAX};
+    if (a >= delay)
+        return {a - delay, cur_.sim_ns};
+    if (next_ == 1)
+        return {0.0, cur_.sim_ns};
+    return {1.0 + a - delay, prev_.sim_ns};
+}
+
 void TickClock::pause(uint64_t now) noexcept {
     if (paused_)
         return;

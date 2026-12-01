@@ -222,6 +222,8 @@ class WindowSystem {
     float alpha(sl_window window, uint64_t present_ns) const;
     // False while the window is bound with sonar.video.interpolation off, from the frame_begin that applied it.
     bool interpolates(sl_window window) const { return window.id != bound_.id || interpolate_; }
+    // False while the window is bound with sonar.video.present_delay off, from the frame_begin that applied it.
+    bool delays(sl_window window) const { return window.id != bound_.id || present_delay_; }
     // Nonzero while the overlay is shown, through the event route.
     static bool overlay_visible();
     sl_result present(sl_window window, float alpha);
@@ -290,6 +292,9 @@ class WindowSystem {
         sl_rate refresh = {0, 0};
         sl_display_vrr vrr = SL_DISPLAY_VRR_UNKNOWN;
         bool close_requested = false;
+        // The presentation delay, in ticks (PresentDelay), and the image's time it was eased at; 0 while none.
+        double delay = 0.0;
+        uint64_t delay_at = 0;
     };
 
     // What a keyboard or a gamepad holds: keys and buttons down, and the first six axes' values.
@@ -354,6 +359,8 @@ class WindowSystem {
     // Interpolation off (wait): waits for a frame newer than the last one resolved, or a tick's end without one.
     // Either way, spends the ticks without a frame so far.
     void wait_for_frame(bool wait);
+    // Eases the window's presentation delay toward the latest frames' times, for the image at present_ns.
+    void ease_delay(Window& w, sl_window window, uint64_t present_ns);
     // Hides the pointer over the fullscreen bound window while the route wants nothing; shows it otherwise.
     void update_pointer();
 
@@ -371,6 +378,7 @@ class WindowSystem {
     bool pointer_hidden_ = false;
 
     bool interpolate_ = true;                         // sonar.video.interpolation, for the bound window
+    bool present_delay_ = true;                       // sonar.video.present_delay, for the bound window
     bool widescreen_ = true;                          // sonar.video.widescreen
     uint32_t render_scale_ = 0;                       // sonar.video.render_scale
     bool dynamic_resolution_ = false;                 // sonar.video.dynamic_resolution

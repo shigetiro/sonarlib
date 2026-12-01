@@ -257,6 +257,46 @@ TEST_CASE("alpha runs from 0 at a tick's start to 1 at its end") {
     }
 }
 
+TEST_CASE("shown less a delay is in the current tick, or in the previous one a tick on") {
+    ManualTime time(0);
+    TickClock clock(fixed(ntsc), 0);
+    // No tick yet: 1 and no tick, delayed or not.
+    CHECK_EQ(clock.shown(0, 0.25).alpha, 1.0);
+    CHECK_EQ(clock.shown(0, 0.25).sim_ns, UINT64_MAX);
+    TickClock::Tick tick;
+    time.set(clock.next_deadline());
+    REQUIRE(clock.begin_tick(time.now(), &tick));
+    // The first tick has no tick before it: never below 0.
+    CHECK_EQ(clock.shown(tick.wall_ns, 0.25).alpha, 0.0);
+    CHECK_EQ(clock.shown(tick.wall_ns, 0.25).sim_ns, tick.sim_ns);
+    for (uint64_t k = 1; k < 4; ++k) {
+        const uint64_t before = tick.sim_ns;
+        time.set(clock.next_deadline());
+        REQUIRE(clock.begin_tick(time.now(), &tick));
+        const uint64_t begin = tick.wall_ns;
+        const uint64_t end = clock.next_deadline();
+        for (uint64_t t = begin; t <= end; t += (end - begin) / 16) {
+            const double a = clock.alpha(t);
+            // No delay: the clock's alpha, in the current tick.
+            CHECK_EQ(clock.shown(t, 0.0).alpha, a);
+            CHECK_EQ(clock.shown(t, 0.0).sim_ns, tick.sim_ns);
+            const TickClock::Shown shown = clock.shown(t, 0.25);
+            if (a >= 0.25) {
+                CHECK_EQ(shown.alpha, a - 0.25);
+                CHECK_EQ(shown.sim_ns, tick.sim_ns);
+            } else {
+                CHECK_EQ(shown.alpha, 1.0 + a - 0.25);
+                CHECK_EQ(shown.sim_ns, before);
+            }
+        }
+        // At the tick's start, three quarters of the way through the tick before; a quarter in, the current tick's
+        // start.
+        CHECK_EQ(clock.shown(begin, 0.25).alpha, 0.75);
+        CHECK_EQ(clock.shown(begin, 0.25).sim_ns, before);
+        CHECK_EQ(clock.shown(begin + (end - begin) / 4 + 1, 0.25).sim_ns, tick.sim_ns);
+    }
+}
+
 TEST_CASE("variable mode reports real elapsed time, clamped") {
     TickClock::Desc desc;
     desc.rate = sixty;

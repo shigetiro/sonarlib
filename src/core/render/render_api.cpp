@@ -192,6 +192,11 @@ void render_tick_boundary(uint64_t sim_ns, bool latch) {
         r->tick(sim_ns, latch);
 }
 
+void render_show_tick(uint64_t sim_ns) {
+    if (Use r; r)
+        r->show_tick(sim_ns);
+}
+
 bool render_presented(render::Presented& out) {
     Use r;
     return r && r->presented(out);

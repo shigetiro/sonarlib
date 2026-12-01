@@ -561,4 +561,19 @@ uint64_t Runtime::frame_time(uint64_t host_ns) const {
     return paced_ ? host_ns - offset_ : clock_.now();
 }
 
+TickClock::Shown Runtime::shown(uint64_t present_ns, double delay) const {
+    std::lock_guard lock(mutex_);
+    return running() ? tick_clock_.shown(present_ns, delay) : TickClock::Shown{};
+}
+
+bool Runtime::tick_fraction(uint64_t host_ns, double* out) const {
+    if (t_inside == Inside::retrace_callback) // a frame submitted from one, under the lock
+        return false;
+    std::lock_guard lock(mutex_);
+    if (!running() || tick_clock_.paused() || tick_clock_.tick_count() == 0)
+        return false;
+    *out = tick_clock_.alpha(!clock_.is_virtual ? host_ns : paced_ ? host_ns - offset_ : clock_.now());
+    return true;
+}
+
 } // namespace sonar

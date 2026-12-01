@@ -205,13 +205,39 @@ For each image the presenter, on the main thread:
 
 1. waits in `sl_window_frame_begin` as the window's pacing requires, which also applies settings that change per
    image, and returns the image's time on the runtime's clock;
-2. takes alpha for that time with `sl_window_alpha`, which is `sl_clock_alpha` while the window interpolates;
+2. takes alpha for that time with `sl_window_alpha`, which is `sl_clock_alpha` while the window interpolates, less
+   the presentation delay when there is one (below);
 3. blends and draws with `sl_render_present`, and shows the result with `sl_window_present`.
 
 `sl_clock_alpha` never extrapolates: it runs from 0 at the previous tick's state to 1 at the current tick's, reached
 at the next tick's deadline, and holds still while paused. Interpolation therefore adds up to one tick of latency,
-half a tick on average. One tick is about 17 ms at 60 Hz and 33 ms at 30 Hz, so a port weighs smoothness against
-response for its own game.
+half a tick on average. The presentation delay adds up to a quarter of a tick more, and is usually much less. One tick
+is about 17 ms at 60 Hz and 33 ms at 30 Hz, so a port weighs smoothness against response for its own game.
+
+### Presentation delay
+
+A tick's frame is submitted some time after the tick begins, once the game has run the tick. A present in that time
+finds no frame for the current tick, so it holds the latest frame at alpha 1, and the next present after the submit
+blends again: the picture stops for a present, then jumps. The presenter drifts slowly against the ticks, so these
+holds come in stretches of many ticks, each a small stutter.
+
+With `sonar.video.present_delay` on (the default), a window that interpolates shows the game a delay D late:
+
+- D follows how far into its tick each frame was submitted, as a fraction of a tick: the longest of the last 32 ticks,
+  at most a quarter of a tick, and 0 with none measured;
+- `sl_window_frame_begin` eases D toward that, up by at most an eighth of the time between two images and down by a
+  thirty-second, so the shown time never runs backward and never jumps;
+- `sl_window_alpha` takes alpha for the image's time less D. When that falls in the previous tick, the alpha is in that
+  tick, and `sl_render_present` blends that tick's pair: the latest two frames while the current tick's frame is not
+  in, and the pair the last present showed once it is.
+
+Each image then shows only states the game computed, blended as before. A tick whose frame comes later than D still
+holds. `sl_render_stats.presents_held` counts the presents that held, with the delay on or off.
+
+There is no delay on the tick thread (a game-thread port presents after its tick's frame), with interpolation off, and
+in an unpaced virtual run, where virtual time stands still while a tick runs so D stays 0. Goldens and replays
+therefore present as without it. While paused D holds still, as alpha does. Off, `sl_window_alpha` is
+`sl_clock_alpha`, and presents hold as before.
 
 ### Pacing modes
 
@@ -287,7 +313,8 @@ A frame belongs to the tick in progress when it is submitted, not when it was be
 before waiting for the retrace submits it in the next tick, and it blends as that tick's. While each tick submits one
 frame, the two latest frames are the previous tick's and the current one's. Once a tick begins with no new frame, as
 during a load or a stall, the presenter holds the latest frame at alpha 1 until the next arrives, rather than replay
-the last step on every tick of the wait.
+the last step on every tick of the wait. A window presenting late ([Presentation delay](#presentation-delay)) holds
+only when the tick its alpha is in has no frame yet.
 
 ### Identity
 

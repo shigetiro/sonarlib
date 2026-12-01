@@ -435,6 +435,10 @@ uint64_t runtime_next_partition_deadline() { return state().runtime.next_partiti
 
 bool runtime_is_tick_thread() { return state().runtime.is_tick_thread(); }
 
+TickClock::Shown runtime_shown(uint64_t present_ns, double delay) { return state().runtime.shown(present_ns, delay); }
+
+bool runtime_tick_fraction(uint64_t host_ns, double* out) { return state().runtime.tick_fraction(host_ns, out); }
+
 } // namespace sonar
 
 using namespace sonar;

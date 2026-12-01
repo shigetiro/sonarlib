@@ -301,6 +301,9 @@ class Renderer {
     // use until the next latch, so when a released resource goes, and which handle the next create gets, never
     // depends on when presents ran. Any thread; with latch, while the game records nothing.
     void tick(uint64_t sim_ns, bool latch);
+    // The tick, by its simulation time, the next present's alpha is in, when that is not the latest tick begun (a
+    // window presenting late); UINT64_MAX: the latest. Any thread.
+    void show_tick(uint64_t sim_ns) { shown_tick_ns_.store(sim_ns, std::memory_order_release); }
     uint64_t frame_hash() const { return last_hash_.load(std::memory_order_relaxed); }
     void stats(sl_render_stats& out) const;
     // For tests: the preparation's memo's lock, which a test holds to have frames prepared as by a preparation that
@@ -546,6 +549,8 @@ class Renderer {
 
     // Any thread.
     std::atomic<uint64_t> tick_sim_ns_{UINT64_MAX};
+    std::atomic<uint64_t> shown_tick_ns_{UINT64_MAX}; // show_tick's, for the next present alone
+    std::atomic<uint64_t> presents_held_{0};
     std::atomic<uint64_t> submit_sim_ns_{UINT64_MAX}; // the latest frame's tick
     std::atomic<uint64_t> last_hash_{0};
     std::atomic<uint64_t> submitted_{0};
@@ -624,6 +629,9 @@ void render_settle_texture_packs();
 // The runtime's tick boundary: stamps the frames submitted from now on with the tick's simulation time, which the
 // history-gap snap compares, and in deterministic mode latches the frames in use (Renderer::tick). Any thread.
 void render_tick_boundary(uint64_t sim_ns, bool latch = false);
+// A window presenting late (sl_window_alpha with sonar.video.present_delay): the tick, by its simulation time, the
+// next sl_render_present's alpha is in (Renderer::show_tick). Nothing while stopped. Any thread.
+void render_show_tick(uint64_t sim_ns);
 // What the latest sl_render_present showed (render::Presented); false before the first and while stopped. Main
 // thread.
 bool render_presented(render::Presented& out);

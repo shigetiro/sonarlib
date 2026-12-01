@@ -332,8 +332,12 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing,
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /** The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
     (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the
-    sl_window_frame_begin that applied the change. 1 for a stale window and while the window system is stopped. Main
-    thread. */
+    sl_window_frame_begin that applied the change. With sonar.video.present_delay on (the default), a presenter that
+    is not the tick thread shows the game a little late: the alpha of present_ns less the delay, up to a quarter of a
+    tick, which follows how far into their ticks the latest frames were submitted and which sl_window_frame_begin
+    eases. When that falls in the tick before the current one, the alpha is in that tick and the next sl_render_present
+    blends its pair. With no delay, as on the tick thread, in an unpaced virtual run or with the setting off, it is
+    sl_clock_alpha's. 1 for a stale window and while the window system is stopped. Main thread. */
 SL_API float sl_window_alpha(sl_window window, uint64_t present_ns);
 /** Presents the frame and records it with its alpha. The bound window, presenting first after sl_render_present,
     also draws that present (Following, The present's passes). SL_ERROR_INVALID_ARGUMENT for a stale window,

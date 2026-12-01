@@ -3115,6 +3115,68 @@ TEST_CASE("a tick that submits no frame holds the latest one at alpha 1") {
     CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
 }
 
+TEST_CASE("a present shown late blends the pair of the tick its alpha is in, and holds no longer") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t id = SL_ID(43, 0);
+    const Mat34 at[5] = {place(0, 0, 0), place(1, 0, 0), place(2, 0, 0), place(3, 0, 0), place(4, 0, 0)};
+    sl_resolved_frame r;
+    sonar::render_tick_boundary(0);
+    submit_frame(mesh, material, &id, &at[0], 1);
+    sonar::render_tick_boundary(33'000'000);
+    submit_frame(mesh, material, &id, &at[1], 1);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
+    CHECK_EQ(stats().presents_held, 0u);
+
+    // The next tick has begun and its frame is not in yet. Unnamed, as with the delay off, the present holds.
+    sonar::render_tick_boundary(66'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.1f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 1.0f);
+    CHECK(same(r.xforms[0], at[1]));
+    CHECK_EQ(stats().presents_held, 1u);
+    // Shown late, its alpha is in the tick before, whose pair is the latest: blended, not held.
+    sonar::render_show_tick(33'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.85f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 0.85f);
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.85, 1e-6);
+    CHECK_EQ(stats().presents_held, 1u);
+
+    // The frame comes. A present still in the tick before keeps the pair it showed; one in the new tick moves on.
+    submit_frame(mesh, material, &id, &at[2], 1);
+    sonar::render_show_tick(33'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.95f, &r), SL_OK);
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.95, 1e-6);
+    sonar::render_show_tick(66'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.05f, &r), SL_OK);
+    CHECK_NEAR(r.xforms[0].m[0][3], 1.05, 1e-6);
+    // The name is for one present: the next, unnamed, is today's.
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_NEAR(r.xforms[0].m[0][3], 1.5, 1e-6);
+    CHECK_EQ(stats().presents_held, 1u);
+
+    // Two frames came with no present between: the pair shown last is not the named tick's, so the latest pair shows
+    // its older frame, the named tick's.
+    sonar::render_tick_boundary(99'000'000);
+    submit_frame(mesh, material, &id, &at[3], 1);
+    sonar::render_tick_boundary(132'000'000);
+    submit_frame(mesh, material, &id, &at[4], 1);
+    sonar::render_show_tick(99'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.9f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 0.0f);
+    CHECK(same(r.xforms[0], at[3]));
+
+    // A named tick whose frame is not in holds, as unnamed.
+    sonar::render_tick_boundary(165'000'000);
+    sonar::render_show_tick(165'000'000);
+    REQUIRE_EQ(sl_render_present_resolved(0.3f, &r), SL_OK);
+    CHECK_EQ(r.alpha, 1.0f);
+    CHECK(same(r.xforms[0], at[4]));
+    CHECK_EQ(stats().presents_held, 2u);
+}
+
 TEST_CASE("a frame begun in one tick and submitted in the next is that tick's, and blends") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

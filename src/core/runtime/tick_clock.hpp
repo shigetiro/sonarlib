@@ -109,6 +109,16 @@ class TickClock {
     // never extrapolates past 1, rises monotonically with present_ns within a tick, and holds still while
     // paused. 1 before the first tick. Owner thread.
     double alpha(uint64_t present_ns) const noexcept;
+    // A present shown `delay` of a tick late (0 to 1, sonar.video.present_delay): the tick whose frame is the newer of
+    // the pair it falls between, by its simulation time, and its alpha between that frame and the one before.
+    struct Shown {
+        double alpha = 1.0;
+        uint64_t sim_ns = UINT64_MAX; // none before the first tick
+    };
+    // alpha(present_ns) less delay, in the current tick, while that stays at or above 0; below 0 it is in the
+    // previous tick, one tick on: 1 + alpha(present_ns) - delay. With delay 0 it is alpha(present_ns), in the current
+    // tick. Before the first tick, 1 and no tick; in the first, never below 0. Owner thread.
+    Shown shown(uint64_t present_ns, double delay) const noexcept;
 
     // Excludes time from now until resume() from simulation time: nothing is due while paused. Pausing twice is
     // one pause. Owner thread.

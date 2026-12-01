@@ -3,6 +3,7 @@
 
 #include "input/input.hpp"
 #include "render/render.hpp"
+#include "runtime/present_delay.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 
@@ -14,6 +15,7 @@
 #include <sonar/dev/input_script.h>
 #include <sonar/dev/render.h>
 #include <sonar/log.h>
+#include <sonar/rate.h>
 #include <sonar/time.h>
 #include <sonar/runtime.h>
 
@@ -95,6 +97,7 @@ struct FrameSignal {
     uint64_t submitted = 0; // the latest frame's serial
     uint64_t resolved = 0;  // the latest serial sl_render_present resolved
     uint64_t ticks_without_frame = 0;
+    PresentDelay delay; // how far into their ticks the latest frames came
 };
 
 FrameSignal& frame_signal() {
@@ -115,6 +118,7 @@ constexpr const char* mode = "sonar.video.mode";
 constexpr const char* pacing = "sonar.video.pacing";
 constexpr const char* frame_limit = "sonar.video.frame_limit";
 constexpr const char* interpolation = "sonar.video.interpolation";
+constexpr const char* present_delay = "sonar.video.present_delay";
 constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
@@ -417,6 +421,14 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result = register_bool(
             video_key::interpolation, "Frame interpolation",
             "Blends the game's last two frames at each present; off shows each frame once, as the game drew it");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::present_delay).id) {
+        const sl_result result = register_bool(
+            video_key::present_delay, "Presentation delay",
+            "While frames blend, shows them a few milliseconds later, by the time the game takes to make each one, so "
+            "no present waits for a frame; off holds the latest frame while the next is made, a small stutter");
         if (result != SL_OK)
             return result;
     }
@@ -835,6 +847,7 @@ void window_frames_start() {
     f.submitted = 0;
     f.resolved = 0;
     f.ticks_without_frame = 0;
+    f.delay.clear();
 }
 
 void window_frames_stop() {
@@ -847,10 +860,16 @@ void window_frames_stop() {
 }
 
 void window_frame_submitted(uint64_t serial) {
+    // How far into its tick the frame came, which the presentation delay follows; asked outside the signal's lock, as
+    // wait_for_frame asks the runtime. An unpaced run's virtual time stands still while a tick runs, so there it is 0.
+    double fraction = 0.0;
+    const bool timed = runtime_tick_fraction(sl_time_now_ns(), &fraction);
     FrameSignal& f = frame_signal();
     {
         std::lock_guard lock(f.mutex);
         f.submitted = serial;
+        if (timed)
+            f.delay.submitted(fraction);
     }
     f.changed.notify_all();
 }
@@ -1537,7 +1556,8 @@ void WindowSystem::video_changed(sl_setting setting) {
     else if (same(setting, sl_settings_find(video_key::pacing)) ||
              same(setting, sl_settings_find(video_key::frame_limit)))
         apply_video_pacing();
-    else if (same(setting, sl_settings_find(video_key::interpolation)))
+    else if (same(setting, sl_settings_find(video_key::interpolation)) ||
+             same(setting, sl_settings_find(video_key::present_delay)))
         apply_video_interpolation();
     else if (same(setting, sl_settings_find(video_key::widescreen)) ||
              same(setting, sl_settings_find(video_key::render_scale)) ||
@@ -1678,6 +1698,8 @@ void WindowSystem::apply_video_pacing() {
 void WindowSystem::apply_video_interpolation() {
     const sl_setting setting = sl_settings_find(video_key::interpolation);
     interpolate_ = !setting.id || sl_settings_get_bool(setting) != 0;
+    const sl_setting delay = sl_settings_find(video_key::present_delay);
+    present_delay_ = !delay.id || sl_settings_get_bool(delay) != 0;
 }
 
 void WindowSystem::apply_video_resolution() {
@@ -1847,7 +1869,32 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
     wait_for_frame(!interpolates(window) && !overlay_visible());
     // On the runtime's clock, where alpha is computed; never 0, which names a stale window. Virtual time starts at
     // 0, so an unpaced run's first frames could otherwise read as one.
-    return std::max<uint64_t>(runtime_frame_time(w->pacer.wait_for_present()), 1);
+    const uint64_t present_ns = std::max<uint64_t>(runtime_frame_time(w->pacer.wait_for_present()), 1);
+    ease_delay(*w, window, present_ns);
+    return present_ns;
+}
+
+void WindowSystem::ease_delay(Window& w, sl_window window, uint64_t present_ns) {
+    // Only for a presenter that is not the tick thread: one that ticks before it presents never finds a frame missing.
+    if (!interpolates(window) || !delays(window) || !sl_runtime_is_running() || runtime_is_tick_thread()) {
+        w.delay = 0.0;
+        w.delay_at = 0;
+        return;
+    }
+    // Paused, the clock's alpha holds still, and so does the delay.
+    const sl_rate rate = sl_clock_get_rate();
+    const uint64_t period = sl_rate_is_valid(rate) ? sl_rate_period_ns(rate) : 0;
+    if (!sl_clock_is_paused() && w.delay_at != 0 && present_ns > w.delay_at && period != 0) {
+        FrameSignal& f = frame_signal();
+        double target;
+        {
+            std::lock_guard lock(f.mutex);
+            target = f.delay.target();
+        }
+        w.delay = PresentDelay::ease(w.delay, target,
+                                     static_cast<double>(present_ns - w.delay_at) / static_cast<double>(period));
+    }
+    w.delay_at = present_ns;
 }
 
 void WindowSystem::wait_for_frame(bool wait) {
@@ -1870,9 +1917,15 @@ void WindowSystem::wait_for_frame(bool wait) {
 }
 
 float WindowSystem::alpha(sl_window window, uint64_t present_ns) const {
-    if (!windows_.get(window))
+    const Window* w = windows_.get(window);
+    if (!w || !interpolates(window))
         return 1.0f;
-    return interpolates(window) ? sl_clock_alpha(present_ns) : 1.0f;
+    if (w->delay <= 0.0)
+        return sl_clock_alpha(present_ns);
+    // Delayed, the alpha may be in the tick before the current one, whose pair the next present then blends.
+    const TickClock::Shown shown = runtime_shown(present_ns, w->delay);
+    render_show_tick(shown.sim_ns);
+    return static_cast<float>(shown.alpha);
 }
 
 sl_result WindowSystem::present(sl_window window, float alpha) {

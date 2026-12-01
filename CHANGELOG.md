@@ -9,6 +9,14 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sonar.video.present_delay`, a bool, on by default: while frames blend, a presenter that is not the tick thread
+  shows the game a little late, by how far into their ticks the latest frames were submitted, up to a quarter of a
+  tick. A present no longer holds the latest frame at alpha 1 while the current tick's frame is still being made, which
+  made short stutters in stretches. `sl_window_alpha` takes the delay off its alpha and `sl_render_present` blends the
+  pair of the tick that alpha is in. Off, both behave as before; an unpaced virtual run and a game-thread presenter
+  never delay ([Presentation delay](docs/time-and-frames.md#presentation-delay)). `sl_render_stats` gains
+  `presents_held`, the presents that held.
+
 - `sl_xform_set_phase`, in `sonar/render/frame.h`: the frame and length of the looping motion that posed a
   transform. A pair whose phase wrapped and whose step restarts against the step before it holds the current pose
   between the two ticks instead of blending the loop backward; a loop whose last key leads into its first blends on

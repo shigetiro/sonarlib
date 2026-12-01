@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The presenter's pacing on manual time: plans and their fallbacks, the limiter's schedule, and frame records.
+// The presenter's pacing on manual time: plans and their fallbacks, the limiter's schedule, frame records, and the
+// presentation delay.
 #include "runtime/pacer.hpp"
+#include "runtime/present_delay.hpp"
 
 #include "sl_test.hpp"
 
@@ -287,4 +289,47 @@ TEST_CASE("pacer: the records ring keeps the latest frames") {
         CHECK_EQ(r[i].interval_ns, 1 * ms);
     }
     CHECK_EQ(pacer.records(nullptr, 4), uint32_t{SL_WINDOW_FRAME_RECORDS}); // the count alone
+}
+
+TEST_CASE("pacer: the presentation delay follows the frames' times, inside its cap") {
+    PresentDelay delay;
+    CHECK_EQ(delay.target(), 0.0); // none measured: no delay
+    // The longest of the kept times, not their latest.
+    delay.submitted(0.05);
+    delay.submitted(0.12);
+    delay.submitted(0.03);
+    CHECK_EQ(delay.target(), 0.12);
+    // At most a quarter of a tick, and never below 0.
+    delay.submitted(0.9);
+    CHECK_EQ(delay.target(), PresentDelay::most);
+    delay.clear();
+    delay.submitted(-0.5);
+    CHECK_EQ(delay.target(), 0.0);
+    // A long time leaves after the kept count of others.
+    delay.submitted(0.2);
+    for (uint32_t i = 0; i + 1 < PresentDelay::kept; ++i)
+        delay.submitted(0.04);
+    CHECK_EQ(delay.target(), 0.2);
+    delay.submitted(0.04);
+    CHECK_EQ(delay.target(), 0.04);
+
+    // Eased: up by at most an eighth of the ticks between presents, down by a thirty-second, never past the target.
+    CHECK_EQ(PresentDelay::ease(0.0, 0.2, 0.25), 0.25 * PresentDelay::rise);
+    CHECK_EQ(PresentDelay::ease(0.0, 0.2, 4.0), 0.2);
+    CHECK_EQ(PresentDelay::ease(0.2, 0.0, 0.25), 0.2 - 0.25 * PresentDelay::fall);
+    CHECK_EQ(PresentDelay::ease(0.2, 0.1, 8.0), 0.1);
+    CHECK_EQ(PresentDelay::ease(0.1, 0.1, 1.0), 0.1);
+    // Over a run of presents a quarter tick apart, the shown time (the present's less the delay) never runs back.
+    double d = 0.0, last = -1.0;
+    bool forward = true;
+    for (uint32_t i = 0; i < 400; ++i) {
+        const double target = (i / 50) % 2 ? 0.0 : PresentDelay::most;
+        d = PresentDelay::ease(d, target, 0.25);
+        const double shown = i * 0.25 - d;
+        forward = forward && shown > last;
+        last = shown;
+        CHECK(d >= 0.0);
+        CHECK(d <= PresentDelay::most);
+    }
+    CHECK(forward);
 }

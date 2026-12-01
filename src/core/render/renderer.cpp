@@ -2123,6 +2123,7 @@ void Renderer::stats(sl_render_stats& out) const {
     out.begin_waits = begin_waits_.load(std::memory_order_relaxed);
     out.begin_wait_ns = begin_wait_ns_.load(std::memory_order_relaxed);
     out.frames_drawn_unpresented = drawn_unpresented_.load(std::memory_order_relaxed);
+    out.presents_held = presents_held_.load(std::memory_order_relaxed);
     if (sink_)
         sink_->stats(out);
     packs_.stats(out);

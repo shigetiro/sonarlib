@@ -98,6 +98,7 @@ the overlay shows no cost for it.
 | `sonar.video.pacing` | Frame pacing | `vsync`, `mailbox`, `immediate`, `limiter` | the window's pacing | none |
 | `sonar.video.frame_limit` | Frame limit | 0 to 1000 Hz; 0 shows as "Display" | the limiter's rate | none |
 | `sonar.video.interpolation` | Frame interpolation | on, off | on | none |
+| `sonar.video.present_delay` | Presentation delay | on, off | on | none |
 
 - `sonar.video.mode` is `sl_window_mode`: a window, a borderless window over the whole display, or exclusive
   fullscreen. It applies to the display the window is on. A mode the window cannot take, because the platform refuses
@@ -110,6 +111,12 @@ the overlay shows no cost for it.
   frame rate. Off, each frame the game drew is presented once, at alpha 1: `sl_window_frame_begin` first waits until a
   frame newer than the last one presented is submitted. The wait ends sooner when a tick ends without a frame, as in a
   load, and after 100 ms at most.
+- `sonar.video.present_delay` works while frames blend, on a presenter that is not the tick thread. The game's frame
+  for a tick is submitted some time after the tick begins. A present in that time has no frame to blend towards, so
+  it holds the latest frame, and the picture stops for a moment. On, the window shows the game a little late instead,
+  by the time the latest frames took, up to a quarter of a tick (8 ms at 30 ticks a second). Each present then finds
+  its frames. It shows only frames the game made, blended as before. Off, the window shows the game as soon as it can,
+  with those short stops. See [Ticks, frames and interpolation](time-and-frames.md).
 
 ## Picture size and shape
 

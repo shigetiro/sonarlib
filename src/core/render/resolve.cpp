@@ -774,10 +774,20 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     std::lock_guard presenting(present_mutex_);
     uint32_t prev_slot, cur_slot;
     sink_->release_shown(false); // before the frames it showed can go
+    // A window that presents late (sl_window_alpha, sonar.video.present_delay) names the tick its alpha is in: the
+    // pair whose newer frame is that tick's. Once the next frame is submitted that is the pair this present's
+    // predecessor showed, which stays held; else the latest, as without one.
+    const uint64_t shown_ns = shown_tick_ns_.exchange(UINT64_MAX, std::memory_order_acq_rel);
     {
         std::lock_guard lock(mutex_);
-        prev_slot = held_[0] = latest_[0];
-        cur_slot = held_[1] = latest_[1];
+        const bool earlier = shown_ns != UINT64_MAX && latest_[1] != none && held_[1] != none &&
+                             frames_[latest_[1]].sim_ns > shown_ns && frames_[held_[1]].sim_ns == shown_ns;
+        if (!earlier) {
+            held_[0] = latest_[0];
+            held_[1] = latest_[1];
+        }
+        prev_slot = held_[0];
+        cur_slot = held_[1];
     }
     if (cur_slot == none)
         return SL_ERROR_NOT_FOUND;
@@ -806,10 +816,14 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         match(prev, cur);
 
     // A tick that has begun without submitting a frame (a load, a stall) leaves cur its latest: hold it, since
-    // blending would replay the step into cur once per tick until the next frame arrives.
-    const uint64_t tick_ns = tick_sim_ns_.load(std::memory_order_acquire);
+    // blending would replay the step into cur once per tick until the next frame arrives. Presented late, the tick is
+    // the one named; a pair newer than it (its predecessor's pair let go) shows its older frame.
+    const uint64_t tick_ns = shown_ns != UINT64_MAX ? shown_ns : tick_sim_ns_.load(std::memory_order_acquire);
     const bool held = cur.sim_ns != UINT64_MAX && tick_ns != UINT64_MAX && tick_ns > cur.sim_ns;
-    const float clamped = held || std::isnan(alpha) ? 1.0f : std::clamp(alpha, 0.0f, 1.0f);
+    const bool ahead = shown_ns != UINT64_MAX && cur.sim_ns != UINT64_MAX && cur.sim_ns > shown_ns;
+    const float clamped = held || std::isnan(alpha) ? 1.0f : ahead ? 0.0f : std::clamp(alpha, 0.0f, 1.0f);
+    if (held)
+        presents_held_.fetch_add(1, std::memory_order_relaxed);
     // Below the smallest normal float the alpha is 0, as on a GPU that flushes it (math.hpp, slerp_at).
     const float t = clamped < std::numeric_limits<float>::min() ? 0.0f : clamped;
     // A sink that blends the transforms itself gets them unblended, its current world matrices once a frame, unless

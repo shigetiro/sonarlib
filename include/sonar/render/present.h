@@ -15,7 +15,10 @@ SL_EXTERN_C_BEGIN
 /** Takes the two latest submitted frames, blends the newer with the older at alpha and hands the result to the sink,
     which presents it. alpha runs from 0, the older frame, to 1, the newer: it is clamped to that, NaN is 1, and a value
     below the smallest normal float is 0. With one frame submitted so far it shows that frame unblended, and once a tick
-    has begun since the latest frame's submit (a load, a stall) it holds that frame at alpha 1 until another arrives.
+    has begun since the latest frame's submit (a load, a stall) it holds that frame at alpha 1 until another arrives
+    (sl_render_stats' presents_held). After sl_window_alpha presents late (sonar.video.present_delay, window.h), the
+    tick is the one that alpha is in, and the pair is that tick's: the two latest, or the pair the last present showed
+    once a newer frame has come.
     When the older frame holds a copy and was never shown, the present first draws it unpresented, so its copies run.
     The GPU sink lets at most three presents be unfinished on the GPU, frames drawn unpresented among them: while the
     third before this one is, the present first waits for it (sl_render_stats' gpu_waits). A window's present waits for
@@ -170,6 +173,10 @@ typedef struct sl_render_stats {
     /** Presents whose reflective draws read the previous present's scene (SL_REFLECTIONS_SCREEN, and
         SL_REFLECTIONS_PLANAR off the mirror's plane), while reflections are on. 0 on the null sink. */
     uint64_t reflect_screen_presents;
+    /** Presents that held the newer frame whole (alpha 1) because the tick their alpha is in had begun and its frame
+        was not submitted yet: a load, a stall, or a tick's frame not in by the time sl_window_alpha presents at,
+        sonar.video.present_delay on or off. Each is the picture standing still for a present. */
+    uint64_t presents_held;
 } sl_render_stats;
 
 /** The counters since sl_render_init. While stopped, zeros and SL_ERROR_NOT_INITIALIZED; SL_ERROR_INVALID_ARGUMENT for

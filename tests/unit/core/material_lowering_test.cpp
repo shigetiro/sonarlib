@@ -1138,9 +1138,18 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
 
 TEST_CASE("made normals light as a normal stream does, and no generator reads them") {
     // The made normals are at location 12, three floats, read for the lighting alone. A record whose generators read no
-    // normal writes the same programs by made normals as by its own normal stream; one whose generators do reads the
-    // stream's normal as zero by made normals.
-    size_t same = 0, generated = 0, unread = 0, read = 0;
+    // normal writes the same vertex program by made normals as by its own normal stream; one whose generators do reads
+    // the stream's normal as zero by made normals. The made normals' fragment program alone reads the side of its
+    // triangle the pixel shows, once, to turn them where it shows the back: a stream's normals are as the game gave
+    // them.
+    size_t same = 0, generated = 0, unread = 0, read = 0, turned = 0;
+    const auto facing_reads = [](const ir::Program& p) {
+        size_t reads = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            reads += in.op == Op::front_facing;
+        }
+        return reads;
+    };
     const auto reads_of_12 = [](const LoweredPrograms& programs) {
         size_t reads = 0;
         for (const ir::Instruction& in : programs.vertex.instructions()) {
@@ -1177,10 +1186,14 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
         if (!reads_normal) {
             CHECK_EQ(reads, reads_of_12(by_stream));
         }
+        const size_t turns = facing_reads(programs.fragment);
+        CHECK(turns <= 1u);
+        CHECK_EQ(facing_reads(by_stream.fragment), 0u);
+        turned += turns;
         LoweredShaders a, b;
         REQUIRE_EQ(lower_material(made.special, made.variant, &a, nullptr), SL_OK);
         REQUIRE_EQ(lower_material(stream.special, stream.variant, &b, nullptr), SL_OK);
-        const bool equal = bytes(a.vertex) == bytes(b.vertex) && bytes(a.fragment) == bytes(b.fragment);
+        const bool equal = bytes(a.vertex) == bytes(b.vertex);
         if (reads_normal) {
             ++generated;
         } else {
@@ -1202,11 +1215,12 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
         }
     }
     std::printf("  made normals: %zu records the same as by a normal stream, %zu whose generators read it, %zu reading "
-                "the made normals\n",
-                same, generated, read);
+                "the made normals, %zu turning them by the pixel's side\n",
+                same, generated, read, turned);
     CHECK(same > 0);
     CHECK(read > 0);
     CHECK(unread > 0);
+    CHECK(turned > 0);
 }
 
 // How many of a program's loads may read a light's distance row's fourth component, the key light's mark: a load of the

@@ -8161,9 +8161,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     blended_serial_ = frame.serial;
     blended_previous_serial_ = frame.previous_serial;
     blended_alpha_ = frame.alpha;
-    // Its added lights, where it draws their givers.
+    // Its added lights, where it draws their givers, those near each other as one.
     if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, previous, pairing, added_.placed))
         added_.placed.clear();
+    if (lighting_ & SL_LIGHTING_ADDED)
+        merge_lights(added_.placed);
     if (reflections_ && !place_reflectors(frame, current, previous, pairing, mirror_.placed))
         mirror_.placed.clear();
     // The draws rays see, for the build in the command buffer that draws it.
@@ -8309,6 +8311,8 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     blend_.alpha = blend_.shown_alpha = 1.0f;
     if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, nullptr, nullptr, added_.placed))
         added_.placed.clear();
+    if (lighting_ & SL_LIGHTING_ADDED)
+        merge_lights(added_.placed);
     if (reflections_ && !place_reflectors(frame, current, nullptr, nullptr, mirror_.placed))
         mirror_.placed.clear();
     draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, views, false);

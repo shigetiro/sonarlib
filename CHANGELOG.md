@@ -587,6 +587,19 @@ change is listed with what callers have to do.
   another's mapped and not yet copied data stale: a skinned draw then read its joints' handles from another frame's
   list, which faulted on lavapipe. That draw now waits for every preparation, and the next frame's starts after it
   ([Copies](docs/rendering.md#copies)).
+- Added lights (`sonar.video.added_lights`) are placed in the space of their draw's view: a light an effect gave in a
+  view whose camera does not move, its vertices in eye space, was placed by another view's camera as if in its world, so
+  a spell lit a fixed spot or nothing. Views of one target, projection and viewport now take a light at its place in the
+  eye, and the 256 nearest are those nearest the eye of each light's view, where before they were those nearest the
+  first 3D view's camera. Lights of one view within half the smaller reach of each other are one, their colors' mean,
+  where before a glow drawn in several layers lit with the sum of them. A per-frame mesh of triangles in groups apart
+  from each other gives a light at each group, up to 32, its color by the group's vertex colors, where before it gave
+  one at its box's center. A light falls off as w^2 / (1 + 8 (d/r)^2), w = 1 - (d/r)^4, where before it fell off as (1 -
+  (d/r)^2)^2. A static glow of the world's, a map's fixture, reaches twenty times its largest side, where before it
+  reached four and lit nothing around a lamp. A made normal is turned where a pixel shows its triangle's back, so a mesh
+  whose game winds its fronts the other way receives the lights on the side seen. A prelit surface whose colors are near
+  white keeps the added light its channel's clamp at 255 took: its stages' color is scaled by the sum over 255, where
+  before a spell lit no sunlit floor. With added lights off nothing changes.
 - A transform with a single axis, the other two scaled to nothing, as a light's direction alone is, could snap as a
   turn of more than 90 degrees when its axis turned by a fraction of a degree. The two hidden axes that decomposing
   it picks around the axis switch where the axis crosses a fixed direction, and the presenter judged and blended the

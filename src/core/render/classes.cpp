@@ -45,15 +45,20 @@ constexpr uint32_t rule_flags = SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHA
                                 SL_DRAW_REFLECTIVE | SL_DRAW_GIVES_LIGHT;
 
 // Thresholds.
-constexpr float flat_ratio = 0.1f;       // smallest side under a tenth of the largest
-constexpr float level_cosine = 0.9063f;  // the flat side's normal within 25 degrees of +Y
-constexpr float moved_distance = 1e-3f;  // a translation that changed by more moved
-constexpr float matrix_change = 1e-5f;   // a texture matrix element that changed by more moved
-constexpr float sky_tolerance = 0.01f;   // a sky's place from the camera holds within 1 %
-constexpr uint16_t sky_ticks = 8;        // for this many ticks in which the camera moved
-constexpr uint32_t shape_samples = 4096; // elements a range's box is sampled over
-constexpr uint32_t level_bins = 256;     // a flat range's thickness is counted in, for its level
-constexpr uint32_t glow_samples = 4096;  // triangles a range's glow pieces are sampled over
+constexpr float flat_ratio = 0.1f;           // smallest side under a tenth of the largest
+constexpr float level_cosine = 0.9063f;      // the flat side's normal within 25 degrees of +Y
+constexpr float moved_distance = 1e-3f;      // a translation that changed by more moved
+constexpr float matrix_change = 1e-5f;       // a texture matrix element that changed by more moved
+constexpr float sky_tolerance = 0.01f;       // a sky's place from the camera holds within 1 %
+constexpr uint16_t sky_ticks = 8;            // for this many ticks in which the camera moved
+constexpr uint32_t shape_samples = 4096;     // elements a range's box is sampled over
+constexpr uint32_t level_bins = 256;         // a flat range's thickness is counted in, for its level
+constexpr uint32_t glow_samples = 4096;      // triangles a range's glow pieces are sampled over
+constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, found again each frame
+constexpr float light_reach_sides = 4.0f;    // a light's reach, in its glow's (or piece's) largest sides
+// A baked light's, a map's static glow's: a lamp's halo lights the walls and the ground around it, as far as a fixed
+// lamp of pso-rewritten's reaches beside a Forest gate's lamp of its size (110 by 5.65).
+constexpr float fixture_reach_sides = 20.0f;
 constexpr uint32_t max_glow_pieces = 32; // pieces of a range that gives light; past them a triangle joins the nearest
 constexpr uint64_t sweep_every = 256;    // classed frames between sweeps of the across-ticks state
 constexpr uint64_t sweep_age = 64;       // entries not seen for this many are dropped
@@ -364,45 +369,78 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     return shape;
 }
 
-// A piece found by find_pieces: its box's center and largest side, and its triangles' area across the flat axis.
+// A piece found by find_pieces: its box's center and largest side, its triangles' area across the flat axis, and the
+// mean of its corners' color 0 as compute_shape's, colored when any corner had one.
 struct FoundPiece {
     float center[3];
     float largest;
     float area;
+    float color[4];
+    uint8_t colored;
 };
 
-// The pieces of a triangle range, into out: each triangle, at most glow_samples of them sampled, joins the piece
-// whose center, the mean of its triangles' centers, is nearest its own within twice the range's mean longest side of
-// a triangle, or starts one; past max_glow_pieces it joins the nearest. A piece's center and side are its triangles'
-// box's. With flat_axis 0 to 2, only the triangles that face along that axis (their area across it at least
-// flat_share of their own) are read, and a piece's area is theirs across the axis, scaled from the sampled to all;
-// with flat_axis 3, every triangle is read and the areas are 0. None when no triangle could be read.
+// The pieces of a triangle range, into out: each triangle, at most max_samples of them sampled, joins the piece whose
+// center, the mean of its triangles' centers, is nearest its own within twice the range's mean longest side of a
+// triangle, or starts one; past max_glow_pieces it joins the nearest. A piece's center and side are its triangles'
+// box's, its color the mean of its corners' color 0. With flat_axis 0 to 2, only the triangles that face along that
+// axis (their area across it at least flat_share of their own) are read, and a piece's area is theirs across the axis,
+// scaled from the sampled to all; with flat_axis 3, every triangle is read and the areas are 0. None when no triangle
+// could be read. corners is scratch.
 constexpr float flat_share = 0.7f;
 
-void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat_axis, Vector<FoundPiece>& out) {
+void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat_axis, uint32_t max_samples,
+                 Vector<float>& corners, Vector<FoundPiece>& out) {
     out.clear();
+    corners.clear();
     const uint32_t elements = m.elements();
     const sl_vertex_attribute* position = position_attribute(m);
     if (!m.vertices || !position || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
         return;
+    const sl_vertex_attribute* color = nullptr;
+    for (uint32_t a = 0; a < m.attribute_count && !color; ++a)
+        if (raw(m.attributes[a].semantic) == SL_VERTEX_COLOR)
+            color = &m.attributes[a];
+    const uint32_t color_format = color ? raw(color->format) : 0;
+    if (color && color_format != SL_VERTEX_UNORM8X4 && color_format != SL_VERTEX_FLOAT4)
+        color = nullptr;
     const uint32_t n = std::min(count ? count : elements - first, elements - first);
     const uint32_t triangles = n / 3;
-    const uint32_t samples = std::min(triangles, glow_samples);
-    const uint32_t step = triangles > glow_samples ? triangles / glow_samples : 1;
+    const uint32_t samples = std::min(triangles, max_samples);
+    const uint32_t step = triangles > max_samples ? triangles / max_samples : 1;
     const uint32_t format = raw(position->format);
-    // Each triangle read: its corners, and its area across the flat axis.
-    Vector<float> corners;
+    // Each triangle read: its corners, then its corners' color 0 times their alpha and their alpha, summed, and how
+    // many corners had one; and its area across the flat axis.
+    constexpr size_t stride = 14;
     Vector<float> areas;
-    if (!corners.reserve(size_t{samples} * 9) || (flat_axis < 3 && !areas.reserve(samples)))
+    if (!corners.reserve(size_t{samples} * stride) || (flat_axis < 3 && !areas.reserve(samples)))
         return;
     double sides = 0.0;
     uint32_t tried = 0;
     for (uint32_t k = 0; k < samples; ++k) {
         float c[3][3];
+        float rgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float colors = 0.0f;
         bool ok = true;
         for (uint32_t j = 0; j < 3 && ok; ++j) {
             const uint32_t v = vertex_at(m, first + (k * step) * 3 + j);
             ok = v != UINT32_MAX && read_position(m.vertices + size_t{v} * m.stride + position->offset, format, c[j]);
+            if (!ok || !color)
+                continue;
+            const uint8_t* at = m.vertices + size_t{v} * m.stride + color->offset;
+            float corner[4];
+            if (color_format == SL_VERTEX_FLOAT4)
+                std::memcpy(corner, at, sizeof corner);
+            else
+                for (uint32_t i = 0; i < 4; ++i)
+                    corner[i] = at[i] / 255.0f;
+            if (!std::isfinite(corner[0]) || !std::isfinite(corner[1]) || !std::isfinite(corner[2]) ||
+                !std::isfinite(corner[3]))
+                continue;
+            const float alpha = std::clamp(corner[3], 0.0f, 1.0f);
+            for (uint32_t i = 0; i < 3; ++i)
+                rgba[i] += std::clamp(corner[i], 0.0f, 1.0f) * alpha;
+            rgba[3] += alpha;
+            colors += 1.0f;
         }
         if (!ok)
             continue;
@@ -428,8 +466,11 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         for (uint32_t j = 0; j < 3; ++j)
             for (uint32_t i = 0; i < 3; ++i)
                 (void)corners.push_back(c[j][i]);
+        for (const float value : rgba)
+            (void)corners.push_back(value);
+        (void)corners.push_back(colors);
     }
-    const size_t read = corners.size() / 9;
+    const size_t read = corners.size() / stride;
     if (read == 0)
         return;
     const float join = 2.0f * static_cast<float>(sides / static_cast<double>(read));
@@ -438,11 +479,13 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         uint32_t triangles;
         float lo[3], hi[3];
         double area;
+        double rgba[4];
+        double colors;
     };
     Piece pieces[max_glow_pieces];
     uint32_t piece_count = 0;
     for (size_t t = 0; t < read; ++t) {
-        const float* c = corners.data() + t * 9;
+        const float* c = corners.data() + t * stride;
         float at[3];
         for (int i = 0; i < 3; ++i)
             at[i] = (c[i] + c[3 + i] + c[6 + i]) / 3.0f;
@@ -460,7 +503,8 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         if (piece_count < max_glow_pieces && !(best <= join * join)) {
             nearest = piece_count++;
             pieces[nearest] = {
-                {0.0, 0.0, 0.0}, 0, {INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}, 0.0};
+                {0.0, 0.0, 0.0},      0,  {INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}, 0.0,
+                {0.0, 0.0, 0.0, 0.0}, 0.0};
         }
         Piece& piece = pieces[nearest];
         for (int i = 0; i < 3; ++i) {
@@ -472,6 +516,9 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         }
         if (flat_axis < 3)
             piece.area += areas[t];
+        for (int i = 0; i < 4; ++i)
+            piece.rgba[i] += c[9 + i];
+        piece.colors += c[13];
         ++piece.triangles;
     }
     if (!out.reserve(piece_count))
@@ -485,27 +532,40 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
             g.largest = std::max(g.largest, pieces[p].hi[i] - pieces[p].lo[i]);
         }
         g.area = static_cast<float>(pieces[p].area * scale);
+        g.color[0] = g.color[1] = g.color[2] = g.color[3] = 1.0f;
+        if (pieces[p].colors > 0.0) {
+            const double alpha = pieces[p].rgba[3];
+            for (int i = 0; i < 3; ++i)
+                g.color[i] = alpha > 0.0 ? static_cast<float>(pieces[p].rgba[i] / alpha) : 0.0f;
+            g.color[3] = static_cast<float>(alpha / pieces[p].colors);
+            g.colored = 1;
+        }
         (void)out.push_back(g);
     }
 }
 
-// The pieces of a triangle range that gives light, into out: a map may draw the glows of one material, its lamps'
-// halos, scattered across a room in one range, and each lights the place it is in.
-void find_glow_pieces(const MeshData& m, uint32_t first, uint32_t count, Vector<GlowPiece>& out) {
+// The pieces of a triangle range that gives light, into out, each with its color: a map may draw the glows of one
+// material, its lamps' halos, scattered across a room in one range, and an effect all its sparks in one frame mesh,
+// and each lights the place it is in. At most max_samples triangles are read; corners and found are scratch.
+void find_glow_pieces(const MeshData& m, uint32_t first, uint32_t count, uint32_t max_samples, Vector<float>& corners,
+                      Vector<FoundPiece>& found, Vector<GlowPiece>& out) {
     out.clear();
-    Vector<FoundPiece> found;
-    find_pieces(m, first, count, 3, found);
+    find_pieces(m, first, count, 3, max_samples, corners, found);
     if (!out.reserve(found.size()))
         return;
     for (const FoundPiece& f : found)
-        (void)out.push_back(GlowPiece{{f.center[0], f.center[1], f.center[2]}, f.largest});
+        (void)out.push_back(GlowPiece{{f.center[0], f.center[1], f.center[2]},
+                                      f.largest,
+                                      {f.color[0], f.color[1], f.color[2], f.color[3]},
+                                      f.colored});
 }
 
 // The pieces of a reflective range's flat part across its thin axis, into out.
 void find_reflect_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t axis, Vector<ReflectPiece>& out) {
     out.clear();
+    Vector<float> corners;
     Vector<FoundPiece> found;
-    find_pieces(m, first, count, axis, found);
+    find_pieces(m, first, count, axis, glow_samples, corners, found);
     if (!out.reserve(found.size()))
         return;
     for (const FoundPiece& f : found)
@@ -923,6 +983,9 @@ struct Classes::State {
     Vector<uint8_t> view_moved;         // per view
     Vector<uint8_t> view_cut;           // per view
     Vector<float> view_camera;          // per view, 3 floats
+    Vector<float> glow_corners;         // find_glow_pieces' scratch
+    Vector<FoundPiece> glow_found;      // the same
+    Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
     uint32_t unshaped = 0;              // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
@@ -1465,7 +1528,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
         // texture it binds has none. As a light, its glow's: each texture reads the color its bright texels add, at
         // full alpha, so that a glow sprite lights with its core's color and not one its clear edge dims.
-        const auto shown = [&](bool glow) {
+        const auto shown = [&](bool glow, const float* ras) {
             if (!material)
                 return 0u;
             TextureMean means[SL_DRAW_MAX_TEXTURES];
@@ -1480,8 +1543,9 @@ void Classes::classify(Frame& f, Resources& r) {
                     means[t].alpha = glow ? 255.0f : texture->mean_alpha;
                 }
             }
-            return shown_light(*material, d, means, bound, shape.colored ? shape.color : nullptr);
+            return shown_light(*material, d, means, bound, ras);
         };
+        const float* const shape_ras = shape.colored ? shape.color : nullptr;
 
         // Its plane, while reflections are wanted: a reflective draw of a view of the world, at its level along its
         // thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces, found once (find_reflect_pieces),
@@ -1535,7 +1599,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // the model takes for a shadow. A draw of the game's own shadow map always is: the scene has one set of
         // shadows.
         if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW &&
-            (reason == ClassReason::shadow_map || !(shown_luminance(shown(false)) > 0.5f))) {
+            (reason == ClassReason::shadow_map || !(shown_luminance(shown(false, shape_ras)) > 0.5f))) {
             f.draw_ok[i] = 0;
             ++blobs_hidden;
             continue;
@@ -1545,33 +1609,46 @@ void Classes::classify(Frame& f, Resources& r) {
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
             continue;
         const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
-        uint32_t color = rule ? rule->light : 0;
-        if (color == 0)
-            color = shown(true);
+        const uint32_t rule_color = rule ? rule->light : 0;
+        const uint32_t color = rule_color ? rule_color : shown(true, shape_ras);
         if (!shape.ok || color == 0) {
             ++unshaped_lights;
             continue;
         }
-        // A light at each of its pieces: a pooled triangle mesh's range's, found once (find_glow_pieces), else the
-        // whole range's.
-        const GlowPiece whole{{shape.center[0], shape.center[1], shape.center[2]}, shape.largest};
+        // A light at each of its pieces: a pooled triangle mesh's range's, found once (find_glow_pieces), a frame
+        // mesh's, found each frame, else the whole range's. A piece of its own colors lights with the color it shows.
+        GlowPiece whole{};
+        std::memcpy(whole.center, shape.center, sizeof whole.center);
+        whole.largest = shape.largest;
         const GlowPiece* pieces = &whole;
         uint32_t piece_count = 1;
-        if (!own && mesh && !mesh->data.empty() && primitive == SL_PRIMITIVE_TRIANGLES) {
+        if (own && primitive == SL_PRIMITIVE_TRIANGLES) {
+            find_glow_pieces(mesh_data(*own), d.range.first, d.range.count, frame_glow_samples, s.glow_corners,
+                             s.glow_found, s.frame_pieces);
+            if (!s.frame_pieces.empty()) {
+                pieces = s.frame_pieces.data();
+                piece_count = static_cast<uint32_t>(s.frame_pieces.size());
+            }
+        } else if (!own && mesh && !mesh->data.empty() && primitive == SL_PRIMITIVE_TRIANGLES) {
             uint32_t found = 0;
             const GlowPiece* cached =
                 cached_pieces(mesh->glow_ranges, mesh->glow_pieces, d.range.first, d.range.count, found,
                               [&](Vector<GlowPiece>& into) {
-                                  find_glow_pieces(mesh_data(*mesh), d.range.first, d.range.count, into);
+                                  find_glow_pieces(mesh_data(*mesh), d.range.first, d.range.count, glow_samples,
+                                                   s.glow_corners, s.glow_found, into);
                               });
             if (cached)
                 pieces = cached, piece_count = found;
         }
         const float scale = xf ? largest_scale(xf->world) : 1.0f;
+        const bool baked = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
         for (uint32_t p = 0; p < piece_count; ++p) {
+            const float sides = baked ? fixture_reach_sides : light_reach_sides;
             const float reach =
-                rule && rule->reach > 0.0f ? rule->reach : 4.0f * std::max(pieces[p].largest * scale, shape.quad);
-            if (!(reach > 0.0f) || !std::isfinite(reach)) {
+                rule && rule->reach > 0.0f ? rule->reach : sides * std::max(pieces[p].largest * scale, shape.quad);
+            const uint32_t piece_color =
+                rule_color || !pieces[p].colored || piece_count == 1 ? color : shown(true, pieces[p].color);
+            if (!(reach > 0.0f) || !std::isfinite(reach) || piece_color == 0) {
                 ++unshaped_lights;
                 continue;
             }
@@ -1579,9 +1656,11 @@ void Classes::classify(Frame& f, Resources& r) {
                                    xf ? d.xforms[0].id - 1 : UINT32_MAX,
                                    {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
                                    reach,
-                                   {static_cast<float>(color >> 16 & 255u), static_cast<float>(color >> 8 & 255u),
-                                    static_cast<float>(color & 255u)},
-                                   cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0};
+                                   {static_cast<float>(piece_color >> 16 & 255u),
+                                    static_cast<float>(piece_color >> 8 & 255u),
+                                    static_cast<float>(piece_color & 255u)},
+                                   baked,
+                                   v};
             if (!f.given_lights.push_back(light))
                 ++unshaped_lights;
         }
@@ -1613,25 +1692,17 @@ void Classes::classify(Frame& f, Resources& r) {
     if (blobs_hidden)
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
-    // The lights nearest the camera of the first view of the world, by their distance then draw.
+    // The lights nearest the camera, each by its distance from its own view's camera, then by draw: a view's camera
+    // sees its world, and an effect a game draws in eye space, by a camera that does not move, is as near as it is to
+    // the eye.
     if (lights) {
-        float camera[3] = {0.0f, 0.0f, 0.0f};
-        for (uint32_t v = 0; v < f.view_count; ++v) {
-            if (!(f.views[v].flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) &&
-                !orthographic(f.views[v].camera.projection)) {
-                std::memcpy(camera, &s.view_camera[size_t{v} * 3], sizeof camera);
-                break;
-            }
-        }
         const auto distance2 = [&](const FrameLight& l) {
-            float at[3] = {l.center[0], l.center[1], l.center[2]};
-            if (l.xform != UINT32_MAX) {
-                const auto& m = f.xforms[l.xform].world.m;
-                for (int k = 0; k < 3; ++k)
-                    at[k] = m[k][0] * l.center[0] + m[k][1] * l.center[1] + m[k][2] * l.center[2] + m[k][3];
-            }
-            const float dx = at[0] - camera[0], dy = at[1] - camera[1], dz = at[2] - camera[2];
-            const float d2 = dx * dx + dy * dy + dz * dz;
+            Vec3 at{l.center[0], l.center[1], l.center[2]};
+            if (l.xform != UINT32_MAX)
+                at = transform_point(Mat34(f.xforms[l.xform].world), at);
+            if (l.view < f.view_count)
+                at = transform_point(Mat34(f.views[l.view].camera.view), at);
+            const float d2 = at.x * at.x + at.y * at.y + at.z * at.z;
             return std::isnan(d2) ? INFINITY : d2;
         };
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {

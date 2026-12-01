@@ -50,14 +50,17 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
 // shadow above one half stays while shadows are drawn, a glow the classes took for a shadow (classes.cpp).
 float shown_luminance(uint32_t color);
 
-// A light at a present: its place in the world, its reach in the world's units, its color from 0 to 255, and 1 when
-// it may be baked (FrameLight::baked), else 0. A baked light scales a prelit surface's colors, which hold it already,
-// up to twice; any other adds to them in full (material_lowering.cpp, ChannelLighting).
+// A light at a present: its place in the world of its view, its reach in the world's units, its color from 0 to 255,
+// and 1 when it may be baked (FrameLight::baked), else 0. A baked light scales a prelit surface's colors, which hold it
+// already, up to twice; any other adds to them in full (material_lowering.cpp, ChannelLighting). Its view is its
+// draw's, as an index in the present's views (FrameLight::view): the views of its lens take it at its place in that
+// view's eye space, and any other at its place in the world by their own camera (LightsWriter::write).
 struct PlacedLight {
     float position[3];
     float reach;
     float color[3];
     float baked = 0.0f;
+    uint32_t view = 0;
 };
 
 // A transform of the current frame, as an index in its xforms, as a present places it: blended from previous as the
@@ -72,6 +75,14 @@ Mat34 presented_world(const sl_resolved_frame& frame, const Frame& current, cons
 bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
                   Vector<PlacedLight>& out);
 
+// Merges placed lights in place, as one glow drawn in several layers, a fixture's halos or an effect's sparks give
+// one light and not one for each: in their order, each joins the first light kept before it of its view and baked
+// flag whose place, the mean of its lights' places weighted by their brightness, is within half the smaller of their
+// reaches, the smaller of the kept light's lights' reaches, or is kept. A kept light's color is its lights' mean, its
+// reach the farthest any of them reaches from its place. At most max_given_lights are merged; any past them are
+// kept as they are.
+void merge_lights(Vector<PlacedLight>& lights);
+
 // The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false
 // unless it is a perspective one with a near distance above 0. A far that is not past near, as an infinite one,
 // is taken as 65536 times near.
@@ -80,6 +91,12 @@ bool depth_range(const sl_mat44& projection, float* near, float* far);
 // Whether a view bins lights, so its draws may receive them: a perspective view of the main target that is not 2D,
 // its near distance above 0.
 bool lights_view(const sl_view_desc& view);
+
+// Whether two views share one lens, and so one eye space: the same target, projection and viewport, both 2D or
+// neither. A game may draw one scene in several such views whose cameras differ, the world in one by the scene's
+// camera and its effects in another whose vertices are in eye space already; a point's place in one's eye space is
+// its place in the other's.
+bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 
 // The lights buffer, in 32-bit words, which the fragment programs read at storage slot 1:
 // - a word for each view: its header's row, a row being 4 words;
@@ -102,8 +119,10 @@ void write_empty_lights(uint32_t* out, uint32_t view_count);
 
 class LightsWriter {
   public:
-    // Writes the buffer's words for a present's views and lights. one_cell: each view's grid is one cell (the GPU
-    // sink's test hook). False, with no words, when out of memory.
+    // Writes the buffer's words for a present's views and lights. Each view that bins lights takes each light at its
+    // place in the eye space of the light's own view where that view is of its lens (same_lens), else at its place in
+    // the world by its own camera. one_cell: each view's grid is one cell (the GPU sink's test hook). False, with no
+    // words, when out of memory.
     bool write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views, uint32_t view_count,
                bool one_cell);
     const Vector<uint32_t>& words() const { return words_; }
@@ -112,9 +131,16 @@ class LightsWriter {
     struct Box {
         uint16_t lo[3], hi[3]; // cells, inclusive; lo[0] > hi[0]: culled
     };
+    // A view's eye from its world, that matrix's largest scale, and its lens: the first view of the same (same_lens).
+    struct Eye {
+        Mat34 from_world;
+        float scale;
+        uint32_t lens;
+    };
     Vector<uint32_t> words_;
     Vector<Box> boxes_;
     Vector<uint32_t> cells_;
+    Vector<Eye> eyes_;
 };
 
 } // namespace sonar::render

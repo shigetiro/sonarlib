@@ -1416,8 +1416,8 @@ void check_lights(const sl_frame* f, const WantLight* want, size_t count, const 
 TEST_CASE("what gives light") {
     // The model's additive effects, the kit's flag and the rules' +gives_light, each light at its box's center by its
     // draw's first transform, its color the rule's or the one its draw shows (the next case), its reach the rule's or
-    // four times its box's largest side by its transform's scale; the nearest max_given_lights to the camera of the
-    // first view of the world kept.
+    // four times its box's largest side by its transform's scale, twenty times for a static draw of the world's, a
+    // map's fixture; the nearest max_given_lights to the camera of the first view of the world kept.
     Scene scene("classes_lights");
     scene.rules("GAFE01/lights.txt", "tex_lamp world +gives_light\n"
                                      "tex_red world +gives_light light=FF0000 reach=3\n"
@@ -1487,7 +1487,8 @@ TEST_CASE("what gives light") {
         sl_draw_desc custom = textured(draw_of(cube, add_custom, custom_xf, 1), white);
         custom.cls = SL_DRAW_CLASS_EFFECT;
         r.draw_at(d_custom, w, custom);
-        // A rule's +gives_light, scaled by 2 from 4 along x: its center (5, 1, 1), its reach 8.
+        // A rule's +gives_light, scaled by 2 from 4 along x: its center (5, 1, 1), its reach 40, a static draw's of the
+        // world's.
         const Mat34 scaled =
             Mat34::from_translation(Vec3(4.0f, 0.0f, 0.0f)) * Mat34::from_scale(Vec3(2.0f, 2.0f, 2.0f));
         const sl_xform lamp_xf[1] = {sl_xform_set(r.f, xid(83), &scaled, 0)};
@@ -1521,12 +1522,13 @@ TEST_CASE("what gives light") {
                 sonar::test::fail(__FILE__, __LINE__, ("draw " + std::to_string(i) + "'s gives_light").c_str());
         }
         CHECK_EQ(uint32_t{r.f->classes[d_hud].cls}, uint32_t{SL_DRAW_CLASS_HUD});
-        // Nearest first: the camera stands at 0.
+        // Nearest first: the camera stands at 0. The world's static draws reach twenty times their largest side, the
+        // effects four times.
         const WantLight want[] = {
-            {d_bad, {0.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},    {d_kit, {1.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
-            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},    {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
-            {d_lamp, {5.0f, 1.0f, 1.0f}, 8.0f, {160, 87, 13}},   {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
-            {d_bare, {9.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_bad, {0.5f, 0.5f, 0.5f}, 20.0f, {160, 87, 13}},    {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {255, 255, 255}},
+            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},     {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_lamp, {5.0f, 1.0f, 1.0f}, 40.0f, {160, 87, 13}},   {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
+            {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {255, 255, 255}},
         };
         CHECK_LIGHTS(r.f, want);
         CHECK_EQ(r.f->given_lights[0].xform, UINT32_MAX);
@@ -1594,8 +1596,8 @@ sl_material glow_material(uint8_t fog) {
 TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     // Of effects, a frame mesh's and particles' too, each light colored by its vertex colors' mean as well; a particle
     // set's reach by its largest quad where that is larger than its box. Of the world, a static additive draw its
-    // material fogs, marked baked; an unfogged one gives none. A range of glows apart from each other, a map's lamps'
-    // halos of one material, gives a light at each.
+    // material fogs, marked baked, reaching twenty times its largest side; an unfogged one gives none. A range of glows
+    // apart from each other, a map's lamps' halos of one material, gives a light at each.
     Scene scene("classes_glows");
     classes_want(classes_want_goldens | classes_want_lights, true);
     struct Vertex {
@@ -1681,8 +1683,8 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     // The particles' color: green and half blue by their alpha, the blend's share of it.
     const WantLight want[] = {
         {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},    {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
-        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}}, {d_glow, {20.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
-        {d_halos, {40.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},  {d_halos, {50.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
+        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}}, {d_glow, {20.5f, 0.5f, 0.5f}, 20.0f, {100, 50, 0}},
+        {d_halos, {40.5f, 0.5f, 0.0f}, 20.0f, {200, 100, 0}}, {d_halos, {50.5f, 0.5f, 0.0f}, 20.0f, {200, 100, 0}},
     };
     CHECK_CLASS(r.f, d_halos, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_object, SL_DRAW_CLASS_WORLD, R::kit, f_receives | SL_DRAW_GIVES_LIGHT);
@@ -1692,6 +1694,168 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     CHECK(!r.f->given_lights[1].baked);
     CHECK(!r.f->given_lights[2].baked);
     CHECK(r.f->given_lights[3].baked);
+}
+
+TEST_CASE("a frame mesh's glows apart, each by its own colors") {
+    // A game's per-frame mesh holds an effect's sparks together: each group of its triangles apart from the others
+    // gives a light at its box's center, reaching four times its largest side, its color the one it shows by its own
+    // vertex colors. One group lights as the whole mesh does.
+    Scene scene("classes_frame_glows");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    struct Vertex {
+        float position[3];
+        uint8_t color[4];
+    };
+    // Two unit quads upright, 10 apart: an orange one and a blue one of half alpha.
+    Vertex vertices[8] = {};
+    for (uint32_t v = 0; v < 8; ++v) {
+        const uint32_t corner = v & 3;
+        const bool blue = v >= 4;
+        vertices[v].position[0] = (blue ? 10.0f : 0.0f) + (corner == 1 || corner == 2 ? 1.0f : 0.0f);
+        vertices[v].position[1] = corner >= 2 ? 1.0f : 0.0f;
+        vertices[v].color[0] = blue ? 0 : 200;
+        vertices[v].color[1] = blue ? 0 : 100;
+        vertices[v].color[2] = blue ? 255 : 0;
+        vertices[v].color[3] = blue ? 128 : 255;
+    }
+    const uint16_t indices[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12}};
+    sl_mesh_desc two = cube_desc();
+    two.vertex_stride = sizeof(Vertex);
+    two.attributes = attributes;
+    two.attribute_count = 2;
+    two.vertices = vertices;
+    two.vertex_count = 8;
+    two.indices = indices;
+    two.index_count = 12;
+    sl_mesh_desc one = two;
+    one.vertex_count = 4;
+    one.index_count = 6;
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_mesh sparks = sl_frame_mesh(r.f, xid(120), &two);
+    REQUIRE(sparks.id != 0);
+    r.draw_at(0, w, draw_of(sparks, add));
+    const sl_xform far_xf[1] = {r.place(xid(121), 30.0f)};
+    const sl_mesh lone = sl_frame_mesh(r.f, xid(122), &one);
+    REQUIRE(lone.id != 0);
+    r.draw_at(1, w, draw_of(lone, add, far_xf, 1));
+    r.submit();
+    // The blue quad's color by its alpha, the blend's share of it.
+    const WantLight want[] = {
+        {0, {0.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
+        {0, {10.5f, 0.5f, 0.0f}, 4.0f, {0, 0, 128}},
+        {1, {30.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
+    };
+    CHECK_LIGHTS(r.f, want);
+}
+
+TEST_CASE("the lights of views of one lens") {
+    // A game may draw its world in a view by the scene's camera and its effects in another of the same target,
+    // projection and viewport whose camera does not move, their vertices in eye space. A light is its draw's view's:
+    // the nearest are those nearest the eye of each one's view, and each view of its lens takes it at its place in the
+    // eye, a view of another lens at its place in the world by its own camera.
+    using sonar::render::LightsWriter;
+    using sonar::render::PlacedLight;
+    using sonar::render::same_lens;
+    Scene scene("classes_lens");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+
+    // The world's camera at x 100; an effect 5 before the eye, and a glow of the world 50 from the camera, which is
+    // 95 from the world's origin where the effect's place, read in the world, would be.
+    const sl_view_desc world = world_view(100.0f), eye = world_view(0.0f);
+    {
+        Recorder r;
+        const sl_view w = r.view(world);
+        const sl_view e = r.view(eye);
+        const sl_xform glow_xf[1] = {r.place(xid(130), 150.0f)};
+        sl_draw_desc glow = draw_of(cube, add, glow_xf, 1);
+        glow.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(0, w, glow);
+        const sl_xform spark_xf[1] = {r.place(xid(131), 0.0f, 0.0f, -5.0f)};
+        sl_draw_desc spark = draw_of(cube, add, spark_xf, 1);
+        spark.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(1, e, spark);
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{2});
+        CHECK_EQ(r.f->given_lights[0].draw, 1u);
+        CHECK_EQ(r.f->given_lights[0].view, 1u);
+        CHECK_EQ(r.f->given_lights[1].draw, 0u);
+        CHECK_EQ(r.f->given_lights[1].view, 0u);
+    }
+
+    sl_view_desc other = world;
+    other.viewport = {0, 0, 320, 240, 0, 1};
+    CHECK(same_lens(world, eye));
+    CHECK(!same_lens(world, other));
+    CHECK(!same_lens(world, world_view(0.0f, SL_VIEW_2D)));
+    // The effect's light at (3, 0, -10) in the eye view's world, the eye; the world's at (103, 0, -20) in its.
+    const sl_view_desc views[3] = {world, eye, other};
+    PlacedLight lights[2] = {};
+    lights[0] = PlacedLight{{3.0f, 0.0f, -10.0f}, 2.0f, {255.0f, 0.0f, 0.0f}, 0.0f, 1};
+    lights[1] = PlacedLight{{103.0f, 0.0f, -20.0f}, 2.0f, {0.0f, 255.0f, 0.0f}, 0.0f, 0};
+    LightsWriter writer;
+    REQUIRE(writer.write(lights, 2, views, 3, true));
+    const sonar::Vector<uint32_t>& words = writer.words();
+    const auto place = [&](uint32_t v, uint32_t i) {
+        const uint32_t header = words[v];
+        const uint32_t first = words[size_t{header + sonar::render::light_header_rows - 1} * 4];
+        float at[3];
+        std::memcpy(at, &words[first + size_t{i} * 8], sizeof at);
+        return Vec3(at[0], at[1], at[2]);
+    };
+    const auto check_place = [&](uint32_t v, uint32_t i, Vec3 want) {
+        const Vec3 at = place(v, i);
+        if (at.x == want.x && at.y == want.y && at.z == want.z)
+            return;
+        char message[160];
+        std::snprintf(message, sizeof message, "view %u light %u at (%g, %g, %g), wanted (%g, %g, %g)", v, i,
+                      double{at.x}, double{at.y}, double{at.z}, double{want.x}, double{want.y}, double{want.z});
+        sonar::test::fail(__FILE__, __LINE__, message);
+    };
+    for (uint32_t v = 0; v < 2; ++v) {
+        check_place(v, 0, Vec3(3.0f, 0.0f, -10.0f));
+        check_place(v, 1, Vec3(3.0f, 0.0f, -20.0f));
+    }
+    check_place(2, 0, Vec3(-97.0f, 0.0f, -10.0f));
+    check_place(2, 1, Vec3(3.0f, 0.0f, -20.0f));
+}
+
+TEST_CASE("lights near each other are one") {
+    // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view and baked flag within half the
+    // smaller reach of the first kept before them are one, at their places' mean by brightness, their colors' mean,
+    // reaching as far as any of them; others are kept as they are, in their order.
+    using sonar::render::merge_lights;
+    using sonar::render::PlacedLight;
+    sonar::Vector<PlacedLight> lights;
+    const auto add = [&](float x, float reach, float r, float g, float b, float baked, uint32_t view) {
+        REQUIRE(lights.push_back(PlacedLight{{x, 0.0f, 0.0f}, reach, {r, g, b}, baked, view}));
+    };
+    add(0.0f, 4.0f, 200.0f, 100.0f, 0.0f, 0.0f, 0); // a glow
+    add(1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);     // a layer of it, black: no weight
+    add(1.5f, 8.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0);   // another, within half the glow's reach
+    add(0.5f, 4.0f, 50.0f, 50.0f, 50.0f, 0.0f, 1);  // another view's
+    add(0.5f, 4.0f, 50.0f, 50.0f, 50.0f, 1.0f, 0);  // baked
+    add(3.0f, 4.0f, 50.0f, 50.0f, 50.0f, 0.0f, 0);  // past half of the smaller reach from the mean
+    merge_lights(lights);
+    REQUIRE_EQ(lights.size(), size_t{4});
+    // The mean by brightness: (0 * 300 + 1.5 * 100) / 400.
+    const float x = 0.375f;
+    CHECK_EQ(lights[0].position[0], x);
+    CHECK_EQ(lights[0].color[0], 100.0f);
+    CHECK(std::fabs(lights[0].color[1] - 100.0f / 3.0f) < 1e-4f);
+    CHECK_EQ(lights[0].color[2], 0.0f);
+    CHECK_EQ(lights[0].reach, 1.5f - x + 8.0f);
+    CHECK_EQ(lights[0].view, 0u);
+    CHECK_EQ(lights[1].view, 1u);
+    CHECK_EQ(lights[2].baked, 1.0f);
+    CHECK_EQ(lights[3].position[0], 3.0f);
+    CHECK_EQ(lights[3].reach, 4.0f);
 }
 
 TEST_CASE("the color a draw shows") {

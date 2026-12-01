@@ -399,16 +399,101 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
         PlacedLight placed{{at.x, at.y, at.z},
                            light.reach,
                            {light.color[0], light.color[1], light.color[2]},
-                           light.baked ? 1.0f : 0.0f};
+                           light.baked ? 1.0f : 0.0f,
+                           light.view};
         (void)out.push_back(placed);
     }
     return true;
+}
+
+void merge_lights(Vector<PlacedLight>& lights) {
+    struct Group {
+        float sum[3];   // places times weights
+        float weight;   // brightness, r + g + b
+        float color[3]; // summed
+        float least;    // the smallest reach
+        uint32_t count;
+    };
+    Group groups[max_given_lights];
+    uint16_t group_of[max_given_lights];
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(lights.size(), max_given_lights));
+    uint32_t kept = 0;
+    const auto place = [&](const Group& g, uint32_t i) {
+        const PlacedLight& first = lights[i];
+        if (!(g.weight > 0.0f))
+            return Vec3{first.position[0], first.position[1], first.position[2]};
+        return Vec3{g.sum[0] / g.weight, g.sum[1] / g.weight, g.sum[2] / g.weight};
+    };
+    // The kept lights' first light, by group: lights[kept_first[g]] holds the group's view and baked flag.
+    uint16_t kept_first[max_given_lights];
+    for (uint32_t i = 0; i < count; ++i) {
+        const PlacedLight& light = lights[i];
+        const float weight = std::max(0.0f, light.color[0] + light.color[1] + light.color[2]);
+        uint32_t joined = kept;
+        for (uint32_t g = 0; g < kept; ++g) {
+            const PlacedLight& first = lights[kept_first[g]];
+            if (first.view != light.view || first.baked != light.baked)
+                continue;
+            const Vec3 at = place(groups[g], kept_first[g]);
+            const float dx = light.position[0] - at.x, dy = light.position[1] - at.y, dz = light.position[2] - at.z;
+            const float join = 0.5f * std::min(light.reach, groups[g].least);
+            if (dx * dx + dy * dy + dz * dz <= join * join) {
+                joined = g;
+                break;
+            }
+        }
+        if (joined == kept) {
+            groups[kept] = Group{{0.0f, 0.0f, 0.0f}, 0.0f, {0.0f, 0.0f, 0.0f}, light.reach, 0};
+            kept_first[kept] = static_cast<uint16_t>(i);
+            ++kept;
+        }
+        Group& g = groups[joined];
+        for (int k = 0; k < 3; ++k) {
+            g.sum[k] += light.position[k] * weight;
+            g.color[k] += light.color[k];
+        }
+        g.weight += weight;
+        g.least = std::min(g.least, light.reach);
+        ++g.count;
+        group_of[i] = static_cast<uint16_t>(joined);
+    }
+    if (kept == count)
+        return;
+    // Each kept light's place, then its reach over its lights, then each in the place of its first: a group's first
+    // light is at or past the group's place in the order, so none is written over before it is read.
+    Vec3 at[max_given_lights];
+    float reach[max_given_lights];
+    for (uint32_t g = 0; g < kept; ++g)
+        at[g] = place(groups[g], kept_first[g]), reach[g] = 0.0f;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t g = group_of[i];
+        const PlacedLight& light = lights[i];
+        const float dx = light.position[0] - at[g].x, dy = light.position[1] - at[g].y,
+                    dz = light.position[2] - at[g].z;
+        reach[g] = std::max(reach[g], std::sqrt(dx * dx + dy * dy + dz * dz) + light.reach);
+    }
+    for (uint32_t g = 0; g < kept; ++g) {
+        PlacedLight out = lights[kept_first[g]];
+        out.position[0] = at[g].x, out.position[1] = at[g].y, out.position[2] = at[g].z;
+        for (int k = 0; k < 3; ++k)
+            out.color[k] = groups[g].color[k] / static_cast<float>(groups[g].count);
+        out.reach = reach[g];
+        lights[g] = out;
+    }
+    std::copy(lights.begin() + count, lights.end(), lights.begin() + kept);
+    (void)lights.resize(lights.size() - (count - kept)); // shrinks, which cannot fail
 }
 
 bool lights_view(const sl_view_desc& view) {
     float near = 0.0f, far = 0.0f;
     return view.target == SL_TARGET_MAIN && (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) == 0 &&
            depth_range(view.camera.projection, &near, &far);
+}
+
+bool same_lens(const sl_view_desc& a, const sl_view_desc& b) {
+    return a.target == b.target && ((a.flags ^ b.flags) & SL_VIEW_2D) == 0 &&
+           std::memcmp(&a.camera.projection, &b.camera.projection, sizeof a.camera.projection) == 0 &&
+           std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0;
 }
 
 size_t empty_lights_words(uint32_t view_count) { return (size_t{(view_count + 3) / 4} + light_header_rows + 1) * 4; }
@@ -438,6 +523,26 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
     }
     write_empty_lights(words_.data(), view_count);
 
+    // Each view's eye from its world, and its lens.
+    if (light_count != 0 && !eyes_.resize(view_count)) {
+        words_.clear();
+        return false;
+    }
+    for (uint32_t v = 0; light_count != 0 && v < view_count; ++v) {
+        Eye& eye = eyes_[v];
+        eye.from_world = Mat34(views[v].camera.view);
+        const auto& m = eye.from_world.m;
+        eye.scale = std::sqrt(std::max({m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0],
+                                        m[0][1] * m[0][1] + m[1][1] * m[1][1] + m[2][1] * m[2][1],
+                                        m[0][2] * m[0][2] + m[1][2] * m[1][2] + m[2][2] * m[2][2]}));
+        eye.lens = v;
+        for (uint32_t u = 0; u < v; ++u)
+            if (eyes_[u].lens == u && same_lens(views[u], views[v])) {
+                eye.lens = u;
+                break;
+            }
+    }
+
     for (uint32_t v = 0; v < view_count; ++v) {
         const sl_view_desc& view = views[v];
         float near = 0.0f, far = 0.0f;
@@ -455,15 +560,8 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         const float bias = -std::log2(near) * scale;
         const auto slice = [&](float w) { return std::log2(std::max(w, min_w)) * scale + bias; };
 
-        // The lights in eye space, and the cells each one's box covers.
-        const Mat34 view_from_world(view.camera.view);
-        const float view_scale = std::sqrt(std::max(
-            {view_from_world.m[0][0] * view_from_world.m[0][0] + view_from_world.m[1][0] * view_from_world.m[1][0] +
-                 view_from_world.m[2][0] * view_from_world.m[2][0],
-             view_from_world.m[0][1] * view_from_world.m[0][1] + view_from_world.m[1][1] * view_from_world.m[1][1] +
-                 view_from_world.m[2][1] * view_from_world.m[2][1],
-             view_from_world.m[0][2] * view_from_world.m[0][2] + view_from_world.m[1][2] * view_from_world.m[1][2] +
-                 view_from_world.m[2][2] * view_from_world.m[2][2]}));
+        // The lights in eye space, each by its own view's camera where that view is of this one's lens, else by this
+        // one's, and the cells each one's box covers.
         const uint32_t header = static_cast<uint32_t>(words_.size() / 4);
         const uint32_t light_words = (header + light_header_rows) * 4;
         const uint32_t cell_words = light_words + light_count * 8;
@@ -476,9 +574,10 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         uint32_t total = 0;
         for (uint32_t i = 0; i < light_count; ++i) {
             const PlacedLight& light = lights[i];
+            const Eye& eye = eyes_[light.view < view_count && eyes_[light.view].lens == eyes_[v].lens ? light.view : v];
             const Vec3 c =
-                transform_point(view_from_world, Vec3{light.position[0], light.position[1], light.position[2]});
-            const float reach = light.reach * view_scale;
+                transform_point(eye.from_world, Vec3{light.position[0], light.position[1], light.position[2]});
+            const float reach = light.reach * eye.scale;
             float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
             row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
             row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.baked;

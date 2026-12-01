@@ -263,6 +263,7 @@ class Graph {
     }
     Value vertex_index() { return make(Op::vertex_index, of(u32), {}); }
     Value frag_coord() { return make(Op::frag_coord, of(f32, 4), {}); }
+    Value front_facing() { return make(Op::front_facing, of(boolean), {}); }
 
     // Outputs and discards.
     void color_out(Value v, uint32_t target) {
@@ -956,6 +957,16 @@ class ChannelLighting {
     }
     // v at unit length where it has a length; whether it had.
     Value normalize_nonzero(F3& v);
+    // eye_normal turned to the side of its triangle seen where the pixel shows the triangle's back: a made normal's
+    // side is its triangles' winding, which a game may take either way. By the pipeline's winding, so a whole
+    // triangle turns at once, as seen by any projection.
+    void face_eye() {
+        const Value front = g_.front_facing();
+        for (Value& c : eye_normal) {
+            const Value turned = g_.neg(c);
+            c = g_.sel(front, c, turned);
+        }
+    }
     // How much of light i's color reaches the point through a channel with control c.
     Value light_scale(uint32_t i, uint32_t c);
     // Lighting channel j's color and alpha, 0 to 255, for a vertex color vtx, 0 to 255: GX's steps.
@@ -975,6 +986,9 @@ class ChannelLighting {
         ambient_ = ambient;
         shadowed_ = true;
     }
+    // How far the added lights took channel 0's color past its clamp at 255 (1 in floats), where it lights nothing:
+    // the sum over the clamped color, 1 or more, in each color part; none where they scale no such channel.
+    const F3* past_clamp() const { return has_past_ ? &past_ : nullptr; }
 
     // The point lit, in eye space, and its unit normal there.
     F3 eye_position{}, eye_normal{};
@@ -1017,6 +1031,8 @@ class ChannelLighting {
     F3 unbaked_{}; // the share of it of lights not baked (lights.hpp, PlacedLight::baked)
     Value visibility_{}, ambient_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
+    F3 past_{};
+    bool has_past_ = false;
 };
 
 void ChannelLighting::add_lights(Value view, bool scale_unlit) {
@@ -1050,7 +1066,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value first = g_.band(cell_word, g_.cu((1u << 23) - 1u)), count = g_.shr(cell_word, g_.cu(23));
     const Value light_words = g_.extract(words, 0), index_words = g_.extract(words, 2);
 
-    // Each of its lights: (1 - (d/r)^2)^2 within its reach r, times max(0, n·l), times its color.
+    // Each of its lights: within its reach r, w^2 / (1 + 8 (d/r)^2) where w = 1 - (d/r)^4, near the inverse square
+    // of the distance and 0 at r, times max(0, n·l), times its color.
     // The carry's start is made before the loop, which a loop_carry follows directly.
     const Value none = g_.zero(of(f32, 3));
     const Value i = g_.loop_begin(count);
@@ -1065,9 +1082,12 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
                g_.sub(g_.extract(place, 2), e[2])};
     const Value d2 = dot3(d, d);
     const Value reach = g_.extract(place, 3);
-    const Value near = g_.max(zero, g_.sub(one, g_.div(d2, g_.mul(reach, reach))));
+    const Value x2 = g_.div(d2, g_.mul(reach, reach));
+    const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
+    const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
+    const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value diffuse = g_.sel(g_.gt(d2, zero), g_.max(zero, g_.mul(dot3(d, eye_normal), g_.rsqrt(d2))), one);
-    const Value scale = g_.mul(g_.mul(near, near), diffuse);
+    const Value scale = g_.mul(falloff, diffuse);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
     g_.loop_next(sum, g_.add(sum, given));
@@ -1181,7 +1201,13 @@ F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
             if (scales_unlit(c, part)) {
                 const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), unlit_scale(k)), g_.cu(8));
                 const Value unbaked = g_.to(g_.clamp(unbaked_[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
-                result[k] = g_.to(g_.min(g_.add(lit, unbaked), g_.cu(255)), f32);
+                const Value total = g_.add(lit, unbaked);
+                result[k] = g_.to(g_.min(total, g_.cu(255)), f32);
+                if (j == 0) {
+                    const Value over = g_.div(g_.to(total, f32), g_.cf(255.0f));
+                    past_[k] = g_.max(over, g_.cf(1.0f));
+                    has_past_ = true;
+                }
                 continue;
             }
             const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
@@ -1208,7 +1234,13 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
             if (scales_unlit(c, part)) {
                 const Value added = g_.clamp(g_.mul(baked_added(k), to_unit), g_.cf(0.0f), g_.cf(1.0f));
                 const Value unbaked = g_.clamp(g_.mul(unbaked_[k], to_unit), g_.cf(0.0f), g_.cf(1.0f));
-                result[k] = g_.min(g_.add(g_.mul(material, g_.add(g_.cf(1.0f), added)), unbaked), g_.cf(1.0f));
+                const Value scale = g_.add(g_.cf(1.0f), added);
+                const Value total = g_.add(g_.mul(material, scale), unbaked);
+                result[k] = g_.min(total, g_.cf(1.0f));
+                if (j == 0) {
+                    past_[k] = g_.max(total, g_.cf(1.0f));
+                    has_past_ = true;
+                }
                 continue;
             }
             result[k] = g_.mul(material, g_.clamp(g_.mul(l[k], to_unit), g_.cf(0.0f), g_.cf(1.0f)));
@@ -1458,6 +1490,16 @@ class FragmentLowering {
     void read_prelit(const F3& eye);
     // A color of 0 to 255, or 0 to 1 in floats, times a prelit receiver's share.
     Value prelit(Value color);
+    // The TEV's color scaled by how far the added lights took channel 0 past its clamp (ChannelLighting::past_clamp),
+    // where a stage reads that channel's color: as a texture times it would have been unclamped, the light a bright
+    // prelit surface takes shown; up to the clamp, and where none is scaled, the color as it is.
+    Value past_clamp(Value color);
+    // Notes whether a stage reading channel `channel` (its misc word's) takes its color as one of cu's inputs.
+    void note_rasterized(uint32_t channel, uint32_t cu) {
+        for (uint32_t shift = 0; channel == 4 && shift < 16; shift += 4) {
+            reads_color0_ = reads_color0_ || ((cu >> shift) & 15) == 10;
+        }
+    }
     // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats.
     Value pixel_channel(uint32_t j, uint32_t location);
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
@@ -1499,6 +1541,7 @@ class FragmentLowering {
     std::optional<ChannelLighting> lighting_;
     Value prelit_{};
     bool has_prelit_ = false;
+    bool reads_color0_ = false;
     // Whether the alpha test and the cutoff give shares in place of discards (ShaderVariant::coverage).
     bool cutouts_ = false;
     Value share_{};
@@ -1622,6 +1665,23 @@ Value FragmentLowering::prelit(Value color) {
     return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
 }
 
+Value FragmentLowering::past_clamp(Value color) {
+    const F3* past = lighting_ ? lighting_->past_clamp() : nullptr;
+    if (past == nullptr || !reads_color0_) {
+        return color;
+    }
+    const Value scale = g_.construct({(*past)[0], (*past)[1], (*past)[2]});
+    const Value top = g_.max(color, floats_ ? g_.cf(1.0f) : g_.ci(255));
+    Value scaled;
+    if (floats_) {
+        scaled = g_.mul(color, scale);
+    } else {
+        const Value wide = g_.to(color, f32);
+        scaled = g_.to(g_.round_even(g_.mul(wide, scale)), i32);
+    }
+    return g_.min(scaled, top);
+}
+
 F3 FragmentLowering::eye_from_clip(uint32_t first) {
     if (lighting_) {
         return lighting_->eye_position;
@@ -1675,6 +1735,9 @@ void FragmentLowering::read_row() {
         lighting_->eye_normal[k] = g_.extract(n, k);
     }
     lighting_->normalize_nonzero(lighting_->eye_normal);
+    if (variant_.made_normals) {
+        lighting_->face_eye();
+    }
     if (added) {
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_));
     }
@@ -2062,6 +2125,7 @@ void FragmentLowering::run() {
                : channel == 8 ? g_.splat(g_.bor(bump, g_.shr(bump, g_.ci(5))), 4)
                               : g_.zero(i4);
         ras_ = swapped(ras_, (misc >> 26) & 3);
+        note_rasterized(channel, cu);
         konst_rgb_ = konst_color((misc >> 16) & 31);
         konst_a_ = konst_alpha((misc >> 21) & 31);
 
@@ -2140,7 +2204,7 @@ void FragmentLowering::run() {
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
     // A prelit receiver's shadow, under the dither and the fog.
-    Value fogged = prelit(rgb(out_value));
+    Value fogged = prelit(past_clamp(rgb(out_value)));
     if (output == 2) {
         const Value pos = position();
         const Value parity = g_.cast(
@@ -2569,6 +2633,7 @@ void FragmentLowering::run_floats() {
         const uint32_t channel = (misc >> 12) & 15;
         ras_ = channel == 4 ? color0 : channel == 5 ? color1 : g_.zero(f4);
         ras_ = swapped(ras_, (misc >> 26) & 3);
+        note_rasterized(channel, cu);
         konst_rgb_ = konst_color((misc >> 16) & 31);
         konst_a_ = konst_alpha((misc >> 21) & 31);
 
@@ -2630,7 +2695,7 @@ void FragmentLowering::run_floats() {
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
     // A prelit receiver's shadow, under the fog.
-    Value fogged = prelit(rgb(out_value));
+    Value fogged = prelit(past_clamp(rgb(out_value)));
     if ((fog & 7) != 0) {
         fogged = float_fog(fogged);
     }

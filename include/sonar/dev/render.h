@@ -262,16 +262,21 @@ SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
    on the thread that makes it: each vertex's is its triangles' normals weighted by their angles there, with those of
    the vertices at its exact position within 60 degrees of it added, so a crease stays and a seam of texture coordinates
    is smoothed; a skinned mesh's in its bind pose, turned by its joints as normals are. A draw lit at each pixel whose
-   mesh has no SL_VERTEX_NORMAL lights by them, where the original lights by none. A mesh made while it was off has
+   mesh has no SL_VERTEX_NORMAL lights by them, where the original lights by none, turned where a pixel shows its
+   triangle's back: a game may take either winding for its triangles' fronts. A mesh made while it was off has
    none, and its draws light as with the flag off (sl_render_stats.normals_missing).
-   With SL_LIGHTING_ADDED each draw of the world that gives light (SL_DRAW_GIVES_LIGHT, the scene's classes being
-   wanted while it is on) adds a light at its mesh's box's center, the 256 nearest the camera a frame: its color its
-   rule's or its first texture's mean, weighted by alpha, taken at sl_texture_create while it is on; its reach its
-   rule's or four times the box's largest side by the transform's scale. A light falls off as (1 - (d/r)^2)^2 and
-   lights by GX's diffuse clamp. It is one more of GX's lights in a lit channel's sum, in its color parts, of the
+   With SL_LIGHTING_ADDED each draw that gives light (SL_DRAW_GIVES_LIGHT, the scene's classes being wanted while it is
+   on) adds a light at its mesh's box's center, or at each group of its triangles apart from the others, the 256 nearest
+   the eye a frame: its color its rule's or the one the draw shows by its textures' glows, taken at sl_texture_create
+   while it is on, and its vertex colors; its reach its rule's or four times the box's largest side by the transform's
+   scale, twenty times for a static draw of the world's (a map's fixture). A light is placed in its draw's view's space;
+   views of one target, projection and viewport take it at its place in the eye. Lights of one view within half the
+   smaller reach of each other are one (docs/rendering.md). A light falls off as w^2 / (1 + 8 (d/r)^2), w = 1 - (d/r)^4,
+   and lights by GX's diffuse clamp. It is one more of GX's lights in a lit channel's sum, in its color parts, of the
    world's, characters' and water's draws lit at each pixel; with SL_LIGHTING_MADE_NORMALS a world draw whose material
-   lights no channel scales its color by one plus the added light over 255, to at most twice. A draw that receives
-   them is lit at each pixel even with SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added).
+   lights no channel scales its color by one plus the added light over 255, to at most twice, and adds a light not baked
+   into it in full; where that passes 255, its stages' color is scaled by the sum over 255. A draw that receives them is
+   lit at each pixel even with SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added).
    Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag
    not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
    (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;

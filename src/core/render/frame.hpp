@@ -137,6 +137,7 @@ struct FrameLight {
     // A static draw of the world's: a map's maker may have baked its light into the colors of the prelit surfaces
     // around it (lights.hpp, PlacedLight). Any other light, an effect's or one that moves, adds to them in full.
     bool baked = false;
+    uint32_t view = 0; // its draw's view, as an index in views: its place is in that view's world
 };
 
 // The reflective pieces a frame keeps: the nearest planes come from a few draws each, of up to 32 pieces.

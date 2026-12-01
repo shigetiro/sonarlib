@@ -75,7 +75,8 @@ Stages stages(Op op) {
     case Op::discard_if:
     case Op::color_out:
     case Op::depth_out:
-    case Op::coverage_out: return Stages::fragment;
+    case Op::coverage_out:
+    case Op::ray_blocked: return Stages::fragment;
     case Op::attribute:
     case Op::vertex_index:
     case Op::position_out:
@@ -132,6 +133,7 @@ Counts counts(Op op, Type result) {
     case Op::sample_level: return {2, 2, 1, 1};
     case Op::sample_grad: return {3, 3, 1, 1};
     case Op::sample_compare: return {2, 2, 1, 1};
+    case Op::ray_blocked: return {3, 3, 1, 1};
     case Op::color_out: return {1, 1, 1, 1};
     case Op::varying_out: return {1, 1, 2, 2};
     case Op::loop_begin:
@@ -327,6 +329,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::sample_level: return exactly(in, t, {f2, f1}, f4);
     case Op::sample_grad: return exactly(in, t, {f2, f2, f2}, f4);
     case Op::sample_compare: return exactly(in, t, {f3, f1}, f1);
+    case Op::ray_blocked: return exactly(in, t, {f4, f4, u1}, b1);
     case Op::discard_if: return t[0] == b1 ? pass : fail(Code::operand_type, 0);
     case Op::color_out:
     case Op::varying_out: return fiu(t[0]) ? pass : fail(Code::operand_type, 0);
@@ -425,6 +428,7 @@ struct Resources {
     uint32_t textures, storage_buffers, uniform_buffers;
     bool early;
     uint32_t shadow_textures; // a bit for each shadow texture's slot
+    uint32_t ray_scenes;
 };
 
 // The loops' rules: structure, scope, then what is not in a loop. The instruction's index is prior's size.
@@ -537,6 +541,11 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
         break;
     case Op::uniform_load:
         if (in.literals[0] >= res.uniform_buffers) {
+            return fail(Code::undeclared_resource, 0);
+        }
+        break;
+    case Op::ray_blocked:
+        if (in.literals[0] >= res.ray_scenes) {
             return fail(Code::undeclared_resource, 0);
         }
         break;
@@ -679,10 +688,10 @@ Verdict check(const Instruction& in, std::span<const Instruction> prior, Stage s
 Program::Program(Program&& other) noexcept
     : instructions_(std::move(other.instructions_)), uniform_rows_(other.uniform_rows_), textures_(other.textures_),
       storage_buffers_(other.storage_buffers_), uniform_count_(other.uniform_count_),
-      shadow_textures_(other.shadow_textures_), stage_(other.stage_),
+      shadow_textures_(other.shadow_textures_), ray_scenes_(other.ray_scenes_), stage_(other.stage_),
       early_fragment_tests_(other.early_fragment_tests_), finished_(other.finished_) {
     other.uniform_rows_ = {};
-    other.textures_ = other.storage_buffers_ = other.uniform_count_ = other.shadow_textures_ = 0;
+    other.textures_ = other.storage_buffers_ = other.uniform_count_ = other.shadow_textures_ = other.ray_scenes_ = 0;
     other.stage_ = Stage::vertex;
     other.early_fragment_tests_ = other.finished_ = false;
 }
@@ -695,6 +704,7 @@ Program& Program::operator=(Program&& other) noexcept {
         storage_buffers_ = std::exchange(other.storage_buffers_, 0);
         uniform_count_ = std::exchange(other.uniform_count_, 0);
         shadow_textures_ = std::exchange(other.shadow_textures_, 0);
+        ray_scenes_ = std::exchange(other.ray_scenes_, 0);
         stage_ = std::exchange(other.stage_, Stage::vertex);
         early_fragment_tests_ = std::exchange(other.early_fragment_tests_, false);
         finished_ = std::exchange(other.finished_, false);
@@ -717,6 +727,12 @@ uint32_t Builder::declare_shadow_texture() {
 uint32_t Builder::declare_storage_buffer() {
     const uint32_t slot = storage_buffers_;
     storage_buffers_ += storage_buffers_ < UINT32_MAX ? 1u : 0u;
+    return slot;
+}
+
+uint32_t Builder::declare_ray_scene() {
+    const uint32_t slot = ray_scenes_;
+    ray_scenes_ += ray_scenes_ < UINT32_MAX ? 1u : 0u;
     return slot;
 }
 
@@ -789,12 +805,17 @@ sl_result Builder::finish(Program* out, Error* error) && {
         e = {Code::too_many_resources, no_instruction, index8(max_uniform_buffers)};
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (early_fragment_tests_ && stage_ != Stage::fragment) {
+    if (ray_scenes_ > max_ray_scenes) {
+        e = {Code::too_many_resources, no_instruction, index8(max_ray_scenes)};
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if ((early_fragment_tests_ || ray_scenes_ > 0) && stage_ != Stage::fragment) {
         e = {Code::wrong_stage, no_instruction, no_operand};
         return SL_ERROR_INVALID_ARGUMENT;
     }
     // Each instruction, then the program.
-    const Resources res{textures_, storage_buffers_, uniform_count_, early_fragment_tests_, shadow_textures_};
+    const Resources res{textures_,        storage_buffers_, uniform_count_, early_fragment_tests_,
+                        shadow_textures_, ray_scenes_};
     const std::span<const Instruction> all{instructions_.data(), instructions_.size()};
     Seen seen{};
     for (uint32_t i = 0; i < all.size(); ++i) {
@@ -816,6 +837,7 @@ sl_result Builder::finish(Program* out, Error* error) && {
     out->textures_ = textures_;
     out->shadow_textures_ = shadow_textures_;
     out->storage_buffers_ = storage_buffers_;
+    out->ray_scenes_ = ray_scenes_;
     out->uniform_count_ = uniform_count_;
     out->stage_ = stage_;
     out->early_fragment_tests_ = early_fragment_tests_;

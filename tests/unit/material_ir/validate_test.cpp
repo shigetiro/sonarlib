@@ -1081,6 +1081,86 @@ TEST_CASE("texture_kind: sample_compare of a color texture, or another sample of
     });
 }
 
+TEST_CASE("ray_blocked: a ray of F×4, F×4 and U to B through a declared ray scene, in a fragment program") {
+    // 0-1: smallest, 2-3: constant F×4 twice, 4: constant U; the ray at 5.
+    const auto inputs = [](Builder& b) {
+        smallest(b);
+        emit(b, Op::constant, F4, {}, {0, 0, 0, 0});
+        emit(b, Op::constant, F4, {}, {0, 0, one_f, one_f});
+        u32(b, 0xFF);
+    };
+    expect(
+        "a ray scene declared in a vertex program", vertex,
+        [](Builder& b) {
+            b.declare_ray_scene();
+            position(b);
+        },
+        Code::wrong_stage, no_instruction, no_operand);
+    expect(
+        "ray_blocked in a vertex program", vertex,
+        [](Builder& b) {
+            position(b);
+            const Value v = emit(b, Op::constant, F4, {}, {0, 0, 0, 0});
+            emit(b, Op::ray_blocked, B1, {v, v, u32(b, 1)}, {0});
+        },
+        Code::wrong_stage, 4, no_operand);
+    expect(
+        "2 ray scenes", fragment,
+        [](Builder& b) {
+            for (uint32_t k = 0; k <= max_ray_scenes; ++k) {
+                b.declare_ray_scene();
+            }
+            smallest(b);
+        },
+        Code::too_many_resources, no_instruction, max_ray_scenes);
+    expect(
+        "ray scene 0 of none", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            emit(b, Op::ray_blocked, B1, {Value{2}, Value{3}, Value{4}}, {0});
+        },
+        Code::undeclared_resource, 5, 0);
+    expect(
+        "an F×3 origin", fragment,
+        [&](Builder& b) {
+            b.declare_ray_scene();
+            inputs(b);
+            emit(b, Op::ray_blocked, B1, {emit(b, Op::constant, F3, {}, {0, 0, 0}), Value{3}, Value{4}}, {0});
+        },
+        Code::operand_type, 6, 0);
+    expect(
+        "an F mask", fragment,
+        [&](Builder& b) {
+            b.declare_ray_scene();
+            inputs(b);
+            emit(b, Op::ray_blocked, B1, {Value{2}, Value{3}, f32(b, 0)}, {0});
+        },
+        Code::operand_type, 6, 2);
+    expect(
+        "ray_blocked to U", fragment,
+        [&](Builder& b) {
+            b.declare_ray_scene();
+            inputs(b);
+            emit(b, Op::ray_blocked, U1, {Value{2}, Value{3}, Value{4}}, {0});
+        },
+        Code::result_type, 5, no_operand);
+    // In a loop, as jittered rays are, and after a discard: it takes no derivative.
+    Builder b(fragment);
+    b.declare_texture();
+    const uint32_t scene = b.declare_ray_scene();
+    CHECK_EQ(scene, 0u);
+    inputs(b);
+    emit(b, Op::discard_if, no_type, {emit(b, Op::constant, B1, {}, {0})});
+    emit(b, Op::loop_begin, U1, {Value{4}});
+    emit(b, Op::ray_blocked, B1, {Value{2}, Value{3}, Value{4}}, {scene});
+    emit(b, Op::loop_end, no_type);
+    Program program;
+    Error error{};
+    CHECK_EQ(std::move(b).finish(&program, &error), SL_OK);
+    CHECK_EQ(program.ray_scenes(), 1u);
+    CHECK_EQ(program.textures(), 1u);
+}
+
 // ---- The first of two errors ----------------------------------------------------------------------------------------
 
 TEST_CASE("order: memory, count, declarations, instructions, then the program") {
@@ -1313,7 +1393,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 303u);
+    CHECK_EQ(program_count(), 304u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

@@ -31,8 +31,8 @@ using ::sonar::test::write_host_file;
 namespace spec {
 constexpr uint32_t magic = 0x07230203;
 // Opcodes.
-constexpr uint32_t ExtInstImport = 11, ExtInst = 12, MemoryModel = 14, EntryPoint = 15, ExecutionMode = 16,
-                   Capability = 17;
+constexpr uint32_t Extension = 10, ExtInstImport = 11, ExtInst = 12, MemoryModel = 14, EntryPoint = 15,
+                   ExecutionMode = 16, Capability = 17;
 constexpr uint32_t TypeVoid = 19, TypeInt = 21, TypeVector = 23, TypeFunction = 33, TypeArray = 28,
                    TypeRuntimeArray = 29, TypeStruct = 30, TypePointer = 32;
 constexpr uint32_t ConstantTrue = 41, ConstantFalse = 42, Constant = 43, ConstantComposite = 44;
@@ -44,7 +44,10 @@ constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88, Ima
 constexpr uint32_t TypeImage = 25, TypeSampledImage = 27;
 constexpr uint32_t IAdd = 128, FAdd = 129, FSub = 131, FMul = 133, FDiv = 136, VectorTimesScalar = 142,
                    VectorTimesMatrix = 144, Dot = 148;
-constexpr uint32_t Select = 169, ULessThan = 176, FOrdLessThan = 184;
+constexpr uint32_t Select = 169, INotEqual = 171, ULessThan = 176, FOrdLessThan = 184;
+constexpr uint32_t VectorShuffle = 79, CompositeExtract = 81;
+constexpr uint32_t TypeRayQuery = 4472, RayQueryInitialize = 4473, RayQueryProceed = 4477,
+                   RayQueryGetIntersectionType = 4479, TypeAccelerationStructure = 5341;
 constexpr uint32_t DPdx = 207, DPdy = 208;
 constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250,
                    Kill = 252, Return = 253;
@@ -53,7 +56,8 @@ constexpr uint32_t Block = 2, BufferBlock = 3, ArrayStride = 6, BuiltIn = 11, Fl
                    Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42;
 constexpr uint32_t Position = 0, PointSize = 1, FragCoord = 15, FrontFacing = 17, SampleMask = 20, FragDepth = 22,
                    VertexIndex = 42;
-constexpr uint32_t UniformConstant = 0, Input = 1, Uniform = 2, Output = 3;
+constexpr uint32_t UniformConstant = 0, Input = 1, Uniform = 2, Output = 3, Private = 6;
+constexpr uint32_t RayQueryCapability = 4472;
 constexpr uint32_t Vertex = 0, Fragment = 4;
 constexpr uint32_t OriginUpperLeft = 7, EarlyFragmentTests = 9, DepthReplacing = 12;
 constexpr uint32_t Bias = 1, Lod = 2, Grad = 4;
@@ -71,10 +75,13 @@ struct Inst {
 
 // The result id is word 1 for these, word 2 (after the result type) for every other op that makes one.
 bool id_first(uint32_t op) {
-    return op == spec::ExtInstImport || (op >= spec::TypeVoid && op <= spec::TypeFunction) || op == spec::Label;
+    return op == spec::ExtInstImport || (op >= spec::TypeVoid && op <= spec::TypeFunction) || op == spec::Label ||
+           op == spec::TypeRayQuery || op == spec::TypeAccelerationStructure;
 }
 bool no_result(uint32_t op) {
     switch (op) {
+    case spec::Extension:
+    case spec::RayQueryInitialize:
     case spec::MemoryModel:
     case spec::EntryPoint:
     case spec::ExecutionMode:
@@ -468,6 +475,42 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ(m.count(spec::TypeImage), size_t{2});
         break;
     }
+    case Op::ray_blocked: {
+        // A select on whether the committed intersection's type is not none; the query initialized with Opaque and
+        // TerminateOnFirstHit from the scene after the texture and the storage buffer, then proceeded once.
+        CHECK_EQ(value->opcode, spec::Select);
+        const Inst* blocked = m.def((*value)[3]);
+        REQUIRE(blocked != nullptr);
+        CHECK_EQ(blocked->opcode, spec::INotEqual);
+        const Inst* kind = m.def((*blocked)[3]);
+        REQUIRE(kind != nullptr);
+        REQUIRE_EQ(kind->opcode, spec::RayQueryGetIntersectionType);
+        const Inst* committed = m.def((*kind)[4]);
+        REQUIRE(committed != nullptr);
+        CHECK_EQ((*committed)[3], 1u);
+        const Inst* query = m.def((*kind)[3]);
+        REQUIRE(query != nullptr);
+        CHECK_EQ(query->opcode, spec::Variable);
+        CHECK_EQ((*query)[3], spec::Private);
+        const std::vector<const Inst*> inits = m.body(spec::RayQueryInitialize);
+        REQUIRE_EQ(inits.size(), size_t{1});
+        const Inst& init = *inits[0];
+        CHECK_EQ(init[1], (*kind)[3]);
+        const Inst* flags = m.def(init[3]);
+        REQUIRE(flags != nullptr);
+        CHECK_EQ((*flags)[3], 5u);
+        const Inst* scene_load = m.def(init[2]);
+        REQUIRE(scene_load != nullptr);
+        const Inst* scene = loaded(m, *scene_load);
+        CHECK_EQ((*scene)[3], spec::UniformConstant);
+        CHECK_EQ(m.decoration((*scene)[2], spec::DescriptorSet), 2u);
+        CHECK_EQ(m.decoration((*scene)[2], spec::Binding), 2u);
+        CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
+        CHECK_EQ(m.count(spec::TypeAccelerationStructure), size_t{1});
+        CHECK_EQ(m.body(spec::VectorShuffle).size(), size_t{2});
+        CHECK_EQ(m.body(spec::CompositeExtract).size(), size_t{2});
+        break;
+    }
     case Op::discard_if: {
         CHECK_EQ(m.count(spec::Kill), size_t{1});
         CHECK_EQ(m.count(spec::SelectionMerge), size_t{1});
@@ -585,8 +628,9 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
 
 // ---- Resources ------------------------------------------------------------------------------------------------------
 
-// Each resource's set and binding: textures then storage buffers in set 0 (vertex) or 2 (fragment), at bindings 0 to
-// T - 1 and T to T + S - 1; uniform buffers in set 1 or 3 at their slots. The structs and arrays' decorations.
+// Each resource's set and binding: textures, storage buffers and ray scenes in set 0 (vertex) or 2 (fragment), at
+// bindings 0 to T - 1, T to T + S - 1 and on from T + S; uniform buffers in set 1 or 3 at their slots. The structs
+// and arrays' decorations.
 void check_resources(const Program& program, const Spirv& spirv, const Module& m) {
     const bool vertex = program.stage() == Stage::vertex;
     const uint32_t resource_set = vertex ? 0 : 2, uniform_set = vertex ? 1 : 3;
@@ -595,8 +639,20 @@ void check_resources(const Program& program, const Spirv& spirv, const Module& m
     CHECK_EQ(spirv.bindings.storage_buffers, program.storage_buffers());
     CHECK_EQ(spirv.bindings.uniform_buffers, static_cast<uint32_t>(program.uniform_rows().size()));
 
-    const std::vector<const Inst*> textures = m.variables(spec::UniformConstant);
+    // Textures, then the ray scenes after the storage buffers.
+    std::vector<const Inst*> textures, scenes;
+    for (const Inst* v : m.variables(spec::UniformConstant)) {
+        const Inst* type = m.def(m.pointee(*v));
+        REQUIRE(type != nullptr);
+        (type->opcode == spec::TypeAccelerationStructure ? scenes : textures).push_back(v);
+    }
     REQUIRE_EQ(textures.size(), size_t{program.textures()});
+    REQUIRE_EQ(scenes.size(), size_t{program.ray_scenes()});
+    for (uint32_t k = 0; k < scenes.size(); ++k) {
+        const uint32_t id = (*scenes[k])[2];
+        CHECK_EQ(m.decoration(id, spec::DescriptorSet), resource_set);
+        CHECK_EQ(m.decoration(id, spec::Binding), program.textures() + program.storage_buffers() + k);
+    }
     for (uint32_t k = 0; k < textures.size(); ++k) {
         const uint32_t id = (*textures[k])[2];
         CHECK_EQ(m.decoration(id, spec::DescriptorSet), resource_set);
@@ -686,7 +742,9 @@ void check_entry(const Program& program, const Module& m) {
     CHECK_EQ(m.has_mode(spec::OriginUpperLeft), fragment);
     CHECK_EQ(m.has_mode(spec::EarlyFragmentTests), program.early_fragment_tests());
     CHECK_EQ(m.has_mode(spec::DepthReplacing), depth);
-    CHECK_EQ(m.count(spec::Capability), size_t{1});
+    // Shader, and with a ray scene RayQueryKHR and its extension.
+    CHECK_EQ(m.count(spec::Capability), size_t{program.ray_scenes() > 0 ? 2u : 1u});
+    CHECK_EQ(m.count(spec::Extension), size_t{program.ray_scenes() > 0 ? 1u : 0u});
     CHECK_EQ(m.count(spec::Return), size_t{1});
 }
 

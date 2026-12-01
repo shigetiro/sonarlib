@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The material IR: a typed program in SSA form, of 66 operations, without branches but for a counted loop, with its
+// The material IR: a typed program in SSA form, of 68 operations, without branches but for a counted loop, with its
 // resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V writer
 // (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
 //
@@ -136,8 +136,13 @@ enum class Op : uint8_t {
     // An input: the side of its primitive the fragment shows.
     front_facing, // → B; fragment: whether the primitive faces front by the pipeline's winding, a line's or point's
                   // always
+    // A ray through the scene's top level, by a ray query: whether it meets an instance's triangle, every one taken
+    // as opaque, between its least and greatest lengths. Not in a vertex program, as SDL_GPU binds a top level to
+    // fragment and compute shaders only; a device without ray queries takes no program that declares one.
+    ray_blocked, // origin and least length F×4, direction and greatest length F×4, mask U → B: an instance whose mask
+                 // shares no bit of the mask's low 8 is not met. Literals: the ray scene's slot
 };
-inline constexpr uint32_t op_count = 68;
+inline constexpr uint32_t op_count = 69;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -158,6 +163,7 @@ inline constexpr uint32_t max_instructions = 65536;
 inline constexpr uint32_t max_location = 15;
 inline constexpr uint32_t max_target = 3;
 inline constexpr uint32_t max_loops = 16; // a program's loops, one after another
+inline constexpr uint32_t max_ray_scenes = 1;
 
 // The validation errors.
 enum class Code : uint8_t {
@@ -183,6 +189,7 @@ enum class Code : uint8_t {
     derivative_after_discard, // ddx, ddy, sample or sample_bias after a discard_if
     exact_not_arithmetic,     // the exact flag on another operation
     early_tests_with_depth,   // early fragment tests and a depth_out
+                              // (wrong_stage also: a ray scene declared in a vertex program)
     loop_structure, // a loop_begin in a loop or past max_loops; a loop_carry, loop_next or loop_end outside one; a
                     // loop_carry not directly after loop_begin or a carry; a loop_next not of its loop's carry, or a
                     // second one; a loop_end before every carry's loop_next; a program that ends in a loop
@@ -221,6 +228,7 @@ class Program {
     uint32_t textures() const { return textures_; }
     uint32_t shadow_textures() const { return shadow_textures_; } // a bit for each slot that is a shadow texture
     uint32_t storage_buffers() const { return storage_buffers_; }
+    uint32_t ray_scenes() const { return ray_scenes_; }
     std::span<const uint32_t> uniform_rows() const { return {uniform_rows_.data(), uniform_count_}; } // per slot
     bool early_fragment_tests() const { return early_fragment_tests_; }
 
@@ -230,6 +238,7 @@ class Program {
     std::array<uint32_t, max_uniform_buffers> uniform_rows_{};
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
     uint32_t shadow_textures_ = 0;
+    uint32_t ray_scenes_ = 0;
     Stage stage_ = Stage::vertex;
     bool early_fragment_tests_ = false;
     bool finished_ = false;
@@ -249,6 +258,8 @@ class Builder {
     // textures'.
     uint32_t declare_shadow_texture();
     uint32_t declare_storage_buffer();
+    // A top level read by ray_blocked: a fragment program's, bound after its storage buffers.
+    uint32_t declare_ray_scene();
     uint32_t declare_uniform_buffer(uint32_t rows); // rows: 1-256 uvec4s; the caller pushes at least rows * 16 bytes
     void set_early_fragment_tests();
 
@@ -270,6 +281,7 @@ class Builder {
     uint32_t unstored_ = no_instruction; // the first instruction an allocation failed for
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
     uint32_t shadow_textures_ = 0;
+    uint32_t ray_scenes_ = 0;
     Stage stage_;
     bool early_fragment_tests_ = false;
 };

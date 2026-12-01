@@ -400,6 +400,7 @@ constexpr Extra extras[] = {
     {"sample_grad", Op::sample_grad, Stage::fragment, Scalar::f32, 0},
     {"sample_level", Op::sample_level, Stage::fragment, Scalar::f32, 0},
     {"sample_compare", Op::sample_compare, Stage::fragment, Scalar::f32, 0},
+    {"ray_blocked", Op::ray_blocked, Stage::fragment, Scalar::f32, 0},
     {"discard_if", Op::discard_if, Stage::fragment, Scalar::boolean, 0},
     {"color_out_f", Op::color_out, Stage::fragment, Scalar::f32, 0},
     {"color_out_i", Op::color_out, Stage::fragment, Scalar::i32, 0},
@@ -522,6 +523,18 @@ void extra_row(Builder& b, uint32_t n) {
         const Value coords = emit(b, Op::varying, F3, {}, {0, smooth});
         const Value s = emit(b, Op::sample_compare, F1, {coords, f32(b, f0_5)}, {shadow});
         emit(b, Op::color_out, no_type, {s}, {0});
+        break;
+    }
+    case Op::ray_blocked: {
+        // A texture and a storage buffer first, so the scene binds after both: binding 2.
+        b.declare_texture();
+        b.declare_storage_buffer();
+        const uint32_t scene = b.declare_ray_scene();
+        const Value from = emit(b, Op::varying, F4, {}, {0, smooth});
+        const Value toward = emit(b, Op::constant, F4, {}, {0, 0, fm1, f2});
+        const Value blocked = emit(b, Op::ray_blocked, B1, {from, toward, u32(b, 0xFF)}, {scene});
+        const Value lit = emit(b, Op::select, U1, {blocked, u32(b, 0), u32(b, 1)});
+        emit(b, Op::color_out, no_type, {lit}, {0});
         break;
     }
     case Op::discard_if: {

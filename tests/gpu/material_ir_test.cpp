@@ -100,6 +100,7 @@ gpu::Shader* compile(gpu::Device& device, const Listed& listed) {
     desc.storage_textures = spirv.bindings.storage_textures;
     desc.storage_buffers = spirv.bindings.storage_buffers;
     desc.uniform_buffers = spirv.bindings.uniform_buffers;
+    desc.acceleration_structures = spirv.bindings.acceleration_structures;
     desc.debug_name = listed.name;
     gpu::Shader* shader = device.create_shader(desc);
     if (shader == nullptr) {

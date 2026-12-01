@@ -6334,6 +6334,7 @@ gpu::Shader* GpuSink::create_native_shader(const material_ir::Spirv& module, gpu
     desc.storage_textures = module.bindings.storage_textures;
     desc.storage_buffers = module.bindings.storage_buffers;
     desc.uniform_buffers = module.bindings.uniform_buffers;
+    desc.acceleration_structures = module.bindings.acceleration_structures;
     desc.debug_name = stage == gpu::ShaderStage::vertex ? "native vertex" : "native fragment";
     return device_->create_shader(desc);
 }

@@ -137,8 +137,11 @@ class Writer {
     std::array<uint32_t, max_textures> textures_{};
     std::array<uint32_t, max_storage_buffers> storage_buffers_{};
     std::array<uint32_t, max_uniform_buffers> uniform_buffers_{};
+    std::array<uint32_t, max_ray_scenes> ray_scenes_{};
     uint32_t sampled_image_type_ = 0;
     uint32_t shadow_image_type_ = 0; // a shadow texture's sampled image: depth, arrayed
+    uint32_t ray_scene_type_ = 0;    // an acceleration structure
+    uint32_t ray_query_ = 0;         // the one ray query every ray_blocked takes in turn
     uint32_t next_id_ = function_type_id + 1;
     uint32_t label_ = 0; // the block being written
     // The open loop: its blocks, its index and the index's phi's word for the next index.
@@ -206,7 +209,8 @@ uint32_t Writer::constant(Scalar scalar, uint32_t bits) {
     });
 }
 
-// Every declared resource's variable: textures, then storage buffers, then uniform buffers (SDL_GPU's layout).
+// Every declared resource's variable: textures, then storage buffers, then ray scenes (SDL_GPU's layout with
+// sonarlib's patch), then uniform buffers.
 void Writer::resources() {
     const bool vertex = program_.stage() == Stage::vertex;
     const uint32_t resource_set = vertex ? 0 : 2, uniform_set = vertex ? 1 : 3;
@@ -258,6 +262,24 @@ void Writer::resources() {
             decorate(storage_buffers_[slot], Order::binding, spv::Decoration::Binding, program_.textures() + slot);
             decorate(storage_buffers_[slot], Order::non_writable, spv::Decoration::NonWritable);
         }
+    }
+    if (program_.ray_scenes() > 0) {
+        ray_scene_type_ = new_id();
+        put(globals_, spv::Op::OpTypeAccelerationStructureKHR, {ray_scene_type_});
+        const uint32_t ptr = pointer(spv::StorageClass::UniformConstant, ray_scene_type_);
+        for (uint32_t slot = 0; slot < program_.ray_scenes(); ++slot) {
+            ray_scenes_[slot] = new_id();
+            put(globals_, spv::Op::OpVariable, {ptr, ray_scenes_[slot], word(spv::StorageClass::UniformConstant)});
+            decorate(ray_scenes_[slot], Order::set, spv::Decoration::DescriptorSet, resource_set);
+            decorate(ray_scenes_[slot], Order::binding, spv::Decoration::Binding,
+                     program_.textures() + program_.storage_buffers() + slot);
+        }
+        // Private, as glslang declares one: SPIR-V 1.0 lists only Input and Output variables at the entry point.
+        const uint32_t query = new_id();
+        put(globals_, spv::Op::OpTypeRayQueryKHR, {query});
+        ray_query_ = new_id();
+        put(globals_, spv::Op::OpVariable,
+            {pointer(spv::StorageClass::Private, query), ray_query_, word(spv::StorageClass::Private)});
     }
     const std::span<const uint32_t> rows = program_.uniform_rows();
     for (uint32_t slot = 0; slot < rows.size(); ++slot) {
@@ -569,6 +591,32 @@ uint32_t Writer::instruction(uint32_t index) {
             {t, id, image, arg(in, 0), arg(in, 1), word(spv::ImageOperandsMask::Lod), lod});
         return id;
     }
+    case Op::ray_blocked: {
+        // The committed intersection after one proceed: every instance is opaque and the first hit ends the
+        // traversal, so it is complete then.
+        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32);
+        std::array<uint32_t, 4> ray{}; // origin, least length, direction, greatest length
+        for (uint32_t k = 0; k < 2; ++k) {
+            ray[2 * k] = new_id();
+            put(function_, spv::Op::OpVectorShuffle, {f3, ray[2 * k], arg(in, k), arg(in, k), 0, 1, 2});
+            ray[2 * k + 1] = new_id();
+            put(function_, spv::Op::OpCompositeExtract, {f1, ray[2 * k + 1], arg(in, k), 3});
+        }
+        const uint32_t scene = new_id();
+        put(function_, spv::Op::OpLoad, {ray_scene_type_, scene, ray_scenes_[in.literals[0]]});
+        const uint32_t flags =
+            constant(Scalar::u32, word(spv::RayFlagsMask::OpaqueKHR) | word(spv::RayFlagsMask::TerminateOnFirstHitKHR));
+        put(function_, spv::Op::OpRayQueryInitializeKHR,
+            {ray_query_, scene, flags, arg(in, 2), ray[0], ray[1], ray[2], ray[3]});
+        const uint32_t proceed = new_id();
+        put(function_, spv::Op::OpRayQueryProceedKHR, {scalar_type(Scalar::boolean), proceed, ray_query_});
+        const uint32_t kind = new_id();
+        put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR, {u, kind, ray_query_, constant(Scalar::u32, 1)});
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpINotEqual,
+            {scalar_type(Scalar::boolean), id, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        return id;
+    }
     case Op::discard_if: {
         const uint32_t kill = new_id();
         const uint32_t merge = new_id();
@@ -679,6 +727,10 @@ bool Writer::write(Vector<uint32_t>* words) {
     Vector<uint32_t> head;
     const bool fragment = program_.stage() == Stage::fragment;
     put(head, spv::Op::OpCapability, {word(spv::Capability::Shader)});
+    if (program_.ray_scenes() > 0) {
+        put(head, spv::Op::OpCapability, {word(spv::Capability::RayQueryKHR)});
+        put(head, spv::Op::OpExtension, {0x5F565053, 0x5F52484B, 0x5F796172, 0x72657571, 0x79}); // "SPV_KHR_ray_query"
+    }
     put(head, spv::Op::OpExtInstImport, {import_id, 0x4C534C47, 0x6474732E, 0x3035342E, 0}); // "GLSL.std.450"
     put(head, spv::Op::OpMemoryModel, {word(spv::AddressingModel::Logical), word(spv::MemoryModel::GLSL450)});
     {
@@ -757,7 +809,7 @@ sl_result write_spirv(const Program& program, Spirv* out) {
     }
     out->words = std::move(words);
     out->bindings = {program.textures(), 0, program.storage_buffers(),
-                     static_cast<uint32_t>(program.uniform_rows().size())};
+                     static_cast<uint32_t>(program.uniform_rows().size()), program.ray_scenes()};
     return SL_OK;
 }
 

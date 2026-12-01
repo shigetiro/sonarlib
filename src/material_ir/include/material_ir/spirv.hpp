@@ -18,6 +18,7 @@ namespace sonar::material_ir {
 // The device layer's ShaderDesc counts for the module. storage_textures is always 0.
 struct Bindings {
     uint32_t samplers, storage_textures, storage_buffers, uniform_buffers;
+    uint32_t acceleration_structures; // the ray scenes, bound after the storage buffers
 };
 
 struct Spirv {

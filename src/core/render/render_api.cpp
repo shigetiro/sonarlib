@@ -144,6 +144,7 @@ constexpr FeatureSetting feature_settings[] = {
     {"sonar.video.made_normals", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.added_lights", SL_RENDER_FEATURE_ADDED_LIGHTS, native_note},
     {"sonar.video.shadows", SL_RENDER_FEATURE_SHADOWS, "Needs native shaders and shadow maps on this GPU"},
+    {"sonar.video.reflections", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.msaa", SL_RENDER_FEATURE_MSAA, "This GPU draws one sample a pixel"},
     {"sonar.video.antialiasing", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
     {"sonar.video.upscale", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
@@ -655,6 +656,11 @@ sl_result sl_render_set_lighting(uint32_t flags) {
 sl_result sl_render_set_shadows(sl_shadows level) {
     Use r;
     return r ? r->set_shadows(static_cast<uint32_t>(level)) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_reflections(sl_reflections mode) {
+    Use r;
+    return r ? r->set_reflections(static_cast<uint32_t>(mode)) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_texture_packs(int on) {

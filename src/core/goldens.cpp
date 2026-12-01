@@ -530,6 +530,14 @@ sl_result sl_goldens_display(uint32_t width, uint32_t height) {
     for (uint32_t i = 0; shadows_name && i < std::size(shadows_names); ++i)
         if (!std::strcmp(shadows_name, shadows_names[i]))
             (void)sl_render_set_shadows(static_cast<sl_shadows>(i));
+    // And its reflections, the same way.
+    const sl_setting reflections = sl_settings_find("sonar.video.reflections");
+    const char* const reflections_name =
+        reflections.id ? sl_settings_get_choice_name(reflections, sl_settings_get_choice(reflections)) : nullptr;
+    constexpr const char* reflections_names[] = {"off", "planar"};
+    for (uint32_t i = 0; reflections_name && i < std::size(reflections_names); ++i)
+        if (!std::strcmp(reflections_name, reflections_names[i]))
+            (void)sl_render_set_reflections(static_cast<sl_reflections>(i));
     g.display = window;
     return SL_OK;
 }
@@ -656,6 +664,7 @@ void sl_goldens_close(void) {
         (void)sl_render_set_ambient_occlusion(0);
         (void)sl_render_set_lighting(0);
         (void)sl_render_set_shadows(SL_SHADOWS_OFF);
+        (void)sl_render_set_reflections(SL_REFLECTIONS_OFF);
     }
 }
 

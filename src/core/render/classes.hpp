@@ -64,6 +64,7 @@ constexpr uint32_t classes_want_page = 1;     // the overlay's Classes page is d
 constexpr uint32_t classes_want_goldens = 2;  // a goldens run is open: its rules load at once, at the submit
 constexpr uint32_t classes_want_lights = 8;   // the GPU sink adds lights (SL_LIGHTING_ADDED)
 constexpr uint32_t classes_want_shadows = 16; // the GPU sink draws shadows (sl_render_set_shadows); blob shadows hide
+constexpr uint32_t classes_want_reflections = 32; // the GPU sink draws reflections (sl_render_set_reflections)
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

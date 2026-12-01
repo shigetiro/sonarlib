@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Planar reflections on the CPU (M6 step 17k.1): the reflective draws' planes placed at a present, merged and the
+// largest in view chosen, the mirror's matrix that draws the frame again about it, and the block a reflective
+// surface's fragment program reads. The GPU sink draws with them (gpu_sink.cpp, draw_reflection); here they are apart
+// from it, for unit tests.
+
+#include "render/frame.hpp"
+#include "render/shadows.hpp"
+#include "render/sink.hpp"
+
+#include <sonar/base/vector.hpp>
+#include <sonar/render.h>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sonar::render {
+
+// A reflective draw's plane in the world at a present (sl_frame::reflectors).
+struct PlacedReflector {
+    double normal[3]; // unit, as its transform turns its box's thinnest axis; either way
+    double at[3];     // its box's center in the world
+    double largest;   // its box's largest side, in the world's units
+};
+
+// Places the current frame's reflectors at a present, by their draws' first transforms as lights are placed
+// (lights.hpp, presented_world): one for each of a view of the world (lights_view) whose transform turns its axis to
+// a length above 0. False when out of memory.
+bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                      const Pairing* pairing, Vector<PlacedReflector>& out);
+
+// A plane chosen to mirror the frame about: the points p where dot(normal, p) + d = 0, the camera on its positive
+// side; normal unit.
+struct ReflectPlane {
+    double normal[3] = {0.0, 1.0, 0.0};
+    double d = 0.0;
+    double size = 0.0;    // its apparent size: its draws' largest sides squared over their distance from the camera
+                          // squared, summed
+    double largest = 0.0; // its draws' largest side
+};
+
+// Whether two planes are one: their normals within a hundredth of a radian, their distances from the origin within a
+// hundredth of the larger draw's largest side.
+bool same_plane(const ReflectPlane& a, const ReflectPlane& b);
+
+// The plane chosen at each present: of the planes the reflectors lie in, merged by same_plane, the largest the
+// camera is above, held until another is reflect_switch_margin times larger. A level plane's normal is turned up, any
+// other's toward the camera. One per sink, the main thread's.
+constexpr double reflect_switch_margin = 1.5;
+
+class PlaneChooser {
+  public:
+    // The plane chosen from the camera's place in the world, or false for a present with none, which drops the
+    // plane held.
+    bool choose(const PlacedReflector* placed, size_t count, const double (&camera)[3], ReflectPlane& out);
+    void reset() { held_ = false; }
+
+  private:
+    Vector<ReflectPlane> planes_;
+    ReflectPlane last_;
+    bool held_ = false;
+};
+
+// The mirror's matrix for a view: M = Z · C · R · C⁻¹, where C is the view's clip from the world as its draws' records
+// hold it, R the reflection about the plane and Z the oblique near plane (Lengyel 2005) that clips what the mirror
+// puts on the camera's side of the plane: row 2 of the clip becomes c / dot(c, q), c being the plane, its side of
+// what is reflected the positive one, in the mirrored clip, and q = (sgn cₓ, sgn c_y, 1, 1), the far corner. So a
+// vertex's mirrored clip is M times its clip in the view. Made in doubles. False when C cannot be inverted, or the
+// plane is edge on to the view.
+bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
+
+// The water's Fresnel reflectance, f0 0.02.
+constexpr float reflect_f0 = 0.02f;
+
+// The block of a view: its eye from the world and its projection as its draws have it, the main target's size and the
+// strength (sl_effects_tuning::reflection_strength). A null plane, or a projection whose rows of x, y and w cannot be
+// inverted, gives the block of no mirror.
+void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_mat44& projection, uint32_t width,
+                      uint32_t height, float strength, ReflectUniforms& out);
+
+} // namespace sonar::render

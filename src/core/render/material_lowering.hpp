@@ -118,8 +118,25 @@ struct ShaderVariant {
     // turn with the pixel. Where the alpha has no slope, the test and the cutoff decide as they do without. Never a
     // caster's, nor with combiner_early_depth, whose depth is written before the fragment runs.
     uint8_t coverage;
+    // A mesh's in the mirror (17k, sonar.video.reflections): its position the mirror's clip, the five rows of vertex
+    // uniform slot 0 (gpu_sink.cpp, the mirror pass): four times the draw's own clip, then the view's depth range.
+    // Its fragment program is the material's whole, at the main view's pixel and depth: the half-size target's pixel
+    // doubled, and the depth its own clip gives (location 10). No motion, depth color, cover, coverage or edges; never
+    // a caster's or a particle's.
+    bool mirrored;
+    // A reflective mesh's share of the mirror (reflects_opaque or reflects_blended): its color mixed with the mirror's
+    // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (reflections.hpp, ReflectUniforms),
+    // the mirror at texture slot 9 (reflect_texture_slot). 0: none. Never a caster's, a particle's or a mirrored one's.
+    uint8_t reflects;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
+// How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
+// color and alpha.
+enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended };
+// The mirror's texture slot, after the shadow maps' 8, read or not.
+constexpr uint32_t reflect_texture_slot = 9;
+// The rows of vertex uniform slot 0 a mirrored variant reads.
+constexpr uint32_t mirror_vertex_rows = 5;
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);

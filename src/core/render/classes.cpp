@@ -1004,6 +1004,8 @@ void Classes::submit(Frame& f, Resources& r, bool keep_mesh_data) {
             f.classes.reset(); // each frame slot's at its next submit
         if (f.given_lights.capacity())
             f.given_lights.reset();
+        if (f.reflectors.capacity())
+            f.reflectors.reset();
         return;
     }
     if (!state_) {
@@ -1035,10 +1037,15 @@ void Classes::classify(Frame& f, Resources& r) {
     const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
     const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
     uint64_t blobs_hidden = 0;
+    const bool reflections = (g_wanted.load(std::memory_order_relaxed) & classes_want_reflections) != 0;
     if (lights)
         f.given_lights.clear();
     else if (f.given_lights.capacity())
         f.given_lights.reset();
+    if (reflections)
+        f.reflectors.clear();
+    else if (f.reflectors.capacity())
+        f.reflectors.reset();
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
@@ -1323,6 +1330,18 @@ void Classes::classify(Frame& f, Resources& r) {
             }
             return shown_light(*material, d, means, bound, shape.colored ? shape.color : nullptr);
         };
+
+        // Its plane, while reflections are wanted: a reflective draw of a view of the world, by its box.
+        if (reflections && (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_HUD && shape.ok &&
+            f.reflectors.size() < max_reflectors) {
+            const float largest = shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
+            if (largest > 0.0f && std::isfinite(largest))
+                (void)f.reflectors.push_back(FrameReflector{i,
+                                                            xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                                                            {shape.center[0], shape.center[1], shape.center[2]},
+                                                            largest,
+                                                            shape.axis});
+        }
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
         // the model takes for a shadow.

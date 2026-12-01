@@ -236,10 +236,12 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
                                                              .occlusion_strength = 1.0f,
                                                              .occlusion_fade = 0.5f,
                                                              .bloom_faint = 1.0f,
-                                                             .shadow_prelit = 0.5f};
+                                                             .shadow_prelit = 0.5f,
+                                                             .reflection_strength = 1.0f};
 
 // The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0
-// replaced by its default. The tuning's shadow_prelit is the shadows', which are on by their own level.
+// replaced by its default. The tuning's shadow_prelit is the shadows', and reflection_strength the reflections', each on
+// by its own setting.
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
     bool occlusion = false;
@@ -251,7 +253,7 @@ struct Effects {
                a.bloom_knee == b.bloom_knee && a.bloom_subtle == b.bloom_subtle && a.bloom_strong == b.bloom_strong &&
                a.occlusion_radius == b.occlusion_radius && a.occlusion_strength == b.occlusion_strength &&
                a.occlusion_fade == b.occlusion_fade && a.bloom_faint == b.bloom_faint &&
-               a.shadow_prelit == b.shadow_prelit;
+               a.shadow_prelit == b.shadow_prelit && a.reflection_strength == b.reflection_strength;
     }
 };
 
@@ -510,6 +512,11 @@ class RenderSink {
     // Main thread: sl_render_set_shadows's level, a defined one (render.h), applied at once.
     virtual sl_result set_shadows(uint32_t level) {
         (void)level;
+        return SL_ERROR_UNSUPPORTED;
+    }
+    // Main thread: sl_render_set_reflections's choice, a defined one (render.h), applied at once.
+    virtual sl_result set_reflections(uint32_t mode) {
+        (void)mode;
         return SL_ERROR_UNSUPPORTED;
     }
     // Any thread: sl_render_set_shader_wait.

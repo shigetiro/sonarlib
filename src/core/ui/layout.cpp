@@ -18,7 +18,8 @@ constexpr const char* textures[] = {"sonar.video.texture_packs", "sonar.video.mi
                                     "sonar.video.lod_bias", "sonar.video.smooth_text"};
 constexpr const char* light[] = {"sonar.video.bloom",          "sonar.video.ambient_occlusion",
                                  "sonar.video.pixel_lighting", "sonar.video.made_normals",
-                                 "sonar.video.added_lights",   "sonar.video.shadows"};
+                                 "sonar.video.added_lights",   "sonar.video.shadows",
+                                 "sonar.video.reflections"};
 constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----

@@ -3089,6 +3089,57 @@ TEST_CASE("window: the shadows setting") {
     sl_shutdown();
 }
 
+TEST_CASE("window: the reflections setting") {
+    // sonar.video.reflections, a choice of off and planar, off by default, read by its chosen name, applied at a
+    // frame, which the preset never sets.
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting reflections = sl_settings_find("sonar.video.reflections");
+    REQUIRE(reflections.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(reflections, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_CHOICE);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(std::strcmp(info.label, "Reflections"), 0);
+    REQUIRE_EQ(info.choice_count, 2u);
+    CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 0), "off"), 0);
+    CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 1), "planar"), 0);
+    CHECK_EQ(sl_settings_get_choice(reflections), 0u);
+    CHECK_EQ(sl_settings_get_cost(reflections, 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(reflections, 1), SL_SETTING_COST_HEAVY);
+
+    // What the bound window's frames record: off by default, planar by the next frame's begin, then off again.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.reflections, SL_REFLECTIONS_OFF);
+    REQUIRE_EQ(sl_settings_set_text(reflections, "planar"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.reflections, SL_REFLECTIONS_PLANAR);
+    // The preset never sets it.
+    const sl_setting preset = sl_settings_find("sonar.video.preset");
+    REQUIRE(preset.id != 0);
+    for (uint32_t level = 0; level < 4; ++level) {
+        REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
+        CHECK_EQ(target(reflections), 1);
+    }
+    REQUIRE_EQ(sl_settings_set_text(reflections, "off"), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.reflections, SL_REFLECTIONS_OFF);
+    sl_shutdown();
+}
+
 TEST_CASE("window: the effect settings") {
     start();
     sl_window_desc desc{};

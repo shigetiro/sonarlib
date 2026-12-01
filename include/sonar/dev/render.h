@@ -299,6 +299,26 @@ typedef enum sl_shadows {
    whose sonar.video.shadows sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
+/* sl_render_set_reflections's choices. */
+typedef enum sl_reflections {
+    SL_REFLECTIONS_OFF = 0,
+    SL_REFLECTIONS_PLANAR = 1 /* the largest reflective plane in view, mirrored */
+} sl_reflections;
+/* Dynamic reflections; off at sl_render_init. The Liberty tier. A reflective draw (SL_DRAW_REFLECTIVE: water that is
+   flat and level, or a draw a rule file marks) in a view of the world reflects. With SL_REFLECTIONS_PLANAR, the
+   reflective draws' planes are placed in the world each present, coplanar ones merged, and the largest whose side the
+   camera is on, by its draws' size over their distance from the first view of the world's camera, is chosen, kept
+   until another is 1.5 times larger. The GPU sink draws the frame's views of the world again, mirrored about it and
+   clipped at it, into a target of half the main target's size, by the material's own programs, unshadowed and
+   without added lights; reflective draws, particles and materials without native shaders are not drawn there. A
+   reflective draw on the plane then blends the mirror in by Fresnel's share for water at its angle to the view, times
+   sl_effects_tuning.reflection_strength; one off the plane draws as before. The scene's classes are wanted while
+   reflections are on. Frames and their hashes do not change. A change draws reflective draws as before, and leaves
+   draws out of the mirror, until their pipelines are made (sl_render_stats.reflect_unmade). Where the device takes no
+   native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a choice not defined here;
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.reflections sets it (sl_window_settings_bind,
+   window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_reflections(sl_reflections mode);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
    and an sl_render_present that changes the main target's samples only once those it made again are: what a run

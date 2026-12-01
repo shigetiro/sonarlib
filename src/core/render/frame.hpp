@@ -131,6 +131,18 @@ struct FrameLight {
     bool baked = false;
 };
 
+// The reflective draws a frame keeps: the nearest planes come from a few draws each.
+constexpr uint32_t max_reflectors = 256;
+
+// A reflective draw's plane (SL_DRAW_REFLECTIVE, reflections.hpp), while the GPU sink draws reflections.
+struct FrameReflector {
+    uint32_t draw;   // its draw's index
+    uint32_t xform;  // its draw's first transform, as an index in xforms; UINT32_MAX for none, the identity
+    float center[3]; // its mesh's box's center, in the mesh's units
+    float largest;   // its box's largest side, in the world's units
+    uint8_t axis;    // its box's thinnest axis, the plane's normal in the mesh's units: 0 to 2
+};
+
 } // namespace sonar::render
 
 struct sl_frame {
@@ -234,6 +246,9 @@ struct sl_frame {
     // While the GPU sink adds lights (SL_LIGHTING_ADDED), after the classes: the lights the draws give, the 256
     // nearest to the camera of the first view of the world, by their distance then draw; empty otherwise.
     sonar::Vector<sonar::render::FrameLight> given_lights;
+    // While the GPU sink draws reflections (sl_render_set_reflections), after the classes: the reflective draws'
+    // planes, the first max_reflectors in draw order; empty otherwise.
+    sonar::Vector<sonar::render::FrameReflector> reflectors;
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;

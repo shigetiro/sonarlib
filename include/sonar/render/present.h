@@ -160,6 +160,13 @@ typedef struct sl_render_stats {
     uint64_t shadow_casters;        /**< caster batches drawn, summed over the cascades */
     uint64_t shadow_casters_unmade; /**< casters not drawn, pipeline unmade or refused, once a present */
     uint64_t blob_shadows_hidden;   /**< blob shadows hidden, summed over the frames submitted */
+    /** The reflections (sonar.video.reflections, window.h), while they are on: the presents drawn with a mirror; those
+        without a plane, drawn without; the batches drawn in the mirror; and those not drawn there, their pipeline not
+        made yet or refused. 0 on the null sink. */
+    uint64_t reflect_presents;
+    uint64_t reflect_planeless; /**< presents drawn without a mirror: no reflective plane the camera is over */
+    uint64_t reflect_batches;   /**< batches drawn in the mirror */
+    uint64_t reflect_unmade;    /**< batches not drawn in the mirror, pipeline unmade or refused */
 } sl_render_stats;
 
 /** The counters since sl_render_init. While stopped, zeros and SL_ERROR_NOT_INITIALIZED; SL_ERROR_INVALID_ARGUMENT for

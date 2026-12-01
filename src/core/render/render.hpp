@@ -225,6 +225,9 @@ class Renderer {
     sl_result set_shadows(uint32_t level) {
         return level > SL_SHADOWS_HIGH ? SL_ERROR_INVALID_ARGUMENT : sink_->set_shadows(level);
     }
+    sl_result set_reflections(uint32_t mode) {
+        return mode > SL_REFLECTIONS_PLANAR ? SL_ERROR_INVALID_ARGUMENT : sink_->set_reflections(mode);
+    }
     // sl_render_set_texture_packs; a present takes it, or the followed window's sonar.video.texture_packs, unless
     // goldens hold packs off (hold_texture_packs_off, any thread).
     sl_result set_texture_packs(bool on);

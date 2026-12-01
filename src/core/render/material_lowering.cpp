@@ -862,15 +862,16 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
         }
     }
     ir::Builder builder(stage_);
-    // The textures below the shadow texture, read or not, and then it.
+    // Every slot to the last read or the shadow texture's, read or not, in order: the shadow texture at its own.
     if (shadow != UINT32_MAX) {
-        textures = std::max(textures, shadow);
+        textures = std::max(textures, shadow + 1);
     }
     for (uint32_t t = 0; t < textures; ++t) {
-        builder.declare_texture();
-    }
-    if (shadow != UINT32_MAX) {
-        builder.declare_shadow_texture();
+        if (t == shadow) {
+            builder.declare_shadow_texture();
+        } else {
+            builder.declare_texture();
+        }
     }
     for (uint32_t b = 0; b < resources.storage_buffers; ++b) {
         builder.declare_storage_buffer();
@@ -1225,6 +1226,12 @@ static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_di
               shadow_key_row + 1 == shadow_uniform_rows);
 // The maps' slot: after the material's 8 textures.
 constexpr uint32_t shadow_texture_slot = 8;
+static_assert(reflect_texture_slot == shadow_texture_slot + 1);
+// A reflects variant's block, after ShadowUniforms (shadows.hpp, ReflectUniforms).
+constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUniforms, eye) / 16,
+                   reflect_plane_row = shadow_uniform_rows + offsetof(ReflectUniforms, plane) / 16,
+                   reflect_mirror_row = shadow_uniform_rows + offsetof(ReflectUniforms, mirror) / 16,
+                   reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
 // position moved along its unit normal by a texel of that cascade, and the cascade's map read by taps of the Poisson
@@ -1442,7 +1449,13 @@ class FragmentLowering {
     Value pixel_channel(uint32_t j, uint32_t location);
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
     void finish(Value color, Value z);
-    Value position() { return g_.frag_coord(); }
+    // The fragment's pixel and depth in the main view: its own, or a mirrored variant's, made by read_row().
+    Value position() { return variant_.mirrored ? position_ : g_.frag_coord(); }
+    // Its eye position, where it is lit per pixel the lighting's, else its clip x, y and w at location 13 by the eye
+    // rows of fragment uniform slot 0 from row `first`.
+    F3 eye_from_clip(uint32_t first);
+    // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
+    Value reflected(Value color);
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
     // that of a GEQUAL, as float_compares rounds them; of two, the higher under AND and the lower under OR. w is the
     // block's word of references.
@@ -1474,6 +1487,7 @@ class FragmentLowering {
     bool cutouts_ = false;
     Value share_{};
     bool has_share_ = false;
+    Value position_{};
 };
 
 Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
@@ -1592,29 +1606,44 @@ Value FragmentLowering::prelit(Value color) {
     return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
 }
 
+F3 FragmentLowering::eye_from_clip(uint32_t first) {
+    if (lighting_) {
+        return lighting_->eye_position;
+    }
+    // Its record has no eye rows: its eye position from its clip x, y and w, which location 13 holds
+    // (MeshVertex::run), by the block's eye rows.
+    const Value clip = g_.varying(13, of(f32, 3), Interpolation::smooth);
+    F3 eye{};
+    F3 at{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        at[c] = g_.extract(clip, c);
+    }
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value r = g_.cast(g_.uniform_load(0, g_.cu(first + k)), f32);
+        Value sum = g_.mul(g_.extract(r, 0), at[0]);
+        for (uint32_t c = 1; c < 3; ++c) {
+            const Value factor = g_.extract(r, c);
+            sum = g_.add(sum, g_.mul(factor, at[c]));
+        }
+        eye[k] = g_.add(sum, g_.extract(r, 3));
+    }
+    return eye;
+}
+
 void FragmentLowering::read_row() {
+    if (variant_.mirrored) {
+        // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own clip's,
+        // which location 10 holds times its w (MeshVertex::run).
+        const Value frag = g_.frag_coord();
+        const Value depth = g_.varying(10, of(f32, 2), Interpolation::smooth);
+        position_ = g_.construct({g_.mul(g_.extract(frag, 0), g_.cf(2.0f)), g_.mul(g_.extract(frag, 1), g_.cf(2.0f)),
+                                  g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
+    }
     const bool prelit = prelit_receiver(special_, variant_);
     if (!lit_per_pixel(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
         if (prelit) {
-            // Its record has no eye rows: its eye position from its clip x, y and w, which location 13 holds
-            // (MeshVertex::run), by the block's eye rows.
-            const Value clip = g_.varying(13, of(f32, 3), Interpolation::smooth);
-            F3 eye{};
-            F3 at{};
-            for (uint32_t c = 0; c < 3; ++c) {
-                at[c] = g_.extract(clip, c);
-            }
-            for (uint32_t k = 0; k < 3; ++k) {
-                const Value r = g_.cast(g_.uniform_load(0, g_.cu(shadow_eye_row + k)), f32);
-                Value sum = g_.mul(g_.extract(r, 0), at[0]);
-                for (uint32_t c = 1; c < 3; ++c) {
-                    const Value factor = g_.extract(r, c);
-                    sum = g_.add(sum, g_.mul(factor, at[c]));
-                }
-                eye[k] = g_.add(sum, g_.extract(r, 3));
-            }
-            read_prelit(eye);
+            read_prelit(eye_from_clip(shadow_eye_row));
         }
         return;
     }
@@ -2163,6 +2192,53 @@ void FragmentLowering::run() {
     finish(g_.construct(out), writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : g_.extract(position(), 2));
 }
 
+Value FragmentLowering::reflected(Value color) {
+    const auto row = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
+    const F3 eye = eye_from_clip(reflect_eye_row);
+    const Value plane = row(reflect_plane_row), mirror = row(reflect_mirror_row);
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    Value np = g_.mul(g_.extract(plane, 0), eye[0]), lengths = g_.mul(eye[0], eye[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        np = g_.add(np, g_.mul(g_.extract(plane, k), eye[k]));
+        lengths = g_.add(lengths, g_.mul(eye[k], eye[k]));
+    }
+    const Value distance = g_.sqrt(lengths);
+    // On the plane: within 1 % of its eye distance. A block of no plane has strength 0.
+    const Value on = g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
+    // Karis's analytic environment BRDF at roughness 0, of f0 at the angle to the plane's normal.
+    const Value nv = g_.clamp(g_.div(g_.neg(np), g_.max(distance, g_.cf(1e-6f))), zero, one);
+    const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
+    const Value scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
+    const Value bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
+    const Value fresnel = g_.clamp(g_.add(g_.mul(g_.extract(mirror, 3), scale), bias), zero, one);
+    const Value share = g_.sel(on, g_.clamp(g_.mul(fresnel, g_.extract(mirror, 2)), zero, one), zero);
+    // The mirror at the pixel over the main target's size.
+    const Value frag = g_.frag_coord();
+    const Value at =
+        g_.construct({g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
+    const Value m = g_.sample_level(reflect_texture_slot, at, zero);
+    const Value keep = g_.sub(one, share);
+    std::array<Value, 4> out{};
+    if (variant_.reflects == reflects_blended) {
+        // What the layer lets through dimmed by the share the mirror takes: alpha 1 - (1 - a)(1 - F), and its color
+        // what the blend over it gives back c a (1 - F) + m F.
+        const Value a = g_.extract(color, 3);
+        const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
+        const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
+        const Value kept = g_.mul(a, keep);
+        for (uint32_t k = 0; k < 3; ++k) {
+            out[k] = g_.mul(g_.add(g_.mul(g_.extract(color, k), kept), g_.mul(g_.extract(m, k), share)), inverse);
+        }
+        out[3] = alpha;
+    } else {
+        for (uint32_t k = 0; k < 3; ++k) {
+            out[k] = g_.add(g_.mul(g_.extract(color, k), keep), g_.mul(g_.extract(m, k), share));
+        }
+        out[3] = g_.extract(color, 3);
+    }
+    return g_.construct(out);
+}
+
 void FragmentLowering::finish(Value color, Value z) {
     // A caster writes the maps' depth alone: its discards stay, and what they read.
     if (variant_.caster) {
@@ -2170,6 +2246,9 @@ void FragmentLowering::finish(Value color, Value z) {
             g_.set_early_fragment_tests();
         }
         return;
+    }
+    if (variant_.reflects != reflects_none) {
+        color = reflected(color);
     }
     g_.color_out(color, 0);
     if (variant_.motion) {
@@ -2763,11 +2842,23 @@ void MeshVertex::run() {
     F4 clip = times4(rec4, 1, point(position_));
     // The record's clip x, y and w, before an edges variant moves its x.
     const F3 clip_xyw{clip[0], clip[1], clip[3]};
-    if (variant_.edges && !variant_.caster) {
+    if (variant_.edges && !variant_.caster && !variant_.mirrored) {
         const Value view4 = g_.mul(head[3], g_.cu(4));
         clip[0] = edge_x(clip[0], clip[3], view4);
     }
-    if (variant_.caster) {
+    if (variant_.mirrored) {
+        // The mirror's clip: the four rows of vertex uniform slot 0 times the draw's clip. Its depth in the main view,
+        // the depth range's near and span of row 4, times w, for the fragment's position().
+        F4 mirrored{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            mirrored[k] = dot4(components(g_.cast(g_.uniform_load(0, g_.cu(k)), f32), 4), clip);
+        }
+        g_.position_out(g_.construct(mirrored));
+        const Value range = g_.cast(g_.uniform_load(0, g_.cu(4)), f32);
+        const std::array<Value, 2> depth{
+            g_.add(g_.mul(g_.extract(range, 0), clip[3]), g_.mul(g_.extract(range, 1), clip[2])), clip[3]};
+        out(10, depth);
+    } else if (variant_.caster) {
         // The light's clip in a cascade: its four rows in vertex uniform slot 0 times the draw's clip.
         F4 light{};
         for (uint32_t k = 0; k < 4; ++k) {
@@ -2959,7 +3050,7 @@ void MeshVertex::run() {
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
         // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye).
-        if (prelit_receiver(special_, variant_)) {
+        if (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none) {
             out(13, clip_xyw);
         }
         fragment_row_ = g_.extract(table, 1);
@@ -3390,6 +3481,17 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         (!coverage_fits(variant.coverage) || variant.caster || variant.combiner == combiner_early_depth)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // The mirror's and the surface's: a mesh's, not a caster's; the mirror's with no output but the color.
+    if ((variant.mirrored || variant.reflects != reflects_none) && (variant.caster || variant.particles)) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (variant.mirrored && (variant.reflects != reflects_none || variant.motion || variant.depth_color ||
+                             variant.cover != cover_none || variant.coverage != 0 || variant.edges)) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (variant.reflects > reflects_blended) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     Graph fragment(Stage::fragment);
     {
         FragmentLowering lowering(fragment, special, variant);
@@ -3418,8 +3520,11 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // A receiver's block and maps, which the sink binds for every mesh that has a level of shadows: one lit per pixel
     // and a prelit one read them.
     const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
-    const uint32_t fragment_rows = receiver ? shadow_uniform_rows : 0;
-    const uint32_t shadow_texture = fragment_rows != 0 ? shadow_texture_slot : UINT32_MAX;
+    // A reflects variant's block follows the receiver's, whether or not it receives: the sink pushes both.
+    const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
+                                   : receiver                        ? shadow_uniform_rows
+                                                                     : 0;
+    const uint32_t shadow_texture = receiver ? shadow_texture_slot : UINT32_MAX;
     sl_result result =
         fs->finish({fragment_buffers, fragment_rows, shadow_texture}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
@@ -3448,6 +3553,8 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         }
         if (variant.caster) {
             vertex_resources.uniform_rows = 4;
+        } else if (variant.mirrored) {
+            vertex_resources.uniform_rows = mirror_vertex_rows;
         }
     }
     if (!hoisted.slots.empty() && !write_hoisted(fragment, hoisted, row, vertex)) {
@@ -3499,28 +3606,22 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                               : 1u)
                         : 0u,
         unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.coverage != 0) {
-        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x", unsigned{variant.cover},
-                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
-                      unsigned{variant.shadows}, unsigned{variant.smooth_text}, unsigned{variant.edges},
-                      unsigned{variant.coverage});
-    } else if (variant.edges) {
-        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x 1", unsigned{variant.cover},
-                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
-                      unsigned{variant.shadows}, unsigned{variant.smooth_text});
-    } else if (variant.smooth_text) {
-        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x 1", unsigned{variant.cover},
-                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
-                      unsigned{variant.shadows});
-    } else if (variant.caster || variant.shadows != 0) {
-        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x", unsigned{variant.cover},
-                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
-                      unsigned{variant.shadows});
-    } else if (variant.lighting != lighting_vertices || variant.made_normals) {
-        std::snprintf(out + at, native_text_size - at, " %x %x %x", unsigned{variant.cover}, unsigned{variant.lighting},
-                      unsigned{variant.made_normals});
-    } else if (variant.cover != cover_none) {
-        std::snprintf(out + at, native_text_size - at, " %x", unsigned{variant.cover});
+    // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
+    // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects.
+    const unsigned extra[10] = {variant.cover,        variant.lighting,          variant.made_normals,
+                                variant.caster,       variant.shadows,           variant.smooth_text,
+                                variant.edges,        variant.coverage,          variant.mirrored,
+                                variant.reflects};
+    const uint32_t extras = variant.mirrored || variant.reflects != 0                          ? 10
+                            : variant.coverage != 0                                            ? 8
+                            : variant.edges                                                    ? 7
+                            : variant.smooth_text                                              ? 6
+                            : variant.caster || variant.shadows != 0                           ? 5
+                            : variant.lighting != lighting_vertices || variant.made_normals    ? 3
+                            : variant.cover != cover_none                                      ? 1
+                                                                                               : 0;
+    for (uint32_t k = 0; k < extras; ++k) {
+        at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, " %x", extra[k]));
     }
 }
 
@@ -3560,10 +3661,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     }
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
     // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five; then
-    // edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven.
-    uint32_t extra[8] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0};
+    // edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven; then the mirror and
+    // reflects, when either is not 0, after all eight.
+    uint32_t extra[10] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 8 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -3578,7 +3680,9 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
-        (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7])))) {
+        (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
+        (extras == 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) ||
+                          extra[8] > 1 || extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0)))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -3614,6 +3718,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->smooth_text = extra[5] != 0;
     variant->edges = extra[6] != 0;
     variant->coverage = static_cast<uint8_t>(extra[7]);
+    variant->mirrored = extra[8] != 0;
+    variant->reflects = static_cast<uint8_t>(extra[9]);
     return true;
 }
 

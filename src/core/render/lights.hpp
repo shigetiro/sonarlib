@@ -7,6 +7,7 @@
 #include "render/frame.hpp"
 #include "render/sink.hpp"
 
+#include <sonar/base/math.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
@@ -58,6 +59,12 @@ struct PlacedLight {
     float color[3];
     float baked = 0.0f;
 };
+
+// A transform of the current frame, as an index in its xforms, as a present places it: blended from previous as the
+// presenter blends it (resolve.cpp), or as the resolved frame holds it when pairing is null; the identity for one past
+// the frame's.
+Mat34 presented_world(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                      const Pairing* pairing, uint32_t xform);
 
 // Places the current frame's lights (sl_frame::given_lights) at a present: each at its box's center by its draw's first
 // transform, blended from previous as the presenter blends it (resolve.cpp), or as the resolved frame holds it when

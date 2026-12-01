@@ -374,19 +374,22 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
     return packed ? light_color_set | packed : 0;
 }
 
+Mat34 presented_world(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
+                      const Pairing* pairing, uint32_t xform) {
+    if (xform >= current.xform_count)
+        return Mat34{};
+    if (pairing)
+        return presented(current, previous, *pairing, xform, frame.alpha, 0);
+    return xform < frame.xform_count ? Mat34(frame.xforms[xform]) : Mat34{};
+}
+
 bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
                   Vector<PlacedLight>& out) {
     out.clear();
     if (!out.reserve(current.given_lights.size()))
         return false;
     for (const FrameLight& light : current.given_lights) {
-        Mat34 world;
-        if (light.xform < current.xform_count) {
-            if (pairing)
-                world = presented(current, previous, *pairing, light.xform, frame.alpha, 0);
-            else if (light.xform < frame.xform_count)
-                world = Mat34(frame.xforms[light.xform]);
-        }
+        const Mat34 world = presented_world(frame, current, previous, pairing, light.xform);
         const Vec3 at = transform_point(world, Vec3{light.center[0], light.center[1], light.center[2]});
         if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z))
             continue;

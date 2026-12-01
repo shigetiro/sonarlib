@@ -85,6 +85,15 @@ struct CascadeFit {
 bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], uint32_t count,
                   uint32_t size, bool depth_clamp, CascadeFit& out);
 
+// The inverse of a 4x4 by Gauss-Jordan elimination with partial pivoting; false when it is singular.
+bool invert4(const double (&a)[4][4], double (&out)[4][4]);
+
+// A point's eye position from its clip position by a projection as its draws have it: clip x, y and w are the
+// projection's rows 0, 1 and 3 times (eye, 1), so the eye is the inverse of those rows' 3x3 times (x, y, w) less their
+// fourth column; each row of out times (clip x, clip y, clip w, 1). False, out as it was, when those rows cannot be
+// inverted.
+bool clip_eye_rows(const sl_mat44& projection, float (&out)[3][4]);
+
 // A caster's matrix for a cascade: the cascade's clip from the world times the inverse of the view's clip from the
 // world, as the draws' records hold it, so the light's clip of a vertex is this times its clip in the view. Made in
 // doubles. False when clip_from_world cannot be inverted.
@@ -109,6 +118,19 @@ struct ShadowUniforms {
                   // prelit receiver's color the key light's shadow takes, 0 to 1
 };
 static_assert(sizeof(ShadowUniforms) == 29 * 16);
+
+// The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each
+// view: what its fragment program reads to blend the mirror in.
+struct ReflectUniforms {
+    // A point's eye position from its clip position as the view's draws have it (shadows.hpp, clip_eye_rows).
+    float eye[3][4];
+    // The plane in the view's eye space: its unit normal toward the camera's side, and d.
+    float plane[4];
+    // 1 / the main target's width and height, so a fragment's position reads the mirror; the share's strength, 0
+    // for a view with no mirror, which draws as before; and f0.
+    float mirror[4];
+};
+static_assert(sizeof(ReflectUniforms) == 5 * 16);
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];

@@ -56,16 +56,16 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[304];
+    char text[336];
     std::snprintf(
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-        "caster %d shadows %u smooth_text %d edges %d coverage %u",
+        "caster %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
         unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges,
-        unsigned{v.coverage});
+        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects});
     return text;
 }
 
@@ -147,7 +147,8 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
            a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
-           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage;
+           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage &&
+           a.mirrored == b.mirrored && a.reflects == b.reflects;
 }
 
 // The unit's corpus drawn in floats.
@@ -258,6 +259,30 @@ std::vector<Lowered> caster_corpus() {
     return out;
 }
 
+// The mirror's variant (17k.1): lit_full_corpus()'s records but a particle's and one whose material writes its depth,
+// without motion, depth color, a cover or added lights, as the sink builds them.
+std::vector<Lowered> mirror_corpus() {
+    std::vector<Lowered> out;
+    for (Lowered& c : lit_full_corpus()) {
+        if (c.variant.particles || c.variant.combiner == combiner_writes_depth) {
+            continue;
+        }
+        c.variant.mirrored = true;
+        c.variant.motion = false;
+        c.variant.depth_color = false;
+        c.variant.cover = cover_none;
+        if (c.variant.lighting == lighting_added) {
+            c.variant.lighting = lighting_pixels;
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+// The reflective surface's variant (17k.1): the unit's corpus's records but a particle's and one whose material
+// writes its depth, and the receivers', opaque and blended in turn.
+std::vector<Lowered> reflects_corpus();
+
 // The weighted variant: lit_full_corpus()'s skinned records, with and without motion in turn, then caster_corpus()'s,
 // their meshes with weights.
 std::vector<Lowered> weighted_corpus() {
@@ -304,6 +329,20 @@ std::vector<Lowered> receiver_corpus() {
         c.variant.floats = (out.size() & 1) != 0;
         c.variant.shadows = static_cast<uint8_t>(1 + out.size() % 3);
         out.push_back(std::move(c));
+    }
+    return out;
+}
+
+std::vector<Lowered> reflects_corpus() {
+    std::vector<Lowered> out;
+    for (std::vector<Lowered> from : {full_corpus(), receiver_corpus()}) {
+        for (Lowered& c : from) {
+            if (c.variant.particles || c.variant.combiner == combiner_writes_depth) {
+                continue;
+            }
+            c.variant.reflects = static_cast<uint8_t>(1 + out.size() % 2);
+            out.push_back(std::move(c));
+        }
     }
     return out;
 }
@@ -417,6 +456,12 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> covered = coverage_corpus();
     REQUIRE(covered.size() >= 13); // the thirteen stages under an edge, and the corpus's records with one
     cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
+    std::vector<Lowered> mirrored = mirror_corpus();
+    REQUIRE(!mirrored.empty());
+    cases.insert(cases.end(), std::make_move_iterator(mirrored.begin()), std::make_move_iterator(mirrored.end()));
+    std::vector<Lowered> reflecting = reflects_corpus();
+    REQUIRE(!reflecting.empty());
+    cases.insert(cases.end(), std::make_move_iterator(reflecting.begin()), std::make_move_iterator(reflecting.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -790,6 +835,10 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
     std::vector<Lowered> covered = coverage_corpus();
     cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
+    std::vector<Lowered> mirrored = mirror_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(mirrored.begin()), std::make_move_iterator(mirrored.end()));
+    std::vector<Lowered> reflecting = reflects_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(reflecting.begin()), std::make_move_iterator(reflecting.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -1377,6 +1426,80 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
     CHECK(black > 0);
 }
 
+TEST_CASE("the mirror's vertex program reads its five rows, and a reflective surface the mirror after the maps") {
+    // The mirror's: one uniform block of the matrix's four rows and the depth range's, at vertex slot 0, and the
+    // fragment program's color its one output; no block of the fragment's.
+    size_t mirrors = 0;
+    for (const Lowered& c : mirror_corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        REQUIRE_EQ(programs.vertex.uniform_rows().size(), size_t{1});
+        CHECK_EQ(programs.vertex.uniform_rows()[0], sonar::render::mirror_vertex_rows);
+        CHECK(programs.fragment.uniform_rows().empty());
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+        ++mirrors;
+    }
+    // A reflective surface's: the material's 8 textures, the maps' slot, and the mirror at 9, which one level-0 sample
+    // reads; one fragment block of the shadows' rows and the mirror's after them, whether it receives or not.
+    size_t surfaces = 0;
+    for (const Lowered& c : reflects_corpus()) {
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs;
+        if (!lower(c, &programs)) {
+            print_case(c, before);
+            return;
+        }
+        const ir::Program& f = programs.fragment;
+        CHECK_EQ(f.textures(), 10u);
+        CHECK_EQ(f.shadow_textures(), c.variant.shadows != 0 ? 1u << 8 : 0u);
+        REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
+        CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>((sizeof(sonar::render::ShadowUniforms) +
+                                                               sizeof(sonar::render::ReflectUniforms)) /
+                                                              16));
+        size_t mirror_reads = 0;
+        for (const ir::Instruction& in : f.instructions()) {
+            mirror_reads += in.op == Op::sample_level && in.literals[0] == sonar::render::reflect_texture_slot;
+        }
+        CHECK_EQ(mirror_reads, size_t{1});
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+        ++surfaces;
+    }
+    std::printf("  %zu mirrored, %zu reflective\n", mirrors, surfaces);
+    // A particle's or a caster's of either, and a mirror's that reflects or moves, are refused.
+    for (const Lowered& c : full_corpus()) {
+        ShaderVariant v = c.variant;
+        LoweredPrograms programs;
+        if (v.particles) {
+            v.mirrored = true;
+            CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+            v.mirrored = false;
+            v.reflects = 1;
+            CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+            continue;
+        }
+        v.mirrored = true;
+        v.reflects = 1;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        v.reflects = 0;
+        v.motion = true;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        v = c.variant;
+        v.reflects = 3;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        break;
+    }
+}
+
 TEST_CASE("a weighted vertex program reads four weights by its vertex index at storage buffer 3, or 4 with motion") {
     // Beside the same variant unweighted: one storage buffer more, the one vertex index and the one load of four words
     // from the last buffer, and the same fragment program.
@@ -1637,6 +1760,10 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(edged.begin()), std::make_move_iterator(edged.end()));
     std::vector<Lowered> covered = coverage_corpus();
     cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
+    std::vector<Lowered> mirrored = mirror_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(mirrored.begin()), std::make_move_iterator(mirrored.end()));
+    std::vector<Lowered> reflecting = reflects_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(reflecting.begin()), std::make_move_iterator(reflecting.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);

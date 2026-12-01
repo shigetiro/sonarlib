@@ -224,6 +224,9 @@ typedef struct sl_effects_tuning {
         (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0.5; 0 to 1. A tuning of the size before this field takes
         0.5. */
     float shadow_prelit;
+    /** How much of the mirror a reflective draw takes, times Fresnel's share (sonar.video.reflections;
+        SL_DRAW_REFLECTIVE): 1; 0 to 2. A tuning of the size before this field takes 1. */
+    float reflection_strength;
 } sl_effects_tuning;
 /** Tunes the effects from the next sl_render_present: NULL for every default. The port's, so also while the target
     follows a window, whose settings choose the effects but not their tuning. SL_ERROR_INVALID_ARGUMENT for a field

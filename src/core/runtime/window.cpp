@@ -138,6 +138,7 @@ constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* added_lights = "sonar.video.added_lights";
 constexpr const char* shadows = "sonar.video.shadows";
+constexpr const char* reflections = "sonar.video.reflections";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -191,6 +192,11 @@ constexpr const char* shadows_names[] = {"off", "low", "medium", "high"};
 constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH};
 constexpr uint32_t shadows_count = std::size(shadows_names);
 static_assert(std::size(shadows_levels) == shadows_count);
+// sonar.video.reflections's, read by name, and the choice each is: the first, the default.
+constexpr const char* reflections_names[] = {"off", "planar"};
+constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR};
+constexpr uint32_t reflections_count = std::size(reflections_names);
+static_assert(std::size(reflections_modes) == reflections_count);
 
 // What the overlay shows for the choices, and what each costs the GPU: the band its share of a frame's GPU time falls
 // in, measured on a reference scene against the same scene with the setting off.
@@ -220,6 +226,8 @@ static_assert(std::size(anisotropy_labels) == anisotropy_count);
 static_assert(std::size(bloom_costs) == bloom_count);
 constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy};
 static_assert(std::size(shadows_costs) == shadows_count);
+constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy};
+static_assert(std::size(reflections_costs) == reflections_count);
 constexpr const char* times = "\u00d7";
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
@@ -598,6 +606,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             "Things cast shadows from the sun or the brightest far light, on themselves and what is under them, in "
             "place of the game's round ones; higher is sharper and reaches farther, for more GPU",
             {.cost = cost_heavy, .costs = shadows_costs});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::reflections).id) {
+        const sl_result result = register_choice(
+            video_key::reflections, "Reflections", reflections_names, reflections_count, 0,
+            "Water and other flat reflective surfaces mirror what stands over them; planar draws the scene again, "
+            "mirrored about the largest one in view, for more GPU",
+            {.cost = cost_heavy, .costs = reflections_costs});
         if (result != SL_OK)
             return result;
     }
@@ -1510,7 +1527,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
              same(setting, sl_settings_find(video_key::added_lights)) ||
-             same(setting, sl_settings_find(video_key::shadows)))
+             same(setting, sl_settings_find(video_key::shadows)) ||
+             same(setting, sl_settings_find(video_key::reflections)))
         apply_video_picture();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
@@ -1686,6 +1704,8 @@ void WindowSystem::apply_video_picture() {
     if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
         lighting_ |= SL_LIGHTING_ADDED;
     shadows_ = shadows_levels[read_choice(sl_settings_find(video_key::shadows), shadows_names, shadows_count)];
+    reflections_ = reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names,
+                                                 reflections_count)];
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -1770,6 +1790,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.occlusion = occlusion_;
         followed_.lighting = lighting_;
         followed_.shadows = shadows_;
+        followed_.reflections = reflections_;
         // The target is the window's frame: its limiter's or refresh's period, and with interpolation off at least
         // a tick's, as each frame then waits for one.
         followed_.dynamic_resolution_ns =

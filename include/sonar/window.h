@@ -317,16 +317,16 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing,
     sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.smooth_text, sonar.video.smooth_cutouts,
     sonar.video.texture_packs, sonar.video.mipmaps, sonar.video.anisotropy, sonar.video.lod_bias, sonar.video.bloom,
     sonar.video.ambient_occlusion, sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.added_lights,
-    sonar.video.shadows, sonar.video.ui_scale and the post chain's four, sonar.video.antialiasing,
-    sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for the GPU sink to follow:
-    the next sl_render_present makes the main target again when the size, widescreen, the render scale, supersampling
-    or the samples ask for another, times the GPU against the window's frame or stops, draws with specialized shaders
-    or without, in GX's steps or floats, with text smoothed or not (sl_render_set_smooth_text, sonar/dev/render.h) and
-    with cutouts smoothed over the samples or not (sl_render_set_smooth_cutouts), turns texture packs on or off,
-    samples textures by the three settings of their detail, draws the effects, lights at each pixel or each vertex,
-    adds lights or not and draws shadows or not, places the game's 2D by the UI scale, and takes the post chain for
-    the windows' presents after it (sl_window_settings_bind). A window with no size, as when minimized, keeps the last
-    it had. */
+    sonar.video.shadows, sonar.video.reflections, sonar.video.ui_scale and the post chain's four,
+    sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for
+    the GPU sink to follow: the next sl_render_present makes the main target again when the size, widescreen, the
+    render scale, supersampling or the samples ask for another, times the GPU against the window's frame or stops,
+    draws with specialized shaders or without, in GX's steps or floats, with text smoothed or not
+    (sl_render_set_smooth_text, sonar/dev/render.h) and with cutouts smoothed over the samples or not
+    (sl_render_set_smooth_cutouts), turns texture packs on or off, samples textures by the three settings of their
+    detail, draws the effects, lights at each pixel or each vertex, adds lights or not, draws shadows and reflections
+    or not, places the game's 2D by the UI scale, and takes the post chain for the windows' presents after it
+    (sl_window_settings_bind). A window with no size, as when minimized, keeps the last it had. */
 SL_API uint64_t sl_window_frame_begin(sl_window window);
 /** The alpha to present the window's frame at, for present_ns from sl_window_frame_begin: sl_clock_alpha's
     (runtime.h) while the window interpolates, and 1 while it is bound with sonar.video.interpolation off, from the

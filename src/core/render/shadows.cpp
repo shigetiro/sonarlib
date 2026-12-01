@@ -74,7 +74,8 @@ V3 apply(const Affine& a, const V3& p) {
             a.m[2][0] * p.x + a.m[2][1] * p.y + a.m[2][2] * p.z + a.m[2][3]};
 }
 
-// The inverse of a 4x4 by Gauss-Jordan elimination with partial pivoting; false when it is singular.
+} // namespace
+
 bool invert4(const double (&a)[4][4], double (&out)[4][4]) {
     double m[4][8];
     for (int r = 0; r < 4; ++r)
@@ -111,6 +112,27 @@ bool invert4(const double (&a)[4][4], double (&out)[4][4]) {
         }
     return true;
 }
+
+bool clip_eye_rows(const sl_mat44& projection, float (&out)[3][4]) {
+    const int rows[3] = {0, 1, 3};
+    double a[3][4], inverse[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            a[r][k] = projection.m[rows[r]][k];
+    if (!invert3(a, inverse))
+        return false;
+    for (int r = 0; r < 3; ++r) {
+        double moved = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            out[r][k] = static_cast<float>(inverse[r][k]);
+            moved += inverse[r][k] * a[k][3];
+        }
+        out[r][3] = static_cast<float>(-moved);
+    }
+    return true;
+}
+
+namespace {
 
 double luminance(const float (&c)[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 
@@ -379,23 +401,9 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.disc[k / 2][(k & 1) * 2] = shadow_disc[k][0] * radius;
         out.disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1] * radius;
     }
-    // The eye position of a clip position: clip x, y and w are the projection's rows 0, 1 and 3 times (eye, 1), so
-    // the eye is the inverse of those rows' 3x3 times (x, y, w) less their fourth column.
-    const int rows[3] = {0, 1, 3};
-    double a[3][4], inverse[3][3];
-    for (int r = 0; r < 3; ++r)
-        for (int k = 0; k < 4; ++k)
-            a[r][k] = projection.m[rows[r]][k];
-    if (!invert3(a, inverse))
+    // The eye position of a clip position.
+    if (!clip_eye_rows(projection, out.eye))
         return;
-    for (int r = 0; r < 3; ++r) {
-        double moved = 0.0;
-        for (int k = 0; k < 3; ++k) {
-            out.eye[r][k] = static_cast<float>(inverse[r][k]);
-            moved += inverse[r][k] * a[k][3];
-        }
-        out.eye[r][3] = static_cast<float>(-moved);
-    }
     // Toward the key light: against the way its light travels, turned into eye space, at unit length.
     const double (&forward)[3] = fit.cascades[0].axes[2];
     V3 toward{};

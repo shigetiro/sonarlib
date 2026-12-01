@@ -153,6 +153,21 @@ struct TexgenUse {
 };
 TexgenUse texgen_use(const Material& material);
 
+// An (owner, key) pair's count of sl_owner_id calls in the frame whose stamp it holds.
+struct PairCount {
+    uint64_t pair;
+    uint32_t count;
+    uint32_t stamp;
+};
+
+// A retired owner (sl_owner_retire): its generation, never 0, and the low bits of the last frame's serial that began
+// or retired it.
+struct Retired {
+    uint64_t owner;
+    uint32_t generation;
+    uint32_t seen;
+};
+
 class Renderer {
   public:
     Renderer() = default;
@@ -184,8 +199,11 @@ class Renderer {
     sl_mesh frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
     sl_light frame_light(Frame* frame, const sl_light_desc& desc);
-    void owner_begin(Frame* frame, uint64_t owner);
+    // keyed: sl_owner_begin_keyed, whose owner gives ids by owner_id only.
+    void owner_begin(Frame* frame, uint64_t owner, bool keyed = false);
     void owner_end(Frame* frame);
+    uint64_t owner_id(Frame* frame, uint64_t key);
+    sl_result owner_retire(uint64_t owner);
     sl_result xform_snap(Frame* frame, uint64_t id);
     sl_result owner_snap(Frame* frame, uint64_t owner);
     sl_result camera_cut(Frame* frame, sl_view view);
@@ -311,6 +329,20 @@ class Renderer {
     sl_mesh store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
     void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
+    // The plain owner whose ids the frame's id-0 transforms, frame meshes and instances take now: none outside every
+    // plain owner, and past max_owner_depth, where the owner is not kept.
+    OwnerEntry* id_owner(Frame& frame) const {
+        const uint32_t depth = frame.owner_depth;
+        const uint32_t plain = depth && depth <= caps_.owner_depth ? frame.owners[depth - 1].plain : 0;
+        return plain ? &frame.owners[plain - 1] : nullptr;
+    }
+    // The owner's value its ids are made of: itself until it is retired (sl_owner_retire), then one of its generation.
+    // With seen, its retirement is kept through the next frame (retired_).
+    uint64_t owner_now(uint64_t owner, bool seen);
+    // The retired owner's entry in retired_, or the empty slot where it would go.
+    Retired& retired_slot(uint64_t owner);
+    // Drops the retired owners no frame began since the frame before the one being recorded.
+    void compact_retired();
     // Submission's derived data: decomposed transforms, joints relative to their roots, sorted ids, each
     // transform's own snap cause, the transforms that place a draw and the drawing order. Counts and logs ids set more
     // than once as the frame's problems. On a worker, or on a thread waiting for it; never on two threads for one
@@ -365,6 +397,22 @@ class Renderer {
     uint64_t serial_ = 0; // the last frame begun
     Vector<uint64_t> forgets_;
     uint32_t forget_count_ = 0;
+    // sl_owner_id's counts: each (owner, key) pair's calls in the frame being recorded, by open addressing on the
+    // pair; an entry of an earlier frame's stamp is empty. pair_used_ entries of at most pair_limit_, half the table.
+    Vector<PairCount> pair_counts_;
+    uint32_t pair_stamp_ = 0;
+    uint32_t pair_used_ = 0;
+    uint32_t pair_limit_ = 0;
+    uint32_t pair_shift_ = 64; // 64 - log2 of the table's size
+    // The retired owners (sl_owner_retire), by open addressing on the owner; generation 0 is an empty slot. An owner
+    // neither begun nor retired since the frame before the one being recorded is dropped when room is needed: nothing
+    // drawn before it can pair with a frame after it, so it takes its own value again. retired_spare_ is the table
+    // compact_retired() rebuilds into. At most retired_limit_, half the table.
+    Vector<Retired> retired_;
+    Vector<Retired> retired_spare_;
+    uint32_t retired_count_ = 0;
+    uint32_t retired_limit_ = 0;
+    uint32_t retired_shift_ = 64;
     Vector<Pending> pending_;
     uint32_t pending_count_ = 0;
     bool capture_frames_ = false;   // SL_RENDER_CAPTURE_FRAMES

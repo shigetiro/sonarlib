@@ -191,6 +191,8 @@ run after them.
 `sl_xform_set(frame, id, world, flags)` records a world matrix for this frame and returns a handle for its draws. The
 64-bit id matches it with the same transform in the previous frame so the presenter can blend the two. Inside
 `sl_owner_begin` and `sl_owner_end`, an id of 0 takes `SL_ID(owner, n)`, counting the owner's transforms from 0.
+Inside `sl_owner_begin_keyed`, `sl_owner_id(frame, key)` gives the owner's nth id of a key in the frame, for an object
+the game walks more than once a frame.
 `SL_XFORM_LERP` blends a matrix element by element, for shear and texture matrices, and `SL_XFORM_SNAP` shows this
 frame's matrix unblended.
 
@@ -200,7 +202,7 @@ length of the looping motion that posed a transform, so its wrap never blends ba
 ([Looping motions](time-and-frames.md#looping-motions)).
 
 Snaps (`sl_xform_snap`, `sl_owner_snap`, `sl_view_snap` for a camera cut, `sl_frame_snap_all` for a scene load) and
-`sl_owner_forget`, for an object destroyed, are explained in [Identity](time-and-frames.md#identity),
+`sl_owner_forget` and `sl_owner_retire`, for an object destroyed, are explained in [Identity](time-and-frames.md#identity),
 [Snapping](time-and-frames.md#snapping) and [Hierarchies](time-and-frames.md#hierarchies).
 
 ### Draws

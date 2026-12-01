@@ -82,10 +82,11 @@ struct IdIndex {
 };
 
 struct OwnerEntry {
-    uint64_t owner;
+    uint64_t owner;         // the value its ids are made of (Renderer::owner_now)
     uint32_t next;          // the next ordinal for an id-0 transform
     uint32_t next_mesh;     // and for an id-0 frame mesh
     uint32_t next_instance; // and for an id-0 instance
+    uint32_t plain;         // 1 + the depth of the innermost plain owner at or below it, which ids id-0 items; 0: none
 };
 
 // The instance that recorded a draw (sl_frame_instance), and which of its model's sections the draw is: all 0 for a

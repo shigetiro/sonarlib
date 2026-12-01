@@ -681,6 +681,33 @@ SL_API void sl_frame_snap_all(sl_frame* frame);
     stopped. SL_ERROR_BUSY, counted as an overflow, past max_snaps calls between submits. Game thread. */
 SL_API sl_result sl_owner_forget(uint64_t owner);
 
+/** Opens a keyed owner: an object of the game, around its draws, whose ids sl_owner_id gives. Unlike a plain owner
+    (sl_owner_begin) it may be begun any number of times in a frame, as by a game that walks its objects once to draw
+    them and again for their shadows, since its ids count by frame, not by begin. Transforms, frame meshes and
+    instances set with id 0 inside it take the ids of the plain owner around it, as if it were not open, or none.
+    sl_owner_end closes it. It nests with plain owners within max_owner_depth. Ignored when the module is stopped, and
+    for a frame that is not the one being recorded, NULL included, counted as a problem; an unmatched begin or end, and
+    a nesting past max_owner_depth, are reported at submit as problems. Game thread. */
+SL_API void sl_owner_begin_keyed(sl_frame* frame, uint64_t owner);
+/** An id for a draw, a transform or a frame mesh of the innermost open owner (sl_owner_begin_keyed or
+    sl_owner_begin): one of the owner, the key and how many calls with the same owner and key came before it in the
+    frame. The key is the port's own value for what the owner draws, such as a model or a strip, the same from frame to
+    frame. So an owner's nth id of a key in a frame is the same as its nth of that key in the frame before, whatever
+    else the frame drew first and in whatever order the game walked its owners, and two owners that draw the same key
+    take different ids. Outside every owner, SL_ID(key, n) for the key's nth call in the frame. sl_owner_snap and
+    sl_owner_forget do not reach these ids; sl_xform_snap does. 0, no identity: when the module is stopped; for a frame
+    that is not the one being recorded, NULL included, counted as a problem; inside an owner nested past
+    max_owner_depth; and, counted as an overflow, past max_xforms + max_draws + max_frame_meshes different owners and
+    keys in a frame, or past 2^24 calls with one. Game thread. */
+SL_API uint64_t sl_owner_id(sl_frame* frame, uint64_t key);
+/** The owner has ended, and a later one may take its value, as an object made where another was freed: every id it
+    gives after this call, by sl_owner_id and to the id-0 items inside it, differs from those it gave before, so
+    nothing it draws from now on pairs with what it drew before. Needs no frame; applies from the next sl_owner_begin or
+    sl_owner_begin_keyed of the owner, in this frame or a later one. SL_ERROR_NOT_INITIALIZED when the module is
+    stopped. SL_ERROR_BUSY, counted as an overflow, when more than max_xforms + max_draws + max_frame_meshes owners
+    were retired and begun since the frame before the one being recorded. Game thread. */
+SL_API sl_result sl_owner_retire(uint64_t owner);
+
 /** Hands the frame to the presenter, which takes it as the newest of its two frames. Checks and hashes it first (the
     sink), then leaves a worker to prepare it for presenting. The frame it replaces, when that holds a copy and no
     present has shown it or run its copies, is drawn unpresented first, so its copies run: the submit then waits for any

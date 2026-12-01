@@ -513,8 +513,11 @@ sl_os_time_base_hz
 sl_os_token_acquire
 sl_os_token_release
 sl_owner_begin
+sl_owner_begin_keyed
 sl_owner_end
 sl_owner_forget
+sl_owner_id
+sl_owner_retire
 sl_owner_snap
 sl_pad_control_all_motors
 sl_pad_control_motor

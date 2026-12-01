@@ -77,6 +77,10 @@ int sl_test_render_c(void) {
         sl_mat34 normal = {{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}};
         ok = ok && sl_xform_set_normal(frame, joint, &normal) == SL_OK;
         sl_owner_end(frame);
+        sl_owner_begin_keyed(frame, 43);
+        uint64_t keyed = sl_owner_id(frame, 5);
+        sl_owner_end(frame);
+        ok = ok && keyed != 0 && keyed != SL_ID(5, 0) && sl_owner_id(frame, 5) == SL_ID(5, 0);
         sl_draw_desc draw = {SL_SIZE(sl_draw_desc), .mesh = mesh,       .material = material,
                              .xforms = &xform,      .xform_count = 1,   .color = {1, 1, 1, 1},
                              .textures = &binding,  .texture_count = 1, .combiner_params = &params};
@@ -89,6 +93,7 @@ int sl_test_render_c(void) {
              sl_frame_number(joint.id) == 2 && sl_frame_draw(frame, view, &draw) == SL_OK &&
              sl_frame_copy(frame, &copy) == SL_OK && sl_frame_submit(frame) == SL_OK;
     }
+    ok = ok && sl_owner_retire(43) == SL_OK;
     sl_resolved_frame resolved;
     memset(&resolved, 0, sizeof resolved);
     sl_render_stats stats = {SL_SIZE(sl_render_stats)};

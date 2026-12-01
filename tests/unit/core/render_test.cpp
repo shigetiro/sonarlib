@@ -2930,6 +2930,101 @@ TEST_CASE("snaps by flag, forget, camera cut, snap all, turn, distance and repea
     CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_DUPLICATE});
 }
 
+TEST_CASE("keyed owners that share a key pair by owner in either order, until one is retired") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t a = 100, b = 200, key = 7;
+    // Records a frame of the transforms `set` sets, drawn by one draw.
+    const auto record = [&](auto&& set) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = perspective_view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        std::vector<sl_xform> x;
+        set(f, x);
+        const sl_draw_desc d = draw_desc(mesh, material, x.data(), static_cast<uint32_t>(x.size()));
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    // Owners a and b draw the same key, a twice and b once, a walked first unless `swapped`; then a is begun again,
+    // as by a game that walks its objects once more for their shadows, and draws it a third time. Each transform sits
+    // at x = step + its place: a's at 0, 10 and 30, b's at 20. places takes them in the order they were set.
+    const auto walk = [&](float step, bool swapped, std::vector<float>& places) {
+        places.clear();
+        record([&](sl_frame* f, std::vector<sl_xform>& x) {
+            const auto draw = [&](uint64_t owner, std::initializer_list<float> at) {
+                sl_owner_begin_keyed(f, owner);
+                for (float place_x : at) {
+                    const uint64_t id = sl_owner_id(f, key);
+                    CHECK(id != 0);
+                    const Mat34 world = place(step + place_x, 0, 0);
+                    x.push_back(sl_xform_set(f, id, &world, 0));
+                    places.push_back(place_x);
+                }
+                sl_owner_end(f);
+            };
+            if (swapped) {
+                draw(b, {20});
+                draw(a, {0, 10});
+            } else {
+                draw(a, {0, 10});
+                draw(b, {20});
+            }
+            draw(a, {30});
+        });
+    };
+    std::vector<float> places;
+    walk(0, false, places);
+    walk(1, true, places);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.xform_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i) {
+        CHECK_EQ(r.snaps[i], uint8_t{SL_SNAP_NONE});
+        CHECK_NEAR(r.xforms[i].m[0][3], 0.5 + places[i], 1e-5);
+    }
+
+    // Retired, a's ids are new: its transforms pair with nothing before, b's still blend; and from then on a's pair
+    // with themselves again.
+    CHECK_EQ(sl_owner_retire(a), SL_OK);
+    walk(2, false, places);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK_EQ(r.snaps[i], places[i] == 20 ? uint8_t{SL_SNAP_NONE} : uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_NEAR(r.xforms[2].m[0][3], 1.5 + 20, 1e-5);
+    walk(3, true, places);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 4u);
+
+    // Outside every owner a key's ids are SL_ID(key, n). An id-0 transform inside a keyed owner takes the ids of the
+    // plain owner around it: the next frame's SL_ID(9, 0) given explicitly pairs with it.
+    record([&](sl_frame* f, std::vector<sl_xform>& x) {
+        CHECK_EQ(sl_owner_id(f, key), SL_ID(key, 0));
+        CHECK_EQ(sl_owner_id(f, key), SL_ID(key, 1));
+        sl_owner_begin(f, 9);
+        sl_owner_begin_keyed(f, a);
+        const Mat34 world = place(0, 0, 0);
+        x.push_back(sl_xform_set(f, 0, &world, 0));
+        sl_owner_end(f);
+        sl_owner_end(f);
+    });
+    record([&](sl_frame* f, std::vector<sl_xform>& x) {
+        const Mat34 world = place(1, 0, 0);
+        x.push_back(sl_xform_set(f, SL_ID(9, 0), &world, 0));
+    });
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_NEAR(r.xforms[0].m[0][3], 0.5, 1e-6);
+
+    // No frame: no id, and a problem each.
+    const uint64_t problems = stats().problems;
+    CHECK_EQ(sl_owner_id(nullptr, key), 0u);
+    sl_owner_begin_keyed(nullptr, a);
+    CHECK_EQ(stats().problems, problems + 2);
+}
+
 TEST_CASE("a history gap snaps everything, and a view whose transforms mostly jump is a detected cut") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

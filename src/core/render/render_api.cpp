@@ -476,6 +476,21 @@ sl_result sl_owner_forget(uint64_t owner) {
     return r ? r->forget(owner) : SL_ERROR_NOT_INITIALIZED;
 }
 
+void sl_owner_begin_keyed(sl_frame* frame, uint64_t owner) {
+    if (Use r; r)
+        r->owner_begin(frame, owner, true);
+}
+
+uint64_t sl_owner_id(sl_frame* frame, uint64_t key) {
+    Use r;
+    return r ? r->owner_id(frame, key) : 0;
+}
+
+sl_result sl_owner_retire(uint64_t owner) {
+    Use r;
+    return r ? r->owner_retire(owner) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_frame_submit(sl_frame* frame) {
     Use r;
     return r ? r->submit(frame) : SL_ERROR_NOT_INITIALIZED;

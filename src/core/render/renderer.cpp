@@ -12,6 +12,7 @@
 #include <sonar/base/config.h>
 #include <sonar/hash.h>
 #include <sonar/log.h>
+#include <sonar/base/hash.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/time.h>
 
@@ -431,6 +432,17 @@ bool valid_copy(const sl_copy_desc& desc) {
 
 uint32_t or_default(uint32_t value, uint32_t fallback) { return value ? value : fallback; }
 
+// A table slot for a key that is a hash or a plain integer: the top bits of its Fibonacci product.
+size_t slot_of(uint64_t key, uint32_t shift) { return static_cast<size_t>((key * 0x9e3779b97f4a7c15ull) >> shift); }
+
+// The smallest power of two of at least `count` entries, at most 2^29, as the shift that slot_of takes for it.
+uint32_t table_shift(uint64_t count) {
+    uint32_t bits = 1;
+    while (bits < 29 && (uint64_t{1} << bits) < count)
+        ++bits;
+    return 64 - bits;
+}
+
 // What a batch's draws share: everything but their transforms and anchor, the color as its bits.
 struct DrawState {
     uint32_t mesh, first, count, material, xform_count, texture_count, cls, flags, params, texture_xform_count,
@@ -711,6 +723,14 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !alone_previous_meshes_.resize(caps_.frame_meshes) || !memo_.allocate(caps_))
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
     if (!xform_hold_.resize(caps_.xforms) || !steps_[0].resize(caps_.xforms) || !steps_[1].resize(caps_.xforms))
+        return SL_ERROR_OUT_OF_MEMORY;
+    // sl_owner_id's pairs in a frame, and the owners retired and still in use, each as many as a frame's transforms,
+    // draws and frame meshes, which the ids go to, in a table of twice as many slots.
+    const uint64_t owned = std::min<uint64_t>(uint64_t{caps_.xforms} + caps_.draws + caps_.frame_meshes, 1u << 28);
+    pair_shift_ = retired_shift_ = table_shift(owned * 2);
+    pair_limit_ = retired_limit_ = static_cast<uint32_t>(owned);
+    const size_t slots = size_t{1} << (64 - pair_shift_);
+    if (!pair_counts_.resize(slots) || !retired_.resize(slots) || !retired_spare_.resize(slots))
         return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
@@ -1162,6 +1182,12 @@ Frame* Renderer::frame_begin() {
     wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
+    // sl_owner_id counts afresh: the entries of earlier frames' stamps are empty.
+    if (++pair_stamp_ == 0) {
+        std::fill(pair_counts_.begin(), pair_counts_.end(), PairCount{});
+        pair_stamp_ = 1;
+    }
+    pair_used_ = 0;
     collect();
     return recording_;
 }
@@ -1190,11 +1216,8 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
         count_overflow();
         return {0};
     }
-    // Past max_owner_depth the owner is not kept, so its transforms get no identity.
-    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
-        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
-        id = sl_id_make(owner.owner, owner.next++);
-    }
+    if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
+        id = sl_id_make(owner->owner, owner->next++);
     // Joints of joints blend relative to the topmost root, which is always earlier.
     if (root_number && frame->xforms[root_number - 1].root)
         root_number = frame->xforms[root_number - 1].root;
@@ -1303,10 +1326,8 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
         frame->morph_weight_count += desc.morph_weight_count;
     }
     uint64_t id = desc.id;
-    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
-        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
-        id = sl_id_make(owner.owner, owner.next_instance++);
-    }
+    if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
+        id = sl_id_make(owner->owner, owner->next_instance++);
     const uint32_t instance = ++frame->instance_count;
     for (uint32_t s = 0; s < section_count; ++s) {
         if (skipped(desc, s))
@@ -1437,10 +1458,8 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
         count_overflow();
         return {0};
     }
-    if (id == 0 && frame->owner_depth > 0 && frame->owner_depth <= caps_.owner_depth) {
-        OwnerEntry& owner = frame->owners[frame->owner_depth - 1];
-        id = sl_id_make(owner.owner, owner.next_mesh++);
-    }
+    if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
+        id = sl_id_make(owner->owner, owner->next_mesh++);
     // The data, its padding zeroed: the GPU sink uploads all of it.
     uint8_t* vertices = frame->mesh_data.data() + frame->mesh_data_bytes;
     uint8_t* indices = vertices + aligned(vertex_bytes);
@@ -1481,14 +1500,103 @@ sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
     return SL_OK;
 }
 
-void Renderer::owner_begin(Frame* frame, uint64_t owner) {
+void Renderer::owner_begin(Frame* frame, uint64_t owner, bool keyed) {
     if (!recording(frame))
         return;
-    if (frame->owner_depth < caps_.owner_depth)
-        frame->owners[frame->owner_depth] = {owner, 0, 0, 0};
-    else
+    const uint32_t depth = frame->owner_depth;
+    if (depth < caps_.owner_depth) {
+        // A keyed owner leaves the id-0 items to the plain owner around it.
+        const uint32_t plain = !keyed ? depth + 1 : depth ? frame->owners[depth - 1].plain : 0;
+        frame->owners[depth] = {owner_now(owner, true), 0, 0, 0, plain};
+    } else {
         ++frame->owner_overflows;
+    }
     ++frame->owner_depth;
+}
+
+uint64_t Renderer::owner_id(Frame* frame, uint64_t key) {
+    if (!recording(frame))
+        return 0;
+    uint64_t pair = key;
+    if (frame->owner_depth > 0) {
+        // Past max_owner_depth the owner is not kept, so its ids are none.
+        if (frame->owner_depth > caps_.owner_depth)
+            return 0;
+        pair = hash_combine(frame->owners[frame->owner_depth - 1].owner, key);
+    }
+    const size_t mask = pair_counts_.size() - 1;
+    for (size_t i = slot_of(pair, pair_shift_);; i = (i + 1) & mask) {
+        PairCount& entry = pair_counts_[i];
+        if (entry.stamp != pair_stamp_) {
+            if (pair_used_ == pair_limit_) {
+                count_overflow();
+                return 0;
+            }
+            ++pair_used_;
+            entry = {pair, 1, pair_stamp_};
+            return sl_id_make(pair, 0);
+        }
+        if (entry.pair == pair) {
+            // An ordinal is below 2^24.
+            if (entry.count == 1u << 24) {
+                count_overflow();
+                return 0;
+            }
+            return sl_id_make(pair, entry.count++);
+        }
+    }
+}
+
+Retired& Renderer::retired_slot(uint64_t owner) {
+    const size_t mask = retired_.size() - 1;
+    size_t i = slot_of(owner, retired_shift_);
+    while (retired_[i].generation != 0 && retired_[i].owner != owner)
+        i = (i + 1) & mask;
+    return retired_[i];
+}
+
+uint64_t Renderer::owner_now(uint64_t owner, bool seen) {
+    if (retired_count_ == 0)
+        return owner;
+    Retired& entry = retired_slot(owner);
+    if (entry.generation == 0)
+        return owner;
+    if (seen)
+        entry.seen = static_cast<uint32_t>(serial_);
+    return hash_combine(owner, entry.generation);
+}
+
+void Renderer::compact_retired() {
+    std::fill(retired_spare_.begin(), retired_spare_.end(), Retired{});
+    retired_.swap(retired_spare_);
+    const uint32_t now = static_cast<uint32_t>(serial_);
+    retired_count_ = 0;
+    for (const Retired& entry : retired_spare_) {
+        if (entry.generation != 0 && now - entry.seen <= 1) {
+            retired_slot(entry.owner) = entry;
+            ++retired_count_;
+        }
+    }
+}
+
+sl_result Renderer::owner_retire(uint64_t owner) {
+    Retired* entry = &retired_slot(owner);
+    if (entry->generation == 0) {
+        if (retired_count_ == retired_limit_) {
+            compact_retired();
+            entry = &retired_slot(owner);
+        }
+        if (retired_count_ == retired_limit_) {
+            count_overflow();
+            return SL_ERROR_BUSY;
+        }
+        ++retired_count_;
+        *entry = {owner, 0, 0};
+    }
+    // A generation is never 0, the empty slot's.
+    entry->generation = entry->generation == UINT32_MAX ? 1 : entry->generation + 1;
+    entry->seen = static_cast<uint32_t>(serial_);
+    return SL_OK;
 }
 
 void Renderer::owner_end(Frame* frame) {
@@ -1522,7 +1630,7 @@ sl_result Renderer::owner_snap(Frame* frame, uint64_t owner) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
-    frame->owner_snaps[frame->owner_snap_count++] = owner_prefix(sl_id_make(owner, 0));
+    frame->owner_snaps[frame->owner_snap_count++] = owner_prefix(sl_id_make(owner_now(owner, false), 0));
     return SL_OK;
 }
 
@@ -1548,7 +1656,7 @@ sl_result Renderer::forget(uint64_t owner) {
         count_overflow();
         return SL_ERROR_BUSY;
     }
-    forgets_[forget_count_++] = owner_prefix(sl_id_make(owner, 0));
+    forgets_[forget_count_++] = owner_prefix(sl_id_make(owner_now(owner, false), 0));
     return SL_OK;
 }
 

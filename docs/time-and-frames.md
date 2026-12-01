@@ -296,7 +296,7 @@ pointer or an integer, such as an object, a model or an actor; the ordinal, belo
 such as a joint index. A pointer owner gives ids that differ from run to run, and so frame hashes that differ; an
 integer owner, such as an index into the game's arena, keeps them stable.
 
-There are two ways to give identity:
+There are three ways to give identity:
 
 1. **Explicitly, from a kit or seam.** Code that knows the persistent objects of its middleware, models and joints,
    emitters and particles, cameras, passes their ids to `sl_xform_set`, `sl_frame_mesh`, `sl_frame_particles` and
@@ -305,6 +305,13 @@ There are two ways to give identity:
    each actor's draw, with `sl_owner_begin` and `sl_owner_end`. Inside an owner, a transform, frame mesh or instance
    recorded with id 0 gets `SL_ID(owner, n)`, each kind counting its own n from 0. Owners nest, each with its own
    count. Begin each owner once per frame, or its ids repeat.
+3. **By owner and key, from the same hook.** For a game that walks an object more than once a frame, as once to draw
+   it and again for its shadow, or whose draws in an object depend on what else it drew first, the port opens a keyed
+   owner with `sl_owner_begin_keyed` and asks `sl_owner_id(frame, key)` for each draw's id, the key being its own
+   value for what is drawn, such as a model or a strip. The nth id of a key in an owner is the same in every frame,
+   whatever the game walked first; two owners that draw the same key take different ids. The counts are per frame, so
+   a keyed owner may be begun any number of times. Outside every owner, `sl_owner_id` gives `SL_ID(key, n)`. Id-0
+   items inside a keyed owner take the ids of the plain owner around it, or none.
 
 Outside every owner, id 0 means no identity: such a transform shows the current frame's matrix and never blends.
 
@@ -326,6 +333,7 @@ A snapped item shows the current frame unblended. It snaps when:
 | `SL_XFORM_SNAP`, or `sl_xform_snap(frame, id)` | The transform and frame mesh with that id: a teleport, a respawn, a warp |
 | `sl_owner_snap(frame, owner)` | Every transform, frame mesh and instance of the owner: an object that jumped |
 | `sl_owner_forget(owner)` | In the next frame, the owner's items match nothing before it: the object is gone and a new one may take its ids |
+| `sl_owner_retire(owner)` | From the owner's next begin, in this frame or a later one, every id it gives is new, its `sl_owner_id` ones too: the object ended and a new one may take its value |
 | `sl_view_snap(frame, view)` | The view's camera and everything its draws use: a camera cut |
 | `sl_frame_snap_all(frame)` | Everything, cameras included: a scene load |
 | A turn of more than 90 degrees in one tick | That transform. One with a single axis turns by that axis's direction alone. |
@@ -334,7 +342,9 @@ A snapped item shows the current frame unblended. It snaps when:
 | More than 250 ms of simulation time between the two frames | Everything |
 
 Call `sl_owner_forget` when an object is destroyed, so a new object at a reused address does not blend with the old
-one. With the emu64 kit, `sl_emu64_forget` queues the forget for the kit's next task.
+one. With the emu64 kit, `sl_emu64_forget` queues the forget for the kit's next task. A keyed owner's ids are not
+reached by `sl_owner_forget` or `sl_owner_snap`, which take the ids made of the owner itself: call `sl_owner_retire`
+when a keyed owner ends, and snap one of its ids with `sl_xform_snap`.
 
 A snap is explained when the game gave it: a mark, a forget, a cut, a scene load, nothing to blend from, or a time gap.
 It is unexplained when only the library's checks found it: a turn, a jump, a repeated id or a detected cut. Each

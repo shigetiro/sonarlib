@@ -37,6 +37,12 @@ change is listed with what callers have to do.
   the world receives the added lights by its mesh's own normals too, where before it received them only by made ones.
   With added lights off nothing changes.
 
+- Keyed owners, in `sonar/render/frame.h`: `sl_owner_begin_keyed` opens an owner that may be begun any number of
+  times in a frame, and `sl_owner_id(frame, key)` gives a draw's id from the innermost owner, the port's key for what
+  it draws and how many came before it with both in the frame, so an object walked more than once a frame, or before
+  or after another that draws the same model, keeps its ids frame to frame. `sl_owner_retire(owner)` gives an owner
+  that ended new ids from its next begin, as for an object made where another was freed. The counts live in a table
+  sized by `max_xforms + max_draws + max_frame_meshes`, made at `sl_render_init`. Plain owners are unchanged.
 - `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
   multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by
   writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline

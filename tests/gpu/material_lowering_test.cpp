@@ -1331,7 +1331,7 @@ TEST_CASE("material lowering: made normals light as the same normals in a stream
 
 // Lamps over a lit quad, drawn natively in a library of its own. The quad is lit in
 // channel 0 by an ambient of 20 and a material of 255 from the registers, by none of GX's lights; each lamp is an
-// unseen cube of side 0.5 that gives light by the kit's flag, so its reach is 2, its color its texture's mean. The
+// unseen cube of side 0.5 that gives light by the kit's flag, so its reach is 2, its color its texture's glow. The
 // camera stands at the origin, looking down -z, its near plane 0.5 and its far 100, a quarter turn across.
 constexpr uint32_t lamp_target = 64;
 
@@ -1340,10 +1340,13 @@ struct Lamp {
     uint32_t color; // which of lamp_texels
 };
 
-// The lamps' textures, two texels each, and their means by alpha: (200 * 255 + 0 * 85) / 340 = 150 and so on.
+// The lamps' textures, two texels each, and their glows: the mean of the colors the texels add, each at its alpha,
+// weighted by its luminance. The first's texels add (200, 100, 0) of luminance 0.2126 * 200 + 0.7152 * 100 = 114.04
+// and (0, 33.3, 66.7) of 28.65, so its red is 200 * 114.04 / 142.69 = 159.8, rounded 160, and so on; the third's add
+// a blue of luminance 18.41 and a green of 182.38, so 255 * 182.38 / 200.79 = 231.6 of green and 23.4 of blue.
 constexpr uint8_t lamp_texels[3][8] = {
     {200, 100, 0, 255, 0, 100, 200, 85}, {255, 255, 255, 255, 255, 255, 255, 255}, {0, 0, 255, 255, 0, 255, 0, 255}};
-constexpr float lamp_means[3][3] = {{150, 100, 50}, {255, 255, 255}, {0, 128, 128}};
+constexpr float lamp_glows[3][3] = {{160, 87, 13}, {255, 255, 255}, {0, 232, 23}};
 
 struct Quad {
     float corners[4][3];
@@ -1571,7 +1574,7 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
         const double near = std::max(0.0, 1.0 - d2 / 4.0);
         const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
         for (int k = 0; k < 3; ++k)
-            added[k] += lamp_means[lamp.color][k] * near * near * diffuse;
+            added[k] += lamp_glows[lamp.color][k] * near * near * diffuse;
     }
     std::array<int, 4> out{0, 0, 0, 255};
     for (int k = 0; k < 3; ++k) {
@@ -1638,7 +1641,7 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
         const double near = std::max(0.0, 1.0 - d2 / 4.0);
         const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
         for (int k = 0; k < 3; ++k)
-            added[k] += lamp_means[lamp.color][k] * near * near * diffuse;
+            added[k] += lamp_glows[lamp.color][k] * near * near * diffuse;
     }
     std::array<int, 4> out{0, 0, 0, 255};
     for (int k = 0; k < 3; ++k) {
@@ -1916,7 +1919,7 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     td.data = cut_texels;
     const sl_texture cut_texture = sl_texture_create(&td);
     REQUIRE(cut_texture.id != 0);
-    // The lamp's texture, whose mean is the color of its light.
+    // The lamp's texture, whose glow is the color of its light.
     sl_texture_desc ld{};
     ld.width = 2;
     ld.height = 1;

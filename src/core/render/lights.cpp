@@ -236,6 +236,21 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
             return static_cast<float>(sel < 4 ? 255 - 32 * static_cast<int>(sel) : 32 * (8 - static_cast<int>(sel))) /
                    255.0f;
         };
+        // Color 0 and color 1 as the lighting channels give them (sl_combiner_desc.channel_count): the mesh's colors as
+        // they are without channels, else each channel's material color, the draw's or the mesh's by its source, and
+        // zero for color 1 past the count. A lit channel's lights are not known here: it reads as fully lit, its
+        // material color.
+        float channel[2][4];
+        for (uint32_t j = 0; j < 2; ++j)
+            for (uint32_t k = 0; k < 4; ++k) {
+                const sl_combiner_lighting& l = c.lighting[k < 3 ? j : j + 2];
+                if (c.channel_count == 0 || (j < c.channel_count && l.material_source == SL_CHANNEL_FROM_VERTEX))
+                    channel[j][k] = rasterized[k];
+                else if (j < c.channel_count && p)
+                    channel[j][k] = static_cast<float>(p->material[j][k]) / 255.0f;
+                else
+                    channel[j][k] = 0.0f;
+            }
         uint32_t color_dest = 0, alpha_dest = 0;
         const uint32_t stages = std::min<uint32_t>(c.stage_count, SL_COMBINER_MAX_STAGES);
         for (uint32_t i = 0; i < stages; ++i) {
@@ -246,8 +261,13 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                     return 0;
                 swapped(tex, s.tex_swap);
             }
-            // The stage's rasterized color: color 0's or 1's, black for none (shown_light's ras stands for both).
+            // The stage's rasterized color: color 0's or 1's through its swap table, black for none.
             const bool rasterizes = s.channel == SL_COLOR0A0 || s.channel == SL_COLOR1A1;
+            float ras_color[4] = {};
+            if (rasterizes) {
+                std::memcpy(ras_color, channel[s.channel == SL_COLOR1A1 ? 1 : 0], sizeof ras_color);
+                swapped(ras_color, s.ras_swap);
+            }
             float kc[3], ka;
             for (int k = 0; k < 3; ++k) {
                 const uint32_t sel = s.konst_color;
@@ -268,8 +288,8 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                     switch (sel) {
                     case SL_CC_TEXC: v = tex[k]; break;
                     case SL_CC_TEXA: v = tex[3]; break;
-                    case SL_CC_RASC: v = rasterizes ? rasterized[k] : 0.0f; break;
-                    case SL_CC_RASA: v = rasterizes ? rasterized[3] : 0.0f; break;
+                    case SL_CC_RASC: v = ras_color[k]; break;
+                    case SL_CC_RASA: v = ras_color[3]; break;
                     case SL_CC_ONE: v = 1.0f; break;
                     case SL_CC_HALF: v = 128.0f / 255.0f; break;
                     case SL_CC_KONST: v = kc[k]; break;
@@ -282,10 +302,7 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                 if (sel < 4)
                     v = reg[sel][3];
                 else
-                    v = sel == SL_CA_TEXA    ? tex[3]
-                        : sel == SL_CA_RASA  ? (rasterizes ? rasterized[3] : 0.0f)
-                        : sel == SL_CA_KONST ? ka
-                                             : 0.0f;
+                    v = sel == SL_CA_TEXA ? tex[3] : sel == SL_CA_RASA ? ras_color[3] : sel == SL_CA_KONST ? ka : 0.0f;
                 return abc ? unit(v) : v;
             };
             // d + lerp(a, b, c) or d - lerp(a, b, c) with the bias and scale, or d plus c where a comparison holds.

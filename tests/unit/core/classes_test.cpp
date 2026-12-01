@@ -1583,6 +1583,7 @@ sl_material glow_material(uint8_t fog) {
         for (uint8_t ch = 0; ch < 4; ++ch)
             c.swap[t][ch] = ch;
     c.channel_count = 1;
+    c.lighting[0].material_source = c.lighting[2].material_source = SL_CHANNEL_FROM_VERTEX;
     c.fog = fog;
     sl_material_desc desc{};
     desc.blend = SL_BLEND_ADD;
@@ -1920,6 +1921,40 @@ TEST_CASE("the color a draw shows") {
     CHECK_EQ(shown_light(plain, d, &lamp, 1), light_color_set | 0x646400u);
     const float ras[4] = {0.5f, 1.0f, 1.0f, 1.0f};
     CHECK_EQ(shown_light(plain, d, &lamp, 1, ras), light_color_set | 0x326400u);
+
+    // A saber's blade in Phantasy Star Online, added: a white glow times its rasterized color, which its one lighting
+    // channel, unlit, takes from the draw's material color, green, not from the mesh.
+    Material blade = bulb;
+    blade.blend = SL_BLEND_ADD;
+    sl_combiner_desc& bc = blade.combiner;
+    bc.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                          SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    bc.stages[0].alpha = {SL_CA_ZERO, SL_CA_TEXA,    SL_CA_RASA, SL_CA_ZERO, SL_TEV_ADD,
+                          SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    bc.stages[0].channel = SL_COLOR0A0;
+    bc.channel_count = 1;
+    bc.lighting[0] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 0, SL_DIFFUSE_CLAMP, SL_ATTENUATION_NONE};
+    bc.lighting[2] = bc.lighting[0];
+    const uint8_t green[4] = {64, 255, 32, 255};
+    std::memcpy(p.material[0], green, sizeof green);
+    TextureMean glow;
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x40FF20u);
+    // From the mesh's colors where its source is the vertex's; lit, as fully lit, its material color.
+    bc.lighting[0].material_source = bc.lighting[2].material_source = SL_CHANNEL_FROM_VERTEX;
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x80FFFFu);
+    bc.lighting[0] = bc.lighting[2] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                       1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x40FF20u);
+    // Through the stage's swap table: blue's source for red.
+    bc.swap[1][0] = 2;
+    bc.stages[0].ras_swap = 1;
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x20FF20u);
+    bc.stages[0].ras_swap = 0;
+    // Color 1 past the channel count is zero; without channels, the mesh's colors as they are.
+    bc.stages[0].channel = SL_COLOR1A1;
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), 0u);
+    bc.channel_count = 0;
+    CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x80FFFFu);
 }
 TEST_CASE("nothing is done while lighting is off") {
     // While the sink adds no lights, no texture's mean is taken and no frame keeps lights; while it does, the frame's

@@ -39,10 +39,12 @@ struct TextureMean {
 // The light a draw gives that no rule colors: the color it shows, as light_color_set | 0xRRGGBB, or 0 when that is
 // black or a texture it reads has no mean. A combiner material's stages run once in floats, as the Presentation tier
 // runs them, each texture input reading its texture's means (means, one for each of the count textures the draw binds),
-// one it does not bind 255, each rasterized color ras (red, green, blue and alpha, 0 to 1; null reads 1) and each
-// register and konst color the draw's. Without a combiner, ras times the draw's color times texture 0's means. The
-// color is then scaled as the blend scales the source: by its alpha for ALPHA and ADD, by a custom equation's source
-// factor where that reads the source alone, and 0 for one that subtracts.
+// one it does not bind 255, each register and konst color the draw's, and each rasterized color as its lighting
+// channels give it, through the stage's swap table: the mesh's mean color ras (red, green, blue and alpha, 0 to 1; null
+// reads 1) without channels, else each channel's material color, the draw's (sl_combiner_params.material) or ras by
+// its source, a lit channel as fully lit, and color 1 zero past the channel count. Without a combiner, ras times the
+// draw's color times texture 0's means. The color is then scaled as the blend scales the source: by its alpha for
+// ALPHA and ADD, by a custom equation's source factor where that reads the source alone, and 0 for one that subtracts.
 uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count,
                      const float* ras = nullptr);
 

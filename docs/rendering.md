@@ -812,8 +812,10 @@ draw whose material adds its color and lights no channel: every such effect, a g
 sets among them; every such part of the world that moves, an object's glow such as a door's panel or a switch; and every
 such static part of the world that its material fogs, the glows a map's maker set in it, such as a lamp's halo. A static
 unfogged one, a beam or a shaft of light seen from afar, gives none. Each light's color is the color its draw shows at
-its vertex colors' mean and at each texture's glow: the mean of the colors its texels add, each weighted by its
-luminance, at full alpha, so that a glow sprite lights with its bright core's color and not one its clear edge dims. A
+its lighting channels' colors and at each texture's glow. A channel's color is its vertex colors' mean, or the
+draw's material color where the channel takes it from the draw (`sl_combiner_params.material`), a lit channel's as
+fully lit; a texture's glow is the mean of the colors its texels add, each weighted by its luminance, at full alpha,
+so that a glow sprite lights with its bright core's color and not one its clear edge dims. A
 light reaches four times the largest side of its draw's box, a particle set's at least four times its largest particle;
 a static glow of the world's, a map's fixture, twenty times, so that a lamp lights the walls and the ground around it as
 far as pso-rewritten's fixed lamps do: a Forest gate's lamp, 5.65 across, reaches 113, theirs 110. A draw of triangles

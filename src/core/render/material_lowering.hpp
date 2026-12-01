@@ -114,9 +114,9 @@ struct ShaderVariant {
     // A cutout's edge by samples (sonar.video.smooth_cutouts): the main target's samples a pixel, 2, 4, 8 or 16, where
     // the record's alpha test and cutoff are thresholds (smooths_cutouts()); 0, and any other record's: none. The
     // alpha's slope across the pixel gives the share of the pixel where it is over each threshold, and the fragment
-    // covers that share of its samples, by its sample mask, in place of the test's all or none; where the alpha has no
-    // slope, the test and the cutoff decide as they do without. Never a caster's, nor with combiner_early_depth,
-    // whose depth is written before the fragment runs.
+    // covers that share of its samples, by its sample mask, in place of the test's all or none; the samples covered
+    // turn with the pixel. Where the alpha has no slope, the test and the cutoff decide as they do without. Never a
+    // caster's, nor with combiner_early_depth, whose depth is written before the fragment runs.
     uint8_t coverage;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };

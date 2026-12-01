@@ -1435,8 +1435,10 @@ class FragmentLowering {
     Value edge_share(Value alpha, Value threshold, Value passes);
     // Keeps the lower of the shares taken.
     void take_share(Value share);
-    // The share taken as the fragment's samples, the first of variant_.coverage rounded to the nearest count: its
-    // sample mask, and a discard where the count is 0. Nothing where no share was taken.
+    // The share taken as the fragment's samples, of variant_.coverage rounded to the nearest count: its sample mask,
+    // and a discard where the count is 0. The samples are the first of the count turned with the pixel, as a cutoff's
+    // are (shaders/cutoff.hlsli), so an edge that crosses the pixel does not meet the same ones along its whole
+    // length. Nothing where no share was taken.
     void cover_share();
 
     Graph& g_;
@@ -1497,11 +1499,22 @@ void FragmentLowering::cover_share() {
     if (!has_share_) {
         return;
     }
-    const Value scaled = g_.mul(share_, g_.cf(static_cast<float>(variant_.coverage)));
+    // One builder call a statement, as in read_prelit.
+    const uint32_t samples = variant_.coverage;
+    const Value scaled = g_.mul(share_, g_.cf(static_cast<float>(samples)));
     const Value count = g_.to(g_.add(scaled, g_.cf(0.5f)), u32);
     g_.discard_if(g_.eq(count, g_.cu(0)));
     const Value past = g_.shl(g_.cu(1), count);
-    g_.coverage_out(g_.sub(past, g_.cu(1)));
+    const Value first = g_.sub(past, g_.cu(1));
+    const Value frag = position();
+    const Value x = g_.to(g_.extract(frag, 0), u32);
+    const Value y = g_.to(g_.extract(frag, 1), u32);
+    const Value two_y = g_.shl(y, g_.cu(1));
+    const Value turn = g_.band(g_.add(x, two_y), g_.cu(samples - 1));
+    const Value up = g_.shl(first, turn);
+    const Value down = g_.shr(first, g_.sub(g_.cu(samples), turn));
+    const Value turned = g_.bor(up, down);
+    g_.coverage_out(g_.band(turned, g_.cu((1u << samples) - 1)));
 }
 
 void FragmentLowering::read_prelit(const F3& eye) {

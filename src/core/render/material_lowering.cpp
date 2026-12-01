@@ -968,9 +968,11 @@ class ChannelLighting {
     // parts, and where scale_unlit, scaling the color of a channel that lights nothing.
     void add_lights(Value view, bool scale_unlit);
     // The key light's visibility at the point, 0 to 1: a light whose distance row has 1 in its fourth component is the
-    // key, and its share of the color parts is scaled by it.
-    void shadow(Value visibility) {
+    // key, and its share of the color parts is scaled by it; and the ambient light's scale there, which the sky's
+    // shadow takes from (ShadowUniforms::info).
+    void shadow(Value visibility, Value ambient) {
         visibility_ = visibility;
+        ambient_ = ambient;
         shadowed_ = true;
     }
 
@@ -1013,7 +1015,7 @@ class ChannelLighting {
     std::array<Value, 4> channel_words_{}, light_colors_{};
     F3 added_{};   // the added lights' color at the point, 0 to 255 a light
     F3 unbaked_{}; // the share of it of lights not baked (lights.hpp, PlacedLight::baked)
-    Value visibility_{};
+    Value visibility_{}, ambient_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
 };
 
@@ -1138,6 +1140,9 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
     F4 l{white, white, white, white};
     if ((c & 1) != 0) {
         l = (c & 4) != 0 ? vtx : unpack(light_colors_[j]);
+        for (uint32_t k = 0; shadowed_ && part == 0 && k < 3; ++k) {
+            l[k] = g_.mul(l[k], ambient_);
+        }
         for (uint32_t i = 0; i < 8; ++i) {
             if (((c >> (8 + i)) & 1) == 0) {
                 continue;
@@ -1219,6 +1224,7 @@ constexpr uint32_t shadow_w_row = offsetof(ShadowUniforms, w_row) / 16,
 constexpr uint32_t shadow_blends_row = offsetof(ShadowUniforms, blends) / 16;
 constexpr uint32_t shadow_texels_row = offsetof(ShadowUniforms, texels) / 16;
 constexpr uint32_t shadow_info_row = offsetof(ShadowUniforms, info) / 16,
+                   shadow_radii_row = offsetof(ShadowUniforms, radii) / 16,
                    shadow_disc_row = offsetof(ShadowUniforms, disc) / 16;
 constexpr uint32_t shadow_eye_row = offsetof(ShadowUniforms, eye) / 16,
                    shadow_key_row = offsetof(ShadowUniforms, key) / 16;
@@ -1239,10 +1245,11 @@ constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUnifo
 static_assert(kept_color_slot == reflect_texture_slot + 1 && kept_w_slot == kept_color_slot + 1);
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
-// position moved along its unit normal by a texel of that cascade, and the cascade's map read by taps of the Poisson
-// disc turned by an angle made from the pixel's position. 4 taps at low; at medium and high, 12 more in a loop whose
-// count is 0 where the 4 agree. Over the last tenth of each cascade but the last, the next is read by 4 taps, in a loop
-// of count 1 there, and the two blended; over the last's, the shadow fades out. 1 where the block has no cascades.
+// position moved along its unit normal by that cascade's distance (ShadowUniforms::texels), and the cascade's map read
+// by taps of the Poisson disc at its filter's radius, turned by an angle made from the pixel's position. 4 taps at low;
+// at medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
+// last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
+// out. 1 where the block has no cascades.
 Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level) {
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), quarter = g.cf(0.25f);
     const auto row = [&g](Value r) { return g.cast(g.uniform_load(0, r), f32); };
@@ -1261,7 +1268,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     };
     const Value w = dot_point(row(g.cu(shadow_w_row)), eye);
     const Value ends = row(g.cu(shadow_ends_row)), blends = row(g.cu(shadow_blends_row));
-    const Value texels = row(g.cu(shadow_texels_row));
+    const Value texels = row(g.cu(shadow_texels_row)), radii = row(g.cu(shadow_radii_row));
     const Value count = g.to(g.extract(row(g.cu(shadow_info_row)), 0), u32);
     // The cascade: the ends the point is past, at most the last. Past the count, the ends are the far.
     Value past = g.cu(0);
@@ -1277,9 +1284,10 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         g.cf(52.9829189f)));
     const Value angle = g.mul(noise, g.cf(6.28318531f));
     const Value cs = g.cos(angle), sn = g.sin(angle);
-    // A cascade's map u, v and depth at the point moved along its normal by the cascade's texel, and its layer.
+    // A cascade's map u, v and depth at the point moved along its normal by the cascade's distance, its layer, and
+    // its filter's radius.
     struct MapPoint {
-        Value u, v, depth, layer;
+        Value u, v, depth, layer, radius;
     };
     const auto map_point = [&](Value c) {
         const Value texel = pick(texels, c);
@@ -1289,14 +1297,14 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         }
         const Value base = g.mul(c, g.cu(3));
         return MapPoint{dot_point(row(base), p), dot_point(row(g.add(base, g.cu(1))), p),
-                        dot_point(row(g.add(base, g.cu(2))), p), g.to(c, f32)};
+                        dot_point(row(g.add(base, g.cu(2))), p), g.to(c, f32), pick(radii, c)};
     };
     // Tap k of the disc, turned, at a point of a map.
     const auto tap = [&](const MapPoint& m, Value k) {
         const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1))));
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
-        const Value ox = g.sel(odd, g.extract(r, 2), g.extract(r, 0));
-        const Value oy = g.sel(odd, g.extract(r, 3), g.extract(r, 1));
+        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), m.radius);
+        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), m.radius);
         const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
         return g.sample_compare(shadow_texture_slot, g.construct({g.add(m.u, du), g.add(m.v, dv), m.layer}), m.depth);
     };
@@ -1674,8 +1682,11 @@ void FragmentLowering::read_row() {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
         read_prelit(lighting_->eye_position);
     } else if (variant_.shadows != 0 && !variant_.caster) {
-        lighting_->shadow(
-            shadow_visibility(g_, lighting_->eye_position, lighting_->eye_normal, position(), variant_.shadows));
+        const Value visibility =
+            shadow_visibility(g_, lighting_->eye_position, lighting_->eye_normal, position(), variant_.shadows);
+        // The sky's share of the ambient light, where its shadow falls; 0 under a key light.
+        const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
+        lighting_->shadow(visibility, g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility))));
     }
 }
 

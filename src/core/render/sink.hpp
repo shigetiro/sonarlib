@@ -255,7 +255,7 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
                                                              .occlusion_strength = 1.0f,
                                                              .occlusion_fade = 0.5f,
                                                              .bloom_faint = 1.0f,
-                                                             .shadow_prelit = 0.5f,
+                                                             .shadow_prelit = 0.0f,
                                                              .reflection_strength = 1.0f};
 
 // The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0

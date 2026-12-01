@@ -1905,6 +1905,75 @@ TEST_CASE("the blob shadows hidden") {
     CHECK_EQ(stats().blob_shadows_hidden, counted);
 }
 
+TEST_CASE("the game's shadow map and the casting characters") {
+    // A view marked SL_VIEW_SHADOW_MAP: each of its draws is a blob shadow by shadow_map, whatever its shape, and keeps
+    // only the kit's order; while shadows are on they are hidden, so the scene has one set of shadows, and the
+    // characters of the world's view that cast are the frame's casters, an owner's draws merged into the sphere around
+    // their box. With shadows off the game's shadow map draws, and the frame has no casters.
+    Scene scene("classes_shadow_map");
+    classes_want(classes_want_shadows, true); // before the mesh, so its data is kept for its shape
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const auto record = [&]() {
+        Recorder r;
+        const sl_view map = r.view(world_view(0.0f, SL_VIEW_SHADOW_MAP));
+        const sl_view w = r.view(world_view(0.0f));
+        sl_xform xf[2];
+        // The game's casters in its shadow map: one a character's own, one marked order independent.
+        xf[0] = r.place(xid(10, 0), 0.0f);
+        xf[1] = r.place(xid(10, 1), 0.0f, 1.0f);
+        r.draw_at(0, map, draw_of(box, opaque, xf, 2));
+        sl_draw_desc d = draw_of(box, opaque);
+        d.flags = SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_LIT;
+        r.draw_at(1, map, d);
+        // The scene: owner 10 in two draws, the second 2 along x, so its box is (0, 0, 0) to (3, 1, 1); owner 11 at 5.
+        r.draw_at(2, w, draw_of(box, opaque, xf, 2));
+        xf[0] = r.place(xid(10, 2), 2.0f);
+        r.draw_at(3, w, draw_of(box, opaque, xf, 1));
+        xf[0] = r.place(xid(11, 0), 5.0f);
+        xf[1] = r.place(xid(11, 1), 5.0f, 1.0f);
+        r.draw_at(4, w, draw_of(box, opaque, xf, 2));
+        r.draw_at(5, w, draw_of(box, opaque)); // the world: casts nothing
+        r.submit();
+        return r.f;
+    };
+    const auto classed = [&](const sl_frame* f) {
+        CHECK_CLASS(f, 0, SL_DRAW_CLASS_BLOB_SHADOW, R::shadow_map, 0);
+        CHECK_CLASS(f, 1, SL_DRAW_CLASS_BLOB_SHADOW, R::shadow_map, f_order);
+        CHECK_CLASS(f, 2, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, 3, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, 4, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, 5, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+    };
+
+    // Shadows on: the shadow map's draws hidden and counted; two casters, by owner.
+    const sl_render_stats before = stats();
+    const sl_frame* f = record();
+    classed(f);
+    CHECK_OK(f, 0, 0, 1, 1, 1, 1);
+    CHECK_EQ(stats().blob_shadows_hidden - before.blob_shadows_hidden, uint64_t{2});
+    REQUIRE_EQ(f->shadow_casters.size(), size_t{2});
+    const sonar::render::FrameCaster& ten = f->shadow_casters[0];
+    CHECK_EQ(ten.center[0], 1.5f);
+    CHECK_EQ(ten.center[1], 0.5f);
+    CHECK_EQ(ten.center[2], 0.5f);
+    CHECK(std::fabs(ten.radius - 0.5f * std::sqrt(11.0f)) < 1e-6f);
+    const sonar::render::FrameCaster& eleven = f->shadow_casters[1];
+    CHECK_EQ(eleven.center[0], 5.5f);
+    CHECK(std::fabs(eleven.radius - 0.5f * std::sqrt(3.0f)) < 1e-6f);
+
+    // Off, with classes still wanted for the page: the shadow map draws as the game drew it, and nothing is cast.
+    classes_want(classes_want_page, true);
+    classes_want(classes_want_shadows, false);
+    const uint64_t counted = stats().blob_shadows_hidden;
+    f = record();
+    classed(f);
+    CHECK_OK(f, 1, 1, 1, 1, 1, 1);
+    CHECK_EQ(f->shadow_casters.capacity(), size_t{0});
+    CHECK_EQ(stats().blob_shadows_hidden, counted);
+    classes_want(classes_want_page, false);
+}
+
 // ---- Hidden classes -------------------------------------------------------------------------------------------
 
 TEST_CASE("hidden classes") {

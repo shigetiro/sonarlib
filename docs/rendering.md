@@ -810,8 +810,25 @@ What casts a shadow and what receives one follows how the game lit each draw:
 - **A prelit part of the world**, one whose material lights no channel because its shade is painted into its colors
   and textures, casts nothing: it would shadow a world its maker shaded already.
 - **Every world, character and water draw receives.** A lit one loses the key light's share of its lighting. A prelit
-  one loses a share of its color where its surface faces the key light, half by default
-  (`sl_effects_tuning.shadow_prelit`), so a character's shadow falls on a prelit floor as it does on a lit one.
+  one loses a share of its color where its surface faces the key light: the key light's share of the light of the lit
+  draws it lights, its luminance against their mean ambient's, or a half where none are, unless
+  `sl_effects_tuning.shadow_prelit` sets it. So a character's shadow falls on a prelit floor as it does on a lit one,
+  as dark as the scene's own lighting makes it.
+
+The key light is a distant one that rises at least about 12 degrees over the camera's level. A scene lit only from the
+side or below, such as a cave, has the sky stand in for it: a light straight down, whose shadow takes 0.6 of a lit
+draw's ambient light and 0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on
+the ground they stand on.
+
+The first cascade fits the casting character nearest the camera: it ends at twice that character's far side, rounded up
+to a quarter power of 2 so that it does not change at each step, and the others grow from it to the far by one ratio. A
+shadow's edge is as soft in the world, a thirtieth of that character's size under a key light and close to half of it
+under the sky, however far the camera stands, and at least 1.5 texels of its cascade.
+
+A game that draws its own shadow, a projected one from a shadow map it renders and copies, marks that view
+`SL_VIEW_SHADOW_MAP` at its seam. While shadows are on, core hides that view's draws, so the copy holds its clear and
+the game's shadow is none, and the scene has one set of shadows; with shadows off the game's shadow draws as the game
+drew it.
 
 A game whose whole world is prelit so has its characters' shadows on the world and none from its walls and trees. A
 rule file's `+casts_shadows` makes a prelit draw cast, and `-receives_shadows` keeps a draw as the game shaded it
@@ -877,13 +894,14 @@ Added lights and shadows need to know what each draw is: the world, a character,
 shadow or HUD (`sl_draw_class`), and whether it is lit, casts or receives shadows, or gives light (`SL_DRAW_*`). The
 library finds each draw's class while something reads them, in this order:
 
-1. **HUD**, from the hardware's view of the draw: a view flagged `SL_VIEW_2D`, an orthographic projection, or a draw
+1. **A blob shadow**, for a draw of a view of the game's own shadow map (`SL_VIEW_SHADOW_MAP`), which nothing overrides.
+2. **HUD**, from the hardware's view of the draw: a view flagged `SL_VIEW_2D`, an orthographic projection, or a draw
    anchored left or right in a stretched view.
-2. **A rule file's rule** for the draw's first texture.
-3. **The kit's** `cls`, where it states one. A kit's `world` that the game scrolls under a blend that does not add,
+3. **A rule file's rule** for the draw's first texture.
+4. **The kit's** `cls`, where it states one. A kit's `world` that the game scrolls under a blend that does not add,
    standing still, is water, as the frame would find it: a kit that draws a map from its format knows the draw is the
    map's, not that its maker meant water.
-4. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
+5. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
    surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
 
 A port that finds a draw classed wrongly writes a rule file rather than code. Rule files are `.txt` files, at any depth,

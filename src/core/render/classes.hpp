@@ -47,6 +47,7 @@ enum class ClassReason : uint8_t {
     skinned,        // character: its owner draws with joints or more than one transform
     follows_camera, // sky: kept its place from the camera for 8 moving ticks, no depth write
     world,          // world: the rest
+    shadow_map,     // blob shadow: a draw of the game's own shadow map (SL_VIEW_SHADOW_MAP)
     count
 };
 

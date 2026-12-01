@@ -287,24 +287,33 @@ typedef enum sl_shadows {
 /* Dynamic shadows from the key light, at a level; off at sl_render_init. The Liberty tier. The key light is one of the
    frame's lights (sl_frame_light), placed by a transform at least 100 times the far distance of the first view of the
    world from its camera (a perspective view of the main target, not 2D, whose near is above 0), so it shines one way
-   across the view as a directional light does: the brightest by its color's luminance, kept until another is 1.25 times
-   brighter. Its view is split from near to far into cascades, each a map the GPU sink draws its casters into from the
-   light, its square snapped to a whole texel so it does not crawl as the camera moves. The scene's classes are wanted
-   while shadows are on. A draw that blends nothing and writes depth casts (SL_DRAW_CASTS_SHADOWS) when it is a
-   character's, or the world's in a material that lights a channel; a part of the world in a material that lights none,
-   a prelit one, whose shade is in its colors already, casts only by a rule file's flag. A draw of the world, a
-   character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a channel (SL_DRAW_LIT) it is lit
-   at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light darkened where the maps shadow
-   it, its other lights and ambient as they are. In a material that lights none, its color is darkened where the maps
-   shadow it and its surface faces the key light: by sl_effects_tuning.shadow_prelit, half by default, and by less over
-   the last 14 degrees toward a surface edge-on to the light. Its surface's direction is its triangle's at each pixel,
-   so its mesh needs no normals; its material is opaque or blends its color over the picture by its alpha, and writes
-   the combiner's value (SL_COMBINER_WRITE_VALUE), or it is left as it is. Each pixel that receives reads the maps 4
-   times at low, at medium and high 12 times more where those 4 do not agree, a shadow's edge, and 4 times more over
-   the tenth of a cascade that blends into the next. The game's blob
-   shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is bright, a glow, and the hidden classes are
-   left as they are (sl_render_set_hidden_classes). Frames and their hashes do not change. A change of level draws by
-   the general shader, unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
+   across the view as a directional light does, and rises at least about 12 degrees over the camera's level, +Y being
+   up: the brightest by its color's luminance, kept until another is 1.25 times brighter. Where every such far light
+   rises less, the sky stands in for the key: a light straight down. Its view is split from near to far into cascades,
+   each a map the GPU sink draws its casters into from the light, its square snapped to a whole texel so it does not
+   crawl as the camera moves. The first cascade ends at twice the far side of the casting character nearest the camera,
+   rounded up to a quarter power of 2 and kept while within two of them, and the others grow from it to the far by one
+   ratio, where that ends before the first of the split that means the logarithmic and the uniform one, which holds
+   otherwise. The scene's classes are wanted while shadows are on. A draw that blends nothing and writes depth casts
+   (SL_DRAW_CASTS_SHADOWS) when it is a character's, or the world's in a material that lights a channel; a part of the
+   world in a material that lights none, a prelit one, whose shade is in its colors already, casts only by a rule file's
+   flag. A draw of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a
+   channel (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
+   darkened where the maps shadow it, its other lights and ambient as they are; under the sky, 0.6 of its ambient light.
+   In a material that lights none, its color is darkened where the maps shadow it and its surface faces the key light:
+   by sl_effects_tuning.shadow_prelit, or by default by the key light's share of the light of the lit draws it lights,
+   its luminance against the mean of their ambient's, a half where none are; under the sky, by 0.6 of the ambient's
+   share of the level light's draws. That share less over the last 14 degrees toward a surface edge-on to the light. Its
+   surface's direction is its triangle's at each pixel, so its mesh needs no normals; its material is opaque or blends
+   its color over the picture by its alpha, and writes the combiner's value (SL_COMBINER_WRITE_VALUE), or it is left as
+   it is. Each pixel that receives reads the maps 4 times at low, at medium and high 12 times more where those 4 do not
+   agree, a shadow's edge, and 4 times more over the tenth of a cascade that blends into the next, in a filter whose
+   radius in the world is a thirtieth of the radius of the character the first cascade ends by, under the sky 0.43 of
+   it, and at least 1.5 texels. The game's blob shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is
+   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). The draws of a view of
+   the game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
+   projected shadow is none. Frames and their hashes do not change. A change of level draws by the general shader,
+   unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
    (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes
    nothing. SL_ERROR_INVALID_ARGUMENT for a level not defined here; SL_ERROR_BUSY while the target follows a window,
    whose sonar.video.shadows sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,

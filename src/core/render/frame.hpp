@@ -156,6 +156,15 @@ struct FrameReflector {
     float side;      // its piece's box's largest side, in the mesh's units
 };
 
+constexpr uint32_t max_shadow_casters = 256;
+
+// An owner's draws of characters that cast shadows, by the box around them in the world, as a sphere: what the first
+// cascade fits to (shadows.hpp, first_split), while the GPU sink draws shadows.
+struct FrameCaster {
+    float center[3];
+    float radius;
+};
+
 } // namespace sonar::render
 
 struct sl_frame {
@@ -265,6 +274,9 @@ struct sl_frame {
     // While the GPU sink draws reflections (sl_render_set_reflections), after the classes: the reflective draws'
     // planes, the first max_reflectors in draw order; empty otherwise.
     sonar::Vector<sonar::render::FrameReflector> reflectors;
+    // While the GPU sink draws shadows (sl_render_set_shadows), after the classes: the casting characters of the views
+    // of the world, an owner's draws together, the first max_shadow_casters by owner; empty otherwise.
+    sonar::Vector<sonar::render::FrameCaster> shadow_casters;
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;

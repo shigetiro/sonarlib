@@ -407,7 +407,7 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
 
 bool lights_view(const sl_view_desc& view) {
     float near = 0.0f, far = 0.0f;
-    return view.target == SL_TARGET_MAIN && (view.flags & SL_VIEW_2D) == 0 &&
+    return view.target == SL_TARGET_MAIN && (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) == 0 &&
            depth_range(view.camera.projection, &near, &far);
 }
 
@@ -441,7 +441,7 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
     for (uint32_t v = 0; v < view_count; ++v) {
         const sl_view_desc& view = views[v];
         float near = 0.0f, far = 0.0f;
-        if (light_count == 0 || view.target != SL_TARGET_MAIN || (view.flags & SL_VIEW_2D) ||
+        if (light_count == 0 || view.target != SL_TARGET_MAIN || (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) ||
             !depth_range(view.camera.projection, &near, &far))
             continue;
         const auto& p = view.camera.projection.m;

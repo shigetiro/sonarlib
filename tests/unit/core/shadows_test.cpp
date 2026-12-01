@@ -7,6 +7,7 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -16,9 +17,18 @@ namespace {
 
 using sonar::render::Cascade;
 using sonar::render::CascadeFit;
+using sonar::render::FirstSplit;
+using sonar::render::FrameCaster;
 using sonar::render::KeyCandidate;
 using sonar::render::KeyLight;
 using sonar::render::KeyReach;
+using sonar::render::ShadowShade;
+
+ShadowShade prelit(float share) {
+    ShadowShade s;
+    s.prelit = share;
+    return s;
+}
 
 // A perspective projection as sl_camera has it: looking down -z, y up, depth 0 at near and w at far.
 sl_mat44 perspective(float fov_y, float aspect, float near, float far) {
@@ -109,12 +119,12 @@ TEST_CASE("the key light") {
         KeyLight key;
         const KeyCandidate first[1] = {light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
         CHECK_EQ(key.choose(first, 1, reach), 0u);
-        const KeyCandidate within[2] = {light(6, 2e6f, 0.0f, 0.0f, 120.0f), light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
+        const KeyCandidate within[2] = {light(6, 2e6f, 2e6f, 0.0f, 120.0f), light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
         CHECK_EQ(key.choose(within, 2, reach), 1u);
-        const KeyCandidate past[2] = {light(6, 2e6f, 0.0f, 0.0f, 130.0f), light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
+        const KeyCandidate past[2] = {light(6, 2e6f, 2e6f, 0.0f, 130.0f), light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
         CHECK_EQ(key.choose(past, 2, reach), 0u);
         // The new key stays in turn.
-        const KeyCandidate back[2] = {light(6, 2e6f, 0.0f, 0.0f, 130.0f), light(5, 0.0f, 2e6f, 0.0f, 150.0f)};
+        const KeyCandidate back[2] = {light(6, 2e6f, 2e6f, 0.0f, 130.0f), light(5, 0.0f, 2e6f, 0.0f, 150.0f)};
         CHECK_EQ(key.choose(back, 2, reach), 0u);
         // A key no longer far gives way.
         const KeyCandidate near[2] = {light(6, 20.0f, 0.0f, 0.0f, 130.0f), light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
@@ -126,6 +136,31 @@ TEST_CASE("the key light") {
         const KeyCandidate lights[2] = {light(1, 0.0f, 900.0f, 0.0f, 255.0f), light(2, 0.0f, 99000.0f, 0.0f, 255.0f)};
         CHECK_EQ(key.choose(lights, 2, reach), UINT32_MAX);
         CHECK_EQ(key.choose(lights, 0, reach), UINT32_MAX);
+        CHECK_EQ(key.level(), UINT32_MAX);
+    }
+    // A far light that rises less than 0.2 of its distance from the camera, about 12 degrees, is no candidate,
+    // however bright: the brightest such is the level light, which the sky stands in for.
+    {
+        KeyLight key;
+        // From the camera at y 2: one rises 0.199 of its distance, one 0.201, one sets.
+        const double up = 0.199 / std::sqrt(1.0 - 0.199 * 0.199), over = 0.201 / std::sqrt(1.0 - 0.201 * 0.201);
+        const KeyCandidate lights[3] = {light(1, 1e6f, static_cast<float>(2.0 + 1e6 * up), -5.0f, 255.0f),
+                                        light(2, -1e6f, static_cast<float>(2.0 + 1e6 * over), -5.0f, 50.0f),
+                                        light(3, 1e6f, -1e6f, 0.0f, 100.0f)};
+        CHECK_EQ(key.choose(lights, 3, reach), 1u);
+        CHECK_EQ(key.level(), 0u);
+        CHECK_EQ(key.choose(lights, 1, reach), UINT32_MAX);
+        CHECK_EQ(key.level(), 0u);
+        const KeyCandidate below[2] = {light(3, 1e6f, -1e6f, 0.0f, 100.0f), light(4, 2e6f, 2.0f, 0.0f, 120.0f)};
+        CHECK_EQ(key.choose(below, 2, reach), UINT32_MAX);
+        CHECK_EQ(key.level(), 1u);
+        // A near light is neither.
+        const KeyCandidate near[1] = {light(5, 100.0f, 2.0f, 0.0f, 255.0f)};
+        CHECK_EQ(key.choose(near, 1, reach), UINT32_MAX);
+        CHECK_EQ(key.level(), UINT32_MAX);
+        key.choose(below, 2, reach);
+        key.reset();
+        CHECK_EQ(key.level(), UINT32_MAX);
     }
     // The key given again: the same color and direction, whatever its identity; not another direction or color.
     {
@@ -161,7 +196,7 @@ TEST_CASE("the cascades") {
     for (uint32_t level = 1; level <= 3; ++level) {
         const uint32_t count = sonar::render::shadow_cascades(level), size = sonar::render::shadow_map_size(level);
         CascadeFit fit;
-        REQUIRE(sonar::render::fit_cascades(camera(at, 0.4, -0.3), p, toward, count, size, true, fit));
+        REQUIRE(sonar::render::fit_cascades(camera(at, 0.4, -0.3), p, toward, count, size, true, 0.0, fit));
         REQUIRE_EQ(fit.count, count);
         CHECK_NEAR(fit.splits[0], near, 1e-3);
         CHECK_NEAR(fit.splits[count], far, 0.5);
@@ -177,7 +212,7 @@ TEST_CASE("the cascades") {
     // Two cascades at low: 1 to 420.25 to 1600.
     {
         CascadeFit fit;
-        REQUIRE(sonar::render::fit_cascades(camera(at, 0.0, 0.0), p, toward, 2, 1024, true, fit));
+        REQUIRE(sonar::render::fit_cascades(camera(at, 0.0, 0.0), p, toward, 2, 1024, true, 0.0, fit));
         CHECK_NEAR(fit.splits[1], 0.5 * (40.0 + 1.0 + 1599.0 * 0.5), 0.05);
     }
 
@@ -185,7 +220,7 @@ TEST_CASE("the cascades") {
     // angles, forward away from the light, and a camera's: right across up is back, so a caster's winding stays.
     const sl_mat34 view = camera(at, 0.7, -0.25);
     CascadeFit fit;
-    REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, fit));
+    REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, 0.0, fit));
     for (uint32_t i = 0; i < fit.count; ++i) {
         const Cascade& c = fit.cascades[i];
         CHECK_NEAR(dot3(c.axes[0], c.axes[0]), 1.0, 1e-12);
@@ -214,7 +249,7 @@ TEST_CASE("the cascades") {
     for (double yaw : {0.0, 0.5, 1.9, -2.7})
         for (double pitch : {-0.6, 0.0, 0.35}) {
             CascadeFit turned;
-            REQUIRE(sonar::render::fit_cascades(camera(at, yaw, pitch), p, toward, 4, 4096, true, turned));
+            REQUIRE(sonar::render::fit_cascades(camera(at, yaw, pitch), p, toward, 4, 4096, true, 0.0, turned));
             for (uint32_t i = 0; i < 4; ++i) {
                 CHECK_EQ(turned.cascades[i].radius, fit.cascades[i].radius);
                 CHECK_EQ(turned.cascades[i].texel, fit.cascades[i].texel);
@@ -239,7 +274,7 @@ TEST_CASE("the cascades") {
             for (int k = 0; k < 3; ++k)
                 place[k] = start[k] + (c.axes[0][k] * right + c.axes[1][k] * up) * c.texel;
             CascadeFit moved;
-            REQUIRE(sonar::render::fit_cascades(camera(place, 0.7, -0.25), p, toward, 4, 4096, true, moved));
+            REQUIRE(sonar::render::fit_cascades(camera(place, 0.7, -0.25), p, toward, 4, 4096, true, 0.0, moved));
             CHECK_EQ(moved.cascades[0].texel, c.texel);
             out[0] = moved.cascades[0].origin[0];
             out[1] = moved.cascades[0].origin[1];
@@ -265,7 +300,7 @@ TEST_CASE("the cascades") {
     // Without depth clamping, each cascade's depth reaches toward the light by the last one's diameter more.
     {
         CascadeFit unclamped;
-        REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, false, unclamped));
+        REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, false, 0.0, unclamped));
         for (uint32_t i = 0; i < 4; ++i) {
             CHECK_EQ(unclamped.cascades[i].depth[1], fit.cascades[i].depth[1]);
             CHECK_NEAR(unclamped.cascades[i].depth[0], fit.cascades[i].depth[0] - 2.0 * fit.cascades[3].radius, 1e-9);
@@ -286,7 +321,7 @@ TEST_CASE("the cascades") {
                 clip.m[r][k] = static_cast<float>(s);
             }
         sonar::render::ShadowUniforms block;
-        sonar::render::receiver_uniforms(fit, view, p, 4096, 0.5f, block);
+        sonar::render::receiver_uniforms(fit, view, p, 4096, prelit(0.5f), block);
         CHECK_EQ(block.info[0], 4.0f);
         for (uint32_t i = 0; i < 4; ++i) {
             const Cascade& c = fit.cascades[i];
@@ -324,6 +359,8 @@ TEST_CASE("the cascades") {
             if (i + 1 < 4)
                 CHECK_NEAR(block.blends[i], fit.begins[i + 1], 1e-3);
             CHECK_NEAR(block.texels[i], c.texel, 1e-6);
+            // With no filter radius given, 1.5 texels in the map's u and v.
+            CHECK_NEAR(block.radii[i], 1.5 * c.texel / (2.0 * c.half), 1e-9);
             // A prelit receiver has no eye position in its record: its fragment makes it from its clip x, y and w.
             for (int r = 0; r < 3; ++r)
                 CHECK_NEAR(block.eye[r][0] * v[0] + block.eye[r][1] * v[1] + block.eye[r][2] * v[3] + block.eye[r][3],
@@ -338,9 +375,9 @@ TEST_CASE("the cascades") {
             for (int r = 0; r < 3; ++r)
                 CHECK_NEAR(block.key[r], key[r] / length, 1e-6);
             CHECK_EQ(block.key[3], 0.5f);
-            sonar::render::receiver_uniforms(fit, view, p, 4096, 7.0f, block);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, prelit(7.0f), block);
             CHECK_EQ(block.key[3], 1.0f);
-            sonar::render::receiver_uniforms(fit, view, p, 4096, -1.0f, block);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, prelit(-1.0f), block);
             CHECK_EQ(block.key[3], 0.0f);
         }
         // A projection made narrower and moved aside, as an anchored view's draws have it, gives the same eye
@@ -349,7 +386,7 @@ TEST_CASE("the cascades") {
             sl_mat44 aside = p;
             for (int k = 0; k < 4; ++k)
                 aside.m[0][k] = 0.75f * p.m[0][k] + 0.2f * p.m[3][k];
-            sonar::render::receiver_uniforms(fit, view, aside, 4096, 0.5f, block);
+            sonar::render::receiver_uniforms(fit, view, aside, 4096, prelit(0.5f), block);
             const double e[3] = {12.5, -3.0, -200.0};
             double c[4];
             for (int r = 0; r < 4; ++r)
@@ -360,21 +397,43 @@ TEST_CASE("the cascades") {
             sl_mat44 flat = p;
             for (int k = 0; k < 4; ++k)
                 flat.m[0][k] = 0.0f;
-            sonar::render::receiver_uniforms(fit, view, flat, 4096, 0.5f, block);
+            sonar::render::receiver_uniforms(fit, view, flat, 4096, prelit(0.5f), block);
             CHECK_EQ(block.info[0], 4.0f);
             for (int r = 0; r < 3; ++r)
                 for (int k = 0; k < 4; ++k)
                     CHECK_EQ(block.eye[r][k], 0.0f);
             for (int k = 0; k < 4; ++k)
                 CHECK_EQ(block.key[k], 0.0f);
-            sonar::render::receiver_uniforms(fit, view, p, 4096, 0.5f, block);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, prelit(0.5f), block);
         }
-        CHECK_NEAR(block.disc[0][0], sonar::render::shadow_disc[0][0] * 1.5f / 4096.0f, 1e-9);
-        CHECK_NEAR(block.disc[7][3], sonar::render::shadow_disc[15][1] * 1.5f / 4096.0f, 1e-9);
+        CHECK_EQ(block.disc[0][0], sonar::render::shadow_disc[0][0]);
+        CHECK_EQ(block.disc[7][3], sonar::render::shadow_disc[15][1]);
+        CHECK_EQ(block.info[1], 0.0f);
+        // A filter radius in the world: each cascade's in u and v where it is more than 1.5 texels, the 1.5 texels
+        // where it is less; a point moves along its normal by the larger of it and a texel. The sky's share of the
+        // ambient, kept from 0 to 1.
+        {
+            ShadowShade soft = prelit(0.5f);
+            soft.penumbra = 2.0 * fit.cascades[1].texel;
+            soft.ambient = 0.6f;
+            sonar::render::receiver_uniforms(fit, view, p, 4096, soft, block);
+            for (uint32_t i = 0; i < 4; ++i) {
+                const Cascade& c = fit.cascades[i];
+                CHECK_NEAR(block.radii[i], std::max(1.5 * c.texel, soft.penumbra) / (2.0 * c.half), 1e-9);
+                CHECK_NEAR(block.texels[i], std::max(c.texel, soft.penumbra), 1e-6);
+            }
+            CHECK(block.radii[0] > 1.5 * fit.cascades[0].texel / (2.0 * fit.cascades[0].half) * 1.01);
+            CHECK_NEAR(block.radii[3], 1.5 * fit.cascades[3].texel / (2.0 * fit.cascades[3].half), 1e-9);
+            CHECK_EQ(block.info[1], 0.6f);
+            soft.ambient = 3.0f;
+            sonar::render::receiver_uniforms(fit, view, p, 4096, soft, block);
+            CHECK_EQ(block.info[1], 1.0f);
+            sonar::render::receiver_uniforms(fit, view, p, 4096, prelit(0.5f), block);
+        }
         // At low, the ends past its two cascades are the far, which the receivers' choice of cascade counts.
         CascadeFit low;
-        REQUIRE(sonar::render::fit_cascades(view, p, toward, 2, 1024, true, low));
-        sonar::render::receiver_uniforms(low, view, p, 1024, 0.5f, block);
+        REQUIRE(sonar::render::fit_cascades(view, p, toward, 2, 1024, true, 0.0, low));
+        sonar::render::receiver_uniforms(low, view, p, 1024, prelit(0.5f), block);
         CHECK_EQ(block.info[0], 2.0f);
         CHECK_EQ(block.ends[1], static_cast<float>(low.splits[2]));
         CHECK_EQ(block.ends[2], block.ends[1]);
@@ -388,13 +447,82 @@ TEST_CASE("the cascades") {
     // Refused: no cascades, too many, a direction not a unit one, and a view that is not a perspective one.
     {
         CascadeFit none;
-        CHECK(!sonar::render::fit_cascades(view, p, toward, 0, 1024, true, none));
-        CHECK(!sonar::render::fit_cascades(view, p, toward, 5, 1024, true, none));
+        CHECK(!sonar::render::fit_cascades(view, p, toward, 0, 1024, true, 0.0, none));
+        CHECK(!sonar::render::fit_cascades(view, p, toward, 5, 1024, true, 0.0, none));
         const double longer[3] = {0.0, 2.0, 0.0};
-        CHECK(!sonar::render::fit_cascades(view, p, longer, 2, 1024, true, none));
+        CHECK(!sonar::render::fit_cascades(view, p, longer, 2, 1024, true, 0.0, none));
         sl_mat44 ortho{};
         ortho.m[0][0] = ortho.m[1][1] = ortho.m[2][2] = ortho.m[3][3] = 1.0f;
-        CHECK(!sonar::render::fit_cascades(view, ortho, toward, 2, 1024, true, none));
+        CHECK(!sonar::render::fit_cascades(view, ortho, toward, 2, 1024, true, 0.0, none));
         CHECK_EQ(none.count, 0u);
     }
+}
+
+TEST_CASE("the first cascade") {
+    const float near = 1.0f, far = 1600.0f;
+    const sl_mat44 p = perspective(0.9f, 16.0f / 9.0f, near, far);
+    const double at[3] = {0.0, 0.0, 0.0};
+    const sl_mat34 view = camera(at, 0.0, 0.0); // looking down -z
+
+    // The nearest caster in the view: twice its sphere's far side, 29, up to a quarter power of 2, 64. One behind
+    // the camera, one nearer but outside the view's side, and one farther are not it.
+    const FrameCaster casters[4] = {{{0.0f, 0.0f, 50.0f}, 9.0f},
+                                    {{500.0f, 0.0f, -10.0f}, 9.0f},
+                                    {{0.0f, 3.0f, -100.0f}, 20.0f},
+                                    {{0.0f, 0.0f, -20.0f}, 9.0f}};
+    FirstSplit first = sonar::render::first_split(view, p, casters, 4, 0.0);
+    CHECK_NEAR(first.split, 64.0, 1e-9);
+    CHECK_EQ(first.radius, 9.0);
+    // The split before stays while within two quarter powers of 2 of it.
+    first = sonar::render::first_split(view, p, casters, 4, 64.0 * std::exp2(0.5));
+    CHECK_NEAR(first.split, 64.0 * std::exp2(0.5), 1e-9);
+    first = sonar::render::first_split(view, p, casters, 4, 64.0 / std::exp2(0.5));
+    CHECK_NEAR(first.split, 64.0 / std::exp2(0.5), 1e-9);
+    first = sonar::render::first_split(view, p, casters, 4, 64.0 * std::exp2(0.75));
+    CHECK_NEAR(first.split, 64.0, 1e-9);
+    // None in the view, none at all, and a view that is not a perspective one give none.
+    first = sonar::render::first_split(view, p, casters, 2, 64.0);
+    CHECK_EQ(first.split, 0.0);
+    CHECK_EQ(first.radius, 0.0);
+    CHECK_EQ(sonar::render::first_split(view, p, nullptr, 0, 64.0).split, 0.0);
+    sl_mat44 ortho{};
+    ortho.m[0][0] = ortho.m[1][1] = ortho.m[2][2] = ortho.m[3][3] = 1.0f;
+    CHECK_EQ(sonar::render::first_split(view, ortho, casters, 4, 0.0).split, 0.0);
+
+    // Given to the fit: the first split, the others one ratio apart to the far; each slice still begins a tenth of
+    // the one before it early.
+    const double toward[3] = {0.0, std::sqrt(0.5), std::sqrt(0.5)};
+    CascadeFit fit;
+    REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, 64.0, fit));
+    CHECK_NEAR(fit.splits[0], near, 1e-3);
+    CHECK_NEAR(fit.splits[4], far, 0.5);
+    for (uint32_t i = 1; i < 4; ++i)
+        CHECK_NEAR(fit.splits[i], 64.0 * std::pow(fit.splits[4] / 64.0, (i - 1) / 3.0), 1e-6);
+    for (uint32_t i = 1; i < 4; ++i)
+        CHECK_NEAR(fit.begins[i], fit.splits[i] - 0.1 * (fit.splits[i] - fit.splits[i - 1]), 1e-9);
+    CHECK(fit.cascades[0].radius < 64.0);
+    // A first split within twice the near distance, or past the mean split's first, leaves the mean split.
+    for (double ignored : {1.5, 300.0}) {
+        CascadeFit mean;
+        REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, ignored, mean));
+        const double want = 0.5 * (near * std::pow(far / near, 0.25) + near + (far - near) * 0.25);
+        CHECK_NEAR(mean.splits[1], want, want * 1e-3);
+    }
+}
+
+TEST_CASE("the shadows' shares") {
+    // A key light of 200 over a mean ambient of 20: 200 / 220 of a prelit receiver's color, none of a lit one's
+    // ambient. A half where no lit draw gives an ambient. A tuning above 0 in its place.
+    ShadowShade s = sonar::render::shadow_shade(200.0, 60.0, 3, false, 0.0f);
+    CHECK_NEAR(s.prelit, 200.0 / 220.0, 1e-6);
+    CHECK_EQ(s.ambient, 0.0f);
+    CHECK_EQ(sonar::render::shadow_shade(200.0, 0.0, 0, false, 0.0f).prelit, 0.5f);
+    CHECK_EQ(sonar::render::shadow_shade(0.0, 0.0, 2, false, 0.0f).prelit, 0.5f);
+    CHECK_EQ(sonar::render::shadow_shade(200.0, 60.0, 3, false, 0.25f).prelit, 0.25f);
+    // Under the sky, standing in for a level light of 60 over an ambient of 140: the sky's 0.6 of the ambient's
+    // share, and 0.6 of a lit receiver's ambient.
+    s = sonar::render::shadow_shade(60.0, 140.0, 1, true, 0.0f);
+    CHECK_NEAR(s.prelit, 0.6 * 0.7, 1e-6);
+    CHECK_NEAR(s.ambient, 0.6, 1e-6);
+    CHECK_NEAR(sonar::render::shadow_shade(60.0, 0.0, 0, true, 0.0f).prelit, 0.3, 1e-6);
 }

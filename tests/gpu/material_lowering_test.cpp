@@ -1740,7 +1740,9 @@ constexpr float shadow_near = 0.5f, shadow_far = 100.0f;
 constexpr double tip = 0.70710678118654752; // the cosine and sine of 45°
 constexpr uint8_t key_color = 200;
 constexpr uint8_t prelit_color[4] = {201, 151, 90, 255};
-constexpr float prelit_default = 0.5f; // sl_effects_tuning::shadow_prelit's
+// sl_effects_tuning::shadow_prelit's default, 0, takes the key light's share of the light of the lit draws it lights;
+// the caster lights no channel, and a prelit floor has no light, so it is a half.
+constexpr float prelit_default = 0.5f;
 
 struct ShadowScene {
     sl_shadows level;
@@ -1768,6 +1770,20 @@ ShadowCaster shadow_caster(const ShadowScene& s) {
     const double half = (s.cutout ? 0.15 : 0.08) * s.w, above = (s.cutout ? 0.3 : 0.2) * s.w;
     const double top = s.cutout ? 0.0 : 2.0 * half;
     return {{-half, -h + above, -h - half}, {half, -h + above + top, -h + half}, s.cutout ? half / 2.0 : 0.0};
+}
+
+// The caster's sphere as core gathers a casting character's (classes.cpp): about the center of its mesh's range, the
+// unit cube's or the unit square's, half the diagonal of a cube of its largest side, 1, times the transform's largest
+// scale, span's on the diagonal.
+render::FrameCaster caster_sphere(const ShadowCaster& c) {
+    render::FrameCaster out{};
+    double scale = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        out.center[k] = static_cast<float>(0.5 * (c.lo[k] + c.hi[k]));
+        scale = std::max(scale, c.hi[k] > c.lo[k] ? static_cast<double>(static_cast<float>(c.hi[k] - c.lo[k])) : 1.0);
+    }
+    out.radius = static_cast<float>(0.5 * std::sqrt(3.0) * scale);
+    return out;
 }
 
 void shadow_toward(const ShadowScene& s, double (&out)[3]) {
@@ -2173,8 +2189,14 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
     shadow_toward(s, toward);
     render::CascadeFit fit;
     REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, toward, render::shadow_cascades(s.level),
-                                 render::shadow_map_size(s.level), true, fit));
+                                 render::shadow_map_size(s.level), true, 0.0, fit));
     const ShadowCaster c = shadow_caster(s);
+    // The first cascade fitted to the caster would end past the mean split's first, so the mean split holds; the
+    // filter's radius is a share of the caster's, and a point moves along its normal by as much.
+    const render::FrameCaster sphere = caster_sphere(c);
+    const render::FirstSplit first = render::first_split(vd.camera.view, vd.camera.projection, &sphere, 1, 0.0);
+    CHECK(first.split >= fit.splits[1]);
+    const double penumbra = first.radius * render::key_penumbra;
     const double h = s.w * tip, eye_margin = s.w / 32.0;
     const int by_hand = (255 * (20 + (20 >> 7))) >> 8;
     for (uint32_t py = 0; py < shadow_target; ++py)
@@ -2195,9 +2217,9 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
                     ++cascade;
                 const double from = fit.splits[cascade + 1] - 0.1 * (fit.splits[cascade + 1] - fit.splits[cascade]);
                 const bool blends = t > from;
-                double margin = 6.0 * fit.cascades[cascade].texel;
+                double margin = 6.0 * fit.cascades[cascade].texel + 2.0 * penumbra;
                 if (blends && cascade + 1 < fit.count)
-                    margin = std::max(margin, 6.0 * fit.cascades[cascade + 1].texel);
+                    margin = std::max(margin, 6.0 * fit.cascades[cascade + 1].texel + 2.0 * penumbra);
                 if (meets_caster(c, at, toward, -margin) && !(blends && cascade + 1 == fit.count))
                     kind = deep;
                 else if (meets_caster(c, at, toward, margin))
@@ -2246,7 +2268,7 @@ double cascade_w(sl_shadows level, uint32_t cascade) {
     const double up[3] = {0.0, 1.0, 0.0};
     const sl_view_desc vd = shadow_view();
     REQUIRE(render::fit_cascades(vd.camera.view, vd.camera.projection, up, render::shadow_cascades(level),
-                                 render::shadow_map_size(level), true, fit));
+                                 render::shadow_map_size(level), true, 0.0, fit));
     REQUIRE(cascade < fit.count);
     const double from = cascade == 0 ? double{shadow_near} : fit.splits[cascade];
     const double to = fit.splits[cascade + 1] - 0.1 * (fit.splits[cascade + 1] - fit.splits[cascade]);

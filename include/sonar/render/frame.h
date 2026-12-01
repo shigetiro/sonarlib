@@ -146,6 +146,14 @@ typedef enum sl_anchor {
     (sonar.video.specialized_shaders): until a draw's is made, or without them, its vertices are placed as without
     the flag. */
 #define SL_VIEW_EDGES 0x8u
+/** The view renders the game's own shadow map: the casters drawn from its light, into a copy (sl_frame_copy) that
+    the game's receivers then project onto the scene. A kit or port marks it once, at the seam that opens the view. It
+    is never the scene: its draws cast, receive and give no light, it lends no camera to the lights, the effects or the
+    shadows, and its draws are the class SL_DRAW_CLASS_BLOB_SHADOW. While sonarlib's own shadows are on
+    (sonar.video.shadows) its draws are hidden, as a game's blob shadows are, so its clears and copies still run and
+    the copy holds the clear, which the game's receivers, blending by its alpha, then leave unseen: the scene has one
+    set of shadows, not both. With the shadows off it draws as the game drew it. For a view of the main target. */
+#define SL_VIEW_SHADOW_MAP 0x10u
 /** @} */
 
 /** A view, for sl_frame_view: its target, camera, area and clears. */

@@ -25,9 +25,9 @@ namespace {
 constexpr const char* class_names[class_count] = {"unknown", "world",  "character",   "sky",
                                                   "water",   "effect", "blob_shadow", "hud"};
 constexpr const char* reason_names[static_cast<uint32_t>(ClassReason::count)] = {
-    "none",   "refused",   "view_2d",    "orthographic", "anchored",       "rule",
-    "kit",    "scrolling", "decal",      "mask",         "reads_alpha",    "moving_quad",
-    "moving", "particles", "frame_mesh", "skinned",      "follows_camera", "world"};
+    "none",       "refused", "view_2d",        "orthographic", "anchored",    "rule",   "kit",
+    "scrolling",  "decal",   "mask",           "reads_alpha",  "moving_quad", "moving", "particles",
+    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map"};
 
 struct FlagName {
     const char* name;
@@ -901,6 +901,14 @@ void sweep(HashMap<uint64_t, V>& map, Vector<uint64_t>& keys, uint64_t frame) {
 
 } // namespace
 
+// A casting character's draw's box in the world, by its owner (0: the draw's own); merged by owner into the frame's
+// shadow casters.
+struct CasterBox {
+    uint64_t owner;
+    uint32_t draw;
+    float low[3], high[3];
+};
+
 struct Classes::State {
     RuleSet rules;
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
@@ -909,6 +917,7 @@ struct Classes::State {
     HashMap<uint64_t, ViewMotion> view_motions;
     HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
     Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
+    Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
     Vector<uint64_t> keys;              // a sweep's
     Vector<uint32_t> unnamed;           // the frame's first textures without a name
     Vector<uint8_t> view_moved;         // per view
@@ -1123,6 +1132,8 @@ void Classes::submit(Frame& f, Resources& r, bool keep_mesh_data) {
             f.given_lights.reset();
         if (f.reflectors.capacity())
             f.reflectors.reset();
+        if (f.shadow_casters.capacity())
+            f.shadow_casters.reset();
         return;
     }
     if (!state_) {
@@ -1163,6 +1174,11 @@ void Classes::classify(Frame& f, Resources& r) {
         f.reflectors.clear();
     else if (f.reflectors.capacity())
         f.reflectors.reset();
+    if (shadows)
+        f.shadow_casters.clear();
+    else if (f.shadow_casters.capacity())
+        f.shadow_casters.reset();
+    s.caster_boxes.clear();
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
@@ -1301,8 +1317,11 @@ void Classes::classify(Frame& f, Resources& r) {
         ClassReason reason = ClassReason::none;
         uint32_t rule_index = UINT32_MAX;
         const uint32_t column = anchor_column(raw(d.anchor));
+        // 0. A draw of the game's own shadow map, which nothing overrides: the port marked its view.
         // 1. HUD by the hardware model, which nothing overrides.
-        if (view.flags & SL_VIEW_2D) {
+        if (view.flags & SL_VIEW_SHADOW_MAP) {
+            cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::shadow_map;
+        } else if (view.flags & SL_VIEW_2D) {
             cls = SL_DRAW_CLASS_HUD, reason = ClassReason::view_2d;
         } else if (orthographic(view.camera.projection)) {
             cls = SL_DRAW_CLASS_HUD, reason = ClassReason::orthographic;
@@ -1435,6 +1454,8 @@ void Classes::classify(Frame& f, Resources& r) {
             const ClassRule& rule = s.rules.rules[rule_index];
             flags = (flags | rule.add) & ~rule.remove;
         }
+        if (reason == ClassReason::shadow_map)
+            flags &= SL_DRAW_ORDER_INDEPENDENT; // it neither casts, receives nor gives light
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
@@ -1492,9 +1513,29 @@ void Classes::classify(Frame& f, Resources& r) {
             }
         }
 
+        // A casting character's box in the world, while shadows are wanted: a cube of its range's largest side.
+        if (shadows && cls == SL_DRAW_CLASS_CHARACTER && (flags & SL_DRAW_CASTS_SHADOWS) && shape.ok &&
+            lights_view(view)) {
+            float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
+            if (xf) {
+                const auto& m = xf->world.m;
+                for (int k = 0; k < 3; ++k)
+                    at[k] = m[k][0] * shape.center[0] + m[k][1] * shape.center[1] + m[k][2] * shape.center[2] + m[k][3];
+            }
+            const float half = 0.5f * shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
+            if (half > 0.0f && std::isfinite(half) && std::isfinite(at[0]) && std::isfinite(at[1]) &&
+                std::isfinite(at[2]))
+                (void)s.caster_boxes.push_back(CasterBox{xf ? owner_prefix(xf->id) : 0,
+                                                         i,
+                                                         {at[0] - half, at[1] - half, at[2] - half},
+                                                         {at[0] + half, at[1] + half, at[2] + half}});
+        }
+
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
-        // the model takes for a shadow.
-        if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW && !(shown_luminance(shown(false)) > 0.5f)) {
+        // the model takes for a shadow. A draw of the game's own shadow map always is: the scene has one set of
+        // shadows.
+        if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW &&
+            (reason == ClassReason::shadow_map || !(shown_luminance(shown(false)) > 0.5f))) {
             f.draw_ok[i] = 0;
             ++blobs_hidden;
             continue;
@@ -1546,6 +1587,29 @@ void Classes::classify(Frame& f, Resources& r) {
         }
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
+    // The casting characters, an owner's draws together, by the sphere around their box.
+    if (shadows && !s.caster_boxes.empty()) {
+        std::sort(s.caster_boxes.begin(), s.caster_boxes.end(), [](const CasterBox& a, const CasterBox& b) {
+            return a.owner != b.owner ? a.owner < b.owner : a.draw < b.draw;
+        });
+        for (size_t b = 0; b < s.caster_boxes.size() && f.shadow_casters.size() < max_shadow_casters;) {
+            CasterBox box = s.caster_boxes[b];
+            size_t e = b + 1;
+            for (; box.owner != 0 && e < s.caster_boxes.size() && s.caster_boxes[e].owner == box.owner; ++e)
+                for (int k = 0; k < 3; ++k) {
+                    box.low[k] = std::min(box.low[k], s.caster_boxes[e].low[k]);
+                    box.high[k] = std::max(box.high[k], s.caster_boxes[e].high[k]);
+                }
+            b = e;
+            float side2 = 0.0f;
+            for (int k = 0; k < 3; ++k)
+                side2 += (box.high[k] - box.low[k]) * (box.high[k] - box.low[k]);
+            (void)f.shadow_casters.push_back(
+                FrameCaster{{0.5f * (box.low[0] + box.high[0]), 0.5f * (box.low[1] + box.high[1]),
+                             0.5f * (box.low[2] + box.high[2])},
+                            0.5f * std::sqrt(side2)});
+        }
+    }
     if (blobs_hidden)
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
@@ -1553,7 +1617,8 @@ void Classes::classify(Frame& f, Resources& r) {
     if (lights) {
         float camera[3] = {0.0f, 0.0f, 0.0f};
         for (uint32_t v = 0; v < f.view_count; ++v) {
-            if (!(f.views[v].flags & SL_VIEW_2D) && !orthographic(f.views[v].camera.projection)) {
+            if (!(f.views[v].flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) &&
+                !orthographic(f.views[v].camera.projection)) {
                 std::memcpy(camera, &s.view_camera[size_t{v} * 3], sizeof camera);
                 break;
             }

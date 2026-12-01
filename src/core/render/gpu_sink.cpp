@@ -3512,6 +3512,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<uint8_t> marks;           // the frame's lights, by id - 1: 1 for the key and the key given again
         uint64_t serial = 0;             // the frame the key was chosen for; 0: none
         uint32_t chosen = UINT32_MAX;    // its key, as a light's id - 1; UINT32_MAX: none
+        bool sky = false;                // no key, but a far light too level to be one: the sky stands in
+        ShadowShade shade;               // the frame's shares, and the present's filter radius
+        double first = 0.0;              // the last present's first split (first_split); 0: none
         uint32_t fitted = UINT32_MAX;    // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
         ShadowUniforms uniforms; // the fitted view's receivers'
@@ -5306,6 +5309,8 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.key.reset();
     shadow_.serial = 0;
     shadow_.chosen = UINT32_MAX;
+    shadow_.sky = false;
+    shadow_.first = 0.0;
     shadow_.fitted = UINT32_MAX;
     shadow_.marks.clear();
     empty_receiver_uniforms(shadow_.empty);
@@ -5401,6 +5406,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
         return;
     shadow_.serial = current.serial;
     shadow_.chosen = UINT32_MAX;
+    shadow_.sky = false;
     shadow_.marks.clear();
     const uint32_t v = first_world_view(current.views.data(), std::min(views, current.view_count));
     KeyReach reach{};
@@ -5423,11 +5429,46 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
         }
     }
     shadow_.chosen = shadow_.key.choose(shadow_.candidates.data(), current.light_count, reach);
-    if (shadow_.chosen == UINT32_MAX || !shadow_.marks.resize(current.light_count, uint8_t{0}))
+    const uint32_t level = shadow_.key.level();
+    shadow_.sky = shadow_.chosen == UINT32_MAX && level != UINT32_MAX;
+    if (shadow_.chosen != UINT32_MAX && !shadow_.marks.resize(current.light_count, uint8_t{0}))
+        shadow_.chosen = UINT32_MAX;
+    if (shadow_.chosen == UINT32_MAX && !shadow_.sky)
         return;
-    const KeyCandidate& key = shadow_.candidates[shadow_.chosen];
-    for (uint32_t i = 0; i < current.light_count; ++i)
+    const uint32_t light = shadow_.sky ? level : shadow_.chosen;
+    const KeyCandidate& key = shadow_.candidates[light];
+    for (uint32_t i = 0; !shadow_.sky && i < current.light_count; ++i)
         shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1 : 0;
+
+    // The shares, from the ambient of the draws the light lights: the register ambient of their lit color channel 0.
+    double ambient = 0.0;
+    uint32_t lit = 0;
+    for (uint32_t d = 0; d < current.draw_count; ++d) {
+        const sl_draw_desc& desc = current.draws[d].desc;
+        if (!current.draw_ok[d] || !desc.combiner_params || !desc.lights)
+            continue;
+        const MaterialMirror& material = materials_[handle_index(desc.material.id)];
+        const uint32_t channel = material.channels[0];
+        if (!material.combiner || !material.channel_count || !(channel & 1u) ||
+            (channel >> 2 & 1u) != SL_CHANNEL_FROM_REGISTER)
+            continue;
+        bool carries = false;
+        for (uint32_t k = 0; k < desc.light_count && !carries; ++k) {
+            if (!(channel >> 8 & 1u << k))
+                continue;
+            const uint32_t i = desc.lights[k].id - 1;
+            carries = i < current.light_count &&
+                      (shadow_.sky ? std::memcmp(shadow_.candidates[i].color, key.color, sizeof key.color) == 0
+                                   : shadow_.marks[i] != 0);
+        }
+        if (!carries)
+            continue;
+        const uint8_t (&a)[4] = desc.combiner_params->ambient[0];
+        const float rgb[3] = {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])};
+        ambient += color_luminance(rgb);
+        ++lit;
+    }
+    shadow_.shade = shadow_shade(color_luminance(key.color), ambient, lit, shadow_.sky, effects_.tuning.shadow_prelit);
 }
 
 void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
@@ -5438,35 +5479,45 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     const uint32_t fv = first_world_view(frame.views, views);
     const sl_light_desc* key =
         shadow_.chosen < current.light_count && !shadow_.marks.empty() ? &current.lights[shadow_.chosen] : nullptr;
+    const bool sky = !key && shadow_.sky;
     KeyReach reach{};
     Mat44 projection;
-    bool fitted = fv != UINT32_MAX && key && key->xform.id && key->xform.id <= frame.xform_count &&
+    bool fitted = fv != UINT32_MAX && (sky || (key && key->xform.id && key->xform.id <= frame.xform_count)) &&
                   key_reach(frame.views[fv], reach);
     if (fitted) {
         const sl_view_desc& view = frame.views[fv];
-        const sl_mat34& world = frame.xforms[key->xform.id - 1];
-        double toward[3], length = 0.0;
-        for (int k = 0; k < 3; ++k) {
-            toward[k] = static_cast<double>(world.m[k][3]) - reach.camera[k];
-            length += toward[k] * toward[k];
+        // Toward the key from the camera, or the sky's straight up.
+        double toward[3] = {0.0, 1.0, 0.0}, length = 1.0;
+        if (!sky) {
+            const sl_mat34& world = frame.xforms[key->xform.id - 1];
+            length = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                toward[k] = static_cast<double>(world.m[k][3]) - reach.camera[k];
+                length += toward[k] * toward[k];
+            }
+            length = std::sqrt(length);
+            for (double& t : toward)
+                t /= length;
         }
-        length = std::sqrt(length);
-        for (double& t : toward)
-            t /= length;
         // The projection its draws have: a stretched view's centered ones widened.
         projection = view.camera.projection;
         if (view_area(view, map).at.stretched)
             apply_columns(projection, column_place(SL_ANCHOR_CENTER));
+        // The first cascade fitted to the nearest casting character, its filter a share of its size.
+        const FirstSplit first = first_split(view.camera.view, projection, current.shadow_casters.data(),
+                                             static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first);
+        shadow_.first = first.split;
+        shadow_.shade.penumbra = first.radius * (sky ? sky_penumbra : key_penumbra);
         fitted = length > 0.0 && std::isfinite(length) &&
                  fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
-                              device_->caps().depth_clamp, shadow_.fit);
+                              device_->caps().depth_clamp, first.split, shadow_.fit);
     }
     if (!fitted) {
         if (presented)
             shadow_keyless_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, effects_.tuning.shadow_prelit,
+    receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shadow_.shade,
                       shadow_.uniforms);
     shadow_.fitted = fv;
     if (presented)

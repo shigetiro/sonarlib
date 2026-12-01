@@ -221,8 +221,8 @@ typedef struct sl_effects_tuning {
     float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
     float bloom_faint;        /**< faint's, the least; 1; 0 to 8 */
     /** How much of its color the key light's shadow takes from a draw whose material lights no channel, a prelit one
-        (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0.5; 0 to 1. A tuning of the size before this field takes
-        0.5. */
+        (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0 to 1; 0, the default, the key light's share of the light of
+        the lit draws it lights (sl_render_set_shadows). A tuning of the size before this field takes the default. */
     float shadow_prelit;
     /** How much of the mirror a reflective draw takes, times Fresnel's share (sonar.video.reflections;
         SL_DRAW_REFLECTIVE): 1; 0 to 2. A tuning of the size before this field takes 1. */

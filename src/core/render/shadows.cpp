@@ -132,16 +132,24 @@ bool clip_eye_rows(const sl_mat44& projection, float (&out)[3][4]) {
     return true;
 }
 
-namespace {
+double color_luminance(const float (&c)[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
 
-double luminance(const float (&c)[3]) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+namespace {
 
 V3 position(const KeyCandidate& l) { return {l.position[0], l.position[1], l.position[2]}; }
 
-bool candidate(const KeyCandidate& l, const KeyReach& reach) {
+// A light at the reach, its luminance above 0: a candidate where it also rises enough.
+bool far_light(const KeyCandidate& l, const KeyReach& reach) {
     const V3 d = position(l) - V3{reach.camera[0], reach.camera[1], reach.camera[2]};
-    return luminance(l.color) > 0.0 && dot(d, d) >= reach.reach * reach.reach;
+    return color_luminance(l.color) > 0.0 && dot(d, d) >= reach.reach * reach.reach;
 }
+
+bool rises(const KeyCandidate& l, const KeyReach& reach) {
+    const V3 d = position(l) - V3{reach.camera[0], reach.camera[1], reach.camera[2]};
+    return d.y >= min_key_rise * length(d);
+}
+
+bool candidate(const KeyCandidate& l, const KeyReach& reach) { return far_light(l, reach) && rises(l, reach); }
 
 // The eye units in a world unit of an eye from world: the cube root of its determinant, 1 within a ten-thousandth,
 // so a rigid view's float error as it turns does not change the cascades' sizes.
@@ -186,11 +194,19 @@ bool key_reach(const sl_view_desc& view, KeyReach& out) {
 
 uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach) {
     uint32_t best = UINT32_MAX, kept = UINT32_MAX;
-    double best_lum = 0.0, kept_lum = 0.0;
+    double best_lum = 0.0, kept_lum = 0.0, level_lum = 0.0;
+    level_ = UINT32_MAX;
     for (uint32_t i = 0; i < count; ++i) {
-        if (!candidate(lights[i], reach))
+        if (!far_light(lights[i], reach))
             continue;
-        const double lum = luminance(lights[i].color);
+        const double lum = color_luminance(lights[i].color);
+        if (!rises(lights[i], reach)) {
+            if (lum > level_lum) {
+                level_ = i;
+                level_lum = lum;
+            }
+            continue;
+        }
         if (lum > best_lum) {
             best = i;
             best_lum = lum;
@@ -217,7 +233,7 @@ bool same_key(const KeyCandidate& light, const KeyCandidate& key, const KeyReach
 }
 
 bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], uint32_t count,
-                  uint32_t size, bool depth_clamp, CascadeFit& out) {
+                  uint32_t size, bool depth_clamp, double first, CascadeFit& out) {
     out = {};
     float near_f = 0.0f, far_f = 0.0f;
     const V3 t{toward[0], toward[1], toward[2]};
@@ -245,8 +261,8 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
     const double scale = eye_scale(eye_from_world);
     out.eye_scale = scale;
 
-    // The splits: the mean of the logarithmic and the uniform split; each slice begins a tenth of the one before it
-    // early, where the two blend.
+    // The splits: the mean of the logarithmic and the uniform split, or from a first split within it, the first and
+    // then one ratio to the far; each slice begins a tenth of the one before it early, where the two blend.
     const double near = near_f, far = far_f;
     out.count = count;
     for (uint32_t i = 0; i <= count; ++i) {
@@ -254,6 +270,10 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
         out.splits[i] = i == 0       ? near
                         : i == count ? far
                                      : 0.5 * (near * std::pow(far / near, f) + near + (far - near) * f);
+    }
+    if (count > 1 && first > 2.0 * near && first < out.splits[1]) {
+        for (uint32_t i = 1; i < count; ++i)
+            out.splits[i] = first * std::pow(far / first, static_cast<double>(i - 1) / (count - 1));
     }
     for (uint32_t i = 0; i < count; ++i) {
         out.begins[i] = i == 0 ? near : out.splits[i] - 0.1 * (out.splits[i] - out.splits[i - 1]);
@@ -337,6 +357,45 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
     return true;
 }
 
+FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const FrameCaster* casters, uint32_t count,
+                       double previous) {
+    FirstSplit out;
+    float near_f = 0.0f, far_f = 0.0f;
+    if (!casters || count == 0 || !depth_range(projection, &near_f, &far_f))
+        return out;
+    const Affine eye_from_world = affine(view);
+    const double scale = eye_scale(eye_from_world);
+    const auto& p = projection.m;
+    // A sphere's reach in clip x and y: its radius times the length of each row's eye part.
+    const double reach_x = std::sqrt(p[0][0] * p[0][0] + p[0][1] * p[0][1] + p[0][2] * p[0][2]);
+    const double reach_y = std::sqrt(p[1][0] * p[1][0] + p[1][1] * p[1][1] + p[1][2] * p[1][2]);
+    const double reach_w = std::sqrt(p[3][0] * p[3][0] + p[3][1] * p[3][1] + p[3][2] * p[3][2]);
+    double nearest = INFINITY;
+    for (uint32_t i = 0; i < count; ++i) {
+        const FrameCaster& c = casters[i];
+        const V3 eye = apply(eye_from_world, V3{c.center[0], c.center[1], c.center[2]});
+        const double r = static_cast<double>(c.radius) * scale;
+        double clip[4];
+        for (int k = 0; k < 4; ++k)
+            clip[k] = p[k][0] * eye.x + p[k][1] * eye.y + p[k][2] * eye.z + p[k][3];
+        const double w = clip[3];
+        if (!(r > 0.0) || !std::isfinite(w) || !std::isfinite(r) || w + r * reach_w <= near_f ||
+            std::fabs(clip[0]) - r * reach_x > w + r * reach_w || std::fabs(clip[1]) - r * reach_y > w + r * reach_w)
+            continue;
+        if (w < nearest) {
+            nearest = w;
+            out.radius = c.radius;
+            out.split = w + r * reach_w;
+        }
+    }
+    if (!std::isfinite(nearest))
+        return {};
+    // Twice the far side, up to a quarter power of 2; previous while within two quarters.
+    const double wanted = std::exp2(std::ceil(4.0 * std::log2(2.0 * out.split)) / 4.0);
+    out.split = previous > 0.0 && std::fabs(std::log2(wanted / previous)) < 0.625 ? previous : wanted;
+    return out;
+}
+
 bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]) {
     double a[4][4], inverse[4][4];
     for (int r = 0; r < 4; ++r)
@@ -358,10 +417,19 @@ bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, floa
     return true;
 }
 
+ShadowShade shadow_shade(double light, double ambient_sum, uint32_t lit, bool sky, float tuned) {
+    const double ambient = lit != 0 ? ambient_sum / lit : 0.0;
+    const double share = lit != 0 && light + ambient > 0.0 ? light / (light + ambient) : 0.5;
+    ShadowShade out;
+    out.prelit = tuned > 0.0f ? tuned : static_cast<float>(sky ? sky_share * (1.0 - share) : share);
+    out.ambient = sky ? static_cast<float>(sky_share) : 0.0f;
+    return out;
+}
+
 void empty_receiver_uniforms(ShadowUniforms& out) { std::memset(&out, 0, sizeof out); }
 
 void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
-                       float prelit, ShadowUniforms& out) {
+                       const ShadowShade& shade, ShadowUniforms& out) {
     empty_receiver_uniforms(out);
     const Affine eye_from_world = affine(view);
     Affine world_from_eye;
@@ -388,7 +456,11 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.ends[i] = static_cast<float>(fit.splits[i + 1]);
         // The next cascade's slice begins here (fit_cascades).
         out.blends[i] = static_cast<float>(fit.splits[i + 1] - 0.1 * (fit.splits[i + 1] - fit.splits[i]));
-        out.texels[i] = static_cast<float>(c.texel * fit.eye_scale);
+        // The filter's radius in the world, at least 1.5 texels; and a point moved along its normal by as much, so
+        // that a surface the light grazes does not shadow itself across the filter.
+        const double penumbra = std::max(1.5 * c.texel, shade.penumbra);
+        out.radii[i] = static_cast<float>(penumbra / (2.0 * c.half));
+        out.texels[i] = static_cast<float>(std::max(c.texel, shade.penumbra) * fit.eye_scale);
     }
     // Past the count, the far: a point is past a cascade's end only past the view's far.
     for (uint32_t i = fit.count; i < max_cascades; ++i)
@@ -396,10 +468,10 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
     for (int k = 0; k < 4; ++k)
         out.w_row[k] = projection.m[3][k];
     out.info[0] = static_cast<float>(fit.count);
-    const float radius = 1.5f / static_cast<float>(size);
+    out.info[1] = std::clamp(shade.ambient, 0.0f, 1.0f);
     for (uint32_t k = 0; k < shadow_disc_taps; ++k) {
-        out.disc[k / 2][(k & 1) * 2] = shadow_disc[k][0] * radius;
-        out.disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1] * radius;
+        out.disc[k / 2][(k & 1) * 2] = shadow_disc[k][0];
+        out.disc[k / 2][(k & 1) * 2 + 1] = shadow_disc[k][1];
     }
     // The eye position of a clip position.
     if (!clip_eye_rows(projection, out.eye))
@@ -417,7 +489,7 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
     out.key[0] = static_cast<float>(toward.x / scale);
     out.key[1] = static_cast<float>(toward.y / scale);
     out.key[2] = static_cast<float>(toward.z / scale);
-    out.key[3] = std::clamp(prelit, 0.0f, 1.0f);
+    out.key[3] = std::clamp(shade.prelit, 0.0f, 1.0f);
 }
 
 } // namespace sonar::render

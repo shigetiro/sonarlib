@@ -84,8 +84,14 @@ change is listed with what callers have to do.
   writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline
   list's key version is now 13: a list an older build wrote is not read, and is written again.
 - `shadow_prelit`, appended to `sl_effects_tuning`: how much of its color the key light's shadow takes from a draw
-  whose material lights no channel, 0.5 by default, 0 to 1. A tuning of the size before it is read as before, with
-  0.5.
+  whose material lights no channel, 0 to 1; 0, the default, takes the key light's share of the light of the lit draws
+  it lights, its luminance against the mean of their ambient's, or a half where none are. A tuning of the size before
+  it is read as before, with the default.
+- `SL_VIEW_SHADOW_MAP`, in `sonar/render/frame.h`: a kit or port marks the view in which a game renders its own shadow
+  map, the casters from its light, for a copy its receivers project onto the scene. Its draws are classed blob shadows,
+  cast, receive and give no light, and lend no camera to the lights, the effects or the shadows. While
+  `sonar.video.shadows` is on they are hidden, so the copy holds the view's clear and the scene has one set of shadows;
+  with shadows off the view draws as the game drew it ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)).
 - The `layout` pass names the counts of bytes a decompilation clears, copies and compares objects by, where the host
   sizes the objects otherwise than the console: at each call of `memcpy`, `memmove`, `memset`, `memcmp`, `bcopy` or
   `bzero`, and of the game's own functions that `[rewrite.layout] byte_counts` names with their arguments' roles,
@@ -478,6 +484,13 @@ change is listed with what callers have to do.
   faces the light, by half by default (`sl_effects_tuning.shadow_prelit`). Before, only draws in a material that
   lights a channel received, so a game with a prelit world showed shadows on its characters alone. Draws in a
   material that lights a channel receive as before.
+- Shadows follow the scene. The key light rises at least about 12 degrees over the camera's level; where every far
+  light rises less, as in a cave lit from the side, the sky stands in for it, a light straight down whose shadow takes
+  0.6 of the ambient light, so characters keep a soft shadow on the ground. The first cascade ends at twice the far
+  side of the casting character nearest the camera, rounded up to a quarter power of 2, and the others grow from it by
+  one ratio; before, the cascades split the view by a fixed mean of the logarithmic and uniform splits, which holds
+  where no character casts. A shadow's edge is as soft in the world at any distance, a thirtieth of that character's
+  size under a key light, where before it was a texel or two of each cascade. With shadows off nothing changes.
 - A prelit part of the world no longer casts shadows by default. `SL_DRAW_CASTS_SHADOWS` is found for a character's
   opaque draw that writes depth, as before, and for the world's only in a material that lights a channel; before,
   for every opaque world draw that writes depth. A rule file's `+casts_shadows` makes a prelit draw cast, and

@@ -22,13 +22,13 @@ struct EffectPoint {
 // The effect point of a present's count views, drawn(v) true for each view the sink draws into the main target:
 // before the first of them marked SL_VIEW_2D that comes after one not marked, else after the last. The scene view
 // is the last of them before the point that is not marked SL_VIEW_2D and is in perspective, its projection's w
-// depending on the depth.
+// depending on the depth. A view of the game's own shadow map (SL_VIEW_SHADOW_MAP) is neither.
 template <class Drawn>
 EffectPoint effect_point(const sl_view_desc* views, uint32_t count, Drawn&& drawn) {
     EffectPoint at{count, EffectPoint::no_scene};
     bool scene = false; // a drawn view not marked SL_VIEW_2D came before
     for (uint32_t v = 0; v < count; ++v) {
-        if (!drawn(v))
+        if (!drawn(v) || (views[v].flags & SL_VIEW_SHADOW_MAP))
             continue;
         if ((views[v].flags & SL_VIEW_2D) == 0) {
             scene = true;

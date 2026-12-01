@@ -6,6 +6,8 @@
 // Threads: the free functions on any thread; a KeyLight on the thread that owns it, the sink's render thread.
 #pragma once
 
+#include "render/frame.hpp"
+
 #include <sonar/render.h>
 
 #include <cstdint>
@@ -36,19 +38,45 @@ struct KeyReach {
 };
 bool key_reach(const sl_view_desc& view, KeyReach& out);
 
-// The key light: a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722) above 0, is
-// a candidate, and the brightest candidate is the key, the first of equals. The key stays while it is a candidate, by
-// its transform's identity, until another is 1.25 times brighter.
+// The least a key light rises from the camera, as the sine of its angle above the world's level, +Y being up: 0.2,
+// about 12 degrees. The shadows of a light lower than that would streak across the floor.
+constexpr double min_key_rise = 0.2;
+
+// The key light: a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722) above 0,
+// that rises at least min_key_rise from it, is a candidate, and the brightest candidate is the key, the first of
+// equals. The key stays while it is a candidate, by its transform's identity, until another is 1.25 times brighter.
 class KeyLight {
   public:
     // The key's index among the frame's lights, or UINT32_MAX when none is a candidate.
     uint32_t choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach);
+    // Of the last choice, the brightest light at the reach, its luminance above 0, that rose too little to be a
+    // candidate, the first of equals: a scene lit from its side or below, which the sky stands in for
+    // (sky_share). UINT32_MAX for none.
+    uint32_t level() const { return level_; }
     // Forgets the key, so the next choice takes the brightest.
-    void reset() { identity_ = 0; }
+    void reset() {
+        identity_ = 0;
+        level_ = UINT32_MAX;
+    }
 
   private:
     uint64_t identity_ = 0;
+    uint32_t level_ = UINT32_MAX;
 };
+
+// Where a scene's far lights all rise too little (KeyLight::level), the sky stands in for the key: a light straight
+// down, the direction toward it +Y, so a character keeps the shadow it casts on the floor below it. Its shadow takes
+// sky_share of the light the sky gives a receiver: the light from near the zenith, cosine weighted, that a caster
+// above it blocks, without the horizon it leaves open.
+constexpr double sky_share = 0.6;
+
+// The shadows' filter radius in the world, a share of the radius of the caster the first cascade fits to
+// (first_split): a thirtieth under a key light, whose edge stays near hard where a character stands; 0.43 under the
+// sky, whose light comes from all of it above.
+constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
+
+// The luminance of a color, 0 to 255 a part: 0.2126, 0.7152 and 0.0722 of its red, green and blue.
+double color_luminance(const float (&color)[3]);
 
 // Whether a light is the key or the key given again, as a kit that sets the lights for each of its owners gives the
 // sun once for each: a candidate whose direction from the camera is within a hundredth of the key's and whose color
@@ -79,11 +107,26 @@ struct CascadeFit {
 
 // Fits count cascades (1 to max_cascades) with maps size texels a side to a view's camera, its projection as its
 // draws have it, toward the light: the unit direction from the scene to the key light. The split distances are the
-// mean of the logarithmic and the uniform split. Without depth clamping, each cascade's depth reaches toward the
-// light by the last cascade's diameter more. False, with no cascades, for a view that is not a perspective one, a
-// matrix that cannot be inverted, or a direction that is not a unit one.
+// mean of the logarithmic and the uniform split; or, given a first split (first_split) above twice the near distance
+// and below that mean's first, the first is it and the others grow from it to the far by one ratio. Without depth
+// clamping, each cascade's depth reaches toward the light by the last cascade's diameter more. False, with no
+// cascades, for a view that is not a perspective one, a matrix that cannot be inverted, or a direction that is not a
+// unit one.
 bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], uint32_t count,
-                  uint32_t size, bool depth_clamp, CascadeFit& out);
+                  uint32_t size, bool depth_clamp, double first, CascadeFit& out);
+
+// The first cascade's split for a view, its camera and its projection as its draws have it, and the caster it
+// fits: the nearest caster, by its center's eye depth w, whose sphere is in front of the near plane and within the
+// view's sides. The split is twice the w of the sphere's far side, rounded up to a quarter power of 2, so the first
+// cascade holds the caster and the space around it; while previous (0: none) is within two quarters of it, previous
+// stays, so the cascade's texels do not change with each step the caster takes. 0, with radius 0, where no caster
+// is in the view.
+struct FirstSplit {
+    double split = 0.0;
+    double radius = 0.0; // the caster's sphere's, in the world's units
+};
+FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const FrameCaster* casters, uint32_t count,
+                       double previous);
 
 // The inverse of a 4x4 by Gauss-Jordan elimination with partial pivoting; false when it is singular.
 bool invert4(const double (&a)[4][4], double (&out)[4][4]);
@@ -102,14 +145,18 @@ bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, floa
 // The receivers' block in fragment uniform slot 0, for each view: what their fragment programs read
 // (material_lowering.cpp, the receiver variant). A view that is not the one fitted has count 0, and is lit fully.
 struct ShadowUniforms {
-    float maps[max_cascades][3][4];      // each cascade's map u, v (0 to 1, down) and depth from the view's eye space
-    float w_row[4];                      // the eye depth w of a point in eye space: the projection's last row
-    float ends[4];                       // each cascade's far split, as w; past the count, the view's far
-    float blends[4];                     // where each cascade's last tenth begins, as w
-    float texels[4];                     // each cascade's texel, in eye units
-    float info[4];                       // the count of cascades, then 0
-    float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, at a radius
-                                         // of 1.5 texels; the first 4 around its edge
+    float maps[max_cascades][3][4]; // each cascade's map u, v (0 to 1, down) and depth from the view's eye space
+    float w_row[4];                 // the eye depth w of a point in eye space: the projection's last row
+    float ends[4];                  // each cascade's far split, as w; past the count, the view's far
+    float blends[4];                // where each cascade's last tenth begins, as w
+    float texels[4];                // how far each cascade moves a point along its normal, in eye units: its
+                                    // texel, or the filter's radius in the world where that is more
+    float info[4];  // the count of cascades; the share of a lit receiver's ambient light the shadow takes, for the
+                    // sky (sky_share), 0 for a key light; then 0
+    float radii[4]; // each cascade's filter radius in its map's u and v: the filter's radius in the world, at least
+                    // 1.5 texels
+    float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, within the unit
+                                         // circle; the first 4 around its edge
     // For a receiver whose material lights no channel, a prelit one, which has no eye rows in its record: a point's
     // eye position from its clip position as the view's draws have it, each row times (clip x, clip y, clip w, 1).
     // The clip's z is not read, so a material's depth offset moves nothing.
@@ -117,7 +164,7 @@ struct ShadowUniforms {
     float key[4]; // the unit direction toward the key light in eye space, then the prelit share: how much of a
                   // prelit receiver's color the key light's shadow takes, 0 to 1
 };
-static_assert(sizeof(ShadowUniforms) == 29 * 16);
+static_assert(sizeof(ShadowUniforms) == 30 * 16);
 
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each
 // view: what its fragment program reads to blend the mirror in.
@@ -159,11 +206,27 @@ constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.08f, 0.14f, 0.
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];
 
+// How the shadows shade: the share of a prelit receiver's color the shadow takes (ShadowUniforms::key), the share of
+// a lit receiver's ambient light it takes (ShadowUniforms::info), and the filter's radius in the world's units, 0 for
+// 1.5 texels of each cascade.
+struct ShadowShade {
+    float prelit = 0.0f;
+    float ambient = 0.0f;
+    double penumbra = 0.0;
+};
+
+// A frame's shares (ShadowShade's prelit and ambient) from its key light's luminance, or the level light's for the
+// sky (KeyLight::level), and the ambient luminances of the lit draws it lights, summed over lit of them: the light's
+// share of their light, its luminance against their mean ambient's, a half where none are, is a prelit receiver's;
+// under the sky, the sky's share of the ambient's share. tuned (sl_effects_tuning::shadow_prelit) above 0 is the
+// prelit share instead.
+ShadowShade shadow_shade(double light, double ambient_sum, uint32_t lit, bool sky, float tuned);
+
 // The block of a fitted view: its eye from world and its projection as its draws have it, with maps size texels a
-// side and the prelit share (sl_effects_tuning::shadow_prelit). A projection whose rows of x, y and w cannot be
-// inverted leaves the eye rows and the share 0, so a prelit receiver keeps its color.
+// side, shaded by shade. A projection whose rows of x, y and w cannot be inverted leaves the eye rows and the prelit
+// share 0, so a prelit receiver keeps its color.
 void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat44& projection, uint32_t size,
-                       float prelit, ShadowUniforms& out);
+                       const ShadowShade& shade, ShadowUniforms& out);
 // The block of a view that has no cascades.
 void empty_receiver_uniforms(ShadowUniforms& out);
 

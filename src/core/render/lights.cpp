@@ -169,8 +169,13 @@ float shown_luminance(uint32_t color) {
            255.0f;
 }
 
-uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count) {
+uint32_t shown_light(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count,
+                     const float* ras) {
     const auto unit = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+    float rasterized[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (ras)
+        for (int k = 0; k < 4; ++k)
+            rasterized[k] = unit(ras[k]);
     // Texture t's means, 0 to 1, or false for none; one the draw does not bind reads 1.
     const auto mean = [&](uint32_t t, float (&out)[4]) {
         out[0] = out[1] = out[2] = out[3] = 1.0f;
@@ -190,7 +195,7 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
             return 0;
         const float color[4] = {d.color.x, d.color.y, d.color.z, d.color.w};
         for (int k = 0; k < 4; ++k)
-            shown[k] = unit(color[k]) * tex[k];
+            shown[k] = rasterized[k] * unit(color[k]) * tex[k];
     } else {
         const sl_combiner_desc& c = material.combiner;
         const sl_combiner_params* p = d.combiner_params;
@@ -220,7 +225,8 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                     return 0;
                 swapped(tex, s.tex_swap);
             }
-            const float ras_level = s.channel == SL_COLOR0A0 || s.channel == SL_COLOR1A1 ? 1.0f : 0.0f;
+            // The stage's rasterized color: color 0's or 1's, black for none (shown_light's ras stands for both).
+            const bool rasterizes = s.channel == SL_COLOR0A0 || s.channel == SL_COLOR1A1;
             float kc[3], ka;
             for (int k = 0; k < 3; ++k) {
                 const uint32_t sel = s.konst_color;
@@ -241,8 +247,8 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                     switch (sel) {
                     case SL_CC_TEXC: v = tex[k]; break;
                     case SL_CC_TEXA: v = tex[3]; break;
-                    case SL_CC_RASC:
-                    case SL_CC_RASA: v = ras_level; break;
+                    case SL_CC_RASC: v = rasterizes ? rasterized[k] : 0.0f; break;
+                    case SL_CC_RASA: v = rasterizes ? rasterized[3] : 0.0f; break;
                     case SL_CC_ONE: v = 1.0f; break;
                     case SL_CC_HALF: v = 128.0f / 255.0f; break;
                     case SL_CC_KONST: v = kc[k]; break;
@@ -255,7 +261,10 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
                 if (sel < 4)
                     v = reg[sel][3];
                 else
-                    v = sel == SL_CA_TEXA ? tex[3] : sel == SL_CA_RASA ? ras_level : sel == SL_CA_KONST ? ka : 0.0f;
+                    v = sel == SL_CA_TEXA    ? tex[3]
+                        : sel == SL_CA_RASA  ? (rasterizes ? rasterized[3] : 0.0f)
+                        : sel == SL_CA_KONST ? ka
+                                             : 0.0f;
                 return abc ? unit(v) : v;
             };
             // d + lerp(a, b, c) or d - lerp(a, b, c) with the bias and scale, or d plus c where a comparison holds.
@@ -365,7 +374,10 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
         const Vec3 at = transform_point(world, Vec3{light.center[0], light.center[1], light.center[2]});
         if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z))
             continue;
-        PlacedLight placed{{at.x, at.y, at.z}, light.reach, {light.color[0], light.color[1], light.color[2]}};
+        PlacedLight placed{{at.x, at.y, at.z},
+                           light.reach,
+                           {light.color[0], light.color[1], light.color[2]},
+                           light.baked ? 1.0f : 0.0f};
         (void)out.push_back(placed);
     }
     return true;
@@ -447,7 +459,7 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             const float reach = light.reach * view_scale;
             float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
             row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
-            row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = 0.0f;
+            row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.baked;
 
             Box& box = boxes_[i];
             box.lo[0] = 1, box.hi[0] = 0; // culled

@@ -277,8 +277,9 @@ typedef enum sl_draw_class {
     on order, such as opaque ones that test and write depth. */
 #define SL_DRAW_ORDER_INDEPENDENT 0x20u
 /** The draw gives light: with added lights on (sonar.video.added_lights) it adds one light at the center of its mesh's
-    box. A kit may state it; core also sets it on the draws it classes that are additive effects whose material lights
-    no channel, and a rule file's +gives_light sets it. */
+    box. A kit may state it; core also sets it on the draws whose material adds its color and lights no channel that it
+    classes as effects, frame meshes and particle sets among them, or as static parts of the world that the material
+    fogs, and a rule file's +gives_light sets it. */
 #define SL_DRAW_GIVES_LIGHT 0x40u
 /** The draw is text: a font's glyphs, sampled from a page of them at the size the font was drawn for. A kit states it
     where its middleware draws a font. Core passes it to the sinks as given and classes nothing by it, and a rule file

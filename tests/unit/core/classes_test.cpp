@@ -1494,6 +1494,106 @@ TEST_CASE("what gives light") {
     CHECK_EQ(last.lights_unshaped - after.lights_unshaped, uint64_t{0});
 }
 
+// An additive material of one combiner stage whose channel lights nothing, its texture times its vertex color, fogged
+// by `fog`.
+sl_material glow_material(uint8_t fog) {
+    sl_combiner_desc c{};
+    c.stage_count = 1;
+    sl_combiner_stage& s = c.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_TEXC, SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_TEXA, SL_CA_RASA, SL_CA_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            c.swap[t][ch] = ch;
+    c.channel_count = 1;
+    c.fog = fog;
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_ADD;
+    desc.cull = SL_CULL_NONE;
+    desc.flags = no_depth_write;
+    desc.combiner = &c;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
+    // Of effects, a frame mesh's and particles' too, each light colored by its vertex colors' mean as well; a particle
+    // set's reach by its largest quad where that is larger than its box. Of the world, a static additive draw its
+    // material fogs, marked baked; an unfogged one gives none.
+    Scene scene("classes_glows");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    struct Vertex {
+        float position[3];
+        uint8_t color[4];
+    };
+    static_assert(sizeof(Vertex) == 16);
+    Vertex vertices[8] = {};
+    for (uint32_t v = 0; v < 8; ++v) {
+        std::memcpy(vertices[v].position, &cube_vertices[v * 3], sizeof vertices[v].position);
+        // Orange where opaque; the four of alpha 0, half the cube's 36 elements, take nothing from the hue and halve
+        // the strength.
+        const bool clear = v >= 4;
+        vertices[v].color[0] = clear ? 0 : 200;
+        vertices[v].color[1] = clear ? 255 : 100;
+        vertices[v].color[2] = clear ? 255 : 0;
+        vertices[v].color[3] = clear ? 0 : 255;
+    }
+    const sl_vertex_attribute colored_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                      {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12}};
+    sl_mesh_desc colored = cube_desc();
+    colored.vertex_stride = sizeof(Vertex);
+    colored.attributes = colored_attributes;
+    colored.attribute_count = 2;
+    colored.vertices = vertices;
+    const sl_mesh retained = make_mesh(colored);
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    const sl_material fogged = glow_material(SL_FOG_EXP);
+    const sl_material unfogged = glow_material(SL_FOG_NONE);
+
+    enum : uint32_t { d_frame, d_sparks, d_glow, d_beam, d_count };
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_mesh own = sl_frame_mesh(r.f, xid(110), &colored);
+    REQUIRE(own.id != 0);
+    r.draw_at(d_frame, w, draw_of(own, add));
+    sl_particle sparks[2] = {};
+    for (uint32_t p = 0; p < 2; ++p) {
+        sparks[p].id = p + 1;
+        sparks[p].position = {10.0f + static_cast<float>(p), 0.0f, 0.0f};
+        sparks[p].size = {3.0f, 2.0f};
+        sparks[p].color = {0.0f, 1.0f, 0.5f, 0.5f};
+    }
+    const sl_mesh spark_set = sl_frame_particles(r.f, xid(111), sparks, 2);
+    REQUIRE(spark_set.id != 0);
+    r.draw_at(d_sparks, w, draw_of(spark_set, add));
+    const sl_xform glow_xf[1] = {r.place(xid(112), 20.0f)};
+    r.draw_at(d_glow, w, draw_of(retained, fogged, glow_xf, 1));
+    const sl_xform beam_xf[1] = {r.place(xid(113), 30.0f)};
+    r.draw_at(d_beam, w, draw_of(retained, unfogged, beam_xf, 1));
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= d_count);
+    CHECK_CLASS(r.f, d_frame, SL_DRAW_CLASS_EFFECT, R::frame_mesh, SL_DRAW_GIVES_LIGHT);
+    CHECK_CLASS(r.f, d_sparks, SL_DRAW_CLASS_EFFECT, R::particles, SL_DRAW_GIVES_LIGHT);
+    CHECK_CLASS(r.f, d_glow, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
+    CHECK_CLASS(r.f, d_beam, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    // The particles' color: green and half blue by their alpha, the blend's share of it.
+    const WantLight want[] = {
+        {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
+        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}},
+        {d_glow, {20.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
+    };
+    CHECK_LIGHTS(r.f, want);
+    REQUIRE_EQ(r.f->given_lights.size(), size_t{3});
+    CHECK(!r.f->given_lights[0].baked);
+    CHECK(!r.f->given_lights[1].baked);
+    CHECK(r.f->given_lights[2].baked);
+}
+
 TEST_CASE("the color a draw shows") {
     // A light no rule colors takes the color its draw shows, its combiner run once at its textures' means, scaled as
     // its blend scales the source. A house's window in Animal Crossing glows while the house's light is on: its color
@@ -1549,10 +1649,12 @@ TEST_CASE("the color a draw shows") {
     bulb.blend_equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_SUBTRACT, 0, 0, 0};
     CHECK_EQ(shown_light(bulb, d, &lamp, 1), 0u);
 
-    // Without a combiner, the draw's color times texture 0's means.
+    // Without a combiner, the draw's color times texture 0's means, and times the rasterized color where given.
     Material plain;
     d.color = {0.5f, 1.0f, 0.0f, 1.0f};
     CHECK_EQ(shown_light(plain, d, &lamp, 1), light_color_set | 0x646400u);
+    const float ras[4] = {0.5f, 1.0f, 1.0f, 1.0f};
+    CHECK_EQ(shown_light(plain, d, &lamp, 1, ras), light_color_set | 0x326400u);
 }
 TEST_CASE("nothing is done while lighting is off") {
     // While the sink adds no lights, no texture's mean is taken and no frame keeps lights; while it does, the frame's

@@ -759,6 +759,17 @@ unavailable.
 Made normals and added lights act when a resource is made: meshes and textures made before the setting is turned on
 have no made normals and give no light.
 
+What gives light, unless a rule file says otherwise
+([Draw classes and rule files](#draw-classes-and-rule-files)), is a draw whose material adds its color and lights no
+channel: every such effect, a game's own per-frame meshes and particle sets among them, and every such static part of
+the world that its material fogs, the glows a map's maker set in it, such as a lamp's halo. An unfogged one, a beam or
+a shaft of light seen from afar, gives none. Each light's color is the color its draw shows at its textures' and vertex
+colors' means; a particle set's reach is at least four times its largest particle.
+
+A prelit surface's colors hold the light its maker baked, which the map's own glows were part of: such a light scales
+the surface's color by up to twice. Any other light, an effect's or a moving one's, adds its color to the surface's in
+full, so a fire or a spell lights a dark floor.
+
 What casts a shadow and what receives one follows how the game lit each draw:
 
 - **A character** always casts.

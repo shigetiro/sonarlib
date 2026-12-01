@@ -9,6 +9,14 @@ change is listed with what callers have to do.
 
 ### Added
 
+- With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core
+  sets `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as
+  on other such effects, and on static parts of the world whose material adds its color, lights no channel and is
+  fogged. A light's color is now also its mesh's vertex colors' mean, and a particle set's reach at least four times
+  its largest particle. A light that is not a static part of the world adds its color in full to a surface whose
+  material lights no channel, where before every light scaled such a surface's color by up to twice. With added lights
+  off nothing changes.
+
 - `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
   multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by
   writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline

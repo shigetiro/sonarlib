@@ -126,6 +126,9 @@ struct FrameLight {
     float center[3]; // its mesh's box's center, in the mesh's units
     float reach;     // in the world's units
     float color[3];  // 0 to 255
+    // A static draw of the world's: a map's maker may have baked its light into the colors of the prelit surfaces
+    // around it (lights.hpp, PlacedLight). Any other light, an effect's or one that moves, adds to them in full.
+    bool baked = false;
 };
 
 } // namespace sonar::render

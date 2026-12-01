@@ -158,6 +158,7 @@ struct MeshData {
     uint32_t index_format = SL_INDEX_NONE;
     const uint8_t* vertices = nullptr;
     const uint8_t* indices = nullptr;
+    bool particles = false; // its vertices are sl_particle records
 
     uint32_t elements() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
 };
@@ -186,12 +187,14 @@ MeshData mesh_data(const sl_mesh_desc& m) {
     d.index_format = raw(m.index_format);
     d.vertices = static_cast<const uint8_t*>(m.vertices);
     d.indices = static_cast<const uint8_t*>(m.indices);
+    d.particles = raw(m.primitive) == SL_PRIMITIVE_PARTICLES;
     return d;
 }
 
-// The box of a range's positions, sampled over at most shape_samples of its elements.
+// The box of a range's positions and the mean of its color 0, sampled over at most shape_samples of its elements,
+// and a particle set's largest quad.
 MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
-    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f};
+    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, {1.0f, 1.0f, 1.0f, 1.0f}, 0};
     const uint32_t elements = m.elements();
     if (!m.vertices || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
         return shape;
@@ -199,18 +202,30 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     if (n > elements - first)
         n = elements - first;
     const sl_vertex_attribute* position = nullptr;
-    for (uint32_t a = 0; a < m.attribute_count && !position; ++a)
-        if (raw(m.attributes[a].semantic) == SL_VERTEX_POSITION)
+    const sl_vertex_attribute* color = nullptr;
+    for (uint32_t a = 0; a < m.attribute_count; ++a) {
+        const uint32_t semantic = raw(m.attributes[a].semantic);
+        if (semantic == SL_VERTEX_POSITION && !position)
             position = &m.attributes[a];
+        else if (semantic == SL_VERTEX_COLOR && !color)
+            color = &m.attributes[a];
+    }
     if (!position)
         return shape;
     const uint32_t format = raw(position->format);
     if (format != SL_VERTEX_FLOAT2 && format != SL_VERTEX_FLOAT3 && format != SL_VERTEX_FLOAT4 &&
         format != SL_VERTEX_SNORM16X2 && format != SL_VERTEX_SNORM16X4)
         return shape;
+    const uint32_t color_format = color ? raw(color->format) : 0;
+    if (color && color_format != SL_VERTEX_UNORM8X4 && color_format != SL_VERTEX_FLOAT4)
+        color = nullptr;
+    const bool particles = m.particles && m.stride == sizeof(sl_particle);
     const uint32_t samples = n > shape_samples ? shape_samples : n;
     const uint32_t step = n > shape_samples ? n / shape_samples : 1;
     float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    double sum[4] = {0.0, 0.0, 0.0, 0.0};
+    uint32_t colors = 0;
+    float quad = 0.0f;
     bool any = false;
     for (uint32_t k = 0; k < samples; ++k) {
         const uint32_t e = first + k * step;
@@ -224,7 +239,8 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
         }
         if (v >= m.vertex_count)
             continue;
-        const uint8_t* p = m.vertices + size_t{v} * m.stride + position->offset;
+        const uint8_t* vertex = m.vertices + size_t{v} * m.stride;
+        const uint8_t* p = vertex + position->offset;
         float q[3] = {0.0f, 0.0f, 0.0f};
         if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
             std::memcpy(q, p, 12);
@@ -243,6 +259,29 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
             lo[c] = std::min(lo[c], q[c]);
             hi[c] = std::max(hi[c], q[c]);
         }
+        if (particles) {
+            float size[2];
+            std::memcpy(size, vertex + offsetof(sl_particle, size), sizeof size);
+            for (const float side : size)
+                if (std::isfinite(side))
+                    quad = std::max(quad, std::fabs(side));
+        }
+        if (color) {
+            float rgba[4];
+            if (color_format == SL_VERTEX_FLOAT4) {
+                std::memcpy(rgba, vertex + color->offset, sizeof rgba);
+            } else {
+                for (int c = 0; c < 4; ++c)
+                    rgba[c] = vertex[color->offset + static_cast<uint32_t>(c)] / 255.0f;
+            }
+            if (std::isfinite(rgba[0]) && std::isfinite(rgba[1]) && std::isfinite(rgba[2]) && std::isfinite(rgba[3])) {
+                const float alpha = std::clamp(rgba[3], 0.0f, 1.0f);
+                for (int c = 0; c < 3; ++c)
+                    sum[c] += std::clamp(rgba[c], 0.0f, 1.0f) * alpha;
+                sum[3] += alpha;
+                ++colors;
+            }
+        }
     }
     if (!any)
         return shape;
@@ -260,6 +299,13 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     for (int c = 0; c < 3; ++c)
         shape.center[c] = 0.5f * (lo[c] + hi[c]);
     shape.largest = largest;
+    shape.quad = quad;
+    if (colors) {
+        for (int c = 0; c < 3; ++c)
+            shape.color[c] = sum[3] > 0.0 ? static_cast<float>(sum[c] / sum[3]) : 0.0f;
+        shape.color[3] = static_cast<float>(sum[3] / colors);
+        shape.colored = 1;
+    }
     return shape;
 }
 
@@ -1040,7 +1086,7 @@ void Classes::classify(Frame& f, Resources& r) {
             if (own) {
                 shape = compute_shape(mesh_data(*own), d.range.first, d.range.count);
             } else if (mesh && !mesh->data.empty()) {
-                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f};
+                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {}, 0};
                 auto* at = std::lower_bound(mesh->shapes.begin(), mesh->shapes.end(), probe, shape_before);
                 if (at != mesh->shapes.end() && at->first == probe.first && at->count == probe.count) {
                     shape = *at;
@@ -1110,12 +1156,17 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
-        // An additive effect of a mesh of its own whose material lights no channel glows.
-        if (cls == SL_DRAW_CLASS_EFFECT && material && !(flags & SL_DRAW_LIT) && !own &&
-            primitive != SL_PRIMITIVE_PARTICLES &&
-            (material->blend == SL_BLEND_ADD ||
-             (material->blend == SL_BLEND_CUSTOM && material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
-              material->blend_equation.color_op == SL_BLEND_OP_ADD)))
+        // What glows: an additive draw whose material lights no channel. Of effects, every one, a frame mesh's and
+        // particles' too; of the world, a static one its material fogs, the glows a map's maker set in it (a lamp's
+        // halo, a panel's light). An unfogged one is left out: a beam or a shaft seen from afar, which lights nothing
+        // near it.
+        const bool additive = material && (material->blend == SL_BLEND_ADD ||
+                                           (material->blend == SL_BLEND_CUSTOM &&
+                                            material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+                                            material->blend_equation.color_op == SL_BLEND_OP_ADD));
+        if (additive && !(flags & SL_DRAW_LIT) &&
+            (cls == SL_DRAW_CLASS_EFFECT || (cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) &&
+                                             material->has_combiner && material->combiner.fog != SL_FOG_NONE)))
             flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
@@ -1142,7 +1193,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     means[t].alpha = texture->mean_alpha;
                 }
             }
-            return shown_light(*material, d, means, bound);
+            return shown_light(*material, d, means, bound, shape.colored ? shape.color : nullptr);
         };
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
@@ -1160,10 +1211,10 @@ void Classes::classify(Frame& f, Resources& r) {
         uint32_t color = rule ? rule->light : 0;
         if (color == 0)
             color = shown();
-        const float reach =
-            rule && rule->reach > 0.0f ? rule->reach : 4.0f * shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
-        if (!shape.ok || own || primitive == SL_PRIMITIVE_PARTICLES || color == 0 || !(reach > 0.0f) ||
-            !std::isfinite(reach)) {
+        const float reach = rule && rule->reach > 0.0f
+                                ? rule->reach
+                                : 4.0f * std::max(shape.largest * (xf ? largest_scale(xf->world) : 1.0f), shape.quad);
+        if (!shape.ok || color == 0 || !(reach > 0.0f) || !std::isfinite(reach)) {
             ++unshaped_lights;
             continue;
         }
@@ -1172,7 +1223,8 @@ void Classes::classify(Frame& f, Resources& r) {
                                {shape.center[0], shape.center[1], shape.center[2]},
                                reach,
                                {static_cast<float>(color >> 16 & 255u), static_cast<float>(color >> 8 & 255u),
-                                static_cast<float>(color & 255u)}};
+                                static_cast<float>(color & 255u)},
+                               cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0};
         if (!f.given_lights.push_back(light))
             ++unshaped_lights;
     }

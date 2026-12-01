@@ -1369,9 +1369,17 @@ struct LampFrames {
     bool lights_wanted = false; // the draws' classes wanted for the lights, once the lighting was set
 };
 
+// What draw_lamps draws besides the lamps: the quad prelit, its channel lighting nothing, of the material prelit_level
+// and no normals of its own; and the lamps' class.
+constexpr uint8_t prelit_level = 80;
+struct LampOptions {
+    bool prelit = false;
+    sl_draw_class lamp_class = SL_DRAW_CLASS_WORLD;
+};
+
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
 LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one_cell,
-                      const std::vector<std::vector<Lamp>>& frames) {
+                      const std::vector<std::vector<Lamp>>& frames, const LampOptions& options = {}) {
     LampFrames out;
     const OneCell grid(one_cell);
     const Library library(nullptr);
@@ -1411,7 +1419,7 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     md.vertex_count = 4;
     md.vertex_stride = sizeof(SurfaceVertex);
     md.attributes = attributes;
-    md.attribute_count = 2;
+    md.attribute_count = options.prelit ? 1 : 2;
     md.index_count = 6;
     md.index_format = SL_INDEX_U16;
     md.primitive = SL_PRIMITIVE_TRIANGLES;
@@ -1469,6 +1477,8 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
                             0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
     combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
                             0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+    if (options.prelit)
+        combiner.lighting[0] = combiner.lighting[2];
     sl_material_desc surface_material{};
     surface_material.cull = SL_CULL_NONE;
     surface_material.combiner = &combiner;
@@ -1477,7 +1487,7 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     sl_combiner_params params{};
     for (uint32_t k = 0; k < 4; ++k) {
         params.ambient[0][k] = 20;
-        params.material[0][k] = 255;
+        params.material[0][k] = options.prelit && k < 3 ? prelit_level : 255;
     }
     sl_material_desc lamp_material{};
     lamp_material.cull = SL_CULL_NONE;
@@ -1529,7 +1539,7 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
                 ld.color = {1, 1, 1, 1};
                 ld.xforms = &xf;
                 ld.xform_count = 1;
-                ld.cls = SL_DRAW_CLASS_WORLD;
+                ld.cls = options.lamp_class;
                 ld.flags = SL_DRAW_GIVES_LIGHT;
                 ld.textures = &binding;
                 ld.texture_count = 1;
@@ -1611,6 +1621,75 @@ TEST_CASE("material lowering: an added light by numbers") {
     CHECK(!alone.lights_wanted);
     CHECK_EQ(alone.stats.lights_added, uint64_t{0});
     CHECK(alone.pixels[0] == added.pixels[2]);
+}
+
+// The facing quad's pixel prelit, lit by lamps of the first color, worked by hand: the lamps' light as
+// facing_by_hand's, truncated to 0 to 255 in GX's steps. A baked lamp's scales the material in 256ths, 255 reading as
+// 256, to at most 255; any other's adds to it, to at most 255. In floats, the same by fractions of 255, rounded.
+std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<Lamp>& lamps, bool baked, bool floats) {
+    const double x = (px + 0.5) / 8.0 - 4.0, y = 4.0 - (py + 0.5) / 8.0;
+    if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
+        return {0, 0, 0, 255};
+    double added[3] = {};
+    for (const Lamp& lamp : lamps) {
+        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
+        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const double near = std::max(0.0, 1.0 - d2 / 4.0);
+        const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
+        for (int k = 0; k < 3; ++k)
+            added[k] += lamp_means[lamp.color][k] * near * near * diffuse;
+    }
+    std::array<int, 4> out{0, 0, 0, 255};
+    for (int k = 0; k < 3; ++k) {
+        if (floats) {
+            const double m = prelit_level / 255.0, a = std::min(1.0, added[k] / 255.0);
+            const double v = std::min(1.0, baked ? m * (1.0 + a) : m + a);
+            out[static_cast<size_t>(k)] = static_cast<int>(std::lround(v * 255.0));
+            continue;
+        }
+        const int s = static_cast<int>(std::min(255.0, added[k]));
+        out[static_cast<size_t>(k)] =
+            std::min(255, baked ? (prelit_level * (256 + s + (s >> 7))) >> 8 : prelit_level + s);
+    }
+    return out;
+}
+
+TEST_CASE("material lowering: a prelit surface under a map's glow and an effect's") {
+    // The facing quad prelit, by made normals, one lamp over its center. A static lamp of the world's, which its maker
+    // may have baked into the quad's colors, scales them; an effect's adds to them in full. In GX's steps and in
+    // floats, each pixel within 1 of the numbers worked by hand.
+    const std::vector<std::vector<Lamp>> frames = {{{{0.0f, 0.0f, -3.0f}, 0}}};
+    const uint32_t lighting = SL_LIGHTING_PER_PIXEL | SL_LIGHTING_MADE_NORMALS | SL_LIGHTING_ADDED;
+    for (const bool floats : {false, true})
+        for (const bool baked : {true, false}) {
+            const LampOptions options{true, baked ? SL_DRAW_CLASS_WORLD : SL_DRAW_CLASS_EFFECT};
+            const LampFrames drawn = draw_lamps(facing_quad, lighting, floats, false, frames, options);
+            REQUIRE_EQ(drawn.pixels.size(), size_t{1});
+            CHECK_EQ(drawn.stats.lights_added, uint64_t{2});
+            uint32_t off = 0, brighter = 0;
+            int worst = 0;
+            for (uint32_t py = 0; py < lamp_target; ++py)
+                for (uint32_t px = 0; px < lamp_target; ++px) {
+                    const uint8_t* got = &drawn.pixels[0][(size_t{py} * lamp_target + px) * 4];
+                    const std::array<int, 4> want = prelit_by_hand(px, py, frames[0], baked, floats);
+                    int differ = 0;
+                    for (size_t k = 0; k < 4; ++k)
+                        differ = std::max(differ, std::abs(int{got[k]} - want[k]));
+                    brighter += want[0] > prelit_level + 1 ? 1u : 0u;
+                    if (differ > 1 && off++ < 4)
+                        std::printf("  %s, %s, pixel (%u, %u): %u %u %u %u, by hand %d %d %d %d\n",
+                                    floats ? "floats" : "GX's steps", baked ? "baked" : "an effect's", px, py, got[0],
+                                    got[1], got[2], got[3], want[0], want[1], want[2], want[3]);
+                    worst = std::max(worst, differ);
+                }
+            const uint8_t* center = &drawn.pixels[0][(size_t{31} * lamp_target + 31) * 4];
+            std::printf(
+                "  %s, %s: %u pixels brighter by hand, the worst %d from the numbers; under the lamp %u %u %u\n",
+                floats ? "floats" : "GX's steps", baked ? "baked" : "an effect's", brighter, worst, center[0],
+                center[1], center[2]);
+            CHECK_EQ(off, 0u);
+            CHECK(brighter > 0);
+        }
 }
 
 TEST_CASE("material lowering: clustering the added lights changes no pixel") {

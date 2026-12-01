@@ -987,11 +987,14 @@ class ChannelLighting {
     // Part p (0 color, 1 alpha) of channel j's sum of lights, 0 to 255 a light, from the register or vertex color.
     F4 sum(uint32_t j, uint32_t part, const F4& vtx);
 
-    // Added light ch's scale of an unlit channel's material, 0 to 255: 256ths, 255 reading as 256, up to twice.
+    // The baked added lights' scale of an unlit channel's material in part k, 0 to 255: 256ths, 255 reading as 256,
+    // up to twice.
     Value unlit_scale(uint32_t k) {
-        const Value s = g_.to(g_.clamp(added_[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
+        const Value s = g_.to(g_.clamp(baked_added(k), g_.cf(0.0f), g_.cf(255.0f)), u32);
         return g_.add(g_.cu(256), g_.add(s, g_.shr(s, g_.cu(7))));
     }
+    // The baked added lights in part k, 0 to 255 a light: the others' share taken from the sum.
+    Value baked_added(uint32_t k) { return g_.max(g_.sub(added_[k], unbaked_[k]), g_.cf(0.0f)); }
     bool scales_unlit(uint32_t c, uint32_t part) const {
         return added_on_ && scale_unlit_ && part == 0 && (c & 1) == 0;
     }
@@ -1000,7 +1003,8 @@ class ChannelLighting {
     const Specialization& special_;
     Value light4_{};
     std::array<Value, 4> channel_words_{}, light_colors_{};
-    F3 added_{}; // the added lights' color at the point, 0 to 255 a light
+    F3 added_{};   // the added lights' color at the point, 0 to 255 a light
+    F3 unbaked_{}; // the share of it of lights not baked (lights.hpp, PlacedLight::baked)
     Value visibility_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
 };
@@ -1041,6 +1045,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value none = g_.zero(of(f32, 3));
     const Value i = g_.loop_begin(count);
     const Value sum = g_.loop_carry(none);
+    const Value unbaked_sum = g_.loop_carry(none);
     const Value k = g_.add(first, i);
     const Value index_word = g_.load(1, g_.add(index_words, g_.shr(k, g_.cu(2))));
     const Value light = g_.band(g_.shr(index_word, g_.mul(g_.band(k, g_.cu(3)), g_.cu(8))), g_.cu(255));
@@ -1054,10 +1059,13 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value diffuse = g_.sel(g_.gt(d2, zero), g_.max(zero, g_.mul(dot3(d, eye_normal), g_.rsqrt(d2))), one);
     const Value scale = g_.mul(g_.mul(near, near), diffuse);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
-    g_.loop_next(sum, g_.add(sum, g_.mul(rgb, scale)));
+    const Value given = g_.mul(rgb, scale);
+    g_.loop_next(sum, g_.add(sum, given));
+    g_.loop_next(unbaked_sum, g_.add(unbaked_sum, g_.mul(given, g_.sub(one, g_.extract(color, 3)))));
     g_.loop_end();
     for (uint32_t c = 0; c < 3; ++c) {
         added_[c] = g_.extract(sum, c);
+        unbaked_[c] = g_.extract(unbaked_sum, c);
     }
     added_on_ = true;
     scale_unlit_ = scale_unlit;
@@ -1154,11 +1162,13 @@ F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
         const F4 material = (c & 2) != 0 ? vtx : unpack(light_colors_[2 + j]);
         const F4 l = sum(j, part, vtx);
         // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256; a channel that
-        // lights nothing, by one plus the added lights, to at most 255.
+        // lights nothing, by one plus the baked added lights, plus the others, to at most 255: its colors hold the
+        // light its maker baked, which a map's own glows were part of, and an effect's or a moving light adds in full.
         for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
             if (scales_unlit(c, part)) {
                 const Value lit = g_.shr(g_.mul(g_.to(material[k], u32), unlit_scale(k)), g_.cu(8));
-                result[k] = g_.to(g_.min(lit, g_.cu(255)), f32);
+                const Value unbaked = g_.to(g_.clamp(unbaked_[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
+                result[k] = g_.to(g_.min(g_.add(lit, unbaked), g_.cu(255)), f32);
                 continue;
             }
             const Value li = g_.to(g_.clamp(l[k], g_.cf(0.0f), g_.cf(255.0f)), u32);
@@ -1183,8 +1193,9 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
         for (uint32_t k = part == 0 ? 0u : 3u; k < (part == 0 ? 3u : 4u); ++k) {
             const Value material = (c & 2) != 0 ? vtx[k] : g_.mul(reg[k], to_unit);
             if (scales_unlit(c, part)) {
-                const Value added = g_.clamp(g_.mul(added_[k], to_unit), g_.cf(0.0f), g_.cf(1.0f));
-                result[k] = g_.min(g_.mul(material, g_.add(g_.cf(1.0f), added)), g_.cf(1.0f));
+                const Value added = g_.clamp(g_.mul(baked_added(k), to_unit), g_.cf(0.0f), g_.cf(1.0f));
+                const Value unbaked = g_.clamp(g_.mul(unbaked_[k], to_unit), g_.cf(0.0f), g_.cf(1.0f));
+                result[k] = g_.min(g_.add(g_.mul(material, g_.add(g_.cf(1.0f), added)), unbaked), g_.cf(1.0f));
                 continue;
             }
             result[k] = g_.mul(material, g_.clamp(g_.mul(l[k], to_unit), g_.cf(0.0f), g_.cf(1.0f)));

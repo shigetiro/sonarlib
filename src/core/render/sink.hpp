@@ -71,6 +71,11 @@ struct MeshShape {
     uint8_t ok;      // 0: no position could be read
     float center[3]; // the box's center, in the mesh's units
     float largest;   // its largest side
+    float quad;      // a particle set's largest quad side, in the view's units, which no transform scales; else 0
+    // The mean of its color 0 over the same elements, 0 to 1: red, green and blue weighted by alpha, then the alpha;
+    // colored 0 when it has no color 0 that can be read, and the mean is white.
+    float color[4];
+    uint8_t colored;
 };
 
 struct Mesh {

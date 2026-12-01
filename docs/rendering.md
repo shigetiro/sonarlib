@@ -386,7 +386,8 @@ distinct description. The texture detail settings act on these samplers
 - **Depth.** `depth_compare` (less or equal by default), the `SL_MATERIAL_NO_DEPTH_TEST` and `NO_DEPTH_WRITE` flags,
   and `depth_offset`, added to clip z times w.
 - **Color writes.** `SL_MATERIAL_NO_COLOR_WRITE` and `NO_ALPHA_WRITE`.
-- **Alpha cutoff.** Fragments below it are discarded; on a multisampled target the edge it cuts is smoothed.
+- **Alpha cutoff.** Fragments below it are discarded; on a multisampled target the edge it cuts is smoothed, for a
+  classic material while `sonar.video.smooth_cutouts` is on.
 - **The combiner.** NULL for the fixed function described at [Draws](#draws), or a classic material's combiner.
 
 A kit whose middleware builds materials while it runs uses an `sl_material_cache`: `sl_material_cache_get` makes one
@@ -465,6 +466,21 @@ lookups read a Catmull-Rom cubic of the 4 by 4 texels around each coordinate, si
 centers clamped to the texture, weighted and clamped as a texel is; in GX's steps the sum is rounded to 8 bits as a
 texel is. The sink asks for them only while specialized shaders are on and no pack's replacement stands in for the
 draw's first texture. Off, no key, pipeline or module changes.
+
+`sonar.video.smooth_cutouts`, on by default, smooths a cutout's edge on a multisampled target. A cutout is an opaque
+material whose alpha test or alpha cutoff keeps what is over a threshold: one `GREATER` or `GEQUAL` comparison, or two
+that `AND` or `OR` to one, tested before its depth (no early depth). A threshold is half a step over a `GREATER`'s
+reference and half a step under a `GEQUAL`'s, as GX's 8-bit test passes them. While the target has 2 or more samples
+a pixel and specialized shaders are on, such a draw takes native shaders of its own whose fragment program, in place
+of the discard, takes the share of the pixel inside the edge, `(alpha - threshold) / slope + 0.5` clamped to 0 to 1,
+the slope being the length of the alpha's change across one pixel; rounds it to a count of the target's samples; and
+writes that many, through its sample mask, discarding at none. The samples written turn with the pixel, as an alpha
+cutoff's do. The resolve then smooths the edge as it does a triangle's. Where the alpha has no slope the test decides
+as before; of a test and a cutoff the lesser share counts. The share is an estimate over one pixel: where the slope
+changes within it, as at the end of a ramp or beside a texel read by the nearest, a pixel the test fails may cover up
+to half its samples and one it passes as few as half. The count of samples is part of the shaders, so a change of
+`sonar.video.msaa` makes those pipelines again. Blended draws, early depth, particles and shadow casters keep their
+test. Off, or at one sample a pixel, no key, pipeline or module changes.
 
 The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slpc` in the user cache folder
 (`sl_render_desc.pipeline_cache`), and makes the listed ones again at the next start, the native ones in the
@@ -831,8 +847,8 @@ texels for the first frames after it is made.
 
 All three run through SDL_GPU. The native shaders are SPIR-V that the library writes itself, and it has no writer for
 DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back to the general shader
-([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders`, `exact_materials` and
-`smooth_text` change nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
+([How the GPU sink draws it](#how-the-gpu-sink-draws-it)), and `specialized_shaders`, `exact_materials`,
+`smooth_text` and `smooth_cutouts` change nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
 driver but tested only on Vulkan. [Building and packaging](building.md) describes the shader build.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests; it is outside the

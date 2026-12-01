@@ -2487,6 +2487,230 @@ TEST_CASE("material lowering: smoothed text by numbers") {
     }
 }
 
+// ---- Smoothed cutouts -----------------------------------------------------------------------------------------------
+
+// The page a cutout is read from, 8 by 8 texels of white, clear in its left four columns and solid in its right four,
+// read linearly over a 64 by 64 target, so that the alpha climbs from 0 to 255 over 8 pixels; the quad's coordinates
+// lean a quarter of a pixel a row, so the climb meets each row's pixels a quarter of a pixel further on.
+constexpr uint32_t cutout_page = 8, cutout_target = 64;
+// The cutout's alpha test: GREATER than this.
+constexpr uint8_t cutout_reference = 131;
+
+enum class Cutout { opaque, blended, early_depth };
+
+struct CutoutPicture {
+    std::vector<uint8_t> pixels; // the target's RGBA8 rows
+    uint32_t samples = 0;        // a pixel's samples, as the device gave them
+};
+
+// The page drawn over a target of `samples` a pixel by a combiner that passes its texel through and tests its alpha,
+// in GX's steps or in floats, with smoothed cutouts on or off.
+CutoutPicture draw_cutout(bool floats, uint32_t samples, bool smooth, Cutout kind) {
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = cutout_target;
+    desc.height = cutout_target;
+    desc.samples = samples;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_exact_materials(floats ? 0 : 1), SL_OK);
+    REQUIRE_EQ(sl_render_set_smooth_cutouts(smooth ? 1 : 0), SL_OK);
+
+    struct PageVertex {
+        float position[3];
+        float uv[2];
+    };
+    const PageVertex vertices[4] = {
+        {{-1, 1, 0}, {-0.125f, 0}}, {{1, 1, 0}, {0.875f, 0}}, {{1, -1, 0}, {1.125f, 1}}, {{-1, -1, 0}, {0.125f, 1}}};
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = sizeof(PageVertex);
+    md.attributes = attributes;
+    md.attribute_count = 2;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = vertices;
+    md.indices = indices;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+    std::vector<uint8_t> texels(size_t{cutout_page} * cutout_page * 4, 255);
+    for (uint32_t y = 0; y < cutout_page; ++y)
+        for (uint32_t x = 0; x < cutout_page / 2; ++x)
+            texels[(size_t{y} * cutout_page + x) * 4 + 3] = 0;
+    sl_texture_desc td{};
+    td.width = cutout_page;
+    td.height = cutout_page;
+    td.format = SL_TEXTURE_RGBA8;
+    td.data = texels.data();
+    const sl_texture page = sl_texture_create(&td);
+    REQUIRE(page.id != 0);
+
+    // The stage's texel through, color and alpha, and the alpha test over it.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.texture = 0;
+    stage.texcoord = 0;
+    stage.channel = SL_COLOR_ZERO;
+    combiner.alpha_test = 1;
+    combiner.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+    combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
+    combiner.alpha_ref[0] = cutout_reference;
+    combiner.alpha_op = SL_AOP_AND;
+    combiner.early_depth = kind == Cutout::early_depth ? 1 : 0;
+    sl_material_desc material_desc{};
+    material_desc.blend = kind == Cutout::blended ? SL_BLEND_ALPHA : SL_BLEND_OPAQUE;
+    material_desc.cull = SL_CULL_NONE;
+    material_desc.combiner = &combiner;
+    const sl_material material = sl_material_create(&material_desc);
+    REQUIRE(material.id != 0);
+    sl_combiner_params params{};
+
+    sl_view_desc vd{};
+    vd.camera.view = sl_mat34_identity();
+    vd.camera.projection = sl_mat44_identity();
+    vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    vd.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+    vd.clear_depth = 1.0f;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        const sl_view view = sl_frame_view(frame, &vd);
+        REQUIRE(view.id != 0);
+        const sl_mat34 still = sl_mat34_identity();
+        const sl_xform xf = sl_xform_set(frame, 1, &still, 0);
+        REQUIRE(xf.id != 0);
+        sl_texture_binding binding{};
+        binding.texture = page;
+        binding.sampler.wrap_u = SL_WRAP_CLAMP;
+        binding.sampler.wrap_v = SL_WRAP_CLAMP;
+        sl_draw_desc d{};
+        d.mesh = mesh;
+        d.material = material;
+        d.xforms = &xf;
+        d.xform_count = 1;
+        d.color = {1, 1, 1, 1};
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.textures = &binding;
+        d.texture_count = 1;
+        d.combiner_params = &params;
+        REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    }
+    CutoutPicture out;
+    REQUIRE_EQ(sl_render_get_samples(&out.samples), SL_OK);
+    out.pixels.resize(size_t{cutout_target} * cutout_target * 4);
+    REQUIRE_EQ(sl_render_read_pixels(out.pixels.data(), out.pixels.size(), 0), SL_OK);
+    return out;
+}
+
+TEST_CASE("material lowering: smoothed cutouts by numbers") {
+    // The alpha at a pixel's center, 0 to 255, the slope it climbs at across one pixel, and the test's threshold.
+    const auto alpha_at = [](uint32_t px, uint32_t py) {
+        const double along = px + 0.5 + 0.25 * (py + 0.5 - 32.0);
+        return 255.0 * std::clamp((along - 28.0) / 8.0, 0.0, 1.0);
+    };
+    const double slope = 255.0 / 8.0 * std::sqrt(1.0 + 0.25 * 0.25), threshold = cutout_reference + 0.5;
+    // The fewest and the most of n samples a pixel of alpha a may cover: the share of the pixel inside the edge, half
+    // and how far the alpha is over the threshold along its slope, rounded to the nearest count, with the alpha taken
+    // within a step and a half, as the sampler's and the combiner's steps leave it, and the slope within a twentieth.
+    const auto counts = [&](double a, uint32_t n) {
+        double low = 1.0, high = 0.0;
+        for (const double da : {-1.5, 1.5})
+            for (const double ds : {0.95, 1.05}) {
+                const double share = std::clamp((a + da - threshold) / (slope * ds) + 0.5, 0.0, 1.0);
+                low = std::min(low, share);
+                high = std::max(high, share);
+            }
+        return std::pair{static_cast<uint32_t>(low * n + 0.5), static_cast<uint32_t>(high * n + 0.5)};
+    };
+    const auto pixel = [](const CutoutPicture& p, uint32_t px, uint32_t py) {
+        return &p.pixels[(size_t{py} * cutout_target + px) * 4];
+    };
+    for (const bool floats : {false, true}) {
+        const char* const math = floats ? "floats" : "GX's steps";
+        for (const uint32_t n : {4u, 2u, 8u}) {
+            const CutoutPicture smoothed = draw_cutout(floats, n, true, Cutout::opaque);
+            if (smoothed.samples != n) {
+                std::printf("  %s: the device gives %u samples a pixel for %u: skipped\n", math, smoothed.samples, n);
+                continue;
+            }
+            const CutoutPicture plain = draw_cutout(floats, n, false, Cutout::opaque);
+            REQUIRE_EQ(plain.samples, n);
+            // Smoothed, each pixel is white over the share of its samples the edge covers, and the clear's black
+            // over the rest. Unsmoothed, each is whole, as its alpha passes the test.
+            uint32_t off = 0, hard = 0, one_count = 0;
+            std::array<uint32_t, 9> covered{};
+            for (uint32_t py = 0; py < cutout_target; ++py)
+                for (uint32_t px = 0; px < cutout_target; ++px) {
+                    const double a = alpha_at(px, py);
+                    const auto [fewest, most] = counts(a, n);
+                    one_count += fewest == most;
+                    const uint8_t* const got = pixel(smoothed, px, py);
+                    bool fits = false;
+                    for (uint32_t count = fewest; count <= most && !fits; ++count) {
+                        const int want = static_cast<int>(std::lround(255.0 * count / n));
+                        fits = std::abs(int{got[0]} - want) <= 1 && std::abs(int{got[1]} - want) <= 1 &&
+                               std::abs(int{got[2]} - want) <= 1;
+                        covered[count] += fits;
+                    }
+                    if (!fits && off++ < 4)
+                        std::printf("  %s, %u samples, pixel (%u, %u) of alpha %.2f: %u %u %u, for %u to %u samples\n",
+                                    math, n, px, py, a, got[0], got[1], got[2], fewest, most);
+                    const uint8_t* const was = pixel(plain, px, py);
+                    const uint8_t whole = a > threshold ? 255 : 0;
+                    const bool decided =
+                        std::abs(a - threshold) <= 2.0 ? was[0] == 0 || was[0] == 255 : was[0] == whole;
+                    if (!(decided && was[1] == was[0] && was[2] == was[0]) && hard++ < 4)
+                        std::printf("  %s, %u samples, unsmoothed pixel (%u, %u) of alpha %.2f: %u %u %u\n", math, n,
+                                    px, py, a, was[0], was[1], was[2]);
+                }
+            uint32_t partial = 0;
+            for (uint32_t count = 1; count < n; ++count)
+                partial += covered[count];
+            std::printf("  %s, %u samples: %u pixels partly covered, %u of %u with one count to fit\n", math, n,
+                        partial, one_count, cutout_target * cutout_target);
+            CHECK_EQ(off, 0u);
+            CHECK_EQ(hard, 0u);
+            // One pixel of three rows in four is partly covered: 48, at a quarter, a half and three quarters of 4.
+            CHECK(partial >= (n == 2 ? 12u : 40u));
+            if (n == 4) {
+                CHECK(covered[1] >= 12);
+                CHECK(covered[2] >= 12);
+                CHECK(covered[3] >= 12);
+            }
+        }
+        // At one sample a pixel the setting changes nothing; nor does it for a blended draw or one of early depth.
+        CHECK(draw_cutout(floats, 1, true, Cutout::opaque).pixels ==
+              draw_cutout(floats, 1, false, Cutout::opaque).pixels);
+        for (const Cutout kind : {Cutout::blended, Cutout::early_depth})
+            CHECK(draw_cutout(floats, 4, true, kind).pixels == draw_cutout(floats, 4, false, kind).pixels);
+    }
+}
+
 TEST_CASE("material lowering: random combiners of every feature") { compare("random", cells(256, 0x16C09)); }
 
 // ---- In floats ------------------------------------------------------------------------------------------------------

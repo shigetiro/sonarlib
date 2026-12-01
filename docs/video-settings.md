@@ -48,7 +48,7 @@ are marked unavailable (`sl_settings_set_available`). The overlay shows them dis
 
 | Settings | Unavailable when |
 |---|---|
-| `specialized_shaders`, `exact_materials`, `smooth_text`, `pixel_lighting`, `made_normals`, `added_lights` | The backend or device cannot run native shaders (SPIR-V). |
+| `specialized_shaders`, `exact_materials`, `smooth_text`, `smooth_cutouts`, `pixel_lighting`, `made_normals`, `added_lights` | The backend or device cannot run native shaders (SPIR-V). |
 | `shadows` | The device has no native shaders or cannot draw shadow maps. |
 | `msaa` | The device draws one sample a pixel. |
 | `antialiasing`, `upscale`, `sharpen`, `sharpness` | The backend cannot run the post chain. |
@@ -140,6 +140,7 @@ the overlay shows no cost for it.
 | Key | Label | Values | Default | Cost |
 |---|---|---|---|---|
 | `sonar.video.msaa` | Multisampling | `off`, `2x`, `4x`, `8x` | `off` | heavy |
+| `sonar.video.smooth_cutouts` | Smooth cutouts | on, off | on | light |
 | `sonar.video.antialiasing` | Anti-aliasing | `off`, `smaa`, `smaa_ultra` | `off` | heavy |
 | `sonar.video.upscale` | Scaling filter | `bilinear`, `point`, `sharp_bilinear`, `area`, `bicubic`, `fsr1` | `bilinear` | moderate |
 | `sonar.video.sharpen` | Sharpening | `off`, `rcas` | `off` | moderate |
@@ -147,6 +148,14 @@ the overlay shows no cost for it.
 
 - `sonar.video.msaa` draws the main target with that many samples a pixel, which smooths the edges of shapes as they
   are drawn. Every choice but off is heavy.
+- `sonar.video.smooth_cutouts` smooths the edges a texture cuts inside a shape, as of leaves, fences and grates, which
+  multisampling alone leaves a pixel hard: the game keeps or drops each pixel of such a draw whole, by its alpha. On,
+  a pixel on the cut's edge is written to the share of its samples that the edge covers. It acts only while
+  multisampling is on, and on opaque materials whose alpha test keeps what is over a threshold, drawn by the native
+  shaders; blended draws, draws with early depth, particles and shadow casters are tested as before. Off, or with
+  multisampling off, no shader and no pipeline changes. It is light: two derivatives and a few instructions on those
+  draws. The edge is an estimate from the alpha's slope at the pixel, so where the slope changes within a pixel, as
+  beside a texel read by the nearest, the band is a little wider or narrower than the true edge.
 - `sonar.video.antialiasing` smooths edges after the frame is drawn, at the target's own resolution: SMAA 1x at its
   high preset, or at its ultra preset, which finds edges of half the contrast. Both are heavy.
 - `sonar.video.upscale` is the filter that scales the frame to the window (`sl_upscale`). Bilinear, point and sharp

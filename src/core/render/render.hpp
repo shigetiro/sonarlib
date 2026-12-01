@@ -216,6 +216,7 @@ class Renderer {
     sl_result set_specialized_shaders(bool on) { return sink_->set_specialized_shaders(on); }
     sl_result set_exact_materials(bool on) { return sink_->set_exact_materials(on); }
     sl_result set_smooth_text(bool on) { return sink_->set_smooth_text(on); }
+    sl_result set_smooth_cutouts(bool on) { return sink_->set_smooth_cutouts(on); }
     sl_result set_lighting(uint32_t flags) {
         return (flags & ~lighting_flags) != 0 ? SL_ERROR_INVALID_ARGUMENT : sink_->set_lighting(flags);
     }

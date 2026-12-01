@@ -241,8 +241,9 @@ typedef struct sl_material_desc {
     sl_blend blend;                                      /**< how the fragment's color meets the target's */
     sl_cull cull;                                        /**< which faces are left undrawn */
     uint32_t flags;                                      /**< SL_MATERIAL_*; others are ignored */
-    /** Fragments below this alpha are discarded, and on a multisampled target the edge it cuts is smoothed; 0: none. A
-        combiner's alpha test is not smoothed. */
+    /** Fragments below this alpha are discarded; 0: none. On a multisampled target the edge it cuts is smoothed:
+        without a combiner always; with one, as its alpha test's edge is, while cutouts are smoothed
+        (sonar.video.smooth_cutouts, window.h). */
     float alpha_cutoff;
     const char* debug_name;           /**< a name for debugging, copied: its first 31 bytes at most; NULL: none */
     const sl_combiner_desc* combiner; /**< copied; NULL: the fixed function */

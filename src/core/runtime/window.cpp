@@ -127,6 +127,7 @@ constexpr const char* msaa = "sonar.video.msaa";
 constexpr const char* specialized_shaders = "sonar.video.specialized_shaders";
 constexpr const char* exact_materials = "sonar.video.exact_materials";
 constexpr const char* smooth_text = "sonar.video.smooth_text";
+constexpr const char* smooth_cutouts = "sonar.video.smooth_cutouts";
 constexpr const char* texture_packs = "sonar.video.texture_packs";
 constexpr const char* mipmaps = "sonar.video.mipmaps";
 constexpr const char* anisotropy = "sonar.video.anisotropy";
@@ -488,6 +489,16 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
                           "Computes each material's colors in the GameCube's 8-bit steps, as the original does; off "
                           "computes them in floats, which costs the GPU less and differs by a level or two",
                           false, {.cost = cost_light});
+        if (result != SL_OK)
+            return result;
+    }
+    // The samples multisampling draws anyway, on the edges a material's alpha cuts: nothing without them.
+    if (!sl_settings_find(video_key::smooth_cutouts).id) {
+        const sl_result result =
+            register_bool(video_key::smooth_cutouts, "Smooth cutouts",
+                          "Smooths the edges a texture cuts inside a shape, as of leaves, fences and grates, with "
+                          "multisampling's samples; changes nothing while multisampling is off",
+                          true, {.cost = cost_light});
         if (result != SL_OK)
             return result;
     }
@@ -1489,6 +1500,7 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::specialized_shaders)) ||
              same(setting, sl_settings_find(video_key::exact_materials)) ||
              same(setting, sl_settings_find(video_key::smooth_text)) ||
+             same(setting, sl_settings_find(video_key::smooth_cutouts)) ||
              same(setting, sl_settings_find(video_key::texture_packs)) ||
              same(setting, sl_settings_find(video_key::mipmaps)) ||
              same(setting, sl_settings_find(video_key::anisotropy)) ||
@@ -1650,6 +1662,8 @@ void WindowSystem::apply_video_picture() {
     exact_materials_ = exact.id && sl_settings_get_bool(exact) != 0;
     const sl_setting smooth = sl_settings_find(video_key::smooth_text);
     smooth_text_ = smooth.id && sl_settings_get_bool(smooth) != 0;
+    const sl_setting cutouts = sl_settings_find(video_key::smooth_cutouts);
+    smooth_cutouts_ = !cutouts.id || sl_settings_get_bool(cutouts) != 0;
     const sl_setting packs = sl_settings_find(video_key::texture_packs);
     texture_packs_ = packs.id && sl_settings_get_bool(packs) != 0;
     const sl_setting mipmaps = sl_settings_find(video_key::mipmaps);
@@ -1747,6 +1761,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.specialized_shaders = specialized_shaders_;
         followed_.exact_materials = exact_materials_;
         followed_.smooth_text = smooth_text_;
+        followed_.smooth_cutouts = smooth_cutouts_;
         followed_.texture_packs = texture_packs_;
         followed_.mipmaps = mipmaps_;
         followed_.anisotropy = anisotropy_;

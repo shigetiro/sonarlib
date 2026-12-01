@@ -1989,6 +1989,111 @@ TEST_CASE("gpu window: smoothed text follows the setting, for text draws alone")
     CHECK(Pixels(window, width, height) == plain);
 }
 
+TEST_CASE("gpu window: smoothed cutouts follow the setting, on a multisampled target alone") {
+    constexpr uint32_t width = 96, height = 72;
+    Library lib;
+    Library::start_render();
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting setting = sl_settings_find("sonar.video.smooth_cutouts");
+    REQUIRE(setting.id != 0);
+    CHECK_EQ(sl_settings_get_bool(setting), 1);
+
+    // One stage of konst white over the left half, opaque, kept where its alpha is over 127: a cutout whose alpha is
+    // the same everywhere, so its test decides each pixel whole and every picture here is the same.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    combiner.stages[0].konst_color = SL_KCSEL_1;
+    combiner.stages[0].konst_alpha = SL_KCSEL_1;
+    combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    combiner.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    combiner.alpha_test = 1;
+    combiner.alpha_comp[0] = SL_ALPHA_COMPARE_GREATER;
+    combiner.alpha_comp[1] = SL_ALPHA_COMPARE_ALWAYS;
+    combiner.alpha_ref[0] = 127;
+    combiner.alpha_op = SL_AOP_AND;
+    sl_material_desc material{};
+    material.combiner = &combiner;
+    const sl_material cutout = sl_material_create(&material);
+    REQUIRE(cutout.id != 0);
+    const sl_mesh left = quad(-1.0f, -1.0f, 0.0f, 1.0f);
+    const sl_view_desc main = view({0.05f, 0.1f, 0.3f, 1.0f});
+    // A port's loop, once.
+    const auto pass = [&] {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_draw_desc d{};
+        d.mesh = left;
+        d.material = cutout;
+        d.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        REQUIRE_EQ(sl_frame_draw(frame, sl_frame_view(frame, &main), &d), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    };
+    const auto made = [] {
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        return stats.pipelines_specialized;
+    };
+    const auto samples = [] {
+        uint32_t got = 0;
+        REQUIRE_EQ(sl_render_get_samples(&got), SL_OK);
+        return got;
+    };
+
+    // At one sample a pixel the setting asks for nothing: on or off, the draw has the one pipeline.
+    pass();
+    pass();
+    CHECK_EQ(samples(), 1u);
+    const Pixels plain(window, width, height);
+    CHECK_PIXEL(plain, 20, 36, 255, 255, 255, 255);
+    CHECK_EQ(made(), 1u);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    pass();
+    CHECK_EQ(made(), 1u);
+    CHECK(Pixels(window, width, height) == plain);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 1), SL_OK);
+    pass();
+    CHECK_EQ(made(), 1u);
+    CHECK(Pixels(window, width, height) == plain);
+    // While it follows the window the sink refuses the call.
+    CHECK_EQ(sl_render_set_smooth_cutouts(0), SL_ERROR_BUSY);
+    CHECK_EQ(sl_render_set_smooth_cutouts(1), SL_ERROR_BUSY);
+
+    // Multisampled, the cutout asks for a pipeline of its own, which covers samples; off, for the first again, made
+    // once already; and on again for its own.
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "4x"), SL_OK);
+    pass();
+    pass();
+    if (samples() == 1) {
+        std::printf("  the device gives one sample a pixel: the multisampled half is skipped\n");
+        return;
+    }
+    CHECK_EQ(made(), 2u);
+    const Pixels sampled(window, width, height);
+    CHECK_PIXEL(sampled, 20, 36, 255, 255, 255, 255);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 0), SL_OK);
+    pass();
+    pass();
+    CHECK_EQ(made(), 2u);
+    CHECK(Pixels(window, width, height) == sampled);
+    REQUIRE_EQ(sl_settings_set_bool(setting, 1), SL_OK);
+    pass();
+    pass();
+    CHECK_EQ(made(), 2u);
+    CHECK(Pixels(window, width, height) == sampled);
+}
+
 TEST_CASE("gpu window: supersampling multiplies the window's scale and averages down") {
     Library lib;
     Library::start_render_at(160, 120);

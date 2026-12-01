@@ -7089,13 +7089,13 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("gpu render: a list of key version 11 is not read, and the run writes version 12") {
+TEST_CASE("gpu render: a list of key version 12 is not read, and the run writes version 13") {
     const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_version";
     const std::string path = (dir / "pipelines.slpc").string();
     const Listed a = list_scene(path);
     ListFile list(path);
-    REQUIRE_EQ(list.key_version, 12u);
-    list.key_version = 11;
+    REQUIRE_EQ(list.key_version, 13u);
+    list.key_version = 12;
     list.write(path);
     {
         // Nothing is read: the frame's pipelines are made at its submit, and draw A's picture.
@@ -7114,9 +7114,9 @@ TEST_CASE("gpu render: a list of key version 11 is not read, and the run writes 
         CHECK_EQ(drawn.listed, 0u);
         CHECK_EQ(drawn.drawn, listed_draws);
     }
-    // Its shutdown wrote version 12 with every key.
+    // Its shutdown wrote version 13 with every key.
     const ListFile rewritten(path);
-    CHECK_EQ(rewritten.key_version, 12u);
+    CHECK_EQ(rewritten.key_version, 13u);
     CHECK_EQ(rewritten.count(1), a.stats.pipelines + a.stats.made);
     std::filesystem::remove_all(dir);
 }
@@ -7152,7 +7152,7 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     const Listed a = list_scene(path);
     const ListFile list(path);
     REQUIRE_EQ(list.format, 2u);
-    REQUIRE_EQ(list.key_version, 12u);
+    REQUIRE_EQ(list.key_version, 13u);
     REQUIRE_EQ(list.sizes.size(), size_t{2});
     REQUIRE_EQ(list.sizes[0], 364u);
     REQUIRE_EQ(list.sizes[1], 64u);
@@ -7244,6 +7244,31 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
                  ++n;
              REQUIRE(n < l.count(1));
              l.set_shadows(n, 1);
+             return Refused{1, 0};
+         }},
+        {"the coverage bit on a key without a combiner",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 0, false), 4);
+             return Refused{0, 1};
+         }},
+        {"the coverage bit on a key that names no specialization",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 1, false), 4);
+             return Refused{0, 1};
+         }},
+        {"the coverage bit for a specialization whose alpha has no edge to smooth",
+         [](ListFile& l) {
+             const auto g = static_cast<uint16_t>(l.generating() + 1);
+             uint32_t n = 0;
+             while (n < l.count(1) && (l.record(1, n)[7] != 1 || l.named(n) != g))
+                 ++n;
+             REQUIRE(n < l.count(1));
+             l.set_shadows(n, 4);
+             return Refused{1, 0};
+         }},
+        {"bit 3 of the shadows byte",
+         [&](ListFile& l) {
+             l.set_shadows(key_of(l, 1, true), 8);
              return Refused{1, 0};
          }},
         {"a depth-writing shader for a specialization with no depth texture",

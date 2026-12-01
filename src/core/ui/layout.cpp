@@ -12,8 +12,8 @@ namespace {
 // ---- Picture ----
 constexpr const char* quality[] = {"sonar.video.preset", "sonar.video.render_scale", "sonar.video.dynamic_resolution",
                                    "sonar.video.supersampling"};
-constexpr const char* edges[] = {"sonar.video.antialiasing", "sonar.video.msaa", "sonar.video.upscale",
-                                 "sonar.video.sharpen", "sonar.video.sharpness"};
+constexpr const char* edges[] = {"sonar.video.antialiasing", "sonar.video.msaa",    "sonar.video.smooth_cutouts",
+                                 "sonar.video.upscale",      "sonar.video.sharpen", "sonar.video.sharpness"};
 constexpr const char* textures[] = {"sonar.video.texture_packs", "sonar.video.mipmaps", "sonar.video.anisotropy",
                                     "sonar.video.lod_bias", "sonar.video.smooth_text"};
 constexpr const char* light[] = {"sonar.video.bloom",          "sonar.video.ambient_occlusion",

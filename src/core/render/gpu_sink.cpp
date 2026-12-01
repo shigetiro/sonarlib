@@ -121,6 +121,9 @@ constexpr uint8_t combiner_smooth_text = 0x08;
 constexpr uint8_t combiner_edges = 0x04;
 constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit |
                                           combiner_added_lights | combiner_smooth_text | combiner_edges;
+// PipelineKey::shadows' parts: a shadow receiver's level, and a smoothed cutout's coverage.
+constexpr uint8_t key_shadow_levels = 0x03;
+constexpr uint8_t key_coverage = 0x04;
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -163,8 +166,10 @@ struct PipelineKey {
     // The joints' offset, for a triangle mesh with joints, whose shader reads x of them at vertex location 15, or
     // all four with weights.
     uint16_t joints_offset = no_joints;
-    // A shadow receiver's level, 1 to 3, whose fragment program reads the shadow maps: a specialized key lit at each
-    // pixel, of the main target; 0: none.
+    // A specialized key's of the main target, 0 on any other. In key_shadow_levels, a shadow receiver's level, 1 to
+    // 3, whose fragment program reads the shadow maps, lit at each pixel. key_coverage: an opaque cutout's while
+    // cutouts are smoothed and the target is multisampled, whose fragment program writes the samples its alpha
+    // test's edge covers (ShaderVariant::coverage).
     uint8_t shadows = 0;
     // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
     // (MeshMirror::weights) and blends its joints by them. 2: a triangle mesh with terms (sl_mesh_desc::terms) and no
@@ -205,7 +210,7 @@ constexpr uint32_t key_record_size = 62;
 constexpr uint32_t special_counts = special_constants + 3; // where the generators' words start
 constexpr uint32_t specialization_words = special_counts + SL_COMBINER_MAX_TEXGENS + SL_COMBINER_LIGHTING_CHANNELS;
 constexpr PipelineListHeader list_header{
-    12, 2, {{4 * specialization_words, gpu_max_specializations}, {key_record_size + 2, gpu_max_pipelines}, {}, {}}};
+    13, 2, {{4 * specialization_words, gpu_max_specializations}, {key_record_size + 2, gpu_max_pipelines}, {}, {}}};
 static_assert(sizeof(Specialization) == 4 * specialization_words);
 
 void encode_specialization(const Specialization& special, uint8_t* out) {
@@ -368,8 +373,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
     extras = extras && key.weights <= key_terms && (key.weights != 1 || key.joints_offset != no_joints) &&
              (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
                                            key.vertex_blend == 0 && key.normal_format != made_normal));
-    extras = extras && key.shadows <= 3 &&
-             (key.shadows == 0 || (key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES));
+    // The coverage is an opaque cutout's, whose depth is tested after its alpha.
+    extras = extras && (key.shadows & ~(key_shadow_levels | key_coverage)) == 0 &&
+             (key.shadows == 0 || (key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES)) &&
+             (!(key.shadows & key_coverage) || (key.blend == SL_BLEND_OPAQUE && shader != combiner_early_depth));
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
@@ -628,6 +635,9 @@ struct MaterialMirror {
     bool lit = false;    // a channel's color or alpha sums lights (lights_channels())
     // A combiner's Specialization, as PipelineKey::specialization has it; 0: none, its draws keep the general shader.
     uint16_t specialization = 0;
+    // With a specialization: an opaque cutout, whose alpha test or cutoff is a threshold its alpha crosses
+    // (smooths_cutouts()) and whose depth is tested after it. Its draws take own_coverage.
+    bool cutout = false;
 };
 
 // CombinerUniforms::inputs for a draw: what a mesh layout has, and what a material's generators and channels make
@@ -1813,6 +1823,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         use_smooth_text(on);
         return SL_OK;
     }
+    sl_result set_smooth_cutouts(bool on) override {
+        if (following())
+            return SL_ERROR_BUSY;
+        use_smooth_cutouts(on);
+        return SL_OK;
+    }
     sl_result set_shader_wait(bool on) override {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
@@ -2007,6 +2023,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_shadows_shift = 21, own_shadows = 3u << own_shadows_shift;
     static constexpr uint32_t own_smooth_text = 1u << 23;
     static constexpr uint32_t own_edges = 1u << 24;
+    static constexpr uint32_t own_coverage = 1u << 25;
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
@@ -2016,7 +2033,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // lights a channel it is lit at each pixel as the game's lights are; a prelit one's lighting is as it would be
     // without them. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
     // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs. A draw in an
-    // edges view (edges_view) has own_edges.
+    // edges view (edges_view) has own_edges. An opaque cutout's (MaterialMirror::cutout) has own_coverage while
+    // cutouts are smoothed and the main target is multisampled, but for particles; only a key of the main target
+    // takes it (specialized_key()).
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
                           bool receives = false, uint32_t shadows = 0, bool edges = false) const {
         if (!specialized_ || material.specialization == 0)
@@ -2034,6 +2053,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         own |= shadows << own_shadows_shift;
         if (smooth_text_ && (d.flags & SL_DRAW_TEXT) && !first_texture_replaced(d))
             own |= own_smooth_text;
+        if (smooth_cutouts_ && samples_ > 1 && material.cutout && mesh.layout.primitive != SL_PRIMITIVE_PARTICLES)
+            own |= own_coverage;
         for (uint32_t t = 0; t < d.texture_count; ++t)
             if (std::fabs(texture_bias(d.textures[t].sampler.lod_bias)) > implicit_bias_limit)
                 return own | own_gradients;
@@ -2129,12 +2150,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         key.writes = 0;
         key.depth = 0;
         return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
-                                            own_smooth_text | own_edges));
+                                            own_smooth_text | own_edges | own_coverage));
     }
     // The specialized key a pass's general key and a draw's own pipeline name.
     static PipelineKey specialized_key(PipelineKey key, uint32_t own) {
         key.specialization = static_cast<uint16_t>(own);
         key.shadows = static_cast<uint8_t>((own & own_shadows) >> own_shadows_shift);
+        if ((own & own_coverage) && key.target == 0)
+            key.shadows |= key_coverage;
         if (own & own_gradients)
             key.combiner |= combiner_gradients;
         if (own & own_floats)
@@ -2239,6 +2262,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void use_lighting(uint32_t flags);
     // As use_floats, for smooth_text_.
     void use_smooth_text(bool on);
+    // As use_floats, for smooth_cutouts_.
+    void use_smooth_cutouts(bool on);
     // Turns shadows to a level (sl_shadows), with their maps; off where the device takes no native shader or the
     // maps cannot be made. Main thread.
     void use_shadows(uint32_t level);
@@ -3309,6 +3334,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Whether text draws are smoothed where specialized shaders draw them (own_smooth_text), kept as specialized_ is,
     // from sl_render_set_smooth_text and the window.
     bool smooth_text_ = false;
+    // Whether opaque cutouts' edges are smoothed over a multisampled main target's samples (own_coverage), kept as
+    // specialized_ is, from sl_render_set_smooth_cutouts and the window.
+    bool smooth_cutouts_ = false;
     // The added lights: those the last present placed, or the frame last drawn unpresented, and the buffer their bins
     // go to, which the receivers' fragment programs read at storage slot 1. Main thread. The buffer is made as the
     // lights turn on and kept while they are: a present whose lights cannot be written gives each view the empty
@@ -3962,6 +3990,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.lights = false;
     m.lit = false;
     m.specialization = 0;
+    m.cutout = false;
     if (!material.has_combiner)
         return;
     pack_combiner(material.combiner, m);
@@ -3970,6 +3999,8 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     const Specialization special = specialization_of(m);
     if (!native_hook_.native || native_hook_.native(native_hook_.user, special))
         m.specialization = find_specialization(special);
+    m.cutout = m.specialization != 0 && m.blend == SL_BLEND_OPAQUE && m.combiner_shader != combiner_early_depth &&
+               smooths_cutouts(special);
 }
 
 uint16_t GpuSink::find_specialization(const Specialization& special) {
@@ -4828,7 +4859,10 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.blended = key.vertex_blend != 0;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
-    v.shadows = key.shadows;
+    v.shadows = static_cast<uint8_t>(key.shadows & key_shadow_levels);
+    // A smoothed cutout covers the main target's samples, a count baked as its pipeline's is.
+    v.coverage =
+        (key.shadows & key_coverage) != 0 && main && samples_ > 1 ? static_cast<uint8_t>(samples_) : uint8_t{0};
     v.smooth_text = (key.combiner & combiner_smooth_text) != 0;
     v.edges = (key.combiner & combiner_edges) != 0 && !v.caster;
     return v;
@@ -4956,6 +4990,18 @@ void GpuSink::use_smooth_text(bool on) {
     {
         const std::lock_guard<ChangeLock> lock(change_lock_);
         smooth_text_ = on;
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
+    ++pair_generation_;
+}
+
+void GpuSink::use_smooth_cutouts(bool on) {
+    if (!special_ready_ || on == smooth_cutouts_)
+        return;
+    {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        smooth_cutouts_ = on;
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
@@ -5322,8 +5368,11 @@ void GpuSink::warm_pipelines() {
     };
     // The shadows level a specialization's key may have: a material that lights a channel receives lit at each pixel
     // (own_pipeline()), and one that lights none writes its combiner's value (covers()).
+    // The coverage is a cutout's, whose test has an edge (smooths_cutouts()).
     const auto shadows_fit = [](const PipelineKey& key, const Specialization& special) {
-        if (key.shadows == 0)
+        if ((key.shadows & key_coverage) && !smooths_cutouts(special))
+            return false;
+        if ((key.shadows & key_shadow_levels) == 0)
             return true;
         return lights_channels(special) ? (key.combiner & combiner_pixel_lit) != 0
                                         : ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
@@ -5338,7 +5387,7 @@ void GpuSink::warm_pipelines() {
             continue;
         }
         if (named == 0) {
-            // Only a specialized key has a variant or a shadows level.
+            // Only a specialized key has a variant, a shadows level or the coverage.
             if ((key.combiner & combiner_variant_bits) || key.shadows) {
                 ++bad;
                 continue;
@@ -7592,6 +7641,7 @@ void GpuSink::fit_target() {
         use_specialized(window.specialized_shaders);
         use_floats(!window.exact_materials && !exact_held_);
         use_smooth_text(window.smooth_text);
+        use_smooth_cutouts(window.smooth_cutouts);
         use_lighting(lighting_held_off_ ? 0u : window.lighting);
         use_shadows(lighting_held_off_ ? 0u : static_cast<uint32_t>(window.shadows));
     }

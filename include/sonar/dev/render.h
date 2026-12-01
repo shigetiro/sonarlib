@@ -414,6 +414,22 @@ SL_DEV_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_smooth_text(int on);
 
+/* Whether opaque cutouts are smoothed over a multisampled target's samples, on or off; off at sl_render_init. A cutout
+   is a draw of an opaque material whose alpha test or alpha cutoff keeps what is over a threshold: a test of one
+   GREATER or GEQUAL comparison, or of two that AND or OR to one, with its depth tested after it (no early depth).
+   Multisampling smooths the edges of triangles, and not the edge such a test cuts inside one, which stays a pixel
+   hard. On, with 2 or more samples a pixel (sl_render_set_samples), a cutout that the specialized shaders draw
+   (sl_render_set_specialized_shaders) covers at each pixel the share of the samples that its alpha is over the
+   threshold by, taken across one pixel from the alpha's slope there; each sample covered is written as the fragment
+   is, and the target's resolve smooths the edge as it does a triangle's. Where the alpha has no slope, as inside a
+   texel read by the nearest, the test decides as before. A blended material, one with early depth, particles and a
+   shadow caster keep their test. It costs the GPU two derivatives and a few instructions on those draws. Off, or at
+   one sample a pixel, no pipeline and no shader changes. A change draws by the general shader, unsmoothed, until the
+   other choice's pipelines are made. Where the device takes no native shader the call succeeds and changes nothing.
+   SL_ERROR_BUSY while the target follows a window, whose sonar.video.smooth_cutouts sets it (sl_window_settings_bind,
+   window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
+
 SL_EXTERN_C_END
 
 #endif

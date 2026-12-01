@@ -9,6 +9,10 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
+  multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by
+  writing each pixel to the share of its samples the edge covers. With multisampling off nothing changes. The pipeline
+  list's key version is now 13: a list an older build wrote is not read, and is written again.
 - `shadow_prelit`, appended to `sl_effects_tuning`: how much of its color the key light's shadow takes from a draw
   whose material lights no channel, 0.5 by default, 0 to 1. A tuning of the size before it is read as before, with
   0.5.

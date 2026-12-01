@@ -1763,6 +1763,10 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.dynamic_resolution"), 0), SL_SETTING_COST_SAVES);
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.ambient_occlusion"), 0), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.smooth_text"), 0), SL_SETTING_COST_LIGHT);
+    // Smoothed cutouts are on from the start: they act only while multisampling is on.
+    const sl_setting smooth_cutouts = find("sonar.video.smooth_cutouts");
+    CHECK_EQ(sl_settings_get_cost(smooth_cutouts, 0), SL_SETTING_COST_LIGHT);
+    CHECK_EQ(sl_settings_get_bool(smooth_cutouts), 1);
     const sl_setting bloom = find("sonar.video.bloom");
     CHECK_EQ(sl_settings_get_cost(bloom, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);

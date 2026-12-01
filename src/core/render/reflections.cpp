@@ -363,19 +363,53 @@ void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&
         }
 }
 
-void reflect_uniforms(const ReflectPlane* plane, const ScreenHistory* history, const sl_mat34& view,
-                      const sl_mat44& projection, uint32_t width, uint32_t height, float strength,
-                      ReflectUniforms& out) {
-    std::memset(&out, 0, sizeof out);
-    const bool kept = history && history->kept;
-    // The world from the eye, W = [Rw | tw], the view inverted.
-    double full[4][4] = {}, world[4][4];
+namespace {
+
+// The world from the eye of view, its eye from the world inverted. False where it cannot be.
+bool world_from_eye(const sl_mat34& view, double (&out)[4][4]) {
+    double full[4][4] = {};
     for (int r = 0; r < 3; ++r)
         for (int k = 0; k < 4; ++k)
             full[r][k] = view.m[r][k];
     full[3][3] = 1.0;
-    if ((!plane && !kept) || width == 0 || height == 0 || !clip_eye_rows(projection, out.eye) ||
-        !invert4(full, world)) {
+    return invert4(full, out);
+}
+
+} // namespace
+
+bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    double world[4][4];
+    if (!history.kept || !world_from_eye(view, world))
+        return false;
+    // The kept clip of a point in this view's eye space: C W e, its rows of x, y and w.
+    static constexpr int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k) {
+            double sum = 0.0;
+            for (int j = 0; j < 4; ++j)
+                sum += history.clip_from_world[rows[r]][j] * world[j][k];
+            if (!std::isfinite(sum)) {
+                std::memset(&out, 0, sizeof out);
+                return false;
+            }
+            out.march[r][k] = static_cast<float>(sum);
+        }
+    std::memcpy(out.screen, history.screen, sizeof out.screen);
+    std::memcpy(out.limit, history.limit, sizeof out.limit);
+    out.trace[0] = march_steps;
+    out.trace[1] = march_length;
+    out.trace[2] = march_thickness;
+    return true;
+}
+
+void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,
+                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    // The world from the eye, W = [Rw | tw], the view inverted.
+    double world[4][4];
+    if ((!plane && !marched) || width == 0 || height == 0 || !clip_eye_rows(projection, out.eye) ||
+        !world_from_eye(view, world)) {
         std::memset(&out, 0, sizeof out);
         return;
     }
@@ -398,26 +432,7 @@ void reflect_uniforms(const ReflectPlane* plane, const ScreenHistory* history, c
     out.mirror[0] = 1.0f / static_cast<float>(width);
     out.mirror[1] = 1.0f / static_cast<float>(height);
     out.mirror[2] = strength;
-    if (!kept)
-        return;
-    // The kept clip of a point in this view's eye space: C W e, its rows of x, y and w.
-    static constexpr int rows[3] = {0, 1, 3};
-    float march[3][4];
-    for (int r = 0; r < 3; ++r)
-        for (int k = 0; k < 4; ++k) {
-            double sum = 0.0;
-            for (int j = 0; j < 4; ++j)
-                sum += history->clip_from_world[rows[r]][j] * world[j][k];
-            if (!std::isfinite(sum))
-                return; // no march
-            march[r][k] = static_cast<float>(sum);
-        }
-    std::memcpy(out.march, march, sizeof march);
-    std::memcpy(out.screen, history->screen, sizeof out.screen);
-    std::memcpy(out.limit, history->limit, sizeof out.limit);
-    out.trace[0] = march_steps;
-    out.trace[1] = march_length;
-    out.trace[2] = march_thickness;
+    out.trace[0] = marched ? 1.0f : 0.0f;
 }
 
 } // namespace sonar::render

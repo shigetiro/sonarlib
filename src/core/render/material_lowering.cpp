@@ -1269,12 +1269,9 @@ static_assert(reflect_texture_slot == shadow_texture_slot + 1);
 constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUniforms, eye) / 16,
                    reflect_plane_row = shadow_uniform_rows + offsetof(ReflectUniforms, plane) / 16,
                    reflect_mirror_row = shadow_uniform_rows + offsetof(ReflectUniforms, mirror) / 16,
-                   reflect_march_row = shadow_uniform_rows + offsetof(ReflectUniforms, march) / 16,
-                   reflect_screen_row = shadow_uniform_rows + offsetof(ReflectUniforms, screen) / 16,
-                   reflect_limit_row = shadow_uniform_rows + offsetof(ReflectUniforms, limit) / 16,
                    reflect_trace_row = shadow_uniform_rows + offsetof(ReflectUniforms, trace) / 16,
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
-static_assert(kept_color_slot == reflect_texture_slot + 1 && kept_w_slot == kept_color_slot + 1);
+static_assert(march_result_slot == reflect_texture_slot + 1);
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
 // position moved along its unit normal by that cascade's distance (ShadowUniforms::texels), and the cascade's map read
@@ -1514,6 +1511,8 @@ class FragmentLowering {
     F3 reflect_eye_{}, reflect_face_{};
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
+    // A surface variant's outputs for the march (reflects_surface): whether it is on the plane, from the block's.
+    void surface();
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
     // that of a GEQUAL, as float_compares rounds them; of two, the higher under AND and the lower under OR. w is the
     // block's word of references.
@@ -2350,111 +2349,19 @@ Value FragmentLowering::reflected(Value color) {
         rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 3));
     const Value mirrored = g_.sample_level(reflect_texture_slot, at, mirror_level);
 
-    // Off the plane, the reflected ray through the kept scene (pso-rewritten's SceneReflections.hlsli): from the
-    // fragment lifted off its face, its kept clip c0 + t dc for t along it, linear in t.
-    const Value march_x = row(reflect_march_row), march_y = row(reflect_march_row + 1),
-                march_w = row(reflect_march_row + 2);
-    const Value screen = row(reflect_screen_row), limit = row(reflect_limit_row), trace = row(reflect_trace_row);
-    F3 view_dir{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        view_dir[k] = g_.mul(eye[k], inverse_distance);
-    }
-    const Value twice = g_.mul(g_.cf(2.0f), dot3(view_dir, reflect_face_));
-    F3 ray{}, start{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        ray[k] = g_.sub(view_dir[k], g_.mul(twice, reflect_face_[k]));
-        start[k] = g_.add(eye[k], g_.mul(reflect_face_[k], g_.mul(distance, g_.cf(0.004f))));
-    }
-    const auto kept = [&](Value r, const F3& p, bool point) {
-        Value sum = g_.mul(g_.extract(r, 0), p[0]);
-        for (uint32_t k = 1; k < 3; ++k) {
-            sum = g_.add(sum, g_.mul(g_.extract(r, k), p[k]));
-        }
-        return point ? g_.add(sum, g_.extract(r, 3)) : sum;
-    };
-    const Value x0 = kept(march_x, start, true), y0 = kept(march_y, start, true), w0 = kept(march_w, start, true);
-    const Value dx = kept(march_x, ray, false), dy = kept(march_y, ray, false), dw = kept(march_w, ray, false);
-    // Its length: its share of the eye distance, and where it heads toward the kept eye, short of three quarters of
-    // the way there.
-    const Value steps = g_.extract(trace, 0);
-    const Value toward = g_.div(g_.mul(g_.cf(0.75f), w0), g_.max(g_.neg(dw), g_.cf(1e-6f)));
-    const Value length = g_.sel(g_.lt(dw, zero), g_.min(g_.mul(g_.extract(trace, 1), distance), toward),
-                                g_.mul(g_.extract(trace, 1), distance));
-    const Value step = g_.div(length, g_.max(steps, one));
-    // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
-    const auto fraction = [this](Value v) { return g_.sub(v, g_.round_even(g_.sub(v, g_.cf(0.5f)))); };
-    const Value noise =
-        fraction(g_.mul(g_.cf(52.9829189f), fraction(g_.add(g_.mul(g_.extract(frag, 0), g_.cf(0.06711056f)),
-                                                            g_.mul(g_.extract(frag, 1), g_.cf(0.00583715f))))));
-    // A point at t: its place in the kept textures, whether that lies in their drawn part in front of the kept eye,
-    // and how far behind the kept scene there it is, in w.
-    struct Probe {
-        Value at, inside, behind, scene;
-    };
-    const auto probe = [&](Value t) {
-        const Value w = g_.add(w0, g_.mul(dw, t));
-        const Value safe = g_.max(w, g_.cf(1e-6f));
-        const Value u =
-            g_.add(g_.mul(g_.div(g_.add(x0, g_.mul(dx, t)), safe), g_.extract(screen, 0)), g_.extract(screen, 1));
-        const Value v =
-            g_.add(g_.mul(g_.div(g_.add(y0, g_.mul(dy, t)), safe), g_.extract(screen, 2)), g_.extract(screen, 3));
-        const Value inside = g_.land(
-            g_.land(g_.gt(w, g_.cf(1e-6f)), g_.land(g_.ge(u, g_.extract(limit, 0)), g_.le(u, g_.extract(limit, 2)))),
-            g_.land(g_.ge(v, g_.extract(limit, 1)), g_.le(v, g_.extract(limit, 3))));
-        const Value place = g_.construct({u, v});
-        const Value scene = g_.extract(g_.sample_level(kept_w_slot, place, zero), 0);
-        return Probe{place, g_.land(inside, g_.gt(scene, zero)), g_.sub(w, scene), scene};
-    };
-    // The march: the first step that lands behind the kept scene by less than its thickness. On the plane, where the
-    // mirror is read, none.
-    const Value count = g_.sel(on, g_.cu(0), g_.to(steps, u32));
-    const Value i = g_.loop_begin(count);
-    const Value found = g_.loop_carry(zero);
-    const Value hit = g_.loop_carry(zero);
-    const Value before = g_.loop_carry(zero);
-    const Value last = g_.loop_carry(zero);
-    {
-        const Value t = g_.mul(g_.add(g_.to(i, f32), noise), step);
-        const Probe p = probe(t);
-        const Value thickness = g_.max(g_.mul(g_.extract(trace, 2), p.scene), g_.abs(g_.mul(dw, step)));
-        const Value lands = g_.land(p.inside, g_.land(g_.gt(p.behind, zero), g_.lt(p.behind, thickness)));
-        const Value first = g_.land(lands, g_.eq(found, zero));
-        g_.loop_next(found, g_.sel(lands, one, found));
-        g_.loop_next(hit, g_.sel(first, t, hit));
-        g_.loop_next(before, g_.sel(first, last, before));
-        g_.loop_next(last, t);
-    }
-    g_.loop_end();
-    // Then 4 halvings between the step before and the step that landed.
-    const Value h = g_.loop_begin(g_.sel(g_.gt(found, zero), g_.cu(4), g_.cu(0)));
-    const Value low = g_.loop_carry(before);
-    const Value high = g_.loop_carry(hit);
-    {
-        (void)h;
-        const Value middle = g_.mul(g_.add(low, high), g_.cf(0.5f));
-        const Probe p = probe(middle);
-        const Value past = g_.land(p.inside, g_.gt(p.behind, zero));
-        g_.loop_next(low, g_.sel(past, low, middle));
-        g_.loop_next(high, g_.sel(past, middle, high));
-    }
-    g_.loop_end();
-    const Probe landed = probe(high);
-    const Value seen = g_.sample_level(kept_color_slot, landed.at, zero);
-    // Faded where the ray nears the kept part's edges or the end of its length.
-    const Value ndc_x = g_.div(g_.sub(g_.extract(landed.at, 0), g_.extract(screen, 1)), g_.extract(screen, 0));
-    const Value ndc_y = g_.div(g_.sub(g_.extract(landed.at, 1), g_.extract(screen, 3)), g_.extract(screen, 2));
-    const Value edge =
-        g_.clamp(g_.mul(g_.min(g_.sub(one, g_.abs(ndc_x)), g_.sub(one, g_.abs(ndc_y))), g_.cf(12.0f)), zero, one);
-    const Value along =
-        g_.clamp(g_.div(g_.sub(g_.div(high, g_.max(length, g_.cf(1e-6f))), g_.cf(0.7f)), g_.cf(0.3f)), zero, one);
-    const Value end = g_.sub(one, g_.mul(g_.mul(along, along), g_.sub(g_.cf(3.0f), g_.mul(g_.cf(2.0f), along))));
-    const Value screen_share = g_.sel(g_.land(g_.gt(found, zero), landed.inside), g_.mul(edge, end), zero);
+    // Off the plane, what the reflected ray met in the scene the previous present kept, as the march drew it at half
+    // the target's size (effects_reflect.frag): its color times its share, then the share, read where the mirror is,
+    // so its edges blend as the mirror's do. Where the march drew nothing for this view, a share of 0.
+    const Value marched = g_.sample_level(march_result_slot, at, zero);
+    const Value seen_share = g_.extract(marched, 3);
+    const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
+    const Value unshare = g_.div(one, g_.max(seen_share, g_.cf(1e-6f)));
 
     const Value share =
         g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), g_.sel(on, one, screen_share)), zero, one);
     std::array<Value, 3> m{};
     for (uint32_t k = 0; k < 3; ++k) {
-        m[k] = g_.sel(on, g_.extract(mirrored, k), g_.extract(seen, k));
+        m[k] = g_.sel(on, g_.extract(mirrored, k), g_.mul(g_.extract(marched, k), unshare));
     }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
@@ -2483,7 +2390,33 @@ Value FragmentLowering::reflected(Value color) {
     return g_.construct(out);
 }
 
+void FragmentLowering::surface() {
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+    };
+    const F3& eye = reflect_eye_;
+    const Value plane = g_.cast(g_.uniform_load(0, g_.cu(reflect_plane_row)), f32);
+    const F3 plane_normal{g_.extract(plane, 0), g_.extract(plane, 1), g_.extract(plane, 2)};
+    const Value distance = g_.sqrt(dot3(eye, eye));
+    // On the plane as reflected() takes it, where the mirror is read and nothing is marched.
+    const Value on =
+        g_.le(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
+    g_.color_out(g_.construct({eye[0], eye[1], eye[2], g_.sel(on, g_.cf(0.0f), g_.cf(1.0f))}), 0);
+    const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
+    g_.color_out(
+        g_.construct({reflect_face_[0], reflect_face_[1], reflect_face_[2], g_.cf(reflect_roughness[rough_step])}), 1);
+}
+
 void FragmentLowering::finish(Value color, Value z) {
+    // A surface variant writes the march's eye position and face alone: its discards stay, and what they read.
+    if (variant_.reflects == reflects_surface) {
+        (void)color;
+        surface();
+        if (variant_.combiner == combiner_early_depth) {
+            g_.set_early_fragment_tests();
+        }
+        return;
+    }
     // A caster writes the maps' depth alone: its discards stay, and what they read.
     if (variant_.caster) {
         if (variant_.combiner == combiner_early_depth) {
@@ -3737,8 +3670,12 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
                              variant.cover != cover_none || variant.coverage != 0 || variant.edges)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (variant.reflects > reflects_blended || variant.reflect_rough >= reflect_rough_steps ||
+    if (variant.reflects > reflects_surface || variant.reflect_rough >= reflect_rough_steps ||
         (variant.reflect_rough != 0 && variant.reflects == reflects_none)) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (variant.reflects == reflects_surface &&
+        (variant.motion || variant.depth_color || variant.cover != cover_none || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -3931,7 +3868,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
         (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
         (extras >= 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
-                          extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0))) ||
+                          extra[9] > reflects_surface || (extra[8] == 0 && extra[9] == 0))) ||
         (extras == 11 && (extra[10] == 0 || extra[10] >= reflect_rough_steps || extra[9] == reflects_none))) {
         return false;
     }

@@ -167,31 +167,22 @@ struct ShadowUniforms {
 static_assert(sizeof(ShadowUniforms) == 30 * 16);
 
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each
-// view: what its fragment program reads to blend the mirror in.
+// view: what its fragment program reads to blend the mirror in, and the surface variant's to draw its surface.
 struct ReflectUniforms {
     // A point's eye position from its clip position as the view's draws have it (shadows.hpp, clip_eye_rows).
     float eye[3][4];
     // The plane in the view's eye space: its unit normal toward the camera's side, and d.
     float plane[4];
-    // 1 / the main target's width and height, so a fragment's position reads the mirror; the share's strength, 0
-    // for a view with neither a mirror nor a scene kept, which draws as before; and the plane's f0.
+    // 1 / twice the mirror's width and height, so a fragment's position reads the mirror and the march's result; the
+    // share's strength, 0 for a view with neither a mirror nor a march, which draws as before; and the plane's f0.
     float mirror[4];
-    // The scene the previous present kept (reflections.hpp, ScreenHistory), which a reflective fragment off the plane
-    // marches its reflected ray through: the rows of x, y and w of that present's clip for a point in this view's eye
-    // space, each times (x, y, z, 1).
-    float march[3][4];
-    // A point's place in the kept textures from that clip's x / w and y / w: u = x sx + ox and v = y sy + oy, as
-    // (sx, ox, sy, oy).
-    float screen[4];
-    // The part of the kept textures drawn, as u and v low, then high.
-    float limit[4];
-    // The march: its steps, 0 with nothing kept, which reflects nothing; its length over the fragment's eye distance;
-    // the thickness a surface is taken to have behind its w, over that w; and the mirror's levels, which a rough
-    // surface reads it blurred by (its roughness squared times them, pso-rewritten's planarSample), 0 where it has
-    // its first alone.
+    // 1 where the march through the scene kept (reflections.hpp, MarchUniforms) drew its result for this view's
+    // surfaces, which a reflective fragment off the plane reads; 0 where it did not, which reflects nothing there.
+    // Then 0, 0, and the mirror's levels, which a rough surface reads it blurred by (its roughness squared times them,
+    // pso-rewritten's planarSample), 0 where it has its first alone.
     float trace[4];
 };
-static_assert(sizeof(ReflectUniforms) == 11 * 16);
+static_assert(sizeof(ReflectUniforms) == 6 * 16);
 
 // The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): the plane's in
 // ReflectUniforms::mirror, and the one a reflective fragment off the plane takes.

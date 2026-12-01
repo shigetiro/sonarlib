@@ -125,10 +125,13 @@ struct ShaderVariant {
     // a caster's or a particle's.
     bool mirrored;
     // A reflective mesh's share of the mirror (reflects_opaque or reflects_blended): its color mixed with the mirror's
-    // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (reflections.hpp, ReflectUniforms),
-    // the mirror at texture slot 9 (reflect_texture_slot); off the mirror's plane, with what its reflected ray meets
-    // in the scene the previous present kept, its color at slot 10 and its w at 11 (kept_color_slot, kept_w_slot).
-    // 0: none. Never a caster's, a particle's or a mirrored one's.
+    // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (shadows.hpp, ReflectUniforms), the
+    // mirror at texture slot 9 (reflect_texture_slot); off the mirror's plane, with what its reflected ray met in the
+    // scene the previous present kept, the march's result at slot 10 (march_result_slot), read at the same place as
+    // the mirror. reflects_surface: the same mesh in the surface pass, which writes for the march its eye position,
+    // with w 1 off the plane and 0 on it, to color 0, and its face's normal toward the eye and roughness to color 1,
+    // and nothing else; no motion, depth color, cover or coverage. 0: none. Never a caster's, a particle's or a
+    // mirrored one's.
     uint8_t reflects;
     // A reflective mesh's step of roughness (shadows.hpp, reflect_roughness): 0 sharp, water's and a shine's; 1 to 3
     // a polished floor's, whose share is Karis's at that roughness, the mirror read blurred and the kept scene's
@@ -137,12 +140,12 @@ struct ShaderVariant {
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
-// color and alpha.
-enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended };
+// color and alpha; or its surface for the march.
+enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended, reflects_surface };
 // The mirror's texture slot, after the shadow maps' 8, read or not.
 constexpr uint32_t reflect_texture_slot = 9;
-// The kept scene's texture slots (17k.3): its color, sampled linearly, and its w, by its texels.
-constexpr uint32_t kept_color_slot = 10, kept_w_slot = 11;
+// The march's result (17k.3), sampled linearly: the reflected color times its share, then the share.
+constexpr uint32_t march_result_slot = 10;
 // The rows of vertex uniform slot 0 a mirrored variant reads.
 constexpr uint32_t mirror_vertex_rows = 5;
 

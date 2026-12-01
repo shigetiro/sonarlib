@@ -89,8 +89,9 @@ EffectChain::~EffectChain() {
     release_textures();
     release_history();
     for (gpu::GraphicsPipeline* p :
-         {bright_, tent_, tent_add_, occlusion_w_, occlusion_, occlusion_blur_, upsample_, composite_})
+         {bright_, tent_, tent_add_, occlusion_w_, occlusion_, occlusion_blur_, upsample_, composite_, march_})
         device_.release(p);
+    device_.release(march_shader_);
     device_.release(linear_);
     device_.release(point_);
     for (gpu::Shader* s : fragment_shaders_)
@@ -203,6 +204,75 @@ bool EffectChain::history_textures(uint32_t width, uint32_t height) {
          "drawn",
          logged_);
     return false;
+}
+
+bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Texture* depth, gpu::Format depth_format,
+                        gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height,
+                        const MarchUniforms& uniforms) {
+    if (!ready_ || !history_.color || !history_.w || !into || !depth || !eye || !face || width == 0 || height == 0)
+        return false;
+    if (march_depth_ != depth_format) {
+        device_.release(march_);
+        march_ = nullptr;
+        march_depth_ = depth_format;
+        march_failed_ = false;
+    }
+    if (!march_ && !march_failed_) {
+        if (!march_shader_) {
+            const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_reflect.frag");
+            march_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        }
+        // Only where the surface pass drew: its depth, tested GREATER at a depth of 1, unwritten.
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = march_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.depth_stencil.depth_test = true;
+        d.depth_stencil.depth_compare = gpu::CompareOp::greater;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.depth_format = depth_format;
+        d.debug_name = "effects reflect";
+        march_ = march_shader_ ? device_.create_pipeline(d) : nullptr;
+        march_failed_ = march_ == nullptr;
+    }
+    if (!march_) {
+        fail(
+            "the GPU sink's effects cannot make the march's shader or pipeline: screen-space reflections are not drawn",
+            logged_);
+        return false;
+    }
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = into;
+    desc.color[0].load = gpu::LoadOp::clear;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
+    desc.color_count = 1;
+    desc.depth = {depth,
+                  gpu::LoadOp::load,
+                  gpu::StoreOp::dont_care,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  false,
+                  0};
+    gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+    if (!pass) {
+        fail("the GPU sink's effects cannot begin a pass: they are not drawn", logged_);
+        return false;
+    }
+    const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    device_.bind_pipeline(pass, march_);
+    device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
+    device_.set_scissor(pass, rect);
+    const gpu::TextureSamplerBinding textures[4] = {
+        {eye, point_}, {face, point_}, {history_.color, linear_}, {history_.w, point_}};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 4);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    return true;
 }
 
 bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {

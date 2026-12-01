@@ -1471,9 +1471,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         }
         ++mirrors;
     }
-    // A reflective surface's: the material's 8 textures, the maps' slot, the mirror at 9, which one level-0 sample
-    // reads, and the kept scene's color and w at 10 and 11; one fragment block of the shadows' rows and the mirror's
-    // after them, whether it receives or not.
+    // A reflective surface's: the material's 8 textures, the maps' slot, the mirror at 9 and the march's result at
+    // 10, which one level-0 sample each reads; one fragment block of the shadows' rows and the mirror's after them,
+    // whether it receives or not.
     size_t surfaces = 0;
     for (const Lowered& c : reflects_corpus()) {
         const int before = sonar::test::case_failures();
@@ -1483,24 +1483,71 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
             return;
         }
         const ir::Program& f = programs.fragment;
-        CHECK_EQ(f.textures(), 12u);
+        CHECK_EQ(f.textures(), 11u);
         CHECK_EQ(f.shadow_textures(), c.variant.shadows != 0 ? 1u << 8 : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0],
                  static_cast<uint32_t>(
                      (sizeof(sonar::render::ShadowUniforms) + sizeof(sonar::render::ReflectUniforms)) / 16));
-        size_t mirror_reads = 0;
+        size_t mirror_reads = 0, march_reads = 0;
         for (const ir::Instruction& in : f.instructions()) {
             mirror_reads += in.op == Op::sample_level && in.literals[0] == sonar::render::reflect_texture_slot;
+            march_reads += in.op == Op::sample_level && in.literals[0] == sonar::render::march_result_slot;
         }
         CHECK_EQ(mirror_reads, size_t{1});
+        CHECK_EQ(march_reads, size_t{1});
         print_case(c, before);
         if (sonar::test::case_failures() != before) {
             return;
         }
         ++surfaces;
     }
-    std::printf("  %zu mirrored, %zu reflective\n", mirrors, surfaces);
+    // The same as the march's surfaces, unlit and unshadowed (gpu_sink.cpp, surface_key): two outputs, the eye
+    // position at 0 and the face at 1, no texture past the material's, the same block, and the discards it had.
+    size_t marched = 0;
+    for (const Lowered& from : reflects_corpus()) {
+        Lowered shading = from;
+        shading.variant.shadows = 0;
+        shading.variant.lighting = 0;
+        shading.variant.made_normals = false;
+        shading.variant.smooth_text = false;
+        shading.variant.coverage = 0;
+        shading.variant.motion = false;
+        shading.variant.depth_color = false;
+        shading.variant.cover = cover_none;
+        Lowered c = shading;
+        c.variant.reflects = sonar::render::reflects_surface;
+        const int before = sonar::test::case_failures();
+        LoweredPrograms programs, shaded;
+        if (!lower(c, &programs) || !lower(shading, &shaded)) {
+            print_case(c, before);
+            return;
+        }
+        const ir::Program& f = programs.fragment;
+        CHECK(f.textures() <= SL_DRAW_MAX_TEXTURES);
+        REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
+        CHECK_EQ(f.uniform_rows()[0], shaded.fragment.uniform_rows()[0]);
+        std::set<uint32_t> targets;
+        size_t discards = 0, shaded_discards = 0;
+        for (const ir::Instruction& in : f.instructions()) {
+            if (in.op == Op::color_out) {
+                targets.insert(in.literals[0]);
+            }
+            discards += in.op == Op::discard_if;
+        }
+        for (const ir::Instruction& in : shaded.fragment.instructions()) {
+            shaded_discards += in.op == Op::discard_if;
+        }
+        CHECK((targets == std::set<uint32_t>{0u, 1u}));
+        CHECK_EQ(discards, shaded_discards);
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+        ++marched;
+    }
+    std::printf("  %zu mirrored, %zu reflective, %zu marched surfaces\n", mirrors, surfaces, marched);
+    CHECK(marched > 0);
     // A particle's or a caster's of either, and a mirror's that reflects or moves, are refused.
     for (const Lowered& c : full_corpus()) {
         ShaderVariant v = c.variant;
@@ -1520,8 +1567,13 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         v.motion = true;
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
         v = c.variant;
-        v.reflects = 3;
+        v.reflects = 4;
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        // A surface for the march that moves.
+        v.reflects = sonar::render::reflects_surface;
+        v.motion = true;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+        v.motion = false;
         // A step of roughness past the table's, or without a blend of the mirror.
         v.reflects = 1;
         v.reflect_rough = sonar::render::reflect_rough_steps;

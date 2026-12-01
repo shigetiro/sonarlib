@@ -340,9 +340,10 @@ typedef enum sl_reflections {
    there. A reflective draw on the plane then blends the mirror in by Fresnel's share for water at its angle to the
    view, times sl_effects_tuning.reflection_strength. A reflective draw off the plane, and every one with
    SL_REFLECTIONS_SCREEN, which draws no mirror, blends in what the previous present's scene shows along its reflected
-   view instead: the GPU sink keeps that scene's color and depth at half its size at the effects' point, and the draw's
-   fragment marches its reflected ray through them, its share Fresnel's of a dielectric where it is opaque and of water
-   where blended, faded where the ray leaves what was kept, times the strength
+   view instead: the GPU sink keeps that scene's color and depth at half its size at the effects' point, draws the
+   reflective draws' surfaces again at half the main target's size, and marches each of their pixels' reflected ray
+   through what was kept in a pass of its own, whose result the draw reads, its share Fresnel's of a dielectric where it
+   is opaque and of water where blended, faded where the ray leaves what was kept, times the strength
    (sl_render_stats.reflect_screen_presents). The first present after a change, or after the scene's size changes, has
    nothing kept, and draws as before. The scene's classes are wanted while reflections are on. Frames and their hashes
    do not change. A change draws reflective draws as before, and leaves draws out of the mirror, until their pipelines

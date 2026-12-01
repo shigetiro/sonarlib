@@ -108,7 +108,7 @@ struct ScreenHistory {
     bool kept = false;
     // That present's scene view: its projection as its draws had it, times its view.
     double clip_from_world[4][4] = {};
-    // Its textures' places for its clip's x / w and y / w, and the part drawn (ReflectUniforms::screen and ::limit).
+    // Its textures' places for its clip's x / w and y / w, and the part drawn (MarchUniforms::screen and ::limit).
     float screen[4] = {};
     float limit[4] = {};
 };
@@ -116,21 +116,41 @@ struct ScreenHistory {
 // The clip from the world of a view: its projection times its eye from the world.
 void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&out)[4][4]);
 
-// The march through a kept scene (ReflectUniforms::trace): pso-rewritten's medium, its steps, then 4 halvings, with a
-// length that scales with the fragment's distance in place of its world units.
+// The march through a kept scene (MarchUniforms::trace): pso-rewritten's medium, its steps, stopped at the first that
+// lands, then 4 halvings, with a length that scales with the surface's distance in place of its world units.
 constexpr float march_steps = 24.0f;
-constexpr float march_length = 2.0f;     // times the fragment's eye distance
+constexpr float march_length = 2.0f;     // times the surface's eye distance
 constexpr float march_thickness = 0.02f; // times the scene's w there; at least a step's w
+
+// The march's block (effect_chain.cpp, effects_reflect.frag): what a pass at half the main target's size reads to
+// march each reflective surface's pixel, its eye position and face as the surface pass drew them, through the scene
+// the previous present kept.
+struct MarchUniforms {
+    // The rows of x, y and w of the kept clip for a point in the surfaces' eye space, each times (x, y, z, 1).
+    float march[3][4];
+    // A point's place in the kept textures from that clip's x / w and y / w: u = x sx + ox and v = y sy + oy, as
+    // (sx, ox, sy, oy).
+    float screen[4];
+    // The part of the kept textures drawn, as u and v low, then high.
+    float limit[4];
+    // The march's steps, its length over the surface's eye distance, the thickness a surface is taken to have behind
+    // its w over that w, then 0.
+    float trace[4];
+};
+static_assert(sizeof(MarchUniforms) == 6 * 16);
+
+// The march's block for surfaces drawn in the eye space of view (its eye from the world), through the scene history
+// kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made.
+bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out);
 
 // The plane of a block with none: a normal of 0 and a d no point's eye distance is a hundred times.
 constexpr float no_plane_d = 3.0e38f;
 
-// The block of a view: its eye from the world and its projection as its draws have it, the main target's size, the
-// strength (sl_effects_tuning::reflection_strength), the plane chosen and the scene kept. A null plane gives the plane
-// of none; a null history, or one not kept, a march of no steps; with neither, or a projection whose rows of x, y and
-// w cannot be inverted, or a view that cannot, the block of no reflection, strength 0.
-void reflect_uniforms(const ReflectPlane* plane, const ScreenHistory* history, const sl_mat34& view,
-                      const sl_mat44& projection, uint32_t width, uint32_t height, float strength,
-                      ReflectUniforms& out);
+// The block of a view: its eye from the world and its projection as its draws have it, the mirror's size, the strength
+// (sl_effects_tuning::reflection_strength), the plane chosen and whether the march drew its result for the view's
+// surfaces. A null plane gives the plane of none; marched false, a trace of 0; with neither, or a projection whose rows
+// of x, y and w cannot be inverted, or a view that cannot, the block of no reflection, strength 0.
+void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,
+                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out);
 
 } // namespace sonar::render

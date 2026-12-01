@@ -28,6 +28,7 @@ constexpr Expected expected_shaders[] = {
     {"effects_occlusion.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_occlusion_blur.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_occlusion_w.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
+    {"effects_reflect.frag", SL_SHADER_BLOB_FRAGMENT, {4, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_tent.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_upsample.frag", SL_SHADER_BLOB_FRAGMENT, {3, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"fsr_easu.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},

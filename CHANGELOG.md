@@ -48,9 +48,10 @@ change is listed with what callers have to do.
   `reflect_planeless`, `reflect_batches` and `reflect_unmade`. With reflections off nothing changes.
   A polished floor reflects too: a flat, level, opaque part of the world whose material makes texture coordinates
   from the normals, or whose paint is smooth (measured once per texture as it is made), at a dielectric's Fresnel
-  share. `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw marches its reflected view through the
-  previous present's scene, its color and depth kept at the effect point at bloom's first level's size; with planar,
-  every reflective draw off the mirror's plane does so ([Reflections](docs/rendering.md#reflections)).
+  share. `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw reflects the previous present's scene, its
+  color and depth kept at the effect point at bloom's first level's size, which a pass of its own marches at half the
+  main target's size for the reflective draws' surfaces, drawn once more there, stopping at the first step that lands;
+  with planar, every reflective draw off the mirror's plane does so ([Reflections](docs/rendering.md#reflections)).
   `sl_render_stats` gains `reflect_screen_presents`. A polished floor's roughness comes from its paint's busyness
   (0.08 to 0.2): Fresnel's share at that roughness, and the mirror read blurred from its levels.
 

@@ -14,7 +14,9 @@
 // the pixel's, which keeps from the darkening what the main target's cover marks as hidden by see-through layers.
 //
 // The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
-// first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn.
+// first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn. The march through it
+// (effects_reflect.frag, march()), at half the main target's size, for the reflective surfaces the GPU sink's surface
+// pass drew; its shader and pipeline are made at its first call.
 //
 // The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level
 // as the color, added, and the occlusion as the alpha, which the blend multiplies the target by.
@@ -28,6 +30,7 @@
 #pragma once
 
 #include "render/effects.hpp"
+#include "render/reflections.hpp"
 #include "render/sink.hpp"
 
 #include <gpu/types.hpp>
@@ -108,6 +111,12 @@ class EffectChain {
     void release_textures();
     // Releases the kept scene's: screen-space reflections are off.
     void release_history();
+    // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
+    // rgba16_float, cleared to 0 first: for each texel the surface pass covered in depth, its surfaces' eye position
+    // and face at that texel of eye and face, through the scene history() keeps. False, logged once, when it cannot be
+    // drawn: nothing kept, or its shader, pipeline or pass cannot be made, `into` then not drawn.
+    bool march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Texture* depth, gpu::Format depth_format,
+               gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height, const MarchUniforms& uniforms);
 
   private:
     enum Stage : uint32_t {
@@ -180,6 +189,11 @@ class EffectChain {
     uint32_t history_width_ = 0, history_height_ = 0;
     bool bloom_failed_ = false, occlusion_failed_ = false, history_failed_ = false; // logged, for their sizes
     Drawn drawn_;
+    // The march's shader and its pipeline, for march_depth_'s depth.
+    gpu::Shader* march_shader_ = nullptr;
+    gpu::GraphicsPipeline* march_ = nullptr;
+    gpu::Format march_depth_ = gpu::Format::invalid;
+    bool march_failed_ = false; // for march_depth_
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

@@ -1905,12 +1905,16 @@ sl_result Renderer::submit(Frame* frame) {
     classes_.submit(*frame, resources_, capture_frames_);
     if (!frame->classes.empty())
         sink_->classified(*frame);
-    jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
-    // them. latest_ is written on this thread alone, so it is read here without the lock.
+    // them. latest_ is written on this thread alone, so it is read here without the lock. That draw runs with no
+    // preparation beside it, this frame's starting after it: SDL_GPU's Vulkan defragmentation (3.4), which any submit
+    // runs while no window is claimed, moves a transfer buffer to new memory without its contents, so a buffer another
+    // thread has mapped and not yet copied from would copy stale data. This frame's preparation starts before the
+    // swap, which lets a present find it.
     const uint32_t replaced = latest_[0];
-    const auto swap = [&] {
+    const auto prepare_and_swap = [&] {
+        jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
         std::lock_guard lock(mutex_);
         latest_[0] = latest_[1];
         latest_[1] = slot;
@@ -1918,11 +1922,14 @@ sl_result Renderer::submit(Frame* frame) {
     };
     if (replaced != none && copies_pending(frames_[replaced])) {
         std::lock_guard presenting(present_mutex_); // the latch's order: before mutex_
-        if (copies_pending(frames_[replaced]))      // a present may have drawn it meanwhile
+        if (copies_pending(frames_[replaced])) {    // a present may have drawn it meanwhile
+            for (uint32_t i = 0; i < slot_count; ++i)
+                wait_prepared(i, present_waits_, present_wait_ns_);
             draw_unpresented(replaced);
-        swap();
+        }
+        prepare_and_swap();
     } else {
-        swap();
+        prepare_and_swap();
     }
     recording_ = nullptr;
     submitted_.fetch_add(1, std::memory_order_relaxed);

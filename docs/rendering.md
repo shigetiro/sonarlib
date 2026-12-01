@@ -555,7 +555,8 @@ copy reads its logical source where its view's anchor placed it, and its columns
 the display's added columns.
 
 A frame with a copy that no present shows, as when the game submits two frames between presents, is still drawn once
-so its copies run before a later frame reads their targets (`sl_render_get_stats`' `frames_drawn_unpresented`).
+so its copies run before a later frame reads their targets (`sl_render_get_stats`' `frames_drawn_unpresented`). When
+the game's next submit draws it, no frame's preparation runs beside that draw, and the next frame's starts after it.
 
 The null sink checks each copy's texture and source against the main target, and the frame hash covers copies. Copies
 run only from the main target, never from the 2D layer, and there are no render targets other than the main target

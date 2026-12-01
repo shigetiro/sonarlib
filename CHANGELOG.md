@@ -581,6 +581,12 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the
+  next frame. SDL_GPU's Vulkan backend (3.4) defragments its memory in any submit while no window is claimed, as in a
+  goldens run, and moves a transfer buffer to new memory without its contents, so one thread's submit could leave
+  another's mapped and not yet copied data stale: a skinned draw then read its joints' handles from another frame's
+  list, which faulted on lavapipe. That draw now waits for every preparation, and the next frame's starts after it
+  ([Copies](docs/rendering.md#copies)).
 - A transform with a single axis, the other two scaled to nothing, as a light's direction alone is, could snap as a
   turn of more than 90 degrees when its axis turned by a fraction of a degree. The two hidden axes that decomposing
   it picks around the axis switch where the axis crosses a fixed direction, and the presenter judged and blended the

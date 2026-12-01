@@ -1704,8 +1704,8 @@ void WindowSystem::apply_video_picture() {
     if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
         lighting_ |= SL_LIGHTING_ADDED;
     shadows_ = shadows_levels[read_choice(sl_settings_find(video_key::shadows), shadows_names, shadows_count)];
-    reflections_ = reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names,
-                                                 reflections_count)];
+    reflections_ =
+        reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names, reflections_count)];
 }
 
 bool WindowSystem::followed(Followed* out) const {

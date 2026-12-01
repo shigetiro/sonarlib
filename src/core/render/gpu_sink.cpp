@@ -397,8 +397,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || key.target == shadow_target || mirror || layer_format(key.target)) &&
-           key.vertex_blend <= 1 &&
-           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           key.vertex_blend <= 1 && key.cull <= SL_CULL_NONE &&
+           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
@@ -3491,7 +3491,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Sampler* sampler = nullptr; // linear, clamped to the edge; kept once made
         uint32_t width = 0, height = 0;
         gpu::Format format = gpu::Format::invalid; // the main target's when made
-        Vector<PlacedReflector> placed;             // the present's reflectors
+        Vector<PlacedReflector> placed;            // the present's reflectors
         PlaneChooser chooser;
         ReflectPlane plane;
         bool drawn = false; // the present's mirror pass drew about plane
@@ -5545,8 +5545,15 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     desc.color[0].store = gpu::StoreOp::store;
     desc.color[0].clear = {clear.x, clear.y, clear.z, clear.w};
     desc.color_count = 1;
-    desc.depth = {mirror_.depth, gpu::LoadOp::clear, gpu::StoreOp::dont_care, gpu::LoadOp::dont_care,
-                  gpu::StoreOp::dont_care, 1.0f, 0, false, 0};
+    desc.depth = {mirror_.depth,
+                  gpu::LoadOp::clear,
+                  gpu::StoreOp::dont_care,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  false,
+                  0};
     gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
     if (!pass)
         return; // drawn without the mirror rather than read what no pass drew
@@ -5575,7 +5582,7 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
             records.first == records.end)
             continue;
         float rows[5][4];
-        float(&matrix)[4][4] = *reinterpret_cast<float(*)[4][4]>(rows);
+        float (&matrix)[4][4] = *reinterpret_cast<float (*)[4][4]>(rows);
         if (!mirror_matrix(mirror_.plane, world_clip(view, map), matrix))
             continue;
         const gpu::Viewport& vp = records.area.viewport;

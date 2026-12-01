@@ -2320,7 +2320,8 @@ TEST_CASE("the effect calls") {
                            .occlusion_strength = 4.0f,
                            .occlusion_fade = 1.0f,
                            .bloom_faint = 8.0f,
-                           .shadow_prelit = 1.0f};
+                           .shadow_prelit = 1.0f,
+                           .reflection_strength = 2.0f};
     CHECK_EQ(sl_render_set_effects_tuning(&most), SL_ERROR_UNSUPPORTED);
     const sl_render_stats s = stats();
     CHECK_EQ(s.bloom_presents, 0u);

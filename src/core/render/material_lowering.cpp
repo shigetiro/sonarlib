@@ -2214,8 +2214,8 @@ Value FragmentLowering::reflected(Value color) {
     const Value share = g_.sel(on, g_.clamp(g_.mul(fresnel, g_.extract(mirror, 2)), zero, one), zero);
     // The mirror at the pixel over the main target's size.
     const Value frag = g_.frag_coord();
-    const Value at =
-        g_.construct({g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
+    const Value at = g_.construct(
+        {g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
     const Value m = g_.sample_level(reflect_texture_slot, at, zero);
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
@@ -3608,18 +3608,17 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
     // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects.
-    const unsigned extra[10] = {variant.cover,        variant.lighting,          variant.made_normals,
-                                variant.caster,       variant.shadows,           variant.smooth_text,
-                                variant.edges,        variant.coverage,          variant.mirrored,
-                                variant.reflects};
-    const uint32_t extras = variant.mirrored || variant.reflects != 0                          ? 10
-                            : variant.coverage != 0                                            ? 8
-                            : variant.edges                                                    ? 7
-                            : variant.smooth_text                                              ? 6
-                            : variant.caster || variant.shadows != 0                           ? 5
-                            : variant.lighting != lighting_vertices || variant.made_normals    ? 3
-                            : variant.cover != cover_none                                      ? 1
-                                                                                               : 0;
+    const unsigned extra[10] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
+                                variant.shadows,  variant.smooth_text, variant.edges,        variant.coverage,
+                                variant.mirrored, variant.reflects};
+    const uint32_t extras = variant.mirrored || variant.reflects != 0                       ? 10
+                            : variant.coverage != 0                                         ? 8
+                            : variant.edges                                                 ? 7
+                            : variant.smooth_text                                           ? 6
+                            : variant.caster || variant.shadows != 0                        ? 5
+                            : variant.lighting != lighting_vertices || variant.made_normals ? 3
+                            : variant.cover != cover_none                                   ? 1
+                                                                                            : 0;
     for (uint32_t k = 0; k < extras; ++k) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, " %x", extra[k]));
     }
@@ -3681,8 +3680,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
         (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
-        (extras == 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) ||
-                          extra[8] > 1 || extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0)))) {
+        (extras == 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
+                          extra[9] > reflects_blended || (extra[8] == 0 && extra[9] == 0)))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {

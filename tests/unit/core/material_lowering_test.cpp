@@ -1460,9 +1460,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         CHECK_EQ(f.textures(), 10u);
         CHECK_EQ(f.shadow_textures(), c.variant.shadows != 0 ? 1u << 8 : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
-        CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>((sizeof(sonar::render::ShadowUniforms) +
-                                                               sizeof(sonar::render::ReflectUniforms)) /
-                                                              16));
+        CHECK_EQ(f.uniform_rows()[0],
+                 static_cast<uint32_t>(
+                     (sizeof(sonar::render::ShadowUniforms) + sizeof(sonar::render::ReflectUniforms)) / 16));
         size_t mirror_reads = 0;
         for (const ir::Instruction& in : f.instructions()) {
             mirror_reads += in.op == Op::sample_level && in.literals[0] == sonar::render::reflect_texture_slot;

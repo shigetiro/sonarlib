@@ -240,8 +240,8 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
                                                              .reflection_strength = 1.0f};
 
 // The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0
-// replaced by its default. The tuning's shadow_prelit is the shadows', and reflection_strength the reflections', each on
-// by its own setting.
+// replaced by its default. The tuning's shadow_prelit is the shadows', and reflection_strength the reflections', each
+// on by its own setting.
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
     bool occlusion = false;

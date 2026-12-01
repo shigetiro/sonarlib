@@ -69,7 +69,8 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
         ReflectPlane plane;
         std::memcpy(plane.normal, p.normal, sizeof plane.normal);
         const double toward[3] = {camera[0] - p.at[0], camera[1] - p.at[1], camera[2] - p.at[2]};
-        const bool flip = std::fabs(plane.normal[1]) >= level_up ? plane.normal[1] < 0.0 : dot3(plane.normal, toward) < 0.0;
+        const bool flip =
+            std::fabs(plane.normal[1]) >= level_up ? plane.normal[1] < 0.0 : dot3(plane.normal, toward) < 0.0;
         if (flip)
             for (double& c : plane.normal)
                 c = -c;
@@ -118,7 +119,7 @@ bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, f
     if (!invert4(c, inverse))
         return false;
     // R, the reflection about the plane: p - 2 (n · p + d) n.
-    const double(&n)[3] = plane.normal;
+    const double (&n)[3] = plane.normal;
     double reflect[4][4] = {};
     for (int r = 0; r < 3; ++r) {
         for (int k = 0; k < 3; ++k)
@@ -188,8 +189,7 @@ void reflect_uniforms(const ReflectPlane* plane, const sl_mat34& view, const sl_
     }
     double n[3], d = plane->d;
     for (int k = 0; k < 3; ++k) {
-        n[k] = inverse[0][k] * plane->normal[0] + inverse[1][k] * plane->normal[1] +
-               inverse[2][k] * plane->normal[2];
+        n[k] = inverse[0][k] * plane->normal[0] + inverse[1][k] * plane->normal[1] + inverse[2][k] * plane->normal[2];
         d += plane->normal[k] * inverse[k][3];
     }
     const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);

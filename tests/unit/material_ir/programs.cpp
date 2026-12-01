@@ -415,6 +415,7 @@ constexpr Extra extras[] = {
     {"loop_carry", Op::loop_carry, Stage::fragment, Scalar::u32, 0},
     {"loop_next", Op::loop_next, Stage::fragment, Scalar::u32, 0},
     {"loop_end", Op::loop_end, Stage::fragment, Scalar::u32, 0},
+    {"front_facing", Op::front_facing, Stage::fragment, Scalar::boolean, 0},
 };
 constexpr uint32_t extra_count = sizeof(extras) / sizeof(extras[0]);
 
@@ -445,6 +446,13 @@ void extra_row(Builder& b, uint32_t n) {
     case Op::frag_coord: {
         const Value fc = emit(b, Op::frag_coord, F4);
         emit(b, Op::color_out, no_type, {fc}, {0});
+        break;
+    }
+    case Op::front_facing: {
+        const Value front = emit(b, Op::front_facing, B1);
+        const Value one = u32(b, 1);
+        const Value zero = u32(b, 0);
+        emit(b, Op::color_out, no_type, {emit(b, Op::select, U1, {front, one, zero})}, {0});
         break;
     }
     case Op::constant: {
@@ -580,6 +588,7 @@ const Scene scenes[] = {
     {"triangle_corner_two", Stage::vertex, [](Builder& b, uint32_t) { triangle(b, 0, corner_two); }, 0},
     {"triangle_corner_four", Stage::vertex, [](Builder& b, uint32_t) { triangle(b, 0, corner_four); }, 0},
     {"frag_coord_out", Stage::fragment, [](Builder& b, uint32_t) { frag_coord_out(b); }, 0},
+    {"front_facing_out", Stage::fragment, [](Builder& b, uint32_t) { front_facing_out(b); }, 0},
     {"float_out", Stage::fragment, [](Builder& b, uint32_t) { float_out(b); }, 0},
     {"nan_compares", Stage::fragment, [](Builder& b, uint32_t) { nan_compares(b); }, 0},
     {"exact_marked", Stage::fragment, [](Builder& b, uint32_t) { exact_flag(b, true); }, 0},
@@ -735,6 +744,8 @@ void frag_coord_out(Builder& b) {
         write(b, emit(b, Op::extract, F1, {fc}, {c}), Scalar::f32, c);
     }
 }
+
+void front_facing_out(Builder& b) { write(b, emit(b, Op::front_facing, B1), Scalar::boolean, 0); }
 
 void float_out(Builder& b) {
     b.declare_storage_buffer();

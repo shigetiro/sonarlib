@@ -133,8 +133,11 @@ enum class Op : uint8_t {
     coverage_out, // U → none; fragment: bit n keeps the pixel's sample n, and a clear one leaves it as it was, color
                   // and depth. Without multisampling bit 0 alone counts. With early fragment tests a sample's depth
                   // is written before this
+    // An input: the side of its primitive the fragment shows.
+    front_facing, // → B; fragment: whether the primitive faces front by the pipeline's winding, a line's or point's
+                  // always
 };
-inline constexpr uint32_t op_count = 67;
+inline constexpr uint32_t op_count = 68;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -173,7 +176,7 @@ enum class Code : uint8_t {
     wrong_stage,              // an operation outside its stage; early fragment tests on a vertex program
     undeclared_resource,      // a slot not declared
     too_many_resources,       // a declaration past its kind's limit
-    duplicate_input,          // two inputs at one location; vertex_index or frag_coord twice
+    duplicate_input,          // two inputs at one location; vertex_index, frag_coord or front_facing twice
     duplicate_output,         // two outputs at one target or location; a built-in output twice
     integer_not_flat,         // an I or U varying or varying_out not flat
     missing_position,         // a vertex program without position_out

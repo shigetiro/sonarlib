@@ -51,7 +51,8 @@ constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248
 // Decorations, built-ins, storage classes, execution models and modes, image operands.
 constexpr uint32_t Block = 2, BufferBlock = 3, ArrayStride = 6, BuiltIn = 11, Flat = 14, NonWritable = 24,
                    Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42;
-constexpr uint32_t Position = 0, PointSize = 1, FragCoord = 15, SampleMask = 20, FragDepth = 22, VertexIndex = 42;
+constexpr uint32_t Position = 0, PointSize = 1, FragCoord = 15, FrontFacing = 17, SampleMask = 20, FragDepth = 22,
+                   VertexIndex = 42;
 constexpr uint32_t UniformConstant = 0, Input = 1, Uniform = 2, Output = 3;
 constexpr uint32_t Vertex = 0, Fragment = 4;
 constexpr uint32_t OriginUpperLeft = 7, EarlyFragmentTests = 9, DepthReplacing = 12;
@@ -350,6 +351,16 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ((*variable)[3], spec::Input);
         CHECK_EQ(m.decoration((*variable)[2], spec::BuiltIn),
                  listed.op == Op::vertex_index ? spec::VertexIndex : spec::FragCoord);
+        break;
+    }
+    case Op::front_facing: {
+        // 1 or 0 selected by the bool loaded from an input decorated FrontFacing.
+        CHECK_EQ(value->opcode, spec::Select);
+        const Inst* front = m.def((*value)[3]);
+        REQUIRE(front != nullptr);
+        const Inst* variable = loaded(m, *front);
+        CHECK_EQ((*variable)[3], spec::Input);
+        CHECK_EQ(m.decoration((*variable)[2], spec::BuiltIn), spec::FrontFacing);
         break;
     }
     case Op::constant:

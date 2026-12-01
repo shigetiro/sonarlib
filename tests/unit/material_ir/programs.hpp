@@ -85,6 +85,8 @@ void row(Builder& b, const Case& c);
 void triangle(Builder& b, uint32_t z, uint32_t corner);
 // frag_coord's x and y to targets 0 and 1.
 void frag_coord_out(Builder& b);
+// front_facing as 1 or 0 to target 0.
+void front_facing_out(Builder& b);
 // The word at p as F to target 0, an r32_float target.
 void float_out(Builder& b);
 // ne, eq, lt and is_nan of the words at p · 2 (a NaN) and p · 2 + 1 (1.0) to targets 0 to 3.

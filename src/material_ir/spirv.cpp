@@ -324,6 +324,10 @@ void Writer::interface() {
             var = interface_variable(type(in.type), spv::StorageClass::Input);
             decorate(var, Order::builtin, spv::Decoration::BuiltIn, word(spv::BuiltIn::FragCoord));
             break;
+        case Op::front_facing:
+            var = interface_variable(type(in.type), spv::StorageClass::Input);
+            decorate(var, Order::builtin, spv::Decoration::BuiltIn, word(spv::BuiltIn::FrontFacing));
+            break;
         case Op::color_out:
             var = interface_variable(type(instructions_[in.operands[0]].type), spv::StorageClass::Output);
             decorate(var, Order::location, spv::Decoration::Location, in.literals[0]);
@@ -401,7 +405,8 @@ uint32_t Writer::instruction(uint32_t index) {
     case Op::attribute:
     case Op::varying:
     case Op::vertex_index:
-    case Op::frag_coord: {
+    case Op::frag_coord:
+    case Op::front_facing: {
         const uint32_t t = type(in.type);
         const uint32_t id = new_id();
         put(function_, spv::Op::OpLoad, {t, id, variables_[index]});

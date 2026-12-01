@@ -302,6 +302,13 @@ TEST_CASE("operand_type and result_type") {
         },
         Code::operand_type, 3, 0);
     expect(
+        "front_facing as a U", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::front_facing, U1, {});
+        },
+        Code::result_type, 2, no_operand);
+    expect(
         "an output with a type", fragment,
         [](Builder& b) {
             const Value seven = u32(b, 7);
@@ -460,6 +467,13 @@ TEST_CASE("wrong_stage: an operation outside its stage, and early tests on a ver
         },
         Code::wrong_stage, 2, no_operand);
     expect(
+        "front_facing in a vertex program", vertex,
+        [](Builder& b) {
+            position(b);
+            emit(b, Op::front_facing, B1);
+        },
+        Code::wrong_stage, 2, no_operand);
+    expect(
         "attribute in a fragment program", fragment,
         [](Builder& b) {
             smallest(b);
@@ -587,6 +601,14 @@ TEST_CASE("duplicate_input and duplicate_output") {
             smallest(b);
             emit(b, Op::frag_coord, F4);
             emit(b, Op::frag_coord, F4);
+        },
+        Code::duplicate_input, 3, no_operand);
+    expect(
+        "front_facing twice", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::front_facing, B1);
+            emit(b, Op::front_facing, B1);
         },
         Code::duplicate_input, 3, no_operand);
     expect(
@@ -1291,7 +1313,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 301u);
+    CHECK_EQ(program_count(), 303u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

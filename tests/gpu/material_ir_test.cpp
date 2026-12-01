@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The material IR's programs drawn on the device: every operation at each scalar kind through the harness,
-// frag_coord, NaN compares, the exact flag, the fusing probe, derivatives, sampling, discard, loops, the vertex stage,
-// bindings, depth and early tests, and shadow textures. SPIR-V on Vulkan; registered again on Linux as
+// frag_coord, front_facing, NaN compares, the exact flag, the fusing probe, derivatives, sampling, discard, loops, the
+// vertex stage, bindings, depth and early tests, and shadow textures. SPIR-V on Vulkan; registered again on Linux as
 // gpu_material_ir_lavapipe, which fails unless the device is llvmpipe. Needs a GPU the sdlgpu backend can use; without
 // one every case fails rather than skips.
 #include <gpu/device.hpp>
@@ -118,6 +118,7 @@ struct Options {
     gpu::CompareOp compare = gpu::CompareOp::always;
     bool attributes = false; // the points' two vertex buffers
     uint32_t samples = 1;    // of the targets
+    bool clockwise = false;  // the front face's winding
 };
 
 gpu::GraphicsPipeline* pipeline(gpu::Device& device, const Listed& vertex, const Listed& fragment,
@@ -141,6 +142,7 @@ gpu::GraphicsPipeline* pipeline(gpu::Device& device, const Listed& vertex, const
     }
     desc.color_target_count = options.targets;
     desc.samples = options.samples;
+    desc.rasterizer.front_face = options.clockwise ? gpu::FrontFace::clockwise : gpu::FrontFace::counter_clockwise;
     if (options.depth) {
         desc.depth_format = gpu::Format::d32_float;
         desc.depth_stencil.depth_test = true;
@@ -521,6 +523,22 @@ TEST_CASE("frag_coord") {
     expect_exact("frag_coord x", out[0], 0, xs);
     expect_exact("frag_coord y", out[1], 1, ys);
     device->release(draw.pipeline);
+    close(device);
+}
+
+// The triangle winds counter-clockwise: its front where the pipeline's front face is that winding, else its back.
+TEST_CASE("front_facing") {
+    gpu::Device* device = open();
+    for (const bool clockwise : {false, true}) {
+        Draw draw;
+        Options options;
+        options.clockwise = clockwise;
+        draw.pipeline = pipeline(*device, "triangle", "front_facing_out", options);
+        Image out[1];
+        render(*device, draw, 1, out);
+        expect_all(clockwise ? "front_facing, clockwise fronts" : "front_facing", out[0], 0, clockwise ? 0u : 1u);
+        device->release(draw.pipeline);
+    }
     close(device);
 }
 

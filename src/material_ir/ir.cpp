@@ -67,6 +67,7 @@ Stages stages(Op op) {
     switch (op) {
     case Op::varying:
     case Op::frag_coord:
+    case Op::front_facing:
     case Op::ddx:
     case Op::ddy:
     case Op::sample:
@@ -94,7 +95,8 @@ Counts counts(Op op, Type result) {
     case Op::attribute: return {0, 0, 1, 1};
     case Op::varying: return {0, 0, 2, 2};
     case Op::vertex_index:
-    case Op::frag_coord: return {0, 0, 0, 0};
+    case Op::frag_coord:
+    case Op::front_facing: return {0, 0, 0, 0};
     case Op::constant: return {0, 0, result.rows, result.rows};
     case Op::storage_load: return {1, 1, 2, 2};
     case Op::uniform_load: return {1, 1, 1, 1};
@@ -195,6 +197,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::varying: return fiu(r) ? pass : fail(Code::result_type);
     case Op::vertex_index: return r == u1 ? pass : fail(Code::result_type);
     case Op::frag_coord: return r == f4 ? pass : fail(Code::result_type);
+    case Op::front_facing: return r == b1 ? pass : fail(Code::result_type);
     case Op::constant: return is_matrix(r) ? fail(Code::result_type) : pass;
     case Op::storage_load: return exactly(in, t, {u1}, scalar_type(Scalar::u32, in.literals[1]));
     case Op::uniform_load: return exactly(in, t, {u1}, u4);
@@ -398,7 +401,8 @@ bool may_be_exact(const Instruction& in) {
 // What the program has seen so far, for the rules that look across instructions.
 struct Seen {
     uint32_t input_locations = 0, output_locations = 0, color_targets = 0;
-    bool vertex_index = false, frag_coord = false, depth = false, position = false, point_size = false;
+    bool vertex_index = false, frag_coord = false, front_facing = false, depth = false, position = false;
+    bool point_size = false;
     bool coverage = false;
     bool discard = false;
     uint32_t loop = no_instruction; // the open loop's loop_begin
@@ -581,6 +585,11 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
         break;
     case Op::frag_coord:
         if (!claim(seen.frag_coord)) {
+            return fail(Code::duplicate_input);
+        }
+        break;
+    case Op::front_facing:
+        if (!claim(seen.front_facing)) {
             return fail(Code::duplicate_input);
         }
         break;

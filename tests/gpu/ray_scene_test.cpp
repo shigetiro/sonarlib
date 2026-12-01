@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The scene's ray structures through the GPU sink (M6 step 17l.2, SL_RENDER_RAY_SCENE): a floor of indexed triangles
-// and two panels of one unindexed mesh, one cut out and one blended, drawn in a view of the world; then rays traced
-// against them by sl_render_trace_rays, by mask, their hits' distances, draws, triangles and barycentrics checked
-// against the scene's own numbers; the floor moved in a second frame and traced at the presents of alpha 0.5 and 1, as
-// each blends it; and the arguments the call refuses. A build without SONAR_SDL3_RAYS has no structures: the call is
-// unsupported. Runs again on lavapipe as gpu_ray_scene_lavapipe.
+// The scene's ray structures through the GPU sink (M6 steps 17l.2 and 17l.3, SL_RENDER_RAY_SCENE): a floor of indexed
+// triangles and two panels of one unindexed mesh, one cut out and one blended, drawn in a view of the world; then rays
+// traced against them by sl_render_trace_rays, by mask, their hits' distances, draws, triangles and barycentrics
+// checked against the scene's own numbers; the floor moved in a second frame and traced at the presents of alpha 0.5
+// and 1, as each blends it; and the arguments the call refuses. Then three skinned quads, by joints, by weights and by
+// terms, each bent by moving its second joint, traced where each present's transforms put their vertices, over more
+// presents than a bottom level is refit before it is built afresh. A build without SONAR_SDL3_RAYS has no structures:
+// the call is unsupported. Runs again on lavapipe as gpu_ray_scene_lavapipe.
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -133,6 +135,111 @@ struct Scene {
     }
 };
 
+// Three quads at y = 0 from -1 to 1 in x and z, their corners at x = -1 by joint 0, at x = 1 by joint 1: by joints
+// alone; by weights, those at x = 1 a fifth of joint 0 and four fifths of joint 1; and by terms, those at x = 1 half
+// of each. Drawn by two transforms each, a translation to x = 0, 4 and -4, joint 0's at height a, joint 1's at b: a
+// point at x = 0.3 of a quad is then at height a + 0.65 (b - a) by joints, a + 0.52 (b - a) by weights and
+// a + 0.325 (b - a) by terms.
+struct Skinned {
+    sl_mesh jointed{}, weighted{}, termed{};
+    sl_material material{};
+
+    Skinned() {
+        static const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+        static const float corners[4][3] = {{-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1}};
+        struct Vertex {
+            float position[3];
+            uint8_t joints[4];
+            uint8_t weights[4];
+        };
+        static Vertex vertices[4];
+        for (uint32_t v = 0; v < 4; ++v) {
+            const bool far = v == 1 || v == 2;
+            vertices[v] = {{corners[v][0], corners[v][1], corners[v][2]},
+                           {far ? uint8_t{1} : uint8_t{0}, 1, 0, 0},
+                           {far ? uint8_t{51} : uint8_t{255}, far ? uint8_t{204} : uint8_t{0}, 0, 0}};
+        }
+        static const sl_vertex_attribute attributes[3] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                          {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12},
+                                                          {SL_VERTEX_WEIGHTS, SL_VERTEX_UNORM8X4, 16}};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = sizeof(Vertex);
+        md.attributes = attributes;
+        md.attribute_count = 2;
+        md.vertices = vertices;
+        md.index_format = SL_INDEX_U16;
+        md.index_count = 6;
+        md.indices = indices;
+        jointed = sl_mesh_create(&md);
+        REQUIRE(jointed.id != 0);
+        // The weighted quad's joints are 0 and 1 at every corner, weighed apart.
+        static Vertex both[4];
+        for (uint32_t v = 0; v < 4; ++v) {
+            both[v] = vertices[v];
+            both[v].joints[0] = 0;
+        }
+        md.vertices = both;
+        md.attribute_count = 3;
+        weighted = sl_mesh_create(&md);
+        REQUIRE(weighted.id != 0);
+        static const uint32_t starts[5] = {0, 1, 3, 5, 6};
+        static const sl_mesh_term terms[6] = {{0, 1.0f, {-1, 0, -1}, {0, 1, 0}}, {0, 0.5f, {1, 0, -1}, {0, 1, 0}},
+                                              {1, 0.5f, {1, 0, -1}, {0, 1, 0}},  {0, 0.5f, {1, 0, 1}, {0, 1, 0}},
+                                              {1, 0.5f, {1, 0, 1}, {0, 1, 0}},   {0, 1.0f, {-1, 0, 1}, {0, 1, 0}}};
+        md.vertices = nullptr;
+        md.vertex_stride = 12;
+        md.attribute_count = 1;
+        md.term_starts = starts;
+        md.terms = terms;
+        md.term_count = 6;
+        termed = sl_mesh_create(&md);
+        REQUIRE(termed.id != 0);
+        sl_material_desc desc{};
+        desc.cull = SL_CULL_NONE;
+        material = sl_material_create(&desc);
+        REQUIRE(material.id != 0);
+    }
+
+    // A frame of the three quads, draws 0 to 2, characters, joint 0 at height a and joint 1 at b.
+    void submit(float a, float b) const {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f != nullptr);
+        sl_view_desc main{};
+        main.id = 1;
+        main.camera.view = translation(0.0f, -1.0f, -10.0f);
+        sl_mat44 projection{};
+        projection.m[0][0] = 1.0f;
+        projection.m[1][1] = 1.0f;
+        projection.m[2][2] = -1.01f;
+        projection.m[2][3] = -0.101f;
+        projection.m[3][2] = -1.0f;
+        main.camera.projection = projection;
+        main.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        main.clear_depth = 1.0f;
+        main.anchor = SL_ANCHOR_CENTER;
+        const sl_view v = sl_frame_view(f, &main);
+        REQUIRE(v.id != 0);
+        const sl_mesh meshes[3] = {jointed, weighted, termed};
+        const float x[3] = {0.0f, 4.0f, -4.0f};
+        for (uint32_t i = 0; i < 3; ++i) {
+            const sl_mat34 first = translation(x[i], a, 0.0f), second = translation(x[i], b, 0.0f);
+            const sl_xform xforms[2] = {sl_xform_set(f, SL_ID(2, 2 * i), &first, 0),
+                                        sl_xform_set(f, SL_ID(2, 2 * i + 1), &second, 0)};
+            sl_draw_desc d{};
+            d.mesh = meshes[i];
+            d.range = {0, 6};
+            d.material = material;
+            d.xforms = xforms;
+            d.xform_count = 2;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_CHARACTER;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    }
+};
+
 sl_ray ray(float ox, float oy, float oz, float dx, float dy, float dz) {
     return {{ox, oy, oz}, 0.0f, {dx, dy, dz}, 100.0f};
 }
@@ -230,4 +337,54 @@ TEST_CASE("gpu: the scene's ray structures") {
     bad.t_min = 200.0f;
     CHECK_EQ(sl_render_trace_rays(&bad, 1, 0xFFu, &hit), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_render_trace_rays(nullptr, 0, 0xFFu, nullptr), SL_OK);
+}
+
+TEST_CASE("gpu: the scene's ray structures of skinned meshes") {
+    Library library;
+    Skinned scene;
+#if !SONAR_TEST_RAYS
+    sl_ray_hit hit{};
+    const sl_ray down = ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f);
+    CHECK_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_CHARACTER, &hit), SL_ERROR_UNSUPPORTED);
+#else
+    // Down onto each quad at x = 0.3 of it, from height 5.
+    const sl_ray rays[3] = {ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f), ray(4.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f),
+                            ray(-3.7f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f)};
+    const float share[3] = {0.65f, 0.52f, 0.325f};
+    const auto check = [&](float a, float b) {
+        sl_ray_hit hits[3];
+        REQUIRE_EQ(sl_render_trace_rays(rays, 3, SL_RAY_MASK_CHARACTER, hits), SL_OK);
+        for (uint32_t i = 0; i < 3; ++i) {
+            CHECK_NEAR(hits[i].t, 5.0f - (a + share[i] * (b - a)), 1e-3f);
+            CHECK_EQ(hits[i].draw, i);
+            CHECK_EQ(hits[i].mask, SL_RAY_MASK_CHARACTER);
+        }
+    };
+
+    // Flat, then bent by joint 1 a unit below joint 0.
+    scene.submit(-0.5f, -0.5f);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(-0.5f, -0.5f);
+    scene.submit(-0.5f, -1.5f);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(-0.5f, -1.5f);
+    // The world's mask misses them.
+    sl_ray_hit hit{};
+    REQUIRE_EQ(sl_render_trace_rays(rays, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK_EQ(hit.t, -1.0f);
+
+    // Past the refits a bottom level takes before it is built afresh, joint 1 going up and down: each present's
+    // structures where its transforms put the quads.
+    for (uint32_t i = 0; i < 130; ++i) {
+        const float b = -1.5f + 0.02f * static_cast<float>(i % 50);
+        scene.submit(-0.5f, b);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        if (i % 13 == 0)
+            check(-0.5f, b);
+    }
+    // Raised as a whole: both joints up, flat at 1.
+    scene.submit(1.0f, 1.0f);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(1.0f, 1.0f);
+#endif
 }

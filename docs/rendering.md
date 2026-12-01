@@ -948,9 +948,10 @@ DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back t
 `smooth_text` and `smooth_cutouts` change nothing there. The other features, such as the post chain, bloom and multisampling, are declared for every SDL_GPU
 driver but tested only on Vulkan. Ray queries are sonarlib's own patch on SDL_GPU, built only with `SONAR_SDL3_RAYS`; a
 device that lacks them is still made, without them, and no effect traces rays yet. With the development flag
-`SL_RENDER_RAY_SCENE` the GPU sink keeps the scene's ray structures for them: rigid triangle meshes only so far, the
-world's draws in views from the main camera placed as each present blends them, which `sl_render_trace_rays` traces
-for tests and tools. [Building and packaging](building.md) describes the shader build.
+`SL_RENDER_RAY_SCENE` the GPU sink keeps the scene's ray structures for them: rigid and skinned triangle meshes, not
+yet those with morph targets, the world's draws in views from the main camera placed as each present blends them, the
+skinned ones skinned on the GPU by that present's transforms and their bottom levels refit to them, which
+`sl_render_trace_rays` traces for tests and tools. [Building and packaging](building.md) describes the shader build.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests; it is outside the
 version promise and described in [Testing a port](testing.md).

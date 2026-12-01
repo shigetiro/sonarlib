@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// Which draws the scene's rays see and where (M6 step 17l.2), found on the CPU apart from the GPU's objects
-// (render/ray_scene.hpp), for unit tests: each draw's mask, which meshes are traced, the positions and indices their
-// builds read, and the instances of a present's top level.
+// Which draws the scene's rays see and where (M6 steps 17l.2 and 17l.3), found on the CPU apart from the GPU's objects
+// (render/ray_scene.hpp), for unit tests: each draw's mask, which meshes are traced and how, the positions, skins and
+// indices their builds read, and the instances of a present's top level.
 
 #include "render/frame.hpp"
 #include "render/lights.hpp"
@@ -32,8 +32,14 @@ struct RayPositions {
     uint32_t index_offset = 0;
 };
 
-// Whether rays see a retained mesh's ranges: triangles placed by one transform, of a position the shapes read, with
-// no joints, weights, terms or morph targets, whose vertices move on the GPU (17l.3).
+// How rays see a retained mesh's ranges. Rigid: triangles placed by their draw's first transform, of a position the
+// shapes read, with no weights and every joint 0. Skinned: triangles with joints past the first or weights, and that
+// position, or with terms, each vertex taken to world space at each present by the transforms its joints, weights or
+// terms name, as the mesh's vertex shader takes it. None: not triangles, empty, without such a position or terms, or
+// with morph targets, which rays do not see yet.
+enum class RayKind : uint8_t { none, rigid, skinned };
+RayKind ray_kind(const Mesh& mesh);
+// Whether a mesh is rigid as ray_kind finds it.
 bool ray_traceable(const Mesh& mesh);
 
 // A traceable mesh's positions and indices, as RayPositions lays them out, into out. False when the mesh is not
@@ -41,32 +47,64 @@ bool ray_traceable(const Mesh& mesh);
 bool ray_positions(const Mesh& mesh, const void* vertices, const void* indices, Vector<uint8_t>& out,
                    RayPositions& layout);
 
+// A skinned mesh's skin as the skinning shader reads it (rays_skin.comp.glsl), in words: vertex_count + 1 starts, each
+// vertex's first term and the next's; then from terms_at the terms, five words each: the joint, the weight's bits and
+// the position the joint's transform takes. With indices, index_count of 32 bits follow from index_offset, in bytes,
+// one past the mesh's vertices naming the vertex the shader adds past them, all NaN. A joint alone is a term of weight
+// 1, each joint of nonzero weight of a weighted vertex a term of its weight, and a mesh's terms are as given; a
+// position that is not finite, or a joint's position that cannot be read, is all NaN, so the vertex's triangles are
+// never hit.
+struct RaySkin {
+    uint32_t vertex_count = 0; // the mesh's; the shader writes one more
+    uint32_t term_count = 0;
+    uint32_t terms_at = 0;
+    uint32_t index_count = 0; // 0: none, the vertices are the triangles three by three
+    uint32_t index_offset = 0;
+};
+
+// A skinned mesh's skin and indices, as RaySkin lays them out, into out: from its vertices' joints, weights and
+// positions, or from term_starts and terms with terms. False when the mesh is not skinned, the data it needs is NULL,
+// its terms' starts are out of order, or out of memory.
+bool ray_skin(const Mesh& mesh, const void* vertices, const void* indices, const uint32_t* term_starts,
+              const sl_mesh_term* terms, Vector<uint8_t>& out, RaySkin& layout);
+
 // One instance of a present's top level: a draw of a traced mesh's range, placed.
 struct RayDraw {
-    float transform[3][4]; // its first transform as the present blends it, rows
+    float transform[3][4]; // its first transform as the present blends it, rows; a skinned draw's is identity
     uint32_t draw;         // its index in the current frame
     uint32_t mesh;         // its mesh's handle
     uint32_t first;        // its range, in the mesh's elements: indices, or vertices without them
     uint32_t count;
+    // A skinned draw's transforms' handles, as its joints name them, at handle_first in place_ray_draws' handles;
+    // handle_count 0 for a rigid draw.
+    uint32_t handle_first;
+    uint32_t handle_count;
     uint8_t mask; // ray_mask
 };
 
-// The current frame's draws rays see at a present: each draw the sink drew of a traced mesh (traced(handle)) in a
-// view of the world from the main camera (lights_view) with a mask, by its first transform blended from previous as
-// the presenter blends it, or as the resolved frame holds it when pairing is null (presented_world). cover(desc)
-// gives its material's cover. A range of fewer than three elements, or not a multiple of three, is left out. False
-// when out of memory.
+// The current frame's draws rays see at a present: each draw the sink drew of a traced mesh (traced(handle), its
+// RayKind) in a view of the world from the main camera (lights_view) with a mask. A rigid draw is placed by its first
+// transform blended from previous as the presenter blends it, or as the resolved frame holds it when pairing is null
+// (presented_world); a skinned draw's transforms' handles are added to handles, and the skinning shader takes its
+// vertices to world space by them as the present blends them. cover(desc) gives its material's cover. A range of fewer
+// than three elements, or not a multiple of three, and a skinned draw without transforms are left out. False when out
+// of memory.
 template <class Traced, class Cover>
 bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
-                     const Pairing* pairing, Traced&& traced, Cover&& cover, Vector<RayDraw>& out) {
+                     const Pairing* pairing, Traced&& traced, Cover&& cover, Vector<RayDraw>& out,
+                     Vector<uint32_t>& handles) {
     out.clear();
+    handles.clear();
     for (uint32_t d = 0; d < current.draw_count; ++d) {
         if (d >= current.draw_ok.size() || !current.draw_ok[d])
             continue;
         const sl_resolved_draw& draw = current.draws[d];
         const sl_draw_desc& desc = draw.desc;
         const uint32_t v = draw.view.id - 1;
-        if (v >= current.view_count || !lights_view(current.views[v]) || !traced(desc.mesh.id))
+        if (v >= current.view_count || !lights_view(current.views[v]))
+            continue;
+        const RayKind kind = traced(desc.mesh.id);
+        if (kind == RayKind::none || (kind == RayKind::skinned && (!desc.xform_count || !desc.xforms)))
             continue;
         if (desc.range.count < 3 || desc.range.count % 3 != 0)
             continue;
@@ -75,15 +113,28 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
         const uint8_t mask = ray_mask(cls, cover(desc));
         if (!mask)
             continue;
-        const uint32_t xform =
-            desc.xform_count && desc.xforms && desc.xforms[0].id >= 1 ? desc.xforms[0].id - 1 : UINT32_MAX;
-        const Mat34 world = presented_world(frame, current, previous, pairing, xform);
         RayDraw* r = out.emplace_back();
         if (!r)
             return false;
-        for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 4; ++j)
-                r->transform[i][j] = world.m[i][j];
+        r->handle_first = 0;
+        r->handle_count = 0;
+        if (kind == RayKind::skinned) {
+            r->handle_first = static_cast<uint32_t>(handles.size());
+            r->handle_count = desc.xform_count;
+            for (uint32_t x = 0; x < desc.xform_count; ++x)
+                if (!handles.push_back(desc.xforms[x].id))
+                    return false;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 4; ++j)
+                    r->transform[i][j] = i == j ? 1.0f : 0.0f;
+        } else {
+            const uint32_t xform =
+                desc.xform_count && desc.xforms && desc.xforms[0].id >= 1 ? desc.xforms[0].id - 1 : UINT32_MAX;
+            const Mat34 world = presented_world(frame, current, previous, pairing, xform);
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 4; ++j)
+                    r->transform[i][j] = world.m[i][j];
+        }
         r->draw = d;
         r->mesh = desc.mesh.id;
         r->first = desc.range.first;

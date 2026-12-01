@@ -19,13 +19,16 @@ SL_EXTERN_C_BEGIN
    sl_frame_submit on the game thread, which allocates. The frame hash and the sinks are the same with it and
    without it. */
 #define SL_RENDER_CAPTURE_FRAMES 0x4u
-/* The GPU sink keeps the scene's ray structures (M6 step 17l.2) where the GPU has ray queries, as a build with
-   SONAR_SDL3_RAYS has on Vulkan: each rigid triangle mesh's positions, decoded once at its creation into a buffer of
-   their own; a bottom level for each of its ranges drawn, built once; and at each present a top level of the draws of
-   such meshes it draws in views of the world from the main camera, each placed as the present blends its transform,
-   rebuilt each present, which sl_render_trace_rays traces. A mesh with joints past the first, weights, terms or morph
-   targets is not seen. The scene's classes are wanted while it is on. Frames and their hashes do not change. Without
-   ray queries the GPU sink runs without the structures, logged. The null sink ignores it. */
+/* The GPU sink keeps the scene's ray structures (M6 steps 17l.2 and 17l.3) where the GPU has ray queries, as a build
+   with SONAR_SDL3_RAYS has on Vulkan: each rigid triangle mesh's positions, decoded once at its creation into a buffer
+   of their own, and a bottom level for each of its ranges drawn, built once; each skinned one's (joints past the
+   first, weights or terms) joints, weights and positions decoded once at its creation, its vertices skinned on the GPU
+   at each present by the transforms that present blended, and a bottom level for each of its draws refit to them,
+   built afresh every so many refits; and at each present a top level of the draws of such meshes it draws in views
+   of the world from the main camera, each placed as the present blends its transform, rebuilt each present, which
+   sl_render_trace_rays traces. A mesh with morph targets is not seen. The scene's classes are wanted while it is on.
+   Frames and their hashes do not change. Without ray queries the GPU sink runs without the structures, logged. The
+   null sink ignores it. */
 #define SL_RENDER_RAY_SCENE 0x8u
 
 /* Hides the draws of the classes in mask, bit 1 << sl_draw_class, from the next frame submitted: every sink passes

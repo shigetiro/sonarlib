@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The scene's ray structures on the CPU (render/ray_place.hpp): which draws rays see by their masks, which meshes are
-// traced, and the positions and indices their builds read.
+// traced and how, and the positions, skins and indices their builds read.
 #include "render/ray_place.hpp"
 
 #include <sonar/dev/render.h>
@@ -17,11 +17,15 @@ namespace {
 
 using sonar::Vector;
 using sonar::render::Mesh;
+using sonar::render::ray_kind;
 using sonar::render::ray_mask;
 using sonar::render::ray_positions;
+using sonar::render::ray_skin;
 using sonar::render::ray_traceable;
 using sonar::render::RayCover;
+using sonar::render::RayKind;
 using sonar::render::RayPositions;
+using sonar::render::RaySkin;
 
 // A triangle mesh of count vertices, each a FLOAT3 position then a FLOAT2 coordinate (20 bytes).
 Mesh triangles(uint32_t count) {
@@ -34,6 +38,28 @@ Mesh triangles(uint32_t count) {
     m.attributes[1] = {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12};
     return m;
 }
+
+// A triangle mesh of count vertices, each a FLOAT3 position, UINT8X4 joints and, where weighted, UNORM8X4 weights
+// (20 bytes).
+Mesh jointed(uint32_t count, bool weighted) {
+    Mesh m;
+    m.vertex_count = count;
+    m.vertex_stride = 20;
+    m.primitive = SL_PRIMITIVE_TRIANGLES;
+    m.attribute_count = weighted ? 3 : 2;
+    m.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    m.attributes[1] = {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12};
+    m.attributes[2] = {SL_VERTEX_WEIGHTS, SL_VERTEX_UNORM8X4, 16};
+    m.highest_joint = 1;
+    return m;
+}
+
+struct JointedVertex {
+    float position[3];
+    uint8_t joints[4];
+    uint8_t weights[4];
+};
+static_assert(sizeof(JointedVertex) == 20);
 
 float read_float(const Vector<uint8_t>& bytes, size_t at) {
     float f;
@@ -106,6 +132,148 @@ TEST_CASE("the meshes rays see") {
         m = triangles(3);
         m.morph_target_count = 1;
         CHECK(!ray_traceable(m));
+    }
+}
+
+TEST_CASE("how rays see a mesh") {
+    CHECK(ray_kind(triangles(3)) == RayKind::rigid);
+    // Joints all the first stay rigid, placed by the first transform; past it, skinned.
+    {
+        Mesh m = jointed(3, false);
+        m.highest_joint = 0;
+        CHECK(ray_kind(m) == RayKind::rigid);
+        m.highest_joint = 1;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        CHECK(!ray_traceable(m));
+        m.attributes[1].format = SL_VERTEX_UNORM8X4; // joints the shaders do not read
+        CHECK(ray_kind(m) == RayKind::none);
+    }
+    // Weights with joints, whatever the highest; without joints, or of a format weights are not, never.
+    {
+        Mesh m = jointed(3, true);
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m.highest_joint = 0;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m.attributes[2].format = SL_VERTEX_UINT8X4;
+        CHECK(ray_kind(m) == RayKind::none);
+        m = jointed(3, true);
+        m.attributes[1].semantic = SL_VERTEX_TEXCOORD;
+        CHECK(ray_kind(m) == RayKind::none);
+    }
+    // Terms, without a position attribute too; none of them, or morph targets, never.
+    {
+        Mesh m = triangles(3);
+        m.attribute_count = 0;
+        m.terms = true;
+        m.term_count = 3;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m.term_count = 0;
+        CHECK(ray_kind(m) == RayKind::none);
+        m.term_count = 3;
+        m.morph_target_count = 1;
+        CHECK(ray_kind(m) == RayKind::none);
+        m = jointed(3, true);
+        m.morph_target_count = 1;
+        CHECK(ray_kind(m) == RayKind::none);
+        m = jointed(3, true);
+        m.primitive = SL_PRIMITIVE_LINES;
+        CHECK(ray_kind(m) == RayKind::none);
+    }
+}
+
+TEST_CASE("the skins builds read") {
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    Vector<uint8_t> out;
+    RaySkin layout;
+    // A term at word w: the joint, the weight, the position.
+    const auto check_term = [&out](uint32_t w, uint32_t joint, float weight, float x, float y, float z) {
+        CHECK(read_u32(out, size_t{w} * 4u) == joint);
+        CHECK(read_float(out, size_t{w + 1} * 4u) == weight);
+        CHECK(read_float(out, size_t{w + 2} * 4u) == x);
+        CHECK(read_float(out, size_t{w + 3} * 4u) == y);
+        CHECK(read_float(out, size_t{w + 4} * 4u) == z);
+    };
+
+    // Joints alone: a term of weight 1 a vertex, by its first joint; a position not finite all NaN.
+    {
+        const JointedVertex vertices[3] = {
+            {{1.0f, 2.0f, 3.0f}, {1, 0, 0, 0}, {}}, {{4.0f, 5.0f, 6.0f}, {0, 1, 1, 1}, {}}, {{nan, 0, 0}, {1}, {}}};
+        const Mesh m = jointed(3, false);
+        REQUIRE(ray_skin(m, vertices, nullptr, nullptr, nullptr, out, layout));
+        CHECK(layout.vertex_count == 3);
+        CHECK(layout.term_count == 3);
+        CHECK(layout.terms_at == 4);
+        CHECK(layout.index_count == 0);
+        REQUIRE(out.size() == (4 + 3 * 5) * 4);
+        for (uint32_t v = 0; v <= 3; ++v)
+            CHECK(read_u32(out, v * 4u) == v);
+        check_term(4, 1, 1.0f, 1.0f, 2.0f, 3.0f);
+        check_term(9, 0, 1.0f, 4.0f, 5.0f, 6.0f);
+        CHECK(read_u32(out, 14 * 4) == 1);
+        for (uint32_t i = 16; i < 19; ++i)
+            CHECK(std::isnan(read_float(out, i * 4u)));
+    }
+    // Weights: a term for each joint of nonzero weight, none for a vertex weighing nothing, which sits at the origin.
+    {
+        const JointedVertex vertices[3] = {{{1.0f, 0, 0}, {2, 3, 0, 0}, {255, 0, 0, 0}},
+                                           {{0, 1.0f, 0}, {0, 1, 2, 3}, {0, 51, 0, 204}},
+                                           {{0, 0, 1.0f}, {1, 1, 1, 1}, {0, 0, 0, 0}}};
+        const Mesh m = jointed(3, true);
+        REQUIRE(ray_skin(m, vertices, nullptr, nullptr, nullptr, out, layout));
+        CHECK(layout.term_count == 3);
+        REQUIRE(out.size() == (4 + 3 * 5) * 4);
+        CHECK(read_u32(out, 0) == 0);
+        CHECK(read_u32(out, 4) == 1);
+        CHECK(read_u32(out, 8) == 3);
+        CHECK(read_u32(out, 12) == 3);
+        check_term(4, 2, 1.0f, 1.0f, 0.0f, 0.0f);
+        check_term(9, 1, 0.2f, 0.0f, 1.0f, 0.0f);
+        check_term(14, 3, 0.8f, 0.0f, 1.0f, 0.0f);
+    }
+    // Terms as given; with 16-bit indices after them as 32 bits, one past the vertices naming none.
+    {
+        Mesh m = triangles(3);
+        m.attribute_count = 0;
+        m.terms = true;
+        m.term_count = 3;
+        m.index_format = SL_INDEX_U16;
+        m.index_count = 3;
+        const uint32_t starts[4] = {0, 2, 2, 3};
+        const sl_mesh_term terms[3] = {
+            {4, 0.5f, {1.0f, 2.0f, 3.0f}, {}}, {5, -0.5f, {4.0f, 5.0f, 6.0f}, {}}, {6, 2.0f, {nan, 8.0f, 9.0f}, {}}};
+        const uint16_t indices[3] = {2, 0, 9};
+        REQUIRE(ray_skin(m, nullptr, indices, starts, terms, out, layout));
+        CHECK(layout.term_count == 3);
+        CHECK(layout.index_count == 3);
+        CHECK(layout.index_offset == (4 + 15) * 4);
+        REQUIRE(out.size() == (4 + 15 + 3) * 4);
+        CHECK(read_u32(out, 4) == 2);
+        CHECK(read_u32(out, 8) == 2);
+        check_term(4, 4, 0.5f, 1.0f, 2.0f, 3.0f);
+        check_term(9, 5, -0.5f, 4.0f, 5.0f, 6.0f);
+        CHECK(read_u32(out, 14 * 4) == 6);
+        CHECK(std::isnan(read_float(out, 16 * 4)));
+        CHECK(std::isnan(read_float(out, 18 * 4)));
+        CHECK(read_u32(out, 19 * 4) == 2);
+        CHECK(read_u32(out, 20 * 4) == 0);
+        CHECK(read_u32(out, 21 * 4) == 3);
+
+        // Starts that are not the terms'.
+        uint32_t bad[4] = {1, 2, 2, 3};
+        CHECK(!ray_skin(m, nullptr, indices, bad, terms, out, layout));
+        const uint32_t backwards[4] = {0, 2, 1, 3};
+        CHECK(!ray_skin(m, nullptr, indices, backwards, terms, out, layout));
+        bad[0] = 0;
+        bad[3] = 2;
+        CHECK(!ray_skin(m, nullptr, indices, bad, terms, out, layout));
+        CHECK(!ray_skin(m, nullptr, indices, nullptr, terms, out, layout));
+        CHECK(!ray_skin(m, nullptr, nullptr, starts, terms, out, layout));
+    }
+    // Rigid or not seen, or without vertices.
+    {
+        CHECK(!ray_skin(triangles(3), nullptr, nullptr, nullptr, nullptr, out, layout));
+        const Mesh m = jointed(3, false);
+        CHECK(!ray_skin(m, nullptr, nullptr, nullptr, nullptr, out, layout));
     }
 }
 

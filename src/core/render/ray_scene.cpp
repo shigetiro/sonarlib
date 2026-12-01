@@ -7,6 +7,7 @@
 #include <sonar/log.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -34,6 +35,14 @@ static_assert(sizeof(HitRecord) == 32);
 constexpr uint32_t max_rays = 65535u * 64u;
 // An instance's custom index has 24 bits.
 constexpr uint32_t max_instances = 1u << 24;
+// A skinned bottom level is built afresh after this many refits, which loosen it as its vertices move; and released
+// once this many builds have not placed it.
+constexpr uint32_t max_refits = 120;
+constexpr uint64_t skinned_idle = 120;
+// The skinning shader's parameters (rays_skin.comp.glsl).
+struct SkinParams {
+    uint32_t vertex_count, terms_at, handle_first, handle_count, out_at, transform_count, unused0, unused1;
+};
 
 const sl_vertex_attribute* ray_position(const Mesh& m) {
     for (uint32_t a = 0; a < m.attribute_count; ++a)
@@ -65,15 +74,24 @@ uint8_t ray_mask(uint32_t cls, RayCover cover) {
     return cls == SL_DRAW_CLASS_CHARACTER ? SL_RAY_MASK_CHARACTER : SL_RAY_MASK_UNKNOWN;
 }
 
-bool ray_traceable(const Mesh& m) {
-    if (m.primitive != SL_PRIMITIVE_TRIANGLES || !m.vertex_count || m.terms || m.morph_target_count ||
-        m.highest_joint != 0)
-        return false;
-    for (uint32_t a = 0; a < m.attribute_count; ++a)
-        if (m.attributes[a].semantic == SL_VERTEX_WEIGHTS)
-            return false;
-    return ray_position(m) != nullptr;
+RayKind ray_kind(const Mesh& m) {
+    if (m.primitive != SL_PRIMITIVE_TRIANGLES || !m.vertex_count || m.morph_target_count)
+        return RayKind::none;
+    if (m.terms)
+        return m.term_count ? RayKind::skinned : RayKind::none;
+    if (!ray_position(m))
+        return RayKind::none;
+    const sl_vertex_attribute* joints = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_JOINTS);
+    const sl_vertex_attribute* weights = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_WEIGHTS);
+    if (weights)
+        return joints && joints->format == SL_VERTEX_UINT8X4 && weights_format(weights->format) ? RayKind::skinned
+                                                                                                : RayKind::none;
+    if (m.highest_joint != 0)
+        return joints && joints->format == SL_VERTEX_UINT8X4 ? RayKind::skinned : RayKind::none;
+    return RayKind::rigid;
 }
+
+bool ray_traceable(const Mesh& m) { return ray_kind(m) == RayKind::rigid; }
 
 bool ray_positions(const Mesh& m, const void* vertices, const void* indices, Vector<uint8_t>& out,
                    RayPositions& layout) {
@@ -122,7 +140,109 @@ bool ray_positions(const Mesh& m, const void* vertices, const void* indices, Vec
     return true;
 }
 
-RayScene::RayScene(gpu::Device& device, uint32_t max_meshes, const sl_shader_blob_set* trace) : device_(device) {
+bool ray_skin(const Mesh& m, const void* vertices, const void* indices, const uint32_t* term_starts,
+              const sl_mesh_term* terms, Vector<uint8_t>& out, RaySkin& layout) {
+    out.clear();
+    layout = {};
+    const bool indexed = m.index_format != SL_INDEX_NONE;
+    if (ray_kind(m) != RayKind::skinned || (m.terms ? !term_starts || !terms : !vertices) ||
+        (indexed && (!indices || !m.index_count)))
+        return false;
+    const uint32_t vertex_count = m.vertex_count;
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+
+    // The terms: as given, or a vertex's joint alone, or each of its joints of nonzero weight.
+    const sl_vertex_attribute* position = m.terms ? nullptr : ray_position(m);
+    const sl_vertex_attribute* joints =
+        m.terms ? nullptr : mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_JOINTS);
+    const sl_vertex_attribute* weights =
+        m.terms ? nullptr : mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_WEIGHTS);
+    const auto* from = static_cast<const uint8_t*>(vertices);
+    const auto vertex = [&](uint32_t v) { return from + size_t{v} * m.vertex_stride; };
+    uint64_t term_count = 0;
+    if (m.terms) {
+        if (term_starts[0] != 0 || term_starts[vertex_count] != m.term_count)
+            return false;
+        for (uint32_t v = 0; v < vertex_count; ++v)
+            if (term_starts[v + 1] < term_starts[v])
+                return false;
+        term_count = m.term_count;
+    } else if (weights) {
+        for (uint32_t v = 0; v < vertex_count; ++v) {
+            float w[4];
+            vertex_weights(vertex(v) + weights->offset, static_cast<uint32_t>(weights->format), w);
+            for (const float x : w)
+                term_count += x != 0.0f ? 1u : 0u;
+        }
+    } else {
+        term_count = vertex_count;
+    }
+    const uint64_t starts_words = uint64_t{vertex_count} + 1u;
+    const uint64_t skin_bytes = (starts_words + term_count * 5u) * 4u;
+    const uint64_t total = skin_bytes + (indexed ? uint64_t{m.index_count} * 4u : 0u);
+    if (total > UINT32_MAX || !out.resize(static_cast<size_t>(total)))
+        return false;
+    uint8_t* o = out.data();
+    const auto word = [o](uint64_t at, uint32_t x) { std::memcpy(o + at * 4u, &x, 4); };
+    const auto term = [&](uint64_t at, uint32_t joint, float weight, const float p[3]) {
+        word(at, joint);
+        std::memcpy(o + (at + 1u) * 4u, &weight, 4);
+        float q[3] = {p[0], p[1], p[2]};
+        if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2]))
+            q[0] = q[1] = q[2] = nan;
+        std::memcpy(o + (at + 2u) * 4u, q, 12);
+    };
+    uint64_t t = 0;
+    for (uint32_t v = 0; v < vertex_count; ++v) {
+        word(v, static_cast<uint32_t>(t));
+        if (m.terms) {
+            for (uint32_t i = term_starts[v]; i < term_starts[v + 1]; ++i, ++t)
+                term(starts_words + t * 5u, terms[i].joint, terms[i].weight, terms[i].position);
+            continue;
+        }
+        float p[3];
+        if (!read_position(vertex(v) + position->offset, static_cast<uint32_t>(position->format), p))
+            p[0] = p[1] = p[2] = nan;
+        const uint8_t* j = vertex(v) + joints->offset;
+        if (!weights) {
+            term(starts_words + t * 5u, j[0], 1.0f, p);
+            ++t;
+            continue;
+        }
+        float w[4];
+        vertex_weights(vertex(v) + weights->offset, static_cast<uint32_t>(weights->format), w);
+        for (uint32_t i = 0; i < 4; ++i)
+            if (w[i] != 0.0f)
+                term(starts_words + t++ * 5u, j[i], w[i], p);
+    }
+    word(vertex_count, static_cast<uint32_t>(t));
+    if (indexed) {
+        const auto* in = static_cast<const uint8_t*>(indices);
+        uint8_t* to = o + skin_bytes;
+        for (uint32_t i = 0; i < m.index_count; ++i) {
+            uint32_t x;
+            if (m.index_format == SL_INDEX_U16) {
+                uint16_t s;
+                std::memcpy(&s, in + size_t{i} * 2u, 2);
+                x = s;
+            } else {
+                std::memcpy(&x, in + size_t{i} * 4u, 4);
+            }
+            x = std::min(x, vertex_count);
+            std::memcpy(to + size_t{i} * 4u, &x, 4);
+        }
+    }
+    layout.vertex_count = vertex_count;
+    layout.term_count = static_cast<uint32_t>(term_count);
+    layout.terms_at = static_cast<uint32_t>(starts_words);
+    layout.index_count = indexed ? m.index_count : 0;
+    layout.index_offset = indexed ? static_cast<uint32_t>(skin_bytes) : 0;
+    return true;
+}
+
+RayScene::RayScene(gpu::Device& device, uint32_t max_meshes, const sl_shader_blob_set* trace,
+                   const sl_shader_blob_set* skin)
+    : device_(device) {
     if (!meshes_.resize(max_meshes)) {
         meshes_.reset();
         return;
@@ -132,16 +252,28 @@ RayScene::RayScene(gpu::Device& device, uint32_t max_meshes, const sl_shader_blo
         if (!trace_)
             SL_WARN("render", "the GPU sink cannot make its ray shader: rays are not traced");
     }
+    if (skin) {
+        skin_ = gpu::create_compute_pipeline(device_, *skin);
+        if (!skin_)
+            SL_WARN("render", "the GPU sink cannot make its ray skinning shader: rays do not see skinned meshes");
+    }
 }
 
 RayScene::~RayScene() {
     for (Traced& t : meshes_)
         drop(t);
     release_retired();
+    for (Skinned& k : skinned_)
+        device_.release(k.structure);
     if (top_)
         device_.release(top_);
+    device_.release(skin_out_);
+    device_.release(handle_buffer_);
+    device_.release(handle_transfer_);
     if (trace_)
         device_.release(trace_);
+    if (skin_)
+        device_.release(skin_);
 }
 
 RayScene::Traced* RayScene::slot(uint32_t id) {
@@ -149,16 +281,16 @@ RayScene::Traced* RayScene::slot(uint32_t id) {
     return id && i < meshes_.size() ? &meshes_[i] : nullptr;
 }
 
-bool RayScene::traced(uint32_t id) const {
+RayKind RayScene::traced(uint32_t id) const {
     const uint32_t i = handle_index(id);
-    return id && i < meshes_.size() && meshes_[i].id == id;
+    return id && i < meshes_.size() && meshes_[i].id == id ? meshes_[i].kind : RayKind::none;
 }
 
-bool RayScene::make_buffer(Traced& t, size_t size) {
+bool RayScene::make_buffer(Traced& t, size_t size, RayKind kind) {
     gpu::BufferDesc desc{};
-    desc.usage = gpu::buffer_ray_input;
+    desc.usage = kind == RayKind::skinned ? gpu::buffer_compute_read | gpu::buffer_ray_input : gpu::buffer_ray_input;
     desc.size = static_cast<uint32_t>(size);
-    desc.debug_name = "ray positions";
+    desc.debug_name = kind == RayKind::skinned ? "ray skin" : "ray positions";
     t.buffer = device_.create_buffer(desc);
     if (!t.buffer)
         return false;
@@ -186,7 +318,9 @@ void RayScene::drop(Traced& t, bool retire) {
     t.bottoms.reset();
     t.buffer = nullptr;
     t.bytes = 0;
+    t.kind = RayKind::none;
     t.layout = {};
+    t.skin = {};
     t.id = 0;
 }
 
@@ -233,6 +367,158 @@ gpu::TriangleGeometry RayScene::geometry(const Traced& t, uint32_t first, uint32
     return g;
 }
 
+gpu::TriangleGeometry RayScene::skinned_geometry(const Traced& t, uint32_t first, uint32_t count,
+                                                 uint32_t out_at) const {
+    gpu::TriangleGeometry g{};
+    g.vertices = skin_out_;
+    g.vertex_offset = out_at * 4u;
+    g.vertex_stride = 12;
+    g.opaque = true;
+    g.triangle_count = count / 3;
+    if (t.skin.index_count) {
+        g.vertex_count = t.skin.vertex_count + 1;
+        g.indices = t.buffer;
+        g.index_offset = t.skin.index_offset + first * 4u;
+        g.index_size = gpu::IndexSize::u32;
+    } else {
+        g.vertex_offset += first * 12u;
+        g.vertex_count = count;
+    }
+    return g;
+}
+
+void RayScene::sweep_skinned() {
+    for (uint32_t i = 0; i < skinned_.size();) {
+        Skinned& k = skinned_[i];
+        if (k.pending || serial_ - k.used <= skinned_idle) {
+            ++i;
+            continue;
+        }
+        device_.release(k.structure);
+        skinned_count_.fetch_sub(1, std::memory_order_relaxed);
+        bottom_count_.fetch_sub(1, std::memory_order_relaxed);
+        k = skinned_[skinned_.size() - 1];
+        skinned_.pop_back();
+    }
+}
+
+RayScene::Skinned* RayScene::skinned(const RayDraw& r, const gpu::TriangleGeometry& g, uint32_t& index) {
+    const uint32_t skeleton = handles_[r.handle_first];
+    uint32_t free = UINT32_MAX;
+    for (uint32_t i = 0; i < skinned_.size(); ++i) {
+        const Skinned& k = skinned_[i];
+        if (k.used == serial_ || k.mesh != r.mesh || k.first != r.first || k.count != r.count)
+            continue;
+        if (k.skeleton == skeleton) {
+            free = i;
+            break;
+        }
+        if (free == UINT32_MAX)
+            free = i;
+    }
+    if (free == UINT32_MAX) {
+        Skinned* k = skinned_.emplace_back();
+        if (!k)
+            return nullptr;
+        gpu::AccelerationStructureDesc desc{};
+        desc.level = gpu::AccelerationLevel::bottom;
+        desc.flags = gpu::accel_allow_refit;
+        desc.geometries = &g;
+        desc.geometry_count = 1;
+        desc.debug_name = "ray skinned bottom level";
+        k->structure = device_.create_acceleration_structure(desc);
+        if (!k->structure) {
+            skinned_.pop_back();
+            if (!bottom_logged_) {
+                bottom_logged_ = true;
+                SL_WARN("render",
+                        "the GPU cannot make a bottom level for skinned mesh range %u+%u: rays do not see it (logged "
+                        "once)",
+                        r.first, r.count);
+            }
+            return nullptr;
+        }
+        k->mesh = r.mesh;
+        k->first = r.first;
+        k->count = r.count;
+        skinned_count_.fetch_add(1, std::memory_order_relaxed);
+        bottom_count_.fetch_add(1, std::memory_order_relaxed);
+        free = static_cast<uint32_t>(skinned_.size() - 1);
+    }
+    Skinned& k = skinned_[free];
+    k.used = serial_;
+    k.skeleton = skeleton;
+    index = free;
+    return &k;
+}
+
+bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count) {
+    // The positions' and the handles' buffers, grown to the build's.
+    uint64_t floats = 0;
+    for (const SkinOutput& o : outputs_)
+        floats = std::max<uint64_t>(floats, uint64_t{o.out_at} + (uint64_t{slot(o.mesh)->skin.vertex_count} + 1u) * 3u);
+    const uint64_t out_bytes = floats * 4u, handle_bytes = uint64_t{handles_.size()} * 4u;
+    if (out_bytes > (1u << 31) || handle_bytes > (1u << 31))
+        return false;
+    if (out_bytes > skin_out_capacity_) {
+        device_.release(skin_out_);
+        skin_out_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(out_bytes), 64u << 10));
+        skin_out_ = device_.create_buffer(
+            {gpu::buffer_compute_write | gpu::buffer_ray_input, skin_out_capacity_, "ray skinned positions"});
+        if (!skin_out_) {
+            skin_out_capacity_ = 0;
+            return false;
+        }
+    }
+    if (handle_bytes > handle_capacity_) {
+        device_.release(handle_buffer_);
+        device_.release(handle_transfer_);
+        handle_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(handle_bytes), 4u << 10));
+        handle_buffer_ = device_.create_buffer({gpu::buffer_compute_read, handle_capacity_, "ray skinned handles"});
+        handle_transfer_ =
+            device_.create_transfer_buffer({gpu::TransferUsage::upload, handle_capacity_, "ray skinned handles"});
+        if (!handle_buffer_ || !handle_transfer_) {
+            device_.release(handle_buffer_);
+            device_.release(handle_transfer_);
+            handle_buffer_ = nullptr;
+            handle_transfer_ = nullptr;
+            handle_capacity_ = 0;
+            return false;
+        }
+    }
+
+    // The handles up, then each output skinned.
+    void* to = device_.map(handle_transfer_, true);
+    if (!to)
+        return false;
+    std::memcpy(to, handles_.data(), static_cast<size_t>(handle_bytes));
+    device_.unmap(handle_transfer_);
+    gpu::CopyPass* copy = device_.begin_copy_pass(cmd);
+    if (!copy)
+        return false;
+    const bool uploaded =
+        device_.upload(copy, handle_transfer_, 0, {handle_buffer_, 0, static_cast<uint32_t>(handle_bytes)}, true);
+    device_.end_copy_pass(copy);
+    if (!uploaded)
+        return false;
+    const gpu::WriteBufferBinding written{skin_out_, true};
+    gpu::ComputePass* pass = device_.begin_compute_pass(cmd, &written, 1);
+    if (!pass)
+        return false;
+    device_.bind_pipeline(pass, skin_);
+    for (const SkinOutput& o : outputs_) {
+        const Traced& t = *slot(o.mesh);
+        gpu::Buffer* const buffers[3] = {t.buffer, transforms, handle_buffer_};
+        device_.bind_storage_buffers(pass, 0, buffers, 3);
+        const SkinParams params{
+            t.skin.vertex_count, t.skin.terms_at, o.handle_first, o.handle_count, o.out_at, transform_count, 0, 0};
+        device_.push_uniforms(cmd, gpu::ShaderStage::compute, 0, &params, sizeof params);
+        device_.dispatch(pass, (t.skin.vertex_count + 1 + 63) / 64, 1, 1);
+    }
+    device_.end_compute_pass(pass);
+    return true;
+}
+
 RayScene::Bottom* RayScene::bottom(Traced& t, uint32_t first, uint32_t count, uint32_t& index) {
     for (uint32_t i = 0; i < t.bottoms.size(); ++i) {
         if (t.bottoms[i].first == first && t.bottoms[i].count == count) {
@@ -273,26 +559,56 @@ RayScene::Bottom* RayScene::bottom(Traced& t, uint32_t first, uint32_t count, ui
     return b;
 }
 
-bool RayScene::build(gpu::CommandBuffer* cmd) {
+bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count) {
     // A top level built with a released mesh's bottom levels is not traced again.
     if (release_retired())
         top_valid_.store(false, std::memory_order_relaxed);
+    ++serial_;
+    sweep_skinned();
     pending_.clear();
+    skinned_pending_.clear();
     instances_.clear();
     builds_.clear();
     geometries_.clear();
+    outputs_.clear();
+    skin_draws_.clear();
     top_pending_ = false;
     if (!cmd || draws_.size() > max_instances)
         return false;
 
-    // The draws' bottom levels, each new one built once though drawn many times.
+    // The draws' bottom levels, each new rigid one built once though drawn many times; the skinned draws' outputs,
+    // one for each mesh and list of handles.
     if (!instances_.reserve(draws_.size()))
         return false;
+    uint64_t out_at = 0;
     for (uint32_t d = 0; d < draws_.size(); ++d) {
         const RayDraw& r = draws_[d];
         Traced* t = slot(r.mesh);
         if (!t || t->id != r.mesh)
             continue;
+        if (t->kind == RayKind::skinned) {
+            const RaySkin& k = t->skin;
+            if (!transforms || !transform_count || !r.handle_count || (r.count / 3) == 0 ||
+                uint64_t{r.first} + r.count > (k.index_count ? k.index_count : k.vertex_count) ||
+                (uint64_t{k.vertex_count} + 64u) / 64u > 65535u)
+                continue;
+            uint32_t o = 0;
+            for (; o < outputs_.size(); ++o) {
+                const SkinOutput& x = outputs_[o];
+                if (x.mesh == r.mesh && x.handle_count == r.handle_count &&
+                    std::memcmp(&handles_[x.handle_first], &handles_[r.handle_first], size_t{r.handle_count} * 4u) == 0)
+                    break;
+            }
+            if (o == outputs_.size()) {
+                if (out_at > UINT32_MAX ||
+                    !outputs_.push_back({r.mesh, r.handle_first, r.handle_count, static_cast<uint32_t>(out_at)}))
+                    continue;
+                out_at += (uint64_t{k.vertex_count} + 1u) * 3u;
+            }
+            if (!skin_draws_.push_back({d, o}))
+                break;
+            continue;
+        }
         uint32_t index = 0;
         Bottom* b = bottom(*t, r.first, r.count, index);
         if (!b)
@@ -310,10 +626,45 @@ bool RayScene::build(gpu::CommandBuffer* cmd) {
         in->bottom = b->structure;
     }
 
+    // The skinned draws' positions, then their bottom levels, refit to them or built afresh.
+    if (!skin_draws_.empty() && !skin(cmd, transforms, transform_count)) {
+        if (!skin_logged_) {
+            skin_logged_ = true;
+            SL_WARN("render",
+                    "the GPU sink could not skin meshes for rays: rays do not see skinned draws (logged once)");
+        }
+        skin_draws_.clear();
+    }
+    if (!skinned_pending_.reserve(skin_draws_.size()))
+        skin_draws_.clear();
+    for (const SkinDraw& s : skin_draws_) {
+        const RayDraw& r = draws_[s.draw];
+        const gpu::TriangleGeometry g = skinned_geometry(*slot(r.mesh), r.first, r.count, outputs_[s.output].out_at);
+        uint32_t index = 0;
+        Skinned* k = skinned(r, g, index);
+        if (!k)
+            continue;
+        k->pending = true;
+        k->full = !k->built || k->refits >= max_refits;
+        if (!skinned_pending_.push_back({index, outputs_[s.output].out_at})) {
+            k->pending = false;
+            break;
+        }
+        gpu::AccelerationInstance* in = instances_.emplace_back();
+        std::memcpy(in->transform, r.transform, sizeof in->transform);
+        in->id = s.draw;
+        in->mask = r.mask;
+        in->flags = gpu::instance_cull_disable | gpu::instance_force_opaque;
+        in->bottom = k->structure;
+    }
+
     const auto undo = [this] {
         for (const Pending& p : pending_)
             meshes_[p.slot].bottoms[p.bottom].pending = false;
+        for (const SkinPending& p : skinned_pending_)
+            skinned_[p.skinned].pending = false;
         pending_.clear();
+        skinned_pending_.clear();
         return false;
     };
     const uint32_t instance_count = static_cast<uint32_t>(instances_.size());
@@ -338,13 +689,21 @@ bool RayScene::build(gpu::CommandBuffer* cmd) {
         top_capacity_ = capacity;
     }
 
-    if (!geometries_.reserve(pending_.size()) || !builds_.reserve(pending_.size() + 1))
+    const size_t bottoms = pending_.size() + skinned_pending_.size();
+    if (!geometries_.reserve(bottoms) || !builds_.reserve(bottoms + 1))
         return undo();
     for (const Pending& p : pending_) {
         const Traced& t = meshes_[p.slot];
         const Bottom& b = t.bottoms[p.bottom];
         const gpu::TriangleGeometry* g = geometries_.emplace_back(geometry(t, b.first, b.count));
         if (!g || !builds_.push_back({b.structure, false, g, 1, nullptr, 0}))
+            return undo();
+    }
+    for (const SkinPending& p : skinned_pending_) {
+        const Skinned& k = skinned_[p.skinned];
+        const gpu::TriangleGeometry* g =
+            geometries_.emplace_back(skinned_geometry(*slot(k.mesh), k.first, k.count, p.out_at));
+        if (!g || !builds_.push_back({k.structure, !k.full, g, 1, nullptr, 0}))
             return undo();
     }
     if (instance_count && !builds_.push_back({top_, false, nullptr, 0, instances_.data(), instance_count}))
@@ -363,6 +722,18 @@ void RayScene::submitted(bool ok) {
         b.built = b.built || ok;
     }
     pending_.clear();
+    // A cancelled refit leaves its bottom level as its last build made it.
+    for (const SkinPending& p : skinned_pending_) {
+        Skinned& k = skinned_[p.skinned];
+        k.pending = false;
+        if (ok && k.full) {
+            k.built = true;
+            k.refits = 0;
+        } else if (ok) {
+            ++k.refits;
+        }
+    }
+    skinned_pending_.clear();
     if (!top_pending_)
         return;
     top_pending_ = false;

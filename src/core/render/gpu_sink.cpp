@@ -3834,7 +3834,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     if ((desc.flags & SL_RENDER_RAY_SCENE) && !device_->caps().ray_queries) {
         SL_WARN("render", "the GPU has no ray queries: the GPU sink runs without the scene's ray structures");
     } else if (desc.flags & SL_RENDER_RAY_SCENE) {
-        rays_ = mem_new<RayScene>(*device_, max_meshes, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"));
+        rays_ = mem_new<RayScene>(*device_, max_meshes, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"),
+                                  sl_shader_blob_library_find(&ray_shaders, "rays_skin.comp"));
         if (!rays_ || !rays_->ok())
             return SL_ERROR_OUT_OF_MEMORY;
         classes_want(classes_want_rays, true);
@@ -3961,7 +3962,7 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
                            const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
                            const float* morph_normals) {
     if (rays_)
-        rays_->mesh_created(id, mesh, vertices, indices,
+        rays_->mesh_created(id, mesh, vertices, indices, term_starts, terms,
                             [this](uint32_t mesh_id, gpu::Buffer* buffer, const void* data, uint32_t size) {
                                 return stage_buffer(mesh_id, buffer, data, size);
                             });
@@ -7041,7 +7042,9 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         device_->release(t.previous);
         device_->release(t.transfer);
         t.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
-        t.data = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity, "transforms"});
+        // The ray scene's skinning reads them too.
+        t.data = device_->create_buffer(
+            {gpu::buffer_graphics_storage | (rays_ ? gpu::buffer_compute_read : 0u), t.capacity, "transforms"});
         if (motion_vectors_)
             t.previous = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity / 2, "previous transforms"});
         t.transfer = device_->create_transfer_buffer(
@@ -8116,7 +8119,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (rays_)
         rays_placed_ = place_ray_draws(
             frame, current, previous, pairing, [this](uint32_t id) { return rays_->traced(id); },
-            [this](const sl_draw_desc& d) { return ray_cover(d); }, rays_->draws());
+            [this](const sl_draw_desc& d) { return ray_cover(d); }, rays_->draws(), rays_->handles());
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -8495,11 +8498,6 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (presented)
             copy_previous_particles(cmd, frame);
         run_morphs(cmd, current);
-        if (rays_ && presented && rays_placed_) {
-            rays_done(false); // a held build never submitted
-            rays_building_ = rays_->build(cmd);
-            rays_placed_ = false;
-        }
         if (gpu) {
             // The pair's template, recorded at its first present and again when what it holds changes, then the
             // present's own rows and the dispatch that blends the records and the transforms at its alpha. The
@@ -8537,6 +8535,13 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             r.skins_ready = skin_transforms_.ready && refs.count != 0;
             transform_count = frame.xform_count;
             recorded = record();
+        }
+        // The scene's ray structures, the skinned draws' by the transforms just written.
+        if (rays_ && presented && rays_placed_) {
+            rays_done(false); // a held build never submitted
+            const bool skins = r.skins_ready && (!gpu || recorded);
+            rays_building_ = rays_->build(cmd, skins ? r.skins : nullptr, skins ? transform_count : 0);
+            rays_placed_ = false;
         }
         // The added lights, which the main pass's receivers read.
         if (lighting_ & SL_LIGHTING_ADDED)

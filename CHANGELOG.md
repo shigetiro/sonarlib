@@ -25,8 +25,10 @@ change is listed with what callers have to do.
 
 - `SL_RENDER_RAY_SCENE`, a development flag in `sonar/dev/render.h`: where the device has ray queries, the GPU sink
   keeps the scene's ray structures, each rigid triangle mesh's positions decoded once at its creation, a bottom level
-  for each range drawn built once, and at each present a top level of the world's draws in views from the main camera,
-  placed as that present blends them. `sl_render_trace_rays` traces rays through the latest one for tests and tools,
+  for each range drawn built once; each skinned mesh's (joints, weights or terms) skinned on the GPU at each present by
+  the transforms it blended, a bottom level for each of its draws refit to them; and at each present a top level of
+  the world's draws in views from the main camera, placed as that present blends them. Meshes with morph targets are
+  not seen yet. `sl_render_trace_rays` traces rays through the latest one for tests and tools,
   seeing the kinds of draw its `SL_RAY_MASK_*` mask names. Frames and their hashes do not change; without the flag
   nothing is built.
 

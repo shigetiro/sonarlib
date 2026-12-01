@@ -2417,7 +2417,10 @@ Value FragmentLowering::reflected(Value color) {
         scale = g_.sub(g_.cf(1.04f - 0.572f * roughness), g_.mul(a004, g_.cf(1.04f)));
         bias = g_.add(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.022f * roughness - 0.04f));
     }
-    const Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
+    // A polished surface gives its gloss, 1 less its roughness, of that share: polish over paint, not glass.
+    Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
+    if (rough_step != 0)
+        fresnel = g_.mul(fresnel, g_.cf(1.0f - roughness));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
     // the mirror's levels (pso-rewritten's planarSample).
     const Value frag = g_.frag_coord();
@@ -2429,8 +2432,11 @@ Value FragmentLowering::reflected(Value color) {
 
     // Off the plane, what the reflected ray met in the scene the previous present kept, as the march drew it at half
     // the target's size (effects_reflect.frag): its color times its share, then the share, read where the mirror is,
-    // so its edges blend as the mirror's do. Where the march drew nothing for this view, a share of 0.
-    const Value marched = g_.sample_level(march_result_slot, at, zero);
+    // so its edges blend as the mirror's do, and blurred as the mirror is by its own levels: the share weighs the
+    // colors it averages. Where the march drew nothing for this view, a share of 0.
+    const Value march_level =
+        rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 1));
+    const Value marched = g_.sample_level(march_result_slot, at, march_level);
     const Value seen_share = g_.extract(marched, 3);
     const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
     const Value unshare = g_.div(one, g_.max(seen_share, g_.cf(1e-6f)));

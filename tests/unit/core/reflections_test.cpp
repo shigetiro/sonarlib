@@ -455,17 +455,18 @@ TEST_CASE("the paint's roughness") {
     // Polished: under 0.75, where pso-rewritten stops reflecting the screen.
     CHECK(paint_roughness(polished_detail) < 0.75f);
     CHECK(paint_roughness(polished_detail + 1) >= 0.75f);
-    // A polished floor's: pso-rewritten's polished class, 0.08 to 0.3 over paint 0.45 to 0.95, rising.
-    CHECK(polished_roughness(0) == 0.08f);
-    CHECK(polished_roughness(254) == 0.3f);
-    CHECK_NEAR(polished_roughness(detail_unmeasured), 0.146, 1e-6);
-    for (uint8_t d = 12; d < 60; ++d)
+    // A polished floor's: polish, not glass, 0.3 to 0.6 over paint 0.45 to 0.75, rising up to polished_detail.
+    CHECK(polished_roughness(0) == 0.3f);
+    CHECK(polished_roughness(254) == 0.6f);
+    CHECK_NEAR(polished_roughness(detail_unmeasured), 0.45, 1e-6);
+    for (uint8_t d = 12; d < polished_detail; ++d)
         CHECK(polished_roughness(d) < polished_roughness(static_cast<uint8_t>(d + 1)));
-    // Its step, the nearest of the table's polished three, which rise, all under pso-rewritten's fade from 0.55.
+    // Its step, the nearest of the table's polished three, which rise, all under pso-rewritten's end of a march
+    // through the screen at 0.75.
     CHECK(reflect_roughness[0] == 0.0f);
     for (uint8_t s = 1; s < reflect_rough_steps; ++s)
         CHECK(reflect_roughness[s] > reflect_roughness[s - 1]);
-    CHECK(reflect_roughness[reflect_rough_steps - 1] < 0.55f);
+    CHECK(reflect_roughness[reflect_rough_steps - 1] < 0.75f);
     for (uint8_t d = 0; d <= polished_detail; ++d) {
         const uint8_t s = roughness_step(d);
         REQUIRE(s >= 1);

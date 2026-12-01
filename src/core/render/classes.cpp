@@ -1488,17 +1488,18 @@ void Classes::classify(Frame& f, Resources& r) {
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
         // What reflects: flat, level water, and a flat, level, opaque floor of the world that is polished, its maker
-        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp). Water and a
-        // shine are sharp; a paint's floor is as rough as its paint is busy, on pso-rewritten's polished span
-        // (roughness_step).
+        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp). Water is
+        // sharp; a polished floor is polish, not a mirror: a shine at the glossiest step, a paint's floor as rough as
+        // its paint is busy (roughness_step).
         bool polished = false;
         uint8_t rough = 0;
         if (cls == SL_DRAW_CLASS_WORLD && flat && level && material && !blended && !no_depth_write) {
             const Texture* paint =
                 d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr;
-            polished = env_mapped(*material) || (paint && paint->paint_detail <= polished_detail);
-            if (polished && !env_mapped(*material))
-                rough = roughness_step(paint->paint_detail);
+            const bool shine = env_mapped(*material);
+            polished = shine || (paint && paint->paint_detail <= polished_detail);
+            if (polished)
+                rough = shine ? 1 : roughness_step(paint->paint_detail);
         }
         if ((cls == SL_DRAW_CLASS_WATER || polished) && flat && level)
             flags |= SL_DRAW_REFLECTIVE;

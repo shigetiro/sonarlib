@@ -883,15 +883,18 @@ state, with no list of a game's assets:
   measured once, when it is made: its luminance on a grid of at most 64 cells each way, and the mean difference between
   each cell and its neighbours over the mean luminance. Polished stone and panels read low, grass, soil and rock high.
   The busyness gives the paint a roughness: 0.45 at or under 0.03, rising on a smoothstep to 0.95 at 0.15. A floor
-  whose paint is under 0.75 is polished and reflects, at a polished surface's roughness: 0.08 to 0.3 as the paint's
-  goes from 0.45 to 0.95, taken to the nearest of 0.08, 0.14 and 0.2.
+  whose paint is under 0.75 is polished and reflects, at a polished surface's roughness: 0.3 to 0.6 as the paint's
+  goes from 0.45 to 0.75, taken to the nearest of 0.3, 0.45 and 0.6. A floor with a shine takes 0.3. Polish and wet,
+  not mirrors: rougher than pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass.
 - **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)).
 
 A reflective draw takes Fresnel's share of what it reflects at its angle to the view and its roughness (Karis's
 analytic environment term): water's (f0 0.02) where it is blended, a dielectric's (f0 0.04) where it is opaque, times
 `sl_effects_tuning.reflection_strength`. Seen from above, a floor shows its own paint with a faint reflection; at a low
-angle the reflection grows. Water and an environment-mapped floor are sharp. A polished floor reads the mirror blurred,
-at its roughness squared times the mirror's levels.
+angle the reflection grows, and a rougher floor's grows less. Water and a draw a rule file marks are sharp, true
+mirrors. A polished floor takes its gloss, 1 less its roughness, of that share, polish over paint rather than glass,
+and reads what it reflects blurred, at its roughness squared times the levels of what it reads, the mirror's or the
+march's.
 
 Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
 shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three
@@ -910,12 +913,12 @@ There are two modes:
   its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, before
   the main pass, the reflective draws are drawn once more at half the main target's size, writing only their surface:
   its place from the eye and its face's normal. A pass of its own then follows, at each of those pixels, the view
-  reflected about that face through what was kept: up to 24 steps over twice its distance from the eye, 21 or 22 on a
-  rough polished floor, the first offset by a per-pixel noise, stopped at the first step that lands behind the kept
-  scene, then 4 halvings. A ray that leaves what was kept fades out over the outer twelfth of the view's width and
-  height, as pso-rewritten fades it, and over the last 30 % of its length. The kept color is read at its own size: at
-  half the scene's, it is already blurrier than pso-rewritten's levels make the roughest polished floor, so it has no
-  levels of its own. Each reflective draw reads that pass's result at its pixel, as it reads the mirror. Where two
+  reflected about that face through what was kept: up to 24 steps over twice its distance from the eye, 15 to 19 on a
+  polished floor as it is rougher, the first offset by a per-pixel noise, stopped at the first step that lands behind
+  the kept scene, then 4 halvings. A ray that leaves what was kept fades out over the outer twelfth of the view's width
+  and height, as pso-rewritten fades it, and over the last 30 % of its length. The kept color is read at its own size,
+  and the pass's result has levels made after it, as the mirror has. Each reflective draw reads that result at its
+  pixel, as it reads the mirror, a polished floor's blurred by its roughness. Where two
   reflective draws overlap, the nearer one's surface is marched. The kept scene is in the world's place for the camera
   it was drawn from, so the camera's move between the two presents does not shift it.
 

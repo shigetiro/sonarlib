@@ -212,8 +212,8 @@ struct ReflectUniforms {
     float mirror[4];
     // 1 where the march through the scene kept (reflections.hpp, MarchUniforms) drew its result for this view's
     // surfaces, which a reflective fragment off the plane reads; 0 where it did not, which reflects nothing there.
-    // Then 0, 0, and the mirror's levels, which a rough surface reads it blurred by (its roughness squared times them,
-    // pso-rewritten's planarSample), 0 where it has its first alone.
+    // Then the march result's levels, 0, and the mirror's levels: a rough surface reads each blurred by its roughness
+    // squared times its levels (pso-rewritten's planarSample), 0 where it has its first alone.
     float trace[4];
 };
 static_assert(sizeof(ReflectUniforms) == 6 * 16);
@@ -223,10 +223,11 @@ static_assert(sizeof(ReflectUniforms) == 6 * 16);
 constexpr float reflect_f0 = 0.02f;
 constexpr float polished_f0 = 0.04f;
 // A reflective surface's roughness by its step (DrawClass::rough, ShaderVariant::reflect_rough): 0 sharp, water's and
-// an environment map's; 1 to 3 a polished floor's, from its paint (reflections.hpp, roughness_step), all under 0.55,
-// where pso-rewritten starts to fade a march through the screen.
+// a true mirror's, one a rule file marks; 1 to 3 a polished surface's, an environment map's at 1 and paint's from its
+// busyness (reflections.hpp, roughness_step): polish and wet, which blur what they reflect and give less of it, not
+// mirrors. All under 0.75, past which pso-rewritten marches no reflection through the screen.
 constexpr uint8_t reflect_rough_steps = 4;
-constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.08f, 0.14f, 0.2f};
+constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.3f, 0.45f, 0.6f};
 
 // The 16 offsets of the Poisson disc, within the unit circle; the first 4 near its edge, one in each quadrant.
 extern const float shadow_disc[shadow_disc_taps][2];

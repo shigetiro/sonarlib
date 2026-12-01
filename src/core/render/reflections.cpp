@@ -213,12 +213,12 @@ float paint_roughness(uint8_t detail) {
 }
 
 float polished_roughness(uint8_t detail) {
-    return 0.08f + 0.22f * std::clamp((paint_roughness(detail) - 0.45f) / 0.5f, 0.0f, 1.0f);
+    return 0.3f + 0.3f * std::clamp((paint_roughness(detail) - 0.45f) / 0.3f, 0.0f, 1.0f);
 }
 
 uint8_t roughness_step(uint8_t detail) {
     const float r = polished_roughness(detail);
-    return r < 0.11f ? 1 : r < 0.17f ? 2 : 3;
+    return r < 0.375f ? 1 : r < 0.525f ? 2 : 3;
 }
 
 bool env_mapped(const Material& material) {

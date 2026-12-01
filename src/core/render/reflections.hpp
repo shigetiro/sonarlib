@@ -92,11 +92,12 @@ float paint_roughness(uint8_t detail);
 // Paint at or under this busyness is smooth enough to be polished: its roughness under 0.75, past which pso-rewritten
 // marches no reflection through the screen (0.098).
 constexpr uint8_t polished_detail = 39;
-// A polished floor's roughness: pso-rewritten's polished class, 0.08 to 0.3 as its paint's roughness goes from 0.45
-// to 0.95 (SceneShading.hlsli), so 0.08 to 0.21 under polished_detail; the paint that passes it is that class here,
-// read from the paint, not a reviewed table.
+// A polished surface's roughness from its paint: 0.3 at the glossiest paint's 0.45, rising with its paint's roughness
+// to 0.6 at 0.75, polished_detail's. Rougher than pso-rewritten's polished class (0.08 to 0.3, SceneShading.hlsli),
+// whose floors read as glass; polish and wet blur what they reflect. The paint that passes polished_detail is that
+// class here, read from the paint, not a reviewed table.
 float polished_roughness(uint8_t detail);
-// Its step (reflect_roughness): the nearest of 0.08, 0.14 and 0.2, 1 to 3.
+// Its step (reflect_roughness): the nearest of 0.3, 0.45 and 0.6, 1 to 3.
 uint8_t roughness_step(uint8_t detail);
 
 // Whether a material makes its texture coordinates from the normals: an environment map, a shine its maker gave it.

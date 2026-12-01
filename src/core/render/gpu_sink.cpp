@@ -2768,6 +2768,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                          const PreparedDraws& prepared, const Mapping& map, bool recorded, bool presented);
     // The mirror's color and depth at half the main target's size each way, made again where it changed. False
     // when they cannot be made, logged once.
+    bool reflect_sampler();
     bool mirror_targets();
     // The surface pass and the march at a present (17k.3), once the scene the last present kept is there: each view
     // with the first view of the world's eye's reflective batches whose surface pipeline is made drawn by the main
@@ -3577,7 +3578,6 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct Mirror {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
-        gpu::Sampler* sampler = nullptr; // linear, its levels too, clamped to the edge; kept once made
         uint32_t width = 0, height = 0;
         // Its levels: a full chain, made after its pass, that a rough surface reads blurred (ReflectUniforms::trace);
         // 1 where the device cannot make them.
@@ -3601,6 +3601,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth = nullptr;
         gpu::Texture* result = nullptr; // rgba16_float: the color met times its share, then the share
         uint32_t width = 0, height = 0;
+        // The result's levels, as the mirror's: a full chain made after the march, which a rough surface reads it
+        // blurred by; 1 where the device cannot make them.
+        uint32_t levels = 1;
         bool marched = false; // the present's march drew result
         bool logged = false;
     } surfaces_;
@@ -3611,6 +3614,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return reflections_ && screen_history_.kept && effects_chain_ && effects_chain_->history().color &&
                effects_chain_->history().w;
     }
+    // How the mirror and the march's result are read: linear, their levels too, clamped to the edge; kept once made.
+    gpu::Sampler* reflect_sampler_ = nullptr;
     bool mirror_logged_ = false;
     std::atomic<bool> shader_wait_{false}; // sl_render_set_shader_wait
     std::atomic<bool> stopping_{false};    // the sink is being destroyed: a job still queued makes nothing
@@ -3731,6 +3736,8 @@ GpuSink::~GpuSink() {
     device_->release(shadow_.maps);
     device_->release(shadow_.sampler);
     release_surfaces();
+    device_->release(reflect_sampler_);
+    reflect_sampler_ = nullptr;
     for (Records* r : {&records_, &layer_records_}) {
         device_->release(r->data);
         device_->release(r->transfer);
@@ -5419,6 +5426,21 @@ void GpuSink::use_reflections(uint32_t mode) {
     empty_receiver_uniforms(shadow_.empty); // the block of the views shadows do not fit
 }
 
+bool GpuSink::reflect_sampler() {
+    if (!reflect_sampler_) {
+        gpu::SamplerDesc d{};
+        d.min_filter = gpu::Filter::linear;
+        d.mag_filter = gpu::Filter::linear;
+        d.mipmap_mode = gpu::MipmapMode::linear;
+        d.address_u = gpu::AddressMode::clamp_to_edge;
+        d.address_v = gpu::AddressMode::clamp_to_edge;
+        d.address_w = gpu::AddressMode::clamp_to_edge;
+        d.debug_name = "reflections";
+        reflect_sampler_ = device_->create_sampler(d);
+    }
+    return reflect_sampler_ != nullptr;
+}
+
 bool GpuSink::mirror_targets() {
     const uint32_t width = std::max(1u, (target_width_ + 1) / 2), height = std::max(1u, (target_height_ + 1) / 2);
     if (mirror_.color && mirror_.width == width && mirror_.height == height && mirror_.format == color_format_)
@@ -5443,18 +5465,7 @@ bool GpuSink::mirror_targets() {
     desc.usage = gpu::texture_depth_target;
     desc.debug_name = "mirror depth";
     mirror_.depth = mirror_.color ? device_->create_texture(desc) : nullptr;
-    if (mirror_.depth && !mirror_.sampler) {
-        gpu::SamplerDesc d{};
-        d.min_filter = gpu::Filter::linear;
-        d.mag_filter = gpu::Filter::linear;
-        d.mipmap_mode = gpu::MipmapMode::linear;
-        d.address_u = gpu::AddressMode::clamp_to_edge;
-        d.address_v = gpu::AddressMode::clamp_to_edge;
-        d.address_w = gpu::AddressMode::clamp_to_edge;
-        d.debug_name = "mirror";
-        mirror_.sampler = device_->create_sampler(d);
-    }
-    if (!mirror_.depth || !mirror_.sampler) {
+    if (!mirror_.depth || !reflect_sampler()) {
         device_->release(mirror_.color);
         device_->release(mirror_.depth);
         mirror_.color = mirror_.depth = nullptr;
@@ -5475,6 +5486,7 @@ void GpuSink::release_surfaces() {
         device_->release(t);
     surfaces_.eye = surfaces_.face = surfaces_.depth = surfaces_.result = nullptr;
     surfaces_.width = surfaces_.height = 0;
+    surfaces_.levels = 1;
     surfaces_.marched = false;
 }
 
@@ -5497,10 +5509,14 @@ bool GpuSink::surface_targets() {
     };
     surfaces_.eye = make(surface_eye_format, "surface eye");
     surfaces_.face = make(surface_face_format, "surface face");
+    // The result with a full chain of levels, as the mirror's.
+    const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+    desc.mip_levels = levels;
     surfaces_.result = make(gpu::Format::rgba16_float, "march");
+    desc.mip_levels = 1;
     desc.usage = gpu::texture_depth_target;
     surfaces_.depth = make(depth_format_, "surface depth");
-    if (!surfaces_.eye || !surfaces_.face || !surfaces_.result || !surfaces_.depth) {
+    if (!surfaces_.eye || !surfaces_.face || !surfaces_.result || !surfaces_.depth || !reflect_sampler()) {
         release_surfaces();
         if (!surfaces_.logged)
             SL_WARN("render", "the GPU sink draws no screen-space reflections: could not make the surface pass's "
@@ -5510,6 +5526,7 @@ bool GpuSink::surface_targets() {
     }
     surfaces_.width = width;
     surfaces_.height = height;
+    surfaces_.levels = levels;
     return true;
 }
 
@@ -5686,6 +5703,9 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     uniform_pushes_.fetch_add(uniform_pushes, std::memory_order_relaxed);
     surfaces_.marched = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
                                               surfaces_.face, surfaces_.width, surfaces_.height, march);
+    // Its levels, which rough surfaces read: where the device cannot make them, the first stands in for them.
+    if (surfaces_.marched && surfaces_.levels > 1 && !device_->generate_mipmaps(cmd, surfaces_.result))
+        surfaces_.levels = 1;
 }
 
 void GpuSink::choose_key(const Frame& current, uint32_t views) {
@@ -6160,6 +6180,7 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
     reflect_uniforms(seen && mirror_.drawn ? &mirror_.plane : nullptr, seen && surfaces_.marched, view.camera.view,
                      projection, 2 * std::max(1u, (target_width_ + 1) / 2), 2 * std::max(1u, (target_height_ + 1) / 2),
                      effects_.tuning.reflection_strength, out.reflect);
+    out.reflect.trace[1] = surfaces_.levels > 1 ? static_cast<float>(surfaces_.levels) : 0.0f;
     out.reflect.trace[3] = mirror_.levels > 1 ? static_cast<float>(mirror_.levels) : 0.0f;
 }
 
@@ -10137,11 +10158,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 count = shadow_slot + 1;
             }
             if (reflects) {
-                bindings[mirror_slot] = mirror_.drawn ? gpu::TextureSamplerBinding{mirror_.color, mirror_.sampler}
+                bindings[mirror_slot] = mirror_.drawn ? gpu::TextureSamplerBinding{mirror_.color, reflect_sampler_}
                                                       : gpu::TextureSamplerBinding{white_, white_sampler_};
-                bindings[march_result_slot] =
-                    surfaces_.marched ? gpu::TextureSamplerBinding{surfaces_.result, effects_chain_->linear_sampler()}
-                                      : gpu::TextureSamplerBinding{white_, white_sampler_};
+                bindings[march_result_slot] = surfaces_.marched
+                                                  ? gpu::TextureSamplerBinding{surfaces_.result, reflect_sampler_}
+                                                  : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = march_result_slot + 1;
             }
             if (std::memcmp(bindings, bound_samplers, count * sizeof bindings[0]) != 0) {

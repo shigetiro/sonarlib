@@ -8,9 +8,8 @@
 // the march stops at the first that lands behind the kept scene by less than the thickness taken there, then 4 halvings
 // between it and the step before. It writes the color met times its share, then the share, faded toward the kept
 // view's edges and the end of the ray's length; 0 where the surface is on the mirror's plane, where no step landed, or
-// where the last halving left the kept part. The color is read at the kept scene's one level: at half the scene's size
-// or less, it is already blurred more than pso-rewritten's levels blur the roughest polished floor, 0.2 squared times
-// the scene's levels, under one level up to a scene 2^25 pixels wide.
+// where the last halving left the kept part. The color is read at the kept scene's one level; a rough surface reads the
+// result blurred, by its roughness squared times the result's levels, as it reads the mirror.
 // Fragment uniform buffer 0 holds the march (reflections.hpp, MarchUniforms). Textures: 0 the surfaces' eye positions,
 // w 1 off the mirror's plane and 0 on it, and 1 their faces' unit normals toward the eye, w their roughness, both by
 // their texels; 2 the kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn.

@@ -29,7 +29,7 @@ The other directories:
 | `tests/` | The tests outside the modules' own `tests/` folders, their harness and data |
 | `examples/` | Whole programs on the stable API, which the tests run headless |
 | `cmake/` | The build's modules and scripts |
-| `third_party/` | Vendored code: basis_universal, SMAA, xxHash and the overlay's fonts |
+| `third_party/` | Vendored code: basis_universal, SMAA, xxHash and the overlay's fonts; sonarlib's own patches on SDL |
 | `docs/` | These guides |
 
 Each format module and kit has the same layout: `include/sonar/fmt/NAME/` or `include/sonar/kit/NAME/` for its public
@@ -195,10 +195,10 @@ floating-point contraction off on every compiler, so simulation code gives the s
 | Module | What it does |
 |---|---|
 | `SonarTargets.cmake` | `sl_target_defaults`, `sl_add_test` with the test tiers, and `sl_finalize_tests` for `check-tests` |
-| `SonarSdl3.cmake` | SDL3: an installed SDL 3.4 or later, else a pinned release built from source |
+| `SonarSdl3.cmake` | SDL3: an installed SDL 3.4 or later, else a pinned release built from source; with `SONAR_SDL3_RAYS`, the pinned release patched by `SonarApplyPatches.cmake` |
 | `SonarRmlUi.cmake` | RmlUi for the overlay: a pinned release built from source, with FreeType installed or pinned |
 | `SonarBasisu.cmake` | basis_universal's transcoder from `third_party/basisu`, for texture packs' BC7 levels |
-| `SonarShaders.cmake` | The shader build and `sonar_add_shaders`: glslang (installed or pinned), `sl-shader-cross` on SPIRV-Cross, and an installed DXC |
+| `SonarShaders.cmake` | The shader build and `sonar_add_shaders`: glslang (installed or pinned), `sl-shader-cross` on SPIRV-Cross, and an installed DXC; GLSL ray query shaders, Vulkan only |
 | `SonarLibrary.cmake` | `sonar::sonar`, and `libsonar` in a shared build |
 | `SonarInstall.cmake` | The CMake package and, in a shared build, `sonarlib.pc` |
 | `SonarDocs.cmake` | The `docs` target: these guides and the API reference, by Doxygen |

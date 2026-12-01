@@ -46,7 +46,7 @@ class Device {
     // Whether 2D textures of the format can have this many samples: 1 always; 2, 4 or 8 where the GPU can.
     virtual bool supports_samples(Format format, uint32_t samples) const = 0;
     // Objects created and not yet released: buffers, transfer buffers, textures, samplers, shaders, pipelines,
-    // fences.
+    // fences, acceleration structures.
     uint32_t live_objects() const { return live_.load(std::memory_order_relaxed); }
 
     // ---- Resources --------------------------------------------------------------------------------------------------
@@ -167,6 +167,22 @@ class Device {
     virtual void dispatch(ComputePass* pass, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z) = 0;
     virtual void end_compute_pass(ComputePass* pass) = 0;
 
+    // ---- Acceleration structures (Caps::ray_queries) ----------------------------------------------------------------
+    //
+    // Without ray queries, creating one fails, a build fails and binding does nothing.
+
+    // Sized for the largest build the descriptor describes. Null when invalid or the device has no ray queries.
+    AccelerationStructure* create_acceleration_structure(const AccelerationStructureDesc& desc);
+    // Freed once the work that uses it finishes. A bottom level outlives the top levels traced with it.
+    void release(AccelerationStructure* structure);
+    // Builds and refits, outside any pass: every bottom level before any top level, and all readable by the shaders
+    // of the passes recorded after. False, logged, when invalid.
+    bool build_acceleration_structures(CommandBuffer* cmd, const AccelerationBuild* builds, uint32_t count);
+    // Top levels for the slots of a compute pass's pipelines, or of a render pass's fragment shaders. Every slot a
+    // shader reads is bound before its dispatch or draw; bindings last until the pass ends.
+    virtual void bind_acceleration_structures(ComputePass*, uint32_t, AccelerationStructure* const*, uint32_t) {}
+    virtual void bind_acceleration_structures(RenderPass*, uint32_t, AccelerationStructure* const*, uint32_t) {}
+
     // ---- Windows ----------------------------------------------------------------------------------------------------
     //
     // A window is the platform's native window (platform::native_window). Main thread.
@@ -213,6 +229,12 @@ class Device {
     virtual void do_release(GraphicsPipeline* pipeline) = 0;
     virtual void do_release(ComputePipeline* pipeline) = 0;
     virtual void do_release(Fence* fence) = 0;
+    // Ray queries: a backend without them keeps these.
+    virtual AccelerationStructure* do_create_acceleration_structure(const AccelerationStructureDesc&) {
+        return nullptr;
+    }
+    virtual void do_release(AccelerationStructure*) {}
+    virtual bool do_build_acceleration_structures(CommandBuffer*, const AccelerationBuild*, uint32_t) { return false; }
     // A swapchain image belongs to its window: it is never released.
     virtual bool is_swapchain(const Texture* texture) const = 0;
 

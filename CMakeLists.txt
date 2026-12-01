@@ -55,6 +55,9 @@ endif()
 
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
+option(SONAR_SDL3_RAYS
+       "Build the pinned SDL3 from source with sonarlib's ray query patches (third_party/sdl3/patches), skipping an installed SDL"
+       OFF)
 option(SONAR_WITH_UI "Build the overlay (the ui module) on RmlUi (OFF: no overlay)" ON)
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)

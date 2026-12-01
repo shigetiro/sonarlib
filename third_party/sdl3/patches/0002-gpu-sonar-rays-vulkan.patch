@@ -1,0 +1,1848 @@
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index 2782f41..23f528c 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -441,6 +441,8 @@ typedef struct VulkanUniformBuffer VulkanUniformBuffer;
+ typedef struct VulkanTexture VulkanTexture;
+ typedef struct VulkanTextureContainer VulkanTextureContainer;
+ 
++#include "SDL_gpu_vulkan_rays.h" // sonarlib ray query patch
++
+ typedef struct VulkanFenceHandle
+ {
+     VkFence fence;
+@@ -573,6 +575,7 @@ typedef struct VulkanShader
+     Uint32 numStorageTextures;
+     Uint32 numStorageBuffers;
+     Uint32 numUniformBuffers;
++    Uint32 sonarNumAccelerationStructures; // sonarlib ray query patch
+     SDL_AtomicInt referenceCount;
+ } VulkanShader;
+ 
+@@ -767,6 +770,8 @@ typedef struct DescriptorSetLayoutHashTableKey
+     Uint32 writeStorageTextureCount;
+     // Category 3: uniform buffers
+     Uint32 uniformBufferCount;
++    // sonarlib ray query patch: category 1, after the storage buffers
++    Uint32 accelerationStructureCount;
+ } DescriptorSetLayoutHashTableKey;
+ 
+ typedef uint32_t DescriptorSetLayoutID;
+@@ -785,6 +790,8 @@ typedef struct DescriptorSetLayout
+     Uint32 writeStorageTextureCount;
+     // Category 3: uniform buffers
+     Uint32 uniformBufferCount;
++    // sonarlib ray query patch: category 1, after the storage buffers
++    Uint32 accelerationStructureCount;
+ } DescriptorSetLayout;
+ 
+ typedef struct GraphicsPipelineResourceLayoutHashTableKey
+@@ -798,6 +805,7 @@ typedef struct GraphicsPipelineResourceLayoutHashTableKey
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++    Uint32 fragmentAccelerationStructureCount; // sonarlib ray query patch
+ } GraphicsPipelineResourceLayoutHashTableKey;
+ 
+ typedef struct VulkanGraphicsPipelineResourceLayout
+@@ -822,6 +830,7 @@ typedef struct VulkanGraphicsPipelineResourceLayout
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++    Uint32 fragmentAccelerationStructureCount; // sonarlib ray query patch
+ } VulkanGraphicsPipelineResourceLayout;
+ 
+ typedef struct VulkanGraphicsPipeline
+@@ -847,6 +856,7 @@ typedef struct ComputePipelineResourceLayoutHashTableKey
+     Uint32 readWriteStorageTextureCount;
+     Uint32 readWriteStorageBufferCount;
+     Uint32 uniformBufferCount;
++    Uint32 accelerationStructureCount; // sonarlib ray query patch
+ } ComputePipelineResourceLayoutHashTableKey;
+ 
+ typedef struct VulkanComputePipelineResourceLayout
+@@ -867,6 +877,7 @@ typedef struct VulkanComputePipelineResourceLayout
+     Uint32 numReadWriteStorageTextures;
+     Uint32 numReadWriteStorageBuffers;
+     Uint32 numUniformBuffers;
++    Uint32 numAccelerationStructures; // sonarlib ray query patch
+ } VulkanComputePipelineResourceLayout;
+ 
+ typedef struct VulkanComputePipeline
+@@ -1082,6 +1093,8 @@ typedef struct VulkanCommandBuffer
+ 
+     bool swapchainRequested;
+     bool isDefrag; // Whether this CB was created for defragging
++
++    SonarVulkanRaysCommandState sonarRays; // sonarlib ray query patch
+ } VulkanCommandBuffer;
+ 
+ struct VulkanCommandPool
+@@ -1228,6 +1241,8 @@ struct VulkanRenderer
+     Uint32 allocationsToDefragCount;
+     Uint32 allocationsToDefragCapacity;
+ 
++    SonarVulkanRays sonarRays; // sonarlib ray query patch
++
+ #define VULKAN_INSTANCE_FUNCTION(func) \
+     PFN_##func func;
+ #define VULKAN_DEVICE_FUNCTION(func) \
+@@ -1823,6 +1838,7 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
+     VulkanMemorySubAllocator *allocator = &renderer->memoryAllocator->subAllocators[memoryTypeIndex];
+     VkMemoryAllocateInfo allocInfo;
+     VkResult result;
++    VkMemoryAllocateFlagsInfo sonarFlagsInfo; // sonarlib ray query patch
+ 
+     allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+     allocInfo.pNext = NULL;
+@@ -1842,7 +1858,7 @@ static Uint8 VULKAN_INTERNAL_AllocateMemory(
+ 
+     allocator->allocations[allocator->allocationCount - 1] = allocation;
+ 
+-    allocInfo.pNext = NULL;
++    SONAR_VULKAN_RAYS_ChainAllocateFlags(renderer, &allocInfo, &sonarFlagsInfo); // sonarlib ray query patch
+     allocation->availableForAllocation = 1;
+ 
+     allocation->usedRegions = SDL_malloc(sizeof(VulkanMemoryUsedRegion *));
+@@ -3213,6 +3229,7 @@ static void VULKAN_INTERNAL_DestroyCommandPool(
+         SDL_free(commandBuffer->usedComputePipelines);
+         SDL_free(commandBuffer->usedFramebuffers);
+         SDL_free(commandBuffer->usedUniformBuffers);
++        SONAR_VULKAN_RAYS_FreeCommandBuffer(commandBuffer); // sonarlib ray query patch
+ 
+         SDL_free(commandBuffer);
+     }
+@@ -3756,7 +3773,8 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
+         MAX_STORAGE_BUFFERS_PER_STAGE +
+         MAX_COMPUTE_WRITE_TEXTURES +
+         MAX_COMPUTE_WRITE_BUFFERS +
+-        MAX_UNIFORM_BUFFERS_PER_STAGE];
++        MAX_UNIFORM_BUFFERS_PER_STAGE +
++        SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
+     VkDescriptorPoolCreateInfo descriptorPoolInfo;
+     VkDescriptorPool pool;
+     VkResult vulkanResult;
+@@ -3777,6 +3795,12 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
+         descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
+     }
+ 
++    // sonarlib ray query patch: acceleration structures follow the storage buffers
++    for (Uint32 i = descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount; i < descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount + descriptorSetLayout->accelerationStructureCount; i += 1) {
++        descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++        descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
++    }
++
+     // Category 2
+     for (Uint32 i = 0; i < descriptorSetLayout->writeStorageTextureCount; i += 1) {
+         descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+@@ -3804,7 +3828,8 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
+         descriptorSetLayout->storageBufferCount +
+         descriptorSetLayout->writeStorageTextureCount +
+         descriptorSetLayout->writeStorageBufferCount +
+-        descriptorSetLayout->uniformBufferCount;
++        descriptorSetLayout->uniformBufferCount +
++        descriptorSetLayout->accelerationStructureCount; // sonarlib ray query patch
+     descriptorPoolInfo.pPoolSizes = descriptorPoolSizes;
+ 
+     vulkanResult = renderer->vkCreateDescriptorPool(
+@@ -3841,7 +3866,7 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
+ }
+ 
+ // NOTE: these categories should be mutually exclusive
+-static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
++static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayoutEx(
+     VulkanRenderer *renderer,
+     VkShaderStageFlagBits shaderStage,
+     // Category 1: read resources
+@@ -3852,7 +3877,9 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+     Uint32 writeStorageTextureCount,
+     Uint32 writeStorageBufferCount,
+     // Category 3: uniform buffers
+-    Uint32 uniformBufferCount)
++    Uint32 uniformBufferCount,
++    // sonarlib ray query patch: category 1, after the storage buffers
++    Uint32 accelerationStructureCount)
+ {
+     DescriptorSetLayoutHashTableKey key;
+     SDL_zero(key);
+@@ -3865,6 +3892,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+     key.writeStorageTextureCount = writeStorageTextureCount;
+     key.writeStorageBufferCount = writeStorageBufferCount;
+     key.uniformBufferCount = uniformBufferCount;
++    key.accelerationStructureCount = accelerationStructureCount; // sonarlib ray query patch
+ 
+     SDL_LockMutex(renderer->descriptorSetLayoutFetchLock);
+ 
+@@ -3882,7 +3910,8 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         MAX_STORAGE_TEXTURES_PER_STAGE +
+         MAX_STORAGE_BUFFERS_PER_STAGE +
+         MAX_COMPUTE_WRITE_TEXTURES +
+-        MAX_COMPUTE_WRITE_BUFFERS];
++        MAX_COMPUTE_WRITE_BUFFERS +
++        SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
+ 
+     VkDescriptorSetLayoutCreateInfo descriptorSetLayoutCreateInfo;
+     descriptorSetLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+@@ -3914,6 +3943,15 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
+     }
+ 
++    // sonarlib ray query patch: acceleration structures follow the storage buffers
++    for (Uint32 i = samplerCount + storageTextureCount + storageBufferCount; i < samplerCount + storageTextureCount + storageBufferCount + accelerationStructureCount; i += 1) {
++        descriptorSetLayoutBindings[i].binding = i;
++        descriptorSetLayoutBindings[i].descriptorCount = 1;
++        descriptorSetLayoutBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++        descriptorSetLayoutBindings[i].stageFlags = shaderStage;
++        descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
++    }
++
+     // Category 2
+     for (Uint32 i = 0; i < writeStorageTextureCount; i += 1) {
+         descriptorSetLayoutBindings[i].binding = i;
+@@ -3947,7 +3985,8 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         storageBufferCount +
+         writeStorageTextureCount +
+         writeStorageBufferCount +
+-        uniformBufferCount;
++        uniformBufferCount +
++        accelerationStructureCount; // sonarlib ray query patch
+ 
+     VkResult vulkanResult = renderer->vkCreateDescriptorSetLayout(
+         renderer->logicalDevice,
+@@ -3969,6 +4008,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+     layout->writeStorageBufferCount = writeStorageBufferCount;
+     layout->writeStorageTextureCount = writeStorageTextureCount;
+     layout->uniformBufferCount = uniformBufferCount;
++    layout->accelerationStructureCount = accelerationStructureCount; // sonarlib ray query patch
+ 
+     layout->ID = SDL_AtomicIncRef(&renderer->layoutResourceID);
+ 
+@@ -3984,6 +4024,29 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
+     return layout;
+ }
+ 
++// sonarlib ray query patch: the backend's own layouts, without acceleration structures
++static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
++    VulkanRenderer *renderer,
++    VkShaderStageFlagBits shaderStage,
++    Uint32 samplerCount,
++    Uint32 storageTextureCount,
++    Uint32 storageBufferCount,
++    Uint32 writeStorageTextureCount,
++    Uint32 writeStorageBufferCount,
++    Uint32 uniformBufferCount)
++{
++    return VULKAN_INTERNAL_FetchDescriptorSetLayoutEx(
++        renderer,
++        shaderStage,
++        samplerCount,
++        storageTextureCount,
++        storageBufferCount,
++        writeStorageTextureCount,
++        writeStorageBufferCount,
++        uniformBufferCount,
++        0);
++}
++
+ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipelineResourceLayout(
+     VulkanRenderer *renderer,
+     VulkanShader *vertexShader,
+@@ -4001,6 +4064,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     key.fragmentStorageTextureCount = fragmentShader->numStorageTextures;
+     key.fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
+     key.fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
++    key.fragmentAccelerationStructureCount = fragmentShader->sonarNumAccelerationStructures; // sonarlib ray query patch
+ 
+     SDL_LockMutex(renderer->graphicsPipelineLayoutFetchLock);
+ 
+@@ -4038,7 +4102,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+         0,
+         vertexShader->numUniformBuffers);
+ 
+-    pipelineResourceLayout->descriptorSetLayouts[2] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
++    pipelineResourceLayout->descriptorSetLayouts[2] = VULKAN_INTERNAL_FetchDescriptorSetLayoutEx(
+         renderer,
+         VK_SHADER_STAGE_FRAGMENT_BIT,
+         fragmentShader->numSamplers,
+@@ -4046,7 +4110,8 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+         fragmentShader->numStorageBuffers,
+         0,
+         0,
+-        0);
++        0,
++        fragmentShader->sonarNumAccelerationStructures); // sonarlib ray query patch
+ 
+     pipelineResourceLayout->descriptorSetLayouts[3] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4072,6 +4137,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
+     pipelineResourceLayout->fragmentStorageTextureCount = fragmentShader->numStorageTextures;
+     pipelineResourceLayout->fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
+     pipelineResourceLayout->fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
++    pipelineResourceLayout->fragmentAccelerationStructureCount = fragmentShader->sonarNumAccelerationStructures; // sonarlib ray query patch
+ 
+     // Create the pipeline layout
+ 
+@@ -4121,6 +4187,7 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
+     key.readWriteStorageTextureCount = createinfo->num_readwrite_storage_textures;
+     key.readWriteStorageBufferCount = createinfo->num_readwrite_storage_buffers;
+     key.uniformBufferCount = createinfo->num_uniform_buffers;
++    key.accelerationStructureCount = (Uint32)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER, 0); // sonarlib ray query patch
+ 
+     SDL_LockMutex(renderer->computePipelineLayoutFetchLock);
+ 
+@@ -4138,7 +4205,7 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
+ 
+     pipelineResourceLayout = SDL_calloc(1, sizeof(VulkanComputePipelineResourceLayout));
+ 
+-    pipelineResourceLayout->descriptorSetLayouts[0] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
++    pipelineResourceLayout->descriptorSetLayouts[0] = VULKAN_INTERNAL_FetchDescriptorSetLayoutEx(
+         renderer,
+         VK_SHADER_STAGE_COMPUTE_BIT,
+         createinfo->num_samplers,
+@@ -4146,7 +4213,8 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
+         createinfo->num_readonly_storage_buffers,
+         0,
+         0,
+-        0);
++        0,
++        key.accelerationStructureCount); // sonarlib ray query patch
+ 
+     pipelineResourceLayout->descriptorSetLayouts[1] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4178,6 +4246,7 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
+     pipelineResourceLayout->numReadWriteStorageTextures = createinfo->num_readwrite_storage_textures;
+     pipelineResourceLayout->numReadWriteStorageBuffers = createinfo->num_readwrite_storage_buffers;
+     pipelineResourceLayout->numUniformBuffers = createinfo->num_uniform_buffers;
++    pipelineResourceLayout->numAccelerationStructures = key.accelerationStructureCount; // sonarlib ray query patch
+ 
+     // Create the pipeline layout
+ 
+@@ -4254,6 +4323,8 @@ static VulkanBuffer *VULKAN_INTERNAL_CreateBuffer(
+         vulkanUsageFlags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+     }
+ 
++    vulkanUsageFlags |= SONAR_VULKAN_RAYS_BufferUsage(usageFlags); // sonarlib ray query patch
++
+     buffer = SDL_calloc(1, sizeof(VulkanBuffer));
+ 
+     buffer->size = size;
+@@ -4995,6 +5066,8 @@ static void VULKAN_DestroyDevice(
+ 
+     VULKAN_Wait(device->driverData);
+ 
++    SONAR_VULKAN_RAYS_DestroyDevice(renderer); // sonarlib ray query patch
++
+     SDL_free(renderer->submittedCommandBuffers);
+ 
+     for (Uint32 i = 0; i < renderer->uniformBufferPoolCount; i += 1) {
+@@ -5174,7 +5247,9 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
+         (MAX_TEXTURE_SAMPLERS_PER_STAGE +
+         MAX_STORAGE_TEXTURES_PER_STAGE +
+         MAX_STORAGE_BUFFERS_PER_STAGE +
+-        MAX_UNIFORM_BUFFERS_PER_STAGE) * 2];
++        MAX_UNIFORM_BUFFERS_PER_STAGE) * 2 +
++        SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
++    VkWriteDescriptorSetAccelerationStructureKHR sonarAsWrites[SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
+     VkDescriptorBufferInfo bufferInfos[MAX_STORAGE_BUFFERS_PER_STAGE * 2];
+     VkDescriptorImageInfo imageInfos[(MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE) * 2];
+     Uint32 dynamicOffsets[MAX_UNIFORM_BUFFERS_PER_STAGE * 2];
+@@ -5404,6 +5479,16 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
+             bufferInfoCount += 1;
+         }
+ 
++        // sonarlib ray query patch
++        SONAR_VULKAN_RAYS_AppendWrites(
++            commandBuffer->sonarRays.fragment,
++            resourceLayout->fragmentAccelerationStructureCount,
++            commandBuffer->fragmentResourceDescriptorSet,
++            resourceLayout->fragmentSamplerCount + resourceLayout->fragmentStorageTextureCount + resourceLayout->fragmentStorageBufferCount,
++            writeDescriptorSets,
++            &writeCount,
++            sonarAsWrites);
++
+         commandBuffer->needNewFragmentResourceDescriptorSet = false;
+     }
+ 
+@@ -6712,6 +6797,11 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
+         SET_STRING_ERROR_AND_RETURN("The provided shader code is not valid SPIR-V!", NULL);
+     }
+ 
++    // sonarlib ray query patch
++    if (!SONAR_VULKAN_RAYS_CheckCount(renderer, (Uint32)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER, 0), false)) {
++        return NULL;
++    }
++
+     vulkanComputePipeline = SDL_malloc(sizeof(VulkanComputePipeline));
+     shaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+     shaderModuleCreateInfo.pNext = NULL;
+@@ -6869,6 +6959,11 @@ static SDL_GPUShader *VULKAN_CreateShader(
+         SET_STRING_ERROR_AND_RETURN("The provided shader code is not valid SPIR-V!", NULL);
+     }
+ 
++    // sonarlib ray query patch
++    if (!SONAR_VULKAN_RAYS_CheckCount(renderer, (Uint32)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER, 0), createinfo->stage == SDL_GPU_SHADERSTAGE_VERTEX)) {
++        return NULL;
++    }
++
+     vulkanShader = SDL_malloc(sizeof(VulkanShader));
+     vkShaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+     vkShaderModuleCreateInfo.pNext = NULL;
+@@ -6897,6 +6992,7 @@ static SDL_GPUShader *VULKAN_CreateShader(
+     vulkanShader->numStorageTextures = createinfo->num_storage_textures;
+     vulkanShader->numStorageBuffers = createinfo->num_storage_buffers;
+     vulkanShader->numUniformBuffers = createinfo->num_uniform_buffers;
++    vulkanShader->sonarNumAccelerationStructures = (Uint32)SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER, 0); // sonarlib ray query patch
+ 
+     SDL_SetAtomicInt(&vulkanShader->referenceCount, 0);
+ 
+@@ -8276,6 +8372,7 @@ static void VULKAN_EndRenderPass(
+     SDL_zeroa(vulkanCommandBuffer->fragmentSamplerTextureViewBindings);
+     SDL_zeroa(vulkanCommandBuffer->fragmentStorageTextureViewBindings);
+     SDL_zeroa(vulkanCommandBuffer->fragmentStorageBufferBindings);
++    SDL_zeroa(vulkanCommandBuffer->sonarRays.fragment); // sonarlib ray query patch
+ }
+ 
+ static void VULKAN_BeginComputePass(
+@@ -8502,7 +8599,9 @@ static void VULKAN_INTERNAL_BindComputeDescriptorSets(
+         MAX_STORAGE_BUFFERS_PER_STAGE +
+         MAX_COMPUTE_WRITE_TEXTURES +
+         MAX_COMPUTE_WRITE_BUFFERS +
+-        MAX_UNIFORM_BUFFERS_PER_STAGE];
++        MAX_UNIFORM_BUFFERS_PER_STAGE +
++        SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
++    VkWriteDescriptorSetAccelerationStructureKHR sonarAsWrites[SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES]; // sonarlib ray query patch
+     VkDescriptorBufferInfo bufferInfos[MAX_STORAGE_BUFFERS_PER_STAGE + MAX_COMPUTE_WRITE_BUFFERS + MAX_UNIFORM_BUFFERS_PER_STAGE];
+     VkDescriptorImageInfo imageInfos[MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE + MAX_COMPUTE_WRITE_TEXTURES];
+     Uint32 dynamicOffsets[MAX_UNIFORM_BUFFERS_PER_STAGE];
+@@ -8599,6 +8698,16 @@ static void VULKAN_INTERNAL_BindComputeDescriptorSets(
+             bufferInfoCount += 1;
+         }
+ 
++        // sonarlib ray query patch
++        SONAR_VULKAN_RAYS_AppendWrites(
++            commandBuffer->sonarRays.compute,
++            resourceLayout->numAccelerationStructures,
++            commandBuffer->computeReadOnlyDescriptorSet,
++            resourceLayout->numSamplers + resourceLayout->numReadonlyStorageTextures + resourceLayout->numReadonlyStorageBuffers,
++            writeDescriptorSets,
++            &writeCount,
++            sonarAsWrites);
++
+         commandBuffer->needNewComputeReadOnlyDescriptorSet = false;
+     }
+ 
+@@ -8819,6 +8928,7 @@ static void VULKAN_EndComputePass(
+ 
+     SDL_zeroa(vulkanCommandBuffer->readWriteComputeStorageTextureViewBindings);
+     SDL_zeroa(vulkanCommandBuffer->readWriteComputeStorageBufferBindings);
++    SDL_zeroa(vulkanCommandBuffer->sonarRays.compute); // sonarlib ray query patch
+ 
+     vulkanCommandBuffer->currentComputePipeline = NULL;
+ 
+@@ -9479,6 +9589,7 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
+     CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkAllocateCommandBuffers, false);
+ 
+     commandBuffer = SDL_malloc(sizeof(VulkanCommandBuffer));
++    SDL_zero(commandBuffer->sonarRays); // sonarlib ray query patch
+     commandBuffer->renderer = renderer;
+     commandBuffer->commandPool = vulkanCommandPool;
+     commandBuffer->commandBuffer = commandBufferHandle;
+@@ -10587,6 +10698,8 @@ static void VULKAN_INTERNAL_PerformPendingDestroys(
+         }
+     }
+ 
++    SONAR_VULKAN_RAYS_PerformPendingDestroys(renderer); // sonarlib ray query patch
++
+     SDL_UnlockMutex(renderer->disposeLock);
+ }
+ 
+@@ -10658,6 +10771,8 @@ static void VULKAN_INTERNAL_CleanCommandBuffer(
+     }
+     commandBuffer->usedFramebufferCount = 0;
+ 
++    SONAR_VULKAN_RAYS_CleanCommandBuffer(renderer, commandBuffer); // sonarlib ray query patch
++
+     // Reset presentation data
+ 
+     commandBuffer->presentDataCount = 0;
+@@ -11975,9 +12090,13 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
+     appInfo.applicationVersion = 0;
+     appInfo.pEngineName = "SDLGPU";
+     appInfo.engineVersion = SDL_VERSION;
+-    appInfo.apiVersion = features->usesCustomVulkanOptions
+-                             ? features->desiredApiVersion
+-                             : VK_MAKE_VERSION(1, 0, 0);
++    // sonarlib ray query patch: Vulkan 1.2 when rays are asked for and the loader has it
++    appInfo.apiVersion = SONAR_VULKAN_RAYS_InstanceApiVersion(
++        renderer,
++        features,
++        features->usesCustomVulkanOptions
++            ? features->desiredApiVersion
++            : VK_MAKE_VERSION(1, 0, 0));
+ 
+     createFlags = 0;
+ 
+@@ -12497,6 +12616,7 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+     VkPhysicalDevicePortabilitySubsetFeaturesKHR portabilityFeatures;
+     const char **deviceExtensions;
+     Uint32 extensionCount, i;
++    SonarVulkanRaysDeviceChain sonarRaysChain; // sonarlib ray query patch
+ 
+     VkDeviceQueueCreateInfo queueCreateInfo;
+     float queuePriority = 1.0f;
+@@ -12564,7 +12684,7 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+ 
+     deviceExtensions = SDL_stack_alloc(
+         const char *,
+-        extensionCount + features->additionalDeviceExtensionCount);
++        extensionCount + features->additionalDeviceExtensionCount + SONAR_RAYS_EXTENSION_COUNT); // sonarlib ray query patch
+ 
+     CreateDeviceExtensionArray(&renderer->supports, deviceExtensions);
+     for (i = 0; i < features->additionalDeviceExtensionCount; ++i) {
+@@ -12635,11 +12755,29 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+         deviceCreateInfo.pEnabledFeatures = &features->desiredVulkan10DeviceFeatures;
+     }
+ 
++    // sonarlib ray query patch: the features and extensions rays need, when asked for and present
++    deviceCreateInfo.enabledExtensionCount = SONAR_VULKAN_RAYS_ChainDevice(
++        renderer,
++        features,
++        &deviceCreateInfo,
++        deviceExtensions,
++        deviceCreateInfo.enabledExtensionCount,
++        &sonarRaysChain);
++
+     vulkanResult = renderer->vkCreateDevice(
+         renderer->physicalDevice,
+         &deviceCreateInfo,
+         NULL,
+         &renderer->logicalDevice);
++    if (vulkanResult != VK_SUCCESS && renderer->sonarRays.enabled) {
++        // sonarlib ray query patch: still make the device, without rays
++        deviceCreateInfo.enabledExtensionCount = SONAR_VULKAN_RAYS_UnchainDevice(renderer, features, &deviceCreateInfo);
++        vulkanResult = renderer->vkCreateDevice(
++            renderer->physicalDevice,
++            &deviceCreateInfo,
++            NULL,
++            &renderer->logicalDevice);
++    }
+     SDL_stack_free((void *)deviceExtensions);
+     CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateDevice, 0);
+ 
+@@ -12652,6 +12790,8 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+                              #func);
+ #include "SDL_gpu_vulkan_vkfuncs.h"
+ 
++    SONAR_VULKAN_RAYS_LoadDevice(renderer); // sonarlib ray query patch
++
+     renderer->vkGetDeviceQueue(
+         renderer->logicalDevice,
+         renderer->queueFamilyIndex,
+@@ -12719,6 +12859,7 @@ static bool VULKAN_INTERNAL_PrepareVulkan(
+ 
+     // Handle opt-in device features
+     VULKAN_INTERNAL_AddOptInVulkanOptions(props, renderer, features);
++    SONAR_VULKAN_RAYS_Prepare(renderer, props); // sonarlib ray query patch
+ 
+     renderer->requireHardwareAcceleration = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN, false);
+ 
+@@ -12776,6 +12917,8 @@ static bool VULKAN_PrepareDriver(SDL_VideoDevice *_this, SDL_PropertiesID props)
+     return result;
+ }
+ 
++#include "SDL_gpu_vulkan_rays_impl.h" // sonarlib ray query patch
++
+ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, SDL_PropertiesID props)
+ {
+     VulkanRenderer *renderer;
+@@ -12923,6 +13066,7 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+     ASSIGN_DRIVER(VULKAN)
+ 
+     result->driverData = (SDL_GPURenderer *)renderer;
++    SONAR_VULKAN_RAYS_AssignDriver(result, renderer); // sonarlib ray query patch
+     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;
+ 
+     /*
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan_rays.h b/src/gpu/vulkan/SDL_gpu_vulkan_rays.h
+new file mode 100644
+index 0000000..1f1f4fd
+--- /dev/null
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_rays.h
+@@ -0,0 +1,130 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/* Included once by SDL_gpu_vulkan.c, after its forward typedefs: sonarlib's
++ * ray query patch (altered source, see SDL_gpu_rays.h). The types the
++ * renderer and command buffers hold, and the hooks SDL_gpu_vulkan.c calls;
++ * SDL_gpu_vulkan_rays_impl.h defines them. A header, not a .c file, because
++ * the hooks need the backend's static functions and CMake builds every .c
++ * file of this folder on its own.
++ */
++
++#ifndef SDL_gpu_vulkan_rays_h_
++#define SDL_gpu_vulkan_rays_h_
++
++// Private buffer usage bits, above SDL's own; they survive cycling and defrag with the rest of the usage.
++#define SONAR_RAYS_BUFFERUSAGE_INPUT   (1u << 29) // positions and indices builds read
++#define SONAR_RAYS_BUFFERUSAGE_STORAGE (1u << 30) // an acceleration structure's own storage
++#define SONAR_RAYS_BUFFERUSAGE_SCRATCH (1u << 31) // build scratch and top-level instances
++
++#define SONAR_RAYS_EXTENSION_COUNT 3
++
++typedef struct SonarVulkanRaysPoolBuffer
++{
++    VulkanBuffer *buffer;
++    VkDeviceAddress address;
++    bool hostVisible;
++} SonarVulkanRaysPoolBuffer;
++
++// Per command buffer: the bound top levels and the pooled buffers its builds hold until it completes.
++typedef struct SonarVulkanRaysCommandState
++{
++    VkAccelerationStructureKHR compute[SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES];
++    VkAccelerationStructureKHR fragment[SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES];
++    SonarVulkanRaysPoolBuffer **poolBuffers;
++    Uint32 poolBufferCount;
++    Uint32 poolBufferCapacity;
++} SonarVulkanRaysCommandState;
++
++typedef struct SonarVulkanAccelerationStructure SonarVulkanAccelerationStructure;
++
++typedef struct SonarVulkanRays
++{
++    bool asked;   // the device was created with SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN
++    bool enabled; // and the device has everything rays need
++    Uint32 instanceApiVersion;
++
++    VkPhysicalDeviceAccelerationStructurePropertiesKHR properties;
++
++    PFN_vkCreateAccelerationStructureKHR vkCreateAccelerationStructureKHR;
++    PFN_vkDestroyAccelerationStructureKHR vkDestroyAccelerationStructureKHR;
++    PFN_vkGetAccelerationStructureBuildSizesKHR vkGetAccelerationStructureBuildSizesKHR;
++    PFN_vkGetAccelerationStructureDeviceAddressKHR vkGetAccelerationStructureDeviceAddressKHR;
++    PFN_vkCmdBuildAccelerationStructuresKHR vkCmdBuildAccelerationStructuresKHR;
++    PFN_vkGetBufferDeviceAddress vkGetBufferDeviceAddress;
++
++    // How ChainDevice left VkDeviceCreateInfo, so a failed vkCreateDevice can retry without rays.
++    VkBaseOutStructure *chainTail; // NULL: the chain started at deviceCreateInfo->pNext
++    Uint32 extensionCountBefore;
++    VkBool32 addressFeatureBefore;
++
++    SDL_Mutex *lock; // the pool
++
++    SonarVulkanRaysPoolBuffer **pool; // free scratch and instance buffers
++    Uint32 poolCount;
++    Uint32 poolCapacity;
++
++    SonarVulkanAccelerationStructure **toDestroy; // under the renderer's disposeLock
++    Uint32 toDestroyCount;
++    Uint32 toDestroyCapacity;
++} SonarVulkanRays;
++
++// The device features rays enable, chained into VkDeviceCreateInfo for as long as vkCreateDevice runs.
++typedef struct SonarVulkanRaysDeviceChain
++{
++    VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddress;
++    VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure;
++    VkPhysicalDeviceRayQueryFeaturesKHR rayQuery;
++} SonarVulkanRaysDeviceChain;
++
++// VulkanFeatures and VulkanCommandBuffer are typedef'd further on, so the prototypes name their struct tags.
++struct VulkanFeatures;
++struct VulkanCommandBuffer;
++
++static void SONAR_VULKAN_RAYS_Prepare(VulkanRenderer *renderer, SDL_PropertiesID props);
++static Uint32 SONAR_VULKAN_RAYS_InstanceApiVersion(VulkanRenderer *renderer, const struct VulkanFeatures *features, Uint32 apiVersion);
++static Uint32 SONAR_VULKAN_RAYS_ChainDevice(
++    VulkanRenderer *renderer,
++    struct VulkanFeatures *features,
++    VkDeviceCreateInfo *deviceCreateInfo,
++    const char **deviceExtensions,
++    Uint32 extensionCount,
++    SonarVulkanRaysDeviceChain *chain);
++static Uint32 SONAR_VULKAN_RAYS_UnchainDevice(VulkanRenderer *renderer, struct VulkanFeatures *features, VkDeviceCreateInfo *deviceCreateInfo);
++static void SONAR_VULKAN_RAYS_LoadDevice(VulkanRenderer *renderer);
++static void SONAR_VULKAN_RAYS_ChainAllocateFlags(VulkanRenderer *renderer, VkMemoryAllocateInfo *allocInfo, VkMemoryAllocateFlagsInfo *flagsInfo);
++static VkBufferUsageFlags SONAR_VULKAN_RAYS_BufferUsage(SDL_GPUBufferUsageFlags usageFlags);
++static bool SONAR_VULKAN_RAYS_CheckCount(VulkanRenderer *renderer, Uint32 count, bool vertexStage);
++static void SONAR_VULKAN_RAYS_AppendWrites(
++    const VkAccelerationStructureKHR *handles,
++    Uint32 count,
++    VkDescriptorSet dstSet,
++    Uint32 firstBinding,
++    VkWriteDescriptorSet *writes,
++    Uint32 *writeCount,
++    VkWriteDescriptorSetAccelerationStructureKHR *asWrites);
++static void SONAR_VULKAN_RAYS_CleanCommandBuffer(VulkanRenderer *renderer, struct VulkanCommandBuffer *commandBuffer);
++static void SONAR_VULKAN_RAYS_FreeCommandBuffer(struct VulkanCommandBuffer *commandBuffer);
++static void SONAR_VULKAN_RAYS_PerformPendingDestroys(VulkanRenderer *renderer);
++static void SONAR_VULKAN_RAYS_DestroyDevice(VulkanRenderer *renderer);
++static void SONAR_VULKAN_RAYS_AssignDriver(SDL_GPUDevice *device, VulkanRenderer *renderer);
++
++#endif // SDL_gpu_vulkan_rays_h_
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan_rays_impl.h b/src/gpu/vulkan/SDL_gpu_vulkan_rays_impl.h
+new file mode 100644
+index 0000000..360e793
+--- /dev/null
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_rays_impl.h
+@@ -0,0 +1,1141 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/* Included once by SDL_gpu_vulkan.c, after the backend's own functions and
++ * before VULKAN_CreateDevice: sonarlib's ray query patch (altered source, see
++ * SDL_gpu_rays.h). Acceleration structures on VK_KHR_acceleration_structure,
++ * read by shaders through VK_KHR_ray_query, on Vulkan 1.2. Nothing here runs
++ * unless the device was created with SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN
++ * and has everything rays need: every hook returns at once otherwise.
++ */
++
++#ifndef SDL_gpu_vulkan_rays_impl_h_
++#define SDL_gpu_vulkan_rays_impl_h_
++
++#define SONAR_RAYS_POOL_MIN_SIZE (64 * 1024)
++
++static const char *SONAR_RAYS_EXTENSIONS[SONAR_RAYS_EXTENSION_COUNT] = {
++    VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
++    VK_KHR_RAY_QUERY_EXTENSION_NAME,
++    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME
++};
++
++// What a bottom level was created for, and what its last build held (a refit must match it).
++typedef struct SonarVulkanRaysGeometryLimits
++{
++    Uint32 maxVertexCount;
++    Uint32 maxTriangleCount;
++    bool indexed;
++    SDL_GPUIndexElementSize indexSize;
++    bool opaque;
++    Uint32 builtVertexCount;
++    Uint32 builtTriangleCount;
++} SonarVulkanRaysGeometryLimits;
++
++struct SonarVulkanAccelerationStructure
++{
++    SDL_SonarGPUAccelerationStructureType type;
++    SDL_SonarGPUAccelerationStructureFlags flags;
++    VkAccelerationStructureKHR handle;
++    VulkanBuffer *storage; // dedicated, so defrag never moves it; its reference count guards the handle
++    VkDeviceAddress address;
++    VkDeviceSize buildScratchSize;
++    VkDeviceSize updateScratchSize;
++    bool built;
++
++    // Bottom level
++    Uint32 geometryCount;
++    SonarVulkanRaysGeometryLimits *limits;
++
++    // Top level
++    Uint32 maxInstances;
++    Uint32 builtInstances;
++};
++
++// Device creation
++
++static void SONAR_VULKAN_RAYS_Prepare(VulkanRenderer *renderer, SDL_PropertiesID props)
++{
++    renderer->sonarRays.asked = SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN, false);
++    renderer->sonarRays.enabled = false;
++}
++
++static Uint32 SONAR_VULKAN_RAYS_InstanceApiVersion(VulkanRenderer *renderer, const VulkanFeatures *features, Uint32 apiVersion)
++{
++    PFN_vkEnumerateInstanceVersion enumerateInstanceVersion;
++    Uint32 loaderVersion = VK_API_VERSION_1_0;
++
++    renderer->sonarRays.instanceApiVersion = apiVersion;
++
++    // Custom Vulkan options choose their own version; rays then need it to be 1.2 or later.
++    if (!renderer->sonarRays.asked || features->usesCustomVulkanOptions || apiVersion >= VK_API_VERSION_1_2) {
++        return apiVersion;
++    }
++
++    enumerateInstanceVersion = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
++    if (enumerateInstanceVersion == NULL ||
++        enumerateInstanceVersion(&loaderVersion) != VK_SUCCESS ||
++        loaderVersion < VK_API_VERSION_1_2) {
++        return apiVersion;
++    }
++
++    renderer->sonarRays.instanceApiVersion = VK_API_VERSION_1_2;
++    return VK_API_VERSION_1_2;
++}
++
++static bool SONAR_VULKAN_RAYS_HasDeviceExtensions(VulkanRenderer *renderer)
++{
++    Uint32 count = 0;
++    VkExtensionProperties *properties;
++    Uint32 found = 0;
++
++    if (renderer->vkEnumerateDeviceExtensionProperties(renderer->physicalDevice, NULL, &count, NULL) != VK_SUCCESS || count == 0) {
++        return false;
++    }
++    properties = SDL_malloc(count * sizeof(VkExtensionProperties));
++    if (properties == NULL) {
++        return false;
++    }
++    if (renderer->vkEnumerateDeviceExtensionProperties(renderer->physicalDevice, NULL, &count, properties) == VK_SUCCESS) {
++        for (Uint32 e = 0; e < SONAR_RAYS_EXTENSION_COUNT; e += 1) {
++            for (Uint32 i = 0; i < count; i += 1) {
++                if (SDL_strcmp(properties[i].extensionName, SONAR_RAYS_EXTENSIONS[e]) == 0) {
++                    found += 1;
++                    break;
++                }
++            }
++        }
++    }
++    SDL_free(properties);
++    return found == SONAR_RAYS_EXTENSION_COUNT;
++}
++
++static Uint32 SONAR_VULKAN_RAYS_ChainDevice(
++    VulkanRenderer *renderer,
++    VulkanFeatures *features,
++    VkDeviceCreateInfo *deviceCreateInfo,
++    const char **deviceExtensions,
++    Uint32 extensionCount,
++    SonarVulkanRaysDeviceChain *chain)
++{
++    VkPhysicalDeviceBufferDeviceAddressFeatures haveAddress;
++    VkPhysicalDeviceAccelerationStructureFeaturesKHR haveStructures;
++    VkPhysicalDeviceRayQueryFeaturesKHR haveQueries;
++    VkPhysicalDeviceFeatures2 haveFeatures;
++    VkBaseOutStructure *tail;
++
++    SDL_zerop(chain);
++    if (!renderer->sonarRays.asked) {
++        return extensionCount;
++    }
++
++    if (renderer->sonarRays.instanceApiVersion < VK_API_VERSION_1_2 ||
++        renderer->physicalDeviceProperties.properties.apiVersion < VK_API_VERSION_1_2 ||
++        renderer->vkGetPhysicalDeviceFeatures2 == NULL ||
++        !SONAR_VULKAN_RAYS_HasDeviceExtensions(renderer)) {
++        return extensionCount;
++    }
++
++    SDL_zero(haveAddress);
++    SDL_zero(haveStructures);
++    SDL_zero(haveQueries);
++    SDL_zero(haveFeatures);
++    haveAddress.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
++    haveStructures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
++    haveStructures.pNext = &haveAddress;
++    haveQueries.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
++    haveQueries.pNext = &haveStructures;
++    haveFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++    haveFeatures.pNext = &haveQueries;
++    renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &haveFeatures);
++
++    if (!haveAddress.bufferDeviceAddress || !haveStructures.accelerationStructure || !haveQueries.rayQuery) {
++        return extensionCount;
++    }
++
++    // Custom options chain VkPhysicalDeviceVulkan12Features, which must then carry the address feature itself.
++    if (features->usesCustomVulkanOptions && VK_VERSION_MINOR(features->desiredApiVersion) < 2) {
++        return extensionCount;
++    }
++
++    chain->accelerationStructure.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
++    chain->accelerationStructure.accelerationStructure = VK_TRUE;
++    chain->accelerationStructure.pNext = &chain->rayQuery;
++    chain->rayQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
++    chain->rayQuery.rayQuery = VK_TRUE;
++    chain->rayQuery.pNext = NULL;
++    renderer->sonarRays.extensionCountBefore = extensionCount;
++    renderer->sonarRays.addressFeatureBefore = features->desiredVulkan12DeviceFeatures.bufferDeviceAddress;
++    if (features->usesCustomVulkanOptions) {
++        features->desiredVulkan12DeviceFeatures.bufferDeviceAddress = VK_TRUE;
++    } else {
++        chain->bufferDeviceAddress.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
++        chain->bufferDeviceAddress.bufferDeviceAddress = VK_TRUE;
++        chain->rayQuery.pNext = &chain->bufferDeviceAddress;
++    }
++
++    if (deviceCreateInfo->pNext == NULL) {
++        renderer->sonarRays.chainTail = NULL;
++        deviceCreateInfo->pNext = &chain->accelerationStructure;
++    } else {
++        tail = (VkBaseOutStructure *)deviceCreateInfo->pNext;
++        while (tail->pNext != NULL) {
++            tail = tail->pNext;
++        }
++        renderer->sonarRays.chainTail = tail;
++        tail->pNext = (VkBaseOutStructure *)&chain->accelerationStructure;
++    }
++
++    for (Uint32 e = 0; e < SONAR_RAYS_EXTENSION_COUNT; e += 1) {
++        bool present = false;
++        for (Uint32 i = 0; i < extensionCount; i += 1) {
++            if (SDL_strcmp(deviceExtensions[i], SONAR_RAYS_EXTENSIONS[e]) == 0) {
++                present = true;
++                break;
++            }
++        }
++        if (!present) {
++            deviceExtensions[extensionCount] = SONAR_RAYS_EXTENSIONS[e];
++            extensionCount += 1;
++        }
++    }
++
++    renderer->sonarRays.enabled = true;
++    return extensionCount;
++}
++
++// Undoes ChainDevice after vkCreateDevice failed with it, so the device is still made, without rays.
++static Uint32 SONAR_VULKAN_RAYS_UnchainDevice(VulkanRenderer *renderer, VulkanFeatures *features, VkDeviceCreateInfo *deviceCreateInfo)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++
++    if (rays->chainTail == NULL) {
++        deviceCreateInfo->pNext = NULL;
++    } else {
++        rays->chainTail->pNext = NULL;
++    }
++    features->desiredVulkan12DeviceFeatures.bufferDeviceAddress = rays->addressFeatureBefore;
++    rays->enabled = false;
++    return rays->extensionCountBefore;
++}
++
++static void SONAR_VULKAN_RAYS_LoadDevice(VulkanRenderer *renderer)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++    PFN_vkGetPhysicalDeviceProperties2 getProperties2;
++    VkPhysicalDeviceProperties2 properties;
++
++    if (!rays->enabled) {
++        return;
++    }
++
++#define SONAR_RAYS_DEVICE_FUNCTION(func) \
++    rays->func = (PFN_##func)renderer->vkGetDeviceProcAddr(renderer->logicalDevice, #func)
++    SONAR_RAYS_DEVICE_FUNCTION(vkCreateAccelerationStructureKHR);
++    SONAR_RAYS_DEVICE_FUNCTION(vkDestroyAccelerationStructureKHR);
++    SONAR_RAYS_DEVICE_FUNCTION(vkGetAccelerationStructureBuildSizesKHR);
++    SONAR_RAYS_DEVICE_FUNCTION(vkGetAccelerationStructureDeviceAddressKHR);
++    SONAR_RAYS_DEVICE_FUNCTION(vkCmdBuildAccelerationStructuresKHR);
++    SONAR_RAYS_DEVICE_FUNCTION(vkGetBufferDeviceAddress);
++#undef SONAR_RAYS_DEVICE_FUNCTION
++
++    getProperties2 = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(renderer->instance, "vkGetPhysicalDeviceProperties2");
++
++    if (rays->vkCreateAccelerationStructureKHR == NULL ||
++        rays->vkDestroyAccelerationStructureKHR == NULL ||
++        rays->vkGetAccelerationStructureBuildSizesKHR == NULL ||
++        rays->vkGetAccelerationStructureDeviceAddressKHR == NULL ||
++        rays->vkCmdBuildAccelerationStructuresKHR == NULL ||
++        rays->vkGetBufferDeviceAddress == NULL ||
++        getProperties2 == NULL) {
++        // The device still enabled the features; it only goes without rays.
++        rays->enabled = false;
++        return;
++    }
++
++    SDL_zero(rays->properties);
++    rays->properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
++    SDL_zero(properties);
++    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++    properties.pNext = &rays->properties;
++    getProperties2(renderer->physicalDevice, &properties);
++    rays->properties.pNext = NULL;
++    if (rays->properties.minAccelerationStructureScratchOffsetAlignment == 0) {
++        rays->properties.minAccelerationStructureScratchOffsetAlignment = 1;
++    }
++
++    rays->lock = SDL_CreateMutex();
++    if (rays->lock == NULL) {
++        rays->enabled = false;
++    }
++}
++
++// Memory and buffers
++
++static void SONAR_VULKAN_RAYS_ChainAllocateFlags(VulkanRenderer *renderer, VkMemoryAllocateInfo *allocInfo, VkMemoryAllocateFlagsInfo *flagsInfo)
++{
++    allocInfo->pNext = NULL;
++    // Every allocation: buffers a build reads are SDL's own, placed wherever the allocator puts them.
++    if (renderer->sonarRays.enabled) {
++        SDL_zerop(flagsInfo);
++        flagsInfo->sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
++        flagsInfo->flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
++        allocInfo->pNext = flagsInfo;
++    }
++}
++
++static VkBufferUsageFlags SONAR_VULKAN_RAYS_BufferUsage(SDL_GPUBufferUsageFlags usageFlags)
++{
++    VkBufferUsageFlags usage = 0;
++    if (usageFlags & SONAR_RAYS_BUFFERUSAGE_INPUT) {
++        usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
++                 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++    }
++    if (usageFlags & SONAR_RAYS_BUFFERUSAGE_STORAGE) {
++        usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
++                 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++    }
++    if (usageFlags & SONAR_RAYS_BUFFERUSAGE_SCRATCH) {
++        usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
++                 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
++                 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++    }
++    return usage;
++}
++
++static VkDeviceAddress SONAR_VULKAN_RAYS_BufferAddress(VulkanRenderer *renderer, VkBuffer buffer)
++{
++    VkBufferDeviceAddressInfo info;
++    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
++    info.pNext = NULL;
++    info.buffer = buffer;
++    return renderer->sonarRays.vkGetBufferDeviceAddress(renderer->logicalDevice, &info);
++}
++
++static VkDeviceAddress SONAR_VULKAN_RAYS_AlignAddress(VkDeviceAddress address, VkDeviceSize alignment)
++{
++    return (address + alignment - 1) / alignment * alignment;
++}
++
++// A scratch (device) or instance (host-visible) buffer, held by the command buffer until it completes.
++static SonarVulkanRaysPoolBuffer *SONAR_VULKAN_RAYS_AcquirePoolBuffer(
++    VulkanRenderer *renderer,
++    VulkanCommandBuffer *commandBuffer,
++    VkDeviceSize size,
++    bool hostVisible)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++    SonarVulkanRaysCommandState *state = &commandBuffer->sonarRays;
++    SonarVulkanRaysPoolBuffer *found = NULL;
++    Uint32 foundIndex = 0;
++
++    SDL_LockMutex(rays->lock);
++    for (Uint32 i = 0; i < rays->poolCount; i += 1) {
++        SonarVulkanRaysPoolBuffer *candidate = rays->pool[i];
++        if (candidate->hostVisible == hostVisible &&
++            candidate->buffer->size >= size &&
++            (found == NULL || candidate->buffer->size < found->buffer->size)) {
++            found = candidate;
++            foundIndex = i;
++        }
++    }
++    if (found != NULL) {
++        rays->pool[foundIndex] = rays->pool[rays->poolCount - 1];
++        rays->poolCount -= 1;
++    }
++    SDL_UnlockMutex(rays->lock);
++
++    if (found == NULL) {
++        VkDeviceSize rounded = SONAR_RAYS_POOL_MIN_SIZE;
++        VulkanBuffer *buffer;
++        while (rounded < size) {
++            rounded *= 2;
++        }
++        buffer = VULKAN_INTERNAL_CreateBuffer(
++            renderer,
++            rounded,
++            SONAR_RAYS_BUFFERUSAGE_SCRATCH,
++            hostVisible ? VULKAN_BUFFER_TYPE_TRANSFER : VULKAN_BUFFER_TYPE_GPU,
++            true,
++            NULL);
++        if (buffer == NULL) {
++            return NULL;
++        }
++        if (hostVisible && buffer->usedRegion->allocation->mapPointer == NULL) {
++            VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
++            SET_STRING_ERROR_AND_RETURN("Acceleration structure instances need host-visible memory", NULL);
++        }
++        found = SDL_malloc(sizeof(SonarVulkanRaysPoolBuffer));
++        if (found == NULL) {
++            VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
++            return NULL;
++        }
++        found->buffer = buffer;
++        found->hostVisible = hostVisible;
++        found->address = SONAR_VULKAN_RAYS_BufferAddress(renderer, buffer->buffer);
++    }
++
++    if (state->poolBufferCount == state->poolBufferCapacity) {
++        Uint32 capacity = state->poolBufferCapacity == 0 ? 4 : state->poolBufferCapacity * 2;
++        SonarVulkanRaysPoolBuffer **grown = SDL_realloc(state->poolBuffers, capacity * sizeof(SonarVulkanRaysPoolBuffer *));
++        if (grown == NULL) {
++            SDL_LockMutex(rays->lock);
++            if (rays->poolCount == rays->poolCapacity) {
++                Uint32 poolCapacity = rays->poolCapacity == 0 ? 4 : rays->poolCapacity * 2;
++                SonarVulkanRaysPoolBuffer **pool = SDL_realloc(rays->pool, poolCapacity * sizeof(SonarVulkanRaysPoolBuffer *));
++                if (pool != NULL) {
++                    rays->pool = pool;
++                    rays->poolCapacity = poolCapacity;
++                }
++            }
++            if (rays->poolCount < rays->poolCapacity) {
++                rays->pool[rays->poolCount] = found;
++                rays->poolCount += 1;
++            } else {
++                VULKAN_INTERNAL_DestroyBuffer(renderer, found->buffer);
++                SDL_free(found);
++            }
++            SDL_UnlockMutex(rays->lock);
++            return NULL;
++        }
++        state->poolBuffers = grown;
++        state->poolBufferCapacity = capacity;
++    }
++    state->poolBuffers[state->poolBufferCount] = found;
++    state->poolBufferCount += 1;
++    return found;
++}
++
++// Shaders and descriptors
++
++static bool SONAR_VULKAN_RAYS_CheckCount(VulkanRenderer *renderer, Uint32 count, bool vertexStage)
++{
++    if (count == 0) {
++        return true;
++    }
++    if (!renderer->sonarRays.enabled) {
++        SET_STRING_ERROR_AND_RETURN("Acceleration structures need a device created with rays that has them", false);
++    }
++    if (vertexStage) {
++        SET_STRING_ERROR_AND_RETURN("Only fragment shaders and compute pipelines read acceleration structures", false);
++    }
++    if (count > SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES) {
++        SET_STRING_ERROR_AND_RETURN("Too many acceleration structures for one stage", false);
++    }
++    return true;
++}
++
++static void SONAR_VULKAN_RAYS_AppendWrites(
++    const VkAccelerationStructureKHR *handles,
++    Uint32 count,
++    VkDescriptorSet dstSet,
++    Uint32 firstBinding,
++    VkWriteDescriptorSet *writes,
++    Uint32 *writeCount,
++    VkWriteDescriptorSetAccelerationStructureKHR *asWrites)
++{
++    for (Uint32 i = 0; i < count; i += 1) {
++        VkWriteDescriptorSet *write = &writes[*writeCount];
++
++        asWrites[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
++        asWrites[i].pNext = NULL;
++        asWrites[i].accelerationStructureCount = 1;
++        asWrites[i].pAccelerationStructures = &handles[i];
++
++        write->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++        write->pNext = &asWrites[i];
++        write->dstSet = dstSet;
++        write->dstBinding = firstBinding + i;
++        write->dstArrayElement = 0;
++        write->descriptorCount = 1;
++        write->descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++        write->pImageInfo = NULL;
++        write->pBufferInfo = NULL;
++        write->pTexelBufferView = NULL;
++
++        *writeCount += 1;
++    }
++}
++
++// Lifetime
++
++static void SONAR_VULKAN_RAYS_DestroyStructure(VulkanRenderer *renderer, SonarVulkanAccelerationStructure *structure)
++{
++    renderer->sonarRays.vkDestroyAccelerationStructureKHR(renderer->logicalDevice, structure->handle, NULL);
++    VULKAN_INTERNAL_DestroyBuffer(renderer, structure->storage);
++    SDL_free(structure->limits);
++    SDL_free(structure);
++}
++
++static void SONAR_VULKAN_RAYS_CleanCommandBuffer(VulkanRenderer *renderer, VulkanCommandBuffer *commandBuffer)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++    SonarVulkanRaysCommandState *state = &commandBuffer->sonarRays;
++
++    if (state->poolBufferCount > 0) {
++        SDL_LockMutex(rays->lock);
++        for (Uint32 i = 0; i < state->poolBufferCount; i += 1) {
++            if (rays->poolCount == rays->poolCapacity) {
++                Uint32 capacity = rays->poolCapacity == 0 ? 4 : rays->poolCapacity * 2;
++                SonarVulkanRaysPoolBuffer **pool = SDL_realloc(rays->pool, capacity * sizeof(SonarVulkanRaysPoolBuffer *));
++                if (pool == NULL) {
++                    VULKAN_INTERNAL_DestroyBuffer(renderer, state->poolBuffers[i]->buffer);
++                    SDL_free(state->poolBuffers[i]);
++                    continue;
++                }
++                rays->pool = pool;
++                rays->poolCapacity = capacity;
++            }
++            rays->pool[rays->poolCount] = state->poolBuffers[i];
++            rays->poolCount += 1;
++        }
++        SDL_UnlockMutex(rays->lock);
++        state->poolBufferCount = 0;
++    }
++
++    SDL_zeroa(state->compute);
++    SDL_zeroa(state->fragment);
++}
++
++static void SONAR_VULKAN_RAYS_FreeCommandBuffer(VulkanCommandBuffer *commandBuffer)
++{
++    SDL_free(commandBuffer->sonarRays.poolBuffers);
++    commandBuffer->sonarRays.poolBuffers = NULL;
++    commandBuffer->sonarRays.poolBufferCount = 0;
++    commandBuffer->sonarRays.poolBufferCapacity = 0;
++}
++
++// Called with the renderer's disposeLock held.
++static void SONAR_VULKAN_RAYS_PerformPendingDestroys(VulkanRenderer *renderer)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++
++    for (Sint32 i = (Sint32)rays->toDestroyCount - 1; i >= 0; i -= 1) {
++        if (SDL_GetAtomicInt(&rays->toDestroy[i]->storage->referenceCount) == 0) {
++            SONAR_VULKAN_RAYS_DestroyStructure(renderer, rays->toDestroy[i]);
++            rays->toDestroy[i] = rays->toDestroy[rays->toDestroyCount - 1];
++            rays->toDestroyCount -= 1;
++        }
++    }
++}
++
++// After the device's last wait: every command buffer has completed and been cleaned.
++static void SONAR_VULKAN_RAYS_DestroyDevice(VulkanRenderer *renderer)
++{
++    SonarVulkanRays *rays = &renderer->sonarRays;
++
++    SDL_LockMutex(renderer->disposeLock);
++    for (Uint32 i = 0; i < rays->toDestroyCount; i += 1) {
++        SONAR_VULKAN_RAYS_DestroyStructure(renderer, rays->toDestroy[i]);
++    }
++    SDL_free(rays->toDestroy);
++    rays->toDestroy = NULL;
++    rays->toDestroyCount = 0;
++    rays->toDestroyCapacity = 0;
++    SDL_UnlockMutex(renderer->disposeLock);
++
++    for (Uint32 i = 0; i < rays->poolCount; i += 1) {
++        VULKAN_INTERNAL_DestroyBuffer(renderer, rays->pool[i]->buffer);
++        SDL_free(rays->pool[i]);
++    }
++    SDL_free(rays->pool);
++    rays->pool = NULL;
++    rays->poolCount = 0;
++    rays->poolCapacity = 0;
++
++    if (rays->lock != NULL) {
++        SDL_DestroyMutex(rays->lock);
++        rays->lock = NULL;
++    }
++}
++
++// Geometry
++
++static VkBuildAccelerationStructureFlagsKHR SONAR_VULKAN_RAYS_BuildFlags(SDL_SonarGPUAccelerationStructureFlags flags)
++{
++    VkBuildAccelerationStructureFlagsKHR result = 0;
++    if (flags & SDL_SONAR_GPU_ACCELERATION_STRUCTURE_ALLOW_REFIT) {
++        result |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
++    }
++    if (flags & SDL_SONAR_GPU_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD) {
++        result |= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
++    } else {
++        result |= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
++    }
++    return result;
++}
++
++static void SONAR_VULKAN_RAYS_FillTriangles(
++    VkAccelerationStructureGeometryKHR *geometry,
++    const SDL_SonarGPUTriangleGeometry *source,
++    VkDeviceAddress vertexAddress,
++    VkDeviceAddress indexAddress)
++{
++    VkAccelerationStructureGeometryTrianglesDataKHR *triangles = &geometry->geometry.triangles;
++
++    SDL_zerop(geometry);
++    geometry->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
++    geometry->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
++    geometry->flags = source->opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
++
++    triangles->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
++    triangles->vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
++    triangles->vertexData.deviceAddress = vertexAddress;
++    triangles->vertexStride = source->vertex_stride;
++    triangles->maxVertex = source->vertex_count > 0 ? source->vertex_count - 1 : 0;
++    if (source->index_buffer == NULL) {
++        triangles->indexType = VK_INDEX_TYPE_NONE_KHR;
++    } else {
++        triangles->indexType = source->index_size == SDL_GPU_INDEXELEMENTSIZE_16BIT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
++    }
++    triangles->indexData.deviceAddress = indexAddress;
++}
++
++static void SONAR_VULKAN_RAYS_FillInstances(VkAccelerationStructureGeometryKHR *geometry, VkDeviceAddress instanceAddress)
++{
++    SDL_zerop(geometry);
++    geometry->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
++    geometry->geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
++    geometry->geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
++    geometry->geometry.instances.arrayOfPointers = VK_FALSE;
++    geometry->geometry.instances.data.deviceAddress = instanceAddress;
++}
++
++static Uint32 SONAR_VULKAN_RAYS_IndexBytes(SDL_GPUIndexElementSize size)
++{
++    return size == SDL_GPU_INDEXELEMENTSIZE_16BIT ? 2 : 4;
++}
++
++// Driver functions
++
++static SDL_SonarGPUAccelerationStructure *SONAR_VULKAN_CreateAccelerationStructure(
++    SDL_GPURenderer *driverData,
++    const SDL_SonarGPUAccelerationStructureCreateInfo *createinfo)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    SonarVulkanRays *rays = &renderer->sonarRays;
++    bool bottom = createinfo->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL;
++    Uint32 geometryCount = bottom ? createinfo->num_geometries : 1;
++    SonarVulkanAccelerationStructure *structure;
++    VkAccelerationStructureGeometryKHR *geometries;
++    Uint32 *maxPrimitiveCounts;
++    VkAccelerationStructureBuildGeometryInfoKHR buildInfo;
++    VkAccelerationStructureBuildSizesInfoKHR sizes;
++    VkAccelerationStructureCreateInfoKHR structureCreateInfo;
++    VkAccelerationStructureDeviceAddressInfoKHR addressInfo;
++    VkResult vulkanResult;
++
++    if (!bottom && createinfo->type != SDL_SONAR_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL) {
++        SET_STRING_ERROR_AND_RETURN("Unknown acceleration structure type", NULL);
++    }
++    if (bottom && (createinfo->num_geometries == 0 || createinfo->geometries == NULL)) {
++        SET_STRING_ERROR_AND_RETURN("A bottom level needs geometries", NULL);
++    }
++    if (!bottom && createinfo->max_instances == 0) {
++        SET_STRING_ERROR_AND_RETURN("A top level needs max_instances", NULL);
++    }
++
++    structure = SDL_calloc(1, sizeof(SonarVulkanAccelerationStructure));
++    geometries = SDL_calloc(geometryCount, sizeof(VkAccelerationStructureGeometryKHR));
++    maxPrimitiveCounts = SDL_calloc(geometryCount, sizeof(Uint32));
++    if (structure == NULL || geometries == NULL || maxPrimitiveCounts == NULL) {
++        SDL_free(structure);
++        SDL_free(geometries);
++        SDL_free(maxPrimitiveCounts);
++        return NULL;
++    }
++    structure->type = createinfo->type;
++    structure->flags = createinfo->flags;
++
++    if (bottom) {
++        structure->geometryCount = geometryCount;
++        structure->limits = SDL_calloc(geometryCount, sizeof(SonarVulkanRaysGeometryLimits));
++        if (structure->limits == NULL) {
++            SDL_free(structure);
++            SDL_free(geometries);
++            SDL_free(maxPrimitiveCounts);
++            return NULL;
++        }
++        for (Uint32 g = 0; g < geometryCount; g += 1) {
++            const SDL_SonarGPUTriangleGeometry *source = &createinfo->geometries[g];
++            SonarVulkanRaysGeometryLimits *limits = &structure->limits[g];
++            SONAR_VULKAN_RAYS_FillTriangles(&geometries[g], source, 0, 0);
++            maxPrimitiveCounts[g] = source->triangle_count;
++            limits->maxVertexCount = source->vertex_count;
++            limits->maxTriangleCount = source->triangle_count;
++            limits->indexed = source->index_buffer != NULL;
++            limits->indexSize = source->index_size;
++            limits->opaque = source->opaque;
++        }
++    } else {
++        structure->maxInstances = createinfo->max_instances;
++        SONAR_VULKAN_RAYS_FillInstances(&geometries[0], 0);
++        maxPrimitiveCounts[0] = createinfo->max_instances;
++    }
++
++    SDL_zero(buildInfo);
++    buildInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
++    buildInfo.type = bottom ? VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
++    buildInfo.flags = SONAR_VULKAN_RAYS_BuildFlags(createinfo->flags);
++    buildInfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
++    buildInfo.geometryCount = geometryCount;
++    buildInfo.pGeometries = geometries;
++
++    SDL_zero(sizes);
++    sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
++    rays->vkGetAccelerationStructureBuildSizesKHR(
++        renderer->logicalDevice,
++        VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
++        &buildInfo,
++        maxPrimitiveCounts,
++        &sizes);
++    SDL_free(geometries);
++    SDL_free(maxPrimitiveCounts);
++
++    structure->buildScratchSize = sizes.buildScratchSize;
++    structure->updateScratchSize = (createinfo->flags & SDL_SONAR_GPU_ACCELERATION_STRUCTURE_ALLOW_REFIT) ? sizes.updateScratchSize : 0;
++
++    structure->storage = VULKAN_INTERNAL_CreateBuffer(
++        renderer,
++        sizes.accelerationStructureSize,
++        SONAR_RAYS_BUFFERUSAGE_STORAGE,
++        VULKAN_BUFFER_TYPE_GPU,
++        true,
++        NULL);
++    if (structure->storage == NULL) {
++        SDL_free(structure->limits);
++        SDL_free(structure);
++        return NULL;
++    }
++
++    SDL_zero(structureCreateInfo);
++    structureCreateInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
++    structureCreateInfo.buffer = structure->storage->buffer;
++    structureCreateInfo.offset = 0;
++    structureCreateInfo.size = sizes.accelerationStructureSize;
++    structureCreateInfo.type = buildInfo.type;
++    vulkanResult = rays->vkCreateAccelerationStructureKHR(renderer->logicalDevice, &structureCreateInfo, NULL, &structure->handle);
++    if (vulkanResult != VK_SUCCESS) {
++        VULKAN_INTERNAL_DestroyBuffer(renderer, structure->storage);
++        SDL_free(structure->limits);
++        SDL_free(structure);
++        CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateAccelerationStructureKHR, NULL);
++    }
++
++    addressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
++    addressInfo.pNext = NULL;
++    addressInfo.accelerationStructure = structure->handle;
++    structure->address = rays->vkGetAccelerationStructureDeviceAddressKHR(renderer->logicalDevice, &addressInfo);
++
++    return (SDL_SonarGPUAccelerationStructure *)structure;
++}
++
++static void SONAR_VULKAN_ReleaseAccelerationStructure(
++    SDL_GPURenderer *driverData,
++    SDL_SonarGPUAccelerationStructure *structure)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    SonarVulkanRays *rays = &renderer->sonarRays;
++
++    SDL_LockMutex(renderer->disposeLock);
++    if (rays->toDestroyCount == rays->toDestroyCapacity) {
++        Uint32 capacity = rays->toDestroyCapacity == 0 ? 8 : rays->toDestroyCapacity * 2;
++        SonarVulkanAccelerationStructure **grown = SDL_realloc(rays->toDestroy, capacity * sizeof(SonarVulkanAccelerationStructure *));
++        if (grown == NULL) {
++            SDL_UnlockMutex(renderer->disposeLock);
++            return;
++        }
++        rays->toDestroy = grown;
++        rays->toDestroyCapacity = capacity;
++    }
++    rays->toDestroy[rays->toDestroyCount] = (SonarVulkanAccelerationStructure *)structure;
++    rays->toDestroyCount += 1;
++    SDL_UnlockMutex(renderer->disposeLock);
++}
++
++static VulkanBuffer *SONAR_VULKAN_RAYS_InputBuffer(SDL_GPUBuffer *buffer)
++{
++    VulkanBuffer *active = ((VulkanBufferContainer *)buffer)->activeBuffer;
++    return (active->usage & SONAR_RAYS_BUFFERUSAGE_INPUT) ? active : NULL;
++}
++
++static bool SONAR_VULKAN_RAYS_ValidateBuild(VulkanRenderer *renderer, const SDL_SonarGPUAccelerationStructureBuildInfo *build)
++{
++    SonarVulkanAccelerationStructure *structure = (SonarVulkanAccelerationStructure *)build->structure;
++
++    if (structure == NULL) {
++        SET_STRING_ERROR_AND_RETURN("A build needs a structure", false);
++    }
++    if (build->refit) {
++        if (!(structure->flags & SDL_SONAR_GPU_ACCELERATION_STRUCTURE_ALLOW_REFIT)) {
++            SET_STRING_ERROR_AND_RETURN("A refit needs a structure created with ALLOW_REFIT", false);
++        }
++        if (!structure->built) {
++            SET_STRING_ERROR_AND_RETURN("A refit needs an earlier build", false);
++        }
++    }
++
++    if (structure->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL) {
++        if (build->geometries == NULL || build->num_geometries != structure->geometryCount) {
++            SET_STRING_ERROR_AND_RETURN("A bottom level is built from as many geometries as it was created with", false);
++        }
++        for (Uint32 g = 0; g < build->num_geometries; g += 1) {
++            const SDL_SonarGPUTriangleGeometry *source = &build->geometries[g];
++            const SonarVulkanRaysGeometryLimits *limits = &structure->limits[g];
++            bool indexed = source->index_buffer != NULL;
++
++            if (source->vertex_buffer == NULL || SONAR_VULKAN_RAYS_InputBuffer(source->vertex_buffer) == NULL ||
++                (indexed && SONAR_VULKAN_RAYS_InputBuffer(source->index_buffer) == NULL)) {
++                SET_STRING_ERROR_AND_RETURN("Build inputs need buffers created with SDL_PROP_GPU_BUFFER_CREATE_SONAR_RAY_INPUT_BOOLEAN", false);
++            }
++            if (source->vertex_count > limits->maxVertexCount || source->triangle_count > limits->maxTriangleCount) {
++                SET_STRING_ERROR_AND_RETURN("A geometry holds more than its structure was created for", false);
++            }
++            if (indexed != limits->indexed || (indexed && source->index_size != limits->indexSize) || source->opaque != limits->opaque) {
++                SET_STRING_ERROR_AND_RETURN("A geometry's indices or opacity differ from its creation", false);
++            }
++            if (source->vertex_offset % 4 != 0 || source->vertex_stride < 12 || source->vertex_stride % 4 != 0 ||
++                (indexed && source->index_offset % SONAR_VULKAN_RAYS_IndexBytes(source->index_size) != 0)) {
++                SET_STRING_ERROR_AND_RETURN("Misaligned geometry offsets or stride", false);
++            }
++            if (!indexed && (Uint64)source->triangle_count * 3 > source->vertex_count) {
++                SET_STRING_ERROR_AND_RETURN("Unindexed triangles read past vertex_count", false);
++            }
++            if (build->refit && (source->vertex_count != limits->builtVertexCount || source->triangle_count != limits->builtTriangleCount)) {
++                SET_STRING_ERROR_AND_RETURN("A refit keeps the counts of the last build", false);
++            }
++        }
++    } else {
++        if (build->num_instances > structure->maxInstances || (build->num_instances > 0 && build->instances == NULL)) {
++            SET_STRING_ERROR_AND_RETURN("A top level holds at most max_instances instances", false);
++        }
++        for (Uint32 i = 0; i < build->num_instances; i += 1) {
++            const SonarVulkanAccelerationStructure *bottom = (const SonarVulkanAccelerationStructure *)build->instances[i].bottom_level;
++            if (bottom == NULL || bottom->type != SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL) {
++                SET_STRING_ERROR_AND_RETURN("An instance needs a bottom level", false);
++            }
++        }
++        if (build->refit && build->num_instances != structure->builtInstances) {
++            SET_STRING_ERROR_AND_RETURN("A refit keeps the counts of the last build", false);
++        }
++    }
++    return true;
++}
++
++static VkGeometryInstanceFlagsKHR SONAR_VULKAN_RAYS_InstanceFlags(SDL_SonarGPUInstanceFlags flags)
++{
++    VkGeometryInstanceFlagsKHR result = 0;
++    if (flags & SDL_SONAR_GPU_INSTANCE_CULL_DISABLE) {
++        result |= VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
++    }
++    if (flags & SDL_SONAR_GPU_INSTANCE_FLIP_FACING) {
++        result |= VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR;
++    }
++    if (flags & SDL_SONAR_GPU_INSTANCE_FORCE_OPAQUE) {
++        result |= VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
++    }
++    if (flags & SDL_SONAR_GPU_INSTANCE_FORCE_NO_OPAQUE) {
++        result |= VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
++    }
++    return result;
++}
++
++static void SONAR_VULKAN_RAYS_Barrier(
++    VulkanRenderer *renderer,
++    VulkanCommandBuffer *commandBuffer,
++    VkPipelineStageFlags srcStage,
++    VkAccessFlags srcAccess,
++    VkPipelineStageFlags dstStage,
++    VkAccessFlags dstAccess)
++{
++    VkMemoryBarrier barrier;
++    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++    barrier.pNext = NULL;
++    barrier.srcAccessMask = srcAccess;
++    barrier.dstAccessMask = dstAccess;
++    renderer->vkCmdPipelineBarrier(commandBuffer->commandBuffer, srcStage, dstStage, 0, 1, &barrier, 0, NULL, 0, NULL);
++}
++
++static bool SONAR_VULKAN_BuildAccelerationStructures(
++    SDL_GPUCommandBuffer *commandBuffer,
++    const SDL_SonarGPUAccelerationStructureBuildInfo *builds,
++    Uint32 numBuilds)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    SonarVulkanRays *rays = &renderer->sonarRays;
++    VkDeviceSize alignment = rays->properties.minAccelerationStructureScratchOffsetAlignment;
++    VkDeviceSize scratchSize = 0;
++    Uint32 geometryTotal = 0;
++    Uint32 instanceTotal = 0;
++    Uint32 bottomCount = 0;
++    Uint32 topCount = 0;
++    VkAccelerationStructureBuildGeometryInfoKHR *buildInfos;
++    const VkAccelerationStructureBuildRangeInfoKHR **rangePointers;
++    VkAccelerationStructureGeometryKHR *geometries;
++    VkAccelerationStructureBuildRangeInfoKHR *ranges;
++    SonarVulkanRaysPoolBuffer *scratch;
++    SonarVulkanRaysPoolBuffer *instanceBuffer = NULL;
++    VkDeviceAddress scratchAddress;
++    Uint8 *instanceMap = NULL;
++    VkDeviceAddress instanceAddress = 0;
++    Uint32 geometryNext = 0;
++    Uint32 instanceNext = 0;
++    Uint32 bottomNext = 0;
++    Uint32 topNext;
++
++    if (numBuilds == 0) {
++        return true;
++    }
++
++    for (Uint32 b = 0; b < numBuilds; b += 1) {
++        const SonarVulkanAccelerationStructure *structure = (const SonarVulkanAccelerationStructure *)builds[b].structure;
++        if (!SONAR_VULKAN_RAYS_ValidateBuild(renderer, &builds[b])) {
++            return false;
++        }
++        scratchSize += SONAR_VULKAN_RAYS_AlignAddress(builds[b].refit ? structure->updateScratchSize : structure->buildScratchSize, alignment);
++        if (structure->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL) {
++            geometryTotal += builds[b].num_geometries;
++            bottomCount += 1;
++        } else {
++            geometryTotal += 1;
++            instanceTotal += builds[b].num_instances;
++            topCount += 1;
++        }
++    }
++
++    buildInfos = SDL_calloc(numBuilds, sizeof(VkAccelerationStructureBuildGeometryInfoKHR));
++    rangePointers = SDL_calloc(numBuilds, sizeof(VkAccelerationStructureBuildRangeInfoKHR *));
++    geometries = SDL_calloc(geometryTotal, sizeof(VkAccelerationStructureGeometryKHR));
++    ranges = SDL_calloc(geometryTotal, sizeof(VkAccelerationStructureBuildRangeInfoKHR));
++    if (buildInfos == NULL || rangePointers == NULL || geometries == NULL || ranges == NULL) {
++        SDL_free(buildInfos);
++        SDL_free((void *)rangePointers);
++        SDL_free(geometries);
++        SDL_free(ranges);
++        return false;
++    }
++
++    scratch = SONAR_VULKAN_RAYS_AcquirePoolBuffer(renderer, vulkanCommandBuffer, scratchSize + alignment, false);
++    if (scratch != NULL && instanceTotal > 0) {
++        instanceBuffer = SONAR_VULKAN_RAYS_AcquirePoolBuffer(
++            renderer,
++            vulkanCommandBuffer,
++            (VkDeviceSize)instanceTotal * sizeof(VkAccelerationStructureInstanceKHR),
++            true);
++    }
++    if (scratch == NULL || (instanceTotal > 0 && instanceBuffer == NULL)) {
++        SDL_free(buildInfos);
++        SDL_free((void *)rangePointers);
++        SDL_free(geometries);
++        SDL_free(ranges);
++        return false;
++    }
++    scratchAddress = SONAR_VULKAN_RAYS_AlignAddress(scratch->address, alignment);
++    if (instanceBuffer != NULL) {
++        instanceMap = instanceBuffer->buffer->usedRegion->allocation->mapPointer + instanceBuffer->buffer->usedRegion->resourceOffset;
++        instanceAddress = instanceBuffer->address;
++    }
++
++    // Bottom levels first, in one call; then the top levels, which read them.
++    topNext = bottomCount;
++    for (Uint32 b = 0; b < numBuilds; b += 1) {
++        const SDL_SonarGPUAccelerationStructureBuildInfo *build = &builds[b];
++        SonarVulkanAccelerationStructure *structure = (SonarVulkanAccelerationStructure *)build->structure;
++        bool bottom = structure->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL;
++        Uint32 slot = bottom ? bottomNext++ : topNext++;
++        VkAccelerationStructureBuildGeometryInfoKHR *info = &buildInfos[slot];
++
++        info->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
++        info->type = bottom ? VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
++        info->flags = SONAR_VULKAN_RAYS_BuildFlags(structure->flags);
++        info->mode = build->refit ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
++        info->srcAccelerationStructure = build->refit ? structure->handle : VK_NULL_HANDLE;
++        info->dstAccelerationStructure = structure->handle;
++        info->pGeometries = &geometries[geometryNext];
++        info->scratchData.deviceAddress = scratchAddress;
++        scratchAddress += SONAR_VULKAN_RAYS_AlignAddress(build->refit ? structure->updateScratchSize : structure->buildScratchSize, alignment);
++        rangePointers[slot] = &ranges[geometryNext];
++
++        if (bottom) {
++            info->geometryCount = build->num_geometries;
++            for (Uint32 g = 0; g < build->num_geometries; g += 1) {
++                const SDL_SonarGPUTriangleGeometry *source = &build->geometries[g];
++                VulkanBuffer *vertices = SONAR_VULKAN_RAYS_InputBuffer(source->vertex_buffer);
++                VulkanBuffer *indices = source->index_buffer != NULL ? SONAR_VULKAN_RAYS_InputBuffer(source->index_buffer) : NULL;
++                VkDeviceAddress indexAddress = 0;
++
++                if (indices != NULL) {
++                    indexAddress = SONAR_VULKAN_RAYS_BufferAddress(renderer, indices->buffer) + source->index_offset;
++                    VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, indices);
++                }
++                SONAR_VULKAN_RAYS_FillTriangles(
++                    &geometries[geometryNext],
++                    source,
++                    SONAR_VULKAN_RAYS_BufferAddress(renderer, vertices->buffer) + source->vertex_offset,
++                    indexAddress);
++                VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, vertices);
++                ranges[geometryNext].primitiveCount = source->triangle_count;
++                geometryNext += 1;
++
++                structure->limits[g].builtVertexCount = source->vertex_count;
++                structure->limits[g].builtTriangleCount = source->triangle_count;
++            }
++        } else {
++            info->geometryCount = 1;
++            SONAR_VULKAN_RAYS_FillInstances(&geometries[geometryNext], instanceAddress + (VkDeviceAddress)instanceNext * sizeof(VkAccelerationStructureInstanceKHR));
++            ranges[geometryNext].primitiveCount = build->num_instances;
++            geometryNext += 1;
++
++            for (Uint32 i = 0; i < build->num_instances; i += 1) {
++                const SDL_SonarGPUAccelerationStructureInstance *source = &build->instances[i];
++                SonarVulkanAccelerationStructure *bottomLevel = (SonarVulkanAccelerationStructure *)source->bottom_level;
++                VkAccelerationStructureInstanceKHR record;
++
++                // Built here and copied whole: the bit fields would read back write-combined memory.
++                SDL_memcpy(&record.transform, source->transform, sizeof(record.transform));
++                record.instanceCustomIndex = source->instance_id & 0xFFFFFF;
++                record.mask = source->mask;
++                record.instanceShaderBindingTableRecordOffset = 0;
++                record.flags = SONAR_VULKAN_RAYS_InstanceFlags(source->flags);
++                record.accelerationStructureReference = bottomLevel->address;
++                SDL_memcpy(instanceMap + (size_t)instanceNext * sizeof(VkAccelerationStructureInstanceKHR), &record, sizeof(record));
++                instanceNext += 1;
++
++                VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, bottomLevel->storage);
++            }
++            structure->builtInstances = build->num_instances;
++        }
++
++        structure->built = true;
++        VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, structure->storage);
++    }
++
++    // Inputs written earlier in the command buffer, and earlier reads of the structures being rewritten.
++    SONAR_VULKAN_RAYS_Barrier(
++        renderer,
++        vulkanCommandBuffer,
++        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++        VK_ACCESS_MEMORY_WRITE_BIT,
++        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++        VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_SHADER_READ_BIT);
++
++    if (bottomCount > 0) {
++        rays->vkCmdBuildAccelerationStructuresKHR(vulkanCommandBuffer->commandBuffer, bottomCount, buildInfos, rangePointers);
++    }
++    if (bottomCount > 0 && topCount > 0) {
++        SONAR_VULKAN_RAYS_Barrier(
++            renderer,
++            vulkanCommandBuffer,
++            VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++            VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
++            VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++            VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
++    }
++    if (topCount > 0) {
++        rays->vkCmdBuildAccelerationStructuresKHR(vulkanCommandBuffer->commandBuffer, topCount, buildInfos + bottomCount, rangePointers + bottomCount);
++    }
++
++    SONAR_VULKAN_RAYS_Barrier(
++        renderer,
++        vulkanCommandBuffer,
++        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++        VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
++        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++        VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
++
++    SDL_free(buildInfos);
++    SDL_free((void *)rangePointers);
++    SDL_free(geometries);
++    SDL_free(ranges);
++    return true;
++}
++
++static void SONAR_VULKAN_RAYS_Bind(
++    VulkanCommandBuffer *commandBuffer,
++    VkAccelerationStructureKHR *slots,
++    Uint32 firstSlot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 numBindings)
++{
++    for (Uint32 i = 0; i < numBindings; i += 1) {
++        SonarVulkanAccelerationStructure *structure = (SonarVulkanAccelerationStructure *)structures[i];
++        if (structure == NULL || structure->type != SDL_SONAR_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL) {
++            SDL_SetError("Only top levels are bound to shaders");
++            continue;
++        }
++        slots[firstSlot + i] = structure->handle;
++        VULKAN_INTERNAL_TrackBuffer(commandBuffer, structure->storage);
++    }
++}
++
++static void SONAR_VULKAN_BindComputeAccelerationStructures(
++    SDL_GPUCommandBuffer *commandBuffer,
++    Uint32 firstSlot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 numBindings)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    SONAR_VULKAN_RAYS_Bind(vulkanCommandBuffer, vulkanCommandBuffer->sonarRays.compute, firstSlot, structures, numBindings);
++    vulkanCommandBuffer->needNewComputeReadOnlyDescriptorSet = true;
++}
++
++static void SONAR_VULKAN_BindFragmentAccelerationStructures(
++    SDL_GPUCommandBuffer *commandBuffer,
++    Uint32 firstSlot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 numBindings)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    SONAR_VULKAN_RAYS_Bind(vulkanCommandBuffer, vulkanCommandBuffer->sonarRays.fragment, firstSlot, structures, numBindings);
++    vulkanCommandBuffer->needNewFragmentResourceDescriptorSet = true;
++}
++
++static SDL_GPUBuffer *SONAR_VULKAN_CreateRayInputBuffer(
++    SDL_GPURenderer *driverData,
++    SDL_GPUBufferUsageFlags usageFlags,
++    Uint32 size,
++    const char *debugName)
++{
++    return (SDL_GPUBuffer *)VULKAN_INTERNAL_CreateBufferContainer(
++        (VulkanRenderer *)driverData,
++        (VkDeviceSize)size,
++        usageFlags | SONAR_RAYS_BUFFERUSAGE_INPUT,
++        VULKAN_BUFFER_TYPE_GPU,
++        false,
++        debugName);
++}
++
++static const SonarGPURaysDriver SONAR_VULKAN_RAYS_Driver = {
++    SONAR_VULKAN_CreateAccelerationStructure,
++    SONAR_VULKAN_ReleaseAccelerationStructure,
++    SONAR_VULKAN_BuildAccelerationStructures,
++    SONAR_VULKAN_BindComputeAccelerationStructures,
++    SONAR_VULKAN_BindFragmentAccelerationStructures,
++    SONAR_VULKAN_CreateRayInputBuffer
++};
++
++static void SONAR_VULKAN_RAYS_AssignDriver(SDL_GPUDevice *device, VulkanRenderer *renderer)
++{
++    device->sonar_rays = renderer->sonarRays.enabled ? &SONAR_VULKAN_RAYS_Driver : NULL;
++}
++
++#endif // SDL_gpu_vulkan_rays_impl_h_

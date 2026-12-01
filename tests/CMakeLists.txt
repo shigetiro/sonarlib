@@ -278,6 +278,20 @@ sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    # Ray queries (D51): structures traced by a compute and a fragment shader, hit by hit against a CPU tracer; in a
+    # build without SONAR_SDL3_RAYS, that no device has them. On Linux it runs again on lavapipe, which must be the
+    # device it gets.
+    if(SONAR_BUILD_SHADERS)
+        sl_add_test(gpu_rays TIER gpu SOURCES gpu/rays_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+        if(TARGET gpu_rays)
+            sonar_add_shaders(gpu_rays LIBRARY rays_test_shaders INCLUDE_DIRS gpu/rays
+                              RAY_SOURCES gpu/rays/trace.comp.glsl gpu/rays/trace.frag.glsl gpu/rays/warp.comp.glsl)
+            target_compile_definitions(gpu_rays PRIVATE SONAR_TEST_RAYS=$<BOOL:${SONAR_SDL3_RAYS}>)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                sl_add_test(gpu_rays_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_rays>)
+            endif()
+        endif()
+    endif()
     # The material IR's programs drawn on the device: SPIR-V only, so not on Apple's platforms. On Linux
     # it runs again on lavapipe, and fails there when the device it gets is not llvmpipe.
     if(TARGET sonar_material_ir AND NOT APPLE)
@@ -387,7 +401,8 @@ if(SONAR_WITH_SDL3)
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
     foreach(test example_first example_game_thread gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures
              gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe
-             gpu_measure gpu_present gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
+             gpu_measure gpu_present gpu_rays gpu_rays_lavapipe gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window
+             oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -414,10 +429,11 @@ if(SONAR_WITH_SDL3)
     endif()
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
     # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver.
-    if((TEST gpu_present OR TEST gpu_material_ir_lavapipe OR TEST gpu_material_lowering_lavapipe)
+    if((TEST gpu_present OR TEST gpu_material_ir_lavapipe OR TEST gpu_material_lowering_lavapipe
+        OR TEST gpu_rays_lavapipe)
        AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
-        foreach(test gpu_material_ir_lavapipe gpu_material_lowering_lavapipe)
+        foreach(test gpu_material_ir_lavapipe gpu_material_lowering_lavapipe gpu_rays_lavapipe)
             if(TEST ${test})
                 set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "SONAR_GPU_TEST_DEVICE=llvmpipe")
                 if(SONAR_LAVAPIPE_ICD)

@@ -1,0 +1,473 @@
+diff --git a/include/SDL3/SDL_gpu_rays.h b/include/SDL3/SDL_gpu_rays.h
+new file mode 100644
+index 0000000..8bbf4f0
+--- /dev/null
++++ b/include/SDL3/SDL_gpu_rays.h
+@@ -0,0 +1,229 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ * # CategoryGPURays
++ *
++ * Ray queries for SDL_GPU: acceleration structures, their builds and refits,
++ * and their binding to compute and fragment shaders.
++ *
++ * This header is not part of SDL. It is sonarlib's own patch on SDL's GPU
++ * API (altered source, as the license above requires it to be marked), and
++ * every name in it carries "Sonar" so it can never clash with SDL's own.
++ *
++ * Rays are asked for at device creation with
++ * SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN. A device that lacks them is
++ * still created; SDL_SonarGPUSupportsRays() then returns false and every
++ * other function here fails. Only the Vulkan backend has them so far
++ * (VK_KHR_acceleration_structure and VK_KHR_ray_query on Vulkan 1.2).
++ *
++ * Shaders read the structures with ray queries: SPIR-V from GLSL's
++ * GL_EXT_ray_query, as `accelerationStructureEXT` bindings that follow the
++ * other resources of their set. In a compute pipeline they follow the
++ * read-only storage buffers in set 0; in a fragment shader they follow the
++ * storage buffers in set 2. Their count is given by
++ * SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER
++ * or SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER.
++ */
++
++#ifndef SDL_gpu_rays_h_
++#define SDL_gpu_rays_h_
++
++#include <SDL3/SDL_stdinc.h>
++#include <SDL3/SDL_gpu.h>
++
++#include <SDL3/SDL_begin_code.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Asks for ray queries on a new device (default false). Never rejects a device. */
++#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN "SDL.gpu.device.create.sonar.rays"
++
++/** A buffer whose contents builds read: positions and indices (default false). */
++#define SDL_PROP_GPU_BUFFER_CREATE_SONAR_RAY_INPUT_BOOLEAN "SDL.gpu.buffer.create.sonar.ray_input"
++
++/** The number of acceleration structures a compute pipeline reads (default 0). */
++#define SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER "SDL.gpu.computepipeline.create.sonar.num_acceleration_structures"
++
++/** The number of acceleration structures a fragment shader reads (default 0). */
++#define SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER "SDL.gpu.shader.create.sonar.num_acceleration_structures"
++
++/** The most acceleration structures one stage may bind. */
++#define SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES 4
++
++/** An acceleration structure: a bottom level of triangles, or a top level of instances of bottom levels. */
++typedef struct SDL_SonarGPUAccelerationStructure SDL_SonarGPUAccelerationStructure;
++
++typedef enum SDL_SonarGPUAccelerationStructureType
++{
++    SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL, /**< Triangles in their own space. */
++    SDL_SONAR_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL     /**< Placed instances of bottom levels. */
++} SDL_SonarGPUAccelerationStructureType;
++
++typedef Uint32 SDL_SonarGPUAccelerationStructureFlags;
++
++/** The structure may be refit after its first build (a little slower to trace). */
++#define SDL_SONAR_GPU_ACCELERATION_STRUCTURE_ALLOW_REFIT (1u << 0)
++/** Build quickly rather than trace quickly: for structures rebuilt every frame. */
++#define SDL_SONAR_GPU_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD (1u << 1)
++
++/**
++ * One geometry of a bottom level: triangles of float3 positions, indexed or
++ * not.
++ *
++ * At creation only the counts, whether there are indices (index_buffer
++ * non-NULL), the index size and opaque matter; the buffers are not read. At a
++ * build the buffers are read, and they must have been created with
++ * SDL_PROP_GPU_BUFFER_CREATE_SONAR_RAY_INPUT_BOOLEAN. A build gives as many
++ * geometries as the creation did, each with no more vertices and triangles
++ * than its creation's, and the same indexing, index size and opacity.
++ *
++ * vertex_stride is at least 12 and a multiple of 4. Without indices,
++ * vertex_count is at least three times triangle_count.
++ */
++typedef struct SDL_SonarGPUTriangleGeometry
++{
++    SDL_GPUBuffer *vertex_buffer;          /**< Positions, three floats each. */
++    Uint32 vertex_offset;                  /**< Bytes to the first position (a multiple of 4). */
++    Uint32 vertex_stride;                  /**< Bytes from one position to the next. */
++    Uint32 vertex_count;                   /**< One more than the largest index. */
++    SDL_GPUBuffer *index_buffer;           /**< NULL: the positions are the triangles, three by three. */
++    Uint32 index_offset;                   /**< Bytes to the first index (a multiple of the index size). */
++    SDL_GPUIndexElementSize index_size;    /**< 16 or 32 bits. */
++    Uint32 triangle_count;
++    bool opaque;                           /**< No candidate hits: queries commit every hit at once. */
++    Uint8 padding1;
++    Uint8 padding2;
++    Uint8 padding3;
++} SDL_SonarGPUTriangleGeometry;
++
++typedef struct SDL_SonarGPUAccelerationStructureCreateInfo
++{
++    SDL_SonarGPUAccelerationStructureType type;
++    SDL_SonarGPUAccelerationStructureFlags flags;
++    /** Bottom level: the largest geometries it will be built from (counts and index sizes only). */
++    const SDL_SonarGPUTriangleGeometry *geometries;
++    Uint32 num_geometries;
++    /** Top level: the most instances it will hold. */
++    Uint32 max_instances;
++    SDL_PropertiesID props;
++} SDL_SonarGPUAccelerationStructureCreateInfo;
++
++typedef Uint8 SDL_SonarGPUInstanceFlags;
++
++#define SDL_SONAR_GPU_INSTANCE_CULL_DISABLE (1u << 0)  /**< Both faces are hit. */
++#define SDL_SONAR_GPU_INSTANCE_FLIP_FACING (1u << 1)   /**< Clockwise faces are front faces. */
++#define SDL_SONAR_GPU_INSTANCE_FORCE_OPAQUE (1u << 2)
++#define SDL_SONAR_GPU_INSTANCE_FORCE_NO_OPAQUE (1u << 3)
++
++/** One instance of a top level, given from the CPU at each build. */
++typedef struct SDL_SonarGPUAccelerationStructureInstance
++{
++    float transform[3][4];                          /**< Rows of a 3x4 matrix from the bottom level's space. */
++    Uint32 instance_id;                             /**< 24 bits, read back by queries as the custom index. */
++    Uint8 mask;                                     /**< Hit only by queries whose cull mask shares a bit. */
++    SDL_SonarGPUInstanceFlags flags;
++    Uint8 padding1;
++    Uint8 padding2;
++    SDL_SonarGPUAccelerationStructure *bottom_level;
++} SDL_SonarGPUAccelerationStructureInstance;
++
++/** One build: a bottom level from geometries, or a top level from instances. */
++typedef struct SDL_SonarGPUAccelerationStructureBuildInfo
++{
++    SDL_SonarGPUAccelerationStructure *structure;
++    /** Refit from the structure's last build: the same counts as that build, moved positions (needs ALLOW_REFIT). */
++    bool refit;
++    Uint8 padding1;
++    Uint8 padding2;
++    Uint8 padding3;
++    const SDL_SonarGPUTriangleGeometry *geometries;
++    Uint32 num_geometries;
++    const SDL_SonarGPUAccelerationStructureInstance *instances;
++    Uint32 num_instances;
++} SDL_SonarGPUAccelerationStructureBuildInfo;
++
++/**
++ * Whether the device was created with ray queries and has them.
++ *
++ * \param device a GPU context.
++ * \returns true if acceleration structures can be made and read.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_SonarGPUSupportsRays(SDL_GPUDevice *device);
++
++/**
++ * Creates an acceleration structure, its storage sized for the largest
++ * build the create info describes.
++ *
++ * \returns the structure, or NULL on failure (SDL_GetError says why).
++ */
++extern SDL_DECLSPEC SDL_SonarGPUAccelerationStructure *SDLCALL SDL_SonarCreateGPUAccelerationStructure(
++    SDL_GPUDevice *device,
++    const SDL_SonarGPUAccelerationStructureCreateInfo *createinfo);
++
++/**
++ * Releases an acceleration structure once the command buffers that use it
++ * have completed. A bottom level must outlive every top level built from it
++ * that is still traced.
++ */
++extern SDL_DECLSPEC void SDLCALL SDL_SonarReleaseGPUAccelerationStructure(
++    SDL_GPUDevice *device,
++    SDL_SonarGPUAccelerationStructure *structure);
++
++/**
++ * Records builds and refits outside any pass. Bottom levels are built before
++ * top levels, and every structure is readable by the shaders of passes
++ * recorded after this call. Inputs written by earlier passes of the command
++ * buffer are read as written.
++ *
++ * \returns true on success.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_SonarBuildGPUAccelerationStructures(
++    SDL_GPUCommandBuffer *command_buffer,
++    const SDL_SonarGPUAccelerationStructureBuildInfo *builds,
++    Uint32 num_builds);
++
++/*
++ * Every slot a shader reads must have a top level bound before the draw or
++ * dispatch; bindings last until the end of the pass.
++ */
++
++/** Binds top levels to a compute pass, after its read-only storage buffers in set 0. */
++extern SDL_DECLSPEC void SDLCALL SDL_SonarBindGPUComputeAccelerationStructures(
++    SDL_GPUComputePass *compute_pass,
++    Uint32 first_slot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 num_bindings);
++
++/** Binds top levels to the fragment stage of a render pass, after its storage buffers in set 2. */
++extern SDL_DECLSPEC void SDLCALL SDL_SonarBindGPUFragmentAccelerationStructures(
++    SDL_GPURenderPass *render_pass,
++    Uint32 first_slot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 num_bindings);
++
++#ifdef __cplusplus
++}
++#endif
++#include <SDL3/SDL_close_code.h>
++
++#endif /* SDL_gpu_rays_h_ */
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index c51f7f0..720d814 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -1394,6 +1394,16 @@ SDL_GPUBuffer *SDL_CreateGPUBuffer(
+ 
+     const char *debugName = SDL_GetStringProperty(createinfo->props, SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, NULL);
+ 
++    // sonarlib's ray query patch: a buffer builds read, where the device has rays
++    if (device->sonar_rays != NULL &&
++        SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_BUFFER_CREATE_SONAR_RAY_INPUT_BOOLEAN, false)) {
++        return device->sonar_rays->CreateRayInputBuffer(
++            device->driverData,
++            createinfo->usage,
++            createinfo->size,
++            debugName);
++    }
++
+     return device->CreateBuffer(
+         device->driverData,
+         createinfo->usage,
+@@ -3630,3 +3640,155 @@ SDL_GPUTextureFormat SDL_GetGPUTextureFormatFromPixelFormat(SDL_PixelFormat form
+         return SDL_GPU_TEXTUREFORMAT_INVALID;
+     }
+ }
++
++// sonarlib's ray query patch (SDL_gpu_rays.h)
++
++bool SDL_SonarGPUSupportsRays(SDL_GPUDevice *device)
++{
++    CHECK_DEVICE_MAGIC(device, false);
++    return device->sonar_rays != NULL;
++}
++
++SDL_SonarGPUAccelerationStructure *SDL_SonarCreateGPUAccelerationStructure(
++    SDL_GPUDevice *device,
++    const SDL_SonarGPUAccelerationStructureCreateInfo *createinfo)
++{
++    CHECK_DEVICE_MAGIC(device, NULL);
++
++    CHECK_PARAM(createinfo == NULL) {
++        SDL_InvalidParamError("createinfo");
++        return NULL;
++    }
++    if (device->sonar_rays == NULL) {
++        SDL_SetError("The GPU device has no ray queries");
++        return NULL;
++    }
++    if (createinfo->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL) {
++        CHECK_PARAM(createinfo->geometries == NULL || createinfo->num_geometries == 0) {
++            SDL_InvalidParamError("geometries");
++            return NULL;
++        }
++    } else if (createinfo->type == SDL_SONAR_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL) {
++        CHECK_PARAM(createinfo->max_instances == 0) {
++            SDL_InvalidParamError("max_instances");
++            return NULL;
++        }
++    } else {
++        SDL_InvalidParamError("type");
++        return NULL;
++    }
++
++    return device->sonar_rays->CreateAccelerationStructure(device->driverData, createinfo);
++}
++
++void SDL_SonarReleaseGPUAccelerationStructure(
++    SDL_GPUDevice *device,
++    SDL_SonarGPUAccelerationStructure *structure)
++{
++    CHECK_DEVICE_MAGIC(device, );
++
++    if (structure == NULL || device->sonar_rays == NULL) {
++        return;
++    }
++
++    device->sonar_rays->ReleaseAccelerationStructure(device->driverData, structure);
++}
++
++bool SDL_SonarBuildGPUAccelerationStructures(
++    SDL_GPUCommandBuffer *command_buffer,
++    const SDL_SonarGPUAccelerationStructureBuildInfo *builds,
++    Uint32 num_builds)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        SDL_InvalidParamError("command_buffer");
++        return false;
++    }
++    CHECK_PARAM(builds == NULL && num_builds > 0) {
++        SDL_InvalidParamError("builds");
++        return false;
++    }
++
++    if (COMMAND_BUFFER_DEVICE->sonar_rays == NULL) {
++        SDL_SetError("The GPU device has no ray queries");
++        return false;
++    }
++
++    if (COMMAND_BUFFER_DEVICE->debug_mode) {
++        CHECK_COMMAND_BUFFER_RETURN_FALSE
++        CHECK_ANY_PASS_IN_PROGRESS("Cannot build acceleration structures during a pass!", false)
++    }
++
++    if (num_builds == 0) {
++        return true;
++    }
++
++    return COMMAND_BUFFER_DEVICE->sonar_rays->BuildAccelerationStructures(command_buffer, builds, num_builds);
++}
++
++void SDL_SonarBindGPUComputeAccelerationStructures(
++    SDL_GPUComputePass *compute_pass,
++    Uint32 first_slot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 num_bindings)
++{
++    CHECK_PARAM(compute_pass == NULL) {
++        SDL_InvalidParamError("compute_pass");
++        return;
++    }
++    CHECK_PARAM(structures == NULL && num_bindings > 0) {
++        SDL_InvalidParamError("structures");
++        return;
++    }
++    CHECK_PARAM(first_slot + num_bindings > SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES) {
++        SDL_SetError("first_slot + num_bindings exceeds SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES");
++        return;
++    }
++
++    if (COMPUTEPASS_DEVICE->sonar_rays == NULL) {
++        return;
++    }
++
++    if (COMPUTEPASS_DEVICE->debug_mode) {
++        CHECK_COMPUTEPASS
++    }
++
++    COMPUTEPASS_DEVICE->sonar_rays->BindComputeAccelerationStructures(
++        COMPUTEPASS_COMMAND_BUFFER,
++        first_slot,
++        structures,
++        num_bindings);
++}
++
++void SDL_SonarBindGPUFragmentAccelerationStructures(
++    SDL_GPURenderPass *render_pass,
++    Uint32 first_slot,
++    SDL_SonarGPUAccelerationStructure *const *structures,
++    Uint32 num_bindings)
++{
++    CHECK_PARAM(render_pass == NULL) {
++        SDL_InvalidParamError("render_pass");
++        return;
++    }
++    CHECK_PARAM(structures == NULL && num_bindings > 0) {
++        SDL_InvalidParamError("structures");
++        return;
++    }
++    CHECK_PARAM(first_slot + num_bindings > SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES) {
++        SDL_SetError("first_slot + num_bindings exceeds SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES");
++        return;
++    }
++
++    if (RENDERPASS_DEVICE->sonar_rays == NULL) {
++        return;
++    }
++
++    if (RENDERPASS_DEVICE->debug_mode) {
++        CHECK_RENDERPASS
++    }
++
++    RENDERPASS_DEVICE->sonar_rays->BindFragmentAccelerationStructures(
++        RENDERPASS_COMMAND_BUFFER,
++        first_slot,
++        structures,
++        num_bindings);
++}
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index e77d4a8..8a358ac 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -39,6 +39,46 @@
+ #define MAX_PRESENT_COUNT              16
+ #define MAX_FRAMES_IN_FLIGHT           3
+ 
++// sonarlib's ray query patch (SDL_gpu_rays.h): a backend that has rays fills this table.
++#include "SDL3/SDL_gpu_rays.h"
++
++struct SDL_GPURenderer; // typedef'd with the driver table further on
++
++typedef struct SonarGPURaysDriver
++{
++    SDL_SonarGPUAccelerationStructure *(*CreateAccelerationStructure)(
++        struct SDL_GPURenderer *driverData,
++        const SDL_SonarGPUAccelerationStructureCreateInfo *createinfo);
++
++    void (*ReleaseAccelerationStructure)(
++        struct SDL_GPURenderer *driverData,
++        SDL_SonarGPUAccelerationStructure *structure);
++
++    bool (*BuildAccelerationStructures)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        const SDL_SonarGPUAccelerationStructureBuildInfo *builds,
++        Uint32 numBuilds);
++
++    void (*BindComputeAccelerationStructures)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        Uint32 firstSlot,
++        SDL_SonarGPUAccelerationStructure *const *structures,
++        Uint32 numBindings);
++
++    void (*BindFragmentAccelerationStructures)(
++        SDL_GPUCommandBuffer *commandBuffer,
++        Uint32 firstSlot,
++        SDL_SonarGPUAccelerationStructure *const *structures,
++        Uint32 numBindings);
++
++    // A GPU buffer that builds can also read.
++    SDL_GPUBuffer *(*CreateRayInputBuffer)(
++        struct SDL_GPURenderer *driverData,
++        SDL_GPUBufferUsageFlags usageFlags,
++        Uint32 size,
++        const char *debugName);
++} SonarGPURaysDriver;
++
+ // Common Structs
+ 
+ typedef struct Pass
+@@ -1101,6 +1141,9 @@ struct SDL_GPUDevice
+     bool validate_feature_anisotropy_disabled;
+     Uint32 max_viewport_width;
+     Uint32 max_viewport_height;
++
++    // sonarlib's ray query patch: NULL unless the device was asked for rays and has them
++    const SonarGPURaysDriver *sonar_rays;
+ };
+ 
+ #define ASSIGN_DRIVER_FUNC(func, name) \

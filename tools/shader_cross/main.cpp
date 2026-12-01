@@ -43,6 +43,7 @@ struct Options {
     std::string glsl_out;
     std::string essl_out;
     std::string cpp_out;
+    bool rays = false; // ray queries: acceleration structures allowed, SPIR-V only
 };
 
 // One binding the shader declares, in SDL_GPU's terms. The write kinds are compute's read-write storage.
@@ -52,7 +53,8 @@ enum class Kind {
     storage_buffer,
     uniform_buffer,
     write_storage_texture,
-    write_storage_buffer
+    write_storage_buffer,
+    acceleration_structure // --rays only: a top level after the storage buffers
 };
 
 struct Binding {
@@ -72,6 +74,7 @@ struct Counts {
     uint32_t write_storage_textures = 0;
     uint32_t write_storage_buffers = 0;
     uint32_t threads[3] = {0, 0, 0}; // compute: a group's threads
+    uint32_t acceleration_structures = 0;
 };
 
 struct Reflection {
@@ -138,12 +141,13 @@ void reject(const spirv_cross::SmallVector<Resource>& resources, const char* wha
 
 // Collects the shader's bindings, checks them against SDL_GPU's rules, and counts them. Every declared resource
 // counts, used or not, because SDL_GPU's descriptor layouts cover every slot up to the count.
-Reflection reflect(const Compiler& compiler, Stage stage) {
+Reflection reflect(const Compiler& compiler, Stage stage, bool rays) {
     const ShaderResources resources = compiler.get_shader_resources();
     reject(resources.push_constant_buffers, "push constants");
     reject(resources.subpass_inputs, "subpass inputs");
     reject(resources.atomic_counters, "atomic counters");
-    reject(resources.acceleration_structures, "acceleration structures");
+    if (!rays || stage == Stage::vertex)
+        reject(resources.acceleration_structures, "acceleration structures (only with --rays, not in vertex shaders)");
     reject(resources.shader_record_buffers, "shader record buffers");
     if (!resources.separate_samplers.empty() || !resources.separate_images.empty()) {
         const Resource& first =
@@ -173,6 +177,7 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
     add(resources.storage_images, Kind::storage_texture);
     add(resources.storage_buffers, Kind::storage_buffer);
     add(resources.uniform_buffers, Kind::uniform_buffer);
+    add(resources.acceleration_structures, Kind::acceleration_structure);
 
     // What a shader writes is compute's read-write storage, in its own set; graphics shaders only read storage.
     for (Binding& binding : out.bindings) {
@@ -193,6 +198,7 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
         case Kind::uniform_buffer: ++out.counts.uniform_buffers; break;
         case Kind::write_storage_texture: ++out.counts.write_storage_textures; break;
         case Kind::write_storage_buffer: ++out.counts.write_storage_buffers; break;
+        case Kind::acceleration_structure: ++out.counts.acceleration_structures; break;
         }
     }
     if (stage == Stage::compute)
@@ -237,6 +243,11 @@ Reflection reflect(const Compiler& compiler, Stage stage) {
             first = c.write_storage_textures;
             count = c.write_storage_buffers;
             expected = "u[n], after the read-write storage textures,";
+            break;
+        case Kind::acceleration_structure:
+            first = c.samplers + c.storage_textures + c.storage_buffers;
+            count = c.acceleration_structures;
+            expected = "binding n, after the sampled and storage textures and the storage buffers,";
             break;
         }
         if (binding.set != set || binding.binding < first || binding.binding >= first + count) {
@@ -290,6 +301,7 @@ std::string to_msl(const std::vector<uint32_t>& words, Stage stage, const Reflec
         case Kind::write_storage_buffer:
             msl.msl_buffer = c.uniform_buffers + c.storage_buffers + (binding.binding - c.write_storage_textures);
             break;
+        case Kind::acceleration_structure: throw Error("a ray query shader is SPIR-V only");
         }
         compiler.add_msl_resource_binding(msl);
     }
@@ -399,7 +411,8 @@ std::string generate_cpp(const Options& options, const Counts& counts, const std
         << ",\n"
         << "    {" << counts.samplers << "u, " << counts.storage_textures << "u, " << counts.storage_buffers << "u, "
         << counts.uniform_buffers << "u, " << counts.write_storage_textures << "u, " << counts.write_storage_buffers
-        << "u, {" << counts.threads[0] << "u, " << counts.threads[1] << "u, " << counts.threads[2] << "u}},\n"
+        << "u, {" << counts.threads[0] << "u, " << counts.threads[1] << "u, " << counts.threads[2] << "u}, "
+        << counts.acceleration_structures << "u},\n"
         << "    blobs,\n"
         << "    " << blobs.size() << "u,\n"
         << "};\n\n} // namespace sonar::shader_data\n";
@@ -415,7 +428,10 @@ void run(const Options& options) {
     if (entry_points.size() != 1 || entry_points[0].name != "main" ||
         entry_points[0].execution_model != execution_model(options.stage))
         throw Error(std::string("expected one ") + stage_name(options.stage) + " entry point named main");
-    const Reflection reflection = reflect(compiler, options.stage);
+    const Reflection reflection = reflect(compiler, options.stage, options.rays);
+    if (options.rays && (!options.dxil_in.empty() || !options.msl_out.empty() || !options.glsl_out.empty() ||
+                         !options.essl_out.empty()))
+        throw Error("a ray query shader is SPIR-V only");
 
     // In sl_shader_blob_format order.
     std::vector<Blob> blobs;
@@ -443,17 +459,22 @@ void run(const Options& options) {
 
 void usage() {
     std::fputs("usage: sl-shader-cross --stage vertex|fragment|compute --name NAME --symbol IDENTIFIER --spirv IN.spv\n"
-               "                       [--dxil IN.dxil] [--msl OUT] [--glsl OUT] [--essl OUT] --cpp OUT.cpp\n"
+               "                       [--dxil IN.dxil] [--msl OUT] [--glsl OUT] [--essl OUT] [--rays] --cpp OUT.cpp\n"
                "\n"
                "Checks a shader's bindings against SDL_GPU's rules, converts its SPIR-V to MSL 2.1, GLSL 330\n"
                "and ESSL 300 (not for compute) as asked, and writes OUT.cpp: every format as the sl_shader_blob_set\n"
-               "sonar::shader_data::IDENTIFIER (sonar/base/shader_blob.h).\n",
+               "sonar::shader_data::IDENTIFIER (sonar/base/shader_blob.h). --rays takes a ray query shader's\n"
+               "acceleration structures, SPIR-V only.\n",
                stderr);
 }
 
 bool parse(int argc, char** argv, Options& options) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--rays") {
+            options.rays = true;
+            continue;
+        }
         if (i + 1 >= argc)
             return false;
         const std::string value = argv[++i];

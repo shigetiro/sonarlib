@@ -17,6 +17,12 @@ change is listed with what callers have to do.
   never delay ([Presentation delay](docs/time-and-frames.md#presentation-delay)). `sl_render_stats` gains
   `presents_held`, the presents that held.
 
+- `SONAR_SDL3_RAYS`, off by default: SDL built from source with sonarlib's own patches on SDL_GPU for ray queries on
+  Vulkan (acceleration structures, their builds and refits, read by compute and fragment shaders), and
+  `sonar_add_shaders(... RAY_SOURCES ...)` for GLSL ray query shaders. `acceleration_structures`, appended to
+  `sl_shader_blob_resources` in `sonar/base/shader_blob.h`. No effect traces rays yet; with the option off nothing
+  changes.
+
 - `sl_xform_set_phase`, in `sonar/render/frame.h`: the frame and length of the looping motion that posed a
   transform. A pair whose phase wrapped and whose step restarts against the step before it holds the current pose
   between the two ticks instead of blending the loop backward; a loop whose last key leads into its first blends on

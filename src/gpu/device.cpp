@@ -62,15 +62,32 @@ uint32_t shader_format_bit(sl_shader_blob_format format) {
     }
 }
 
+// A geometry's shape: its offsets, stride and counts. Null when sound.
+const char* geometry_fault(const TriangleGeometry& g) {
+    if (g.vertex_offset % 4 != 0 || g.vertex_stride < 12 || g.vertex_stride % 4 != 0)
+        return "misaligned positions";
+    if (!valid(g.index_size, IndexSize::u32))
+        return "bad index size";
+    if (g.indices && g.index_offset % (g.index_size == IndexSize::u16 ? 2 : 4) != 0)
+        return "misaligned indices";
+    if (g.triangle_count == 0 || g.vertex_count < 3)
+        return "no triangles";
+    if (!g.indices && uint64_t{g.triangle_count} * 3 > g.vertex_count)
+        return "more triangles than positions";
+    return nullptr;
+}
+
 } // namespace
 
 // ---- Resources ------------------------------------------------------------------------------------------------------
 
 Buffer* Device::create_buffer(const BufferDesc& desc) {
     constexpr uint32_t known = buffer_vertex | buffer_index | buffer_indirect | buffer_graphics_storage |
-                               buffer_compute_read | buffer_compute_write;
+                               buffer_compute_read | buffer_compute_write | buffer_ray_input;
     if (desc.usage == 0 || (desc.usage & ~known))
         return refuse("create_buffer", desc.debug_name, "bad usage");
+    if ((desc.usage & buffer_ray_input) && !caps_.ray_queries)
+        return refuse("create_buffer", desc.debug_name, "the device has no ray queries");
     if ((desc.usage & (buffer_compute_read | buffer_compute_write)) && !caps_.compute)
         return refuse("create_buffer", desc.debug_name, "the device has no compute");
     if (desc.size == 0)
@@ -156,8 +173,11 @@ Shader* Device::create_shader(const ShaderDesc& desc) {
         return refuse(call, desc.debug_name, "a shader format the device does not take");
     if (!desc.code || desc.code_size == 0)
         return refuse(call, desc.debug_name, "no code");
-    if (desc.uniform_buffers > max_uniform_slots || desc.samplers > max_sampler_bindings)
+    if (desc.uniform_buffers > max_uniform_slots || desc.samplers > max_sampler_bindings ||
+        desc.acceleration_structures > max_acceleration_bindings)
         return refuse(call, desc.debug_name, "too many bindings");
+    if (desc.acceleration_structures && (desc.stage != ShaderStage::fragment || !caps_.ray_queries))
+        return refuse(call, desc.debug_name, "acceleration structures need ray queries and a fragment shader");
     return counted(do_create_shader(desc));
 }
 
@@ -227,8 +247,11 @@ ComputePipeline* Device::create_compute_pipeline(const ComputePipelineDesc& desc
     if (!desc.code || desc.code_size == 0)
         return refuse(call, name, "no code");
     if (desc.uniform_buffers > max_uniform_slots || desc.samplers > max_sampler_bindings ||
-        desc.write_storage_buffers > max_compute_write_buffers)
+        desc.write_storage_buffers > max_compute_write_buffers ||
+        desc.acceleration_structures > max_acceleration_bindings)
         return refuse(call, name, "too many bindings");
+    if (desc.acceleration_structures && !caps_.ray_queries)
+        return refuse(call, name, "the device has no ray queries");
     if (desc.threads_x == 0 || desc.threads_y == 0 || desc.threads_z == 0)
         return refuse(call, name, "no threads");
     return counted(do_create_compute_pipeline(desc));
@@ -285,6 +308,69 @@ void Device::release(ComputePipeline* pipeline) {
         return;
     do_release(pipeline);
     count_released();
+}
+
+AccelerationStructure* Device::create_acceleration_structure(const AccelerationStructureDesc& desc) {
+    constexpr const char* call = "create_acceleration_structure";
+    const char* name = desc.debug_name;
+    if (!caps_.ray_queries)
+        return refuse(call, name, "the device has no ray queries");
+    if (!valid(desc.level, AccelerationLevel::top) || (desc.flags & ~(accel_allow_refit | accel_fast_build)))
+        return refuse(call, name, "bad level or flags");
+    if (desc.level == AccelerationLevel::bottom) {
+        if (!desc.geometries || desc.geometry_count == 0 || desc.geometry_count > max_acceleration_geometries)
+            return refuse(call, name, "a bottom level needs 1 to max_acceleration_geometries geometries");
+        for (uint32_t i = 0; i < desc.geometry_count; ++i)
+            if (const char* fault = geometry_fault(desc.geometries[i]))
+                return refuse(call, name, fault);
+    } else if (desc.max_instances == 0) {
+        return refuse(call, name, "a top level needs max_instances");
+    }
+    return counted(do_create_acceleration_structure(desc));
+}
+
+void Device::release(AccelerationStructure* structure) {
+    if (!structure)
+        return;
+    do_release(structure);
+    count_released();
+}
+
+bool Device::build_acceleration_structures(CommandBuffer* cmd, const AccelerationBuild* builds, uint32_t count) {
+    constexpr const char* call = "build_acceleration_structures";
+    if (!caps_.ray_queries)
+        return reject(call, nullptr, "the device has no ray queries");
+    if (!cmd || (count && !builds))
+        return reject(call, nullptr, "no command buffer or builds");
+    for (uint32_t b = 0; b < count; ++b) {
+        const AccelerationBuild& build = builds[b];
+        if (!build.structure)
+            return reject(call, nullptr, "a build needs a structure");
+        if (build.instance_count && !build.instances)
+            return reject(call, nullptr, "no instances");
+        for (uint32_t i = 0; i < build.instance_count; ++i)
+            if (!build.instances[i].bottom)
+                return reject(call, nullptr, "an instance needs a bottom level");
+        if (build.geometry_count > max_acceleration_geometries || (build.geometry_count && !build.geometries))
+            return reject(call, nullptr, "bad geometries");
+        for (uint32_t g = 0; g < build.geometry_count; ++g) {
+            const TriangleGeometry& geometry = build.geometries[g];
+            if (const char* fault = geometry_fault(geometry))
+                return reject(call, nullptr, fault);
+            if (!geometry.vertices || !(buffer_desc(geometry.vertices).usage & buffer_ray_input) ||
+                (geometry.indices && !(buffer_desc(geometry.indices).usage & buffer_ray_input)))
+                return reject(call, nullptr, "inputs need buffers made with buffer_ray_input");
+            const uint64_t positions =
+                geometry.vertex_offset + (uint64_t{geometry.vertex_count} - 1) * geometry.vertex_stride + 12;
+            if (positions > buffer_desc(geometry.vertices).size)
+                return reject(call, nullptr, "positions past their buffer");
+            if (geometry.indices && geometry.index_offset + uint64_t{geometry.triangle_count} * 3 *
+                                                                (geometry.index_size == IndexSize::u16 ? 2 : 4) >
+                                        buffer_desc(geometry.indices).size)
+                return reject(call, nullptr, "indices past their buffer");
+        }
+    }
+    return count == 0 || do_build_acceleration_structures(cmd, builds, count);
 }
 
 void Device::release(Fence* fence) {
@@ -588,6 +674,7 @@ Shader* create_shader(Device& device, const sl_shader_blob_set& set) {
         desc.storage_textures = set.resources.storage_textures;
         desc.storage_buffers = set.resources.storage_buffers;
         desc.uniform_buffers = set.resources.uniform_buffers;
+        desc.acceleration_structures = set.resources.acceleration_structures;
         desc.debug_name = set.name;
         return device.create_shader(desc);
     }
@@ -614,6 +701,7 @@ ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_se
         desc.write_storage_textures = r.write_storage_textures;
         desc.write_storage_buffers = r.write_storage_buffers;
         desc.uniform_buffers = r.uniform_buffers;
+        desc.acceleration_structures = r.acceleration_structures;
         desc.threads_x = r.threads[0];
         desc.threads_y = r.threads[1];
         desc.threads_z = r.threads[2];

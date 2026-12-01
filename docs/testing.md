@@ -493,7 +493,7 @@ tier skips: with its needs missing, the `dolphin` tier fails at configure and th
 | Preset | Tiers | What they need and run |
 |---|---|---|
 | `dev` | `unit`, `synthetic` | Nothing: the modules' unit tests, the tools' tests, the saves example, and headless runs of generated scenes and sounds, among them the budgets, the frame-rate sweeps and the dump comparison |
-| `gpu` | adds `gpu` | A GPU: the device, the material compiler, presents, blending, goldens, measured runs, windows, the overlay, the synthetic scenes and the examples that draw; some also on lavapipe |
+| `gpu` | adds `gpu` | A GPU: the device, the material compiler, presents, blending, goldens, measured runs, windows, the overlay, the synthetic scenes, the examples that draw, and ray queries against a CPU tracer; some also on lavapipe |
 | `corpus` | adds `corpus` | FIFO logs and Dolphin's pictures of them from games you own, in `SONAR_CORPUS_DIR`: the oracle |
 | `dolphin` | `unit`, `synthetic`, `dolphin` | A build tree of Dolphin's tag 2609 in `SONAR_DOLPHIN_BUILD`: memory card files checked by Dolphin's own code |
 

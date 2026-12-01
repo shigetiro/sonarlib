@@ -18,6 +18,9 @@
 #include <sonar/base/memory.hpp>
 
 #include <SDL3/SDL.h>
+#if SONAR_SDL3_RAYS
+#include <SDL3/SDL_gpu_rays.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -258,6 +261,55 @@ SDL_PropertiesID name_props(const char* key, const char* name) {
     return props;
 }
 
+#if SONAR_SDL3_RAYS
+// ---- Ray queries (sonarlib's own SDL_GPU patch, third_party/sdl3/patches)
+// --------------------------------------------
+
+// An AccelerationStructure* is SDL's own pointer, and instances go to SDL as they are.
+static_assert(sizeof(AccelerationInstance) == sizeof(SDL_SonarGPUAccelerationStructureInstance));
+static_assert(offsetof(AccelerationInstance, transform) ==
+              offsetof(SDL_SonarGPUAccelerationStructureInstance, transform));
+static_assert(offsetof(AccelerationInstance, id) == offsetof(SDL_SonarGPUAccelerationStructureInstance, instance_id));
+static_assert(offsetof(AccelerationInstance, mask) == offsetof(SDL_SonarGPUAccelerationStructureInstance, mask));
+static_assert(offsetof(AccelerationInstance, flags) == offsetof(SDL_SonarGPUAccelerationStructureInstance, flags));
+static_assert(offsetof(AccelerationInstance, bottom) ==
+              offsetof(SDL_SonarGPUAccelerationStructureInstance, bottom_level));
+static_assert(instance_cull_disable == SDL_SONAR_GPU_INSTANCE_CULL_DISABLE &&
+              instance_flip_facing == SDL_SONAR_GPU_INSTANCE_FLIP_FACING &&
+              instance_force_opaque == SDL_SONAR_GPU_INSTANCE_FORCE_OPAQUE &&
+              instance_force_no_opaque == SDL_SONAR_GPU_INSTANCE_FORCE_NO_OPAQUE);
+static_assert(max_acceleration_bindings == SDL_SONAR_GPU_MAX_ACCELERATION_STRUCTURES);
+
+SDL_SonarGPUAccelerationStructure* to_sdl(AccelerationStructure* structure) {
+    return reinterpret_cast<SDL_SonarGPUAccelerationStructure*>(structure);
+}
+
+SDL_SonarGPUTriangleGeometry to_sdl(const TriangleGeometry& g) {
+    SDL_SonarGPUTriangleGeometry out = {};
+    out.vertex_buffer = g.vertices ? reinterpret_cast<const SdlBuffer*>(g.vertices)->buffer : nullptr;
+    out.vertex_offset = g.vertex_offset;
+    out.vertex_stride = g.vertex_stride;
+    out.vertex_count = g.vertex_count;
+    out.index_buffer = g.indices ? reinterpret_cast<const SdlBuffer*>(g.indices)->buffer : nullptr;
+    out.index_offset = g.index_offset;
+    out.index_size = g.index_size == IndexSize::u16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT;
+    out.triangle_count = g.triangle_count;
+    out.opaque = g.opaque;
+    return out;
+}
+
+// Sets one count property, creating the properties when there are none yet. The caller destroys them.
+SDL_PropertiesID with_count(SDL_PropertiesID props, const char* key, uint32_t count) {
+    if (count == 0)
+        return props;
+    if (!props)
+        props = SDL_CreateProperties();
+    if (props)
+        SDL_SetNumberProperty(props, key, count);
+    return props;
+}
+#endif
+
 // ---- Video ----------------------------------------------------------------------------------------------------------
 
 bool acquire_video() {
@@ -328,6 +380,11 @@ class SdlDevice final : public Device {
         caps_.render_features = feature_native_materials | feature_added_lights | feature_shadows | feature_msaa |
                                 feature_post | feature_bloom | feature_ambient_occlusion | feature_dynamic_resolution |
                                 feature_morph;
+#if SONAR_SDL3_RAYS
+        caps_.ray_queries = SDL_SonarGPUSupportsRays(gpu_);
+#else
+        caps_.ray_queries = false;
+#endif
     }
 
     void destroy() override {
@@ -534,6 +591,19 @@ class SdlDevice final : public Device {
     }
     void end_compute_pass(ComputePass* pass) override { SDL_EndGPUComputePass(sdl(pass)); }
 
+#if SONAR_SDL3_RAYS
+    void bind_acceleration_structures(ComputePass* pass, uint32_t first_slot, AccelerationStructure* const* structures,
+                                      uint32_t count) override {
+        SDL_SonarBindGPUComputeAccelerationStructures(
+            sdl(pass), first_slot, reinterpret_cast<SDL_SonarGPUAccelerationStructure* const*>(structures), count);
+    }
+    void bind_acceleration_structures(RenderPass* pass, uint32_t first_slot, AccelerationStructure* const* structures,
+                                      uint32_t count) override {
+        SDL_SonarBindGPUFragmentAccelerationStructures(
+            sdl(pass), first_slot, reinterpret_cast<SDL_SonarGPUAccelerationStructure* const*>(structures), count);
+    }
+#endif
+
     // ---- Windows ----
 
     sl_result claim_window(void* native) override {
@@ -660,7 +730,14 @@ class SdlDevice final : public Device {
         auto* record = mem_new<SdlBuffer>();
         if (!record)
             return nullptr;
-        const SDL_PropertiesID props = name_props(SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, desc.debug_name);
+        SDL_PropertiesID props = name_props(SDL_PROP_GPU_BUFFER_CREATE_NAME_STRING, desc.debug_name);
+#if SONAR_SDL3_RAYS
+        if (desc.usage & buffer_ray_input) {
+            if (!props)
+                props = SDL_CreateProperties();
+            SDL_SetBooleanProperty(props, SDL_PROP_GPU_BUFFER_CREATE_SONAR_RAY_INPUT_BOOLEAN, true);
+        }
+#endif
         const SDL_GPUBufferCreateInfo info = {usage, desc.size, props};
         record->buffer = SDL_CreateGPUBuffer(gpu_, &info);
         SDL_DestroyProperties(props);
@@ -755,6 +832,10 @@ class SdlDevice final : public Device {
         info.num_storage_buffers = desc.storage_buffers;
         info.num_uniform_buffers = desc.uniform_buffers;
         info.props = name_props(SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, desc.debug_name);
+#if SONAR_SDL3_RAYS
+        info.props = with_count(info.props, SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER,
+                                desc.acceleration_structures);
+#endif
         record->shader = SDL_CreateGPUShader(gpu_, &info);
         SDL_DestroyProperties(info.props);
         if (!record->shader)
@@ -783,6 +864,11 @@ class SdlDevice final : public Device {
         info.threadcount_y = desc.threads_y;
         info.threadcount_z = desc.threads_z;
         info.props = name_props(SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, desc.debug_name);
+#if SONAR_SDL3_RAYS
+        info.props =
+            with_count(info.props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER,
+                       desc.acceleration_structures);
+#endif
         SDL_GPUComputePipeline* pipeline = SDL_CreateGPUComputePipeline(gpu_, &info);
         SDL_DestroyProperties(info.props);
         if (!pipeline)
@@ -894,6 +980,77 @@ class SdlDevice final : public Device {
         SDL_ReleaseGPUComputePipeline(gpu_, reinterpret_cast<SDL_GPUComputePipeline*>(pipeline));
     }
     void do_release(Fence* fence) override { SDL_ReleaseGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
+
+#if SONAR_SDL3_RAYS
+    AccelerationStructure* do_create_acceleration_structure(const AccelerationStructureDesc& desc) override {
+        SDL_SonarGPUTriangleGeometry geometries[max_acceleration_geometries];
+        const uint32_t geometry_count = std::min(desc.geometry_count, max_acceleration_geometries);
+        for (uint32_t i = 0; i < geometry_count; ++i)
+            geometries[i] = to_sdl(desc.geometries[i]);
+        SDL_SonarGPUAccelerationStructureCreateInfo info = {};
+        info.type = desc.level == AccelerationLevel::bottom ? SDL_SONAR_GPU_ACCELERATION_STRUCTURE_BOTTOM_LEVEL
+                                                            : SDL_SONAR_GPU_ACCELERATION_STRUCTURE_TOP_LEVEL;
+        if (desc.flags & accel_allow_refit)
+            info.flags |= SDL_SONAR_GPU_ACCELERATION_STRUCTURE_ALLOW_REFIT;
+        if (desc.flags & accel_fast_build)
+            info.flags |= SDL_SONAR_GPU_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD;
+        info.geometries = desc.level == AccelerationLevel::bottom ? geometries : nullptr;
+        info.num_geometries = desc.level == AccelerationLevel::bottom ? geometry_count : 0;
+        info.max_instances = desc.max_instances;
+        SDL_SonarGPUAccelerationStructure* structure = SDL_SonarCreateGPUAccelerationStructure(gpu_, &info);
+        if (!structure)
+            SL_ERROR(log_module, "create_acceleration_structure%s%s: %s", desc.debug_name ? " " : "",
+                     desc.debug_name ? desc.debug_name : "", SDL_GetError());
+        return reinterpret_cast<AccelerationStructure*>(structure);
+    }
+
+    void do_release(AccelerationStructure* structure) override {
+        SDL_SonarReleaseGPUAccelerationStructure(gpu_, to_sdl(structure));
+    }
+
+    // Converts the builds in chunks on the stack. Each call of SDL's builds its bottom levels before its top levels,
+    // so the builds go in two rounds: every bottom level, then every top level.
+    bool do_build_acceleration_structures(CommandBuffer* cmd, const AccelerationBuild* builds,
+                                          uint32_t count) override {
+        constexpr uint32_t chunk_builds = 32;
+        constexpr uint32_t chunk_geometries = 128;
+        SDL_SonarGPUAccelerationStructureBuildInfo infos[chunk_builds];
+        SDL_SonarGPUTriangleGeometry geometries[chunk_geometries];
+        for (const bool tops : {false, true}) {
+            uint32_t n = 0;
+            uint32_t g = 0;
+            auto flush = [&] {
+                const bool ok = n == 0 || SDL_SonarBuildGPUAccelerationStructures(sdl(cmd), infos, n);
+                if (!ok)
+                    SL_ERROR(log_module, "build_acceleration_structures: %s", SDL_GetError());
+                n = 0;
+                g = 0;
+                return ok;
+            };
+            for (uint32_t b = 0; b < count; ++b) {
+                const AccelerationBuild& build = builds[b];
+                if ((build.instance_count > 0 || build.geometry_count == 0) != tops)
+                    continue;
+                if (n == chunk_builds || g + build.geometry_count > chunk_geometries)
+                    if (!flush())
+                        return false;
+                SDL_SonarGPUAccelerationStructureBuildInfo& info = infos[n++];
+                info = {};
+                info.structure = to_sdl(build.structure);
+                info.refit = build.refit;
+                info.geometries = geometries + g;
+                info.num_geometries = build.geometry_count;
+                for (uint32_t i = 0; i < build.geometry_count; ++i)
+                    geometries[g++] = to_sdl(build.geometries[i]);
+                info.instances = reinterpret_cast<const SDL_SonarGPUAccelerationStructureInstance*>(build.instances);
+                info.num_instances = build.instance_count;
+            }
+            if (!flush())
+                return false;
+        }
+        return true;
+    }
+#endif
     bool is_swapchain(const Texture* texture) const override {
         return reinterpret_cast<const SdlTexture*>(texture)->swapchain;
     }
@@ -1067,6 +1224,11 @@ sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, false);
     if (desc.driver && *desc.driver)
         SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, desc.driver);
+#if SONAR_SDL3_RAYS
+    // Only when asked: a device without rays is SDL's own, untouched.
+    if (desc.rays)
+        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN, true);
+#endif
     SDL_GPUDevice* gpu = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);
     if (!gpu) {

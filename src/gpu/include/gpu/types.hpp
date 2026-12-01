@@ -28,6 +28,7 @@ struct RenderPass;
 struct CopyPass;
 struct ComputePass;
 struct Fence;
+struct AccelerationStructure; // ray queries (Caps::ray_queries)
 
 inline constexpr uint32_t max_color_targets = 4;
 inline constexpr uint32_t max_vertex_buffers = 4;
@@ -62,6 +63,9 @@ struct DeviceDesc {
     const char* driver;
     bool debug;            // the backend's validation, where installed
     bool prefer_low_power; // an integrated GPU over a discrete one
+    // Ray queries (Caps::ray_queries), where the build (SONAR_SDL3_RAYS) and the GPU have them. Never fails the
+    // device: one without them reports none. False: the device is made as without the option.
+    bool rays;
 };
 
 // The renderer's features a backend declares in Caps::render_features: SL_RENDER_FEATURE_* (sonar/render/device.h),
@@ -104,6 +108,9 @@ struct Caps {
     // The renderer's features (feature_*) this backend was written to carry; a new backend declares 0 until each is
     // proven on it. The GPU sink keeps those whose parts it then makes.
     uint32_t render_features;
+    // Acceleration structures, their builds and refits, and ray queries on them in compute and fragment shaders:
+    // asked for by DeviceDesc::rays, on a build with SONAR_SDL3_RAYS, on Vulkan 1.2 with VK_KHR_ray_query.
+    bool ray_queries;
 };
 
 // ---- Formats --------------------------------------------------------------------------------------------------------
@@ -157,6 +164,7 @@ inline constexpr uint32_t buffer_indirect = 4;
 inline constexpr uint32_t buffer_graphics_storage = 8; // read by vertex and fragment shaders
 inline constexpr uint32_t buffer_compute_read = 16;    // read by compute shaders
 inline constexpr uint32_t buffer_compute_write = 32;   // written by compute shaders
+inline constexpr uint32_t buffer_ray_input = 64;       // read by acceleration structure builds (Caps::ray_queries)
 
 // An indirect draw's arguments, as draw() and draw_indexed() take them.
 struct IndirectDraw {
@@ -232,6 +240,8 @@ struct ShaderDesc {
     size_t code_size;
     const char* entry; // null: "main"
     uint32_t samplers, storage_textures, storage_buffers, uniform_buffers;
+    // A fragment shader's top levels, read by ray queries: bindings after its storage buffers (Caps::ray_queries).
+    uint32_t acceleration_structures;
     const char* debug_name;
 };
 
@@ -368,6 +378,8 @@ struct ComputePipelineDesc {
     uint32_t samplers, storage_textures, storage_buffers; // read
     uint32_t write_storage_textures, write_storage_buffers;
     uint32_t uniform_buffers;
+    // Top levels read by ray queries: bindings after the read storage buffers (Caps::ray_queries).
+    uint32_t acceleration_structures;
     uint32_t threads_x, threads_y, threads_z; // a group's threads, as the shader declares them
     const char* debug_name;
 };
@@ -479,6 +491,70 @@ struct BlitDesc {
     LoadOp load; // of the destination: load, clear or dont_care
     Color clear;
     bool cycle;
+};
+
+// ---- Acceleration structures ----------------------------------------------------------------------------------------
+//
+// For ray queries (Caps::ray_queries, M6 17l): a bottom level holds triangles in their own space, a top level placed
+// instances of bottom levels. Shaders read top levels, bound like storage buffers.
+
+enum class AccelerationLevel : uint8_t { bottom, top };
+
+// AccelerationStructureDesc flags.
+inline constexpr uint32_t accel_allow_refit = 1; // may be refit after its first build (a little slower to trace)
+inline constexpr uint32_t accel_fast_build = 2;  // build quickly rather than trace quickly: rebuilt every frame
+
+// Top levels a stage binds; a bottom level's geometries.
+inline constexpr uint32_t max_acceleration_bindings = 4;
+inline constexpr uint32_t max_acceleration_geometries = 16;
+
+// Triangles of three-float positions, indexed or not. At creation only the counts, whether there are indices, the
+// index size and opaque matter; a build reads the buffers, made with buffer_ray_input.
+struct TriangleGeometry {
+    Buffer* vertices;
+    uint32_t vertex_offset; // a multiple of 4
+    uint32_t vertex_stride; // at least 12, a multiple of 4
+    uint32_t vertex_count;  // one more than the largest index; without indices, at least three a triangle
+    Buffer* indices;        // null: the positions are the triangles, three by three
+    uint32_t index_offset;  // a multiple of the index size
+    IndexSize index_size;
+    bool opaque; // never offered to a query's loop as a candidate
+    uint32_t triangle_count;
+};
+
+struct AccelerationStructureDesc {
+    AccelerationLevel level;
+    uint32_t flags; // accel_* bits
+    // A bottom level: the largest geometries it will be built from, 1 to max_acceleration_geometries.
+    const TriangleGeometry* geometries;
+    uint32_t geometry_count;
+    uint32_t max_instances; // a top level: the most instances it will hold; nonzero
+    const char* debug_name;
+};
+
+// AccelerationInstance flags.
+inline constexpr uint8_t instance_cull_disable = 1;    // both faces are hit
+inline constexpr uint8_t instance_flip_facing = 2;     // clockwise faces are front faces
+inline constexpr uint8_t instance_force_opaque = 4;    // its geometries are opaque
+inline constexpr uint8_t instance_force_no_opaque = 8; // its geometries are candidates
+
+struct AccelerationInstance {
+    float transform[3][4]; // rows of a 3x4 matrix from the bottom level's space
+    uint32_t id;           // 24 bits, read back by queries as the custom index
+    uint8_t mask;          // hit only by queries whose cull mask shares a bit
+    uint8_t flags;         // instance_* bits
+    AccelerationStructure* bottom;
+};
+
+// One build: a bottom level from its geometries, or a top level from its instances. A refit keeps the counts of the
+// structure's last build and moves its vertices or instances (accel_allow_refit).
+struct AccelerationBuild {
+    AccelerationStructure* structure;
+    bool refit;
+    const TriangleGeometry* geometries; // a bottom level: as many as at its creation, each within its creation's
+    uint32_t geometry_count;
+    const AccelerationInstance* instances; // a top level: at most its max_instances
+    uint32_t instance_count;
 };
 
 // ---- Windows --------------------------------------------------------------------------------------------------------

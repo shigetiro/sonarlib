@@ -28,7 +28,8 @@ typedef enum sl_shader_blob_format {
    it. Slots are numbered from 0 in each kind. The HLSL declares them in SDL_GPU's registers: vertex shaders use
    t[n] and s[n] in space0 and b[n] in space1; fragment shaders use space2 and space3; compute shaders use t[n] and
    s[n] in space0, u[n] in space1 and b[n] in space2. In t, sampled textures come first, then storage textures, then
-   storage buffers; in u, storage textures come first, then storage buffers. */
+   storage buffers; in u, storage textures come first, then storage buffers. Ray query shaders' acceleration
+   structures follow the storage buffers in t: in space0 in compute, in space2 in a fragment shader. */
 typedef struct sl_shader_blob_resources {
     uint32_t samplers;               /* texture and sampler pairs: t[n] with s[n] */
     uint32_t storage_textures;       /* read-only storage textures */
@@ -37,6 +38,8 @@ typedef struct sl_shader_blob_resources {
     uint32_t write_storage_textures; /* compute only: read-write storage textures, u[n] */
     uint32_t write_storage_buffers;  /* compute only: read-write storage buffers, u[n] after the textures */
     uint32_t threads[3];             /* compute only: a group's threads in x, y and z, as numthreads declares */
+    uint32_t
+        acceleration_structures; /* compute and fragment, SPIR-V for Vulkan 1.2 only: top levels ray queries read */
 } sl_shader_blob_resources;
 
 /* One compiled form of a shader. data is never NULL. Source formats (MSL, GLSL, ESSL) are text with a NUL after

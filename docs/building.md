@@ -32,7 +32,8 @@ downloads pinned releases, checks each by SHA-256 and builds them:
 
 For a build without network access, `FETCHCONTENT_SOURCE_DIR_RMLUI` and `FETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS` may
 name local copies of the same releases. SDL built from source is a static library with only the subsystems sonarlib
-uses, and it installs beside sonarlib.
+uses, and it installs beside sonarlib. With `SONAR_SDL3_RAYS`, SDL is always built from source, with sonarlib's own
+ray query patches from `third_party/sdl3/patches` applied to the pinned release; an installed SDL lacks them.
 
 ## Building sonarlib
 
@@ -70,6 +71,7 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 | `SONAR_INSTALL` | `ON` at the top level | The install rules for the CMake package. |
 | `SONAR_BUILD_SHARED` | `OFF` | One shared library, `libsonar`, in place of the static libraries. |
 | `SONAR_FETCH_SDL3`, `SONAR_FETCH_RMLUI`, `SONAR_FETCH_FREETYPE`, `SONAR_FETCH_SHADER_TOOLS` | `ON` | Download a dependency the system lacks. |
+| `SONAR_SDL3_RAYS` | `OFF` | Ray queries on Vulkan: SDL built from source with sonarlib's patches, and ray shaders. Needs `SONAR_FETCH_SDL3`. |
 | `SONAR_WARNINGS_AS_ERRORS` | `OFF` | Compiler warnings fail the build. |
 | `SONAR_TEST_TIERS` | `unit;synthetic` | The test tiers to run: `unit`, `synthetic`, `gpu`, `corpus`, `port` and `dolphin`. |
 | `SONAR_PERF_BUDGETS` | `OFF` | The budget tests fail when a performance budget is exceeded. Needs an optimized build without sanitizers. |
@@ -220,7 +222,8 @@ A port that builds sonarlib as a subdirectory also has these, which the package 
 - `sonar_port_declarations(NAME test TARGETS target... REVIEWED file [JOBS n])` adds a test that the targets'
   units agree on each name's declarations but those a reviewed list names, by GCC 15's LTO link of their
   bytecode, and skips it by another compiler ([Declarations that disagree](porting.md#declarations-that-disagree)).
-- `sonar_add_shaders(target SOURCES ...)` compiles a port's own HLSL shaders as the library's are compiled.
+- `sonar_add_shaders(target SOURCES ... [RAY_SOURCES ...])` compiles a port's own HLSL shaders as the library's are
+  compiled, and with `SONAR_SDL3_RAYS` its GLSL ray query shaders to SPIR-V for Vulkan.
 - `sonar_profile_training(name [PREPARE ...] COMMAND ...)` adds a training run to a profile-guided build, and
   `sonar_profile_train_with(tests...)` puts tests already added into the training.
 

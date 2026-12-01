@@ -229,18 +229,21 @@ list(JOIN _sl_formats ", " _sl_formats)
 message(STATUS "sonarlib: shader formats: ${_sl_formats}")
 
 # sonar_add_shaders(<target> SOURCES <name>.<vert|frag|comp>.hlsl... [STORAGE_SOURCES <name>.<vert|frag>.hlsl...]
+#                   [RAY_SOURCES <name>.<frag|comp>.glsl...]
 #                   [LIBRARY <identifier>] [INCLUDE_DIRS <dirs...>] [DEFINES <NAME[=VALUE]>...])
 #
 # Compiles each HLSL shader to every enabled format at build time and links the results into <target> as the
 # sl_shader_blob_library sonar::<identifier> (sonar/base/shader_blob.h), declared in the generated header
 # <sonar/shaders/<identifier>.hpp>. The file name gives the stage (.vert, .frag or .comp) and the shader's name (the
 # file name without .hlsl); the entry point is main. STORAGE_SOURCES are shaders that read storage buffers, which GLSL
-# 330 and ESSL 300 do not have: they are built without GLSL and ESSL, as compute shaders always are. LIBRARY defaults to <target>_shaders. A
-# change to a shader or to any file it includes rebuilds it.
+# 330 and ESSL 300 do not have: they are built without GLSL and ESSL, as compute shaders always are. RAY_SOURCES are
+# GLSL shaders that read acceleration structures by ray queries (GL_EXT_ray_query, SDL_gpu_rays.h): they are built to
+# SPIR-V for Vulkan 1.2 only, since only the Vulkan backend has rays, and a device without rays is never given them.
+# LIBRARY defaults to <target>_shaders. A change to a shader or to any file it includes rebuilds it.
 function(sonar_add_shaders target)
-    cmake_parse_arguments(PARSE_ARGV 1 arg "" "LIBRARY" "SOURCES;STORAGE_SOURCES;INCLUDE_DIRS;DEFINES")
-    if(NOT arg_SOURCES)
-        message(FATAL_ERROR "sonar_add_shaders(${target}): give SOURCES")
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "LIBRARY" "SOURCES;STORAGE_SOURCES;RAY_SOURCES;INCLUDE_DIRS;DEFINES")
+    if(NOT arg_SOURCES AND NOT arg_RAY_SOURCES)
+        message(FATAL_ERROR "sonar_add_shaders(${target}): give SOURCES or RAY_SOURCES")
     endif()
     set(library "${arg_LIBRARY}")
     if(NOT library)
@@ -338,6 +341,44 @@ function(sonar_add_shaders target)
             COMMAND "${SONAR_SHADER_CROSS}" ${cross_args} --cpp "${base}.cpp"
             DEPENDS ${cross_depends} "${SONAR_SHADER_CROSS}" sonar_shader_cross
             COMMENT "Converting shader ${name}"
+            VERBATIM)
+        list(APPEND sources "${base}.cpp")
+    endforeach()
+
+    foreach(source IN LISTS arg_RAY_SOURCES)
+        cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
+        get_filename_component(file_name "${source}" NAME)
+        if(NOT file_name MATCHES "^(.+)\\.(frag|comp)\\.glsl$")
+            message(FATAL_ERROR "sonar_add_shaders(${target}): ${file_name} is not named <name>.frag.glsl or "
+                                "<name>.comp.glsl")
+        endif()
+        set(name "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+        if(CMAKE_MATCH_2 STREQUAL "frag")
+            set(stage fragment)
+        else()
+            set(stage compute)
+        endif()
+        if(name IN_LIST names)
+            message(FATAL_ERROR "sonar_add_shaders(${target}): two shaders are named ${name}")
+        endif()
+        string(MAKE_C_IDENTIFIER "${library}_${name}" symbol)
+        list(APPEND names "${name}")
+        list(APPEND symbols "${symbol}")
+
+        set(base "${out_dir}/${name}")
+        add_custom_command(OUTPUT "${base}.spv"
+            COMMAND "${SONAR_GLSLANG}" --quiet -V --target-env vulkan1.2 -S ${CMAKE_MATCH_2} ${include_args}
+                    ${define_args} --depfile "${base}.spv.d" -o "${base}.spv" "${source}"
+            DEPENDS "${source}" ${SONAR_GLSLANG_DEPENDS}
+            DEPFILE "${base}.spv.d"
+            COMMENT "Compiling ray query shader ${name} to SPIR-V"
+            VERBATIM)
+        list(APPEND manifest "spirv-vulkan1.2|${stage}|${base}.spv")
+        add_custom_command(OUTPUT "${base}.cpp"
+            COMMAND "${SONAR_SHADER_CROSS}" --stage ${stage} --name "${name}" --symbol ${symbol} --spirv "${base}.spv"
+                    --rays --cpp "${base}.cpp"
+            DEPENDS "${base}.spv" "${SONAR_SHADER_CROSS}" sonar_shader_cross
+            COMMENT "Converting ray query shader ${name}"
             VERBATIM)
         list(APPEND sources "${base}.cpp")
     endforeach()

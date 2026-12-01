@@ -123,7 +123,8 @@ Third-party code in `third_party/` and in the downloaded dependencies keeps its 
 - basis_universal's transcoder: Apache 2.0.
 - Figtree and JetBrains Mono: SIL Open Font License 1.1.
 - Lucide's icons: ISC.
-- SDL3: zlib.
+- SDL3: zlib. With `SONAR_SDL3_RAYS` the build patches it with sonarlib's ray queries (`third_party/sdl3/patches`),
+  altered source marked as such in each file it adds or changes.
 - RmlUi: MIT.
 - FreeType: the FreeType License.
 - glslang, SPIRV-Cross, SPIRV-Headers and SPIRV-Tools: the build only.

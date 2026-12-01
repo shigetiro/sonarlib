@@ -388,6 +388,11 @@ sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* n
     return normal ? r->xform_set_normal(frame, xform, *normal) : SL_ERROR_INVALID_ARGUMENT;
 }
 
+sl_result sl_xform_set_phase(sl_frame* frame, sl_xform xform, float phase, float period) {
+    Use r;
+    return r ? r->xform_set_phase(frame, xform, phase, period) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
     Use r;
     if (!r)

@@ -342,6 +342,11 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u32(f.draws[d].desc.morph_weight_count);
         w.floats(f.draws[d].desc.morph_weights, f.draws[d].desc.morph_weight_count);
     }
+    // Only a frame that sets a motion phase has this, so the hash of a frame without one does not depend on them.
+    for (uint32_t i = 0; f.phase_count && i < f.xform_count; ++i) {
+        w.floats(&f.phases[i].at, 1);
+        w.floats(&f.phases[i].period, 1);
+    }
     w.flush();
     return sl_hash_digest(&state);
 }

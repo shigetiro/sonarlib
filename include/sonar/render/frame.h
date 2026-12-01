@@ -392,6 +392,21 @@ SL_API sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34*
     normal counts as a problem. Game thread. */
 SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal);
 
+/** Sets where a transform of this frame is in a looping motion: the motion's frame, `phase`, in a loop of `period`
+    frames, as the game posed it, taken modulo the period. A transform whose phase wrapped since the previous frame,
+    its place in the loop moved back or forward by over half the period, with the same period in both, is judged at
+    the wrap: when its step from the previous frame restarts against its step the pair before (any of its
+    translation, its turn and its scale: against the way that step went and over 1.5 times as long, above float
+    rounding), the loop went back to its start, so between the ticks it shows the current frame's pose (a joint's
+    under its blended root) and its normal matrix, as the console showed the start at the tick, instead of blending
+    back across the whole loop; at alpha 0 it shows the previous frame's.
+    A loop that closes, its last pose leading into its first, blends across its wrap as any transform does. Judged
+    only when the previous pair was blended too and the transform blends, not with SL_XFORM_LERP. No snap is counted.
+    Once per transform per frame. SL_ERROR_INVALID_ARGUMENT for a frame not being recorded, NULL included, a transform
+    not of this frame, a phase that is not finite, a period that is not finite and above 0, or a second call for the
+    same transform, each counted as a problem; SL_ERROR_NOT_INITIALIZED when the module is stopped. Game thread. */
+SL_API sl_result sl_xform_set_phase(sl_frame* frame, sl_xform xform, float phase, float period);
+
 /** A light for classic materials' lighting channels (sl_combiner_lighting): GX's GXLightObj. It sits at its
     transform's translation and points along its transform's z axis, the axis's length kept, so it blends, snaps and
     cuts as that transform does; draws in a cut view snap their lights' transforms. Its color and coefficients are

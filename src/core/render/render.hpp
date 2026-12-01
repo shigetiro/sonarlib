@@ -83,6 +83,14 @@ struct CameraPair {
     SlerpPair rotation;
 };
 
+// How a matched transform with a motion phase (sl_xform_set_phase) moved from its previous frame, as it was judged:
+// the change of translation, the vector part of the turn (sin of half its angle along its axis) and the change of
+// scale. Kept for the next pair, which tells a loop that restarts from one that closes by it (Renderer::match).
+struct MotionStep {
+    Vec3 translation, rotation, scale;
+    uint8_t valid = 0; // the transform matched, with a phase
+};
+
 // What a preparation computed from its frame's records, kept beside their inputs for the next frame prepared
 // (Renderer::prepare): where that frame's input is the same, bit for bit, the preparation takes the kept output
 // instead of computing it. Each output is a function of its input alone, so the frame prepared is the same. Sized at
@@ -169,6 +177,7 @@ class Renderer {
     sl_view frame_view(Frame* frame, const sl_view_desc& desc);
     sl_xform xform_set(Frame* frame, uint64_t id, const sl_mat34& world, uint32_t flags, sl_xform root = {0});
     sl_result xform_set_normal(Frame* frame, sl_xform xform, const sl_mat34& normal);
+    sl_result xform_set_phase(Frame* frame, sl_xform xform, float phase, float period);
     sl_result draw(Frame* frame, sl_view view, const sl_draw_desc& desc);
     sl_result instance(Frame* frame, sl_view view, const sl_instance_desc& desc);
     sl_mesh frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
@@ -321,6 +330,8 @@ class Renderer {
     uint64_t oldest_in_use(); // the oldest serial in a slot or latched; UINT64_MAX when none
     // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
+    // While matching, for a transform with a motion phase: its step, and whether its loop restarted at this pair.
+    void judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b);
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
     void detect_cuts(const Frame& cur);
     bool cut_detected(uint32_t view) const;
@@ -375,6 +386,15 @@ class Renderer {
     Vector<uint32_t> xform_match_; // per current transform: the previous frame's, or none
     Vector<uint8_t> xform_cause_;
     Vector<uint8_t> xform_relative_; // per current transform: matched as a joint, so it blends relative to its root
+    // Per current transform: its looping motion restarted at this pair (judge_phase), so its presents between the
+    // ticks hold the current pose instead of blending back across the loop.
+    Vector<uint8_t> xform_hold_;
+    // Each phased transform's step at the last two pairs matched, by the index of its current transform in the frame
+    // whose serial is beside it; 0 for none.
+    Vector<MotionStep> steps_[2];
+    uint64_t step_serials_[2] = {0, 0};
+    uint32_t steps_new_ = 0;    // the one this match writes
+    uint32_t steps_old_ = none; // the one with the previous frame's steps; none for none
     Vector<uint32_t> view_match_;
     // Per matched view, its cameras' pair, made at the pair's first present between 0 and 1, so a pair presented only
     // at 0 or 1, as with interpolation off, makes none.

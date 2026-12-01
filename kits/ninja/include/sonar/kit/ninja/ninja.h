@@ -737,6 +737,12 @@ typedef struct sl_ninja_chunk_desc {
         texture summed. NULL with a count of 0: none, as a desc of the size before this field. */
     const sl_ninja_uv_offset* uv_offsets;
     uint32_t uv_offset_count; /**< entries in uv_offsets */
+    /** The looping motion the game posed the nodes by: the frame it posed them at and the loop's length in frames,
+        which each node's transform takes as its phase (sl_xform_set_phase), the view joint's excepted, so a loop
+        that restarts holds its pose between the ticks at its wrap instead of blending back across the whole loop.
+        motion_frames 0: no motion, as a desc of the size before these fields. */
+    float motion_frame;
+    float motion_frames; /**< 0, or finite and above 0; motion_frame finite */
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -972,6 +978,10 @@ typedef struct sl_ninja_ginja_desc {
     /** The game's writes to records' texture parameters. NULL with a count of 0: none. */
     const sl_ninja_texture_write* texture_writes;
     uint32_t texture_write_count; /**< entries in texture_writes */
+    /** The looping motion the game posed the nodes by, as sl_ninja_chunk_desc.motion_frame gives it: each node's
+        transform takes it as its phase. motion_frames 0: no motion, as a desc of the size before these fields. */
+    float motion_frame;
+    float motion_frames; /**< 0, or finite and above 0; motion_frame finite */
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */

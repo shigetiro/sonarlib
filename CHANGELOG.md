@@ -9,6 +9,13 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sl_xform_set_phase`, in `sonar/render/frame.h`: the frame and length of the looping motion that posed a
+  transform. A pair whose phase wrapped and whose step restarts against the step before it holds the current pose
+  between the two ticks instead of blending the loop backward; a loop whose last key leads into its first blends on
+  ([Looping motions](docs/time-and-frames.md#looping-motions)). A frame's hash covers the phases it was given.
+  `motion_frame` and `motion_frames`, appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`: a motion draw
+  gives its joints that phase. A desc of the size before them, or one that gives no length, draws as before.
+
 - `sonar.video.reflections`, a choice of off and planar, off by default, and `sl_render_set_reflections` in
   `sonar/dev/render.h`: with planar reflections the GPU sink draws the frame again, mirrored about the plane of the
   largest reflective draw in view (`SL_DRAW_REFLECTIVE`, which core sets on flat, level water), into a target half the

@@ -195,7 +195,9 @@ run after them.
 frame's matrix unblended.
 
 `sl_xform_set_joint` records a joint that blends relative to its root, so a limb follows a fast turn of the body.
-`sl_xform_set_normal` sets GX's normal matrix for a transform, for lighting.
+`sl_xform_set_normal` sets GX's normal matrix for a transform, for lighting. `sl_xform_set_phase` gives the frame and
+length of the looping motion that posed a transform, so its wrap never blends backward through the loop
+([Looping motions](time-and-frames.md#looping-motions)).
 
 Snaps (`sl_xform_snap`, `sl_owner_snap`, `sl_view_snap` for a camera cut, `sl_frame_snap_all` for a scene load) and
 `sl_owner_forget`, for an object destroyed, are explained in [Identity](time-and-frames.md#identity),

@@ -7555,16 +7555,18 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
                                   : (x.flags & SL_XFORM_LERP) ? kind_lerp
                                   : pairing.relative[i]       ? kind_relative
                                                               : kind_trs;
+            // A motion that restarted holds its current pose between the ticks (Renderer::judge_phase).
+            const bool hold = matched && pairing.hold && pairing.hold[i];
             const bool has_normal = current.normal_count && current.has_normal[i];
-            const uint32_t normal = !has_normal                            ? normal_out
-                                    : !matched || !previous->has_normal[p] ? normal_cur
-                                                                           : normal_lerp;
+            const uint32_t normal = !has_normal                                    ? normal_out
+                                    : !matched || hold || !previous->has_normal[p] ? normal_cur
+                                                                                   : normal_lerp;
             SlerpPair pair{};
             const Trs* a = nullptr;
             const Trs* c = nullptr;
             if (kind == kind_trs || kind == kind_relative) {
-                a = kind == kind_trs ? &previous->trs[p] : &previous->local[p];
                 c = kind == kind_trs ? &current.trs[i] : &current.local[i];
+                a = hold ? c : kind == kind_trs ? &previous->trs[p] : &previous->local[p];
                 pair = slerp_pair(blend_rotation(*a, *c), blend_rotation(*c, *a)); // as blend_trs()
             }
             in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),

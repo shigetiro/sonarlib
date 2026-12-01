@@ -358,6 +358,32 @@ matrix:
   `SL_XFORM_LERP`, or when the root's matrix cannot be inverted, the joint blends in world space.
 - **Nesting.** A root that is itself a joint gives its own root, so a hierarchy is flattened to one level.
 
+### Looping motions
+
+A looping motion, such as a gate's beam or a door's lights, adds a step to its frame each tick and starts again at
+its end. The tick after the wrap holds a pose near the motion's start, the tick before it one near its end, and a
+blend between the two runs the whole loop backward in one tick. The library never sees the motion itself, only the
+poses, so the kit or seam that poses a transform by a motion gives its phase:
+`sl_xform_set_phase(frame, xform, phase, period)`, the frame the pose was taken at and the motion's length in the
+same units.
+
+When the phase of a matched pair moved by more than half the period, back as a loop run forward wraps or forward as
+one run backward does, the pair's step is judged against the step before it, each of its parts alone: the move, the
+turn and the scale. A motion run back by a step, as a door closes, has not wrapped and blends as any transform.
+
+| The step at the wrap | Shows between the two ticks |
+|---|---|
+| A part runs back against the step before it and is more than one and a half times as long | The current pose: the motion restarted, and the console showed its start at that tick |
+| Every part goes on the way the step before it went | The ordinary blend: the loop's last key leads into its first, so the pose flows on |
+
+At alpha 0 the previous pose shows and at alpha 1 the current one, as for every blend, and a held pose counts no
+snap. The step before is the pair's own previous step, so a wrap is judged only after two pairs in a row that each
+blended; the first pair after a cut or a new match blends as before. A transform with `SL_XFORM_LERP`, or without a
+phase, blends as before. Its history restarts at a held pair, as at a snap.
+
+Sampling the motion at the fractional frame between ticks would show the restart a fraction sooner, but needs the
+motion compiled where the present runs; the library holds the pose instead.
+
 ### What a port supplies
 
 | Part | Supplied by | Work per game |

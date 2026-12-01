@@ -718,4 +718,5 @@ sl_window_toggle_fullscreen
 sl_xform_set
 sl_xform_set_joint
 sl_xform_set_normal
+sl_xform_set_phase
 sl_xform_snap

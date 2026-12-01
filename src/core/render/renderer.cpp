@@ -39,7 +39,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            mesh_particles.resize(caps.frame_meshes) &&
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
            light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms) &&
-           labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
+           phases.resize(caps.xforms) && labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -48,7 +48,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
     owner_snap_count = 0;
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
-    morph_weight_count = 0;
+    morph_weight_count = phase_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
@@ -709,6 +709,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})) ||
         !alone_previous_meshes_.resize(caps_.frame_meshes) || !memo_.allocate(caps_))
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
+    if (!xform_hold_.resize(caps_.xforms) || !steps_[0].resize(caps_.xforms) || !steps_[1].resize(caps_.xforms))
+        return SL_ERROR_OUT_OF_MEMORY;
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
     on_gpu_ = desc.sink == SL_RENDER_SINK_GPU;
@@ -1194,6 +1196,7 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
         root_number = frame->xforms[root_number - 1].root;
     frame->xforms[frame->xform_count] = {world, id, flags, root_number};
     frame->has_normal[frame->xform_count] = 0;
+    frame->phases[frame->xform_count] = {0.0f, 0.0f};
     return {frame_handle(*frame, ++frame->xform_count)};
 }
 
@@ -1212,6 +1215,20 @@ sl_result Renderer::xform_set_normal(Frame* frame, sl_xform xform, const sl_mat3
     frame->normals[number - 1] = normal;
     frame->has_normal[number - 1] = 1;
     ++frame->normal_count;
+    return SL_OK;
+}
+
+sl_result Renderer::xform_set_phase(Frame* frame, sl_xform xform, float phase, float period) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint32_t number = frame_number(*frame, xform.id, frame->xform_count);
+    if (number == 0 || !std::isfinite(phase) || !std::isfinite(period) || !(period > 0.0f) ||
+        frame->phases[number - 1].period > 0.0f) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    frame->phases[number - 1] = {phase, period};
+    ++frame->phase_count;
     return SL_OK;
 }
 

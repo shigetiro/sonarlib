@@ -142,7 +142,8 @@ bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
            d.light_count <= SL_COMBINER_MAX_LIGHTS && d.cull <= SL_GX_CULL_ALL &&
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
            (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0 &&
-           valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size());
+           valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
+           valid_motion(d.motion_frame, d.motion_frames);
 }
 
 } // namespace
@@ -466,6 +467,10 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     for (const sl_xform& x : draw->joints)
         if (x.id == 0)
             return SL_ERROR_BUSY;
+    if (const sl_result phased = set_motion_phases(frame, draw->joints.data(), model->joint_count, model->view_joint,
+                                                   d.motion_frame, d.motion_frames);
+        phased != SL_OK)
+        return phased;
 
     // The environment matrices: GPU sections' generators read normals in world space, CPU sections' in eye space.
     const sl_mat34& matrix = d.flags & SL_NINJA_DRAW_ENVIRONMENT ? environment

@@ -317,6 +317,9 @@ struct Pairing {
     bool same_pair = false;
     const WrapShift* shifts = nullptr;
     uint32_t shift_count = 0;
+    // Per current transform: 1 where its looping motion restarted, so between the ticks it holds its current pose
+    // (Renderer::judge_phase); null for none.
+    const uint8_t* hold = nullptr;
 };
 
 class RenderSink {

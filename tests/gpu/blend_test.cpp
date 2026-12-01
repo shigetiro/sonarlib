@@ -296,7 +296,7 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     REQUIRE(v.id != 0);
 
     // The transforms: decomposed, element by element (sheared), unblended, a joint of a joint, a small turn, one
-    // whose sign flips, one snapped in frame 2, one new from frame 2, and a generator's matrices.
+    // whose sign flips, one snapped in frame 2, one new from frame 2, a looping motion's, and a generator's matrices.
     const Vec3 axis = sonar::normalize(Vec3{0.3f, 1.0f, 0.2f});
     const Mat34 decomposed = trs({-0.5f + 0.1f * t, 0.2f, 0.0f}, axis, 0.9f * t, {1.0f + 0.1f * t, 1.0f, 0.8f});
     Mat34 sheared = Mat34::from_translation(Vec3{0.4f, -0.3f * t, 0.1f});
@@ -318,6 +318,17 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     const sl_xform x_growing = sl_xform_set(f, SL_ID(1, 7), &grows, 0);
     REQUIRE(x_decomposed.id && x_sheared.id && x_fixed.id && x_limb.id && x_small.id && x_jumping.id && x_flipped.id &&
             x_growing.id);
+    // A looping motion's beam, 4 frames a frame in a loop of 12, back to its start in frames 3 and 6, where it holds
+    // its pose between the ticks (sl_xform_set_phase): a joint of the decomposed one, with a normal matrix, and one in
+    // world space.
+    const float phase = std::fmod(4.0f * static_cast<float>(k), 12.0f);
+    const Mat34 beam_joint = decomposed * trs({0.0f, 0.05f * phase, 0.1f}, Vec3{0, 0, 1}, 0.05f * phase, {1, 1, 1});
+    const Mat34 beam_world = trs({0.6f, -0.4f + 0.05f * phase, 0.0f}, Vec3{0, 1, 0}, 0.1f * phase, {1, 1, 1});
+    const sl_xform x_beam = sl_xform_set_joint(f, SL_ID(1, 8), &beam_joint, x_decomposed, 0);
+    const sl_xform x_beam_world = sl_xform_set(f, SL_ID(1, 9), &beam_world, 0);
+    REQUIRE(x_beam.id && x_beam_world.id);
+    REQUIRE_EQ(sl_xform_set_phase(f, x_beam, phase, 12.0f), SL_OK);
+    REQUIRE_EQ(sl_xform_set_phase(f, x_beam_world, phase, 12.0f), SL_OK);
     sl_xform x_new{};
     if (k >= 2) {
         x_new = sl_xform_set(f, SL_ID(1, 5), &newcomer, 0);
@@ -328,6 +339,7 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     REQUIRE_EQ(sl_xform_set_normal(f, x_decomposed, &normal), SL_OK);
     if (k >= 1)
         REQUIRE_EQ(sl_xform_set_normal(f, x_limb, &normal), SL_OK);
+    REQUIRE_EQ(sl_xform_set_normal(f, x_beam, &normal), SL_OK);
     // Generator 0's scroll wraps from frame 1 to 2, 0.85 to 0.2 in s, and blends the short way.
     Mat34 texture_matrix = Mat34::from_scale(Vec3{0.5f, -0.5f, 1.0f});
     texture_matrix.m[0][3] = std::fmod(0.5f + 0.35f * t, 1.0f);
@@ -390,7 +402,8 @@ void record(const Assets& a, const Run& run, uint32_t k) {
         REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
     };
     // Plain draws by each transform, and none; a draw's color that blends, one that does not, and depth offsets.
-    for (const sl_xform& x : {x_decomposed, x_sheared, x_fixed, x_limb, x_small, x_jumping, x_flipped, x_growing})
+    for (const sl_xform& x :
+         {x_decomposed, x_sheared, x_fixed, x_limb, x_small, x_jumping, x_flipped, x_growing, x_beam, x_beam_world})
         draw(a.rigid, a.opaque, &x, 1);
     draw(a.small, a.opaque, nullptr, 0);
     draw(a.rigid, a.alpha, &x_decomposed, 1, {1.0f, 0.5f * t, 0.2f, 0.5f});
@@ -401,6 +414,7 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     const sl_xform joints[3] = {x_decomposed, x_limb, x_sheared};
     draw(a.rigid, a.lit, &x_decomposed, 1);
     draw(a.rigid, a.lit, &x_limb, 1);
+    draw(a.rigid, a.lit, &x_beam, 1);
     draw(a.skinned, a.lit, joints, 3);
     draw(a.rigid, a.generated, &x_small, 1);
     draw(a.skinned, a.generated, joints, 3);

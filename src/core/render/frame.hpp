@@ -69,6 +69,12 @@ struct XformRecord {
     uint32_t root; // a joint's root transform, as its handle; 0: blends in world space
 };
 
+// A transform's place in a looping motion (sl_xform_set_phase): the motion's frame and its loop's length in frames.
+struct XformPhase {
+    float at;
+    float period; // 0: none
+};
+
 // An id and the transform that has it, for matching by merge-join.
 struct IdIndex {
     uint64_t id;
@@ -170,6 +176,7 @@ struct sl_frame {
     uint32_t instance_count = 0;     // sl_frame_instance calls recorded
     uint32_t instance_draws = 0;     // draws they recorded
     uint32_t normal_count = 0;       // transforms given a normal matrix (sl_xform_set_normal)
+    uint32_t phase_count = 0;        // transforms given a motion phase (sl_xform_set_phase)
     uint32_t morph_weight_count = 0; // of morph_weights
     bool snap_all = false;
     sonar::Vector<sl_view_desc> views;
@@ -178,6 +185,8 @@ struct sl_frame {
     // Per transform: its normal matrix, valid where has_normal is 1, which recording it sets to 0.
     sonar::Vector<sl_mat34> normals;
     sonar::Vector<uint8_t> has_normal;
+    // Per transform: its place in a looping motion, a period of 0 for none, which recording it sets.
+    sonar::Vector<sonar::render::XformPhase> phases;
     // desc.xforms points into refs, desc.texture_xforms into refs just after them, desc.textures into texture_refs,
     // desc.lights into light_refs, desc.combiner_params into combiner_params at the draw's own index, and
     // desc.morph_weights into morph_weights, an instance's draws sharing its weights.

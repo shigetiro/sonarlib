@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <limits>
 #include <vector>
 
 using namespace sonar::ninja;
@@ -1637,6 +1638,9 @@ TEST_CASE("kit ninja: the Ginja draw refuses bad arguments, a chunk model and a 
         [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_of_flag_4, d.texture_write_count = 1; },
         [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_past_index, d.texture_write_count = 1; },
         [](sl_ninja_ginja_desc& d) { d.texture_writes = &write_without_index, d.texture_write_count = 1; },
+        [](sl_ninja_ginja_desc& d) { d.motion_frames = -1.0f; },
+        [](sl_ninja_ginja_desc& d) { d.motion_frames = std::numeric_limits<float>::infinity(); },
+        [](sl_ninja_ginja_desc& d) { d.motion_frame = std::numeric_limits<float>::quiet_NaN(); },
     };
     for (const Change change : changes) {
         sl_ninja_ginja_desc d = good;

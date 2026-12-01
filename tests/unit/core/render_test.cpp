@@ -3107,6 +3107,169 @@ TEST_CASE("a joint blends relative to its root, so a fast turn swings it with th
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 }
 
+TEST_CASE("a looping motion's wrap holds the pose it restarts to, and a loop that closes blends on") {
+    CHECK_EQ(sl_xform_set_phase(nullptr, sl_xform{1}, 0.0f, 31.0f), SL_ERROR_NOT_INITIALIZED);
+    // A frame's hash covers its phases, and only when it has some.
+    const auto hashed = [](float phase, float period) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 at = place(1, 2, 3);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0);
+        if (period > 0.0f)
+            CHECK_EQ(sl_xform_set_phase(f, x, phase, period), SL_OK);
+        const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    const uint64_t without = hashed(0.0f, 0.0f);
+    CHECK(hashed(4.0f, 31.0f) != without);
+    CHECK(hashed(4.0f, 31.0f) != hashed(8.0f, 31.0f));
+    CHECK(hashed(4.0f, 31.0f) != hashed(4.0f, 30.0f));
+
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+
+    // A gate's motion of 31 frames, posed 4 frames a tick, back to 0 past 30 (a Forest warp's run_task): a root that
+    // moves along x; a beam joint that rises along the motion and starts again at the bottom, with its phase; a ring
+    // joint that turns a whole turn a loop, so the loop closes, with its phase; the beam again as a transform in world
+    // space, with a normal matrix and its phase counted on past the loop's end, as a game may count it; and the beam
+    // joint without a phase.
+    constexpr float period = 31.0f;
+    const auto beam = [](float frame) { return -10.0f + 0.258f * frame; };
+    const auto ring = [](float frame) { return 2.0f * pi * frame / 31.0f; };
+    Mat34 recorded[5];
+    sl_mat34 normal;
+    auto frame = [&](uint32_t tick, float at) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        recorded[0] = place(0.1f * static_cast<float>(tick), 0, 0);
+        recorded[1] = recorded[0] * place(0, beam(at), 0);
+        recorded[2] = recorded[0] * place(0, 0, 0, ring(at));
+        recorded[3] = place(5, beam(at), 0);
+        recorded[4] = recorded[1];
+        normal = place(0, 0, 0, 0.01f * at);
+        sl_xform x[5];
+        x[0] = sl_xform_set(f, SL_ID(1, 0), &recorded[0], 0);
+        x[1] = sl_xform_set_joint(f, SL_ID(1, 1), &recorded[1], x[0], 0);
+        x[2] = sl_xform_set_joint(f, SL_ID(1, 2), &recorded[2], x[0], 0);
+        x[3] = sl_xform_set(f, SL_ID(1, 3), &recorded[3], 0);
+        x[4] = sl_xform_set_joint(f, SL_ID(1, 4), &recorded[4], x[0], 0);
+        for (uint32_t i = 0; i < 3; ++i)
+            CHECK_EQ(sl_xform_set_phase(f, x[i], at, period), SL_OK);
+        CHECK_EQ(sl_xform_set_phase(f, x[3], at + (tick >= 4 ? period : 0.0f), period), SL_OK);
+        CHECK_EQ(sl_xform_set_normal(f, x[3], &normal), SL_OK);
+        const sl_draw_desc d = draw_desc(mesh, material, x, 5);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    const auto near = [](const sl_mat34& a, const sl_mat34& b) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 4; ++j)
+                if (std::fabs(a.m[i][j] - b.m[i][j]) > 1e-4f)
+                    return false;
+        return true;
+    };
+    sl_resolved_frame r;
+
+    // Ticks at frames 16, 20, 24 and 28, each pair presented: between the ticks the beam lies on its motion forward.
+    const float frames[] = {16, 20, 24, 28};
+    for (uint32_t tick = 0; tick < 4; ++tick) {
+        frame(tick, frames[tick]);
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    }
+    CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
+    CHECK(near(r.xforms[1], place(0.25f, beam(26), 0)));
+    CHECK(near(r.xforms[3], place(5, beam(26), 0)));
+    const Mat34 last[5] = {recorded[0], recorded[1], recorded[2], recorded[3], recorded[4]};
+
+    // The wrap, 28 to 0, the beam back at the bottom: between the ticks the beam and the transform in world space show
+    // the bottom the console showed at the tick, the beam under its moving root, never a pose between the top and the
+    // bottom; the ring turns on forward across the wrap, to its whole turn; the beam without a phase blends back as
+    // before. Nothing snaps.
+    frame(4, 0);
+    for (const float t : {0.25f, 0.5f, 0.75f}) {
+        REQUIRE_EQ(sl_render_present_resolved(t, &r), SL_OK);
+        CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 5u);
+        const float root = 0.3f + 0.1f * t;
+        CHECK(near(r.xforms[0], place(root, 0, 0)));
+        CHECK(near(r.xforms[1], place(root, beam(0), 0)));
+        CHECK(near(r.xforms[2], place(root, 0, 0, ring(28.0f + 3.0f * t))));
+        CHECK(near(r.xforms[3], recorded[3]));
+        CHECK(near(r.xforms[4], place(root, beam(28) + (beam(0) - beam(28)) * t, 0)));
+        REQUIRE(r.normal_xforms);
+        CHECK(same(r.normal_xforms[3], normal));
+    }
+    // The ends are the recorded matrices, bit for bit.
+    REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK(same(r.xforms[i], recorded[i]));
+    REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
+    for (uint32_t i = 0; i < 5; ++i)
+        CHECK(same(r.xforms[i], last[i]));
+
+    // The next pair, 0 to 4, does not wrap: the beam rises along its motion again.
+    frame(5, 4);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK(near(r.xforms[1], place(0.45f, beam(2), 0)));
+    CHECK(near(r.xforms[3], place(5, beam(2), 0)));
+
+    // A door's motion, open and at rest at its last frame, then closing by 1.8 frames a tick (TObjDoor's run_task):
+    // its phase runs back by a step, not over half the loop, so it has not wrapped and blends as any transform.
+    const auto door = [&](float at) {
+        sl_frame* df = sl_frame_begin();
+        REQUIRE(df);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(df, &vd);
+        const Mat34 m = place(0, 0, 0.5f * at);
+        const sl_xform x = sl_xform_set(df, SL_ID(1, 5), &m, 0);
+        CHECK_EQ(sl_xform_set_phase(df, x, at, period), SL_OK);
+        const sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+        CHECK_EQ(sl_frame_draw(df, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(df), SL_OK);
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    };
+    door(30.0f);
+    door(30.0f);
+    door(28.2f);
+    CHECK(near(r.xforms[0], place(0, 0, 0.5f * 29.1f)));
+    door(26.4f);
+    CHECK(near(r.xforms[0], place(0, 0, 0.5f * 27.3f)));
+
+    // A phase is set once per transform, finite, in a loop of a finite length above 0, of a transform of the frame
+    // being recorded; each refusal counts as a problem.
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const Mat34 m = place(1, 2, 3);
+    const sl_xform x = sl_xform_set(f, 0, &m, 0);
+    const uint64_t problems = stats().problems;
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(sl_xform_set_phase(nullptr, x, 0.0f, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, sl_xform{0}, 0.0f, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, sl_xform{x.id + 1}, 0.0f, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, nan, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, inf, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, 0.0f, 0.0f), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, 0.0f, -1.0f), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, 0.0f, inf), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_xform_set_phase(f, x, 0.0f, nan), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, problems + 9);
+    CHECK_EQ(sl_xform_set_phase(f, x, -2.5f, period), SL_OK);
+    CHECK_EQ(sl_xform_set_phase(f, x, 3.0f, period), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, problems + 10);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+}
+
 TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

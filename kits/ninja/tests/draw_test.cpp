@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 using namespace sonar::ninja;
@@ -1092,6 +1093,9 @@ TEST_CASE("kit ninja: the draw refuses bad arguments and a model with no core mo
         [](sl_ninja_chunk_desc& d) { d.uv_offset_count = 1; },
         [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_node_1, d.uv_offset_count = 1; },
         [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_flag_4, d.uv_offset_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.motion_frames = -1.0f; },
+        [](sl_ninja_chunk_desc& d) { d.motion_frames = std::numeric_limits<float>::infinity(); },
+        [](sl_ninja_chunk_desc& d) { d.motion_frame = std::numeric_limits<float>::quiet_NaN(); },
     };
     for (const Change change : changes) {
         sl_ninja_chunk_desc d = good;
@@ -1274,4 +1278,29 @@ TEST_CASE("kit ninja: a draw's class and flags reach each of its draws, and a de
     REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
     REQUIRE_EQ(r.draw_count, 1u);
     CHECK_EQ(r.draws[0].desc.cls, SL_DRAW_CLASS_UNKNOWN);
+}
+
+TEST_CASE("kit ninja: a motion draw gives its nodes the motion's phase, and a desc of the size before gives none") {
+    Library lib;
+    Draw draw;
+    Built b;
+    const uint32_t square = square_model(b.image, 0x01);
+    Compiled c(b.src(), square, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    const auto hash = [&](float frame, float frames, uint32_t size) {
+        sl_ninja_chunk_desc d = chunk_desc(c.model, matrices);
+        d.motion_frame = frame;
+        d.motion_frames = frames;
+        if (size != 0)
+            d.struct_size = size;
+        Frame f(draw.get(), c.model, d);
+        CHECK_EQ(f.result, SL_OK);
+        return sl_render_frame_hash();
+    };
+    const uint64_t unphased = hash(0.0f, 0.0f, 0);
+    CHECK(hash(4.0f, 31.0f, 0) != unphased);
+    CHECK(hash(8.0f, 31.0f, 0) != hash(4.0f, 31.0f, 0));
+    CHECK_EQ(hash(4.0f, 0.0f, 0), unphased);
+    CHECK_EQ(hash(4.0f, 31.0f, offsetof(sl_ninja_chunk_desc, motion_frame)), unphased);
 }

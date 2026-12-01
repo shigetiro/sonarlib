@@ -76,6 +76,40 @@ float whole_repeats(float change, uint8_t wrap) {
 
 float largest_scale(const Vec3& s) { return std::max({std::fabs(s.x), std::fabs(s.y), std::fabs(s.z)}); }
 
+// How a transform moved from a to b (MotionStep). One scaled to nothing turns with the other (blend_rotation).
+MotionStep motion_step(const Trs& a, const Trs& b) {
+    MotionStep step;
+    step.translation = b.translation - a.translation;
+    Quat turn = blend_rotation(b, a) * conjugate(blend_rotation(a, b));
+    if (turn.w < 0.0f)
+        turn = -turn;
+    step.rotation = turn.xyz();
+    step.scale = b.scale - a.scale;
+    step.valid = 1;
+    return step;
+}
+
+// A part of a motion's step restarts against the step before it when it is longer than the floor, does not go the way
+// the step before went, and is over 1.5 times as long: the pose went back to the loop's start. A loop that closes,
+// its last pose leading into its first, keeps going its way, or turns at a step no longer than the one before.
+bool restarts(const Vec3& was, const Vec3& is, float floor) {
+    const float is_sq = length_sq(is);
+    return is_sq > floor * floor && dot(is, was) <= 0.0f && is_sq > 2.25f * length_sq(was);
+}
+
+// Where a motion's frame is in its loop, from 0 to the period: a game may count its frame on past the loop's end.
+float loop_place(float at, float period) {
+    const float place = std::fmod(at, period);
+    return place < 0.0f ? place + period : place;
+}
+
+// A motion's frame wrapped from was to is when its place in the loop moved by over half the loop: back, as a loop
+// played forward wraps, or forward, as one played backward does. A motion that runs back by a step, as a door closes,
+// has not wrapped.
+bool wrapped(float was, float is, float period) {
+    return std::fabs(loop_place(is, period) - loop_place(was, period)) > 0.5f * period;
+}
+
 // What blending two cameras depends on alone: the eyes (the views' inverses) decomposed, so an orbiting camera's
 // eye moves along the blend rather than its view translation.
 void pair_cameras(const sl_camera& a, const sl_camera& b, CameraPair& out) {
@@ -258,6 +292,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
         xform_relative_[i] = 0;
+        xform_hold_[i] = 0;
     }
     // A history gap, such as a load that drew nothing for a while, matches nothing. Frames recorded without a
     // running runtime have no time and never gap.
@@ -269,6 +304,17 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 xform_cause_[i] = SL_SNAP_GAP;
         prev = nullptr;
     }
+    // The steps this pair judges go beside the ones the previous frame's pair judged, when it was matched.
+    steps_old_ = none;
+    for (uint32_t k = 0; k < 2; ++k)
+        if (prev && step_serials_[k] == prev->serial)
+            steps_old_ = k;
+    steps_new_ = steps_old_ == 0 ? 1 : 0;
+    step_serials_[steps_new_] = cur.serial;
+    for (uint32_t i = 0; cur.phase_count && i < cur.xform_count; ++i)
+        steps_[steps_new_][i].valid = 0;
+    if (!cur.phase_count)
+        step_serials_[steps_new_] = 0;
     if (prev) {
         // Merge-join of the two sorted id lists. An id repeated in the current frame already snaps (its cause);
         // one repeated in the previous frame matches nothing for certain, so it snaps too.
@@ -303,6 +349,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             } else {
                 xform_match_[c.index] = p;
                 xform_relative_[c.index] = relative ? 1 : 0;
+                if (cur.phase_count && cur.phases[c.index].period > 0.0f && !(xb.flags & SL_XFORM_LERP))
+                    judge_phase(*prev, cur, c.index, p, a, b);
                 // A texture matrix whose translation moved half a repeat or more may have wrapped.
                 if ((xb.flags & SL_XFORM_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
                                                    std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
@@ -441,6 +489,29 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 out_draws_[d].desc.combiner_params = &out_params_[d];
         }
     }
+}
+
+// A transform with a motion phase that wrapped holds the current pose between the ticks when its step restarts
+// against its step at the pair before (restarts): the console showed the loop's start at the tick, so blending to it
+// would play the whole loop backward within one tick. A loop that closes blends forward across its wrap, as any pair.
+// Judged only where the pair before was matched too, with a phase of the same period.
+void Renderer::judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b) {
+    const MotionStep step = motion_step(a, b);
+    steps_[steps_new_][i] = step;
+    const XformPhase& was = prev.phases[p];
+    const XformPhase& is = cur.phases[i];
+    if (steps_old_ == none || was.period != is.period || !wrapped(was.at, is.at, is.period))
+        return;
+    const MotionStep& before = steps_[steps_old_][p];
+    if (!before.valid)
+        return;
+    // Floors in the transform's units, below which a step is not a move: float rounding at its size.
+    const float reach = 1.0f + std::max(largest_scale(a.translation), largest_scale(b.translation));
+    const float size = 1.0f + std::max(largest_scale(a.scale), largest_scale(b.scale));
+    const bool restart = restarts(before.translation, step.translation, 1e-5f * reach) ||
+                         restarts(before.rotation, step.rotation, 1e-5f) ||
+                         restarts(before.scale, step.scale, 1e-5f * size);
+    xform_hold_[i] = restart ? 1 : 0;
 }
 
 void Renderer::detect_cuts(const Frame& cur) {
@@ -605,8 +676,9 @@ bool Renderer::track_motion(const Frame& cur, bool cpu) {
             const IdIndex& c = cur.sorted[k];
             while (j < shown_xform_count_ && shown_xforms_[j].id < c.id)
                 ++j;
+            // A transform that holds its pose (judge_phase) jumped at the pair, as one that snaps.
             if (j == shown_xform_count_ || shown_xforms_[j].id != c.id || repeated(k) ||
-                !(same_pair || xform_match_[c.index] != none))
+                !(same_pair || (xform_match_[c.index] != none && !xform_hold_[c.index])))
                 continue;
             if (!same_pair)
                 xform_cross_[c.index] = shown_xforms_[j].index;
@@ -751,10 +823,12 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
                 out_xforms_[i] = wrap_shift_count_ ? lerp_elements(shifted(prev->xforms[p].world, i), b.world, t)
                                                    : lerp_elements(prev->xforms[p].world, b.world, t);
             } else if (xform_relative_[i]) {
-                // The root is earlier, so its presented matrix is already out, blended or snapped.
-                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend_trs(prev->local[p], cur.local[i], t);
+                // The root is earlier, so its presented matrix is already out, blended or snapped. A motion that
+                // restarted holds its current pose (judge_phase), under its root as it blends.
+                const Trs& before = xform_hold_[i] ? cur.local[i] : prev->local[p];
+                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend_trs(before, cur.local[i], t);
             } else {
-                out_xforms_[i] = blend_trs(prev->trs[p], cur.trs[i], t);
+                out_xforms_[i] = blend_trs(xform_hold_[i] ? cur.trs[i] : prev->trs[p], cur.trs[i], t);
             }
         }
         // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it
@@ -763,7 +837,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             const uint32_t p = xform_match_[i];
             if (!cur.has_normal[i])
                 out_normals_[i] = out_xforms_[i];
-            else if (p == none || t >= 1.0f || !prev->has_normal[p])
+            else if (p == none || t >= 1.0f || !prev->has_normal[p] || xform_hold_[i])
                 out_normals_[i] = cur.normals[i];
             else
                 out_normals_[i] = lerp_elements(prev->normals[p], cur.normals[i], t);
@@ -840,7 +914,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
     if (sink_->blends()) {
         const Pairing pairing{xform_match_.data(), xform_relative_.data(), xform_cross_.data(), xform_same_.data(),
-                              same_pair,           wrap_shifts_.data(),    wrap_shift_count_};
+                              same_pair,           wrap_shifts_.data(),    wrap_shift_count_,   xform_hold_.data()};
         sink_->present(r, cur, prev, &pairing);
     } else {
         sink_->present(r, cur, prev, nullptr);

@@ -11,6 +11,7 @@
 #include <sonar/fmt/gx/material.h>
 #include <sonar/kit/ninja/ninja.h>
 
+#include <cmath>
 #include <cstdint>
 
 namespace sonar::ninja {
@@ -98,6 +99,24 @@ inline bool valid_uv_offsets(const sl_ninja_uv_offset* offsets, uint32_t count, 
         if (offsets[i].node >= nodes || (offsets[i].flags & ~known_uv_flags) != 0)
             return false;
     return true;
+}
+
+// A desc's motion: a finite frame, and a loop of 0 frames for none or finite and above 0.
+inline bool valid_motion(float frame, float frames) {
+    return std::isfinite(frame) && std::isfinite(frames) && frames >= 0.0f;
+}
+
+// Gives each of a draw's node transforms the desc's motion phase, where it has a motion; the view joint, none.
+inline sl_result set_motion_phases(sl_frame* frame, const sl_xform* joints, uint32_t count, uint32_t view_joint,
+                                   float motion_frame, float motion_frames) {
+    for (uint32_t i = 0; motion_frames > 0.0f && i < count; ++i) {
+        if (i == view_joint)
+            continue;
+        const sl_result r = sl_xform_set_phase(frame, joints[i], motion_frame, motion_frames);
+        if (r != SL_OK)
+            return r;
+    }
+    return SL_OK;
 }
 
 // The node a write to node's model is kept under, as the compiles keep it: the first drawn node with that model, none

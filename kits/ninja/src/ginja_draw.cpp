@@ -345,7 +345,8 @@ bool valid_ginja(const sl_ninja_model& model, const sl_ninja_ginja_desc& d) {
            (d.lists & ~known_lists) == 0 && (d.flags & ~known_flags) == 0 &&
            (d.ginja_flags & ~known_ginja_flags) == 0 && valid_start(d.start) &&
            valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
-           valid_writes(d.texture_writes, d.texture_write_count, model.nodes.size());
+           valid_writes(d.texture_writes, d.texture_write_count, model.nodes.size()) &&
+           valid_motion(d.motion_frame, d.motion_frames);
 }
 
 // GX's normal matrix for an eye-space matrix m, as a motion walk loads it, in world space: the view's inverse
@@ -755,6 +756,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         draw->environments[i] = sl_xform{};
         draw->node_marks[i] = 0;
     }
+    if (const sl_result phased =
+            set_motion_phases(frame, draw->joints.data(), nodes, none, d.motion_frame, d.motion_frames);
+        phased != SL_OK)
+        return phased;
 
     // What the game's writes of texture coordinates move: each array's sum of the steps of the models that list it.
     const bool moves = d.uv_offset_count != 0 && g.uv_arrays != 0;

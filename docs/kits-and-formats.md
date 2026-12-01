@@ -512,6 +512,14 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   Not drawn as the console draws it: a chunk write that lands on another chunk than a strip of those two types (the
   console corrupts its words), and a Ginja write of fewer entries than the array has (the draw moves the whole
   array).
+- **A looping motion's wrap.** A desc's `motion_frame` and `motion_frames` are the frame a motion draw poses the
+  tree at and the motion's length in frames (its `nbFrame`), which the seam knows from the game's call. The draw
+  gives each joint, the view joint excepted, that phase (`sl_xform_set_phase`), so core never blends a wrap's two end
+  poses backward through the loop: a joint whose step restarts at the wrap holds the pose the motion restarts to
+  between those two ticks, and a loop whose last key leads into its first blends on
+  ([Looping motions](time-and-frames.md#looping-motions)). A draw that poses by two motions at once gives none. Zero
+  frames, and a desc of the size before the fields, give none; a frame that is not finite, or a negative length, is
+  refused. The fields were appended to `sl_ninja_chunk_desc` and `sl_ninja_ginja_desc`.
 - **The Ginja compile.** `sl_ninja_compile_ginja` reads a tree's Ginja models, or one with `SL_NINJA_COMPILE_MODEL`:
   each a list of vertex arrays and two lists of draw records, a record being a display list and the parameters Ginja
   applies before it. It follows each draw the console runs (both lists, the secondary alone, the shadow pass) once,

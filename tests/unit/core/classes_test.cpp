@@ -1399,15 +1399,17 @@ TEST_CASE("what gives light") {
         const sl_texture_binding white[1] = {binding(t_white)}, lamp[1] = {binding(t_lamp)},
                                  glow[1] = {binding(t_glow)}, red[1] = {binding(t_red)}, bad[1] = {binding(t_bad)},
                                  hud[1] = {binding(t_hud)}, clear[1] = {binding(t_clear)};
-        // A rule's light with no transform, of the bad tokens: its texture's mean, the reach by its box.
+        // A rule's light with no transform, of the bad tokens: its texture's glow, the reach by its box.
         r.draw_at(d_bad, w, textured(draw_of(cube, opaque), bad));
         // The kit's flag.
         const sl_xform kit_xf[1] = {r.place(xid(80), 1.0f)};
         sl_draw_desc kit = textured(draw_of(cube, opaque, kit_xf, 1), white);
         kit.flags = SL_DRAW_GIVES_LIGHT;
         r.draw_at(d_kit, w, kit);
-        // The model's additive effects, by SL_BLEND_ADD and by a custom blend that adds its color, each scaled by its
-        // alpha: the lamp's mean alpha is 170.
+        // The model's additive effects, by SL_BLEND_ADD and by a custom blend that adds its color. A light reads its
+        // texture's glow at full alpha: the lamp's texels add (200, 100, 0) and a third of (0, 100, 200), which by
+        // their luminance give (160, 87, 13), where their mean (150, 100, 50) by their mean alpha 170 gave (100, 67,
+        // 33).
         const sl_xform add_xf[1] = {r.place(xid(81), 2.0f)};
         sl_draw_desc glowing = textured(draw_of(cube, add, add_xf, 1), glow);
         glowing.cls = SL_DRAW_CLASS_EFFECT;
@@ -1452,9 +1454,9 @@ TEST_CASE("what gives light") {
         CHECK_EQ(uint32_t{r.f->classes[d_hud].cls}, uint32_t{SL_DRAW_CLASS_HUD});
         // Nearest first: the camera stands at 0.
         const WantLight want[] = {
-            {d_bad, {0.5f, 0.5f, 0.5f}, 4.0f, {150, 100, 50}},   {d_kit, {1.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
-            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {100, 67, 33}},    {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
-            {d_lamp, {5.0f, 1.0f, 1.0f}, 8.0f, {150, 100, 50}},  {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
+            {d_bad, {0.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},    {d_kit, {1.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},    {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
+            {d_lamp, {5.0f, 1.0f, 1.0f}, 8.0f, {160, 87, 13}},   {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
             {d_bare, {9.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
         };
         CHECK_LIGHTS(r.f, want);
@@ -1523,7 +1525,8 @@ sl_material glow_material(uint8_t fog) {
 TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     // Of effects, a frame mesh's and particles' too, each light colored by its vertex colors' mean as well; a particle
     // set's reach by its largest quad where that is larger than its box. Of the world, a static additive draw its
-    // material fogs, marked baked; an unfogged one gives none.
+    // material fogs, marked baked; an unfogged one gives none. A range of glows apart from each other, a map's lamps'
+    // halos of one material, gives a light at each.
     Scene scene("classes_glows");
     classes_want(classes_want_goldens | classes_want_lights, true);
     struct Vertex {
@@ -1550,11 +1553,28 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     colored.attribute_count = 2;
     colored.vertices = vertices;
     const sl_mesh retained = make_mesh(colored);
+    // Two unit quads upright, 10 apart, orange.
+    Vertex halo_vertices[8] = {};
+    for (uint32_t v = 0; v < 8; ++v) {
+        const uint32_t corner = v & 3;
+        halo_vertices[v].position[0] = (v >= 4 ? 10.0f : 0.0f) + (corner == 1 || corner == 2 ? 1.0f : 0.0f);
+        halo_vertices[v].position[1] = corner >= 2 ? 1.0f : 0.0f;
+        halo_vertices[v].color[0] = 200;
+        halo_vertices[v].color[1] = 100;
+        halo_vertices[v].color[3] = 255;
+    }
+    const uint16_t halo_indices[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    sl_mesh_desc halos_desc = colored;
+    halos_desc.vertices = halo_vertices;
+    halos_desc.vertex_count = 8;
+    halos_desc.indices = halo_indices;
+    halos_desc.index_count = 12;
+    const sl_mesh halos = make_mesh(halos_desc);
     const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
     const sl_material fogged = glow_material(SL_FOG_EXP);
     const sl_material unfogged = glow_material(SL_FOG_NONE);
 
-    enum : uint32_t { d_frame, d_sparks, d_glow, d_beam, d_count };
+    enum : uint32_t { d_frame, d_sparks, d_glow, d_beam, d_halos, d_object, d_count };
     Recorder r;
     const sl_view w = r.view(world_view(0.0f));
     const sl_mesh own = sl_frame_mesh(r.f, xid(110), &colored);
@@ -1574,6 +1594,14 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     r.draw_at(d_glow, w, draw_of(retained, fogged, glow_xf, 1));
     const sl_xform beam_xf[1] = {r.place(xid(113), 30.0f)};
     r.draw_at(d_beam, w, draw_of(retained, unfogged, beam_xf, 1));
+    const sl_xform halos_xf[1] = {r.place(xid(114), 40.0f)};
+    r.draw_at(d_halos, w, draw_of(halos, fogged, halos_xf, 1));
+    // An object's glow, a door's panel: the kit's world, unfogged, its mesh its own each tick, so not static.
+    const sl_mesh panel = sl_frame_mesh(r.f, xid(115), &colored);
+    REQUIRE(panel.id != 0);
+    sl_draw_desc object = draw_of(panel, unfogged);
+    object.cls = SL_DRAW_CLASS_WORLD;
+    r.draw_at(d_object, w, object);
     r.submit();
 
     REQUIRE(r.f->classes.size() >= d_count);
@@ -1583,15 +1611,18 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     CHECK_CLASS(r.f, d_beam, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
     // The particles' color: green and half blue by their alpha, the blend's share of it.
     const WantLight want[] = {
-        {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
-        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}},
-        {d_glow, {20.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
+        {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},    {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
+        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}}, {d_glow, {20.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
+        {d_halos, {40.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},  {d_halos, {50.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
     };
+    CHECK_CLASS(r.f, d_halos, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
+    CHECK_CLASS(r.f, d_object, SL_DRAW_CLASS_WORLD, R::kit, f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_LIGHTS(r.f, want);
-    REQUIRE_EQ(r.f->given_lights.size(), size_t{3});
+    REQUIRE_EQ(r.f->given_lights.size(), size_t{6});
     CHECK(!r.f->given_lights[0].baked);
     CHECK(!r.f->given_lights[1].baked);
-    CHECK(r.f->given_lights[2].baked);
+    CHECK(!r.f->given_lights[2].baked);
+    CHECK(r.f->given_lights[3].baked);
 }
 
 TEST_CASE("the color a draw shows") {

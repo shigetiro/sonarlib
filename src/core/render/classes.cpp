@@ -51,6 +51,8 @@ constexpr float matrix_change = 1e-5f;   // a texture matrix element that change
 constexpr float sky_tolerance = 0.01f;   // a sky's place from the camera holds within 1 %
 constexpr uint16_t sky_ticks = 8;        // for this many ticks in which the camera moved
 constexpr uint32_t shape_samples = 4096; // elements a range's box is sampled over
+constexpr uint32_t glow_samples = 4096;  // triangles a range's glow pieces are sampled over
+constexpr uint32_t max_glow_pieces = 32; // pieces of a range that gives light; past them a triangle joins the nearest
 constexpr uint64_t sweep_every = 256;    // classed frames between sweeps of the across-ticks state
 constexpr uint64_t sweep_age = 64;       // entries not seen for this many are dropped
 
@@ -191,6 +193,49 @@ MeshData mesh_data(const sl_mesh_desc& m) {
     return d;
 }
 
+// Element e's vertex, or UINT32_MAX for one its index puts past the vertices.
+uint32_t vertex_at(const MeshData& m, uint32_t e) {
+    uint32_t v = e;
+    if (m.index_format == SL_INDEX_U32) {
+        std::memcpy(&v, m.indices + size_t{e} * 4, 4);
+    } else if (m.index_format == SL_INDEX_U16) {
+        uint16_t s;
+        std::memcpy(&s, m.indices + size_t{e} * 2, 2);
+        v = s;
+    }
+    return v < m.vertex_count ? v : UINT32_MAX;
+}
+
+// The position at p in format, one the shapes read (position_format), or false where it is not finite.
+bool read_position(const uint8_t* p, uint32_t format, float (&q)[3]) {
+    q[0] = q[1] = q[2] = 0.0f;
+    if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
+        std::memcpy(q, p, 12);
+    } else if (format == SL_VERTEX_FLOAT2) {
+        std::memcpy(q, p, 8);
+    } else {
+        int16_t s[4] = {};
+        std::memcpy(s, p, format == SL_VERTEX_SNORM16X4 ? 8 : 4);
+        for (int c = 0; c < 3; ++c)
+            q[c] = s[c] / 32767.0f;
+    }
+    return std::isfinite(q[0]) && std::isfinite(q[1]) && std::isfinite(q[2]);
+}
+
+// A mesh's position attribute in a format the shapes read, or null.
+const sl_vertex_attribute* position_attribute(const MeshData& m) {
+    for (uint32_t a = 0; a < m.attribute_count; ++a) {
+        if (raw(m.attributes[a].semantic) != SL_VERTEX_POSITION)
+            continue;
+        const uint32_t format = raw(m.attributes[a].format);
+        return format == SL_VERTEX_FLOAT2 || format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4 ||
+                       format == SL_VERTEX_SNORM16X2 || format == SL_VERTEX_SNORM16X4
+                   ? &m.attributes[a]
+                   : nullptr;
+    }
+    return nullptr;
+}
+
 // The box of a range's positions and the mean of its color 0, sampled over at most shape_samples of its elements,
 // and a particle set's largest quad.
 MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
@@ -201,21 +246,14 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     uint32_t n = count ? count : elements - first;
     if (n > elements - first)
         n = elements - first;
-    const sl_vertex_attribute* position = nullptr;
+    const sl_vertex_attribute* position = position_attribute(m);
     const sl_vertex_attribute* color = nullptr;
-    for (uint32_t a = 0; a < m.attribute_count; ++a) {
-        const uint32_t semantic = raw(m.attributes[a].semantic);
-        if (semantic == SL_VERTEX_POSITION && !position)
-            position = &m.attributes[a];
-        else if (semantic == SL_VERTEX_COLOR && !color)
+    for (uint32_t a = 0; a < m.attribute_count && !color; ++a)
+        if (raw(m.attributes[a].semantic) == SL_VERTEX_COLOR)
             color = &m.attributes[a];
-    }
     if (!position)
         return shape;
     const uint32_t format = raw(position->format);
-    if (format != SL_VERTEX_FLOAT2 && format != SL_VERTEX_FLOAT3 && format != SL_VERTEX_FLOAT4 &&
-        format != SL_VERTEX_SNORM16X2 && format != SL_VERTEX_SNORM16X4)
-        return shape;
     const uint32_t color_format = color ? raw(color->format) : 0;
     if (color && color_format != SL_VERTEX_UNORM8X4 && color_format != SL_VERTEX_FLOAT4)
         color = nullptr;
@@ -228,31 +266,12 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     float quad = 0.0f;
     bool any = false;
     for (uint32_t k = 0; k < samples; ++k) {
-        const uint32_t e = first + k * step;
-        uint32_t v = e;
-        if (m.index_format == SL_INDEX_U32) {
-            std::memcpy(&v, m.indices + size_t{e} * 4, 4);
-        } else if (m.index_format == SL_INDEX_U16) {
-            uint16_t s;
-            std::memcpy(&s, m.indices + size_t{e} * 2, 2);
-            v = s;
-        }
-        if (v >= m.vertex_count)
+        const uint32_t v = vertex_at(m, first + k * step);
+        if (v == UINT32_MAX)
             continue;
         const uint8_t* vertex = m.vertices + size_t{v} * m.stride;
-        const uint8_t* p = vertex + position->offset;
-        float q[3] = {0.0f, 0.0f, 0.0f};
-        if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
-            std::memcpy(q, p, 12);
-        } else if (format == SL_VERTEX_FLOAT2) {
-            std::memcpy(q, p, 8);
-        } else {
-            int16_t s[4] = {};
-            std::memcpy(s, p, format == SL_VERTEX_SNORM16X4 ? 8 : 4);
-            for (int c = 0; c < 3; ++c)
-                q[c] = s[c] / 32767.0f;
-        }
-        if (!std::isfinite(q[0]) || !std::isfinite(q[1]) || !std::isfinite(q[2]))
+        float q[3];
+        if (!read_position(vertex + position->offset, format, q))
             continue;
         any = true;
         for (int c = 0; c < 3; ++c) {
@@ -309,7 +328,106 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     return shape;
 }
 
+// The pieces of a triangle range that gives light, into out: a map may draw the glows of one material, its lamps'
+// halos, scattered across a room in one range, and each lights the place it is in. Each triangle, at most
+// glow_samples of them sampled, joins the piece whose center, the mean of its triangles' centers, is nearest its own
+// within twice the range's mean longest side of a triangle, or starts one; past max_glow_pieces it joins the nearest.
+// A piece's center and side are its triangles' box's. None when no triangle could be read.
+void find_glow_pieces(const MeshData& m, uint32_t first, uint32_t count, Vector<GlowPiece>& out) {
+    out.clear();
+    const uint32_t elements = m.elements();
+    const sl_vertex_attribute* position = position_attribute(m);
+    if (!m.vertices || !position || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
+        return;
+    const uint32_t n = std::min(count ? count : elements - first, elements - first);
+    const uint32_t triangles = n / 3;
+    const uint32_t samples = std::min(triangles, glow_samples);
+    const uint32_t step = triangles > glow_samples ? triangles / glow_samples : 1;
+    const uint32_t format = raw(position->format);
+    // Each triangle read: its corners.
+    Vector<float> corners;
+    if (!corners.reserve(size_t{samples} * 9))
+        return;
+    double sides = 0.0;
+    for (uint32_t k = 0; k < samples; ++k) {
+        float c[3][3];
+        bool ok = true;
+        for (uint32_t j = 0; j < 3 && ok; ++j) {
+            const uint32_t v = vertex_at(m, first + (k * step) * 3 + j);
+            ok = v != UINT32_MAX && read_position(m.vertices + size_t{v} * m.stride + position->offset, format, c[j]);
+        }
+        if (!ok)
+            continue;
+        float longest = 0.0f;
+        for (uint32_t j = 0; j < 3; ++j) {
+            const float* a = c[j];
+            const float* b = c[(j + 1) % 3];
+            const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+            longest = std::max(longest, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        sides += longest;
+        for (uint32_t j = 0; j < 3; ++j)
+            for (uint32_t i = 0; i < 3; ++i)
+                (void)corners.push_back(c[j][i]);
+    }
+    const size_t read = corners.size() / 9;
+    if (read == 0)
+        return;
+    const float join = 2.0f * static_cast<float>(sides / static_cast<double>(read));
+    struct Piece {
+        double sum[3];
+        uint32_t triangles;
+        float lo[3], hi[3];
+    };
+    Piece pieces[max_glow_pieces];
+    uint32_t piece_count = 0;
+    for (size_t t = 0; t < read; ++t) {
+        const float* c = corners.data() + t * 9;
+        float at[3];
+        for (int i = 0; i < 3; ++i)
+            at[i] = (c[i] + c[3 + i] + c[6 + i]) / 3.0f;
+        uint32_t nearest = UINT32_MAX;
+        float best = INFINITY;
+        for (uint32_t p = 0; p < piece_count; ++p) {
+            float d2 = 0.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float d = at[i] - static_cast<float>(pieces[p].sum[i] / pieces[p].triangles);
+                d2 += d * d;
+            }
+            if (d2 < best)
+                best = d2, nearest = p;
+        }
+        if (piece_count < max_glow_pieces && !(best <= join * join)) {
+            nearest = piece_count++;
+            pieces[nearest] = {{0.0, 0.0, 0.0}, 0, {INFINITY, INFINITY, INFINITY}, {-INFINITY, -INFINITY, -INFINITY}};
+        }
+        Piece& piece = pieces[nearest];
+        for (int i = 0; i < 3; ++i) {
+            piece.sum[i] += at[i];
+            for (int j = 0; j < 3; ++j) {
+                piece.lo[i] = std::min(piece.lo[i], c[j * 3 + i]);
+                piece.hi[i] = std::max(piece.hi[i], c[j * 3 + i]);
+            }
+        }
+        ++piece.triangles;
+    }
+    if (!out.reserve(piece_count))
+        return;
+    for (uint32_t p = 0; p < piece_count; ++p) {
+        GlowPiece g{};
+        for (int i = 0; i < 3; ++i) {
+            g.center[i] = 0.5f * (pieces[p].lo[i] + pieces[p].hi[i]);
+            g.largest = std::max(g.largest, pieces[p].hi[i] - pieces[p].lo[i]);
+        }
+        (void)out.push_back(g);
+    }
+}
+
 bool shape_before(const MeshShape& a, const MeshShape& b) {
+    return a.first != b.first ? a.first < b.first : a.count < b.count;
+}
+
+bool glow_range_before(const GlowRange& a, const GlowRange& b) {
     return a.first != b.first ? a.first < b.first : a.count < b.count;
 }
 
@@ -813,6 +931,8 @@ void Classes::stop(Resources& r, bool keep_mesh_data) {
     bad_lines_.store(0, std::memory_order_relaxed);
     r.meshes.for_each([&](uint32_t, Mesh& m) {
         m.shapes.reset();
+        m.glow_ranges.reset();
+        m.glow_pieces.reset();
         if (!keep_mesh_data)
             m.data.reset();
     });
@@ -1157,16 +1277,17 @@ void Classes::classify(Frame& f, Resources& r) {
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
         // What glows: an additive draw whose material lights no channel. Of effects, every one, a frame mesh's and
-        // particles' too; of the world, a static one its material fogs, the glows a map's maker set in it (a lamp's
-        // halo, a panel's light). An unfogged one is left out: a beam or a shaft seen from afar, which lights nothing
-        // near it.
+        // particles' too; of the world, one that moves, an object's glow (a door's panel, a switch), and a static one
+        // its material fogs, the glows a map's maker set in it (a lamp's halo, a panel's light). A static unfogged one
+        // is left out: a beam or a shaft seen from afar, which lights nothing near it.
         const bool additive = material && (material->blend == SL_BLEND_ADD ||
                                            (material->blend == SL_BLEND_CUSTOM &&
                                             material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
                                             material->blend_equation.color_op == SL_BLEND_OP_ADD));
         if (additive && !(flags & SL_DRAW_LIT) &&
-            (cls == SL_DRAW_CLASS_EFFECT || (cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) &&
-                                             material->has_combiner && material->combiner.fog != SL_FOG_NONE)))
+            (cls == SL_DRAW_CLASS_EFFECT ||
+             (cls == SL_DRAW_CLASS_WORLD &&
+              (!(flags & SL_DRAW_STATIC) || (material->has_combiner && material->combiner.fog != SL_FOG_NONE)))))
             flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
@@ -1178,19 +1299,21 @@ void Classes::classify(Frame& f, Resources& r) {
         out.flags = flags;
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
-        // texture it binds has none.
-        const auto shown = [&] {
+        // texture it binds has none. As a light, its glow's: each texture reads the color its bright texels add, at
+        // full alpha, so that a glow sprite lights with its core's color and not one its clear edge dims.
+        const auto shown = [&](bool glow) {
             if (!material)
                 return 0u;
             TextureMean means[SL_DRAW_MAX_TEXTURES];
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             for (uint32_t t = 0; t < bound; ++t) {
                 const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
-                means[t].known = texture && texture->mean_color != 0;
+                const uint32_t color = texture ? (glow ? texture->glow_color : texture->mean_color) : 0;
+                means[t].known = color != 0;
                 if (means[t].known) {
                     for (int k = 0; k < 3; ++k)
-                        means[t].rgb[k] = static_cast<float>(texture->mean_color >> (16 - 8 * k) & 255u);
-                    means[t].alpha = texture->mean_alpha;
+                        means[t].rgb[k] = static_cast<float>(color >> (16 - 8 * k) & 255u);
+                    means[t].alpha = glow ? 255.0f : texture->mean_alpha;
                 }
             }
             return shown_light(*material, d, means, bound, shape.colored ? shape.color : nullptr);
@@ -1198,7 +1321,7 @@ void Classes::classify(Frame& f, Resources& r) {
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
         // the model takes for a shadow.
-        if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW && !(shown_luminance(shown()) > 0.5f)) {
+        if (shadows && cls == SL_DRAW_CLASS_BLOB_SHADOW && !(shown_luminance(shown(false)) > 0.5f)) {
             f.draw_ok[i] = 0;
             ++blobs_hidden;
             continue;
@@ -1210,23 +1333,56 @@ void Classes::classify(Frame& f, Resources& r) {
         const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
         uint32_t color = rule ? rule->light : 0;
         if (color == 0)
-            color = shown();
-        const float reach = rule && rule->reach > 0.0f
-                                ? rule->reach
-                                : 4.0f * std::max(shape.largest * (xf ? largest_scale(xf->world) : 1.0f), shape.quad);
-        if (!shape.ok || color == 0 || !(reach > 0.0f) || !std::isfinite(reach)) {
+            color = shown(true);
+        if (!shape.ok || color == 0) {
             ++unshaped_lights;
             continue;
         }
-        const FrameLight light{i,
-                               xf ? d.xforms[0].id - 1 : UINT32_MAX,
-                               {shape.center[0], shape.center[1], shape.center[2]},
-                               reach,
-                               {static_cast<float>(color >> 16 & 255u), static_cast<float>(color >> 8 & 255u),
-                                static_cast<float>(color & 255u)},
-                               cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0};
-        if (!f.given_lights.push_back(light))
-            ++unshaped_lights;
+        // A light at each of its pieces: a pooled triangle mesh's range's, found once (find_glow_pieces), else the
+        // whole range's.
+        const GlowPiece whole{{shape.center[0], shape.center[1], shape.center[2]}, shape.largest};
+        const GlowPiece* pieces = &whole;
+        uint32_t piece_count = 1;
+        if (!own && mesh && !mesh->data.empty() && primitive == SL_PRIMITIVE_TRIANGLES) {
+            const GlowRange probe{d.range.first, d.range.count, 0, 0};
+            auto* at = std::lower_bound(mesh->glow_ranges.begin(), mesh->glow_ranges.end(), probe, glow_range_before);
+            size_t index = static_cast<size_t>(at - mesh->glow_ranges.begin());
+            if (at == mesh->glow_ranges.end() || at->first != probe.first || at->count != probe.count) {
+                Vector<GlowPiece> found;
+                find_glow_pieces(mesh_data(*mesh), d.range.first, d.range.count, found);
+                GlowRange range{probe.first, probe.count, static_cast<uint32_t>(mesh->glow_pieces.size()), 0};
+                for (const GlowPiece& piece : found)
+                    if (mesh->glow_pieces.push_back(piece))
+                        ++range.piece_count;
+                if (mesh->glow_ranges.push_back(range))
+                    std::rotate(mesh->glow_ranges.begin() + index, mesh->glow_ranges.end() - 1,
+                                mesh->glow_ranges.end());
+                else
+                    index = SIZE_MAX;
+            }
+            if (index != SIZE_MAX && mesh->glow_ranges[index].piece_count != 0) {
+                pieces = mesh->glow_pieces.data() + mesh->glow_ranges[index].piece_first;
+                piece_count = mesh->glow_ranges[index].piece_count;
+            }
+        }
+        const float scale = xf ? largest_scale(xf->world) : 1.0f;
+        for (uint32_t p = 0; p < piece_count; ++p) {
+            const float reach =
+                rule && rule->reach > 0.0f ? rule->reach : 4.0f * std::max(pieces[p].largest * scale, shape.quad);
+            if (!(reach > 0.0f) || !std::isfinite(reach)) {
+                ++unshaped_lights;
+                continue;
+            }
+            const FrameLight light{i,
+                                   xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                                   {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
+                                   reach,
+                                   {static_cast<float>(color >> 16 & 255u), static_cast<float>(color >> 8 & 255u),
+                                    static_cast<float>(color & 255u)},
+                                   cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0};
+            if (!f.given_lights.push_back(light))
+                ++unshaped_lights;
+        }
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
     if (blobs_hidden)

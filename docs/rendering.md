@@ -759,12 +759,18 @@ unavailable.
 Made normals and added lights act when a resource is made: meshes and textures made before the setting is turned on
 have no made normals and give no light.
 
-What gives light, unless a rule file says otherwise
-([Draw classes and rule files](#draw-classes-and-rule-files)), is a draw whose material adds its color and lights no
-channel: every such effect, a game's own per-frame meshes and particle sets among them, and every such static part of
-the world that its material fogs, the glows a map's maker set in it, such as a lamp's halo. An unfogged one, a beam or
-a shaft of light seen from afar, gives none. Each light's color is the color its draw shows at its textures' and vertex
-colors' means; a particle set's reach is at least four times its largest particle.
+What gives light, unless a rule file says otherwise ([Draw classes and rule files](#draw-classes-and-rule-files)), is
+a draw whose material adds its color and lights no channel: every such effect, a game's own per-frame meshes and
+particle sets among them; every such part of the world that moves, an object's glow such as a door's panel or a
+switch; and every such static part of the world that its material fogs, the glows a map's maker set in it, such as a
+lamp's halo. A static unfogged one, a beam or a shaft of light seen from afar, gives none. Each light's color is the
+color its draw shows at its vertex colors' mean and at each texture's glow: the mean of the colors its texels add,
+each weighted by its luminance, at full alpha, so that a glow sprite lights with its bright core's color and not one
+its clear edge dims. A light reaches four times the largest side of its draw's box, a particle set's at least four
+times its largest particle. A draw of a mesh made ahead whose triangles lie in groups apart from each other, the halos
+of a map's lamps that share one material, gives a light at each group, up to 32: a triangle joins the group whose
+center is nearest its own within twice the draw's mean longest side of a triangle, and each group's light reaches four
+times the largest side of its box.
 
 A prelit surface of the world, one whose material lights no channel, receives the added lights by its mesh's own
 normals or, while normals are made, by made ones. Its colors hold the light its maker baked, which the map's own glows

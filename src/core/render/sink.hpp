@@ -78,6 +78,21 @@ struct MeshShape {
     uint8_t colored;
 };
 
+// A piece of a range that gives light, a group of its triangles near each other (classes.cpp, find_glow_pieces): its
+// box's center and largest side, in the mesh's units.
+struct GlowPiece {
+    float center[3];
+    float largest;
+};
+
+// A range's pieces in Mesh::glow_pieces: the range, by first then count, and its pieces from piece_first.
+struct GlowRange {
+    uint32_t first;
+    uint32_t count;
+    uint32_t piece_first;
+    uint32_t piece_count;
+};
+
 struct Mesh {
     uint32_t vertex_count = 0;
     uint32_t vertex_stride = 0;
@@ -112,8 +127,11 @@ struct Mesh {
     // As data is kept, its targets' deltas: morph_target_count * vertex_count position deltas of 3 floats, or
     // morph_target_count * term_count with terms, then as many normal deltas where it has them; empty otherwise.
     Vector<float> morph;
-    // While classes are wanted, the shapes of the ranges drawn, by first then count.
+    // While classes are wanted, the shapes of the ranges drawn, by first then count, and the pieces of the ranges that
+    // give light.
     Vector<MeshShape> shapes;
+    Vector<GlowRange> glow_ranges;
+    Vector<GlowPiece> glow_pieces;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
     bool released = false;
     uint64_t last_serial = 0;
@@ -185,9 +203,11 @@ struct Texture {
     uint32_t rule = 0;
     uint32_t names_generation = 0;
     // Made while the scene's classes are wanted, from the texels it was given: its mean color, weighted by alpha, as
-    // light_color_set | 0xRRGGBB, and its mean alpha (lights.hpp, texture_mean); 0 for none.
+    // light_color_set | 0xRRGGBB, its mean alpha and its glow, the color its bright texels add (lights.hpp,
+    // texture_mean); 0 for none.
     uint32_t mean_color = 0;
     uint8_t mean_alpha = 0;
+    uint32_t glow_color = 0;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {

@@ -926,8 +926,10 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
         t.hash = texture_hash(t, desc.data);
     // Its means, from which a draw that gives light without a rule's color finds the color it shows (lights.hpp).
     t.mean_alpha = 0;
-    t.mean_color =
-        classes_wanted(classes_want_lights | classes_want_shadows) ? texture_mean(t, desc.data, &t.mean_alpha) : 0;
+    t.glow_color = 0;
+    t.mean_color = classes_wanted(classes_want_lights | classes_want_shadows)
+                       ? texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color)
+                       : 0;
     // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
     t.pack = 0;
     if (const uint32_t generation = texture_pack_generation();

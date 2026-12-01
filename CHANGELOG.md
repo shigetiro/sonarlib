@@ -9,11 +9,15 @@ change is listed with what callers have to do.
 
 ### Added
 
-- With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core
-  sets `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as
-  on other such effects, and on static parts of the world whose material adds its color, lights no channel and is
-  fogged. A light's color is now also its mesh's vertex colors' mean, and a particle set's reach at least four times
-  its largest particle. A light that is not a static part of the world adds its color in full to a surface whose
+- With added lights on (`sonar.video.added_lights`), more draws give light, and they light a prelit surface: core sets
+  `SL_DRAW_GIVES_LIGHT` on frame meshes and particle sets whose material adds its color and lights no channel, as on
+  other such effects, on parts of the world that move whose material adds its color and lights no channel, and on static
+  parts of the world whose material adds its color, lights no channel and is fogged. A light's color is now also its
+  mesh's vertex colors' mean, and a particle set's reach at least four times its largest particle. A light reads each
+  texture's glow, the luminance-weighted mean of the colors its texels add, where before it read their mean scaled by
+  their mean alpha, which made a glow sprite's light dim and grey. A draw of a mesh made ahead whose triangles lie in
+  groups apart from each other gives a light at each group, up to 32, where before it gave one at its box's center,
+  reaching four times the box. A light that is not a static part of the world adds its color in full to a surface whose
   material lights no channel, where before every light scaled such a surface's color by up to twice. Such a surface of
   the world receives the added lights by its mesh's own normals too, where before it received them only by made ones.
   With added lights off nothing changes.

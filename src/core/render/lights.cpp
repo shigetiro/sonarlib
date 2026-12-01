@@ -25,12 +25,22 @@ struct MeanSum {
     double rgb[3] = {};
     double weight = 0.0;
     uint64_t count = 0;
+    // The colors the texels add, red, green and blue times alpha, each weighted by its luminance.
+    double glow[3] = {};
+    double glow_weight = 0.0;
     void add(const uint8_t* c) {
         const double a = c[3];
-        for (int k = 0; k < 3; ++k)
+        double added[3];
+        for (int k = 0; k < 3; ++k) {
             rgb[k] += c[k] * a;
+            added[k] = c[k] * a / 255.0;
+        }
         weight += a;
         ++count;
+        const double luminance = 0.2126 * added[0] + 0.7152 * added[1] + 0.0722 * added[2];
+        for (int k = 0; k < 3; ++k)
+            glow[k] += added[k] * luminance;
+        glow_weight += luminance;
     }
 };
 
@@ -91,8 +101,9 @@ bool depth_range(const sl_mat44& projection, float* near, float* far) {
     return true;
 }
 
-uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha) {
+uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32_t* glow) {
     *alpha = 0;
+    *glow = 0;
     if (!data || t.width == 0 || t.height == 0)
         return 0;
     const auto* bytes = static_cast<const uint8_t*>(data);
@@ -157,6 +168,11 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha) {
     for (int k = 0; k < 3 && sum.weight > 0.0; ++k) {
         const double v = std::clamp(std::round(sum.rgb[k] / sum.weight), 0.0, 255.0);
         packed |= static_cast<uint32_t>(v) << (16 - 8 * k);
+    }
+    *glow = light_color_set;
+    for (int k = 0; k < 3 && sum.glow_weight > 0.0; ++k) {
+        const double v = std::clamp(std::round(sum.glow[k] / sum.glow_weight), 0.0, 255.0);
+        *glow |= static_cast<uint32_t>(v) << (16 - 8 * k);
     }
     return packed;
 }

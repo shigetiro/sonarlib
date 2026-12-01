@@ -22,8 +22,10 @@ constexpr uint32_t light_grid_x = 16, light_grid_y = 9, light_grid_z = 24;
 
 // A texture's mean color, from the level 0 texels sl_texture_create was given, each weighted by its alpha and at most
 // 4096 of them sampled: light_color_set | 0xRRGGBB, black when every alpha is 0, or 0 for none (BC7's, no data). Its
-// mean alpha, 0 to 255, goes to alpha, 0 for none.
-uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha);
+// mean alpha, 0 to 255, goes to alpha, 0 for none. Its glow goes to glow, in the same form: the mean of the colors its
+// texels add, red, green and blue times alpha, each weighted by its luminance, so that a glow's bright core sets it
+// and not the dark or clear texels around it.
+uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32_t* glow);
 
 // A bound texture's means for shown_light, 0 to 255: its mean color, weighted by alpha, and its mean alpha; known
 // false for a texture that has none (texture_mean).

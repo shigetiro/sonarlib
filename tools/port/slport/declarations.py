@@ -24,11 +24,11 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
 
+from . import folders
 from .decomp import Error
 
 KINDS = {"-Wlto-type-mismatch": "lto-type-mismatch", "-Wodr": "odr"}
 _NAME = re.compile(r"[‘'`]([^’']+)[’']")
-_SONARLIB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 
 
 @dataclass
@@ -46,18 +46,15 @@ class Found:
 
 
 def port_path(path, port_root, out):
-    """A diagnostic's file as the port names it (the module's docstring)."""
+    """A diagnostic's file as the port names it (the module's docstring), by the nearest of the folders that hold
+    it: the library's file has one name wherever the build keeps the library, also under the port's own root."""
     path = os.path.realpath(path)
-    tree = os.path.realpath(os.path.join(out, "tree")) + os.sep
-    root = os.path.realpath(port_root) + os.sep
-    if path.startswith(tree):
-        return "decomp/" + path[len(tree):].replace(os.sep, "/")
-    if path.startswith(root):
-        return path[len(root):].replace(os.sep, "/")
-    sonarlib = os.path.realpath(_SONARLIB) + os.sep
-    if path.startswith(sonarlib):
-        return "sonarlib/" + path[len(sonarlib):].replace(os.sep, "/")
-    return path
+    named = [(os.path.realpath(os.path.join(out, "tree")), "decomp/"), (os.path.realpath(port_root), "")]
+    named += [(os.path.realpath(folder), "sonarlib/") for folder in folders.library()]
+    folder, prefix = folders.nearest(path, named)
+    if folder is None:
+        return path
+    return prefix + path[len(folder) + 1:].replace(os.sep, "/")
 
 
 def _location(location, base):

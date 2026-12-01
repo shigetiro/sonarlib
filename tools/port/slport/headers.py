@@ -9,6 +9,7 @@ import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+from . import folders
 from .decomp import Error
 from .overlay import unit_sets
 
@@ -16,8 +17,6 @@ from .overlay import unit_sets
 _OPENED = re.compile(r"^(\.+) (.+)$")
 # GCC's list of the headers with no include guard, after -H's lines.
 _GUARDS = "Multiple include guards may be useful for:"
-# sonarlib's root, whose headers are neither the decompilation's nor the port's, wherever the port's build fetched it.
-_SONARLIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # The output, dependency-file and compile options, those with a value and those without.
 _WITH_VALUE = ("-o", "-MF", "-MT", "-MQ")
 _ALONE = ("-c", "-MD", "-MMD")
@@ -91,8 +90,8 @@ def check_headers(manifest, decomp, out, commands_path):
     stand_ins = []
     for entry in manifest.stand_ins:
         stand_in = entry.removeprefix("!")
-        folders = (decomp.path(stand_in), os.path.normpath(os.path.join(tree, stand_in)))
-        stand_ins.append((None if entry.startswith("!") else stand_in, folders))
+        both = (decomp.path(stand_in), os.path.normpath(os.path.join(tree, stand_in)))
+        stand_ins.append((None if entry.startswith("!") else stand_in, both))
     sources = {unit.name: unit.source for unit in decomp.units}
     units = unit_sets(manifest, decomp).units
 
@@ -101,8 +100,8 @@ def check_headers(manifest, decomp, out, commands_path):
 
     def stand_in_of(path):
         found = None
-        for stand_in, folders in stand_ins:
-            if any(_under(path, folder) for folder in folders):
+        for stand_in, both in stand_ins:
+            if any(_under(path, folder) for folder in both):
                 found = stand_in
         return found
 
@@ -136,15 +135,9 @@ def check_headers(manifest, decomp, out, commands_path):
         raise Error(f"{len(failed)} of {len(units)} units failed:\n" +
                     "\n".join(line for name in failed for line in failures[name]))
 
-    def place(path):
-        if _under(path, tree):
-            return "port"
-        if _under(path, decomp.root):
-            return "decomp"
-        # sonarlib's own, unless the port is inside sonarlib's tree, as its tests' ports are.
-        if _under(path, _SONARLIB) and not _under(manifest.root, _SONARLIB):
-            return None
-        return "port" if _under(path, manifest.root) else None
-
-    places = [place(header) for header in headers]
+    # The library's headers and those a build fetched or generated are neither's, wherever they lie (folders.py).
+    foreign = folders.foreign([directory for directory, _ in commands.values()], manifest.root)
+    named = [(tree, "port"), (decomp.root, "decomp"), (manifest.root, "port")]
+    named += [(folder, None) for folder in foreign]
+    places = [folders.nearest(header, named)[1] for header in headers]
     return len(units), places.count("decomp"), places.count("port")

@@ -58,9 +58,8 @@ NAME = "puns"
 VERSION = 2
 # copies: the port's copy helpers, by name, whose first argument is the destination and second the source; host_order:
 # the types, by name, whose layout the port declares in the host's order; macros: the macros, by name, each with its
-# reason, whose text the port has made the host's, as fdlibm's __HI under __LITTLE_ENDIAN; skip: directories whose
-# port files are not the port's own (a build directory's fetched dependencies), which puns sets.
-DEFAULTS = {"copies": [], "host_order": [], "macros": {}, "skip": []}
+# reason, whose text the port has made the host's, as fdlibm's __HI under __LITTLE_ENDIAN.
+DEFAULTS = {"copies": [], "host_order": [], "macros": {}}
 # The port's directories whose units the check walks beside the decompilation's, by the port layout's convention.
 UNITS = ("seam", "adapter", "importer")
 SOLVE_KEYS = ()
@@ -84,7 +83,7 @@ _DEPTH = 8
 def config(table):
     out = dict(DEFAULTS)
     out.update(table or {})
-    for key in ("copies", "host_order", "skip"):
+    for key in ("copies", "host_order"):
         if not isinstance(out[key], list) or not all(isinstance(item, str) and item for item in out[key]):
             raise Error(f"port.toml: puns.{key} must be a list of names")
     macros = out["macros"]
@@ -169,7 +168,6 @@ class Walk:
         self.copies = set(_COPIES) | set(conf["copies"])
         self.host_order = set(conf["host_order"])
         self.macros = set(conf["macros"])
-        self.skip = tuple(os.path.normpath(path) + os.sep for path in conf["skip"])
         self.facts = None
         self.function = None
         self.tmpl = False
@@ -429,9 +427,6 @@ class Walk:
             if file is None:
                 continue
             path = self.ctx.name(file)
-            if self.skip and self.ctx.classify(path)[0] == "port" and path.startswith(self.skip) and \
-                    not self.ctx.override(path):
-                continue
             facts = self.ctx.bucket(path)
             if facts is None:
                 continue
@@ -1897,23 +1892,6 @@ def report_text(report, findings, stale, safe, exempt=None):
     return "\n".join(out) + "\n"
 
 
-def skip_dirs(commands, port_root):
-    """The directories of a compile_commands.json's commands under the port's root but the root itself: a build's,
-    whose fetched dependencies are not the port's files."""
-    try:
-        with open(commands) as file:
-            entries = json.load(file)
-    except (OSError, ValueError) as error:
-        raise Error(f"cannot read {commands}: {error}")
-    root = os.path.abspath(port_root)
-    found = set()
-    for entry in entries:
-        directory = os.path.normpath(entry.get("directory", ""))
-        if directory.startswith(root + os.sep):
-            found.add(directory)
-    return sorted(found)
-
-
 def check(port, out, commands, safe, jobs=None):
     """(report, findings, new, stale, the report's path): every pun of the code the build compiles, against the
     safe list."""
@@ -1921,7 +1899,7 @@ def check(port, out, commands, safe, jobs=None):
     entries = read_safe(safe)
     manifest = port.manifest
     conf = config({"copies": manifest.puns_copies, "host_order": manifest.puns_host_order,
-                   "macros": manifest.puns_macros, "skip": skip_dirs(commands, manifest.root)})
+                   "macros": manifest.puns_macros})
     units = [os.path.join(manifest.root, folder) for folder in
              (UNITS if manifest.puns_units is None else manifest.puns_units)]
     report = rewrite.run(port, out, [NAME], commands, jobs, check=True, cache_name="puns.sqlite",

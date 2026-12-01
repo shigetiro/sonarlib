@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(SONARLIB, "tools", "port"))
 
 from slport import cwnames  # noqa: E402
 from slport import decomp as dc  # noqa: E402
+from slport import folders  # noqa: E402
 from slport import host64  # noqa: E402
 from slport.decomp import Error  # noqa: E402
 from slport import rewrite  # noqa: E402
@@ -1942,6 +1943,122 @@ class Counts(unittest.TestCase):
         ws.edit("port.toml", 'byte_counts = ["cnt_copy(p, p)"]', 'bytes = ["src/main/cnt.cpp cnt_left"]')
         ws.fails(self, "rewrite.layout.bytes entry 'src/main/cnt.cpp cnt_left' is not '<file> <function> <call>: "
                        "<count>'", "rewrite", "--out", out, "--pass", "layout", commands)
+
+
+# A header with a count of the console's bytes over an object the host sizes otherwise, as a library's loads and
+# stores of bytes have: the pass lists it, where the header is the port's text, as one it cannot prove.
+FOLDERS_HEADER = """static inline unsigned long {name}(const void *p)
+{{
+    unsigned long v;
+    memmove(&v, p, 8);
+    return v;
+}}
+"""
+
+
+class Folders(unittest.TestCase):
+    """Whose text a file is, by the nearest of the folders that hold it (slport/folders.py): the library's files and
+    those a build fetched are not the port's, also where the port's root holds them, as it does when the port's build
+    fetches the library into its build directory."""
+
+    def test_nearest_folder_and_a_builds_directories(self):
+        nearest = folders.nearest
+        named = [("/w/port", "port"), ("/w/port/build/_deps/library", "other"), ("/w/port/build/o/tree", "decomp")]
+        self.assertEqual(nearest("/w/port/build/_deps/library/include/a.h", named)[1], "other")
+        self.assertEqual(nearest("/w/port/build/o/tree/src/a.c", named)[1], "decomp")
+        self.assertEqual(nearest("/w/port/override/a.c", named)[1], "port")
+        self.assertEqual(nearest("/w/portable/a.c", named), (None, None))
+        # Of two that are one folder, the first given: a port that is the library's own root stays the port.
+        self.assertEqual(nearest("/w/port/a.c", [("/w/port", "port"), ("/w/port", "other")]), ("/w/port", "port"))
+        # A build's directories are its commands', the outermost, under the port's root.
+        self.assertEqual(folders.builds(["/w/port/build", "/w/port/build/_deps/x", "/w", "", "/w/port/b2/"],
+                                        "/w/port"), ["/w/port/b2", "/w/port/build"])
+        # A command that runs in the root itself is a build in the port's source folder, whose commands' other
+        # directories are the port's own folders.
+        self.assertEqual(folders.builds(["/w/port", "/w/port/seam"], "/w/port"), [])
+        self.assertEqual(folders.library(), [SONARLIB])
+
+    def test_a_library_and_a_build_under_the_ports_root(self):
+        ws = fixture_workspace(self, COUNTS, COUNTS_SPLITS, COUNTS_TABLE)
+        build = ws.path("build")
+        # The library as the port's build fetched it, into the build's directory, with the tool that runs; another
+        # dependency fetched beside it; and a header of the port's own. Each header holds the same count.
+        library = os.path.join(build, "_deps", "sonarlib-src")
+        shutil.copytree(os.path.join(SONARLIB, "tools", "port"), os.path.join(library, "tools", "port"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        script = os.path.join("cmake", "scripts", "decomp_units.py")
+        write(os.path.join(library, script), read(os.path.join(SONARLIB, script)))
+        headers = {"library": os.path.join(library, "src", "base", "include", "sonar", "fetched.h"),
+                   "other": os.path.join(build, "_deps", "other-src", "include", "other.h"),
+                   "own": ws.path("seam/own.h")}
+        for name, path in headers.items():
+            write(path, FOLDERS_HEADER.format(name=f"load_{name}"))
+        tool = os.path.join(library, "tools", "port")
+        out = os.path.join(build, "sl_port")
+        # The headers a unit opens are listed with the host's compilers.
+        hosts = sys.platform != "win32" and host_compiler(False) and host_compiler(True)
+
+        def sl(code, *args):
+            result = subprocess.run([sys.executable, os.path.join(tool, "sl_port.py"), "--port", ws.port, *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, code,
+                             f"sl_port.py {' '.join(args)}:\n{result.stdout}\n{result.stderr}")
+            return result
+
+        def commands_in(directory):
+            """The commands as a build that runs in directory writes them."""
+            commands, entries = compile_commands(ws, out)
+            for entry in entries:
+                entry["directory"] = directory
+                if hosts:
+                    entry["arguments"][0] = host_compiler(entry["arguments"][0] == "c++")
+            write(commands, json.dumps(entries, indent=2))
+            return commands
+
+        def faults(commands, count):
+            result = sl(1, "rewrite", "--out", out, "--pass", "layout", "--faults", commands)
+            self.assertIn(f"rewrite --faults failed: {count} faults", result.stderr)
+            # The decompilation's counts, whose units the build compiles from the tree in its directory, and the
+            # port's own are listed; the library's never are.
+            for name, objects, value, why, function in COUNTS_FAULTS:
+                self.assertRegex(result.stdout, rf"src/main/cnt\.cpp:\d+: layout: such counts the pass cannot prove "
+                                                rf"count whole objects: {name}: {re.escape(objects)}: {value}: "
+                                                rf"{re.escape(why)}: src/main/cnt\.cpp {function} {name}: {value}\n")
+            self.assertRegex(result.stdout, r"seam/own\.h:4: layout: such counts the pass cannot prove count whole "
+                                            r"objects: memmove: a run of members: 8: 0x8 bytes from v, an object of "
+                                            r"the console's 0x4: \S*seam/own\.h load_own memmove: 8\n")
+            self.assertNotIn("fetched.h", result.stdout)
+            return result.stdout
+
+        def opened(commands):
+            """(the headers the units open in the decompilation, those in the port), once the step has written the
+            tree the commands compile."""
+            sl(0, "rewrite", "--out", out, "--pass", "layout", commands)
+            found = re.search(r"^headers +(\d+) in the decompilation, (\d+) in the port$",
+                              sl(0, "headers", "--out", out, commands).stdout, re.M)
+            return int(found[1]), int(found[2])
+
+        sl(0, "configure", "--out", out, "--rewrite", "layout")
+        before = opened(commands_in(build)) if hosts else None
+        # A unit of the decompilation opens the three.
+        opens = "".join('#include "{}"\n'.format(path.replace(os.sep, "/")) for path in headers.values())
+        repin(self, ws, "a unit opens the three headers",
+              [("src/main/cnt.cpp", '#include "game/cnt.h"\n', '#include "game/cnt.h"\n' + opens)])
+        # Commands that run outside the port's root name no directory of a build: what lies beside the library
+        # under the root is the port's text.
+        self.assertIn("other.h:4: layout: ", faults(commands_in(ws.root), 13))
+        # As a build writes them, its commands run in its directory: what it fetched there is not the port's text,
+        # and the facts kept of it from the last run are not read.
+        commands = commands_in(build)
+        self.assertNotIn("other.h", faults(commands, 12))
+        # A list of declarations names the library's file as the library's, wherever its root lies.
+        named = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                                "from slport import declarations; print(declarations.port_path(*sys.argv[2:]))",
+                                tool, headers["library"], ws.port, out], capture_output=True, text=True)
+        self.assertEqual(named.stdout, "sonarlib/src/base/include/sonar/fetched.h\n", named.stderr)
+        # Of the three headers the unit now opens, only the port's own is one more of the port's.
+        if hosts:
+            self.assertEqual(opened(commands), (before[0], before[1] + 1))
 
 
 PUNNED = os.path.join(FIXTURE, "punned")

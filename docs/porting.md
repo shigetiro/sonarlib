@@ -205,6 +205,14 @@ target `p_rewrite` writes before any unit compiles, by running `sl_port.py rewri
 A build after an edit compiles only the units the edit reaches. The passes need libclang's Python bindings, and
 configure fails at once, saying what is missing, when they cannot be loaded.
 
+The passes and the checks take a file as the decompilation's, the port's or neither's by the nearest folder that
+holds it. Two kinds of folder are neither's wherever they lie, also under the port's root. sonarlib's own tree, which
+`sl_port.py` knows by its place in it: a port's build may fetch sonarlib into its build directory, and no pass edits
+or faults the library's headers there. And the build's directories, those `compile_commands.json`'s commands run in,
+with what the build fetched and generated in them; the overlay tree keeps its place though it lies in one. A build in
+the port's source folder itself has no directory apart from the port's folders: there sonarlib's files are still told
+apart, and what else the build fetched or generated under the root counts as the port's text.
+
 `sonar_decomp_add_units(target PREFIX p ROOT dir UNITS ... [DROP_DEFINES ...])` adds the units' sources, each with the
 original build's plain `char` signedness and macros, and an overridden unit's overlay in place of its source. C units
 compile as `gnu17` on GCC and Clang: decompiled C is older than C23, which made `f()` mean `f(void)`. With rewrite

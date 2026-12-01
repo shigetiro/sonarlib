@@ -476,6 +476,13 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- `sl_port.py`'s rewrite passes and checks took sonarlib's own headers as the port's text when the port's build had
+  fetched sonarlib into a build directory under the port's root, as FetchContent does: `rewrite --faults` listed the
+  counts of bytes in `sonar/endian.h`, `sonar/legacy/fp.h` and `sonar/legacy/math.h` as the port's faults. The
+  passes, `puns`, `declarations` and `headers` each told a file's place by an order of folders of their own. A file
+  is now the decompilation's, the port's or neither's by the nearest folder that holds it, in all of them alike:
+  sonarlib's tree, by the place of the tool that runs, and the build's directories, those the compile commands run
+  in, are neither's wherever they lie ([The build](docs/porting.md#the-build)).
 - Generated mipmaps (`sonar.video.mipmaps`, `sl_render_set_mipmaps`) gave no levels to a block-compressed texture
   of the game's: only a texture of one level held as RGBA8, R8, RG8 or B5G6R5 took them, so a GameCube game whose
   textures are mostly CMPR, held as BC1, looked the same with the setting on, and anisotropic filtering had no

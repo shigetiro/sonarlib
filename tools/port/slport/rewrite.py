@@ -22,7 +22,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
-from . import convert, host64, layout, overlay, puns
+from . import convert, folders, host64, layout, overlay, puns
 from .decomp import Error, clang_arguments
 from .manifest import write_if_changed
 
@@ -32,7 +32,7 @@ ANALYSES = {puns.NAME: puns}
 FRAMEWORK = 1
 # CXTranslationUnit_KeepGoing: a missing header does not end the parse.
 _KEEP_GOING = 0x200
-_SOURCES = ("rewrite.py", "host64.py", "layout.py", "convert.py", "decomp.py")
+_SOURCES = ("rewrite.py", "host64.py", "layout.py", "convert.py", "decomp.py", "folders.py")
 
 
 def check_passes(names):
@@ -168,16 +168,20 @@ def _digest(*parts):
     return hasher.hexdigest()
 
 
-def read_commands(path, tree, decomp, base, version, resource, check_flags, mapped=True, port_units=()):
-    """A Job for each command in compile_commands.json whose file is in tree/: with mapped, its file and include
+def read_entries(path):
+    """A compile_commands.json's entries."""
+    try:
+        with open(path) as file:
+            return json.load(file)
+    except (OSError, ValueError) as error:
+        raise Error(f"cannot read {path}: {error}")
+
+
+def read_commands(entries, tree, decomp, base, version, resource, check_flags, mapped=True, port_units=()):
+    """A Job for each of a compile_commands.json's entries whose file is in tree/: with mapped, its file and include
     directories as the base view's. Unmapped, for --check, a command whose file is the decompilation's own is one too,
     as a build without passes compiles it, and so is one whose file is under a directory of port_units, the port's
     own, as it is."""
-    try:
-        with open(path) as file:
-            entries = json.load(file)
-    except (OSError, ValueError) as error:
-        raise Error(f"cannot read {path}: {error}")
     base_dir = os.path.join(os.path.dirname(tree), "base")
     units = tuple(os.path.normpath(folder) + os.sep for folder in port_units)
     jobs = {}
@@ -303,18 +307,17 @@ class Worker:
         return found
 
     def classify(self, path):
-        """(kind, original's path, map or None): kind 'base', 'decomp', 'port' or 'other'."""
+        """(kind, original's path, map or None): kind 'decomp', 'port' or 'other', by the nearest of the step's
+        folders that holds the file (folders.py). 'other' is every file that is neither's: the host's, the
+        library's wherever its root lies, and what a build fetched or generated."""
         found = self.kinds.get(path)
         if found is None:
-            found = ("other", path, None)
-            for root, kind in self.roots:
-                if path.startswith(root + os.sep):
-                    if kind == "base":
-                        original = os.path.join(self.env["decomp"], os.path.relpath(path, root))
-                        found = ("decomp", original, self.maps.get(original))
-                    else:
-                        found = (kind, path, None)
-                    break
+            root, kind = folders.nearest(path, self.roots)
+            if kind == "base":
+                original = os.path.join(self.env["decomp"], os.path.relpath(path, root))
+                found = ("decomp", original, self.maps.get(original))
+            else:
+                found = (kind or "other", path, None)
             self.kinds[path] = found
         return found
 
@@ -584,9 +587,13 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     # A pass's keys only its solve reads leave the parse's facts as they are.
     walked = {name: {key: value for key, value in configs[name].items()
                      if key not in getattr(_module(name), "SOLVE_KEYS", ())} for name in passes}
+    entries = read_entries(commands)
+    # The folders under the port's root, as they may be, whose files are not the port's text: the library's own
+    # and the build's. The nearest folder to a file decides whose it is.
+    foreign = folders.foreign([entry.get("directory", "") for entry in entries], manifest.root)
     version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(walked, sort_keys=True),
                       "check" if check else "build",
-                      json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])))
+                      json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])), json.dumps(foreign))
     copies = os.path.join(tree, overlay.COPIES)
     if check:
         base = overlay.Plan()
@@ -603,7 +610,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         roots = [(base_dir, "base"), (decomp.root, "decomp"), (manifest.root, "port")]
         checked = set()
         flags = []
-    all_jobs = read_commands(commands, tree, decomp, base, version, resource, flags, mapped=not check,
+    roots += [(folder, "other") for folder in foreign]
+    all_jobs = read_commands(entries, tree, decomp, base, version, resource, flags, mapped=not check,
                              port_units=port_units if check else ())
 
     cache = Cache(os.path.join(work, "cache", cache_name or ("check.sqlite" if check else "build.sqlite")))

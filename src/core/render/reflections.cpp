@@ -26,6 +26,35 @@ constexpr double level_up = 0.5;
 
 int sign(double v) { return (v > 0.0) - (v < 0.0); }
 
+// A square's half diagonal over its side: a piece's reach from its center across the plane.
+constexpr double half_diagonal = 0.70710678118654752;
+
+// Whether a sphere is in a view: inside each of its four sides and in front of the camera, the clip's rows w ± x,
+// w ± y and w taken as planes in the world.
+bool in_view(const sl_mat44& clip, const double (&at)[3], double radius) {
+    const auto row = [&](int r, double (&out)[4]) {
+        for (int k = 0; k < 4; ++k)
+            out[k] = clip.m[r][k];
+    };
+    double x[4], y[4], w[4];
+    row(0, x), row(1, y), row(3, w);
+    double planes[5][4];
+    for (int k = 0; k < 4; ++k) {
+        planes[0][k] = w[k] + x[k];
+        planes[1][k] = w[k] - x[k];
+        planes[2][k] = w[k] + y[k];
+        planes[3][k] = w[k] - y[k];
+        planes[4][k] = w[k];
+    }
+    for (const double (&p)[4] : planes) {
+        // A side with no direction holds everywhere or nowhere: an orthographic view's w is 1 at every place.
+        const double length = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (length > 0.0 ? (p[0] * at[0] + p[1] * at[1] + p[2] * at[2] + p[3]) / length < -radius : p[3] < 0.0)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, const Frame* previous,
@@ -53,7 +82,10 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
             continue;
         for (double& c : n)
             c /= length;
-        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0, v});
+        // The cross's length is how the transform scales an area across the plane; its root, a side.
+        const double area = static_cast<double>(r.area) * length;
+        const double radius = static_cast<double>(r.side) * std::sqrt(length) * half_diagonal;
+        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0, v, area, radius});
     }
     return true;
 }
@@ -204,10 +236,13 @@ bool same_plane(const ReflectPlane& a, const ReflectPlane& b) {
            std::fabs(a.d - b.d) <= same_distance_share * std::max(a.largest, b.largest);
 }
 
-bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const double (&camera)[3], ReflectPlane& out) {
+bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const double (&camera)[3],
+                          const sl_mat44& clip_from_world, ReflectPlane& out) {
     planes_.clear();
     for (size_t i = 0; i < count; ++i) {
         const PlacedReflector& p = placed[i];
+        if (!(p.area > 0.0) || !in_view(clip_from_world, p.at, p.radius))
+            continue;
         ReflectPlane plane;
         std::memcpy(plane.normal, p.normal, sizeof plane.normal);
         const double toward[3] = {camera[0] - p.at[0], camera[1] - p.at[1], camera[2] - p.at[2]};
@@ -219,8 +254,12 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
         plane.d = -dot3(plane.normal, p.at);
         plane.largest = p.largest;
         plane.f0 = p.f0;
-        const double distance2 = std::max(dot3(toward, toward), 1e-12);
-        plane.size = p.largest * p.largest / distance2;
+        // Its share of the view, as a solid angle: its area over its distance squared, times the cosine of the angle
+        // it is seen at, so that a long ledge at the camera's height, seen edge on, does not outweigh the floor below.
+        // Its distance is at least its area's side, so that a piece the camera is over is a share and not a pole.
+        const double distance2 = std::max({dot3(toward, toward), p.area, 1e-12});
+        const double seen = std::fabs(dot3(plane.normal, toward)) / std::sqrt(std::max(dot3(toward, toward), 1e-12));
+        plane.size = p.area * seen / distance2;
         bool merged = false;
         for (ReflectPlane& q : planes_) {
             if (same_plane(q, plane)) {

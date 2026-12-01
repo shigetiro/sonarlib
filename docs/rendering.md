@@ -850,8 +850,11 @@ There are two modes:
 
 - **Planar.** The largest reflective plane in view, kept until another is 1.5 times larger, is mirrored: the frame's
   views of the world are drawn again, mirrored about it, into a target half the main target's size, whose levels are
-  made after it is drawn. A draw on that plane reads the mirror at its pixel. Every other reflective draw reads the
-  screen, as below.
+  made after it is drawn. A plane's size is the share of the view its pieces take. A reflective draw's flat triangles
+  are gathered into pieces, as the glows' are, once a mesh; a piece in the camera's view counts its area over its
+  distance squared (at least its area), times the cosine of the angle it is seen at. So the floor below the camera
+  outweighs a long ledge round the room at the camera's height, seen edge on, and a floor out of view counts nothing.
+  A draw on that plane reads the mirror at its pixel. Every other reflective draw reads the screen, as below.
 - **Screen.** Every reflective draw reads the screen. At the effect point, the GPU sink keeps the scene's color and
   its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, a
   reflective draw's fragment follows its view reflected about its face's normal through what was kept: 24 steps over

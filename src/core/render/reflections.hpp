@@ -17,13 +17,15 @@
 
 namespace sonar::render {
 
-// A reflective draw's plane in the world at a present (sl_frame::reflectors).
+// A piece of a reflective draw's plane in the world at a present (sl_frame::reflectors).
 struct PlacedReflector {
     double normal[3]; // unit, as its transform turns its box's thinnest axis; either way
-    double at[3];     // its box's center in the world
-    double largest;   // its box's largest side, in the world's units
+    double at[3];     // its piece's center in the world
+    double largest;   // its draw's box's largest side, in the world's units
     float f0;         // its Fresnel reflectance (FrameReflector::f0)
     uint32_t view;    // its draw's view, an index into the frame's views
+    double area;      // its piece's area in the world's units, as the transform scales the plane
+    double radius;    // its piece's reach from its center in the world, half its box's diagonal across the plane
 };
 
 // Places the current frame's reflectors at a present, by their draws' first transforms as lights are placed
@@ -37,8 +39,8 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
 struct ReflectPlane {
     double normal[3] = {0.0, 1.0, 0.0};
     double d = 0.0;
-    double size = 0.0;    // its apparent size: its draws' largest sides squared over their distance from the camera
-                          // squared, summed
+    double size = 0.0;    // its share of the view, a solid angle summed over its pieces in view: each one's area
+                          // times the cosine of the angle the camera sees it at, over its distance squared
     double largest = 0.0; // its draws' largest side
     float f0 = 0.0f;      // the Fresnel reflectance of its draw of the largest side, the first of equals
 };
@@ -47,16 +49,18 @@ struct ReflectPlane {
 // two thousandths of the larger draw's largest side, so a floor's tiles are one and a step up from it is another.
 bool same_plane(const ReflectPlane& a, const ReflectPlane& b);
 
-// The plane chosen at each present: of the planes the reflectors lie in, merged by same_plane, the largest the
-// camera is above, held until another is reflect_switch_margin times larger. A level plane's normal is turned up, any
-// other's toward the camera. One per sink, the main thread's.
+// The plane chosen at each present: of the planes the reflectors' pieces in the camera's view lie in, merged by
+// same_plane, the largest the camera is above, held until another is reflect_switch_margin times larger. A piece is
+// in view while the sphere of its radius about its center is inside the view's four sides and in front of the
+// camera. A level plane's normal is turned up, any other's toward the camera. One per sink, the main thread's.
 constexpr double reflect_switch_margin = 1.5;
 
 class PlaneChooser {
   public:
-    // The plane chosen from the camera's place in the world, or false for a present with none, which drops the
-    // plane held.
-    bool choose(const PlacedReflector* placed, size_t count, const double (&camera)[3], ReflectPlane& out);
+    // The plane chosen from the camera's place in the world and the view's clip from the world, or false for a
+    // present with none in view, which drops the plane held.
+    bool choose(const PlacedReflector* placed, size_t count, const double (&camera)[3], const sl_mat44& clip_from_world,
+                ReflectPlane& out);
     void reset() { held_ = false; }
 
   private:

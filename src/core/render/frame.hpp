@@ -139,17 +139,21 @@ struct FrameLight {
     bool baked = false;
 };
 
-// The reflective draws a frame keeps: the nearest planes come from a few draws each.
-constexpr uint32_t max_reflectors = 256;
+// The reflective pieces a frame keeps: the nearest planes come from a few draws each, of up to 32 pieces.
+constexpr uint32_t max_reflectors = 1024;
 
-// A reflective draw's plane (SL_DRAW_REFLECTIVE, reflections.hpp), while the GPU sink draws reflections.
+// A piece of a reflective draw's plane (SL_DRAW_REFLECTIVE, reflections.hpp), while the GPU sink draws reflections:
+// one for each of its range's pieces (ReflectPiece), or one for the whole range where its triangles cannot be read.
 struct FrameReflector {
     uint32_t draw;   // its draw's index
     uint32_t xform;  // its draw's first transform, as an index in xforms; UINT32_MAX for none, the identity
-    float center[3]; // its plane's point: its mesh's box's center at its level (MeshShape::level), mesh units
-    float largest;   // its box's largest side, in the world's units
-    uint8_t axis;    // its box's thinnest axis, the plane's normal in the mesh's units: 0 to 2
+    float center[3]; // its plane's point: its piece's box's center at the range's level (MeshShape::level), mesh units
+    float largest;   // the range's box's largest side, in the world's units
+    uint8_t axis;    // the range's box's thinnest axis, the plane's normal in the mesh's units: 0 to 2
     float f0;        // its Fresnel reflectance: water's, or a polished surface's (reflections.hpp)
+    float area;      // its piece's area across the axis, in the mesh's units; the whole range's box's largest side
+                     // squared, in the mesh's units, where its triangles cannot be read
+    float side;      // its piece's box's largest side, in the mesh's units
 };
 
 } // namespace sonar::render

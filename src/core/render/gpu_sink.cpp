@@ -5571,7 +5571,8 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         (void)mirror_.placed.resize(seen);
     }
     if (fv == UINT32_MAX || !key_reach(frame.views[fv], reach) ||
-        !mirror_.chooser.choose(mirror_.placed.data(), mirror_.placed.size(), reach.camera, mirror_.plane)) {
+        !mirror_.chooser.choose(mirror_.placed.data(), mirror_.placed.size(), reach.camera,
+                                world_clip(frame.views[fv], map), mirror_.plane)) {
         if (presented)
             reflect_planeless_.fetch_add(1, std::memory_order_relaxed);
         return;

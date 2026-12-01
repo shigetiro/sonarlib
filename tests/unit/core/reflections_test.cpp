@@ -75,8 +75,14 @@ void times(const sl_mat44& m, const double (&p)[4], double (&out)[4]) {
         out[r] = m.m[r][0] * p[0] + m.m[r][1] * p[1] + m.m[r][2] * p[2] + m.m[r][3] * p[3];
 }
 
+// A level square piece, its side its draw's largest.
 PlacedReflector level(double x, double y, double z, double largest, float f0 = sonar::render::reflect_f0) {
-    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest, f0, 0};
+    return PlacedReflector{{0.0, 1.0, 0.0}, {x, y, z}, largest, f0, 0, largest * largest, largest * std::sqrt(0.5)};
+}
+
+// The clip of a camera at a place looking straight down, its view nearly the half of the world below it.
+sl_mat44 looking_down(const double (&at)[3], float fov_y = 3.0f) {
+    return clip_of(camera(at, 1.5707963267948966), perspective(fov_y, 1.0f, 0.1f, 1000.0f));
 }
 
 Texture texture(uint32_t width, uint32_t height, sl_texture_format format) {
@@ -91,6 +97,7 @@ Texture texture(uint32_t width, uint32_t height, sl_texture_format format) {
 
 TEST_CASE("the planes") {
     const double camera_at[3] = {0.0, 10.0, 0.0};
+    const sl_mat44 down = looking_down(camera_at);
     ReflectPlane plane;
 
     // Two pieces of one pool at one height are one plane, their sizes summed; a normal turned down is turned up.
@@ -98,10 +105,10 @@ TEST_CASE("the planes") {
         PlaneChooser chooser;
         PlacedReflector placed[2] = {level(10.0, 0.0, 0.0, 4.0), level(-10.0, 0.0, 0.0, 4.0)};
         placed[1].normal[1] = -1.0;
-        REQUIRE(chooser.choose(placed, 2, camera_at, plane));
+        REQUIRE(chooser.choose(placed, 2, camera_at, down, plane));
         CHECK_NEAR(plane.normal[1], 1.0, 1e-12);
         CHECK_NEAR(plane.d, 0.0, 1e-12);
-        CHECK_NEAR(plane.size, 2.0 * 16.0 / 200.0, 1e-9);
+        CHECK_NEAR(plane.size, 2.0 * 16.0 / 200.0 * std::sqrt(0.5), 1e-9); // each seen at 45°
         CHECK_NEAR(plane.f0, sonar::render::reflect_f0, 0.0);
     }
 
@@ -109,7 +116,7 @@ TEST_CASE("the planes") {
     {
         PlaneChooser chooser;
         const PlacedReflector placed[2] = {level(10.0, 2.5, 0.0, 189.0), level(-10.0, 0.0, 0.0, 362.0)};
-        REQUIRE(chooser.choose(placed, 2, camera_at, plane));
+        REQUIRE(chooser.choose(placed, 2, camera_at, down, plane));
         CHECK_NEAR(plane.d, 0.0, 1e-12);
         CHECK_NEAR(plane.largest, 362.0, 0.0);
     }
@@ -118,10 +125,10 @@ TEST_CASE("the planes") {
     {
         PlaneChooser chooser;
         const PlacedReflector placed[2] = {level(10.0, 0.0, 0.0, 2.0), level(-10.0, 0.0, 0.0, 6.0, 0.04f)};
-        REQUIRE(chooser.choose(placed, 2, camera_at, plane));
+        REQUIRE(chooser.choose(placed, 2, camera_at, down, plane));
         CHECK_NEAR(plane.f0, sonar::render::polished_f0, 0.0);
         const PlacedReflector turned[2] = {placed[1], placed[0]};
-        REQUIRE(chooser.choose(turned, 2, camera_at, plane));
+        REQUIRE(chooser.choose(turned, 2, camera_at, down, plane));
         CHECK_NEAR(plane.f0, sonar::render::polished_f0, 0.0);
     }
 
@@ -129,36 +136,100 @@ TEST_CASE("the planes") {
     {
         PlaneChooser chooser;
         PlacedReflector held = level(0.0, 0.0, 0.0, 4.0); // size 16 / 100
-        REQUIRE(chooser.choose(&held, 1, camera_at, plane));
+        REQUIRE(chooser.choose(&held, 1, camera_at, down, plane));
         CHECK_NEAR(plane.d, 0.0, 1e-12);
-        // At y = 5, 5 from the camera: largest² / 25 = 1.4 × 16 / 100.
-        PlacedReflector both[2] = {held, level(0.0, 5.0, 0.0, std::sqrt(1.4 * 16.0 / 100.0 * 25.0))};
-        REQUIRE(chooser.choose(both, 2, camera_at, plane));
+        // At y = 5, 5 from the camera: area / 25 = 1.4 × 16 / 100.
+        const auto area = [](double share) { return share * 16.0 / 100.0 * 25.0; };
+        PlacedReflector both[2] = {held, level(0.0, 5.0, 0.0, 1.0)};
+        both[1].area = area(1.4);
+        REQUIRE(chooser.choose(both, 2, camera_at, down, plane));
         CHECK_NEAR(plane.d, 0.0, 1e-12);
-        both[1].largest = std::sqrt(1.6 * 16.0 / 100.0 * 25.0);
-        REQUIRE(chooser.choose(both, 2, camera_at, plane));
+        both[1].area = area(1.6);
+        REQUIRE(chooser.choose(both, 2, camera_at, down, plane));
         CHECK_NEAR(plane.d, -5.0, 1e-12);
         // Held now, the first does not take it back at its own size.
-        both[1].largest = std::sqrt(1.4 * 16.0 / 100.0 * 25.0);
-        REQUIRE(chooser.choose(both, 2, camera_at, plane));
+        both[1].area = area(1.4);
+        REQUIRE(chooser.choose(both, 2, camera_at, down, plane));
         CHECK_NEAR(plane.d, -5.0, 1e-12);
+    }
+
+    // A ledge round a room just under the camera, seen edge on, is a thin line on the screen: the floor below it is
+    // chosen, though each piece of the ledge is larger over its distance squared (2500 / 2500.25 against 100 / 125).
+    {
+        PlaneChooser chooser;
+        const PlacedReflector placed[5] = {level(50.0, 9.5, 0.0, 50.0), level(-50.0, 9.5, 0.0, 50.0),
+                                           level(0.0, 9.5, 50.0, 50.0), level(0.0, 9.5, -50.0, 50.0),
+                                           level(5.0, 0.0, 0.0, 10.0)};
+        REQUIRE(chooser.choose(placed, 5, camera_at, down, plane));
+        CHECK_NEAR(plane.d, 0.0, 1e-12);
+        CHECK_NEAR(plane.largest, 10.0, 0.0);
+    }
+
+    // A piece the camera is over is seen as a share of the view, its area over itself, and not as a pole.
+    {
+        PlaneChooser chooser;
+        const PlacedReflector under = level(0.0, 0.0, 0.0, 100.0);
+        REQUIRE(chooser.choose(&under, 1, camera_at, down, plane));
+        CHECK_NEAR(plane.size, 1.0, 1e-12);
     }
 
     // A plane the camera is under is no candidate; with none, nothing is chosen.
     {
         PlaneChooser chooser;
         const PlacedReflector above = level(0.0, 20.0, 0.0, 4.0);
-        CHECK(!chooser.choose(&above, 1, camera_at, plane));
-        CHECK(!chooser.choose(nullptr, 0, camera_at, plane));
+        CHECK(!chooser.choose(&above, 1, camera_at, down, plane));
+        CHECK(!chooser.choose(nullptr, 0, camera_at, down, plane));
     }
 
     // A wall, not level, faces the camera whatever way its normal was turned.
     {
         PlaneChooser chooser;
-        const PlacedReflector wall{{1.0, 0.0, 0.0}, {5.0, 0.0, 0.0}, 4.0, sonar::render::reflect_f0, 0};
-        REQUIRE(chooser.choose(&wall, 1, camera_at, plane));
+        PlacedReflector wall = level(5.0, 0.0, 0.0, 4.0);
+        wall.normal[0] = 1.0;
+        wall.normal[1] = 0.0;
+        REQUIRE(chooser.choose(&wall, 1, camera_at, down, plane));
         CHECK_NEAR(plane.normal[0], -1.0, 1e-12);
         CHECK_NEAR(plane.d, 5.0, 1e-12);
+    }
+}
+
+TEST_CASE("only the pieces in view") {
+    // A piece out of the camera's view is no candidate, however large: beside the view, or behind the camera. One
+    // whose reach comes into the view is.
+    const double camera_at[3] = {0.0, 10.0, 0.0};
+    const sl_mat44 down = looking_down(camera_at, 1.0f); // 10 down, the view is 5.5 to each side
+    ReflectPlane plane;
+    {
+        PlaneChooser chooser;
+        const PlacedReflector placed[2] = {level(5.0, 0.0, 0.0, 2.0), level(100.0, -5.0, 0.0, 100.0)};
+        REQUIRE(chooser.choose(placed, 2, camera_at, down, plane));
+        CHECK_NEAR(plane.d, 0.0, 1e-12);
+        CHECK(!chooser.choose(&placed[1], 1, camera_at, down, plane));
+        PlacedReflector reaching = placed[1];
+        reaching.radius = 100.0;
+        REQUIRE(chooser.choose(&reaching, 1, camera_at, down, plane));
+        CHECK_NEAR(plane.d, 5.0, 1e-12);
+    }
+    {
+        // Looking along -z, level: a floor behind the camera is not seen, one ahead is.
+        const sl_mat44 ahead = clip_of(camera(camera_at, 0.0), perspective(1.0f, 1.0f, 0.1f, 1000.0f));
+        PlaneChooser chooser;
+        const PlacedReflector behind = level(0.0, 0.0, 50.0, 4.0), before = level(0.0, 0.0, -50.0, 4.0);
+        CHECK(!chooser.choose(&behind, 1, camera_at, ahead, plane));
+        REQUIRE(chooser.choose(&before, 1, camera_at, ahead, plane));
+    }
+    {
+        // An orthographic view sees all that is inside its sides, whatever its distance.
+        sl_mat44 ortho{};
+        ortho.m[0][0] = 0.1f;
+        ortho.m[1][2] = -0.1f;
+        ortho.m[2][1] = -0.001f;
+        ortho.m[3][3] = 1.0f;
+        PlaneChooser chooser;
+        const PlacedReflector placed = level(5.0, 0.0, 5.0, 2.0);
+        REQUIRE(chooser.choose(&placed, 1, camera_at, ortho, plane));
+        const PlacedReflector aside = level(50.0, 0.0, 5.0, 2.0);
+        CHECK(!chooser.choose(&aside, 1, camera_at, ortho, plane));
     }
 }
 

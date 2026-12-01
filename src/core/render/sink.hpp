@@ -89,7 +89,17 @@ struct GlowPiece {
     float largest;
 };
 
-// A range's pieces in Mesh::glow_pieces: the range, by first then count, and its pieces from piece_first.
+// A piece of a reflective range's flat part, its triangles across its thin axis (MeshShape::axis) near each other
+// (classes.cpp, find_pieces): its box's center and largest side, and its triangles' area across the axis, in the
+// mesh's units. A floor laid around a room is many pieces around it, not one box whose middle is the room's.
+struct ReflectPiece {
+    float center[3];
+    float largest;
+    float area;
+};
+
+// A range's pieces in Mesh::glow_pieces or Mesh::reflect_pieces: the range, by first then count, and its pieces from
+// piece_first.
 struct GlowRange {
     uint32_t first;
     uint32_t count;
@@ -131,11 +141,13 @@ struct Mesh {
     // As data is kept, its targets' deltas: morph_target_count * vertex_count position deltas of 3 floats, or
     // morph_target_count * term_count with terms, then as many normal deltas where it has them; empty otherwise.
     Vector<float> morph;
-    // While classes are wanted, the shapes of the ranges drawn, by first then count, and the pieces of the ranges that
-    // give light.
+    // While classes are wanted, the shapes of the ranges drawn, by first then count, the pieces of the ranges that
+    // give light, and the pieces of the reflective ranges' flat parts.
     Vector<MeshShape> shapes;
     Vector<GlowRange> glow_ranges;
     Vector<GlowPiece> glow_pieces;
+    Vector<GlowRange> reflect_ranges;
+    Vector<ReflectPiece> reflect_pieces;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
     bool released = false;
     uint64_t last_serial = 0;

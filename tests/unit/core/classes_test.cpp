@@ -2076,4 +2076,7 @@ TEST_CASE("a floor's plane is at its floor, not midway up its rim") {
     CHECK_EQ(r.f->reflectors[0].center[0], 5.0f);
     CHECK_EQ(r.f->reflectors[0].center[1], 0.0f);
     CHECK_EQ(r.f->reflectors[0].center[2], 5.0f);
+    // Its area across its plane: the floor's 100 and the rim's 10, its pieces' largest side the floor's.
+    CHECK_EQ(r.f->reflectors[0].area, 110.0f);
+    CHECK_EQ(r.f->reflectors[0].side, 10.0f);
 }

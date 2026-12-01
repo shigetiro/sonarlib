@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Compiled as C11: texture_cache.h must be valid C, because C game code and kits make native textures through it.
-   Maps GX's sampling and asks for a texture with the render module stopped, by both calls. */
+   Maps GX's sampling and asks for a texture with the render module stopped, by each call, made ahead or not. */
 #include <sonar/fmt/gx/texture_cache.h>
 
 int sl_test_gx_texture_cache_c(void);
@@ -25,7 +25,10 @@ int sl_test_gx_texture_cache_c(void) {
     level.size = sizeof texels;
     sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
     int failed = !cache || sl_gx_texture_cache_get(cache, &level, 1).id != 0 ||
-                 sl_gx_texture_cache_get_hashed(cache, &level, 0).id != 0;
+                 sl_gx_texture_cache_get_hashed(cache, &level, 0).id != 0 ||
+                 sl_gx_texture_cache_prepare(cache, &level, 1).id != 0 ||
+                 sl_gx_texture_cache_prepare_hashed(cache, &level, 0).id != 0;
+    sl_gx_texture_cache_texels_changed(cache, texels, sizeof texels);
     sl_gx_texture_cache_frame(cache);
     sl_gx_texture_cache_destroy(cache);
     return failed ? 2 : 0;

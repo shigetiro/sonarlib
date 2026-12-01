@@ -4,7 +4,9 @@
    cache makes a native texture from a texture's levels, decoded to their format's native target (a CI format's to RGBA8
    through its palette), once per content hash of their texels and palette, and releases one that nothing has found for
    30 frames; sl_gx_sampler() maps GX's sampling to a native sampler. Both do as the GX front end, a development
-   tool, does for the texture maps a display list or FIFO log sets up.
+   tool, does for the texture maps a display list or FIFO log sets up. A kit that knows a texture before it is drawn,
+   when the game loads it, makes it then (sl_gx_texture_cache_prepare), so that its first draw decodes nothing, and the
+   cache holds it until its texels change (sl_gx_texture_cache_texels_changed).
 
    While a texture pack is in use (sl_texture_get_pack_generation), a texture the cache makes is named as Dolphin names
    it, `tex1_<width>x<height>[_m]_<texels>[_<palette>]_<format>`, `_m` for more than one level given, and made with
@@ -57,10 +59,26 @@ SL_API sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_g
 SL_API sl_texture sl_gx_texture_cache_get_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
                                                  uint64_t texels_hash);
 
-/** Starts a new frame: textures nothing has found for 30 frames are released, and when the texture packs in use
-    have changed to others since the last, every texture is looked up in them when found again; when the names
-    generation has changed to another nonzero, every texture is named again when found. Once per frame drawn. A
-    NULL cache is ignored. Game thread. */
+/** As sl_gx_texture_cache_get, made ahead of its first draw, as when the game loads the texture: the texture is held,
+    not released however long nothing finds it, until texels_changed is told of a change to any byte from its first
+    level's texels to the end of the last level's it took. It is released 30 frames after that, unless found or held
+    again. Levels made ahead over bytes held for another texture end that hold, as the bytes are the new texture's now;
+    made ahead again from the same bytes, a texture is held once. Out of memory for the hold, the texture is kept as a
+    found one is. Game thread. */
+SL_API sl_texture sl_gx_texture_cache_prepare(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count);
+/** As sl_gx_texture_cache_prepare for one level, whose texels' hash the caller has, as for
+    sl_gx_texture_cache_get_hashed. Game thread. */
+SL_API sl_texture sl_gx_texture_cache_prepare_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
+                                                     uint64_t texels_hash);
+/** The size bytes at texels have changed, or are freed: the textures made ahead from any of them are no longer held
+    (sl_gx_texture_cache_prepare). Textures found in the cache are found by content, so a change needs no call for
+    them. A NULL cache or texels, or a size of 0, is ignored. Game thread. */
+SL_API void sl_gx_texture_cache_texels_changed(sl_gx_texture_cache* cache, const void* texels, size_t size);
+
+/** Starts a new frame: textures nothing has found for 30 frames are released, unless held
+    (sl_gx_texture_cache_prepare), and when the texture packs in use have changed to others since the last, every
+    texture is looked up in them when found again; when the names generation has changed to another nonzero, every
+    texture is named again when found. Once per frame drawn. A NULL cache is ignored. Game thread. */
 SL_API void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache);
 
 SL_EXTERN_C_END

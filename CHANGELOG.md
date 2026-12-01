@@ -25,6 +25,12 @@ change is listed with what callers have to do.
   draws mark their runs with it and give each an id made from its view, material, texture, kind, vertex count and
   texture coordinates ([time-and-frames.md](docs/time-and-frames.md#2d)).
 
+- `sl_gx_texture_cache_prepare` and `sl_gx_texture_cache_prepare_hashed`, in `sonar/fmt/gx/texture_cache.h`: a kit
+  makes a GX texture when the game loads it, under its load screen, so that the texture's first draw decodes nothing.
+  The cache holds such a texture however long nothing draws it, until `sl_gx_texture_cache_texels_changed` says its
+  texels changed or were freed, and releases it 30 frames after that unless found again. `sl_gx_texture_cache_get`
+  and `sl_gx_texture_cache_get_hashed` find it as one they made.
+
 - `sonar.video.present_delay`, a bool, on by default: while frames blend, a presenter that is not the tick thread
   shows the game a little late, by how far into their ticks the latest frames were submitted, up to a quarter of a
   tick. A present no longer holds the latest frame at alpha 1 while the current tick's frame is still being made, which

@@ -215,6 +215,9 @@ sl_gx_texture_cache_destroy
 sl_gx_texture_cache_frame
 sl_gx_texture_cache_get
 sl_gx_texture_cache_get_hashed
+sl_gx_texture_cache_prepare
+sl_gx_texture_cache_prepare_hashed
+sl_gx_texture_cache_texels_changed
 sl_gx_texture_decode
 sl_gx_texture_decoded_size
 sl_gx_texture_size

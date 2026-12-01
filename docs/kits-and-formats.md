@@ -776,9 +776,10 @@ port's importer and tools use them as kits and seam files do.
 
 - **GX** decodes textures in every GX encoding, decodes display lists into vertices and register writes, welds decoded
   draws into indexed meshes, tracks the BP and XF registers a list writes, and turns that state into a classic material
-  and its per-draw values or into a copy. Its texture cache makes the renderer's textures from GX texture data once
-  per content hash. A port's importer uses it on the game's files, and kits and seam files on what the game builds as
-  it runs ([GX data in kits](rendering.md#gx-data-in-kits)).
+  and its per-draw values or into a copy. Its texture cache makes the renderer's textures from GX texture data once per
+  content hash, at a texture's first draw or, made ahead, when the game loads it. A port's importer uses it on the
+  game's files, and kits and seam files on what the game builds as it runs
+  ([GX data in kits](rendering.md#gx-data-in-kits)).
 - **Disc** reads a GameCube image (GCM, often named `.iso`): its header, system files and file system, through a read
   callback, so the image can be a host file, a file in the virtual file system or memory. It recognizes Wii images and
   compressed or container formats, such as RVZ, but cannot read them. `sl-disc` is built on it.

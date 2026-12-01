@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GX textures as native textures: the samplers GX's sampling maps to, one native texture per content of a texture's
 // levels and palette, the levels a texture takes, the hashed call's texture the plain call's, and textures released
-// after 30 frames unfound, found again by either call after others are released; and Dolphin's texture pack names, and
+// after 30 frames unfound, found again by either call after others are released, and textures made ahead held until
+// their texels change; and Dolphin's texture pack names, and
 // textures given a pack's entries, at their make or when found again; and textures given their names while the scene's
 // classes are wanted, at their make or when found again. Native textures are made through the null sink's render
 // module.
@@ -510,6 +511,62 @@ TEST_CASE("gx texture cache: textures kept while others are released are found b
         CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i]).id, again.id);
     }
     CHECK_EQ(kept(), count);
+    CHECK_EQ(stats().problems, 0u);
+    sl_gx_texture_cache_destroy(cache);
+    CHECK_EQ(kept(), 0u);
+}
+
+TEST_CASE("gx texture cache: a texture made ahead is held until its texels change, and released 30 frames after") {
+    Library library;
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    // A chain of two levels, 8 x 4 and 4 x 2, each a 32-byte tile, then one 8 x 4 level.
+    std::vector<uint8_t> texels = pattern(96);
+    const sl_gx_texture chain[2] = {i8(texels.data(), 8, 4), i8(texels.data() + 32, 4, 2)};
+    const sl_gx_texture other = i8(texels.data() + 64, 8, 4);
+    const uint64_t other_hash = sl_hash_xxh3(other.data, other.size, 0);
+    const sl_texture held = sl_gx_texture_cache_prepare(cache, chain, 2);
+    REQUIRE(held.id != 0);
+    // A texture made before is held as one made ahead.
+    const sl_texture held_other = sl_gx_texture_cache_get(cache, &other, 1);
+    REQUIRE(held_other.id != 0);
+    CHECK_EQ(sl_gx_texture_cache_prepare_hashed(cache, &other, other_hash).id, held_other.id);
+    CHECK_EQ(kept(), 2u);
+    // Made ahead again from the same bytes, a texture is held once. Drawn, each is the texture made ahead.
+    CHECK_EQ(sl_gx_texture_cache_prepare(cache, chain, 2).id, held.id);
+    CHECK_EQ(kept(), 2u);
+    for (int i = 0; i < 100; ++i)
+        sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 2u);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, chain, 2).id, held.id);
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &other, other_hash).id, held_other.id);
+    // Changes past their bytes, or of nothing, end no hold.
+    sl_gx_texture_cache_texels_changed(cache, texels.data() + texels.size(), 16);
+    sl_gx_texture_cache_texels_changed(cache, texels.data(), 0);
+    sl_gx_texture_cache_texels_changed(cache, nullptr, 16);
+    sl_gx_texture_cache_texels_changed(nullptr, texels.data(), 16);
+    // A change to the second level's last byte ends the chain's hold, not the other's: the chain is released once
+    // nothing has found it for 30 frames, and made again when next asked for.
+    sl_gx_texture_cache_texels_changed(cache, texels.data() + 63, 1);
+    for (int i = 0; i < 30; ++i)
+        sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 2u);
+    sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 1u);
+    CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &other, other_hash).id, held_other.id);
+    const sl_texture again = sl_gx_texture_cache_get(cache, chain, 2);
+    CHECK(again.id != 0);
+    CHECK(again.id != held.id);
+    // The other's bytes written over without a word to the cache and made ahead again: the new texture holds them,
+    // and the old one, no longer held, is released with the chain made again, which nothing found since.
+    std::memset(texels.data() + 64, 0x55, 32);
+    const sl_texture replaced = sl_gx_texture_cache_prepare_hashed(cache, &other, sl_hash_xxh3(other.data, 32, 0));
+    REQUIRE(replaced.id != 0);
+    CHECK(replaced.id != held_other.id);
+    for (int i = 0; i < 31; ++i)
+        sl_gx_texture_cache_frame(cache);
+    CHECK_EQ(kept(), 1u);
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &other, 1).id, replaced.id);
     CHECK_EQ(stats().problems, 0u);
     sl_gx_texture_cache_destroy(cache);
     CHECK_EQ(kept(), 0u);

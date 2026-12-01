@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GX textures as native textures (texture_cache.h), as the GX front end's find_texture makes and keeps them: the
-// levels hashed with their palette, decoded once per hash, and released once unfound for 30 frames; while a texture
+// levels hashed with their palette, decoded once per hash, and released once unfound for 30 frames, or, made ahead
+// (sl_gx_texture_cache_prepare), held until their texels change and released 30 unfound frames after; while a texture
 // pack is in use, each made with the pack's entry for its Dolphin names, or given it when found again after the packs
 // changed; and while the scene's classes are wanted, each given those names at its make, or when found again after
 // their generation changed.
@@ -29,6 +30,20 @@ struct CachedTexture {
     uint64_t used;  // the frame that last found it
     uint32_t packs; // the texture packs' generation it was made or looked up in; 0: none
     uint32_t names; // the names generation it was named in (sl_texture_get_names_generation); 0: none
+    uint32_t holds; // the holds on it (Hold): released only with none
+};
+
+// Texels a texture was made ahead from, holding it until they change: the bytes from begin to end, and its hash.
+struct Hold {
+    uintptr_t begin;
+    uintptr_t end;
+    uint64_t hash;
+};
+
+// What get_levels took: the texture's hash and how many of the levels.
+struct Taken {
+    uint64_t hash;
+    uint32_t levels;
 };
 
 sl_wrap native_wrap(uint32_t wrap) {
@@ -64,6 +79,7 @@ struct sl_gx_texture_cache {
     uint32_t packs = 0;             // the texture packs' generation at the frame's start
     uint32_t names = 0;             // the names generation at the frame's start
     sonar::Vector<uint8_t> decoded; // a texture's levels, decoded for sl_texture_create
+    sonar::Vector<Hold> holds;      // the texels textures were made ahead from, unchanged since
 };
 
 void sl_gx_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out) {
@@ -97,8 +113,9 @@ void sl_gx_texture_cache_destroy(sl_gx_texture_cache* cache) {
 namespace {
 
 // The texture for count levels, as sl_gx_texture_cache_get makes it; known, when given, is the first level's texels'
-// hash, sl_hash_xxh3 of its size bytes with seed 0, which the caller has.
-sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count, const uint64_t* known) {
+// hash, sl_hash_xxh3 of its size bytes with seed 0, which the caller has. What it took goes in taken, when given.
+sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count, const uint64_t* known,
+                      Taken* taken = nullptr) {
     if (!cache || !levels || count == 0)
         return {};
     if (count > SL_GX_MAX_LEVELS)
@@ -141,6 +158,8 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     if (first.tlut)
         sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);
     const uint64_t hash = sl_hash_digest(&state);
+    if (taken)
+        *taken = {hash, n};
     if (const uint32_t* found = cache->index.find(hash)) {
         CachedTexture& t = cache->textures[*found];
         t.used = cache->frame;
@@ -206,7 +225,7 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     if (classes != 0)
         if (const char* const* list = name_list())
             sl_texture_set_names(handle, list, sonar::gx::PackNames::count);
-    if (!cache->textures.push_back({hash, handle, false, cache->frame, packs, classes})) {
+    if (!cache->textures.push_back({hash, handle, false, cache->frame, packs, classes, 0u})) {
         sl_texture_release(handle);
         return {};
     }
@@ -218,7 +237,77 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     return handle;
 }
 
+// The texture made with hash, in index or in stale; nullptr for none.
+CachedTexture* texture_of(sl_gx_texture_cache* cache, uint64_t hash) {
+    const uint32_t* place = cache->index.find(hash);
+    if (!place && !cache->stale.empty())
+        place = cache->stale.find(hash);
+    return place ? &cache->textures[*place] : nullptr;
+}
+
+// Ends hold i: its texture is released once unfound for 30 frames from now, with no other hold on it.
+void end_hold(sl_gx_texture_cache* cache, size_t i) {
+    if (CachedTexture* t = texture_of(cache, cache->holds[i].hash)) {
+        if (t->holds)
+            --t->holds;
+        t->used = cache->frame;
+    }
+    cache->holds.swap_remove(i);
+}
+
+// As get_levels, and holds the texture made or found until its levels' texels change: the bytes from the first's to
+// the end of the last, whose holds for other textures end, as those texels are this texture's now.
+sl_texture prepare_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count,
+                          const uint64_t* known) {
+    Taken taken{};
+    const sl_texture handle = get_levels(cache, levels, count, known, &taken);
+    if (!handle.id)
+        return handle;
+    uintptr_t begin = UINTPTR_MAX, end = 0;
+    for (uint32_t i = 0; i < taken.levels; ++i) {
+        const auto at = reinterpret_cast<uintptr_t>(levels[i].data);
+        begin = at < begin ? at : begin;
+        end = at + levels[i].size > end ? at + levels[i].size : end;
+    }
+    for (size_t i = 0; i < cache->holds.size();) {
+        const Hold& h = cache->holds[i];
+        if (h.begin == begin && h.end == end && h.hash == taken.hash)
+            return handle; // held already
+        if (h.begin < end && begin < h.end)
+            end_hold(cache, i);
+        else
+            ++i;
+    }
+    // Out of memory for the hold, the texture is kept as a found one is.
+    CachedTexture* t = texture_of(cache, taken.hash);
+    if (t && cache->holds.push_back({begin, end, taken.hash}))
+        ++t->holds;
+    return handle;
+}
+
 } // namespace
+
+sl_texture sl_gx_texture_cache_prepare(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count) {
+    return prepare_levels(cache, levels, count, nullptr);
+}
+
+sl_texture sl_gx_texture_cache_prepare_hashed(sl_gx_texture_cache* cache, const sl_gx_texture* level,
+                                              uint64_t texels_hash) {
+    return prepare_levels(cache, level, 1, &texels_hash);
+}
+
+void sl_gx_texture_cache_texels_changed(sl_gx_texture_cache* cache, const void* texels, size_t size) {
+    if (!cache || !texels || size == 0)
+        return;
+    const auto begin = reinterpret_cast<uintptr_t>(texels);
+    const uintptr_t end = begin + size;
+    for (size_t i = 0; i < cache->holds.size();) {
+        if (cache->holds[i].begin < end && begin < cache->holds[i].end)
+            end_hold(cache, i);
+        else
+            ++i;
+    }
+}
 
 sl_texture sl_gx_texture_cache_get(sl_gx_texture_cache* cache, const sl_gx_texture* levels, uint32_t count) {
     return get_levels(cache, levels, count, nullptr);
@@ -253,7 +342,7 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     for (size_t i = 0; i < cache->textures.size(); ++i) {
         const CachedTexture t = cache->textures[i];
         sonar::HashMap<uint64_t, uint32_t>& map = t.stale ? cache->stale : cache->index;
-        if (cache->frame - t.used > frames_kept) {
+        if (t.holds == 0 && cache->frame - t.used > frames_kept) {
             sl_texture_release(t.handle);
             (void)map.erase(t.hash);
         } else {

@@ -510,7 +510,9 @@ A kit meets GX state as data: the display lists and register writes its middlewa
 - `sl_gx_copy_decode` turns a copy's registers into an `sl_copy_desc`;
 - `sl_gx_projection_to_core` turns the matrix and type a game hands `GXSetProjection` into a view's projection;
 - `sl_gx_texture_cache_get` makes textures from GX texture data, and `sl_gx_sampler` maps GX's sampling to an
-  `sl_sampler_desc`.
+  `sl_sampler_desc`;
+- `sl_gx_texture_cache_prepare` makes a texture when the game loads it, so that its first draw decodes nothing, and
+  holds it until `sl_gx_texture_cache_texels_changed` says its texels changed.
 
 The kit makes the module's resources from what it decodes, and records what a list asks for as the module's own
 operations; nothing goes to the GPU as console commands. [Kits and formats](kits-and-formats.md) describes the module.

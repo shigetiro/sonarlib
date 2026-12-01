@@ -2429,7 +2429,7 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
     // at SL_SHADOWS_RAYS; each drawn with shadows, without, and without with the key light black, and checked as the
     // maps' shadows are. A cut-out casts no shadow by rays yet (ray_place.hpp), so has no case.
 #if !SONAR_TEST_RAYS
-    MESSAGE("no ray queries in this build");
+    // A build without ray queries draws nothing by rays: nothing to check.
 #else
     std::vector<ShadowScene> cases;
     for (const bool slanted : {false, true})

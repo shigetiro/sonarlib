@@ -905,13 +905,20 @@ sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* 
 using F3 = std::array<Value, 3>;
 using F4 = std::array<Value, 4>;
 
+// Whether a variant's draws receive the added lights prelit: their material has a channel and lights none, and they
+// have a normal, made (ShaderVariant::made_normals) or their mesh's own.
+bool prelit_receives(const Specialization& special, const ShaderVariant& variant) {
+    return variant.lighting == lighting_added && !variant.particles && special.channel_count != 0 &&
+           !lights_channels(special) && (variant.made_normals || (variant.vertex_inputs & 0x400) != 0);
+}
+
 // Whether a variant lights a record's channels at each pixel: a mesh's, whose material lights one or, receiving the
-// added lights by made normals, has one.
+// added lights by made normals or prelit, has one.
 bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) {
     if (variant.lighting == lighting_vertices || variant.particles) {
         return false;
     }
-    return lights_channels(special) ||
+    return lights_channels(special) || prelit_receives(special, variant) ||
            (variant.lighting == lighting_added && variant.made_normals && special.channel_count != 0);
 }
 
@@ -1624,7 +1631,7 @@ void FragmentLowering::read_row() {
     }
     lighting_->normalize_nonzero(lighting_->eye_normal);
     if (added) {
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals);
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_));
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.

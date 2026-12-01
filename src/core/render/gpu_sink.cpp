@@ -2028,8 +2028,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
     // normals are made, for a mesh made without a normal that was given them. A draw that receives the added lights
-    // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its material lights
-    // no channel. One that receives shadows (receives_shadows) has their level in own_shadows, and where its material
+    // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its mesh was given
+    // them. One that receives shadows (receives_shadows) has their level in own_shadows, and where its material
     // lights a channel it is lit at each pixel as the game's lights are; a prelit one's lighting is as it would be
     // without them. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
     // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs. A draw in an
@@ -2043,7 +2043,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t own = material.specialization | (floats_ ? own_floats : 0u) | (edges ? own_edges : 0u);
         if (receives) {
             own |= own_pixel_lighting | own_added_lights;
-            if (!material.lit || (reads_made_normals(mesh) && mesh.normals))
+            if (reads_made_normals(mesh) && mesh.normals)
                 own |= own_made_normals;
         } else if (((lighting_ & SL_LIGHTING_PER_PIXEL) || shadows) && material.lit) {
             own |= own_pixel_lighting;
@@ -2077,8 +2077,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Whether frame's draw i receives the added lights, once its classes are made: lighting_ adds them, its view
     // bins them (lights_view), and it is of the world, a character or water in a material that lights a channel,
-    // or of the world in one that lights none whose stages read a channel, while normals are made and its mesh was
-    // given them. Particles never do.
+    // or of the world in one that lights none whose stages read a channel, a triangle mesh with a normal of its own
+    // or, while normals are made, given them. Particles never do.
     bool receives_lights(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (!(lighting_ & SL_LIGHTING_ADDED) || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
@@ -2089,8 +2089,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint32_t cls = frame.classes[i].cls;
         if (material.lit)
             return cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER || cls == SL_DRAW_CLASS_WATER;
-        return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 && (lighting_ & SL_LIGHTING_MADE_NORMALS) &&
-               mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES && mesh.normals;
+        return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 &&
+               mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
+               (mesh.layout.normal_format != no_vector || ((lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.normals));
     }
     // Whether a material's color covers what is behind it, wholly or by its alpha, so that a darker color leaves the
     // picture darker there: opaque, alpha, or an equation that adds its color, whole or by its alpha, to the picture's

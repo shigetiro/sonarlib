@@ -14,8 +14,9 @@ change is listed with what callers have to do.
   on other such effects, and on static parts of the world whose material adds its color, lights no channel and is
   fogged. A light's color is now also its mesh's vertex colors' mean, and a particle set's reach at least four times
   its largest particle. A light that is not a static part of the world adds its color in full to a surface whose
-  material lights no channel, where before every light scaled such a surface's color by up to twice. With added lights
-  off nothing changes.
+  material lights no channel, where before every light scaled such a surface's color by up to twice. Such a surface of
+  the world receives the added lights by its mesh's own normals too, where before it received them only by made ones.
+  With added lights off nothing changes.
 
 - `sonar.video.smooth_cutouts`, on by default, and `sl_render_set_smooth_cutouts` in `sonar/dev/render.h`: on a
   multisampled target the GPU sink smooths the edge an opaque classic material's alpha test or alpha cutoff cuts, by

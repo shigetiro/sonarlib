@@ -2393,8 +2393,10 @@ Value FragmentLowering::reflected(Value color) {
     const Value np = dot3(plane_normal, eye);
     const Value distance = g_.sqrt(dot3(eye, eye));
     const Value inverse_distance = g_.div(one, g_.max(distance, g_.cf(1e-6f)));
-    // On the plane: within 1 % of its eye distance. A block with no plane has one no point is on.
-    const Value on = g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
+    // On the plane: within 1 % of its eye distance, and facing as it does, at a cosine of 0.9 or more, so a wall where
+    // it meets the floor reads the screen as the rest of it does. A block with no plane has one no point is on.
+    const Value on = g_.land(g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f))),
+                             g_.ge(dot3(plane_normal, reflect_face_), g_.cf(0.9f)));
     // Karis's analytic environment BRDF at the surface's roughness (ShaderVariant::reflect_rough), of f0 at the angle
     // to the normal: the plane's on it, the face's off it, whose f0 is a dielectric's where it is opaque and water's
     // where it is blended. Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04),
@@ -2484,7 +2486,8 @@ void FragmentLowering::surface() {
     const Value distance = g_.sqrt(dot3(eye, eye));
     // On the plane as reflected() takes it, where the mirror is read and nothing is marched.
     const Value on =
-        g_.le(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f)));
+        g_.land(g_.le(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f))),
+                g_.ge(dot3(plane_normal, reflect_face_), g_.cf(0.9f)));
     g_.color_out(g_.construct({eye[0], eye[1], eye[2], g_.sel(on, g_.cf(0.0f), g_.cf(1.0f))}), 0);
     const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
     g_.color_out(

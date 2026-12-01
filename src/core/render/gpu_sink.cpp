@@ -963,9 +963,11 @@ struct PreparedBatch {
     gpu::GraphicsPipeline* caster = nullptr;
     // Reflections: it is drawn in the mirror (mirrors) by its first pass's mirrored pipeline once that is made, which
     // reads the mesh's made normals from vertex buffer 1 with mirror_normals; and its first pass's pipeline is its
-    // reflects one, of this reflect mode (reflect_mode()), or 0 for none. A reflective batch, which is never drawn in
-    // the mirror, holds in mirrored its surface pass's pipeline instead (surface_key()), null until that is made.
+    // reflects one, of this reflect mode (reflect_mode()), or 0 for none, drawn in the surface pass by surface
+    // (surface_key()), null until that is made. A glossy wall does both; a reflective draw on a plane is never drawn in
+    // the mirror.
     gpu::GraphicsPipeline* mirrored = nullptr;
+    gpu::GraphicsPipeline* surface = nullptr;
     bool mirrors = false;
     bool mirror_normals = false;
     uint8_t reflects = 0;
@@ -2210,11 +2212,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Whether frame's draw i is drawn in the mirror while reflections are on, once its classes are made: its view is
     // of the world, and its specialized combiner material draws no particles and does not write its own depth; a
-    // reflective draw is not, as the mirror is drawn about its plane.
+    // reflective draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane. A glossy wall,
+    // reflective with none, is.
     bool mirrored(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (!reflections_ || i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.combiner_shader == combiner_writes_depth ||
-            (frame.classes[i].flags & SL_DRAW_REFLECTIVE))
+            frame.classes[i].plane)
             return false;
         const uint32_t view = frame.draws[i].view.id - 1;
         return view < frame.view_count && lights_view(frame.views[view]);
@@ -2762,8 +2765,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                       const PreparedDraws& prepared, const Mapping& map, bool recorded, bool presented);
     // The mirror at a present (M6 step 17k.1): the plane chosen from the present's reflectors by the first view of the
     // world's camera, and each view of the world's batches drawn about it into the mirror by the main pass's records,
-    // but reflective ones and those whose mirrored pipeline is not made, counted. Counted where presented. Main
-    // thread, in draw_main(), after the shadow pass.
+    // but reflective ones on a plane and those whose mirrored pipeline is not made, counted. Counted where presented.
+    // Main thread, in draw_main(), after the shadow pass.
     void draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                          const PreparedDraws& prepared, const Mapping& map, bool recorded, bool presented);
     // The mirror's color and depth at half the main target's size each way, made again where it changed. False
@@ -5546,7 +5549,7 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
             continue;
         for (uint32_t k = records.first; k < records.end && !any; ++k) {
             const PreparedBatch& entry = prepared.batches[r.calls[k].batch];
-            any = r.calls[k].pass == 0 && entry.reflects && entry.mirrored;
+            any = r.calls[k].pass == 0 && entry.reflects && entry.surface;
         }
     }
     MarchUniforms march{};
@@ -5609,7 +5612,7 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
             const RecordCall& call = r.calls[k];
             const PreparedBatch& entry = prepared.batches[call.batch];
             const uint32_t run = std::max(call.run, 1u);
-            if (call.pass != 0 || !entry.reflects || !entry.mirrored) {
+            if (call.pass != 0 || !entry.reflects || !entry.surface) {
                 k += run - 1;
                 continue;
             }
@@ -5626,9 +5629,9 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
                 begun = true;
             }
             const MeshMirror& mesh = *entry.mesh;
-            if (entry.mirrored != bound) {
-                device_->bind_pipeline(pass, entry.mirrored);
-                bound = entry.mirrored;
+            if (entry.surface != bound) {
+                device_->bind_pipeline(pass, entry.surface);
+                bound = entry.surface;
                 ++pipeline_binds;
             }
             if (!storage) {
@@ -7673,8 +7676,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 last_surface_key = key;
                 last_surface = find_pipeline(key);
             }
-            batch->mirrored = last_surface;
-        } else if (reflecting && mirrored(frame, order[head], mesh, material)) {
+            batch->surface = last_surface;
+        }
+        if (reflecting && mirrored(frame, order[head], mesh, material)) {
             const uint32_t mirror = mirror_own(d, mesh, material);
             const PipelineKey key = mirrored_key(passes[0].key, mirror);
             if (!(key == last_mirror_key)) {
@@ -9822,7 +9826,8 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         if (m.layout.primitive == SL_PRIMITIVE_PARTICLES || n.layout.primitive == SL_PRIMITIVE_PARTICLES)
             return false;
         if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.mirrored != y.mirrored ||
-            x.mirrors != y.mirrors || x.mirror_normals != y.mirror_normals || x.reflects != y.reflects)
+            x.surface != y.surface || x.mirrors != y.mirrors || x.mirror_normals != y.mirror_normals ||
+            x.reflects != y.reflects)
             return false;
         if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||
             m.layout.vertex_blend != n.layout.vertex_blend || (m.layout.vertex_blend && &m != &n))

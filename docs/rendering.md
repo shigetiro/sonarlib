@@ -878,37 +878,48 @@ Reflections need native shaders, like lighting and shadows. What reflects is fou
 state, with no list of a game's assets:
 
 - **Water** that is flat and level.
-- **A polished floor**: a flat, level, opaque part of the world whose maker gave it a shine (its material makes
-  texture coordinates from the normals, an environment map), or whose paint is smooth enough. A texture's paint is
-  measured once, when it is made: its luminance on a grid of at most 64 cells each way, and the mean difference between
-  each cell and its neighbours over the mean luminance. Polished stone and panels read low, grass, soil and rock high.
-  The busyness gives the paint a roughness: 0.45 at or under 0.03, rising on a smoothstep to 0.95 at 0.15. A floor
-  whose paint is under 0.75 is polished and reflects, at a polished surface's roughness: 0.3 to 0.6 as the paint's
-  goes from 0.45 to 0.75, taken to the nearest of 0.3, 0.45 and 0.6. A floor with a shine takes 0.3. Polish and wet,
-  not mirrors: rougher than pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass.
+- **A glossy surface**: an opaque part of the world that writes depth, at any angle, a floor, a wall, a pillar or a
+  machine's panel alike, whose maker gave it a shine (its material makes texture coordinates from the normals, an
+  environment map), or whose paint is smooth enough. A texture's paint is measured once, when it is made: its
+  luminance on a grid of at most 64 cells each way, and the mean difference between each cell and its neighbours over
+  the mean luminance. Polished stone and panels read low, grass, soil and rock high. The busyness gives the paint a
+  roughness: 0.45 at or under 0.03, rising on a smoothstep to 0.95 at 0.15. A surface whose paint is under 0.75 is
+  glossy and reflects, at a polished surface's roughness: 0.3 to 0.6 as the paint's goes from 0.45 to 0.75, taken to
+  the nearest of 0.3, 0.45 and 0.6. A surface with a shine takes 0.3, and one with no plane to mirror (below), a wall
+  or a pillar, a step more, to 0.6. Polish and wet, not mirrors: rougher than
+  pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass. A character, an effect or a blended draw
+  does not reflect.
 - **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)).
 
 A reflective draw takes Fresnel's share of what it reflects at its angle to the view and its roughness (Karis's
 analytic environment term): water's (f0 0.02) where it is blended, a dielectric's (f0 0.04) where it is opaque, times
 `sl_effects_tuning.reflection_strength`. Seen from above, a floor shows its own paint with a faint reflection; at a low
 angle the reflection grows, and a rougher floor's grows less. Water and a draw a rule file marks are sharp, true
-mirrors. A polished floor takes its gloss, 1 less its roughness, of that share, polish over paint rather than glass,
+mirrors. A glossy surface takes its gloss, 1 less its roughness, of that share, polish over paint rather than glass,
 and reads what it reflects blurred, at its roughness squared times the levels of what it reads, the mirror's or the
-march's.
+march's. A glossy wall seen face on shows its own paint with a faint, blurred trace of the room; seen along it, more.
 
 Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
 shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three
 were off reflects nothing, and turning all three off drops the shapes kept.
 
+A reflective draw has a plane when it is flat and level, or flat and sharp (a mirror a rule file marks, at any angle).
+Only those are mirrored; any other, a glossy wall, a pillar, a ramp, reads the screen in both modes, a step rougher
+than a floor of its paint: a weaker, blurred trace where the floor has a sheen.
+
 There are two modes:
 
 - **Planar.** The largest reflective plane in view, kept until another is 1.5 times larger, is mirrored: the frame's
   views of the world are drawn again, mirrored about it, into a target half the main target's size, whose levels are
-  made after it is drawn. A plane's size is the share of the view its pieces take. A reflective draw's flat triangles
+  made after it is drawn. The draws with a plane are left out of the mirror; a glossy wall is drawn in it, so a floor
+  shows the walls round it. A plane's size is the share of the view its pieces take. A reflective draw's flat triangles
   are gathered into pieces, as the glows' are, once a mesh; a piece in the camera's view counts its area over its
   distance squared (at least its area), times the cosine of the angle it is seen at. So the floor below the camera
-  outweighs a long ledge round the room at the camera's height, seen edge on, and a floor out of view counts nothing.
-  A draw on that plane reads the mirror at its pixel. Every other reflective draw reads the screen, as below.
+  outweighs a long ledge round the room at the camera's height, seen edge on, and a floor out of view counts nothing. A
+  reflective pixel on that plane, within 1 % of its distance from the eye and facing as the plane does, reads the
+  mirror, so a wall reads the screen down to where it meets the floor. Every other reflective draw, the walls among
+  them, reads the screen, as below, so planar runs the screen's march too: the floor in the mirror, everything else in
+  the march.
 - **Screen.** Every reflective draw reads the screen. At the effect point, the GPU sink keeps the scene's color and
   its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, before
   the main pass, the reflective draws are drawn once more at half the main target's size, writing only their surface:
@@ -918,14 +929,15 @@ There are two modes:
   the kept scene, then 4 halvings. A ray that leaves what was kept fades out over the outer twelfth of the view's width
   and height, as pso-rewritten fades it, and over the last 30 % of its length. The kept color is read at its own size,
   and the pass's result has levels made after it, as the mirror has. Each reflective draw reads that result at its
-  pixel, as it reads the mirror, a polished floor's blurred by its roughness. Where two
+  pixel, as it reads the mirror, a glossy surface's blurred by its roughness. Where two
   reflective draws overlap, the nearer one's surface is marched. The kept scene is in the world's place for the camera
   it was drawn from, so the camera's move between the two presents does not shift it.
 
 Screen reflections show only what the screen showed: a floor cannot reflect what is behind the camera or hidden
-behind something else. Planar reflections show all of the world above the plane, at the cost of drawing the world
-again. The first present after reflections turn on, or after the target's size changes, has nothing kept and draws
-as before.
+behind something else, and a wall facing the camera, whose reflected view points back toward the camera, finds little
+to reflect; a wall seen along it finds the most. Planar reflections show all of the world above the plane, at the cost
+of drawing the world again. The first present after reflections turn on, or after the target's size changes, has
+nothing kept and draws as before.
 
 Both cost GPU time while they are on: the screen march draws the reflective draws once more at half size, reads the
 kept depth up to 29 times at each of their pixels there, fewer where a step lands early, and keeps the scene once a

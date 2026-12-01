@@ -1487,21 +1487,22 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_CASTS_SHADOWS;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
-        // What reflects: flat, level water, and a flat, level, opaque floor of the world that is polished, its maker
-        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp). Water is
-        // sharp; a polished floor is polish, not a mirror: a shine at the glossiest step, a paint's floor as rough as
-        // its paint is busy (roughness_step).
-        bool polished = false;
+        // What reflects: flat, level water, and an opaque part of the world that is glossy, at any angle, its maker
+        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp): a floor, a
+        // wall, a pillar or a machine's panel alike. Water is sharp; a glossy surface is polish, not a mirror: a shine
+        // at the glossiest step, a paint as rough as it is busy (roughness_step). Like water, only a mesh with a shape,
+        // made while reflections, added lights or shadows were on: reflections act when a mesh is made.
+        bool glossy = false;
         uint8_t rough = 0;
-        if (cls == SL_DRAW_CLASS_WORLD && flat && level && material && !blended && !no_depth_write) {
+        if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && !blended && !no_depth_write) {
             const Texture* paint =
                 d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr;
             const bool shine = env_mapped(*material);
-            polished = shine || (paint && paint->paint_detail <= polished_detail);
-            if (polished)
+            glossy = shine || (paint && paint->paint_detail <= polished_detail);
+            if (glossy)
                 rough = shine ? 1 : roughness_step(paint->paint_detail);
         }
-        if ((cls == SL_DRAW_CLASS_WATER || polished) && flat && level)
+        if ((cls == SL_DRAW_CLASS_WATER && flat && level) || glossy)
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
@@ -1523,6 +1524,14 @@ void Classes::classify(Frame& f, Resources& r) {
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
+        // A plane to mirror, for a reflective draw that is flat and level, or flat and sharp, a mirror a rule file
+        // marks at any angle. Any other reflective draw, a glossy wall, a pillar or a draw with no shape that a rule
+        // file marks, reads the screen.
+        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (level || out.rough == 0) ? 1 : 0;
+        // A polished one with no plane a step rougher than a floor of its paint, to the roughest: a wall shows the
+        // march as a trace, blurred and weaker, where a floor shows its mirror.
+        if (!out.plane && out.rough != 0 && out.rough + 1 < reflect_rough_steps)
+            ++out.rough;
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
         out.flags = flags;
 
@@ -1548,10 +1557,10 @@ void Classes::classify(Frame& f, Resources& r) {
         };
         const float* const shape_ras = shape.colored ? shape.color : nullptr;
 
-        // Its plane, while reflections are wanted: a reflective draw of a view of the world, at its level along its
-        // thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces, found once (find_reflect_pieces),
-        // else its whole box.
-        if (reflections && (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_HUD && shape.ok) {
+        // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
+        // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
+        // found once (find_reflect_pieces), else its whole box.
+        if (reflections && out.plane && cls != SL_DRAW_CLASS_HUD && shape.ok) {
             const float largest = shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
             const ReflectPiece whole{
                 {shape.center[0], shape.center[1], shape.center[2]}, shape.largest, shape.largest * shape.largest};

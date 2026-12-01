@@ -54,14 +54,16 @@ change is listed with what callers have to do.
   1.5 times larger. `reflection_strength`, appended to `sl_effects_tuning`, scales the share, 1 by default, 0 to 2; a
   tuning of the size before it is read as before, with 1. `sl_render_stats` gains `reflect_presents`,
   `reflect_planeless`, `reflect_batches` and `reflect_unmade`. With reflections off nothing changes.
-  A polished floor reflects too: a flat, level, opaque part of the world whose material makes texture coordinates
-  from the normals, or whose paint is smooth (measured once per texture as it is made), at a dielectric's Fresnel
-  share. `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw reflects the previous present's scene, its
-  color and depth kept at the effect point at bloom's first level's size, which a pass of its own marches at half the
-  main target's size for the reflective draws' surfaces, drawn once more there, stopping at the first step that lands,
-  fewer steps on a rougher floor, faded over the outer twelfth of the view; with planar, every reflective draw off the
+  A glossy surface reflects too, at any angle, a floor or a wall alike: an opaque part of the world whose material makes
+  texture coordinates from the normals, or whose paint is smooth (measured once per texture as it is made), at a
+  dielectric's Fresnel share. Only a reflective draw that is flat and level, or flat and sharp, has a plane to mirror; a
+  glossy wall reads the screen in both modes, a step rougher than a floor of its paint, and is drawn in the mirror.
+  `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw reflects the previous present's scene, its color and
+  depth kept at the effect point at bloom's first level's size, which a pass of its own marches at half the main
+  target's size for the reflective draws' surfaces, drawn once more there, stopping at the first step that lands, fewer
+  steps on a rougher floor, faded over the outer twelfth of the view; with planar, every reflective draw off the
   mirror's plane does so ([Reflections](docs/rendering.md#reflections)). `sl_render_stats` gains
-  `reflect_screen_presents`. A polished floor's roughness comes from its paint's busyness (0.3 to 0.6, 0.3 with a
+  `reflect_screen_presents`. A glossy surface's roughness comes from its paint's busyness (0.3 to 0.6, 0.3 with a
   shine): polish and wet, not mirrors. Fresnel's share at that roughness times its gloss (1 less the roughness), and
   what it reflects read blurred from its levels, the mirror's or the march's; water and a draw a rule file marks
   reflective stay sharp.

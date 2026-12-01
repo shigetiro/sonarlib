@@ -224,8 +224,9 @@ constexpr float reflect_f0 = 0.02f;
 constexpr float polished_f0 = 0.04f;
 // A reflective surface's roughness by its step (DrawClass::rough, ShaderVariant::reflect_rough): 0 sharp, water's and
 // a true mirror's, one a rule file marks; 1 to 3 a polished surface's, an environment map's at 1 and paint's from its
-// busyness (reflections.hpp, roughness_step): polish and wet, which blur what they reflect and give less of it, not
-// mirrors. All under 0.75, past which pso-rewritten marches no reflection through the screen.
+// busyness (reflections.hpp, roughness_step), a step more with no plane (classes.cpp): polish and wet, which blur what
+// they reflect and give less of it, not mirrors. All under 0.75, past which pso-rewritten marches no reflection through
+// the screen.
 constexpr uint8_t reflect_rough_steps = 4;
 constexpr float reflect_roughness[reflect_rough_steps] = {0.0f, 0.3f, 0.45f, 0.6f};
 

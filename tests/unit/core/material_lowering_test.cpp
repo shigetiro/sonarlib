@@ -56,15 +56,16 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[288];
+    char text[304];
     std::snprintf(
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-        "caster %d shadows %u smooth_text %d edges %d",
+        "caster %d shadows %u smooth_text %d edges %d coverage %u",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-        unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges);
+        unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges,
+        unsigned{v.coverage});
     return text;
 }
 
@@ -92,6 +93,7 @@ bool makes_value(Op op) {
     case Op::discard_if:
     case Op::color_out:
     case Op::depth_out:
+    case Op::coverage_out:
     case Op::position_out:
     case Op::point_size_out:
     case Op::varying_out:
@@ -145,7 +147,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
            a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
-           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges;
+           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage;
 }
 
 // The unit's corpus drawn in floats.
@@ -343,6 +345,41 @@ std::vector<Lowered> edges_corpus() {
     return out;
 }
 
+// The coverage's variant: the unit's corpus's records whose cutouts are smoothed but the casters' and the early depth
+// draws', then one stage under each kind of edge with and without the cutoff; their sample counts 2, 4, 8 and 16 in
+// turn, every other one in floats and every third with its edges.
+std::vector<Lowered> coverage_corpus() {
+    std::vector<Lowered> from = full_corpus();
+    const uint32_t tests[] = {
+        0,
+        alpha_test(SL_ALPHA_COMPARE_GREATER, SL_ALPHA_COMPARE_ALWAYS, SL_AOP_AND),
+        alpha_test(SL_ALPHA_COMPARE_ALWAYS, SL_ALPHA_COMPARE_GEQUAL, SL_AOP_AND),
+        alpha_test(SL_ALPHA_COMPARE_GEQUAL, SL_ALPHA_COMPARE_GREATER, SL_AOP_AND),
+        alpha_test(SL_ALPHA_COMPARE_GREATER, SL_ALPHA_COMPARE_GEQUAL, SL_AOP_OR),
+        alpha_test(SL_ALPHA_COMPARE_GEQUAL, SL_ALPHA_COMPARE_NEVER, SL_AOP_OR),
+        alpha_test(SL_ALPHA_COMPARE_NEVER, SL_ALPHA_COMPARE_GREATER, SL_AOP_OR),
+    };
+    for (const uint32_t test : tests) {
+        for (const uint32_t cutoff : {0u, 2u}) {
+            Specialization s = modulated();
+            s.constants[special_alpha_test] = test;
+            s.constants[special_flags] |= cutoff;
+            from.push_back({"an edge", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)});
+        }
+    }
+    std::vector<Lowered> out;
+    for (Lowered& c : from) {
+        if (c.variant.caster || c.variant.combiner == combiner_early_depth || !smooths_cutouts(c.special)) {
+            continue;
+        }
+        c.variant.coverage = static_cast<uint8_t>(2u << (out.size() % 4));
+        c.variant.floats = (out.size() & 1) != 0;
+        c.variant.edges = out.size() % 3 == 0;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
 TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> cases = full_corpus();
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
@@ -377,6 +414,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> edged = edges_corpus();
     REQUIRE(!edged.empty());
     cases.insert(cases.end(), std::make_move_iterator(edged.begin()), std::make_move_iterator(edged.end()));
+    std::vector<Lowered> covered = coverage_corpus();
+    REQUIRE(covered.size() >= 13); // the thirteen stages under an edge, and the corpus's records with one
+    cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -536,6 +576,208 @@ TEST_CASE("the alpha test folds by the table") {
     }
 }
 
+// A cutout's edge by the table: an alpha test is a threshold where each compare is GREATER or GEQUAL, or one is and
+// the other is what its operation ignores (ALWAYS under AND, NEVER under OR); it is none where it always passes; and
+// any other test is not an edge, so the draw keeps its discards.
+enum class Edge { none, threshold, other };
+
+Edge edged(uint32_t op, uint32_t comp0, uint32_t comp1) {
+    const auto over = [](uint32_t comp) { return comp == 4 || comp == 6; };
+    if (op == 0) {
+        if (comp0 == 7 && comp1 == 7) {
+            return Edge::none;
+        }
+        return (over(comp0) || comp0 == 7) && (over(comp1) || comp1 == 7) ? Edge::threshold : Edge::other;
+    }
+    if (op == 1) {
+        if (comp0 == 7 || comp1 == 7) {
+            return Edge::none;
+        }
+        return (over(comp0) || over(comp1)) && (over(comp0) || comp0 == 0) && (over(comp1) || comp1 == 0)
+                   ? Edge::threshold
+                   : Edge::other;
+    }
+    return Edge::other;
+}
+
+// GX's compare of an alpha with a reference.
+bool compared(uint32_t comp, int a, int reference) {
+    switch (comp) {
+    case 0: return false;
+    case 1: return a < reference;
+    case 2: return a == reference;
+    case 3: return a <= reference;
+    case 4: return a > reference;
+    case 5: return a != reference;
+    case 6: return a >= reference;
+    default: return true;
+    }
+}
+
+// What a fragment program writes of its coverage.
+struct Covers {
+    size_t outs = 0, discards = 0, variable_discards = 0;
+    bool differences_first = false; // a ddx and a ddy stand ahead of the first discard
+    bool out_last = false;          // the coverage's output stands after every discard
+};
+
+Covers covers_of(const ir::Program& p) {
+    Covers c;
+    const auto code = p.instructions();
+    size_t first_discard = code.size(), last_discard = 0, out = 0, ddx = code.size(), ddy = code.size();
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i].op == Op::discard_if) {
+            ++c.discards;
+            c.variable_discards += code[code[i].operands[0]].op != Op::constant;
+            first_discard = std::min(first_discard, i);
+            last_discard = i;
+        } else if (code[i].op == Op::coverage_out) {
+            ++c.outs;
+            out = i;
+        } else if (code[i].op == Op::ddx) {
+            ddx = std::min(ddx, i);
+        } else if (code[i].op == Op::ddy) {
+            ddy = std::min(ddy, i);
+        }
+    }
+    c.differences_first = ddx < first_discard && ddy < first_discard;
+    c.out_last = c.outs != 0 && out > last_discard;
+    return c;
+}
+
+TEST_CASE("with coverage, a threshold's alpha test and the cutoff write the samples of their edge, by the table") {
+    // The table's thresholds are GX's test: half a step over a GREATER's reference and half a step under a GEQUAL's,
+    // the higher of two under AND and the lower under OR, pass every alpha over them and no other.
+    const int references[][2] = {{0, 0}, {31, 31}, {31, 128}, {128, 31}, {255, 0}, {0, 255}, {255, 255}};
+    uint32_t counts[3] = {};
+    for (uint32_t op = 0; op < 4; ++op) {
+        for (uint32_t comp0 = 0; comp0 < 8; ++comp0) {
+            for (uint32_t comp1 = 0; comp1 < 8; ++comp1) {
+                const Edge edge = edged(op, comp0, comp1);
+                ++counts[static_cast<uint32_t>(edge)];
+                if (edge == Edge::other) {
+                    continue;
+                }
+                for (const auto& reference : references) {
+                    const auto threshold = [&](uint32_t comp, int r) { return comp == 4 ? r + 0.5 : r - 0.5; };
+                    const bool first = comp0 == 4 || comp0 == 6, second = comp1 == 4 || comp1 == 6;
+                    const double t0 = threshold(comp0, reference[0]), t1 = threshold(comp1, reference[1]);
+                    const double t = edge == Edge::none ? -1.0
+                                     : first && second  ? (op == 0 ? std::max(t0, t1) : std::min(t0, t1))
+                                     : first            ? t0
+                                                        : t1;
+                    bool same = true;
+                    for (int a = 0; a < 256; ++a) {
+                        const bool x = compared(comp0, a, reference[0]), y = compared(comp1, a, reference[1]);
+                        same = same && (op == 0 ? x && y : x || y) == (a > t);
+                    }
+                    CHECK(same);
+                    if (!same) {
+                        std::printf("    in: compares %u and %u, op %u, references %d and %d\n", comp0, comp1, op,
+                                    reference[0], reference[1]);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    // AND: two thresholds 4, one beside ALWAYS 4; OR: two 4, one beside NEVER 4. None: AND 1, OR 15.
+    CHECK_EQ(counts[static_cast<uint32_t>(Edge::threshold)], 16u);
+    CHECK_EQ(counts[static_cast<uint32_t>(Edge::none)], 16u);
+
+    uint32_t smoothed = 0;
+    for (uint32_t op = 0; op < 4; ++op) {
+        for (uint32_t comp0 = 0; comp0 < 8; ++comp0) {
+            for (uint32_t comp1 = 0; comp1 < 8; ++comp1) {
+                for (const uint32_t cutoff : {0u, 2u}) {
+                    for (const bool floats : {false, true}) {
+                        const int before = sonar::test::case_failures();
+                        Specialization s = modulated();
+                        s.constants[special_alpha_test] = alpha_test(comp0, comp1, op);
+                        s.constants[special_flags] |= cutoff;
+                        ShaderVariant plain = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+                        plain.floats = floats;
+                        ShaderVariant covered = plain;
+                        covered.coverage = 4;
+                        const Edge edge = edged(op, comp0, comp1);
+                        const bool smooths = edge == Edge::threshold || (edge == Edge::none && cutoff != 0);
+                        CHECK_EQ(smooths_cutouts(s), smooths);
+                        LoweredShaders with, without;
+                        REQUIRE_EQ(lower_material(s, covered, &with, nullptr), SL_OK);
+                        REQUIRE_EQ(lower_material(s, plain, &without, nullptr), SL_OK);
+                        // A draw that is not smoothed keeps both its modules. A smoothed one's fragment program
+                        // changes, and its vertex program where the threshold's arithmetic, the same over a draw,
+                        // is hoisted into it.
+                        CHECK_EQ(bytes(with.fragment) == bytes(without.fragment), !smooths);
+                        if (!smooths) {
+                            CHECK(bytes(with.vertex) == bytes(without.vertex));
+                        }
+                        LoweredPrograms programs;
+                        REQUIRE_EQ(lower_programs(s, covered, &programs, nullptr), SL_OK);
+                        const Covers c = covers_of(programs.fragment);
+                        if (smooths) {
+                            // One discard, where no sample is left, in place of the test's and the cutoff's.
+                            CHECK_EQ(c.outs, size_t{1});
+                            CHECK_EQ(c.discards, size_t{1});
+                            CHECK_EQ(c.variable_discards, size_t{1});
+                            CHECK(c.differences_first);
+                            CHECK(c.out_last);
+                            ++smoothed;
+                        } else {
+                            CHECK_EQ(c.outs, size_t{0});
+                        }
+                        if (sonar::test::case_failures() != before) {
+                            std::printf("    in: compares %u and %u, op %u, cutoff %u, floats %d\n", comp0, comp1, op,
+                                        cutoff, floats);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The 16 thresholds with and without the cutoff, and the 16 tests that always pass with it; each in both steps.
+    CHECK_EQ(smoothed, (16u * 2u + 16u) * 2u);
+
+    // A test that is off is none: the cutoff alone is smoothed, and nothing without it.
+    Specialization off = modulated();
+    off.constants[special_alpha_test] = alpha_test(1, 2, 0) & ~(1u << 24);
+    CHECK(!smooths_cutouts(off));
+    off.constants[special_flags] |= 2;
+    CHECK(smooths_cutouts(off));
+    ShaderVariant variant = variant_of(off, full_layout, combiner_plain, false, false, Draw::mesh);
+    variant.coverage = 8;
+    LoweredPrograms programs;
+    REQUIRE_EQ(lower_programs(off, variant, &programs, nullptr), SL_OK);
+    CHECK_EQ(covers_of(programs.fragment).outs, size_t{1});
+    CHECK_EQ(covers_of(programs.fragment).discards, size_t{1});
+
+    // The count is the target's samples, 2, 4, 8 or 16, and each writes another module.
+    std::set<std::string> modules;
+    for (const uint32_t count : {0u, 2u, 4u, 8u, 16u}) {
+        variant.coverage = static_cast<uint8_t>(count);
+        LoweredShaders shaders;
+        REQUIRE_EQ(lower_material(off, variant, &shaders, nullptr), SL_OK);
+        modules.insert(bytes(shaders.fragment));
+    }
+    CHECK_EQ(modules.size(), size_t{5});
+    for (const uint32_t count : {1u, 3u, 5u, 6u, 12u, 32u, 64u}) {
+        variant.coverage = static_cast<uint8_t>(count);
+        CHECK_EQ(lower_programs(off, variant, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    }
+    // Never a caster's, which writes no color, nor a draw's whose depth is tested ahead of its fragment program.
+    variant.coverage = 4;
+    variant.caster = true;
+    CHECK_EQ(lower_programs(off, variant, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    variant.coverage = 0;
+    CHECK_EQ(lower_programs(off, variant, &programs, nullptr), SL_OK);
+    const Specialization opaque = modulated();
+    ShaderVariant early = variant_of(opaque, full_layout, combiner_early_depth, false, false, Draw::mesh);
+    CHECK_EQ(lower_programs(opaque, early, &programs, nullptr), SL_OK);
+    early.coverage = 4;
+    CHECK_EQ(lower_programs(opaque, early, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+}
+
 TEST_CASE("no lowered instruction is unused") {
     std::vector<Lowered> cases = lit_full_corpus();
     std::vector<Lowered> casters = caster_corpus();
@@ -546,6 +788,8 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     std::vector<Lowered> termed = terms_corpus();
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
+    std::vector<Lowered> covered = coverage_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -1383,6 +1627,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
     std::vector<Lowered> edged = edges_corpus();
     cases.insert(cases.end(), std::make_move_iterator(edged.begin()), std::make_move_iterator(edged.end()));
+    std::vector<Lowered> covered = coverage_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
@@ -1459,7 +1705,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 2").c_str(), &special, &variant));
-    // Seven fields add the edges, which are then 1, after the six, the smoothed text 0 or 1; a twentieth is refused.
+    // Seven fields add the edges, which are then 1, after the six, the smoothed text 0 or 1.
     REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 1").c_str(), &special, &variant));
     CHECK_EQ(variant.cover, cover_none);
     CHECK(!variant.caster);
@@ -1474,7 +1720,26 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 1").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2").c_str(), &special, &variant));
+    // Eight fields add the coverage, which is then 2, 4, 8 or 16, after the seven, the edges 0 or 1; a twentieth is
+    // refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 0 4").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_none);
+    CHECK(!variant.smooth_text);
+    CHECK(!variant.edges);
+    CHECK_EQ(variant.coverage, 4u);
+    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1 1 10").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_color);
+    CHECK_EQ(variant.shadows, 2u);
+    CHECK(variant.smooth_text);
+    CHECK(variant.edges);
+    CHECK_EQ(variant.coverage, 16u);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 3").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 20").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 0 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 4 1").c_str(), &special, &variant));
     // The seventh field is the skinning: 0 rigid, 1 by a joint, 2 by weights, 3 by terms, which never come with made
     // normals; 4 is refused.
     const auto skinning = [&](const char* to) {
@@ -1503,6 +1768,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK_EQ(variant.shadows, 0u);
     CHECK(!variant.smooth_text);
     CHECK(!variant.edges);
+    CHECK_EQ(variant.coverage, 0u);
     std::string upper = text;
     for (char& ch : upper) {
         ch = ch >= 'a' && ch <= 'f' ? static_cast<char>(ch - 'a' + 'A') : ch;

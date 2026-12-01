@@ -111,11 +111,24 @@ struct ShaderVariant {
     // within one logical pixel of the frame's left or right edge, or past it, moved as far as that edge moves to the
     // display's, by the view's edge row, the row after the view's row (write_view). Not a caster's.
     bool edges;
+    // A cutout's edge by samples (sonar.video.smooth_cutouts): the main target's samples a pixel, 2, 4, 8 or 16, where
+    // the record's alpha test and cutoff are thresholds (smooths_cutouts()); 0, and any other record's: none. The
+    // alpha's slope across the pixel gives the share of the pixel where it is over each threshold, and the fragment
+    // covers that share of its samples, by its sample mask, in place of the test's all or none; where the alpha has no
+    // slope, the test and the cutoff decide as they do without. Never a caster's, nor with combiner_early_depth,
+    // whose depth is written before the fragment runs.
+    uint8_t coverage;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);
+
+// Whether a record's alpha test and alpha cutoff are thresholds its alpha is over, with at least one: what a variant
+// with coverage smooths. An alpha test is one where both compares are GREATER or GEQUAL under AND or OR, or where one
+// is and the other is ALWAYS under AND or NEVER under OR; a test that always passes is no threshold; with any other
+// test the record has none.
+[[nodiscard]] bool smooths_cutouts(const Specialization& special);
 
 // Whether a record draws in floats when its variant asks: no indirect lookup, compare operation or depth texture, and
 // no stage's coordinate that wraps or adds the previous stage's.
@@ -129,9 +142,10 @@ struct LoweredShaders {
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms), blended, points, gradients and
 // floats, then
-// cover where it is not cover_none, or where lighting, made_normals, caster, shadows, smooth_text or edges is not 0,
-// and then lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows,
-// smooth_text or edges is not 0, and then smooth_text where it is 1 or edges is, and then edges where it is 1.
+// cover where it is not cover_none, or where lighting, made_normals, caster, shadows, smooth_text, edges or coverage
+// is not 0, and then lighting and made_normals where one of those is not 0, and then caster and shadows where caster,
+// shadows, smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0,
+// and then edges where it is 1 or coverage is not 0, and then coverage where it is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);
@@ -144,8 +158,9 @@ struct LoweredPrograms {
 };
 
 // SL_OK: *out holds both modules. SL_ERROR_OUT_OF_MEMORY: an allocation failed. SL_ERROR_INVALID_ARGUMENT: a null
-// out; a caster of particles or of a material that writes its depth; or a program the IR refused, its first error in
-// *error when that is not null: the lowering's bug. *out is unchanged unless SL_OK.
+// out; a caster of particles or of a material that writes its depth; a coverage that is not 0, 2, 4, 8 or 16, or one of
+// a caster or with combiner_early_depth; or a program the IR refused, its first error in *error when that is not
+// null: the lowering's bug. *out is unchanged unless SL_OK.
 [[nodiscard]] sl_result lower_material(const Specialization& special, const ShaderVariant& variant, LoweredShaders* out,
                                        material_ir::Error* error);
 // lower_material's first half: the programs it writes. The same results.

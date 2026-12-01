@@ -45,6 +45,7 @@ bool makes_no_value(Op op) {
     case Op::discard_if:
     case Op::color_out:
     case Op::depth_out:
+    case Op::coverage_out:
     case Op::position_out:
     case Op::point_size_out:
     case Op::varying_out:
@@ -268,6 +269,8 @@ class Graph {
         make(Op::color_out, ir::no_type, {v}, std::span<const uint32_t>(&target, 1));
     }
     void depth_out(Value v) { make(Op::depth_out, ir::no_type, {v}); }
+    // The fragment's samples that are written, a bit each from bit 0.
+    void coverage_out(Value v) { make(Op::coverage_out, ir::no_type, {v}); }
     void position_out(Value v) { make(Op::position_out, ir::no_type, {v}); }
     void point_size_out(Value v) { make(Op::point_size_out, ir::no_type, {v}); }
     void varying_out(Value v, uint32_t location, Interpolation interpolation) {
@@ -1300,12 +1303,44 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     return g.sel(g.eq(count, g.cu(0)), one, visibility);
 }
 
+// An alpha test as a threshold its alpha is over (smooths_cutouts()): none, where the test is off or always passes;
+// its first or its second reference; the higher of the two, or the lower; or not one.
+enum class TestEdge : uint8_t { none, first, second, higher, lower, other };
+TestEdge test_edge(uint32_t alpha_test) {
+    if ((alpha_test >> 24) == 0) {
+        return TestEdge::none;
+    }
+    const uint32_t first = alpha_test & 7, second = (alpha_test >> 3) & 7, op = (alpha_test >> 6) & 3;
+    const auto over = [](uint32_t comp) { return comp == SL_ALPHA_COMPARE_GREATER || comp == SL_ALPHA_COMPARE_GEQUAL; };
+    if (op == SL_AOP_AND) {
+        return over(first) && over(second)                                             ? TestEdge::higher
+               : over(first) && second == SL_ALPHA_COMPARE_ALWAYS                      ? TestEdge::first
+               : first == SL_ALPHA_COMPARE_ALWAYS && over(second)                      ? TestEdge::second
+               : first == SL_ALPHA_COMPARE_ALWAYS && second == SL_ALPHA_COMPARE_ALWAYS ? TestEdge::none
+                                                                                       : TestEdge::other;
+    }
+    if (op == SL_AOP_OR) {
+        return first == SL_ALPHA_COMPARE_ALWAYS || second == SL_ALPHA_COMPARE_ALWAYS ? TestEdge::none
+               : over(first) && over(second)                                         ? TestEdge::lower
+               : over(first) && second == SL_ALPHA_COMPARE_NEVER                     ? TestEdge::first
+               : first == SL_ALPHA_COMPARE_NEVER && over(second)                     ? TestEdge::second
+                                                                                     : TestEdge::other;
+    }
+    return TestEdge::other;
+}
+
+// A slope of the alpha, in 255ths a pixel, under which a cutout's edge takes the alpha as flat.
+constexpr float edge_flat = 1.0f / 1024.0f;
+// The sample counts a variant's coverage may be.
+constexpr bool coverage_fits(uint32_t samples) { return samples == 2 || samples == 4 || samples == 8 || samples == 16; }
+
 // The fragment program of a combiner draw: mesh_combiner.frag.hlsl for one material, its stages unrolled with what
 // the material fixes as constants and what a draw gives read from its fragment block.
 class FragmentLowering {
   public:
     FragmentLowering(Graph& g, const Specialization& special, const ShaderVariant& variant)
-        : g_(g), special_(special), inputs_(variant.inputs), variant_(variant) {}
+        : g_(g), special_(special), inputs_(variant.inputs), variant_(variant),
+          cutouts_(variant.coverage != 0 && smooths_cutouts(special)) {}
 
     // GX's 8-bit steps, computed exactly: the Exact tier.
     void run();
@@ -1390,6 +1425,19 @@ class FragmentLowering {
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
     void finish(Value color, Value z);
     Value position() { return g_.frag_coord(); }
+    // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
+    // that of a GEQUAL, as float_compares rounds them; of two, the higher under AND and the lower under OR. w is the
+    // block's word of references.
+    Value test_threshold(TestEdge edge, uint32_t alpha_test, Value w);
+    // The share of the pixel inside a cutout's edge, 0 to 1: half, and how far the alpha, 0 to 255, is over the
+    // threshold in pixels along its slope, which its differences across the pixel give. Where the alpha is flat,
+    // all or none as passes says. Made ahead of every discard, as its differences must be.
+    Value edge_share(Value alpha, Value threshold, Value passes);
+    // Keeps the lower of the shares taken.
+    void take_share(Value share);
+    // The share taken as the fragment's samples, the first of variant_.coverage rounded to the nearest count: its
+    // sample mask, and a discard where the count is 0. Nothing where no share was taken.
+    void cover_share();
 
     Graph& g_;
     const Specialization& special_;
@@ -1402,7 +1450,59 @@ class FragmentLowering {
     std::optional<ChannelLighting> lighting_;
     Value prelit_{};
     bool has_prelit_ = false;
+    // Whether the alpha test and the cutoff give shares in place of discards (ShaderVariant::coverage).
+    bool cutouts_ = false;
+    Value share_{};
+    bool has_share_ = false;
 };
+
+Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
+    const auto threshold = [this, alpha_test, w](uint32_t n) {
+        const Value reference = g_.to(field(w, alpha_test, 0x00FFFF00u, 8 + 8 * n, 255), f32);
+        const bool greater = ((alpha_test >> (3 * n)) & 7) == SL_ALPHA_COMPARE_GREATER;
+        return g_.add(reference, g_.cf(greater ? 0.5f : -0.5f));
+    };
+    if (edge == TestEdge::first || edge == TestEdge::second) {
+        return threshold(edge == TestEdge::first ? 0 : 1);
+    }
+    const Value first = threshold(0);
+    const Value second = threshold(1);
+    return edge == TestEdge::higher ? g_.max(first, second) : g_.min(first, second);
+}
+
+Value FragmentLowering::edge_share(Value alpha, Value threshold, Value passes) {
+    // One builder call a statement, as in read_prelit.
+    const Value dx = g_.ddx(alpha);
+    const Value dy = g_.ddy(alpha);
+    const Value dx2 = g_.mul(dx, dx);
+    const Value dy2 = g_.mul(dy, dy);
+    const Value slope = g_.sqrt(g_.add(dx2, dy2));
+    const Value over = g_.sub(alpha, threshold);
+    const Value zero = g_.cf(0.0f);
+    const Value one = g_.cf(1.0f);
+    const Value least = g_.cf(edge_flat);
+    const Value inside = g_.div(over, g_.max(slope, least));
+    const Value ramp = g_.clamp(g_.add(inside, g_.cf(0.5f)), zero, one);
+    const Value flat = g_.lt(slope, least);
+    const Value whole = g_.sel(passes, one, zero);
+    return g_.sel(flat, whole, ramp);
+}
+
+void FragmentLowering::take_share(Value share) {
+    share_ = has_share_ ? g_.min(share_, share) : share;
+    has_share_ = true;
+}
+
+void FragmentLowering::cover_share() {
+    if (!has_share_) {
+        return;
+    }
+    const Value scaled = g_.mul(share_, g_.cf(static_cast<float>(variant_.coverage)));
+    const Value count = g_.to(g_.add(scaled, g_.cf(0.5f)), u32);
+    g_.discard_if(g_.eq(count, g_.cu(0)));
+    const Value past = g_.shl(g_.cu(1), count);
+    g_.coverage_out(g_.sub(past, g_.cu(1)));
+}
 
 void FragmentLowering::read_prelit(const F3& eye) {
     // One builder call a statement where two would be arguments of a third: their order is the instructions'.
@@ -1942,7 +2042,13 @@ void FragmentLowering::run() {
         case 2: passes = g_.ne(first, second); break;
         default: passes = g_.eq(first, second); break;
         }
-        g_.discard_if(g_.lnot(passes));
+        const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+        if (edge != TestEdge::none) {
+            const Value threshold = test_threshold(edge, alpha_test, w);
+            take_share(edge_share(g_.to(a, f32), threshold, passes));
+        } else {
+            g_.discard_if(g_.lnot(passes));
+        }
     }
 
     // RGBA6's dither.
@@ -1992,8 +2098,16 @@ void FragmentLowering::run() {
     }
     if ((flags & 2) != 0) {
         const Value cutoff_alpha = g_.div(g_.to(g_.extract(quantized, 3), f32), g_.cf(255.0f));
-        g_.discard_if(g_.lt(cutoff_alpha, fword(4)));
+        const Value cut = g_.lt(cutoff_alpha, fword(4));
+        if (cutouts_) {
+            const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+            const Value alpha = g_.to(g_.extract(quantized, 3), f32);
+            take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+        } else {
+            g_.discard_if(cut);
+        }
     }
+    cover_share();
 
     // The write, and the constant alpha.
     Value written = quantized;
@@ -2207,7 +2321,13 @@ void FragmentLowering::run_floats() {
         case 2: passes = g_.ne(first, second); break;
         default: passes = g_.eq(first, second); break;
         }
-        g_.discard_if(g_.lnot(passes));
+        const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+        if (edge != TestEdge::none) {
+            const Value threshold = test_threshold(edge, alpha_test, w);
+            take_share(edge_share(a, threshold, passes));
+        } else {
+            g_.discard_if(g_.lnot(passes));
+        }
     }
 
     // The fog; no RGBA6 steps or dither.
@@ -2223,8 +2343,16 @@ void FragmentLowering::run_floats() {
     }
     const Value result = g_.construct({fogged, g_.extract(out_value, 3)});
     if ((flags & 2) != 0) {
-        g_.discard_if(g_.lt(g_.extract(result, 3), fword(4)));
+        const Value cut = g_.lt(g_.extract(result, 3), fword(4));
+        if (cutouts_) {
+            const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+            const Value alpha = g_.mul(g_.extract(result, 3), g_.cf(255.0f));
+            take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+        } else {
+            g_.discard_if(cut);
+        }
     }
+    cover_share();
 
     // The write, and the constant alpha.
     Value written = result;
@@ -3217,9 +3345,18 @@ bool floats_fit(const Specialization& special) {
     return true;
 }
 
+bool smooths_cutouts(const Specialization& special) {
+    const TestEdge edge = test_edge(special.constants[special_alpha_test]);
+    return edge != TestEdge::other && (edge != TestEdge::none || (special.constants[special_flags] & 2) != 0);
+}
+
 sl_result lower_programs(const Specialization& special, const ShaderVariant& variant, LoweredPrograms* out,
                          material_ir::Error* error) {
     if (out == nullptr || (variant.caster && (variant.particles || variant.combiner == combiner_writes_depth))) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (variant.coverage != 0 &&
+        (!coverage_fits(variant.coverage) || variant.caster || variant.combiner == combiner_early_depth)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -3331,7 +3468,12 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                               : 1u)
                         : 0u,
         unsigned{variant.blended}, unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    if (variant.edges) {
+    if (variant.coverage != 0) {
+        std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x", unsigned{variant.cover},
+                      unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
+                      unsigned{variant.shadows}, unsigned{variant.smooth_text}, unsigned{variant.edges},
+                      unsigned{variant.coverage});
+    } else if (variant.edges) {
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x 1", unsigned{variant.cover},
                       unsigned{variant.lighting}, unsigned{variant.made_normals}, unsigned{variant.caster},
                       unsigned{variant.shadows}, unsigned{variant.smooth_text});
@@ -3387,10 +3529,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     }
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
     // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five; then
-    // edges, when it is 1, after all six.
-    uint32_t extra[7] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0};
+    // edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven.
+    uint32_t extra[8] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 7 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 8 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -3404,7 +3546,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         extra[4] > 3 || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
-        (extras == 7 && (extra[5] > 1 || extra[6] != 1))) {
+        (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
+        (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7])))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -3439,6 +3582,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->shadows = static_cast<uint8_t>(extra[4]);
     variant->smooth_text = extra[5] != 0;
     variant->edges = extra[6] != 0;
+    variant->coverage = static_cast<uint8_t>(extra[7]);
     return true;
 }
 

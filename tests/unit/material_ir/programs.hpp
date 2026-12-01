@@ -129,6 +129,8 @@ void bindings_uniform_fragment(Builder& b);
 void depth_write(Builder& b);
 // 1 to target 0.
 void mark(Builder& b);
+// coverage_out p & 15, and (1, 1, 1, 1) to target 0, an rgba8_unorm target of 4 samples: bit n keeps sample n.
+void coverage(Builder& b);
 // Discards odd columns and writes 0 to target 0, with early fragment tests or without.
 void early_discard(Builder& b, bool early);
 // Shadows. shadow_cast: depth_out (frag_coord.x + 0.5) / 16 and no color; shadow_cast_flat (a scene only): nothing
@@ -208,6 +210,8 @@ extern const uint32_t shadow_compared[side];
 // The depth scene's marks by column: 4 to 7. The early scenes' marks: none after E, the odd columns after C.
 extern const uint32_t depth_marks[side];
 extern const uint32_t odd_columns[side];
+// The coverage scene's resolved channels by p & 15: 255 times the share of the mask's four bits set, within 1.
+extern const uint32_t coverage_levels[16];
 // Float bits used by the scenes.
 inline constexpr uint32_t z_depth_pass = 0x3E900000; // 0.28125
 inline constexpr uint32_t f0_21875 = 0x3E600000;

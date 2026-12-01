@@ -129,8 +129,12 @@ enum class Op : uint8_t {
     // A shadow texture's comparison: level 0, so it may stand in a loop or after a discard_if.
     sample_compare, // F×3 (u, v, layer), reference F → F: the share of the bilinear footprint whose depth passes the
                     // sampler's comparison with the reference. Literals: the shadow texture's slot.
+    // An output: the fragment's samples in a multisampled target.
+    coverage_out, // U → none; fragment: bit n keeps the pixel's sample n, and a clear one leaves it as it was, color
+                  // and depth. Without multisampling bit 0 alone counts. With early fragment tests a sample's depth
+                  // is written before this
 };
-inline constexpr uint32_t op_count = 66;
+inline constexpr uint32_t op_count = 67;
 
 enum class Interpolation : uint32_t { smooth, flat };
 

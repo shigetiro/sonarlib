@@ -295,6 +295,13 @@ TEST_CASE("operand_type and result_type") {
         },
         Code::result_type, 2, no_operand);
     expect(
+        "coverage_out of an F", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::coverage_out, no_type, {f32(b, 0)});
+        },
+        Code::operand_type, 3, 0);
+    expect(
         "an output with a type", fragment,
         [](Builder& b) {
             const Value seven = u32(b, 7);
@@ -467,6 +474,13 @@ TEST_CASE("wrong_stage: an operation outside its stage, and early tests on a ver
         },
         Code::wrong_stage, 3, no_operand);
     expect(
+        "coverage_out in a vertex program", vertex,
+        [](Builder& b) {
+            position(b);
+            emit(b, Op::coverage_out, no_type, {u32(b, 1)});
+        },
+        Code::wrong_stage, 3, no_operand);
+    expect(
         "early tests on a vertex program", vertex,
         [](Builder& b) {
             b.set_early_fragment_tests();
@@ -599,6 +613,14 @@ TEST_CASE("duplicate_input and duplicate_output") {
             emit(b, Op::depth_out, no_type, {d});
         },
         Code::duplicate_output, 4, no_operand);
+    expect(
+        "coverage_out twice", fragment,
+        [](Builder& b) {
+            smallest(b);
+            emit(b, Op::coverage_out, no_type, {Value{0}});
+            emit(b, Op::coverage_out, no_type, {Value{0}});
+        },
+        Code::duplicate_output, 3, no_operand);
     expect(
         "position_out twice", vertex,
         [](Builder& b) {
@@ -902,6 +924,13 @@ TEST_CASE("not_in_loop: outputs, discard_if, ddx, ddy, sample and sample_bias") 
         [](Builder& b) {
             loop_first(b);
             emit(b, Op::color_out, no_type, {Value{3}}, {1});
+        },
+        Code::not_in_loop, 4, no_operand);
+    expect(
+        "coverage_out", fragment,
+        [](Builder& b) {
+            loop_first(b);
+            emit(b, Op::coverage_out, no_type, {Value{3}});
         },
         Code::not_in_loop, 4, no_operand);
     expect(
@@ -1262,7 +1291,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 299u);
+    CHECK_EQ(program_count(), 301u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

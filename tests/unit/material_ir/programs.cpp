@@ -405,6 +405,7 @@ constexpr Extra extras[] = {
     {"color_out_i", Op::color_out, Stage::fragment, Scalar::i32, 0},
     {"color_out_u", Op::color_out, Stage::fragment, Scalar::u32, 0},
     {"depth_out", Op::depth_out, Stage::fragment, Scalar::f32, 0},
+    {"coverage_out", Op::coverage_out, Stage::fragment, Scalar::u32, 0},
     {"position_out", Op::position_out, Stage::vertex, Scalar::f32, 0},
     {"point_size_out", Op::point_size_out, Stage::vertex, Scalar::f32, 0},
     {"varying_out_f", Op::varying_out, Stage::vertex, Scalar::f32, 0},
@@ -530,6 +531,7 @@ void extra_row(Builder& b, uint32_t n) {
         break;
     }
     case Op::depth_out: emit(b, Op::depth_out, no_type, {f32(b, f0_5)}); break;
+    case Op::coverage_out: emit(b, Op::coverage_out, no_type, {u32(b, 5)}); break;
     case Op::position_out: origin(b); break;
     case Op::point_size_out:
         origin(b);
@@ -604,6 +606,7 @@ const Scene scenes[] = {
     {"bindings_uniform_fragment", Stage::fragment, [](Builder& b, uint32_t) { bindings_uniform_fragment(b); }, 0},
     {"depth_write", Stage::fragment, [](Builder& b, uint32_t) { depth_write(b); }, 0},
     {"mark", Stage::fragment, [](Builder& b, uint32_t) { mark(b); }, 0},
+    {"coverage", Stage::fragment, [](Builder& b, uint32_t) { coverage(b); }, 0},
     {"early_discard_e", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, true); }, 0},
     {"early_discard_c", Stage::fragment, [](Builder& b, uint32_t) { early_discard(b, false); }, 0},
     {"shadow_cast", Stage::fragment, [](Builder& b, uint32_t) { shadow_cast(b); }, 0},
@@ -997,6 +1000,13 @@ void depth_write(Builder& b) {
 
 void mark(Builder& b) { emit(b, Op::color_out, no_type, {u32(b, 1)}, {0}); }
 
+void coverage(Builder& b) {
+    const Pixel px = pixel(b);
+    const Value mask = emit(b, Op::bit_and, U1, {px.p, u32(b, 15)});
+    emit(b, Op::coverage_out, no_type, {mask});
+    emit(b, Op::color_out, no_type, {splat(b, F4, f1)}, {0});
+}
+
 void early_discard(Builder& b, bool early) {
     if (early) {
         b.set_early_fragment_tests();
@@ -1219,5 +1229,6 @@ const uint32_t derivative_expected[4] = {0x3E000000, 0, 0, 0xBE000000};
 const uint32_t shadow_compared[side] = {2, 2, 2, 3, 3, 3, 3, 0};
 const uint32_t depth_marks[side] = {0, 0, 0, 0, 1, 1, 1, 1};
 const uint32_t odd_columns[side] = {0, 1, 0, 1, 0, 1, 0, 1};
+const uint32_t coverage_levels[16] = {0, 64, 64, 128, 64, 128, 128, 191, 64, 128, 128, 191, 128, 191, 191, 255};
 
 } // namespace sonar::material_ir::test

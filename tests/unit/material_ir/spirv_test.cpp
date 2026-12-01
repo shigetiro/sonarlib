@@ -37,6 +37,7 @@ constexpr uint32_t TypeVoid = 19, TypeInt = 21, TypeVector = 23, TypeFunction = 
                    TypeRuntimeArray = 29, TypeStruct = 30, TypePointer = 32;
 constexpr uint32_t ConstantTrue = 41, ConstantFalse = 42, Constant = 43, ConstantComposite = 44;
 constexpr uint32_t Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62, AccessChain = 65;
+constexpr uint32_t Bitcast = 124;
 constexpr uint32_t Decorate = 71, MemberDecorate = 72;
 constexpr uint32_t CompositeConstruct = 80;
 constexpr uint32_t ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88, ImageSampleDrefExplicitLod = 90;
@@ -50,7 +51,7 @@ constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248
 // Decorations, built-ins, storage classes, execution models and modes, image operands.
 constexpr uint32_t Block = 2, BufferBlock = 3, ArrayStride = 6, BuiltIn = 11, Flat = 14, NonWritable = 24,
                    Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42;
-constexpr uint32_t Position = 0, PointSize = 1, FragCoord = 15, FragDepth = 22, VertexIndex = 42;
+constexpr uint32_t Position = 0, PointSize = 1, FragCoord = 15, SampleMask = 20, FragDepth = 22, VertexIndex = 42;
 constexpr uint32_t UniformConstant = 0, Input = 1, Uniform = 2, Output = 3;
 constexpr uint32_t Vertex = 0, Fragment = 4;
 constexpr uint32_t OriginUpperLeft = 7, EarlyFragmentTests = 9, DepthReplacing = 12;
@@ -513,6 +514,34 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ(m.decoration(target_id, spec::BuiltIn), spec::FragDepth);
         CHECK(m.has_mode(spec::DepthReplacing));
         break;
+    case Op::coverage_out: {
+        // The operand's bits as a signed word, stored at word 0 of the sample mask: an array of one signed word.
+        CHECK_EQ(value->opcode, spec::Bitcast);
+        REQUIRE_EQ(target->opcode, spec::AccessChain);
+        REQUIRE_EQ(target->w.size(), size_t{5});
+        const Inst* variable = m.def((*target)[3]);
+        REQUIRE(variable != nullptr);
+        CHECK_EQ(variable->opcode, spec::Variable);
+        CHECK_EQ((*variable)[3], spec::Output);
+        CHECK_EQ(m.decoration((*variable)[2], spec::BuiltIn), spec::SampleMask);
+        const Inst* at = m.def((*target)[4]);
+        REQUIRE(at != nullptr);
+        CHECK_EQ(at->opcode, spec::Constant);
+        CHECK_EQ((*at)[3], 0u);
+        const Inst* array = m.def(m.pointee(*variable));
+        REQUIRE(array != nullptr);
+        CHECK_EQ(array->opcode, spec::TypeArray);
+        const Inst* word = m.def((*array)[2]);
+        const Inst* length = m.def((*array)[3]);
+        REQUIRE(word != nullptr);
+        REQUIRE(length != nullptr);
+        CHECK_EQ(word->opcode, spec::TypeInt);
+        CHECK_EQ((*word)[3], 1u);
+        CHECK_EQ((*value)[1], (*array)[2]);
+        CHECK_EQ(length->opcode, spec::Constant);
+        CHECK_EQ((*length)[3], 1u);
+        break;
+    }
     case Op::position_out:
     case Op::point_size_out:
         CHECK_EQ((*target)[3], spec::Output);

@@ -333,6 +333,16 @@ void Writer::interface() {
             decorate(var, Order::builtin, spv::Decoration::BuiltIn, word(spv::BuiltIn::FragDepth));
             depth_ = true;
             break;
+        case Op::coverage_out: {
+            // The sample mask is an array of signed words, one for each 32 samples: one here.
+            const uint32_t mask = scalar_type(Scalar::i32);
+            const uint32_t length = constant(Scalar::u32, 1);
+            const uint32_t array = new_id();
+            put(globals_, spv::Op::OpTypeArray, {array, mask, length});
+            var = interface_variable(array, spv::StorageClass::Output);
+            decorate(var, Order::builtin, spv::Decoration::BuiltIn, word(spv::BuiltIn::SampleMask));
+            break;
+        }
         case Op::position_out:
             var = interface_variable(type(instructions_[in.operands[0]].type), spv::StorageClass::Output);
             decorate(var, Order::builtin, spv::Decoration::BuiltIn, word(spv::BuiltIn::Position));
@@ -569,6 +579,17 @@ uint32_t Writer::instruction(uint32_t index) {
     case Op::loop_carry: return results_[index]; // its phi, which loop_begin wrote
     case Op::loop_next: patch(next_at_[in.operands[0]], arg(in, 1)); return 0;
     case Op::loop_end: loop_end(); return 0;
+    case Op::coverage_out: {
+        const uint32_t mask = scalar_type(Scalar::i32);
+        const uint32_t zero = constant(Scalar::i32, 0);
+        const uint32_t ptr = pointer(spv::StorageClass::Output, mask);
+        const uint32_t word0 = new_id();
+        put(function_, spv::Op::OpBitcast, {mask, word0, arg(in, 0)});
+        const uint32_t chain = new_id();
+        put(function_, spv::Op::OpAccessChain, {ptr, chain, variables_[index], zero});
+        put(function_, spv::Op::OpStore, {chain, word0});
+        return 0;
+    }
     case Op::color_out:
     case Op::depth_out:
     case Op::position_out:

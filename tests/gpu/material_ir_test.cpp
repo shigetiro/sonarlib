@@ -117,6 +117,7 @@ struct Options {
     bool depth_write = false;
     gpu::CompareOp compare = gpu::CompareOp::always;
     bool attributes = false; // the points' two vertex buffers
+    uint32_t samples = 1;    // of the targets
 };
 
 gpu::GraphicsPipeline* pipeline(gpu::Device& device, const Listed& vertex, const Listed& fragment,
@@ -139,6 +140,7 @@ gpu::GraphicsPipeline* pipeline(gpu::Device& device, const Listed& vertex, const
         desc.color_targets[t].format = options.format;
     }
     desc.color_target_count = options.targets;
+    desc.samples = options.samples;
     if (options.depth) {
         desc.depth_format = gpu::Format::d32_float;
         desc.depth_stencil.depth_test = true;
@@ -894,6 +896,71 @@ TEST_CASE("early_tests") {
 }
 
 // ---- Shadow textures ------------------------------------------------------------------------------------------------
+
+// ---- Coverage -------------------------------------------------------------------------------------------------------
+
+// coverage_out keeps the samples its bits name: each pixel of a target of 4 samples, cleared to 0, takes white in the
+// samples of the mask p & 15, and resolves to the share of its four samples the mask kept.
+TEST_CASE("coverage") {
+    gpu::Device* device = open();
+    // Vulkan, D3D12 and Metal all draw 4 samples to RGBA8.
+    REQUIRE(device->supports_samples(gpu::Format::rgba8_unorm, 4));
+    Options options;
+    options.format = gpu::Format::rgba8_unorm;
+    options.samples = 4;
+    gpu::GraphicsPipeline* made = pipeline(*device, "triangle", "coverage", options);
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = gpu::Format::rgba8_unorm;
+    desc.usage = gpu::texture_color_target;
+    desc.width = side;
+    desc.height = side;
+    desc.samples = 4;
+    desc.debug_name = "samples";
+    gpu::Texture* samples = device->create_texture(desc);
+    REQUIRE(samples != nullptr);
+    desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+    desc.samples = 1;
+    desc.debug_name = "resolved";
+    gpu::Texture* resolved = device->create_texture(desc);
+    REQUIRE(resolved != nullptr);
+    gpu::RenderPassDesc pass_desc{};
+    pass_desc.color_count = 1;
+    pass_desc.color[0].texture = samples;
+    pass_desc.color[0].load = gpu::LoadOp::clear;
+    pass_desc.color[0].store = gpu::StoreOp::resolve;
+    pass_desc.color[0].clear = {0, 0, 0, 0};
+    pass_desc.color[0].resolve = resolved;
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    gpu::RenderPass* pass = device->begin_render_pass(cmd, pass_desc);
+    REQUIRE(pass != nullptr);
+    device->set_viewport(pass, {0, 0, static_cast<float>(side), static_cast<float>(side), 0, 1});
+    device->bind_pipeline(pass, made);
+    device->draw(pass, 3, 1, 0, 0);
+    device->end_render_pass(pass);
+    finish(*device, cmd);
+    Image out;
+    gpu::TextureRegion region{resolved, 0, 0, 0, 0, 0, side, side, 1};
+    REQUIRE_EQ(gpu::read_texture(*device, region, out, 0), SL_OK);
+    uint32_t wrong = 0;
+    for (uint32_t p = 0; p < pixels; ++p) {
+        const uint32_t level = coverage_levels[p & 15];
+        for (uint32_t channel = 0; channel < 4; ++channel) {
+            const uint32_t got = (out[p] >> (8 * channel)) & 0xFF;
+            if (got + 1 < level || got > level + 1) {
+                if (wrong++ == 0) {
+                    std::printf("coverage: pixel %u channel %u is %u, not within 1 of %u\n", p, channel, got, level);
+                }
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    device->release(resolved);
+    device->release(samples);
+    device->release(made);
+    close(device);
+}
 
 // Shadow textures: a D16 2D array of two layers, each cleared to 0 and drawn in its own pass without a
 // color target, layer 0 by shadow_cast and layer 1 at z 0.28125; then shadow_compare reads both through a comparison

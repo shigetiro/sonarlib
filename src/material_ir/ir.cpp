@@ -50,6 +50,7 @@ bool is_output(Op op) {
     switch (op) {
     case Op::color_out:
     case Op::depth_out:
+    case Op::coverage_out:
     case Op::position_out:
     case Op::point_size_out:
     case Op::varying_out: return true;
@@ -72,7 +73,8 @@ Stages stages(Op op) {
     case Op::sample_bias:
     case Op::discard_if:
     case Op::color_out:
-    case Op::depth_out: return Stages::fragment;
+    case Op::depth_out:
+    case Op::coverage_out: return Stages::fragment;
     case Op::attribute:
     case Op::vertex_index:
     case Op::position_out:
@@ -114,6 +116,7 @@ Counts counts(Op op, Type result) {
     case Op::ddy:
     case Op::discard_if:
     case Op::depth_out:
+    case Op::coverage_out:
     case Op::position_out:
     case Op::point_size_out: return {1, 1, 0, 0};
     case Op::clamp:
@@ -326,6 +329,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::varying_out: return fiu(t[0]) ? pass : fail(Code::operand_type, 0);
     case Op::depth_out:
     case Op::point_size_out: return t[0] == f1 ? pass : fail(Code::operand_type, 0);
+    case Op::coverage_out: return t[0] == u1 ? pass : fail(Code::operand_type, 0);
     case Op::position_out: return t[0] == f4 ? pass : fail(Code::operand_type, 0);
     case Op::loop_begin: return exactly(in, t, {u1}, u1);
     case Op::loop_carry: return same(in, t, any_vector);
@@ -395,6 +399,7 @@ bool may_be_exact(const Instruction& in) {
 struct Seen {
     uint32_t input_locations = 0, output_locations = 0, color_targets = 0;
     bool vertex_index = false, frag_coord = false, depth = false, position = false, point_size = false;
+    bool coverage = false;
     bool discard = false;
     uint32_t loop = no_instruction; // the open loop's loop_begin
     bool carries = false;           // the instruction before is the open loop's loop_begin or a carry
@@ -591,6 +596,11 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
         break;
     case Op::depth_out:
         if (!claim(seen.depth)) {
+            return fail(Code::duplicate_output);
+        }
+        break;
+    case Op::coverage_out:
+        if (!claim(seen.coverage)) {
             return fail(Code::duplicate_output);
         }
         break;

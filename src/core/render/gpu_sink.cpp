@@ -2884,9 +2884,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Makes the transforms buffers hold count transforms, the shown ones moved to the new buffer by the next
     // run_blend(). False, logged once, when they cannot.
     bool reserve_transforms(uint32_t count);
-    // Packs a new pair's blend inputs, input_rows a transform, for the next run_blend() to copy. False, logged once,
-    // when they cannot be: the pair's presents are not drawn.
-    bool pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing);
+    // Packs a new pair's blend inputs, input_rows a transform, for the next run_blend() to copy, a restart's for its
+    // part at alpha (Pairing::restarts). False, logged once, when they cannot be: the pair's presents are not drawn.
+    bool pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing, float alpha);
+    // One transform's input_rows into `in`, as pack_inputs packs them.
+    void pack_transform(Row* in, uint32_t i, const Frame& current, const Frame* previous, const Pairing& pairing,
+                        float alpha) const;
+    // A later present of the packed pair: packs again the restarts whose part alpha changes, for the next run_blend()
+    // to copy (Blending::repacked). False when they cannot be: the present shows them as packed.
+    bool repack_restarts(const Frame& current, const Frame* previous, const Pairing& pairing, float alpha);
     // The present's rows: the blend row, each view's matrices at its alpha and the blended draws' jobs. False when
     // they cannot be written.
     bool write_present_rows(Records& r, const sl_resolved_frame& frame, const PreparedDraws& prepared);
@@ -3436,6 +3442,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t inputs_size = 0;                 // bytes packed
         uint64_t serial = 0, previous_serial = 0; // the pair packed
         bool pending = false;                     // packed and not yet copied
+        // The alpha the restarts' parts were packed for (Pairing::restarts), and the transforms packed again since
+        // the last copy, repacked_count of them, whose rows alone the next copy takes from the transfer buffer.
+        float packed_alpha = 0.0f;
+        Vector<uint32_t> repacked;
+        uint32_t repacked_count = 0;
         gpu::Buffer* transforms[2] = {};
         gpu::Buffer* previous = nullptr;
         uint32_t capacity = 0; // bytes of each transforms buffer; previous has half
@@ -8032,10 +8043,65 @@ bool GpuSink::reserve_transforms(uint32_t count) {
     return true;
 }
 
-bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing) {
+void GpuSink::pack_transform(Row* in, uint32_t i, const Frame& current, const Frame* previous, const Pairing& pairing,
+                             float alpha) const {
+    const auto put = [](Row& row, const float (&v)[4]) { std::memcpy(&row, v, sizeof row); };
+    const XformRecord& x = current.xforms[i];
+    const uint32_t p = pairing.match[i];
+    const bool matched = p != blend_none && previous;
+    const uint32_t kind = !matched                    ? kind_const
+                          : (x.flags & SL_XFORM_LERP) ? kind_lerp
+                          : pairing.relative[i]       ? kind_relative
+                                                      : kind_trs;
+    // A motion that restarted holds its current pose between the ticks, or shows its part at the alpha (Renderer::
+    // judge_phase).
+    const uint8_t hold = matched && pairing.hold ? pairing.hold[i] : 0;
+    const bool has_normal = current.normal_count && current.has_normal[i];
+    const uint32_t normal = !has_normal                                    ? normal_out
+                            : !matched || hold || !previous->has_normal[p] ? normal_cur
+                                                                           : normal_lerp;
+    SlerpPair pair{};
+    const Trs* a = nullptr;
+    const Trs* c = nullptr;
+    RestartEnds ends;
+    if (kind == kind_trs || kind == kind_relative) {
+        c = kind == kind_trs ? &current.trs[i] : &current.local[i];
+        a = hold == 1 ? c : kind == kind_trs ? &previous->trs[p] : &previous->local[p];
+        if (hold == 2) {
+            ends = restart_ends(pairing.restarts[i], *a, *c, alpha);
+            a = &ends.from;
+            c = &ends.to;
+        }
+        const BlendRotations rotations = blend_rotations(*a, *c); // as blend_trs()
+        pair = slerp_pair(rotations.a, rotations.b);
+    }
+    in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u), kind == kind_relative ? x.root - 1 : blend_none,
+              pairing.cross[i], pairing.same[i]}};
+    const sl_mat34& world = x.world;
+    const sl_mat34& before = matched ? previous->xforms[p].world : world;
+    std::memcpy(&in[1], world.m, sizeof world.m);
+    std::memcpy(&in[4], before.m, sizeof before.m);
+    if (a) {
+        put(in[7], {a->translation.x, a->translation.y, a->translation.z, pair.theta});
+        put(in[8], {c->translation.x, c->translation.y, c->translation.z, pair.inv_sin});
+        put(in[9], {a->scale.x, a->scale.y, a->scale.z, 0.0f});
+        put(in[10], {c->scale.x, c->scale.y, c->scale.z, 0.0f});
+        put(in[11], {pair.a.x, pair.a.y, pair.a.z, pair.a.w});
+        put(in[12], {pair.b_near.x, pair.b_near.y, pair.b_near.z, pair.b_near.w});
+    } else {
+        std::memset(&in[7], 0, 6 * sizeof(Row));
+    }
+    const sl_mat34& normal_now = has_normal ? current.normals[i] : world;
+    const sl_mat34& normal_before = normal == normal_lerp ? previous->normals[p] : normal_now;
+    std::memcpy(&in[13], normal_now.m, sizeof normal_now.m);
+    std::memcpy(&in[16], normal_before.m, sizeof normal_before.m);
+}
+
+bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pairing& pairing, float alpha) {
     Blending& b = blending_;
     b.serial = 0;
     b.pending = false;
+    b.repacked_count = 0;
     const uint32_t count = current.xform_count;
     const uint64_t bytes = uint64_t{count} * input_rows * sizeof(Row);
     const auto fail = [&b](const char* problem) {
@@ -8067,51 +8133,8 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
         if (!mapped)
             return fail("its inputs could not be mapped");
         const auto put = [](Row& row, const float (&v)[4]) { std::memcpy(&row, v, sizeof row); };
-        for (uint32_t i = 0; i < count; ++i) {
-            Row* in = mapped + size_t{i} * input_rows;
-            const XformRecord& x = current.xforms[i];
-            const uint32_t p = pairing.match[i];
-            const bool matched = p != blend_none && previous;
-            const uint32_t kind = !matched                    ? kind_const
-                                  : (x.flags & SL_XFORM_LERP) ? kind_lerp
-                                  : pairing.relative[i]       ? kind_relative
-                                                              : kind_trs;
-            // A motion that restarted holds its current pose between the ticks (Renderer::judge_phase).
-            const bool hold = matched && pairing.hold && pairing.hold[i];
-            const bool has_normal = current.normal_count && current.has_normal[i];
-            const uint32_t normal = !has_normal                                    ? normal_out
-                                    : !matched || hold || !previous->has_normal[p] ? normal_cur
-                                                                                   : normal_lerp;
-            SlerpPair pair{};
-            const Trs* a = nullptr;
-            const Trs* c = nullptr;
-            if (kind == kind_trs || kind == kind_relative) {
-                c = kind == kind_trs ? &current.trs[i] : &current.local[i];
-                a = hold ? c : kind == kind_trs ? &previous->trs[p] : &previous->local[p];
-                const BlendRotations rotations = blend_rotations(*a, *c); // as blend_trs()
-                pair = slerp_pair(rotations.a, rotations.b);
-            }
-            in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),
-                      kind == kind_relative ? x.root - 1 : blend_none, pairing.cross[i], pairing.same[i]}};
-            const sl_mat34& world = x.world;
-            const sl_mat34& before = matched ? previous->xforms[p].world : world;
-            std::memcpy(&in[1], world.m, sizeof world.m);
-            std::memcpy(&in[4], before.m, sizeof before.m);
-            if (a) {
-                put(in[7], {a->translation.x, a->translation.y, a->translation.z, pair.theta});
-                put(in[8], {c->translation.x, c->translation.y, c->translation.z, pair.inv_sin});
-                put(in[9], {a->scale.x, a->scale.y, a->scale.z, 0.0f});
-                put(in[10], {c->scale.x, c->scale.y, c->scale.z, 0.0f});
-                put(in[11], {pair.a.x, pair.a.y, pair.a.z, pair.a.w});
-                put(in[12], {pair.b_near.x, pair.b_near.y, pair.b_near.z, pair.b_near.w});
-            } else {
-                std::memset(&in[7], 0, 6 * sizeof(Row));
-            }
-            const sl_mat34& normal_now = has_normal ? current.normals[i] : world;
-            const sl_mat34& normal_before = normal == normal_lerp ? previous->normals[p] : normal_now;
-            std::memcpy(&in[13], normal_now.m, sizeof normal_now.m);
-            std::memcpy(&in[16], normal_before.m, sizeof normal_before.m);
-        }
+        for (uint32_t i = 0; i < count; ++i)
+            pack_transform(mapped + size_t{i} * input_rows, i, current, previous, pairing, alpha);
         // A scroll that wrapped blends from its previous matrix moved by whole repeats (sink.hpp, Pairing), which
         // blend_pass.hlsli adds between 0 and 1: s and t in row 7, which is 0 for every other element-by-element blend.
         for (uint32_t k = 0; previous && k < pairing.shift_count; ++k) {
@@ -8123,6 +8146,38 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
     }
     b.serial = current.serial;
     b.previous_serial = previous ? previous->serial : 0;
+    b.packed_alpha = alpha;
+    return true;
+}
+
+bool GpuSink::repack_restarts(const Frame& current, const Frame* previous, const Pairing& pairing, float alpha) {
+    Blending& b = blending_;
+    const auto changed = [&](uint32_t i) {
+        const Restart& r = pairing.restarts[i];
+        return pairing.hold[i] == 2 && restart_part(r, alpha) != restart_part(r, b.packed_alpha);
+    };
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < pairing.restart_count; ++k)
+        count += changed(pairing.restart_list[k]) ? 1u : 0u;
+    if (!count)
+        return true;
+    // Unless the whole inputs wait for their copy, the transfer buffer cycles, and the copy takes these rows alone.
+    if (!b.pending && b.repacked.size() < size_t{b.repacked_count} + count &&
+        !b.repacked.resize(size_t{b.repacked_count} + pairing.restart_count))
+        return false;
+    auto* mapped = static_cast<Row*>(device_->map(b.inputs_transfer, !b.pending && b.repacked_count == 0));
+    if (!mapped)
+        return false;
+    for (uint32_t k = 0; k < pairing.restart_count; ++k) {
+        const uint32_t i = pairing.restart_list[k];
+        if (!changed(i))
+            continue;
+        pack_transform(mapped + size_t{i} * input_rows, i, current, previous, pairing, alpha);
+        if (!b.pending)
+            b.repacked[b.repacked_count++] = i;
+    }
+    device_->unmap(b.inputs_transfer);
+    b.packed_alpha = alpha;
     return true;
 }
 
@@ -8209,8 +8264,9 @@ bool GpuSink::run_blend(gpu::CommandBuffer* cmd, Records& r, const sl_resolved_f
     // and its operations, and the present's rows when they are not uniforms. The template goes to the records, where
     // each of its pair's dispatches writes the rows that blend and leaves the rest as they are.
     const bool inputs = b.pending && b.inputs_size;
+    const bool repacked = !b.pending && b.repacked_count;
     bool ok = true;
-    if (inputs || b.grown_from || fresh || !uniform) {
+    if (inputs || repacked || b.grown_from || fresh || !uniform) {
         gpu::CopyPass* copy = device_->begin_copy_pass(cmd);
         if (!copy)
             return false;
@@ -8218,6 +8274,13 @@ bool GpuSink::run_blend(gpu::CommandBuffer* cmd, Records& r, const sl_resolved_f
             ok = device_->upload(copy, b.inputs_transfer, 0, {b.inputs, 0, b.inputs_size}, true);
             b.pending = !ok;
         }
+        // Restarts packed again for this present's part: their rows over the pair's, which the last present read.
+        for (uint32_t k = 0; ok && repacked && k < b.repacked_count; ++k) {
+            const uint32_t offset = b.repacked[k] * input_rows * uint32_t{sizeof(Row)};
+            ok = device_->upload(copy, b.inputs_transfer, offset,
+                                 {b.inputs, offset, input_rows * uint32_t{sizeof(Row)}}, false);
+        }
+        b.repacked_count = 0;
         if (ok && b.grown_from) {
             // The shown transforms, into the buffer that replaced theirs.
             if (!device_->copy(copy, {b.grown_from, 0, b.grown_bytes}, b.transforms[b.current], 0, false))
@@ -8491,7 +8554,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         Blending& b = blending_;
         b.same_pair = pairing->same_pair;
         if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial)
-            pack_inputs(current, previous, *pairing); // logs a failure
+            pack_inputs(current, previous, *pairing, frame.alpha); // logs a failure
+        else if (pairing->restart_count)
+            (void)repack_restarts(current, previous, *pairing, frame.alpha);
     }
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;

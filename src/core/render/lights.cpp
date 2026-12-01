@@ -62,12 +62,14 @@ Mat34 presented(const Frame& cur, const Frame* prev, const Pairing& pairing, uin
         }
         return Mat34(lerp_elements(before, b.world, t));
     }
-    // A motion that restarted holds its current pose (Renderer::judge_phase).
-    const bool hold = pairing.hold && pairing.hold[i];
+    // A motion that restarted holds its current pose, or is shown in parts (Renderer::judge_phase).
+    const uint8_t hold = pairing.hold ? pairing.hold[i] : 0;
+    const auto blend = [&](const Trs& a, const Trs& c) {
+        return hold == 2 ? blend_restart(pairing.restarts[i], a, c, t) : blend_trs(hold ? c : a, c, t);
+    };
     if (pairing.relative && pairing.relative[i] && b.root >= 1 && b.root - 1 < i && depth < max_root_depth)
-        return presented(cur, prev, pairing, b.root - 1, t, depth + 1) *
-               blend_trs(hold ? cur.local[i] : prev->local[p], cur.local[i], t);
-    return blend_trs(hold ? cur.trs[i] : prev->trs[p], cur.trs[i], t);
+        return presented(cur, prev, pairing, b.root - 1, t, depth + 1) * blend(prev->local[p], cur.local[i]);
+    return blend(prev->trs[p], cur.trs[i]);
 }
 
 float dot4(const float (&a)[4], const float (&e)[3]) { return a[0] * e[0] + a[1] * e[1] + a[2] * e[2] + a[3]; }

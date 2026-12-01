@@ -410,7 +410,7 @@ turn and the scale. A motion run back by a step, as a door closes, has not wrapp
 
 | The step at the wrap | Shows between the two ticks |
 |---|---|
-| A part runs back against the step before it and is more than one and a half times as long | The current pose: the motion restarted, and the console showed its start at that tick |
+| A part runs back against the step before it and is more than one and a half times as long | The motion restarted. With `sonar.video.smooth_motion` on, the restart in parts (below); off, the current pose: the console showed the start at that tick |
 | Every part goes on the way the step before it went | The ordinary blend: the loop's last key leads into its first, so the pose flows on |
 
 At alpha 0 the previous pose shows and at alpha 1 the current one, as for every blend, and a held pose counts no
@@ -418,8 +418,26 @@ snap. The step before is the pair's own previous step, so a wrap is judged only 
 blended; the first pair after a cut or a new match blends as before. A transform with `SL_XFORM_LERP`, or without a
 phase, blends as before. Its history restarts at a held pair, as at a snap.
 
-Sampling the motion at the fractional frame between ticks would show the restart a fraction sooner, but needs the
-motion compiled where the present runs; the library holds the pose instead.
+With `sonar.video.smooth_motion` on (`sl_render_set_smooth_motion` for a renderer that follows no window), a restart
+run forward, its place in the loop moved back, is shown in three parts. The step before went a number of the motion's
+frames in a tick, its rate. Let `w` be the previous place in the loop, `c` the current one and `P` the period:
+
+| Part | Alpha | Shows |
+|---|---|---|
+| On | 0 to `s1` = (`P` − 1 − `w`) / rate | The previous pose moved on by the step before, at its rate, up to the loop's last key, a frame before the period's end |
+| Held | `s1` to `s2` | The pose at `s1` |
+| In | `s2` = 1 − `c` / rate to 1 | The current pose less the step before, moved on to the current pose: the loop's start at `s2` |
+
+Both are clamped to 0 to 1, and `s2` is at least `s1`. A motion at a constant rate moves as the console would have drawn
+it at each present's time: a gate's 4 frames a tick in a loop of 30 shows frames 28, 29, 1 and 2 at the quarters, where
+the hold shows 2 throughout. A game may wrap short of the period or drop the overshoot; the parts follow what the game
+posed. A motion that speeds up or slows down is off by a part of one step, where the hold is off by a whole one. A loop
+that closes but turns at its wrap, as an idle loop may, and steps back far enough to be taken for a restart, stays
+within the step before of its two poses. A rate of more than half the period, or a place that moved forward at the wrap,
+keeps the hold. The pair's history goes on across the parts, and normal matrices take the current frame's.
+
+Sampling the motion at the fractional frame between ticks would show the restart exactly at any rate, but needs the
+motion compiled where the present runs; the library goes on from the poses instead.
 
 ### What a port supplies
 

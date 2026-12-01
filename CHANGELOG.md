@@ -9,6 +9,13 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sonar.video.smooth_motion`, a bool, on by default: while frames blend, a looping motion that restarts between two
+  ticks (a gate's beams, a light's pulse; `sl_xform_set_phase`) goes on at the rate of the tick before up to its loop's
+  last pose, then comes in from its start, instead of holding the new pose for the whole pair. A motion at a constant
+  rate moves as the console would have drawn it at each present's time
+  ([time-and-frames.md](docs/time-and-frames.md)). Off, the hold as before. `sl_render_set_smooth_motion`, in
+  `sonar/dev/render.h`, sets it for a renderer that follows no window. No shader changes.
+
 - `sonar.video.present_delay`, a bool, on by default: while frames blend, a presenter that is not the tick thread
   shows the game a little late, by how far into their ticks the latest frames were submitted, up to a quarter of a
   tick. A present no longer holds the latest frame at alpha 1 while the current tick's frame is still being made, which

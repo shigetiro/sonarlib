@@ -26,7 +26,7 @@ constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.v
 // ---- Display ----
 constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.ui_scale"};
 constexpr const char* timing[] = {"sonar.video.pacing", "sonar.video.frame_limit", "sonar.video.interpolation",
-                                  "sonar.video.present_delay"};
+                                  "sonar.video.present_delay", "sonar.video.smooth_motion"};
 constexpr const char* overlay[] = {"sonar.ui.effects", "sonar.ui.hud", "sonar.ui.toasts"};
 
 // ---- Audio and input ----

@@ -342,9 +342,14 @@ struct Pairing {
     bool same_pair = false;
     const WrapShift* shifts = nullptr;
     uint32_t shift_count = 0;
-    // Per current transform: 1 where its looping motion restarted, so between the ticks it holds its current pose
-    // (Renderer::judge_phase); null for none.
+    // Per current transform: 1 where its looping motion restarted, so between the ticks it holds its current pose,
+    // and 2 where it restarted and is shown in parts, its restarts entry (Renderer::judge_phase); null for none.
     const uint8_t* hold = nullptr;
+    // Per current transform, read where hold is 2: its parts. restart_list names those transforms, restart_count of
+    // them, for the pair.
+    const Restart* restarts = nullptr;
+    const uint32_t* restart_list = nullptr;
+    uint32_t restart_count = 0;
 };
 
 class RenderSink {

@@ -714,6 +714,11 @@ sl_result sl_render_set_texture_packs(int on) {
     return r ? r->set_texture_packs(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_smooth_motion(int on) {
+    Use r;
+    return r ? r->set_smooth_motion(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_set_mipmaps(int on) {
     Use r;
     return r ? r->set_mipmaps(on != 0) : SL_ERROR_NOT_INITIALIZED;

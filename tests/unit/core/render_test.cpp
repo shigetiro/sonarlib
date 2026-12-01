@@ -3478,6 +3478,128 @@ TEST_CASE("a looping motion's wrap holds the pose it restarts to, and a loop tha
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 }
 
+TEST_CASE("with smooth motion, a looping motion's restart goes on to its loop's end and comes in from its start") {
+    CHECK_EQ(sl_render_set_smooth_motion(1), SL_ERROR_NOT_INITIALIZED);
+    const auto near = [](const sl_mat34& a, const sl_mat34& b, float within) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 4; ++j)
+                if (!(std::fabs(a.m[i][j] - b.m[i][j]) <= within))
+                    return false;
+        return true;
+    };
+    // A loop of period frames posed at places, one a tick, the last back past its start: a root that moves along x, a
+    // beam joint whose height is motion(frame), and a transform in world space at that height that turns by spin a
+    // frame (less than a quarter turn back at the wrap, which would snap it for turning), with a normal matrix and its
+    // phase counted on past the loop's end. Each pair is presented at 0.5; the wrap's at the quarters, then at 1 and 0.
+    // shown(t) gives the frame expected at t, or the beam's height at t when within is above 0, the most it may be off
+    // by. A wrap that restarts keeps the current normal matrices; one that blends on blends them.
+    struct Loop {
+        float period;
+        std::vector<float> places;
+        float (*motion)(float);
+        float spin;
+        bool restarts;
+    };
+    const auto run = [&](const Loop& loop, bool smooth, auto shown, float within) {
+        Library lib;
+        REQUIRE_EQ(lib.started(), SL_OK);
+        REQUIRE_EQ(sl_render_set_smooth_motion(smooth ? 1 : 0), SL_OK);
+        const sl_mesh mesh = make_mesh();
+        const sl_material material = make_material();
+        Mat34 recorded[3], last[3];
+        sl_mat34 normal;
+        const auto frame = [&](uint32_t tick, float at) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f);
+            const sl_view_desc vd = view_desc();
+            const sl_view view = sl_frame_view(f, &vd);
+            recorded[0] = place(0.1f * static_cast<float>(tick), 0, 0);
+            recorded[1] = recorded[0] * place(0, loop.motion(at), 0);
+            recorded[2] = place(5, loop.motion(at), 0, loop.spin * at);
+            normal = place(0, 0, 0, 0.01f * at);
+            sl_xform x[3];
+            x[0] = sl_xform_set(f, SL_ID(1, 0), &recorded[0], 0);
+            x[1] = sl_xform_set_joint(f, SL_ID(1, 1), &recorded[1], x[0], 0);
+            x[2] = sl_xform_set(f, SL_ID(1, 2), &recorded[2], 0);
+            for (uint32_t i = 0; i < 2; ++i)
+                CHECK_EQ(sl_xform_set_phase(f, x[i], at, loop.period), SL_OK);
+            const float counted = tick + 1 == loop.places.size() ? at + loop.period : at;
+            CHECK_EQ(sl_xform_set_phase(f, x[2], counted, loop.period), SL_OK);
+            CHECK_EQ(sl_xform_set_normal(f, x[2], &normal), SL_OK);
+            const sl_draw_desc d = draw_desc(mesh, material, x, 3);
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+            CHECK_EQ(sl_frame_submit(f), SL_OK);
+        };
+        sl_resolved_frame r;
+        const auto ticks = static_cast<uint32_t>(loop.places.size());
+        for (uint32_t tick = 0; tick + 1 < ticks; ++tick) {
+            frame(tick, loop.places[tick]);
+            REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+            std::copy(recorded, recorded + 3, last);
+        }
+        frame(ticks - 1, loop.places.back());
+        for (const float t : {0.25f, 0.5f, 0.75f}) {
+            REQUIRE_EQ(sl_render_present_resolved(t, &r), SL_OK);
+            CHECK_EQ(r.snap_counts[SL_SNAP_NONE], 3u);
+            const float root = 0.1f * static_cast<float>(ticks - 2) + 0.1f * t;
+            CHECK(near(r.xforms[0], place(root, 0, 0), 1e-4f));
+            const float height = within > 0.0f ? shown(t) : loop.motion(shown(t));
+            const float slack = std::max(within, 1e-4f);
+            CHECK(near(r.xforms[1], place(root, height, 0), slack));
+            if (within == 0.0f)
+                CHECK(near(r.xforms[2], place(5, height, 0, loop.spin * shown(t)), 1e-4f));
+            REQUIRE(r.normal_xforms);
+            if (loop.restarts)
+                CHECK(same(r.normal_xforms[2], normal));
+        }
+        // The ends are the recorded matrices, bit for bit.
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
+        for (uint32_t i = 0; i < 3; ++i)
+            CHECK(same(r.xforms[i], recorded[i]));
+        REQUIRE_EQ(sl_render_present_resolved(0.0f, &r), SL_OK);
+        for (uint32_t i = 0; i < 3; ++i)
+            CHECK(same(r.xforms[i], last[i]));
+    };
+    const auto rising = [](float frame) { return -10.0f + 0.258f * frame; };
+    // A Forest warp's gate (period 31, 4 frames a tick, 28 back to 0): on to the loop's last key, 30, at 0.5, held
+    // there, then the start at the tick. Off, the start for the whole pair.
+    const Loop forest{31.0f, {16, 20, 24, 28, 0}, rising, 0.02f, true};
+    run(forest, true, [](float t) { return t <= 0.5f ? 28.0f + 4.0f * t : 30.0f; }, 0.0f);
+    run(forest, false, [](float) { return 0.0f; }, 0.0f);
+    // Pioneer 2's transporter (period 30, 27 to 2: the game wraps it by 29): on to 29 at 0.5, then in from 2 less a
+    // step, 1 at 0.75.
+    const Loop city{30.0f, {15, 19, 23, 27, 2}, rising, 0.02f, true};
+    run(city, true, [](float t) { return t <= 0.5f ? 27.0f + 4.0f * t : -2.0f + 4.0f * t; }, 0.0f);
+    run(city, false, [](float) { return 2.0f; }, 0.0f);
+    // A loop that wraps exactly, 28 to 0 in 32: on to 31 at 0.75, held a quarter, the start at the tick.
+    const Loop exact{32.0f, {20, 24, 28, 0}, rising, 0.02f, true};
+    run(exact, true, [](float t) { return t <= 0.75f ? 28.0f + 4.0f * t : 31.0f; }, 0.0f);
+    // A motion that speeds up, or slows down to its loop's end, goes on at the step before: off its own course by less
+    // than one step, where the hold is off by the loop's whole height.
+    const auto faster = [](float frame) { return 0.01f * frame * frame; };
+    const auto slower = [](float frame) { return 10.0f - 0.01f * (31.0f - frame) * (31.0f - frame); };
+    const auto at = [](float (*motion)(float)) {
+        return [motion](float t) { return motion(t <= 0.5f ? 28.0f + 4.0f * t : 30.0f); };
+    };
+    run({31.0f, {16, 20, 24, 28, 0}, faster, 0.0f, true}, true, at(faster), faster(28) - faster(24));
+    run({31.0f, {16, 20, 24, 28, 0}, slower, 0.0f, true}, true, at(slower), slower(28) - slower(24));
+    // A loop that closes but turns at its wrap, as an idle loop's joints may. One that steps back by less than one and
+    // a half times the step before blends on as with smooth motion off. One that steps back further, slow before the
+    // turn and fast after it, is taken for a restart and held, off; on, it goes on and comes in without leaving its two
+    // poses' span by more than the step before.
+    const auto wave = [](float frame) { return 10.0f * std::cos(2.0f * pi * frame / 30.0f); };
+    const Loop waving{30.0f, {17, 21, 25, 29, 3}, wave, 0.0f, false};
+    run(waving, true, [wave](float t) { return wave(29) + (wave(3) - wave(29)) * t; }, 1e-4f);
+    const auto turn = [](float frame) { return frame < 5.0f ? 10.0f - 2.0f * frame : 0.4f * (frame - 5.0f); };
+    const Loop turning{30.0f, {17, 21, 25, 29, 3}, turn, 0.0f, true};
+    run(turning, false, [](float) { return 3.0f; }, 0.0f);
+    const float band = 0.5f * (turn(29) - turn(3)) + (turn(29) - turn(25));
+    run(turning, true, [turn](float) { return 0.5f * (turn(29) + turn(3)); }, band);
+
+    // Not with a renderer stopped; a window followed refuses it (window_test).
+    CHECK_EQ(sl_render_set_smooth_motion(0), SL_ERROR_NOT_INITIALIZED);
+}
+
 TEST_CASE("cameras blend by their eye, and views without ids match by place") {
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);

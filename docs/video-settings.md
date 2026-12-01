@@ -99,6 +99,7 @@ the overlay shows no cost for it.
 | `sonar.video.frame_limit` | Frame limit | 0 to 1000 Hz; 0 shows as "Display" | the limiter's rate | none |
 | `sonar.video.interpolation` | Frame interpolation | on, off | on | none |
 | `sonar.video.present_delay` | Presentation delay | on, off | on | none |
+| `sonar.video.smooth_motion` | Smooth motion | on, off | on | none |
 
 - `sonar.video.mode` is `sl_window_mode`: a window, a borderless window over the whole display, or exclusive
   fullscreen. It applies to the display the window is on. A mode the window cannot take, because the platform refuses
@@ -117,6 +118,12 @@ the overlay shows no cost for it.
   by the time the latest frames took, up to a quarter of a tick (8 ms at 30 ticks a second). Each present then finds
   its frames. It shows only frames the game made, blended as before. Off, the window shows the game as soon as it can,
   with those short stops. See [Ticks, frames and interpolation](time-and-frames.md).
+- `sonar.video.smooth_motion` works while frames blend. A looping motion, such as a gate's beams or a light's pulse,
+  starts over between two of the game's frames, and blending the two would play it backward. Off, the new frame's
+  pose is held for the whole pair, a small hitch at each loop. On, the motion goes on at the rate of the frame before
+  up to its loop's last pose, then comes in from its start. A motion at a steady rate moves as the game would draw it
+  at the presents' times. A port marks the motions with `sl_xform_set_phase`. `sl_render_set_smooth_motion` sets it
+  for a renderer that follows no window.
 
 ## Picture size and shape
 

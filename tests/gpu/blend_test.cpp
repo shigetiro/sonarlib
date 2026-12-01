@@ -7,7 +7,8 @@
 // and in the current one alone, lights, generators and a texture scroll that wraps, lit, skinned and particle draws,
 // depth offsets, draws whose color and combiner constants blend, order-independent batches, a stretched view on a wider
 // display with draws anchored to its sides, a camera that moves, the 2D layer of a virtual window, and enough blended
-// constants that the present's rows go to storage, not uniforms; with motion vectors and without, each pair presented
+// constants that the present's rows go to storage, not uniforms; looping motions that restart, held and, with smooth
+// motion, shown in parts; with motion vectors and without, each pair presented
 // at alpha 0, 1 and 64 alphas between, and some presents asked for their result. Then pairs presented at alpha 1 as
 // with interpolation off or while the game stalls, once, three times, and with presents below 1 after and before:
 // without motion vectors a pair's first present at 1 takes the CPU's path, with no dispatch, and is still
@@ -68,6 +69,7 @@ struct Run {
     // Draws whose combiner constants blend, 44 rows each of the present's: with 15 they take three blocks of
     // uniforms, with 24 they are too many and the blend reads them from storage (blend_rows.comp).
     uint32_t konsts = 1;
+    bool smooth = false; // smooth motion (sl_render_set_smooth_motion); not with a layer, whose window it follows
 };
 
 class Library {
@@ -97,6 +99,8 @@ class Library {
         desc.aspect_width = run.wide ? 2 : 0;
         desc.aspect_height = run.wide ? 1 : 0;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        if (run.smooth)
+            REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
         if (run.layer) {
             sl_window_desc w{};
             w.flags = SL_WINDOW_VIRTUAL;
@@ -318,17 +322,17 @@ void record(const Assets& a, const Run& run, uint32_t k) {
     const sl_xform x_growing = sl_xform_set(f, SL_ID(1, 7), &grows, 0);
     REQUIRE(x_decomposed.id && x_sheared.id && x_fixed.id && x_limb.id && x_small.id && x_jumping.id && x_flipped.id &&
             x_growing.id);
-    // A looping motion's beam, 4 frames a frame in a loop of 12, back to its start in frames 3 and 6, where it holds
-    // its pose between the ticks (sl_xform_set_phase): a joint of the decomposed one, with a normal matrix, and one in
-    // world space.
-    const float phase = std::fmod(4.0f * static_cast<float>(k), 12.0f);
+    // A looping motion's beam, 4 frames a frame in a loop of 11, back past its start in frames 3 and 6, where it holds
+    // its pose between the ticks, or with smooth motion goes on to the loop's end and in from its start, in three parts
+    // (sl_xform_set_phase): a joint of the decomposed one, with a normal matrix, and one in world space.
+    const float phase = std::fmod(4.0f * static_cast<float>(k), 11.0f);
     const Mat34 beam_joint = decomposed * trs({0.0f, 0.05f * phase, 0.1f}, Vec3{0, 0, 1}, 0.05f * phase, {1, 1, 1});
     const Mat34 beam_world = trs({0.6f, -0.4f + 0.05f * phase, 0.0f}, Vec3{0, 1, 0}, 0.1f * phase, {1, 1, 1});
     const sl_xform x_beam = sl_xform_set_joint(f, SL_ID(1, 8), &beam_joint, x_decomposed, 0);
     const sl_xform x_beam_world = sl_xform_set(f, SL_ID(1, 9), &beam_world, 0);
     REQUIRE(x_beam.id && x_beam_world.id);
-    REQUIRE_EQ(sl_xform_set_phase(f, x_beam, phase, 12.0f), SL_OK);
-    REQUIRE_EQ(sl_xform_set_phase(f, x_beam_world, phase, 12.0f), SL_OK);
+    REQUIRE_EQ(sl_xform_set_phase(f, x_beam, phase, 11.0f), SL_OK);
+    REQUIRE_EQ(sl_xform_set_phase(f, x_beam_world, phase, 11.0f), SL_OK);
     sl_xform x_new{};
     if (k >= 2) {
         x_new = sl_xform_set(f, SL_ID(1, 5), &newcomer, 0);
@@ -670,8 +674,9 @@ TEST_CASE("gpu blend: a present blended on the GPU is the CPU's, byte for byte")
           0.70710678f);
     if (!same({}, "plain"))
         return;
-    same({SL_RENDER_MOTION_VECTORS, false, false, 15}, "motion vectors and three blocks of uniform rows");
-    same({0, true}, "wide");
+    same({SL_RENDER_MOTION_VECTORS, false, false, 15, true},
+         "motion vectors, three blocks of uniform rows and smooth motion");
+    same({0, true, false, 1, true}, "wide and smooth motion");
     same({SL_RENDER_MOTION_VECTORS, true, true}, "wide, motion vectors and a layer");
     same({0, false, true}, "a layer");
     same({SL_RENDER_MOTION_VECTORS, false, false, 24}, "motion vectors and the present's rows in storage");

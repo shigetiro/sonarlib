@@ -88,7 +88,8 @@ struct CameraPair {
 // scale. Kept for the next pair, which tells a loop that restarts from one that closes by it (Renderer::match).
 struct MotionStep {
     Vec3 translation, rotation, scale;
-    uint8_t valid = 0; // the transform matched, with a phase
+    float frames = 0.0f; // the motion's frames it covered played forward, 0 to the period; 0 when the periods differ
+    uint8_t valid = 0;   // the transform matched, with a phase
 };
 
 // What a preparation computed from its frame's records, kept beside their inputs for the next frame prepared
@@ -262,6 +263,8 @@ class Renderer {
     // goldens hold packs off (hold_texture_packs_off, any thread).
     sl_result set_texture_packs(bool on);
     void hold_texture_packs_off(bool hold) { packs_held_off_.store(hold, std::memory_order_relaxed); }
+    // sl_render_set_smooth_motion; each pair's match takes it, or the followed window's sonar.video.smooth_motion.
+    sl_result set_smooth_motion(bool on);
     void settle_texture_packs(); // render_settle_texture_packs
     uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
     void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
@@ -371,6 +374,10 @@ class Renderer {
     void match(const Frame* prev, const Frame& cur);
     // While matching, for a transform with a motion phase: its step, and whether its loop restarted at this pair.
     void judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b);
+    // For a restart judge_phase found, played forward at its step before's rate: its parts in restarts_[i] and true,
+    // or false to hold it.
+    bool split_restart(uint32_t i, const Trs& a, const Trs& b, const MotionStep& before, float was, float is,
+                       float period);
     // After matching: finds the views where most transforms jumped and snaps everything they use as AUTO_CUT.
     void detect_cuts(const Frame& cur);
     bool cut_detected(uint32_t view) const;
@@ -442,8 +449,15 @@ class Renderer {
     Vector<uint8_t> xform_cause_;
     Vector<uint8_t> xform_relative_; // per current transform: matched as a joint, so it blends relative to its root
     // Per current transform: its looping motion restarted at this pair (judge_phase), so its presents between the
-    // ticks hold the current pose instead of blending back across the loop.
+    // ticks hold the current pose instead of blending back across the loop (1), or show its parts (2) while
+    // smooth_motion_ is on: its restarts_ entry, and restart_list_ names it, restart_count_ of them.
     Vector<uint8_t> xform_hold_;
+    Vector<Restart> restarts_;
+    Vector<uint32_t> restart_list_;
+    uint32_t restart_count_ = 0;
+    // sl_render_set_smooth_motion's, or the followed window's sonar.video.smooth_motion, as the pair's match read it.
+    bool smooth_motion_asked_ = false;
+    bool smooth_motion_ = false;
     // Each phased transform's step at the last two pairs matched, by the index of its current transform in the frame
     // whose serial is beside it; 0 for none.
     Vector<MotionStep> steps_[2];

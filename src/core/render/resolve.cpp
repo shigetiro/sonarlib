@@ -23,13 +23,31 @@ sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
     return r;
 }
 
-Mat34 blend_trs(const Trs& a, const Trs& b, float t) {
+Trs mix_trs(const Trs& a, const Trs& b, float t) {
     Trs r;
     r.translation = lerp(a.translation, b.translation, t);
     const BlendRotations rotations = blend_rotations(a, b);
     r.rotation = slerp(rotations.a, rotations.b, t);
     r.scale = lerp(a.scale, b.scale, t);
-    return compose(r);
+    return r;
+}
+
+Mat34 blend_trs(const Trs& a, const Trs& b, float t) { return compose(mix_trs(a, b, t)); }
+
+RestartEnds restart_ends(const Restart& r, const Trs& a, const Trs& b, float t) {
+    switch (restart_part(r, t)) {
+    case 0: return {a, r.x1};
+    case 1: {
+        const Trs held = mix_trs(a, r.x1, r.s1);
+        return {held, held};
+    }
+    default: return {r.x2, b};
+    }
+}
+
+Mat34 blend_restart(const Restart& r, const Trs& a, const Trs& b, float t) {
+    const RestartEnds ends = restart_ends(r, a, b, t);
+    return blend_trs(ends.from, ends.to, t);
 }
 
 namespace {
@@ -112,6 +130,9 @@ float loop_place(float at, float period) {
 bool wrapped(float was, float is, float period) {
     return std::fabs(loop_place(is, period) - loop_place(was, period)) > 0.5f * period;
 }
+
+// A step's turn (MotionStep::rotation, its quaternion's vector part with w at least 0) as the quaternion.
+Quat step_turn(const Vec3& v) { return {v.x, v.y, v.z, std::sqrt(std::max(0.0f, 1.0f - length_sq(v)))}; }
 
 // What blending two cameras depends on alone: the eyes (the views' inverses) decomposed, so an orbiting camera's
 // eye moves along the blend rather than its view translation.
@@ -291,6 +312,7 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
     cameras_paired_ = false;
     wrap_candidate_count_ = 0;
     wrap_shift_count_ = 0;
+    restart_count_ = 0;
     for (uint32_t i = 0; i < cur.xform_count; ++i) {
         xform_match_[i] = none;
         xform_cause_[i] = cur.snap_cause[i];
@@ -501,10 +523,12 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
 // would play the whole loop backward within one tick. A loop that closes blends forward across its wrap, as any pair.
 // Judged only where the pair before was matched too, with a phase of the same period.
 void Renderer::judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b) {
-    const MotionStep step = motion_step(a, b);
-    steps_[steps_new_][i] = step;
     const XformPhase& was = prev.phases[p];
     const XformPhase& is = cur.phases[i];
+    MotionStep step = motion_step(a, b);
+    if (was.period == is.period)
+        step.frames = loop_place(is.at - was.at, is.period);
+    steps_[steps_new_][i] = step;
     if (steps_old_ == none || was.period != is.period || !wrapped(was.at, is.at, is.period))
         return;
     const MotionStep& before = steps_[steps_old_][p];
@@ -516,7 +540,35 @@ void Renderer::judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint
     const bool restart = restarts(before.translation, step.translation, 1e-5f * reach) ||
                          restarts(before.rotation, step.rotation, 1e-5f) ||
                          restarts(before.scale, step.scale, 1e-5f * size);
-    xform_hold_[i] = restart ? 1 : 0;
+    if (!restart)
+        return;
+    xform_hold_[i] = smooth_motion_ && split_restart(i, a, b, before, was.at, is.at, is.period) ? 2 : 1;
+}
+
+// A restart played forward, its place in the loop moved back at the wrap, splits at the rate its step before went, in
+// the motion's frames a tick: the first part goes on from a by that step up to the loop's last key, a frame before the
+// period's end, which it reaches at s1; the last comes from b less that step, and reaches the loop's start at s2, as
+// many of the step's frames before the tick as b's frame is past the start. Between them the first part's last pose
+// holds. A loop the game wrapped short of its period, past its start at the tick, starts the last part where the first
+// ends. Exact for a motion at a constant rate; one that speeds up or slows down is off by a part of one step, where the
+// hold was off by a whole one.
+bool Renderer::split_restart(uint32_t i, const Trs& a, const Trs& b, const MotionStep& before, float was, float is,
+                             float period) {
+    const float w = loop_place(was, period), c = loop_place(is, period), rate = before.frames;
+    if (!(c < w) || !(rate > 0.0f) || !(rate <= 0.5f * period))
+        return false;
+    Restart& r = restarts_[i];
+    r.s1 = std::clamp((period - 1.0f - w) / rate, 0.0f, 1.0f);
+    r.s2 = std::max(r.s1, std::clamp(1.0f - c / rate, 0.0f, 1.0f));
+    const Quat turn = step_turn(before.rotation);
+    r.x1.translation = a.translation + before.translation;
+    r.x1.rotation = normalize(turn * a.rotation);
+    r.x1.scale = a.scale + before.scale;
+    r.x2.translation = b.translation - before.translation;
+    r.x2.rotation = normalize(conjugate(turn) * b.rotation);
+    r.x2.scale = b.scale - before.scale;
+    restart_list_[restart_count_++] = i;
+    return true;
 }
 
 void Renderer::detect_cuts(const Frame& cur) {
@@ -681,9 +733,10 @@ bool Renderer::track_motion(const Frame& cur, bool cpu) {
             const IdIndex& c = cur.sorted[k];
             while (j < shown_xform_count_ && shown_xforms_[j].id < c.id)
                 ++j;
-            // A transform that holds its pose (judge_phase) jumped at the pair, as one that snaps.
+            // A transform that holds its pose (judge_phase) jumped at the pair, as one that snaps; one shown in parts
+            // goes on from where it was, and jumps within the pair.
             if (j == shown_xform_count_ || shown_xforms_[j].id != c.id || repeated(k) ||
-                !(same_pair || (xform_match_[c.index] != none && !xform_hold_[c.index])))
+                !(same_pair || (xform_match_[c.index] != none && xform_hold_[c.index] != 1)))
                 continue;
             if (!same_pair)
                 xform_cross_[c.index] = shown_xforms_[j].index;
@@ -803,8 +856,11 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     apply_effects();
     sink_->fit_target();
     bool packs = packs_asked_;
-    if (const WindowSystem* windows = window_system(); windows)
+    bool smooth = smooth_motion_asked_;
+    if (const WindowSystem* windows = window_system(); windows) {
         (void)windows->followed_texture_packs(&packs);
+        (void)windows->followed_smooth_motion(&smooth);
+    }
     packs_.set(packs && !packs_held_off_.load(std::memory_order_relaxed));
     apply_texture_detail();
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
@@ -812,8 +868,10 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     // drawn it, and before the match, which leaves the presenter's state as it was.
     if (prev && copies_pending(*prev))
         draw_unpresented(prev_slot);
-    if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial)
+    if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial) {
+        smooth_motion_ = smooth;
         match(prev, cur);
+    }
 
     // A tick that has begun without submitting a frame (a load, a stall) leaves cur its latest: hold it, since
     // blending would replay the step into cur once per tick until the next frame arrives. Presented late, the tick is
@@ -843,9 +901,14 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
                                                    : lerp_elements(prev->xforms[p].world, b.world, t);
             } else if (xform_relative_[i]) {
                 // The root is earlier, so its presented matrix is already out, blended or snapped. A motion that
-                // restarted holds its current pose (judge_phase), under its root as it blends.
-                const Trs& before = xform_hold_[i] ? cur.local[i] : prev->local[p];
-                out_xforms_[i] = Mat34(out_xforms_[b.root - 1]) * blend_trs(before, cur.local[i], t);
+                // restarted holds its current pose or shows its parts (judge_phase), under its root as it blends.
+                const Mat34 root(out_xforms_[b.root - 1]);
+                out_xforms_[i] =
+                    xform_hold_[i] == 2
+                        ? root * blend_restart(restarts_[i], prev->local[p], cur.local[i], t)
+                        : root * blend_trs(xform_hold_[i] ? cur.local[i] : prev->local[p], cur.local[i], t);
+            } else if (xform_hold_[i] == 2) {
+                out_xforms_[i] = blend_restart(restarts_[i], prev->trs[p], cur.trs[i], t);
             } else {
                 out_xforms_[i] = blend_trs(xform_hold_[i] ? cur.trs[i] : prev->trs[p], cur.trs[i], t);
             }
@@ -933,7 +996,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
     if (sink_->blends()) {
         const Pairing pairing{xform_match_.data(), xform_relative_.data(), xform_cross_.data(), xform_same_.data(),
-                              same_pair,           wrap_shifts_.data(),    wrap_shift_count_,   xform_hold_.data()};
+                              same_pair,           wrap_shifts_.data(),    wrap_shift_count_,   xform_hold_.data(),
+                              restarts_.data(),    restart_list_.data(),   restart_count_};
         sink_->present(r, cur, prev, &pairing);
     } else {
         sink_->present(r, cur, prev, nullptr);

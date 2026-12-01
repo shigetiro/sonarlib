@@ -423,7 +423,11 @@ SL_API sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_m
     translation, its turn and its scale: against the way that step went and over 1.5 times as long, above float
     rounding), the loop went back to its start, so between the ticks it shows the current frame's pose (a joint's
     under its blended root) and its normal matrix, as the console showed the start at the tick, instead of blending
-    back across the whole loop; at alpha 0 it shows the previous frame's.
+    back across the whole loop; at alpha 0 it shows the previous frame's. With smooth motion on
+    (sonar.video.smooth_motion, sl_render_set_smooth_motion), a loop run forward shows the restart in parts instead:
+    the previous pose goes on by the step before up to the loop's last key, a frame before the period's end, holds
+    there, and the current pose less that step comes in to the current pose, the loop's start reached at the alpha
+    the current phase gives at the step before's rate (time-and-frames.md); its normal matrix is the current frame's.
     A loop that closes, its last pose leading into its first, blends across its wrap as any transform does. Judged
     only when the previous pair was blended too and the transform blends, not with SL_XFORM_LERP. No snap is counted.
     Once per transform per frame. SL_ERROR_INVALID_ARGUMENT for a frame not being recorded, NULL included, a transform

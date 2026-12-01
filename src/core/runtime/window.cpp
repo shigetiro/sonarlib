@@ -119,6 +119,7 @@ constexpr const char* pacing = "sonar.video.pacing";
 constexpr const char* frame_limit = "sonar.video.frame_limit";
 constexpr const char* interpolation = "sonar.video.interpolation";
 constexpr const char* present_delay = "sonar.video.present_delay";
+constexpr const char* smooth_motion = "sonar.video.smooth_motion";
 constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
@@ -430,6 +431,14 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             video_key::present_delay, "Presentation delay",
             "While frames blend, shows them a few milliseconds later, by the time the game takes to make each one, so "
             "no present waits for a frame; off holds the latest frame while the next is made, a small stutter");
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::smooth_motion).id) {
+        const sl_result result = register_bool(
+            video_key::smooth_motion, "Smooth motion",
+            "While frames blend, carries a looping motion that starts over, as of gates and lights, on to its last "
+            "pose and in from its first; off holds the new pose for the whole frame, a small hitch at each loop");
         if (result != SL_OK)
             return result;
     }
@@ -1561,7 +1570,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::frame_limit)))
         apply_video_pacing();
     else if (same(setting, sl_settings_find(video_key::interpolation)) ||
-             same(setting, sl_settings_find(video_key::present_delay)))
+             same(setting, sl_settings_find(video_key::present_delay)) ||
+             same(setting, sl_settings_find(video_key::smooth_motion)))
         apply_video_interpolation();
     else if (same(setting, sl_settings_find(video_key::widescreen)) ||
              same(setting, sl_settings_find(video_key::render_scale)) ||
@@ -1704,6 +1714,8 @@ void WindowSystem::apply_video_interpolation() {
     interpolate_ = !setting.id || sl_settings_get_bool(setting) != 0;
     const sl_setting delay = sl_settings_find(video_key::present_delay);
     present_delay_ = !delay.id || sl_settings_get_bool(delay) != 0;
+    const sl_setting smooth = sl_settings_find(video_key::smooth_motion);
+    smooth_motion_ = !smooth.id || sl_settings_get_bool(smooth) != 0;
 }
 
 void WindowSystem::apply_video_resolution() {
@@ -1848,6 +1860,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.smooth_text = smooth_text_;
         followed_.smooth_cutouts = smooth_cutouts_;
         followed_.texture_packs = texture_packs_;
+        followed_.smooth_motion = smooth_motion_;
         followed_.mipmaps = mipmaps_;
         followed_.anisotropy = anisotropy_;
         followed_.lod_bias = lod_bias_;

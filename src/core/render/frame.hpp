@@ -61,6 +61,27 @@ static_assert(sizeof(sl_particle) == 48 && offsetof(sl_particle, position) == 8 
 // lerped, rotation slerped between their blend_rotations.
 sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t);
 Mat34 blend_trs(const Trs& a, const Trs& b, float t);
+// blend_trs's transform before it is composed.
+Trs mix_trs(const Trs& a, const Trs& b, float t);
+
+// A looping motion that restarted at a pair and was played forward, shown in parts (Renderer::judge_phase): from the
+// previous pose it goes on at its step before up to the loop's last key, at alpha s1, holds that pose, and from s2 it
+// comes from the current pose less the step before, up to the current pose. x1 is the previous pose moved on by the
+// step before, x2 the current pose moved back by it; 0 <= s1 <= s2 <= 1.
+struct Restart {
+    float s1, s2;
+    Trs x1, x2;
+};
+
+// The poses a restart blends between at alpha t, by its part: up to s1 from a, the previous frame's, toward x1; the
+// pose at s1 held until s2; then from x2 to b, the current frame's. blend_restart blends them at t.
+struct RestartEnds {
+    Trs from, to;
+};
+RestartEnds restart_ends(const Restart& r, const Trs& a, const Trs& b, float t);
+// The part of a restart alpha t shows: 0 up to s1, 1 to s2, 2 after.
+constexpr uint32_t restart_part(const Restart& r, float t) { return t <= r.s1 ? 0u : t < r.s2 ? 1u : 2u; }
+Mat34 blend_restart(const Restart& r, const Trs& a, const Trs& b, float t);
 
 struct XformRecord {
     sl_mat34 world;

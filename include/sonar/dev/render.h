@@ -476,6 +476,19 @@ SL_DEV_API sl_result sl_render_wait_gpu(uint64_t* gpu_ns);
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_smooth_text(int on);
 
+/* Whether motion the console stepped at its ticks is smoothed between them, on or off; off at sl_render_init. On, a
+   looping motion that restarted at a pair (sl_xform_set_phase, frame.h) and was played forward is shown in three
+   parts between the ticks, at the rate of its step the pair before: from the previous frame's pose it goes on by that
+   step up to the loop's last key, a frame before the period's end; it holds that pose; and it comes from the current
+   pose less that step up to the current pose, reaching the loop's start as far before the tick as the step takes to
+   reach the current frame. A joint's parts are under its blended root, and its normal matrix is the current frame's.
+   A motion played backward, or whose step before covered none of its frames or over half its period, holds the
+   current pose as it does off. Off, a restart holds its current pose between the ticks. Frames and their hashes do
+   not change, nor does a present at alpha 0 or 1. Each pair takes the choice when it is matched. SL_ERROR_BUSY while
+   the target follows a window, whose sonar.video.smooth_motion sets it (sl_window_settings_bind, window.h);
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_smooth_motion(int on);
+
 /* Whether opaque cutouts are smoothed over a multisampled target's samples, on or off; off at sl_render_init. A cutout
    is a draw of an opaque material whose alpha test or alpha cutoff keeps what is over a threshold: a test of one
    GREATER or GEQUAL comparison, or of two that AND or OR to one, with its depth tested after it (no early depth).

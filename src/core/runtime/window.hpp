@@ -158,6 +158,7 @@ class WindowSystem {
         bool smooth_text;         // sonar.video.smooth_text
         bool smooth_cutouts;      // sonar.video.smooth_cutouts
         bool texture_packs;       // sonar.video.texture_packs
+        bool smooth_motion;       // sonar.video.smooth_motion
         bool mipmaps;             // sonar.video.mipmaps
         uint32_t anisotropy;      // sonar.video.anisotropy, read by its chosen name: 0 off, or 2, 4, 8 or 16 samples
         int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
@@ -181,6 +182,12 @@ class WindowSystem {
     bool followed_texture_packs(bool* on) const {
         if (following_)
             *on = followed_.texture_packs;
+        return following_;
+    }
+    // followed() for sonar.video.smooth_motion alone, read the same way.
+    bool followed_smooth_motion(bool* on) const {
+        if (following_)
+            *on = followed_.smooth_motion;
         return following_;
     }
     // followed() for sonar.video.mipmaps, anisotropy and lod_bias alone, read the same way.
@@ -379,6 +386,7 @@ class WindowSystem {
 
     bool interpolate_ = true;                         // sonar.video.interpolation, for the bound window
     bool present_delay_ = true;                       // sonar.video.present_delay, for the bound window
+    bool smooth_motion_ = true;                       // sonar.video.smooth_motion, for the bound window
     bool widescreen_ = true;                          // sonar.video.widescreen
     uint32_t render_scale_ = 0;                       // sonar.video.render_scale
     bool dynamic_resolution_ = false;                 // sonar.video.dynamic_resolution

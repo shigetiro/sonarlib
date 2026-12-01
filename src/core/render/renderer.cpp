@@ -722,7 +722,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})) ||
         !alone_previous_meshes_.resize(caps_.frame_meshes) || !memo_.allocate(caps_))
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ and alone_previous_meshes_ stay zero
-    if (!xform_hold_.resize(caps_.xforms) || !steps_[0].resize(caps_.xforms) || !steps_[1].resize(caps_.xforms))
+    if (!xform_hold_.resize(caps_.xforms) || !steps_[0].resize(caps_.xforms) || !steps_[1].resize(caps_.xforms) ||
+        !restarts_.resize(caps_.xforms) || !restart_list_.resize(caps_.xforms))
         return SL_ERROR_OUT_OF_MEMORY;
     // sl_owner_id's pairs in a frame, and the owners retired and still in use, each as many as a frame's transforms,
     // draws and frame meshes, which the ids go to, in a table of twice as many slots.
@@ -1957,6 +1958,14 @@ sl_result Renderer::set_texture_packs(bool on) {
         return SL_ERROR_BUSY;
     packs_asked_ = on;
     packs_.set(on && !packs_held_off_.load(std::memory_order_relaxed));
+    return SL_OK;
+}
+
+sl_result Renderer::set_smooth_motion(bool on) {
+    // While the target follows a window, its sonar.video.smooth_motion decides (present()).
+    if (const WindowSystem* windows = window_system(); windows && windows->followed(nullptr))
+        return SL_ERROR_BUSY;
+    smooth_motion_asked_ = on;
     return SL_OK;
 }
 

@@ -2250,6 +2250,49 @@ TEST_CASE("window: the presentation delay") {
     sl_shutdown();
 }
 
+TEST_CASE("window: smooth motion") {
+    start();
+    sl_window_desc desc{};
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.width = 64;
+    desc.height = 36;
+    desc.refresh_rate = {1000, 1};
+    const sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const sl_setting smooth = sl_settings_find("sonar.video.smooth_motion");
+    REQUIRE(smooth.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(smooth, &info), SL_OK);
+    CHECK_EQ(info.type, SL_SETTING_BOOL);
+    CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
+    CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
+    CHECK_EQ(std::strcmp(info.label, "Smooth motion"), 0);
+    CHECK_EQ(sl_settings_get_bool(smooth), 1);
+
+    // On by default; a change reaches the renderer from the next frame's begin, not before.
+    sonar::WindowSystem* windows = sonar::window_system();
+    REQUIRE(windows != nullptr);
+    bool on = false;
+    CHECK(!windows->followed_smooth_motion(&on)); // no frame begun yet
+    present_frame(window);
+    REQUIRE(windows->followed_smooth_motion(&on));
+    CHECK(on);
+    REQUIRE_EQ(sl_settings_set_bool(smooth, 0), SL_OK);
+    REQUIRE(windows->followed_smooth_motion(&on));
+    CHECK(on);
+    present_frame(window);
+    REQUIRE(windows->followed_smooth_motion(&on));
+    CHECK(!on);
+
+    // While the window decides it, the renderer's own call is refused; with no window followed it is the renderer's.
+    REQUIRE_EQ(sl_render_init(nullptr), SL_OK);
+    CHECK_EQ(sl_render_set_smooth_motion(1), SL_ERROR_BUSY);
+    sl_window_destroy(window);
+    CHECK_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    sl_shutdown();
+}
+
 namespace {
 
 // "a window's loop with interpolation off": interpolation on again in the 6th tick, and a quit in the 12th.

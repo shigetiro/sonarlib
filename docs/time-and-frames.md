@@ -271,7 +271,7 @@ previous and current frames by identity and blends each matched pair at alpha:
 
 | Item | Blend |
 |---|---|
-| Transforms (`sl_xform_set`) | Decomposed: rotation slerped, scale and translation lerped, which avoids the flattening a component-wise matrix lerp gives under large rotations. `SL_XFORM_LERP` asks for an element-by-element blend instead, for shear and projections. |
+| Transforms (`sl_xform_set`) | Decomposed: rotation slerped, scale and translation lerped, which avoids the flattening a component-wise matrix lerp gives under large rotations. One with a single axis, the other two scaled to nothing as in a direction alone, turns that axis along the shortest arc. `SL_XFORM_LERP` asks for an element-by-element blend instead, for shear and projections. |
 | Cameras (`sl_view_desc.camera`) | The eye decomposed as a transform is; the projection element by element |
 | Normal matrices (`sl_xform_set_normal`) | Element by element, when the transform blends and both frames set one |
 | Draw parameters | The draw's color, the combiner's registers and konst colors, the fog values, the indirect matrices, and the lighting channels' ambient and material colors. Integers are lerped and rounded to the nearest. A value that cannot be blended, such as a fog coefficient that is not finite, is the current frame's. |
@@ -328,7 +328,7 @@ A snapped item shows the current frame unblended. It snaps when:
 | `sl_owner_forget(owner)` | In the next frame, the owner's items match nothing before it: the object is gone and a new one may take its ids |
 | `sl_view_snap(frame, view)` | The view's camera and everything its draws use: a camera cut |
 | `sl_frame_snap_all(frame)` | Everything, cameras included: a scene load |
-| A turn of more than 90 degrees in one tick | That transform |
+| A turn of more than 90 degrees in one tick | That transform. One with a single axis turns by that axis's direction alone. |
 | A move further than `sl_render_desc.snap_distance` times its scale, in a perspective view | That transform; 0, the default, never snaps by distance |
 | More than half of a view's transforms turning or moving too far at once, at least four uses | The whole view, as an unmarked camera cut |
 | More than 250 ms of simulation time between the two frames | Everything |

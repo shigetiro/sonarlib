@@ -523,6 +523,12 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A transform with a single axis, the other two scaled to nothing, as a light's direction alone is, could snap as a
+  turn of more than 90 degrees when its axis turned by a fraction of a degree. The two hidden axes that decomposing
+  it picks around the axis switch where the axis crosses a fixed direction, and the presenter judged and blended the
+  turn between those picks. Such a transform now takes the other frame's rotation, turned along the shortest arc that
+  carries the axis onto its own, so its turn is the axis's own and it blends along that arc, in the judgment, the
+  presenter's blend and the GPU sink's alike ([Snapping](docs/time-and-frames.md#snapping)).
 - `sl_port.py`'s rewrite passes and checks took sonarlib's own headers as the port's text when the port's build had
   fetched sonarlib into a build directory under the port's root, as FetchContent does: `rewrite --faults` listed the
   counts of bytes in `sonar/endian.h`, `sonar/legacy/fp.h` and `sonar/legacy/math.h` as the port's faults. The

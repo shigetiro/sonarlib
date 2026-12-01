@@ -7574,7 +7574,8 @@ bool GpuSink::pack_inputs(const Frame& current, const Frame* previous, const Pai
             if (kind == kind_trs || kind == kind_relative) {
                 c = kind == kind_trs ? &current.trs[i] : &current.local[i];
                 a = hold ? c : kind == kind_trs ? &previous->trs[p] : &previous->local[p];
-                pair = slerp_pair(blend_rotation(*a, *c), blend_rotation(*c, *a)); // as blend_trs()
+                const BlendRotations rotations = blend_rotations(*a, *c); // as blend_trs()
+                pair = slerp_pair(rotations.a, rotations.b);
             }
             in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u),
                       kind == kind_relative ? x.root - 1 : blend_none, pairing.cross[i], pairing.same[i]}};

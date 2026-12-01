@@ -58,7 +58,7 @@ static_assert(sizeof(sl_particle) == 48 && offsetof(sl_particle, position) == 8 
               offsetof(sl_particle, color) == 32);
 
 // The presenter's blends of a transform between ticks (resolve.cpp): element by element; and translation and scale
-// lerped, rotation slerped, each side's its blend_rotation.
+// lerped, rotation slerped between their blend_rotations.
 sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t);
 Mat34 blend_trs(const Trs& a, const Trs& b, float t);
 

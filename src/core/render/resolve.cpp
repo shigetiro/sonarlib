@@ -26,7 +26,8 @@ sl_mat34 lerp_elements(const sl_mat34& a, const sl_mat34& b, float t) {
 Mat34 blend_trs(const Trs& a, const Trs& b, float t) {
     Trs r;
     r.translation = lerp(a.translation, b.translation, t);
-    r.rotation = slerp(blend_rotation(a, b), blend_rotation(b, a), t);
+    const BlendRotations rotations = blend_rotations(a, b);
+    r.rotation = slerp(rotations.a, rotations.b, t);
     r.scale = lerp(a.scale, b.scale, t);
     return compose(r);
 }
@@ -76,11 +77,13 @@ float whole_repeats(float change, uint8_t wrap) {
 
 float largest_scale(const Vec3& s) { return std::max({std::fabs(s.x), std::fabs(s.y), std::fabs(s.z)}); }
 
-// How a transform moved from a to b (MotionStep). One scaled to nothing turns with the other (blend_rotation).
+// How a transform moved from a to b (MotionStep): the turn between the rotations its blend runs between
+// (blend_rotations), so one scaled to nothing turns with the other.
 MotionStep motion_step(const Trs& a, const Trs& b) {
     MotionStep step;
     step.translation = b.translation - a.translation;
-    Quat turn = blend_rotation(b, a) * conjugate(blend_rotation(a, b));
+    const BlendRotations rotations = blend_rotations(a, b);
+    Quat turn = rotations.b * conjugate(rotations.a);
     if (turn.w < 0.0f)
         turn = -turn;
     step.rotation = turn.xyz();
@@ -340,8 +343,10 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             // Relative translations are in the root's units: its scale turns them back into world distances.
             const float moved =
                 length(b.translation - a.translation) * (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
-            // One scaled to nothing has no orientation, so it turns with the other (blend_rotation).
-            if (std::fabs(dot(blend_rotation(a, b), blend_rotation(b, a))) < max_turn_dot) {
+            // One scaled to nothing has no orientation, so it turns with the other, and one kept on a single axis
+            // turns by that axis alone (blend_rotations).
+            const BlendRotations turn = blend_rotations(a, b);
+            if (std::fabs(dot(turn.a, turn.b)) < max_turn_dot) {
                 xform_cause_[c.index] = SL_SNAP_ROTATION;
             } else if (snap_distance_ > 0.0f && cur.places[c.index] &&
                        moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {

@@ -540,14 +540,31 @@ constexpr bool oriented(const Trs& t) {
            t.scale.z * t.scale.z > degenerate_axis_sq;
 }
 
-// The rotation a blends from toward b: its own, or b's when a has none (oriented). An object that grows from nothing
-// or shrinks to it shows only the orientation it has on the other side, so it keeps that one throughout, and no turn
-// is read between the two.
-constexpr const Quat& blend_rotation(const Trs& a, const Trs& b) { return oriented(a) ? a.rotation : b.rotation; }
+// The shortest-arc rotation that carries the unit vector `from` onto the unit vector `to`. Opposite vectors turn half
+// a turn about an axis perpendicular to `from`.
+Quat rotation_between(const Vec3& from, const Vec3& to);
+
+// The rotations a blend between two decomposed transforms runs from (a) and toward (b).
+struct BlendRotations {
+    Quat a;
+    Quat b;
+};
+
+// Each side's own rotation, except where it shows less than a whole orientation:
+// - With none (oriented), it takes the other's. An object that grows from nothing or shrinks to it shows only the
+//   orientation it has on the other side, so it keeps that one throughout, and no turn is read between the two.
+// - Kept on a single axis (the other two scaled to nothing), it shows that axis's direction alone. decompose picks
+//   the two hidden axes around it, and no pick follows every direction smoothly: where its pick switches, a turn of
+//   the axis by a fraction of a degree reads as one of 90 or more. That side takes instead the other's rotation,
+//   turned along the shortest arc that carries the axis onto its own direction (rotation_between). The axis then
+//   blends along that arc, and the turn between the two is the axis's own. When both keep the same single axis,
+//   b is the one rebuilt from a.
+// - Kept on different single axes: each side's own.
+BlendRotations blend_rotations(const Trs& a, const Trs& b);
 
 // Blends two transforms for presentation between ticks: translation and scale are lerped and rotation slerped
-// along the shorter arc, which avoids the flattening a per-element matrix lerp shows under large rotations. Each
-// rotation is its blend_rotation.
+// along the shorter arc, which avoids the flattening a per-element matrix lerp shows under large rotations. The
+// rotations are their blend_rotations.
 // t <= 0 returns a and t >= 1 returns b exactly, so alpha 1 is bit-identical to the uninterpolated frame.
 Mat34 interpolate(const Mat34& a, const Mat34& b, float t);
 

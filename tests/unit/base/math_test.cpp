@@ -409,6 +409,85 @@ TEST_CASE("decompose survives axes scaled to nothing") {
     }
 }
 
+TEST_CASE("rotation_between carries one direction onto another the short way") {
+    Random rng;
+    for (int i = 0; i < 50; ++i) {
+        const Vec3 u = normalize(rng.vec(-1, 1));
+        const Vec3 v = normalize(rng.vec(-1, 1));
+        const Quat q = rotation_between(u, v);
+        CHECK_NEAR(length(q), 1.0f, 1e-6);
+        CHECK_VEC3_NEAR(rotate(q, u), v, 1e-5);
+        // The short way: half the angle between the two, about an axis perpendicular to both.
+        const double between =
+            std::acos(std::fmax(-1.0, std::fmin(1.0, double{u.x} * v.x + double{u.y} * v.y + double{u.z} * v.z)));
+        CHECK_NEAR(q.w, std::cos(0.5 * between), 1e-5);
+        CHECK_NEAR(dot(q.xyz(), u), 0.0f, 1e-6);
+    }
+    const Vec3 x{1, 0, 0};
+    CHECK(rotation_between(x, x) == Quat::identity());
+    // Opposite directions: half a turn.
+    const Quat half = rotation_between(x, -x);
+    CHECK_VEC3_NEAR(rotate(half, x), -x, 1e-6);
+    CHECK_EQ(half.w, 0.0f);
+}
+
+TEST_CASE("a transform with a single axis turns by that axis alone") {
+    // Only z is there, as in a direction alone. decompose picks x and y around it, and its pick switches where z
+    // crosses |x| = 0.9: stepped across that by turns of about a degree, the decompositions' own rotations jump by
+    // more than 90 degrees there, while the blend's turn stays the axis's own.
+    const auto direction = [](float x) { return Vec3{x, 0.3f, std::sqrt(1.0f - x * x - 0.09f)}; };
+    const auto only_z = [](const Vec3& z, float size) {
+        Mat34 m = Mat34::from_scale({0, 0, 0});
+        m.set_column(2, z * size);
+        m.set_column(3, {1, 2, 3});
+        return m;
+    };
+    const auto turn_of = [](const Vec3& a, const Vec3& b) {
+        return std::acos(std::fmin(1.0, double{a.x} * b.x + double{a.y} * b.y + double{a.z} * b.z));
+    };
+    bool jumped = false;
+    for (int step = 0; step < 50; ++step) {
+        const Vec3 da = direction(0.85f + 0.002f * static_cast<float>(step));
+        const Vec3 db = direction(0.85f + 0.002f * static_cast<float>(step + 1));
+        const Mat34 a = only_z(da, 2.0f);
+        const Mat34 b = only_z(db, 3.0f);
+        const Trs ta = decompose(a);
+        const Trs tb = decompose(b);
+        jumped = jumped || std::fabs(dot(ta.rotation, tb.rotation)) < std::cos(pi / 4);
+        const BlendRotations r = blend_rotations(ta, tb);
+        CHECK(r.a == ta.rotation);
+        CHECK_VEC3_NEAR(rotate(r.b, Vec3{0, 0, 1}), db, 1e-5);
+        CHECK_NEAR(std::fabs(dot(r.a, r.b)), std::cos(0.5 * turn_of(da, db)), 1e-5);
+        // Halfway, the axis is halfway along the arc, at the size halfway, and the hidden axes stay hidden.
+        const Mat34 mid = interpolate(a, b, 0.5f);
+        CHECK_VEC3_NEAR(mid.column(2), normalize(da + db) * 2.5f, 1e-5);
+        CHECK_VEC3_NEAR(mid.column(0), Vec3{}, 0.0);
+        CHECK_VEC3_NEAR(mid.column(1), Vec3{}, 0.0);
+    }
+    CHECK(jumped);
+
+    // A whole transform that shrinks onto its z axis, and back: the turn is the axis's, and the whole side keeps its
+    // rotation.
+    const Quat whole = Quat::from_axis_angle({1, 2, 3}, 0.7f);
+    const Trs full = decompose(compose({{0, 0, 0}, whole, {1, 1, 1}}));
+    const Vec3 tilted = normalize(rotate(whole, Vec3{0, 0, 1}) + Vec3{0.01f, 0, 0});
+    const Trs thin = decompose(only_z(tilted, 1.0f));
+    const double turn = turn_of(rotate(whole, Vec3{0, 0, 1}), tilted);
+    const BlendRotations shrink = blend_rotations(full, thin);
+    CHECK(shrink.a == full.rotation);
+    CHECK_VEC3_NEAR(rotate(shrink.b, Vec3{0, 0, 1}), tilted, 1e-5);
+    CHECK_NEAR(std::fabs(dot(shrink.a, shrink.b)), std::cos(0.5 * turn), 1e-5);
+    const BlendRotations grow = blend_rotations(thin, full);
+    CHECK(grow.b == full.rotation);
+    CHECK_VEC3_NEAR(rotate(grow.a, Vec3{0, 0, 1}), tilted, 1e-5);
+    CHECK_NEAR(std::fabs(dot(grow.a, grow.b)), std::cos(0.5 * turn), 1e-5);
+    // Single axes that differ: each side's own.
+    const Trs other = decompose(compose({{0, 0, 0}, whole, {2, 0, 0}}));
+    const BlendRotations apart = blend_rotations(thin, other);
+    CHECK(apart.a == thin.rotation);
+    CHECK(apart.b == other.rotation);
+}
+
 TEST_CASE("interpolate is exact at the ticks") {
     Random rng;
     const Mat34 a = compose({rng.vec(-9, 9), rng.rotation(), {1, 2, 3}});

@@ -1805,6 +1805,56 @@ TEST_CASE("a transform scaled to nothing turns with its pair") {
     CHECK_NEAR(base.m[1][1], 0.5, 1e-6);
 }
 
+TEST_CASE("a transform with a single axis snaps and blends by that axis's turn alone") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    const uint64_t ids[2] = {SL_ID(8, 1), SL_ID(8, 2)};
+    // Only z is there, as in a light's direction alone. The axes its decomposition picks around z switch where z
+    // crosses |x| = 0.9; stepped across that by turns of about a degree, no step is a turn of 90 degrees.
+    const auto direction = [](int step) {
+        const float x = 0.85f + 0.002f * static_cast<float>(step);
+        return Vec3{x, 0.3f, std::sqrt(1.0f - x * x - 0.09f)};
+    };
+    const auto submit = [&](int step) {
+        Mat34 pointing = place(1, 2, 3);
+        pointing.set_column(0, {});
+        pointing.set_column(1, {});
+        pointing.set_column(2, direction(step));
+        const Mat34 worlds[2] = {place(0, 0, 0), pointing};
+        submit_frame(mesh, material, ids, worlds, 2);
+    };
+    submit(0);
+    uint32_t turns = 0;
+    for (int step = 1; step <= 50; ++step) {
+        submit(step);
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        turns += r.snap_counts[SL_SNAP_ROTATION];
+        // Halfway along the arc between the two directions.
+        const Vec3 halfway = sonar::normalize(direction(step - 1) + direction(step));
+        const float want[3] = {halfway.x, halfway.y, halfway.z};
+        const Mat34 m = r.xforms[1];
+        for (int i = 0; i < 3; ++i) {
+            CHECK_NEAR(m.m[i][2], want[i], 1e-5);
+            CHECK_EQ(m.m[i][0], 0.0f);
+            CHECK_EQ(m.m[i][1], 0.0f);
+        }
+    }
+    CHECK_EQ(turns, 0u);
+    // A real turn of the axis past 90 degrees still snaps.
+    Mat34 back = place(1, 2, 3);
+    back.set_column(0, {});
+    back.set_column(1, {});
+    back.set_column(2, -direction(50));
+    const Mat34 worlds[2] = {place(0, 0, 0), back};
+    submit_frame(mesh, material, ids, worlds, 2);
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.snap_counts[SL_SNAP_ROTATION], 1u);
+}
+
 TEST_CASE("frames hold lights at their transforms, draws reference them, and a frame's hash covers both") {
     sl_render_desc rd = Library::hashing();
     rd.max_lights = 2;

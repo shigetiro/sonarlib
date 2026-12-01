@@ -13,7 +13,48 @@ Vec3 any_perpendicular(const Vec3& v) {
     return normalize(cross(helper, v));
 }
 
+// The axis a decomposed transform keeps alone, the other two scaled to nothing, or -1.
+int single_axis(const Trs& t) {
+    const bool x = t.scale.x * t.scale.x > degenerate_axis_sq;
+    const bool y = t.scale.y * t.scale.y > degenerate_axis_sq;
+    const bool z = t.scale.z * t.scale.z > degenerate_axis_sq;
+    if (int{x} + int{y} + int{z} != 1)
+        return -1;
+    return x ? 0 : y ? 1 : 2;
+}
+
+// `from` turned along the shortest arc that carries its axis `k` onto the direction of `to`'s.
+Quat carried(const Quat& from, const Quat& to, int k) {
+    static constexpr Vec3 unit[3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    return normalize(rotation_between(rotate(from, unit[k]), rotate(to, unit[k])) * from);
+}
+
 } // namespace
+
+Quat rotation_between(const Vec3& from, const Vec3& to) {
+    // (from x to, 1 + from . to) is twice cos(half the angle) times the rotation's quaternion.
+    const float w = 1.0f + dot(from, to);
+    if (!(w > 1e-6f)) {
+        const Vec3 axis = any_perpendicular(from);
+        return {axis.x, axis.y, axis.z, 0.0f};
+    }
+    const Vec3 c = cross(from, to);
+    return normalize(Quat{c.x, c.y, c.z, w});
+}
+
+BlendRotations blend_rotations(const Trs& a, const Trs& b) {
+    if (!oriented(a))
+        return {b.rotation, b.rotation};
+    if (!oriented(b))
+        return {a.rotation, a.rotation};
+    const int ka = single_axis(a);
+    const int kb = single_axis(b);
+    if (kb >= 0 && (ka < 0 || ka == kb))
+        return {a.rotation, carried(a.rotation, b.rotation, kb)};
+    if (ka >= 0 && kb < 0)
+        return {carried(b.rotation, a.rotation, ka), b.rotation};
+    return {a.rotation, b.rotation};
+}
 
 bool inverse(const Mat44& a, Mat44& out) {
     // Cofactor expansion through the 2x2 minors of the top and bottom row pairs.
@@ -134,7 +175,8 @@ Mat34 interpolate(const Mat34& a, const Mat34& b, float t) {
     const Trs tb = decompose(b);
     Trs blended;
     blended.translation = lerp(ta.translation, tb.translation, t);
-    blended.rotation = slerp(blend_rotation(ta, tb), blend_rotation(tb, ta), t);
+    const BlendRotations rotations = blend_rotations(ta, tb);
+    blended.rotation = slerp(rotations.a, rotations.b, t);
     blended.scale = lerp(ta.scale, tb.scale, t);
     return compose(blended);
 }

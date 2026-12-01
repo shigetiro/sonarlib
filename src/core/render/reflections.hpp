@@ -43,8 +43,8 @@ struct ReflectPlane {
     float f0 = 0.0f;      // the Fresnel reflectance of its draw of the largest side, the first of equals
 };
 
-// Whether two planes are one: their normals within a hundredth of a radian, their distances from the origin within a
-// hundredth of the larger draw's largest side.
+// Whether two planes are one: their normals within a hundredth of a radian, their distances from the origin within
+// two thousandths of the larger draw's largest side, so a floor's tiles are one and a step up from it is another.
 bool same_plane(const ReflectPlane& a, const ReflectPlane& b);
 
 // The plane chosen at each present: of the planes the reflectors lie in, merged by same_plane, the largest the

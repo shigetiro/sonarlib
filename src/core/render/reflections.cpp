@@ -18,7 +18,7 @@ double dot3(const double (&a)[3], const double (&b)[3]) { return a[0] * b[0] + a
 
 // cos(0.01): normals within a hundredth of a radian.
 constexpr double same_normal_cosine = 0.99995000041666;
-constexpr double same_distance_share = 0.01;
+constexpr double same_distance_share = 0.002;
 
 // Whether a plane's normal is near enough to the world's up to be turned up: a level surface, a pool's, is seen
 // from above whatever side the camera is on; any other, a wall a rule file marks, from the camera's side.

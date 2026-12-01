@@ -52,6 +52,7 @@ constexpr float matrix_change = 1e-5f;   // a texture matrix element that change
 constexpr float sky_tolerance = 0.01f;   // a sky's place from the camera holds within 1 %
 constexpr uint16_t sky_ticks = 8;        // for this many ticks in which the camera moved
 constexpr uint32_t shape_samples = 4096; // elements a range's box is sampled over
+constexpr uint32_t level_bins = 256;     // a flat range's thickness is counted in, for its level
 constexpr uint32_t glow_samples = 4096;  // triangles a range's glow pieces are sampled over
 constexpr uint32_t max_glow_pieces = 32; // pieces of a range that gives light; past them a triangle joins the nearest
 constexpr uint64_t sweep_every = 256;    // classed frames between sweeps of the across-ticks state
@@ -240,7 +241,7 @@ const sl_vertex_attribute* position_attribute(const MeshData& m) {
 // The box of a range's positions and the mean of its color 0, sampled over at most shape_samples of its elements,
 // and a particle set's largest quad.
 MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
-    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, {1.0f, 1.0f, 1.0f, 1.0f}, 0};
+    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, {1.0f, 1.0f, 1.0f, 1.0f}, 0, 0.0f};
     const uint32_t elements = m.elements();
     if (!m.vertices || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
         return shape;
@@ -318,6 +319,38 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     shape.ok = 1;
     for (int c = 0; c < 3; ++c)
         shape.center[c] = 0.5f * (lo[c] + hi[c]);
+    shape.level = shape.center[axis];
+    if (shape.flat < flat_ratio && size[axis] > 0.0f) {
+        // The level: the positions along the thin axis counted in level_bins across the box, and the mean of those in
+        // the three neighboring bins that hold the most.
+        uint32_t counts[level_bins] = {};
+        double sums[level_bins] = {};
+        const float scale = static_cast<float>(level_bins) / size[axis];
+        for (uint32_t k = 0; k < samples; ++k) {
+            const uint32_t v = vertex_at(m, first + k * step);
+            float q[3];
+            if (v == UINT32_MAX || !read_position(m.vertices + size_t{v} * m.stride + position->offset, format, q))
+                continue;
+            const float at = (q[axis] - lo[axis]) * scale;
+            const uint32_t b = at >= static_cast<float>(level_bins - 1) ? level_bins - 1 : static_cast<uint32_t>(at);
+            ++counts[b];
+            sums[b] += q[axis];
+        }
+        uint32_t best = 0, most = 0;
+        for (uint32_t b = 0; b < level_bins; ++b) {
+            const uint32_t near = counts[b] + (b > 0 ? counts[b - 1] : 0u) + (b + 1 < level_bins ? counts[b + 1] : 0u);
+            if (near > most)
+                most = near, best = b;
+        }
+        if (most) {
+            double total = sums[best];
+            if (best > 0)
+                total += sums[best - 1];
+            if (best + 1 < level_bins)
+                total += sums[best + 1];
+            shape.level = static_cast<float>(total / most);
+        }
+    }
     shape.largest = largest;
     shape.quad = quad;
     if (colors) {
@@ -1214,7 +1247,7 @@ void Classes::classify(Frame& f, Resources& r) {
             if (own) {
                 shape = compute_shape(mesh_data(*own), d.range.first, d.range.count);
             } else if (mesh && !mesh->data.empty()) {
-                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {}, 0};
+                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {}, 0, 0.0f};
                 auto* at = std::lower_bound(mesh->shapes.begin(), mesh->shapes.end(), probe, shape_before);
                 if (at != mesh->shapes.end() && at->first == probe.first && at->count == probe.count) {
                     shape = *at;
@@ -1340,14 +1373,17 @@ void Classes::classify(Frame& f, Resources& r) {
             return shown_light(*material, d, means, bound, shape.colored ? shape.color : nullptr);
         };
 
-        // Its plane, while reflections are wanted: a reflective draw of a view of the world, by its box.
+        // Its plane, while reflections are wanted: a reflective draw of a view of the world, by its box, at its
+        // level along its thin axis.
         if (reflections && (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_HUD && shape.ok &&
             f.reflectors.size() < max_reflectors) {
             const float largest = shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
+            float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
+            at[shape.axis] = shape.level;
             if (largest > 0.0f && std::isfinite(largest))
                 (void)f.reflectors.push_back(FrameReflector{i,
                                                             xf ? d.xforms[0].id - 1 : UINT32_MAX,
-                                                            {shape.center[0], shape.center[1], shape.center[2]},
+                                                            {at[0], at[1], at[2]},
                                                             largest,
                                                             shape.axis,
                                                             cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0});

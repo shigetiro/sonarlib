@@ -145,7 +145,7 @@ constexpr uint32_t max_reflectors = 256;
 struct FrameReflector {
     uint32_t draw;   // its draw's index
     uint32_t xform;  // its draw's first transform, as an index in xforms; UINT32_MAX for none, the identity
-    float center[3]; // its mesh's box's center, in the mesh's units
+    float center[3]; // its plane's point: its mesh's box's center at its level (MeshShape::level), mesh units
     float largest;   // its box's largest side, in the world's units
     uint8_t axis;    // its box's thinnest axis, the plane's normal in the mesh's units: 0 to 2
     float f0;        // its Fresnel reflectance: water's, or a polished surface's (reflections.hpp)

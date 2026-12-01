@@ -76,6 +76,10 @@ struct MeshShape {
     // colored 0 when it has no color 0 that can be read, and the mean is white.
     float color[4];
     uint8_t colored;
+    // A flat range's level, in the mesh's units: along its thinnest axis, where the most of its sampled positions
+    // lie, so a floor with a step or a rim has the level of its floor and not its box's middle; else the box's center
+    // along that axis.
+    float level;
 };
 
 // A piece of a range that gives light, a group of its triangles near each other (classes.cpp, find_glow_pieces): its

@@ -104,6 +104,15 @@ TEST_CASE("the planes") {
         CHECK_NEAR(plane.f0, sonar::render::reflect_f0, 0.0);
     }
 
+    // Two floors a step apart are two planes: the larger is chosen at its own height, not the first's.
+    {
+        PlaneChooser chooser;
+        const PlacedReflector placed[2] = {level(10.0, 2.5, 0.0, 189.0), level(-10.0, 0.0, 0.0, 362.0)};
+        REQUIRE(chooser.choose(placed, 2, camera_at, plane));
+        CHECK_NEAR(plane.d, 0.0, 1e-12);
+        CHECK_NEAR(plane.largest, 362.0, 0.0);
+    }
+
     // A plane's f0 is its largest draw's: a polished floor with a pool's small piece in it is polished.
     {
         PlaneChooser chooser;

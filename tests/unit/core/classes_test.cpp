@@ -2046,3 +2046,34 @@ TEST_CASE("what reflects: level water, and a polished floor") {
     CHECK_EQ(r.f->reflectors[0].f0, sonar::render::polished_f0);
     CHECK_EQ(r.f->reflectors[1].f0, sonar::render::polished_f0);
 }
+
+TEST_CASE("a floor's plane is at its floor, not midway up its rim") {
+    // A polished floor 10 wide with a rim 0.8 high along one edge is flat, its box 0.8 thick: its plane is where most
+    // of it lies, the floor's level, and not the box's middle, which no part of it is on.
+    Scene scene("classes_floor_level");
+    classes_want(classes_want_goldens | classes_want_reflections, true);
+    static const float vertices[] = {0,  0, 0, 5,  0,  0, 10, 0, 0,    0, 0,  5,    5, 0,  5,    10, 0, 5,    0, 0,
+                                     10, 5, 0, 10, 10, 0, 10, 0, 0.8f, 0, 10, 0.8f, 0, 10, 0.8f, 1,  0, 0.8f, 1};
+    static const uint16_t indices[] = {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5,  4,  3, 4,  7,
+                                       3, 7, 6, 4, 5, 8, 4, 8, 7, 9, 10, 11, 9, 11, 12};
+    const sl_mesh floor = make_mesh(mesh_desc(vertices, 13, indices, 30));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_texture t_smooth = make_paint(8, false);
+    const sl_texture_binding smooth_tex[1] = {binding(t_smooth)};
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform xf[1] = {r.place(xid(300), 10.0f)};
+    sl_draw_desc d = draw_of(floor, opaque, xf, 1);
+    d.textures = smooth_tex;
+    d.texture_count = 1;
+    r.draw_at(0, w, d);
+    r.submit();
+
+    CHECK_CLASS(r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    REQUIRE_EQ(r.f->reflectors.size(), size_t{1});
+    CHECK_EQ(r.f->reflectors[0].axis, uint8_t{1});
+    CHECK_EQ(r.f->reflectors[0].center[0], 5.0f);
+    CHECK_EQ(r.f->reflectors[0].center[1], 0.0f);
+    CHECK_EQ(r.f->reflectors[0].center[2], 5.0f);
+}

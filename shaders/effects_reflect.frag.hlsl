@@ -4,14 +4,16 @@
 // a reflective surface covers run: each its surface's reflected ray through the scene the previous present kept
 // (effect_chain.hpp, History), as pso-rewritten's SceneReflections.hlsli marches it. It writes no depth and discards
 // nothing, so the test is made before it runs without the early-fragment-tests layout, which GLSL 330 and ESSL 300
-// lack. Steps from the surface lifted off its face, each at a pixel's own offset into its step; the march stops at the
-// first that lands behind the kept scene by less than the thickness taken there, then 4 halvings between it and the
-// step before. It writes the color met times its share, then the share, faded toward the kept part's edges and the end
-// of the ray's length; 0 where the surface is on the mirror's plane, where no step landed, or where the last halving
-// left the kept part.
+// lack. Steps from the surface lifted off its face, fewer on a rougher one, each at a pixel's own offset into its step;
+// the march stops at the first that lands behind the kept scene by less than the thickness taken there, then 4 halvings
+// between it and the step before. It writes the color met times its share, then the share, faded toward the kept
+// view's edges and the end of the ray's length; 0 where the surface is on the mirror's plane, where no step landed, or
+// where the last halving left the kept part. The color is read at the kept scene's one level: at half the scene's size
+// or less, it is already blurred more than pso-rewritten's levels blur the roughest polished floor, 0.2 squared times
+// the scene's levels, under one level up to a scene 2^25 pixels wide.
 // Fragment uniform buffer 0 holds the march (reflections.hpp, MarchUniforms). Textures: 0 the surfaces' eye positions,
-// w 1 off the mirror's plane and 0 on it, and 1 their faces' unit normals toward the eye, both by their texels; 2 the
-// kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn.
+// w 1 off the mirror's plane and 0 on it, and 1 their faces' unit normals toward the eye, w their roughness, both by
+// their texels; 2 the kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn.
 #include "fullscreen.hlsli"
 
 cbuffer March : register(b0, space3) {
@@ -58,7 +60,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float distance = length(eye.xyz);
     if (!(eye.w > 0.0) || !(distance > 0.0))
         return 0.0;
-    const float3 face = face_texture.Load(texel).xyz;
+    const float4 faced = face_texture.Load(texel);
+    const float3 face = faced.xyz;
     const float3 view_dir = eye.xyz / distance;
     const float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
     const float3 start = eye.xyz + face * (distance * 0.004);
@@ -70,13 +73,14 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     // way there.
     const float toward = 0.75 * c0.z / max(-dc.z, 1e-6);
     const float reach = dc.z < 0.0 ? min(trace.y * distance, toward) : trace.y * distance;
-    const float step = reach / max(trace.x, 1.0);
+    // pso-rewritten's fewer steps on a rougher surface: the steps less 0.6 times its roughness of them, at least 8.
+    const uint steps = max(8u, uint(trace.x * (1.0 - 0.6 * faced.w)));
+    const float step = reach / float(steps);
     // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
     const float noise = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
 
     float hit = 0.0, before = 0.0, last = 0.0;
     bool found = false;
-    const uint steps = uint(trace.x);
     [loop] for (uint i = 0; i < steps; ++i) {
         const float t = (float(i) + noise) * step;
         const Probe p = probe(c0, dc, t);
@@ -104,9 +108,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     if (!landed.inside)
         return 0.0;
     const float3 seen = kept_color.SampleLevel(kept_color_sampler, landed.at, 0.0).rgb;
-    // Faded where the ray nears the kept part's edges or the end of its length.
+    // Faded where the ray nears the kept view's edges, over its outer twelfth as pso-rewritten fades it, or the end of
+    // its length.
     const float2 ndc = (landed.at - screen.yw) / screen.xz;
-    const float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 12.0);
+    const float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 6.0);
     const float along = saturate((high / max(reach, 1e-6) - 0.7) / 0.3);
     const float share = edge * (1.0 - along * along * (3.0 - 2.0 * along));
     return float4(seen * share, share);

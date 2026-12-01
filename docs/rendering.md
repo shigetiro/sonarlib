@@ -910,12 +910,14 @@ There are two modes:
   its depth at bloom's first level's size, half the scene's at most 1280 pixels a side. In the next present, before
   the main pass, the reflective draws are drawn once more at half the main target's size, writing only their surface:
   its place from the eye and its face's normal. A pass of its own then follows, at each of those pixels, the view
-  reflected about that face through what was kept: up to 24 steps over twice its distance from the eye, the first
-  offset by a per-pixel noise, stopped at the first step that lands behind the kept scene, then 4 halvings. A ray
-  that leaves what was kept, or reaches its end, fades out. Each reflective draw reads that pass's result at its
-  pixel, as it reads the mirror. Where two reflective draws overlap, the nearer one's surface is marched. The kept
-  scene is in the world's place for the camera it was drawn from, so the camera's move between the two presents does
-  not shift it.
+  reflected about that face through what was kept: up to 24 steps over twice its distance from the eye, 21 or 22 on a
+  rough polished floor, the first offset by a per-pixel noise, stopped at the first step that lands behind the kept
+  scene, then 4 halvings. A ray that leaves what was kept fades out over the outer twelfth of the view's width and
+  height, as pso-rewritten fades it, and over the last 30 % of its length. The kept color is read at its own size: at
+  half the scene's, it is already blurrier than pso-rewritten's levels make the roughest polished floor, so it has no
+  levels of its own. Each reflective draw reads that pass's result at its pixel, as it reads the mirror. Where two
+  reflective draws overlap, the nearer one's surface is marched. The kept scene is in the world's place for the camera
+  it was drawn from, so the camera's move between the two presents does not shift it.
 
 Screen reflections show only what the screen showed: a floor cannot reflect what is behind the camera or hidden
 behind something else. Planar reflections show all of the world above the plane, at the cost of drawing the world

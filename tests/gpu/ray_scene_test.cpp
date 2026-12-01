@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The scene's ray structures through the GPU sink (M6 step 17l.2, SL_RENDER_RAY_SCENE): a floor of indexed triangles
+// and two panels of one unindexed mesh, one cut out and one blended, drawn in a view of the world; then rays traced
+// against them by sl_render_trace_rays, by mask, their hits' distances, draws, triangles and barycentrics checked
+// against the scene's own numbers; the floor moved in a second frame and traced at the presents of alpha 0.5 and 1, as
+// each blends it; and the arguments the call refuses. A build without SONAR_SDL3_RAYS has no structures: the call is
+// unsupported. Runs again on lavapipe as gpu_ray_scene_lavapipe.
+#include <sonar/dev/render.h>
+#include <sonar/render.h>
+#include <sonar/sonar.h>
+
+#include "sl_test.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+namespace {
+
+constexpr uint32_t size = 64;
+
+sl_mat34 translation(float x, float y, float z) {
+    sl_mat34 m{};
+    m.m[0][0] = m.m[1][1] = m.m[2][2] = 1.0f;
+    m.m[0][3] = x;
+    m.m[1][3] = y;
+    m.m[2][3] = z;
+    return m;
+}
+
+class Library {
+  public:
+    Library() {
+        sl_init_desc init{};
+        init.app_name = "gpu-ray-scene-test";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.width = desc.height = size;
+        desc.flags = SL_RENDER_RAY_SCENE;
+        desc.pipeline_cache = "";
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    }
+    ~Library() { sl_shutdown(); }
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+};
+
+struct Scene {
+    sl_mesh floor{}, panel{};
+    sl_material opaque{}, cutout{}, blended{};
+
+    Scene() {
+        // The floor: a quad at y = 0 from -1 to 1 in x and z, two triangles by 16-bit indices.
+        static const float floor_vertices[4][3] = {{-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1}};
+        static const uint16_t floor_indices[6] = {0, 1, 2, 0, 2, 3};
+        static const sl_vertex_attribute position = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = 12;
+        md.attributes = &position;
+        md.attribute_count = 1;
+        md.vertices = floor_vertices;
+        md.index_format = SL_INDEX_U16;
+        md.index_count = 6;
+        md.indices = floor_indices;
+        floor = sl_mesh_create(&md);
+        REQUIRE(floor.id != 0);
+        // A panel: a quad at x = 0 from -1 to 1 in y and z, six vertices unindexed.
+        static const float panel_vertices[6][3] = {{0, -1, -1}, {0, 1, -1}, {0, 1, 1},
+                                                   {0, -1, -1}, {0, 1, 1},  {0, -1, 1}};
+        sl_mesh_desc pd{};
+        pd.vertex_count = 6;
+        pd.vertex_stride = 12;
+        pd.attributes = &position;
+        pd.attribute_count = 1;
+        pd.vertices = panel_vertices;
+        panel = sl_mesh_create(&pd);
+        REQUIRE(panel.id != 0);
+        sl_material_desc desc{};
+        desc.cull = SL_CULL_NONE;
+        opaque = sl_material_create(&desc);
+        desc.alpha_cutoff = 0.5f;
+        cutout = sl_material_create(&desc);
+        desc.alpha_cutoff = 0.0f;
+        desc.blend = SL_BLEND_ALPHA;
+        blended = sl_material_create(&desc);
+        REQUIRE(opaque.id != 0);
+        REQUIRE(cutout.id != 0);
+        REQUIRE(blended.id != 0);
+    }
+
+    // A frame: the floor at height floor_y (draw 0), the cut-out panel at x = 3 (draw 1), the blended one at x = -3
+    // (draw 2), each of the world.
+    void submit(float floor_y) const {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f != nullptr);
+        sl_view_desc main{};
+        main.id = 1;
+        main.camera.view = translation(0.0f, -1.0f, -6.0f);
+        sl_mat44 projection{};
+        projection.m[0][0] = 1.7f;
+        projection.m[1][1] = 1.7f;
+        projection.m[2][2] = -1.01f;
+        projection.m[2][3] = -0.101f;
+        projection.m[3][2] = -1.0f;
+        main.camera.projection = projection;
+        main.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        main.clear_depth = 1.0f;
+        main.anchor = SL_ANCHOR_CENTER;
+        const sl_view v = sl_frame_view(f, &main);
+        REQUIRE(v.id != 0);
+        const sl_mat34 floor_at = translation(0.0f, floor_y, 0.0f), right = translation(3.0f, 0.0f, 0.0f),
+                       left = translation(-3.0f, 0.0f, 0.0f);
+        const sl_xform xforms[3] = {sl_xform_set(f, SL_ID(1, 0), &floor_at, 0), sl_xform_set(f, SL_ID(1, 1), &right, 0),
+                                    sl_xform_set(f, SL_ID(1, 2), &left, 0)};
+        const sl_mesh meshes[3] = {floor, panel, panel};
+        const sl_material materials[3] = {opaque, cutout, blended};
+        for (uint32_t i = 0; i < 3; ++i) {
+            sl_draw_desc d{};
+            d.mesh = meshes[i];
+            d.range = {0, 6};
+            d.material = materials[i];
+            d.xforms = &xforms[i];
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    }
+};
+
+sl_ray ray(float ox, float oy, float oz, float dx, float dy, float dz) {
+    return {{ox, oy, oz}, 0.0f, {dx, dy, dz}, 100.0f};
+}
+
+[[maybe_unused]] bool near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
+
+} // namespace
+
+TEST_CASE("gpu: the scene's ray structures") {
+    Library library;
+    Scene scene;
+    sl_ray_hit hit{};
+    const sl_ray down = ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f);
+    // Nothing is built before the first present; without rays, nothing ever is.
+    const sl_result before = sl_render_trace_rays(&down, 1, SL_RAY_MASK_WORLD, &hit);
+#if !SONAR_TEST_RAYS
+    CHECK_EQ(before, SL_ERROR_UNSUPPORTED);
+    return;
+#else
+    REQUIRE_EQ(before, SL_ERROR_NOT_FOUND);
+#endif
+
+    scene.submit(-0.5f);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+
+    // Down onto the floor's first triangle, (-1, -1), (1, -1), (1, 1) in x and z: 0.3, 0.25 is at 0.025 of the second
+    // corner's way and 0.625 of the third's.
+    REQUIRE_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK(near(hit.t, 5.5f));
+    CHECK_EQ(hit.draw, 0u);
+    CHECK_EQ(hit.primitive, 0u);
+    CHECK_EQ(hit.mask, SL_RAY_MASK_WORLD);
+    CHECK(near(hit.barycentrics[0], 0.025f));
+    CHECK(near(hit.barycentrics[1], 0.625f));
+    // Its second triangle, past the diagonal.
+    const sl_ray second = ray(0.25f, 5.0f, 0.3f, 0.0f, -1.0f, 0.0f);
+    REQUIRE_EQ(sl_render_trace_rays(&second, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK_EQ(hit.primitive, 1u);
+    // Masks that leave the floor out, a ray away from it, one off its side and one ending short of it miss.
+    REQUIRE_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_CHARACTER | SL_RAY_MASK_BLENDED, &hit), SL_OK);
+    CHECK_EQ(hit.t, -1.0f);
+    sl_ray misses[3] = {ray(0.3f, 5.0f, 0.25f, 0.0f, 1.0f, 0.0f), ray(1.5f, 5.0f, 0.0f, 0.0f, -1.0f, 0.0f), down};
+    misses[2].t_max = 5.0f;
+    sl_ray_hit missed[3];
+    REQUIRE_EQ(sl_render_trace_rays(misses, 3, 0xFFu, missed), SL_OK);
+    for (const sl_ray_hit& h : missed)
+        CHECK_EQ(h.t, -1.0f);
+
+    // Across the panels from the right: the cut-out one at 2 units, the blended one behind it at 8, each by its mask.
+    const sl_ray across = ray(5.0f, 0.2f, 0.1f, -1.0f, 0.0f, 0.0f);
+    REQUIRE_EQ(sl_render_trace_rays(&across, 1, SL_RAY_MASK_CUTOUT | SL_RAY_MASK_BLENDED, &hit), SL_OK);
+    CHECK(near(hit.t, 2.0f));
+    CHECK_EQ(hit.draw, 1u);
+    CHECK_EQ(hit.mask, SL_RAY_MASK_CUTOUT);
+    REQUIRE_EQ(sl_render_trace_rays(&across, 1, SL_RAY_MASK_BLENDED, &hit), SL_OK);
+    CHECK(near(hit.t, 8.0f));
+    CHECK_EQ(hit.draw, 2u);
+    CHECK_EQ(hit.mask, SL_RAY_MASK_BLENDED);
+    REQUIRE_EQ(sl_render_trace_rays(&across, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK_EQ(hit.t, -1.0f);
+
+    // The floor moved down a unit: the present halfway between the frames has it halfway, the next at its new place.
+    scene.submit(-1.5f);
+    REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
+    REQUIRE_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK(near(hit.t, 6.0f));
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    REQUIRE_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_WORLD, &hit), SL_OK);
+    CHECK(near(hit.t, 6.5f));
+
+    // Many rays in one call, more than one group: a grid down onto the floor, every one a hit at 6.5.
+    constexpr uint32_t grid = 16;
+    sl_ray rays[grid * grid];
+    sl_ray_hit hits[grid * grid];
+    for (uint32_t z = 0; z < grid; ++z)
+        for (uint32_t x = 0; x < grid; ++x)
+            rays[z * grid + x] = ray(-0.9f + 1.8f * static_cast<float>(x) / (grid - 1), 5.0f,
+                                     -0.9f + 1.8f * static_cast<float>(z) / (grid - 1), 0.0f, -1.0f, 0.0f);
+    REQUIRE_EQ(sl_render_trace_rays(rays, grid * grid, SL_RAY_MASK_WORLD, hits), SL_OK);
+    for (const sl_ray_hit& h : hits) {
+        CHECK(near(h.t, 6.5f));
+        CHECK_EQ(h.draw, 0u);
+    }
+
+    // What the call refuses: NULL with a count, a value not finite, t_min below 0 or above t_max; no rays are fine.
+    CHECK_EQ(sl_render_trace_rays(nullptr, 1, 0xFFu, &hit), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_trace_rays(&down, 1, 0xFFu, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_ray bad = down;
+    bad.origin[1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(sl_render_trace_rays(&bad, 1, 0xFFu, &hit), SL_ERROR_INVALID_ARGUMENT);
+    bad = down;
+    bad.t_min = -1.0f;
+    CHECK_EQ(sl_render_trace_rays(&bad, 1, 0xFFu, &hit), SL_ERROR_INVALID_ARGUMENT);
+    bad = down;
+    bad.t_min = 200.0f;
+    CHECK_EQ(sl_render_trace_rays(&bad, 1, 0xFFu, &hit), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_render_trace_rays(nullptr, 0, 0xFFu, nullptr), SL_OK);
+}

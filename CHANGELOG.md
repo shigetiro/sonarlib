@@ -23,6 +23,13 @@ change is listed with what callers have to do.
   `sl_shader_blob_resources` in `sonar/base/shader_blob.h`. No effect traces rays yet; with the option off nothing
   changes.
 
+- `SL_RENDER_RAY_SCENE`, a development flag in `sonar/dev/render.h`: where the device has ray queries, the GPU sink
+  keeps the scene's ray structures, each rigid triangle mesh's positions decoded once at its creation, a bottom level
+  for each range drawn built once, and at each present a top level of the world's draws in views from the main camera,
+  placed as that present blends them. `sl_render_trace_rays` traces rays through the latest one for tests and tools,
+  seeing the kinds of draw its `SL_RAY_MASK_*` mask names. Frames and their hashes do not change; without the flag
+  nothing is built.
+
 - `sl_xform_set_phase`, in `sonar/render/frame.h`: the frame and length of the looping motion that posed a
   transform. A pair whose phase wrapped and whose step restarts against the step before it holds the current pose
   between the two ticks instead of blending the loop backward; a loop whose last key leads into its first blends on

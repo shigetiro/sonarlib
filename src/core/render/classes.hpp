@@ -58,6 +58,11 @@ bool class_from_name(std::string_view name, uint32_t* cls);
 // The flags rule files spell, joined by '|' into out ("-" for none).
 void class_flags_text(uint32_t flags, char (&out)[96]);
 
+// Whether the shapes read a position of format (sl_vertex_format): two to four floats, or two or four snorm16s.
+bool shape_position(uint32_t format);
+// The position at p in such a format, its missing components 0; false where it is not finite.
+bool read_position(const uint8_t* p, uint32_t format, float (&q)[3]);
+
 // ---- Wanted, hidden and the snapshot: any thread --------------------------------------------------------------
 
 constexpr uint32_t classes_want_page = 1;     // the overlay's Classes page is drawn
@@ -65,6 +70,7 @@ constexpr uint32_t classes_want_goldens = 2;  // a goldens run is open: its rule
 constexpr uint32_t classes_want_lights = 8;   // the GPU sink adds lights (SL_LIGHTING_ADDED)
 constexpr uint32_t classes_want_shadows = 16; // the GPU sink draws shadows (sl_render_set_shadows); blob shadows hide
 constexpr uint32_t classes_want_reflections = 32; // the GPU sink draws reflections (sl_render_set_reflections)
+constexpr uint32_t classes_want_rays = 64;        // the GPU sink keeps the scene's ray structures (ray_scene.hpp)
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

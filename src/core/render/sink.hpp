@@ -530,6 +530,14 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Main thread: sl_render_trace_rays, its arguments unchecked but for the sink's own checks.
+    virtual sl_result trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits) {
+        (void)rays;
+        (void)count;
+        (void)mask;
+        (void)hits;
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Main thread: sl_render_set_lighting's flags, valid ones (render.h), applied at once.
     virtual sl_result set_lighting(uint32_t flags) {
         (void)flags;

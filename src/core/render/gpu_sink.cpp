@@ -16,6 +16,7 @@
 #include "render/place.hpp"
 #include "render/effect_chain.hpp"
 #include "render/post_chain.hpp"
+#include "render/ray_scene.hpp"
 #include "render/reflections.hpp"
 #include "render/sampler_key.hpp"
 #include "render/shadows.hpp"
@@ -41,6 +42,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/fs.h>
 #include <sonar/shaders/builtin_shaders.hpp>
+#include <sonar/shaders/ray_shaders.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -1857,6 +1859,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         use_smooth_cutouts(on);
         return SL_OK;
     }
+    sl_result trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits) override {
+        return rays_ ? rays_->trace(rays, count, mask, hits) : SL_ERROR_UNSUPPORTED;
+    }
     sl_result set_shader_wait(bool on) override {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
@@ -2559,6 +2564,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // them, for the copy to its range of weights, zeros where weights is empty. Game thread.
     bool stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
                     uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights);
+    // Stages size bytes of data for the copy to the start of buffer, dropped with the mesh id's. Game thread.
+    bool stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, uint32_t size);
+    // How a drawn draw's material covers what is behind it, for its ray mask: blended, cut out by an alpha test or
+    // cutoff, or opaque.
+    RayCover ray_cover(const sl_draw_desc& d) const {
+        const MaterialMirror& m = materials_[handle_index(d.material.id)];
+        if (m.blend != SL_BLEND_OPAQUE)
+            return RayCover::blended;
+        return m.alpha_cutoff > 0.0f || (m.alpha_test >> 24) != 0 ? RayCover::cutout : RayCover::opaque;
+    }
     // Stages a mesh's vertices, or with terms its weights buffer's rows, then its morph targets' position deltas and
     // normal deltas, three floats an element (a vertex, or a term), for the copy to its morph buffer. Game thread.
     bool stage_morph(const MeshMirror& m, const void* data, uint32_t data_bytes, uint32_t elements,
@@ -2990,6 +3005,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool pending = false;
     };
     Held held_;
+    // The scene's ray structures (SL_RENDER_RAY_SCENE on a device with ray queries), null without them: the draws a
+    // present placed, built in the command buffer that draws it. Main thread, but for the meshes' hooks.
+    RayScene* rays_ = nullptr;
+    bool rays_placed_ = false;   // present placed the next build's draws
+    bool rays_building_ = false; // a build is recorded in a command buffer not yet submitted or cancelled
+    // The build recorded, its command buffer submitted (ok) or not.
+    void rays_done(bool ok) {
+        if (rays_building_)
+            rays_->submitted(ok);
+        rays_building_ = false;
+    }
     bool hold_ = false;       // fit_target's: a bound window presents, so it draws the present (pending_)
     bool straight_ = true;    // fit_target's: set_pass_switches' straight
     bool first_clear_ = true; // and its first_clear
@@ -3581,6 +3607,7 @@ GpuSink::~GpuSink() {
     // Its wants end with it, so a renderer started after it draws the classes they hid.
     classes_want(classes_want_lights, false);
     classes_want(classes_want_shadows, false);
+    classes_want(classes_want_rays, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
@@ -3698,6 +3725,7 @@ GpuSink::~GpuSink() {
         device_->release(s);
     release(targets());
     device_->release(image_depth_);
+    mem_delete(rays_);
     device_->destroy();
 }
 
@@ -3752,6 +3780,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
     device_desc.shader_formats = library_formats();
+    device_desc.rays = (desc.flags & SL_RENDER_RAY_SCENE) != 0;
     if (device_desc.shader_formats == 0) {
         SL_ERROR("render", "the GPU sink's shaders were built in no format a GPU backend takes");
         return SL_ERROR_UNSUPPORTED;
@@ -3802,6 +3831,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     }
     cover_format_ = device_->supports_format(cover_format, gpu::TextureType::tex2d,
                                              gpu::texture_color_target | gpu::texture_sampler);
+    if ((desc.flags & SL_RENDER_RAY_SCENE) && !device_->caps().ray_queries) {
+        SL_WARN("render", "the GPU has no ray queries: the GPU sink runs without the scene's ray structures");
+    } else if (desc.flags & SL_RENDER_RAY_SCENE) {
+        rays_ = mem_new<RayScene>(*device_, max_meshes, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"));
+        if (!rays_ || !rays_->ok())
+            return SL_ERROR_OUT_OF_MEMORY;
+        classes_want(classes_want_rays, true);
+    }
     asked_samples_ = std::max(desc.samples, 1u);
     use_samples(supported_samples(asked_samples_, color_format_));
     shown_samples_.store(samples_, std::memory_order_relaxed);
@@ -3923,6 +3960,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
                            const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
                            const float* morph_normals) {
+    if (rays_)
+        rays_->mesh_created(id, mesh, vertices, indices,
+                            [this](uint32_t mesh_id, gpu::Buffer* buffer, const void* data, uint32_t size) {
+                                return stage_buffer(mesh_id, buffer, data, size);
+                            });
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
@@ -4038,6 +4080,8 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     const MeshMirror gone = m;
     m = {};
     drop_staged(id, false);
+    if (rays_)
+        rays_->mesh_destroyed(id);
     give_back(gone.vertex_block, gone.base_vertex * gone.layout.stride, gone.vertex_bytes);
     give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
               gone.index_bytes);
@@ -4332,6 +4376,20 @@ bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& text
             return false;
         }
         offset += gpu::format_bytes(format, w, h);
+    }
+    return true;
+}
+
+bool GpuSink::stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, uint32_t size) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
+    if (!grow_staged(size))
+        return false;
+    std::memcpy(staged_.bytes.data() + start, data, size);
+    if (!staged_.copies.push_back({id, static_cast<uint32_t>(start), nullptr, buffer, 0, 0, 0, 0, size})) {
+        (void)staged_.copies.resize(copies);
+        (void)staged_.bytes.resize(start);
+        return false;
     }
     return true;
 }
@@ -8054,6 +8112,11 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         added_.placed.clear();
     if (reflections_ && !place_reflectors(frame, current, previous, pairing, mirror_.placed))
         mirror_.placed.clear();
+    // The draws rays see, for the build in the command buffer that draws it.
+    if (rays_)
+        rays_placed_ = place_ray_draws(
+            frame, current, previous, pairing, [this](uint32_t id) { return rays_->traced(id); },
+            [this](const sl_draw_desc& d) { return ray_cover(d); }, rays_->draws());
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -8432,6 +8495,11 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (presented)
             copy_previous_particles(cmd, frame);
         run_morphs(cmd, current);
+        if (rays_ && presented && rays_placed_) {
+            rays_done(false); // a held build never submitted
+            rays_building_ = rays_->build(cmd);
+            rays_placed_ = false;
+        }
         if (gpu) {
             // The pair's template, recorded at its first present and again when what it holds changes, then the
             // present's own rows and the dispatch that blends the records and the transforms at its alpha. The
@@ -8507,6 +8575,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             SL_ERROR("render", "the GPU sink could not begin a frame: frames are not drawn");
         present_failed_logged_ = true;
         staged_done(false);
+        rays_done(false);
         if (gpu) { // nothing it recorded runs
             r.keyed = false;
             b.shown = false;
@@ -8540,6 +8609,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     gpu::Fence* fence = device_->submit_with_fence(cmd);
     in_flight_[number % presents_in_flight] = {fence, number};
     staged_done(fence != nullptr);
+    rays_done(fence != nullptr);
     if (fence) {
         submitted_ns_ = sl_time_now_ns();
         presents_.store(number, std::memory_order_release);
@@ -8751,6 +8821,7 @@ bool GpuSink::submit_present() {
     gpu::Fence* fence = device_->submit_with_fence(h.cmd);
     in_flight_[h.number % presents_in_flight] = {fence, h.number};
     staged_done(fence != nullptr); // what the window's present recorded after the present
+    rays_done(fence != nullptr);   // the held present's build
     if (fence) {
         submitted_ns_ = sl_time_now_ns();
         presents_.store(h.number, std::memory_order_release);

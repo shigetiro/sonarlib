@@ -225,7 +225,7 @@ sl_add_test(core_net TIER unit SOURCES unit/core/net_test.cpp unit/core/net_c.c 
 sl_add_test(core_audio_os TIER unit SOURCES unit/core/audio_os_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c unit/core/texture_pack_test.cpp
             unit/core/classes_test.cpp unit/core/normals_test.cpp unit/core/shadows_test.cpp
-            unit/core/reflections_test.cpp
+            unit/core/reflections_test.cpp unit/core/ray_scene_test.cpp
             LIBRARIES sonar_core_internal)
 # The texture pack cases make user directories below the build directory; PNG files are read only through SDL3.
 if(TARGET core_render)
@@ -289,6 +289,14 @@ if(SONAR_WITH_SDL3)
             target_compile_definitions(gpu_rays PRIVATE SONAR_TEST_RAYS=$<BOOL:${SONAR_SDL3_RAYS}>)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 sl_add_test(gpu_rays_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_rays>)
+            endif()
+        endif()
+        # The GPU sink's ray structures (SL_RENDER_RAY_SCENE), traced through sl_render_trace_rays.
+        sl_add_test(gpu_ray_scene TIER gpu SOURCES gpu/ray_scene_test.cpp LIBRARIES sonar::core)
+        if(TARGET gpu_ray_scene)
+            target_compile_definitions(gpu_ray_scene PRIVATE SONAR_TEST_RAYS=$<BOOL:${SONAR_SDL3_RAYS}>)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                sl_add_test(gpu_ray_scene_lavapipe TIER gpu COMMAND $<TARGET_FILE:gpu_ray_scene>)
             endif()
         endif()
     endif()
@@ -401,8 +409,8 @@ if(SONAR_WITH_SDL3)
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
     foreach(test example_first example_game_thread gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures
              gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe
-             gpu_measure gpu_present gpu_rays gpu_rays_lavapipe gpu_render gpu_render_budget gpu_scenes gpu_ui gpu_window
-             oracle)
+             gpu_measure gpu_present gpu_ray_scene gpu_ray_scene_lavapipe gpu_rays gpu_rays_lavapipe gpu_render
+             gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
         if(TEST ${test})
             set_tests_properties(${test} PROPERTIES RUN_SERIAL ON ENVIRONMENT
                 "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp;VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
@@ -430,10 +438,10 @@ if(SONAR_WITH_SDL3)
     # The present test's offscreen windows need headless surfaces: on Linux, lavapipe's, where it is installed.
     # Elsewhere it fails unless SONAR_GPU_TEST_VIDEO_DRIVER names a display's driver.
     if((TEST gpu_present OR TEST gpu_material_ir_lavapipe OR TEST gpu_material_lowering_lavapipe
-        OR TEST gpu_rays_lavapipe)
+        OR TEST gpu_rays_lavapipe OR TEST gpu_ray_scene_lavapipe)
        AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         find_file(SONAR_LAVAPIPE_ICD NAMES lvp_icd.x86_64.json lvp_icd.json PATHS /usr/share/vulkan/icd.d NO_DEFAULT_PATH)
-        foreach(test gpu_material_ir_lavapipe gpu_material_lowering_lavapipe gpu_rays_lavapipe)
+        foreach(test gpu_material_ir_lavapipe gpu_material_lowering_lavapipe gpu_rays_lavapipe gpu_ray_scene_lavapipe)
             if(TEST ${test})
                 set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "SONAR_GPU_TEST_DEVICE=llvmpipe")
                 if(SONAR_LAVAPIPE_ICD)

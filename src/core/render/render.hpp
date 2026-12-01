@@ -244,6 +244,9 @@ class Renderer {
     sl_result set_exact_materials(bool on) { return sink_->set_exact_materials(on); }
     sl_result set_smooth_text(bool on) { return sink_->set_smooth_text(on); }
     sl_result set_smooth_cutouts(bool on) { return sink_->set_smooth_cutouts(on); }
+    sl_result trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits) {
+        return sink_->trace_rays(rays, count, mask, hits);
+    }
     sl_result set_lighting(uint32_t flags) {
         return (flags & ~lighting_flags) != 0 ? SL_ERROR_INVALID_ARGUMENT : sink_->set_lighting(flags);
     }

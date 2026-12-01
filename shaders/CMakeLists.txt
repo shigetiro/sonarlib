@@ -143,4 +143,7 @@ STORAGE_SOURCES
     particles_combiner_motion.vert.hlsl
     particles_motion.vert.hlsl
 )
+# The GPU sink's ray query shaders (M6 step 17l.2), as sonar::ray_shaders in <sonar/shaders/ray_shaders.hpp>: SPIR-V
+# for Vulkan only, given only to a device with rays.
+sonar_add_shaders(sonar_shaders LIBRARY ray_shaders RAY_SOURCES rays_trace.comp.glsl)
 sl_target_defaults(sonar_shaders)

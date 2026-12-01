@@ -30,8 +30,8 @@ typedef enum sl_gpu_backend {
 /** @{ */
 #define SL_RENDER_HASH_FRAMES 0x1u /**< hash every submitted frame (sl_render_frame_hash) */
 /** @} */
-/* Bits 0x2 and 0x4 are the development flags' (sonar/dev/render.h): SL_RENDER_MOTION_VECTORS and
-   SL_RENDER_CAPTURE_FRAMES. */
+/* Bits 0x2, 0x4 and 0x8 are the development flags' (sonar/dev/render.h): SL_RENDER_MOTION_VECTORS,
+   SL_RENDER_CAPTURE_FRAMES and SL_RENDER_RAY_SCENE. */
 
 /** What antialiases the GPU sink's main target before it is scaled, at its own resolution. */
 typedef enum sl_antialias {

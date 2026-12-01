@@ -208,7 +208,13 @@ uint32_t vertex_at(const MeshData& m, uint32_t e) {
     return v < m.vertex_count ? v : UINT32_MAX;
 }
 
-// The position at p in format, one the shapes read (position_format), or false where it is not finite.
+} // namespace
+
+bool shape_position(uint32_t format) {
+    return format == SL_VERTEX_FLOAT2 || format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4 ||
+           format == SL_VERTEX_SNORM16X2 || format == SL_VERTEX_SNORM16X4;
+}
+
 bool read_position(const uint8_t* p, uint32_t format, float (&q)[3]) {
     q[0] = q[1] = q[2] = 0.0f;
     if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
@@ -224,17 +230,13 @@ bool read_position(const uint8_t* p, uint32_t format, float (&q)[3]) {
     return std::isfinite(q[0]) && std::isfinite(q[1]) && std::isfinite(q[2]);
 }
 
+namespace {
+
 // A mesh's position attribute in a format the shapes read, or null.
 const sl_vertex_attribute* position_attribute(const MeshData& m) {
-    for (uint32_t a = 0; a < m.attribute_count; ++a) {
-        if (raw(m.attributes[a].semantic) != SL_VERTEX_POSITION)
-            continue;
-        const uint32_t format = raw(m.attributes[a].format);
-        return format == SL_VERTEX_FLOAT2 || format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4 ||
-                       format == SL_VERTEX_SNORM16X2 || format == SL_VERTEX_SNORM16X4
-                   ? &m.attributes[a]
-                   : nullptr;
-    }
+    for (uint32_t a = 0; a < m.attribute_count; ++a)
+        if (raw(m.attributes[a].semantic) == SL_VERTEX_POSITION)
+            return shape_position(raw(m.attributes[a].format)) ? &m.attributes[a] : nullptr;
     return nullptr;
 }
 

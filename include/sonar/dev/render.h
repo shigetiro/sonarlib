@@ -19,6 +19,14 @@ SL_EXTERN_C_BEGIN
    sl_frame_submit on the game thread, which allocates. The frame hash and the sinks are the same with it and
    without it. */
 #define SL_RENDER_CAPTURE_FRAMES 0x4u
+/* The GPU sink keeps the scene's ray structures (M6 step 17l.2) where the GPU has ray queries, as a build with
+   SONAR_SDL3_RAYS has on Vulkan: each rigid triangle mesh's positions, decoded once at its creation into a buffer of
+   their own; a bottom level for each of its ranges drawn, built once; and at each present a top level of the draws of
+   such meshes it draws in views of the world from the main camera, each placed as the present blends its transform,
+   rebuilt each present, which sl_render_trace_rays traces. A mesh with joints past the first, weights, terms or morph
+   targets is not seen. The scene's classes are wanted while it is on. Frames and their hashes do not change. Without
+   ray queries the GPU sink runs without the structures, logged. The null sink ignores it. */
+#define SL_RENDER_RAY_SCENE 0x8u
 
 /* Hides the draws of the classes in mask, bit 1 << sl_draw_class, from the next frame submitted: every sink passes
    them by as it does a draw it refused, while the frame's hash keeps them. Bit 0, unknown, and the bits past
@@ -456,6 +464,43 @@ SL_DEV_API sl_result sl_render_set_smooth_text(int on);
    SL_ERROR_BUSY while the target follows a window, whose sonar.video.smooth_cutouts sets it (sl_window_settings_bind,
    window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
+
+/* The kinds of draw a ray sees, one bit a draw: sl_render_trace_rays' mask is their union. A draw of the world, a
+   character or of no class is its class's when its material is opaque, CUTOUT where it has an alpha test or cutoff,
+   BLENDED where it blends; water is WATER whatever its material. The sky, effects, blob shadows and the HUD are never
+   seen. A cut-out is hit over its whole triangles, as if opaque. */
+#define SL_RAY_MASK_WORLD 0x1u
+#define SL_RAY_MASK_CHARACTER 0x2u
+#define SL_RAY_MASK_WATER 0x4u
+#define SL_RAY_MASK_UNKNOWN 0x8u
+#define SL_RAY_MASK_CUTOUT 0x10u
+#define SL_RAY_MASK_BLENDED 0x20u
+
+/* A ray in the world's space: a hit lies at origin + t * direction, t from t_min to t_max. */
+typedef struct sl_ray {
+    float origin[3];
+    float t_min; /* 0 or more */
+    float direction[3];
+    float t_max; /* t_min or more */
+} sl_ray;
+
+/* A ray's nearest hit. */
+typedef struct sl_ray_hit {
+    float t;               /* where along the ray; -1: no hit, and the rest 0 */
+    uint32_t draw;         /* the draw hit, its index in the frame the traced present drew */
+    uint32_t primitive;    /* the triangle in the draw's range, from 0 */
+    uint32_t mask;         /* the draw's SL_RAY_MASK_* bit */
+    float barycentrics[2]; /* the hit's weights of the triangle's second and third corners */
+} sl_ray_hit;
+
+/* Traces count rays through the scene's ray structures as the latest present that drew them left them
+   (SL_RENDER_RAY_SCENE), seeing the draws whose mask shares a bit with mask, and writes each ray's nearest hit to
+   hits[i], waiting for the GPU: for tests and tools, not for a frame. SL_ERROR_INVALID_ARGUMENT for NULL rays or hits
+   with a count, more than 4194240 rays, or a ray with a value not finite, t_min below 0 or t_max below t_min;
+   SL_ERROR_NOT_FOUND before a present has built the structures, or after one that could not; SL_ERROR_UNSUPPORTED
+   without SL_RENDER_RAY_SCENE, without ray queries, or on the null sink; SL_ERROR_IO when the GPU failed;
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits);
 
 SL_EXTERN_C_END
 

@@ -684,6 +684,11 @@ sl_result sl_render_set_smooth_cutouts(int on) {
     return r ? r->set_smooth_cutouts(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits) {
+    Use r;
+    return r ? r->trace_rays(rays, count, mask, hits) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_set_lighting(uint32_t flags) {
     Use r;
     return r ? r->set_lighting(flags) : SL_ERROR_NOT_INITIALIZED;

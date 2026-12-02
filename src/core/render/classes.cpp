@@ -47,6 +47,8 @@ constexpr uint32_t rule_flags = SL_DRAW_STATIC | SL_DRAW_LIT | SL_DRAW_CASTS_SHA
 // Thresholds.
 constexpr float flat_ratio = 0.1f;           // smallest side under a tenth of the largest
 constexpr float level_cosine = 0.9063f;      // the flat side's normal within 25 degrees of +Y
+constexpr float layer_meters = 0.1f;         // a layer's most distance from the surface it lies on, in meters
+constexpr float layer_share = 0.01f;         // or without world_meter, of that surface's largest side
 constexpr float moved_distance = 1e-3f;      // a translation that changed by more moved
 constexpr float matrix_change = 1e-5f;       // a texture matrix element that changed by more moved
 constexpr float sky_tolerance = 0.01f;       // a sky's place from the camera holds within 1 %
@@ -257,7 +259,7 @@ const sl_vertex_attribute* position_attribute(const MeshData& m) {
 // The box of a range's positions and the mean of its color 0, sampled over at most shape_samples of its elements,
 // and a particle set's largest quad.
 MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
-    MeshShape shape{first, count, 0.0f, 0, 0, {0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, {1.0f, 1.0f, 1.0f, 1.0f}, 0, 0.0f};
+    MeshShape shape{first, count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {1.0f, 1.0f, 1.0f, 1.0f}, 0, 0.0f, {}, 0.0f};
     const uint32_t elements = m.elements();
     if (!m.vertices || first >= elements || (m.index_format != SL_INDEX_NONE && !m.indices))
         return shape;
@@ -281,7 +283,7 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
     double sum[4] = {0.0, 0.0, 0.0, 0.0};
     uint32_t colors = 0;
-    float quad = 0.0f;
+    float quad = 0.0f, quad_diagonal = 0.0f;
     bool any = false;
     for (uint32_t k = 0; k < samples; ++k) {
         const uint32_t v = vertex_at(m, first + k * step);
@@ -302,6 +304,9 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
             for (const float side : size)
                 if (std::isfinite(side))
                     quad = std::max(quad, std::fabs(side));
+            const float diagonal = std::sqrt(size[0] * size[0] + size[1] * size[1]);
+            if (std::isfinite(diagonal))
+                quad_diagonal = std::max(quad_diagonal, diagonal);
         }
         if (color) {
             float rgba[4];
@@ -369,6 +374,9 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     }
     shape.largest = largest;
     shape.quad = quad;
+    for (int c = 0; c < 3; ++c)
+        shape.half[c] = 0.5f * size[c];
+    shape.quad_half_diagonal = 0.5f * quad_diagonal;
     if (colors) {
         for (int c = 0; c < 3; ++c)
             shape.color[c] = sum[3] > 0.0 ? static_cast<float>(sum[c] / sum[3]) : 0.0f;
@@ -378,11 +386,12 @@ MeshShape compute_shape(const MeshData& m, uint32_t first, uint32_t count) {
     return shape;
 }
 
-// A piece found by find_pieces: its box's center and largest side, its triangles' area across the flat axis, and the
-// mean of its corners' color 0 as compute_shape's, colored when any corner had one.
+// A piece found by find_pieces: its box's center, largest side and diagonal, its triangles' area across the flat axis,
+// and the mean of its corners' color 0 as compute_shape's, colored when any corner had one.
 struct FoundPiece {
     float center[3];
     float largest;
+    float diagonal;
     float area;
     float color[4];
     uint8_t colored;
@@ -542,7 +551,9 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         for (int i = 0; i < 3; ++i) {
             g.center[i] = 0.5f * (pieces[p].lo[i] + pieces[p].hi[i]);
             g.largest = std::max(g.largest, pieces[p].hi[i] - pieces[p].lo[i]);
+            g.diagonal += (pieces[p].hi[i] - pieces[p].lo[i]) * (pieces[p].hi[i] - pieces[p].lo[i]);
         }
+        g.diagonal = std::sqrt(g.diagonal);
         g.area = static_cast<float>(pieces[p].area * scale);
         g.color[0] = g.color[1] = g.color[2] = g.color[3] = 1.0f;
         if (pieces[p].colors > 0.0) {
@@ -570,7 +581,8 @@ void find_glow_pieces(const MeshData& m, uint32_t first, uint32_t count, uint32_
                                       f.largest,
                                       {f.color[0], f.color[1], f.color[2], f.color[3]},
                                       f.colored,
-                                      f.area});
+                                      f.area,
+                                      0.5f * f.diagonal});
 }
 
 // The pieces of a reflective range's flat part across its thin axis, into out.
@@ -982,6 +994,26 @@ struct CasterBox {
     float low[3], high[3];
 };
 
+// A flat draw of the world that stops rays (DrawClass::occludes), for finding the layers laid on others
+// (DrawClass::layer): its transform's matrix, null for none, its thin axis and level, its box's center and half sides
+// across that axis, in its mesh's units, and whether its material tests alpha, a cut-out.
+struct FlatOccluder {
+    const sl_mat34* world;
+    uint32_t draw;
+    uint8_t axis;
+    uint8_t cutout;
+    float level;
+    float center[2];
+    float half[2];
+};
+
+// By matrix, then axis: draws placed alike together, whatever transforms place them, those with none first.
+int flat_order(const FlatOccluder& a, const FlatOccluder& b) {
+    const int order = !a.world || !b.world ? (b.world != nullptr) - (a.world != nullptr)
+                                           : std::memcmp(a.world->m, b.world->m, sizeof a.world->m);
+    return order != 0 ? order : static_cast<int>(a.axis) - static_cast<int>(b.axis);
+}
+
 struct Classes::State {
     RuleSet rules;
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
@@ -991,6 +1023,7 @@ struct Classes::State {
     HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
     Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
     Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
+    Vector<FlatOccluder> flats;         // the frame's, while the scene of rays is kept
     Vector<uint64_t> keys;              // a sweep's
     Vector<uint32_t> unnamed;           // the frame's first textures without a name
     Vector<uint8_t> view_moved;         // per view
@@ -1247,6 +1280,7 @@ void Classes::classify(Frame& f, Resources& r) {
     s.unshaped = 0;
     const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
     const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
+    const bool rays = (g_wanted.load(std::memory_order_relaxed) & classes_want_rays) != 0;
     uint64_t blobs_hidden = 0;
     const bool reflections =
         (g_wanted.load(std::memory_order_relaxed) & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
@@ -1264,6 +1298,7 @@ void Classes::classify(Frame& f, Resources& r) {
     else if (f.shadow_casters.capacity())
         f.shadow_casters.reset();
     s.caster_boxes.clear();
+    s.flats.clear();
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
@@ -1449,7 +1484,7 @@ void Classes::classify(Frame& f, Resources& r) {
             if (own) {
                 shape = compute_shape(mesh_data(*own), d.range.first, d.range.count);
             } else if (mesh && !mesh->data.empty()) {
-                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {}, 0, 0.0f};
+                const MeshShape probe{d.range.first, d.range.count, 0.0f, 0, 0, {}, 0.0f, 0.0f, {}, 0, 0.0f, {}, 0.0f};
                 auto* at = std::lower_bound(mesh->shapes.begin(), mesh->shapes.end(), probe, shape_before);
                 if (at != mesh->shapes.end() && at->first == probe.first && at->count == probe.count) {
                     shape = *at;
@@ -1618,6 +1653,21 @@ void Classes::classify(Frame& f, Resources& r) {
             occludes = false;
         }
         out.occludes = (occludes || (flags & SL_DRAW_CASTS_SHADOWS)) ? 1 : 0;
+        // A flat part of the world that stops rays, while the scene of rays is kept: a layer laid on another is found
+        // once the frame's are known.
+        if (rays && out.occludes && cls == SL_DRAW_CLASS_WORLD && flat) {
+            const uint8_t a = static_cast<uint8_t>((shape.axis + 1) % 3),
+                          b = static_cast<uint8_t>((shape.axis + 2) % 3);
+            const bool cutout = material && (material->alpha_cutoff > 0.0f ||
+                                             (material->has_combiner && material->combiner.alpha_test));
+            (void)s.flats.push_back(FlatOccluder{xf ? &xf->world : nullptr,
+                                                 i,
+                                                 shape.axis,
+                                                 static_cast<uint8_t>(cutout ? 1 : 0),
+                                                 shape.level,
+                                                 {shape.center[a], shape.center[b]},
+                                                 {shape.half[a], shape.half[b]}});
+        }
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
@@ -1740,6 +1790,8 @@ void Classes::classify(Frame& f, Resources& r) {
         GlowPiece whole{};
         std::memcpy(whole.center, shape.center, sizeof whole.center);
         whole.largest = shape.largest;
+        whole.half_diagonal =
+            std::sqrt(shape.half[0] * shape.half[0] + shape.half[1] * shape.half[1] + shape.half[2] * shape.half[2]);
         const GlowPiece* pieces = &whole;
         uint32_t piece_count = 1;
         if (own && primitive == SL_PRIMITIVE_TRIANGLES) {
@@ -1808,12 +1860,47 @@ void Classes::classify(Frame& f, Resources& r) {
                              coverage,
                              fixed ? LightKind::fixed : LightKind::moving,
                              v};
-            light.size = 0.5f * side; // a glow is an area light, as wide as its piece
+            // A glow is an area light, the sphere around its piece: half its box's diagonal, or its quad's.
+            light.size = std::max(pieces[p].half_diagonal * scale, shape.quad_half_diagonal);
             if (!f.given_lights.push_back(light))
                 ++unshaped_lights;
         }
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);
+    // The layers: a flat cut-out of the world laid on a flat solid part of it, a floor's or a wall's paint over it,
+    // under the same transform, along the same thin axis, its level within layer_meters of the other's and its box's
+    // center within the other's box across that axis. Its own pieces would shadow the surface it lies on, which shows
+    // through its holes, by their marks; that surface stops what would pass the layer, so the layer stops nothing.
+    if (!s.flats.empty()) {
+        std::sort(s.flats.begin(), s.flats.end(),
+                  [](const FlatOccluder& a, const FlatOccluder& b) { return flat_order(a, b) < 0; });
+        for (size_t lo = 0, hi = 0; lo < s.flats.size(); lo = hi) {
+            hi = lo + 1;
+            while (hi < s.flats.size() && flat_order(s.flats[hi], s.flats[lo]) == 0)
+                ++hi;
+            const float scale = s.flats[lo].world ? largest_scale(*s.flats[lo].world) : 1.0f;
+            for (size_t k = lo; k < hi; ++k) {
+                const FlatOccluder& layer = s.flats[k];
+                if (!layer.cutout)
+                    continue;
+                for (size_t j = lo; j < hi; ++j) {
+                    const FlatOccluder& under = s.flats[j];
+                    if (under.cutout)
+                        continue;
+                    // Within the gap in the world's units, or a share of the surface's size without them.
+                    const float largest = 2.0f * std::max(under.half[0], under.half[1]);
+                    const float gap = world_meter_ > 0.0f && scale > 0.0f ? layer_meters * world_meter_ / scale
+                                                                          : layer_share * largest;
+                    if (std::fabs(layer.level - under.level) <= gap &&
+                        std::fabs(layer.center[0] - under.center[0]) <= under.half[0] &&
+                        std::fabs(layer.center[1] - under.center[1]) <= under.half[1]) {
+                        f.classes[layer.draw].layer = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
     // The casting characters, an owner's draws together, by the sphere around their box.
     if (shadows && !s.caster_boxes.empty()) {
         std::sort(s.caster_boxes.begin(), s.caster_boxes.end(), [](const CasterBox& a, const CasterBox& b) {

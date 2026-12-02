@@ -49,6 +49,7 @@ using sonar::render::classes_want;
 using sonar::render::classes_want_goldens;
 using sonar::render::classes_want_lights;
 using sonar::render::classes_want_page;
+using sonar::render::classes_want_rays;
 using sonar::render::classes_want_reflections;
 using sonar::render::classes_want_shadows;
 using sonar::render::classes_wanted;
@@ -72,7 +73,7 @@ constexpr uint32_t no_depth_write = SL_MATERIAL_NO_DEPTH_WRITE;
 // Wants and hidden classes are the module's, across inits: each case starts and ends with none.
 void unwant() {
     classes_want(classes_want_page | classes_want_goldens | classes_want_lights | classes_want_shadows |
-                     classes_want_reflections,
+                     classes_want_reflections | classes_want_rays,
                  false);
     classes_set_hidden(0);
 }
@@ -1583,8 +1584,10 @@ TEST_CASE("what gives light") {
         CHECK_EQ(r.f->xforms[r.f->given_lights[3].xform].id, xid(80));
         for (int k = 0; k < 3; ++k)
             CHECK_EQ(r.f->given_lights[4].center[k], 0.5f);
-        // Each an area light half as wide as its box's largest side by its transform's scale (FrameLight::size).
-        const float sizes[] = {0.5f, 0.5f, 0.5f, 0.5f, 1.0f, 0.5f, 0.5f};
+        // Each an area light, the sphere around its box: half the box's diagonal by its transform's scale
+        // (FrameLight::size), a unit cube's half of the square root of 3.
+        const float half = std::sqrt(0.75f);
+        const float sizes[] = {half, half, half, half, 2.0f * half, half, half};
         for (size_t k = 0; k < 7; ++k)
             CHECK_EQ(r.f->given_lights[k].size, sizes[k]);
     }
@@ -2782,4 +2785,69 @@ TEST_CASE("the draws rays see: a range of count 0 reaches its mesh's end") {
     }
     CHECK(handles.empty());
     classes_want(classes_want_shadows, false);
+}
+
+TEST_CASE("the draws rays see: a cut-out laid on a floor stops no rays") {
+    // A floor of side 10, solid; on it a cut-out 0.05 above, within 1% of the floor's side with no world_meter; one 2
+    // above; one 0.05 above but outside the floor's box; and one 0.05 above under another transform.
+    Scene scene("classes_layers");
+    classes_want(classes_want_rays, true);
+    const float floor_vertices[] = {0, 0, 0, 10, 0, 0, 10, 0, 10, 0, 0, 10};
+    const float laid_vertices[] = {2, 0.05f, 2, 6, 0.05f, 2, 6, 0.05f, 6, 2, 0.05f, 6};
+    const float raised_vertices[] = {2, 2, 2, 6, 2, 2, 6, 2, 6, 2, 2, 6};
+    const float beside_vertices[] = {12, 0.05f, 2, 16, 0.05f, 2, 16, 0.05f, 6, 12, 0.05f, 6};
+    const sl_mesh floor = make_mesh(square_desc(floor_vertices));
+    const sl_mesh laid = make_mesh(square_desc(laid_vertices));
+    const sl_mesh raised = make_mesh(square_desc(raised_vertices));
+    const sl_mesh beside = make_mesh(square_desc(beside_vertices));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    sl_material_desc cut{};
+    cut.blend = SL_BLEND_OPAQUE;
+    cut.cull = SL_CULL_NONE;
+    cut.alpha_cutoff = 0.5f;
+    const sl_material cutout = sl_material_create(&cut);
+    REQUIRE(cutout.id != 0);
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform here[1] = {r.place(xid(310), 0.0f)};
+    const sl_xform there[1] = {r.place(xid(311), 50.0f)};
+    const sl_mesh meshes[] = {floor, laid, raised, beside, laid};
+    for (uint32_t i = 0; i < 5; ++i) {
+        sl_draw_desc d = draw_of(meshes[i], i == 0 ? opaque : cutout, i == 4 ? there : here, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        r.draw_at(i, w, d);
+    }
+    r.submit();
+    REQUIRE(r.f->classes.size() >= size_t{5});
+    const uint8_t want_layer[] = {0, 1, 0, 0, 0};
+    for (uint32_t i = 0; i < 5; ++i) {
+        CHECK_EQ(r.f->classes[i].occludes, 1);
+        CHECK_EQ(r.f->classes[i].layer, want_layer[i]);
+    }
+
+    std::vector<sl_mat34> worlds(r.f->xform_count);
+    for (uint32_t k = 0; k < r.f->xform_count; ++k)
+        worlds[k] = r.f->xforms[k].world;
+    sl_resolved_frame resolved{};
+    resolved.xform_count = r.f->xform_count;
+    resolved.xforms = worlds.data();
+    sonar::Vector<sonar::render::RayDraw> placed;
+    sonar::Vector<uint32_t> handles;
+    REQUIRE(sonar::render::place_ray_draws(
+        resolved, *r.f, nullptr, nullptr,
+        [](uint32_t) { return sonar::render::RayMesh{sonar::render::RayKind::rigid, 6}; },
+        [&](const sl_draw_desc& d) {
+            return d.material.id == cutout.id ? sonar::render::RayCover::cutout : sonar::render::RayCover::opaque;
+        },
+        placed, handles));
+    REQUIRE_EQ(placed.size(), size_t{5});
+    // The floor and every cut-out that is no layer stop the added lights' rays; the layer is seen, and stops none.
+    const uint32_t want_mask[] = {SL_RAY_MASK_WORLD | SL_RAY_MASK_OCCLUDES, SL_RAY_MASK_CUTOUT,
+                                  SL_RAY_MASK_CUTOUT | SL_RAY_MASK_OCCLUDES, SL_RAY_MASK_CUTOUT | SL_RAY_MASK_OCCLUDES,
+                                  SL_RAY_MASK_CUTOUT | SL_RAY_MASK_OCCLUDES};
+    for (uint32_t i = 0; i < 5; ++i) {
+        CHECK_EQ(placed[i].draw, i);
+        CHECK_EQ(uint32_t{placed[i].mask}, want_mask[i]);
+    }
+    classes_want(classes_want_rays, false);
 }

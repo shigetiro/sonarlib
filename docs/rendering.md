@@ -1030,14 +1030,18 @@ light, diffuse and highlight, where the ray meets a draw: a hard shadow, so that
 side of a wall. The draws that stop these rays are those that cast, and the opaque parts of the world that write depth
 even where their material lights no channel: a prelit wall's baked colors hold the lamps its maker placed and none of
 the added lights, so it stops them as it would the light it was shaded for. A rule file's `-casts_shadows` keeps a draw
-from stopping them. A glow is an area light: a ray stops short of its light by the glow's size, half its largest side,
-and a merged light's by the sphere about its place that holds each of the glows it merges, so that a panel's glow is
-not shadowed by the floor or the lintel it sits in. Where it is more, a ray stops short by the light's source sphere,
-0.03 of its reach across, or by half a meter by `sl_render_desc.world_meter` (none where it is 0), so that a light
-inside what carries it, an actor's light at its center or a lamp in its glass, is not hidden by it. A light within that
-of a surface lights it unshadowed. A light of its owner alone (`SL_SCENE_LIGHT_OWNER_ONLY`) lights its owner from
-within and is not traced. At every other level the added lights are unshadowed, as before, and their shader modules are
-the same.
+from stopping them. Nor does a layer, a flat cut-out of the world laid on a flat solid part of it, a floor's painted
+marks or a wall's grime: under the same transform, along the same thin axis, within a tenth of a meter of it by
+`world_meter` (a hundredth of the surface's size where that is 0) and over it. Its pieces would shadow the surface they
+lie on by their own marks, and that surface stops what would pass them, so neither these rays nor the key light's stop
+at a layer. A glow is an area light: a ray stops short of its light by the glow's size, the sphere around it, half its
+box's diagonal, and a merged light's by the sphere about its place that holds each of the glows it merges, so that a
+panel's glow is not shadowed by the floor or the lintel it sits in. Where it is more, a ray stops short by the light's
+source sphere, 0.03 of its reach across, or by half a meter by `sl_render_desc.world_meter` (none where it is 0), so
+that a light inside what carries it, an actor's light at its center or a lamp in its glass, is not hidden by it. A light
+within that of a surface lights it unshadowed. A light of its owner alone (`SL_SCENE_LIGHT_OWNER_ONLY`) lights its owner
+from within and is not traced. At every other level the added lights are unshadowed, as before, and their shader modules
+are the same.
 
 A cut-out caster, a leaf, a fence or a grate whose holes the game cuts by its alpha test, casts by its holes under
 rays as under the maps. Such a draw goes into the scene as not opaque, and a ray that meets it finds the alpha the

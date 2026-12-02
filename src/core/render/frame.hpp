@@ -157,6 +157,9 @@ struct DrawClass {
     // character that writes depth, prelit or not, does where no rule file says it casts nothing; or it casts
     // (SL_DRAW_CASTS_SHADOWS). 0 for any other.
     uint8_t occludes;
+    // 1: a flat cut-out of the world laid on a flat solid part of it (classes.cpp), which rays pass: its marks would
+    // shadow the surface it lies on, which stops them itself. 0 for any other.
+    uint8_t layer;
 };
 
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.
@@ -198,8 +201,9 @@ struct FrameLight {
     float score = 0.0f; // the classes' sort's: how bright it is at its view's camera
     // The owner whose draws it lights alone, as its tag (sl_frame::draw_light_owners), 1 to max_light_owners; 0: all.
     uint32_t owner = 0;
-    // The radius of what gives it, in the world's units: a glow's half its largest side, an area light's, which a ray
-    // toward it stops short of (lights.hpp, PlacedLight::size); 0 for a kit's light of the scene or the console's.
+    // The radius of what gives it, in the world's units: a glow's the sphere around it, half its box's diagonal, an
+    // area light's, which a ray toward it stops short of (lights.hpp, PlacedLight::size); 0 for a kit's light of the
+    // scene or the console's.
     float size = 0.0f;
 };
 

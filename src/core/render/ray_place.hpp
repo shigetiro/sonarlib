@@ -27,7 +27,8 @@ inline bool ray_cutout(RayCover c) {
 // The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): its kind's bit, so a query names the
 // kinds it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD. An
 // opaque or cut-out draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too, and one that occludes
-// (DrawClass::occludes) or casts SL_RAY_MASK_OCCLUDES, unless it is an unseen cut-out (place_ray_draws).
+// (DrawClass::occludes) or casts SL_RAY_MASK_OCCLUDES, unless it is an unseen cut-out or a layer (DrawClass::layer,
+// place_ray_draws).
 uint8_t ray_mask(uint32_t cls, RayCover cover);
 
 // A traceable mesh's positions as builds read them: vertex_count of three floats, then with indices index_count of
@@ -147,9 +148,10 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
             continue;
         // An opaque caster's shadow is traced (SL_SHADOWS_RAYS), and a cut-out's where its alpha passes; a blended
         // one's would be its whole triangles'.
-        // The added lights' rays stop at it where it occludes, as they do at every caster.
+        // The added lights' rays stop at it where it occludes, as they do at every caster. A layer laid on a surface
+        // (DrawClass::layer) does neither: the surface under it stops them.
         if ((covered == RayCover::opaque || covered == RayCover::cutout || covered == RayCover::cutout_whole) &&
-            d < current.classes.size()) {
+            d < current.classes.size() && !current.classes[d].layer) {
             const DrawClass& c = current.classes[d];
             if (c.flags & SL_DRAW_CASTS_SHADOWS)
                 mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);

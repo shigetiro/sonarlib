@@ -80,17 +80,22 @@ struct MeshShape {
     // lie, so a floor with a step or a rim has the level of its floor and not its box's middle; else the box's center
     // along that axis.
     float level;
+    // Its box's half sides, in the mesh's units, the sphere around it of their length; and a particle set's largest
+    // quad's half diagonal, in the view's units, which no transform scales, else 0.
+    float half[3];
+    float quad_half_diagonal;
 };
 
 // A piece of a range that gives light, a group of its triangles near each other (classes.cpp, find_glow_pieces): its
-// box's center and largest side, in the mesh's units, the mean of its corners' color 0 as MeshShape's, and its
-// triangles' area, in the mesh's units squared.
+// box's center, largest side and half diagonal, in the mesh's units, the mean of its corners' color 0 as MeshShape's,
+// and its triangles' area, in the mesh's units squared.
 struct GlowPiece {
     float center[3];
     float largest;
     float color[4];
     uint8_t colored;
     float area;
+    float half_diagonal;
 };
 
 // A piece of a reflective range's flat part, its triangles across its thin axis (MeshShape::axis) near each other

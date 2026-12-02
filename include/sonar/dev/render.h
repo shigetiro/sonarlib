@@ -341,11 +341,11 @@ typedef enum sl_shadows {
    own, so a shadow is sharp at its caster and softens away from it, at any distance; the same receivers, the same
    darkening, the same blob shadows hidden. With the added lights on (sl_render_set_lighting's SL_LIGHTING_ADDED) a
    receiver traces one ray toward each added light that lights it there, with a key light in the view or none, against
-   the draws that occlude (SL_RAY_MASK_OCCLUDES), stopping short of the light by its size, a glow's half its largest
-   side and a merged light's the sphere that holds its glows, by its source sphere or by half a meter by
-   sl_render_desc.world_meter (none where it is 0), the largest, and takes none of that light where it meets one: a
-   hard shadow, the light's highlight included. A light of its owner alone (SL_SCENE_LIGHT_OWNER_ONLY) is not traced.
-   It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM, logged, and a scene of rays:
+   the draws that occlude (SL_RAY_MASK_OCCLUDES), stopping short of the light by its size, a glow's the sphere around
+   it, half its box's diagonal, and a merged light's the sphere that holds its glows, by its source sphere or by half a
+   meter by sl_render_desc.world_meter (none where it is 0), the largest, and takes none of that light where it meets
+   one: a hard shadow, the light's highlight included. A light of its owner alone (SL_SCENE_LIGHT_OWNER_ONLY) is not
+   traced. It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM, logged, and a scene of rays:
    SL_RENDER_RAY_SCENE's, or else one made for it at the next frame submitted, of every live mesh as
    SL_RENDER_RAY_SCENE's would hold it, and traced from that frame's present on, as from a start's first present; given
    up at the first present after the level is changed again. Main thread. */
@@ -535,7 +535,9 @@ SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
    class casts shadows (SL_DRAW_CASTS_SHADOWS) has it besides its kind's, and SL_SHADOWS_RAYS traces toward the key
    light against it. Nor is OCCLUDES: a draw that casts has it too, and so does an opaque draw of the world that writes
    depth where its material lights no channel, a prelit one, whose maker shaded none of the added lights; unless a rule
-   file's -casts_shadows removes it. SL_SHADOWS_RAYS traces toward the added lights against it. */
+   file's -casts_shadows removes it. A layer has neither: a flat cut-out of the world laid on a flat solid part of it
+   under the same transform, a floor's painted marks, whose marks would shadow the surface under it, which stops the
+   rays itself. SL_SHADOWS_RAYS traces toward the added lights against it. */
 #define SL_RAY_MASK_WORLD 0x1u
 #define SL_RAY_MASK_CHARACTER 0x2u
 #define SL_RAY_MASK_WATER 0x4u

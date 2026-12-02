@@ -44,14 +44,16 @@ change is listed with what callers have to do.
   ([Threads and memory](docs/threads-and-memory.md#the-sdks-os-calls)).
 
 - Added lights shadowed by rays: at `sonar.video.shadows` `rays` with `sonar.video.added_lights` on, each receiver
-  traces one ray toward each added light that lights it and takes none of that light, diffuse and highlight, where
-  the ray meets a draw, so a fire's or a lamp's light stays on its side of a wall. A glow is an area light: the ray
-  stops short of its light by half the glow's largest side, a merged light's by the sphere that holds the glows it
-  merges, so a panel's glow is not shadowed by the floor or the lintel it sits in; by the light's source sphere or
-  half a meter by `world_meter` where that is more; a light of its owner alone is not traced.
-  `sonar/dev/render.h` gains `SL_RAY_MASK_OCCLUDES` (0x80), appended: the draws these rays stop at, every caster and
-  the prelit opaque world that writes depth, whose makers shaded no added light; a rule file's `-casts_shadows`
-  removes it. No new setting; the receivers' programs at every other level are unchanged.
+  traces one ray toward each added light that lights it and takes none of that light, diffuse and highlight, where the
+  ray meets a draw, so a fire's or a lamp's light stays on its side of a wall. A glow is an area light: the ray stops
+  short of its light by the sphere around the glow, half its box's diagonal, a merged light's by the sphere that holds
+  the glows it merges, so a panel's glow is not shadowed by the floor or the lintel it sits in; by the light's source
+  sphere or half a meter by `world_meter` where that is more; a light of its owner alone is not traced. A layer, a flat
+  cut-out of the world laid on a flat solid part of it under the same transform (a floor's painted marks), stops none of
+  these rays nor the key light's: its marks would shadow the floor under it, which stops them itself.
+  `sonar/dev/render.h` gains `SL_RAY_MASK_OCCLUDES` (0x80), appended: the draws these rays stop at, every caster and the
+  prelit opaque world that writes depth, whose makers shaded no added light; a rule file's `-casts_shadows` removes it.
+  No new setting; the receivers' programs at every other level are unchanged.
 
 - Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
   cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes

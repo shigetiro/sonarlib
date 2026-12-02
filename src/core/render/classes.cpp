@@ -1696,7 +1696,8 @@ void Classes::classify(Frame& f, Resources& r) {
             (void)f.shadow_casters.push_back(
                 FrameCaster{{0.5f * (box.low[0] + box.high[0]), 0.5f * (box.low[1] + box.high[1]),
                              0.5f * (box.low[2] + box.high[2])},
-                            0.5f * std::sqrt(side2)});
+                            0.5f * std::sqrt(side2),
+                            box.owner});
         }
     }
     if (blobs_hidden)

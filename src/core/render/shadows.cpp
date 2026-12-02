@@ -359,11 +359,13 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
 }
 
 FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const FrameCaster* casters, uint32_t count,
-                       double previous) {
-    FirstSplit out;
+                       const FirstSplit& previous) {
     float near_f = 0.0f, far_f = 0.0f;
-    if (!casters || count == 0 || !depth_range(projection, &near_f, &far_f))
-        return out;
+    if (!depth_range(projection, &near_f, &far_f))
+        return {};
+    const bool before = previous.split > 0.0 && std::isfinite(previous.split);
+    if (!casters || count == 0)
+        return before ? previous : FirstSplit{};
     const Affine eye_from_world = affine(view);
     const double scale = eye_scale(eye_from_world);
     const auto& p = projection.m;
@@ -371,6 +373,12 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
     const double reach_x = std::sqrt(p[0][0] * p[0][0] + p[0][1] * p[0][1] + p[0][2] * p[0][2]);
     const double reach_y = std::sqrt(p[1][0] * p[1][0] + p[1][1] * p[1][1] + p[1][2] * p[1][2]);
     const double reach_w = std::sqrt(p[3][0] * p[3][0] + p[3][1] * p[3][1] + p[3][2] * p[3][2]);
+    struct Pick {
+        double far_side = INFINITY; // the w of its sphere's far side; INFINITY: none
+        double radius = 0.0;
+        uint64_t owner = 0;
+    };
+    Pick held, best;
     double nearest = INFINITY;
     bool centered = false; // the nearest's center is in the view
     for (uint32_t i = 0; i < count; ++i) {
@@ -384,22 +392,30 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
         if (!(r > 0.0) || !std::isfinite(w) || !std::isfinite(r) || w + r * reach_w <= near_f ||
             std::fabs(clip[0]) - r * reach_x > w + r * reach_w || std::fabs(clip[1]) - r * reach_y > w + r * reach_w)
             continue;
+        const bool center = w > near_f && std::fabs(clip[0]) <= w && std::fabs(clip[1]) <= w;
+        if (before && center && c.owner != 0 && c.owner == previous.owner)
+            held = Pick{w + r * reach_w, c.radius, c.owner};
         // One whose center is in the view before one whose sphere alone reaches into it, as one the camera stands in
         // or passes: fitted to that, the first cascade would hold the space around the camera and little else.
-        const bool center = w > near_f && std::fabs(clip[0]) <= w && std::fabs(clip[1]) <= w;
         if (center != centered ? center : w < nearest) {
             nearest = w;
             centered = center;
-            out.radius = c.radius;
-            out.split = w + r * reach_w;
+            best = Pick{w + r * reach_w, c.radius, c.owner};
         }
     }
     if (!std::isfinite(nearest))
-        return {};
-    // Twice the far side, up to a quarter power of 2; previous while within two quarters.
-    const double wanted = std::exp2(std::ceil(4.0 * std::log2(2.0 * out.split)) / 4.0);
-    out.split = previous > 0.0 && std::fabs(std::log2(wanted / previous)) < 0.625 ? previous : wanted;
-    return out;
+        return before ? previous : FirstSplit{};
+    // Twice the far side, up to a quarter power of 2; previous's split and radius while within two quarters.
+    const auto wanted = [](const Pick& pick) {
+        return std::exp2(std::ceil(4.0 * std::log2(2.0 * pick.far_side)) / 4.0);
+    };
+    const auto within = [&](double split) { return before && std::fabs(std::log2(split / previous.split)) < 0.625; };
+    if (std::isfinite(held.far_side) && within(wanted(held)))
+        return previous;
+    const double split = wanted(best);
+    if (within(split))
+        return FirstSplit{previous.split, previous.radius, best.owner};
+    return FirstSplit{split, best.radius, best.owner};
 }
 
 bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]) {

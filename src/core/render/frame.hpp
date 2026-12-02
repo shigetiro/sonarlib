@@ -185,6 +185,7 @@ constexpr uint32_t max_shadow_casters = 256;
 struct FrameCaster {
     float center[3];
     float radius;
+    uint64_t owner; // its draws' owner (owner_prefix of their transform's id), the same while it lives; 0: none
 };
 
 } // namespace sonar::render

@@ -467,52 +467,83 @@ TEST_CASE("the first cascade") {
 
     // The nearest caster in the view: twice its sphere's far side, 29, up to a quarter power of 2, 64. One behind
     // the camera, one nearer but outside the view's side, and one farther are not it.
-    const FrameCaster casters[4] = {{{0.0f, 0.0f, 50.0f}, 9.0f},
-                                    {{500.0f, 0.0f, -10.0f}, 9.0f},
-                                    {{0.0f, 3.0f, -100.0f}, 20.0f},
-                                    {{0.0f, 0.0f, -20.0f}, 9.0f}};
-    FirstSplit first = sonar::render::first_split(view, p, casters, 4, 0.0);
+    const FrameCaster casters[4] = {{{0.0f, 0.0f, 50.0f}, 9.0f, 1},
+                                    {{500.0f, 0.0f, -10.0f}, 9.0f, 2},
+                                    {{0.0f, 3.0f, -100.0f}, 20.0f, 3},
+                                    {{0.0f, 0.0f, -20.0f}, 9.0f, 4}};
+    const auto fit = [&](const FrameCaster* given, uint32_t count, const FirstSplit& previous) {
+        return sonar::render::first_split(view, p, given, count, previous);
+    };
+    FirstSplit first = fit(casters, 4, {});
     CHECK_NEAR(first.split, 64.0, 1e-9);
     CHECK_EQ(first.radius, 9.0);
-    // The split before stays while within two quarter powers of 2 of it.
-    first = sonar::render::first_split(view, p, casters, 4, 64.0 * std::exp2(0.5));
+    CHECK_EQ(first.owner, uint64_t{4});
+    // The split before stays while within two quarter powers of 2 of it, and its radius with it, whichever caster it
+    // was fitted to; then the caster is the nearest's.
+    first = fit(casters, 4, {64.0 * std::exp2(0.5), 5.0, 4});
     CHECK_NEAR(first.split, 64.0 * std::exp2(0.5), 1e-9);
-    first = sonar::render::first_split(view, p, casters, 4, 64.0 / std::exp2(0.5));
+    CHECK_EQ(first.radius, 5.0);
+    first = fit(casters, 4, {64.0 / std::exp2(0.5), 5.0, 2});
     CHECK_NEAR(first.split, 64.0 / std::exp2(0.5), 1e-9);
-    first = sonar::render::first_split(view, p, casters, 4, 64.0 * std::exp2(0.75));
+    CHECK_EQ(first.radius, 5.0);
+    CHECK_EQ(first.owner, uint64_t{4});
+    first = fit(casters, 4, {64.0 * std::exp2(0.75), 5.0, 4});
     CHECK_NEAR(first.split, 64.0, 1e-9);
-    // None in the view, none at all, and a view that is not a perspective one give none.
-    first = sonar::render::first_split(view, p, casters, 2, 64.0);
+    CHECK_EQ(first.radius, 9.0);
+    // The caster fitted to before, while its center is in the view and its own split within two quarters of the one
+    // before, though another is nearer: twice its far side of 120, up to 256. Past that, the nearest again.
+    first = fit(casters, 4, {256.0, 20.0, 3});
+    CHECK_EQ(first.split, 256.0);
+    CHECK_EQ(first.radius, 20.0);
+    CHECK_EQ(first.owner, uint64_t{3});
+    first = fit(casters, 4, {256.0 * std::exp2(0.75), 20.0, 3});
+    CHECK_NEAR(first.split, 64.0, 1e-9);
+    CHECK_EQ(first.radius, 9.0);
+    CHECK_EQ(first.owner, uint64_t{4});
+    // A caster without an owner is not held.
+    FrameCaster unowned[4] = {casters[0], casters[1], casters[2], casters[3]};
+    unowned[2].owner = 0;
+    first = fit(unowned, 4, {256.0, 20.0, 0});
+    CHECK_NEAR(first.split, 64.0, 1e-9);
+    CHECK_EQ(first.owner, uint64_t{4});
+    // None in the view, and none at all, keep the fit before; without one, none. A view that is not a perspective
+    // one gives none.
+    first = fit(casters, 2, {64.0, 9.0, 4});
+    CHECK_EQ(first.split, 64.0);
+    CHECK_EQ(first.radius, 9.0);
+    CHECK_EQ(first.owner, uint64_t{4});
+    first = fit(casters, 2, {});
     CHECK_EQ(first.split, 0.0);
     CHECK_EQ(first.radius, 0.0);
-    CHECK_EQ(sonar::render::first_split(view, p, nullptr, 0, 64.0).split, 0.0);
+    CHECK_EQ(fit(nullptr, 0, {64.0, 9.0, 4}).split, 64.0);
+    CHECK_EQ(fit(nullptr, 0, {}).split, 0.0);
     sl_mat44 ortho{};
     ortho.m[0][0] = ortho.m[1][1] = ortho.m[2][2] = ortho.m[3][3] = 1.0f;
-    CHECK_EQ(sonar::render::first_split(view, ortho, casters, 4, 0.0).split, 0.0);
+    CHECK_EQ(sonar::render::first_split(view, ortho, casters, 4, {64.0, 9.0, 4}).split, 0.0);
     // One the camera stands in and one beside it, whose spheres alone reach into the view, come after one whose
     // center is in it, however much nearer; without such, the nearest of them, the one around the camera: twice its
     // far side of 14, rounded up to 32.
     const FrameCaster around[3] = {
-        {{0.0f, 0.0f, -0.5f}, 13.5f}, {{12.0f, 0.0f, -8.0f}, 9.0f}, {{0.0f, 0.0f, -20.0f}, 9.0f}};
-    first = sonar::render::first_split(view, p, around, 3, 0.0);
+        {{0.0f, 0.0f, -0.5f}, 13.5f, 0}, {{12.0f, 0.0f, -8.0f}, 9.0f, 0}, {{0.0f, 0.0f, -20.0f}, 9.0f, 0}};
+    first = fit(around, 3, {});
     CHECK_NEAR(first.split, 64.0, 1e-9);
     CHECK_EQ(first.radius, 9.0);
-    first = sonar::render::first_split(view, p, around, 2, 0.0);
+    first = fit(around, 2, {});
     CHECK_NEAR(first.split, 32.0, 1e-9);
     CHECK_EQ(first.radius, 13.5);
 
     // Given to the fit: the first split, the others one ratio apart to the far; each slice still begins a tenth of
     // the one before it early.
     const double toward[3] = {0.0, std::sqrt(0.5), std::sqrt(0.5)};
-    CascadeFit fit;
-    REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, 64.0, fit));
-    CHECK_NEAR(fit.splits[0], near, 1e-3);
-    CHECK_NEAR(fit.splits[4], far, 0.5);
+    CascadeFit given;
+    REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, true, 64.0, given));
+    CHECK_NEAR(given.splits[0], near, 1e-3);
+    CHECK_NEAR(given.splits[4], far, 0.5);
     for (uint32_t i = 1; i < 4; ++i)
-        CHECK_NEAR(fit.splits[i], 64.0 * std::pow(fit.splits[4] / 64.0, (i - 1) / 3.0), 1e-6);
+        CHECK_NEAR(given.splits[i], 64.0 * std::pow(given.splits[4] / 64.0, (i - 1) / 3.0), 1e-6);
     for (uint32_t i = 1; i < 4; ++i)
-        CHECK_NEAR(fit.begins[i], fit.splits[i] - 0.1 * (fit.splits[i] - fit.splits[i - 1]), 1e-9);
-    CHECK(fit.cascades[0].radius < 64.0);
+        CHECK_NEAR(given.begins[i], given.splits[i] - 0.1 * (given.splits[i] - given.splits[i - 1]), 1e-9);
+    CHECK(given.cascades[0].radius < 64.0);
     // A first split within twice the near distance, or past the mean split's first, leaves the mean split.
     for (double ignored : {1.5, 300.0}) {
         CascadeFit mean;

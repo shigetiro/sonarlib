@@ -2161,6 +2161,9 @@ TEST_CASE("the game's shadow map and the casting characters") {
     const sonar::render::FrameCaster& eleven = f->shadow_casters[1];
     CHECK_EQ(eleven.center[0], 5.5f);
     CHECK(std::fabs(eleven.radius - 0.5f * std::sqrt(3.0f)) < 1e-6f);
+    CHECK(ten.owner != 0);
+    CHECK(eleven.owner != 0);
+    CHECK(ten.owner != eleven.owner);
 
     // Off, with classes still wanted for the page: the shadow map draws as the game drew it, and nothing is cast.
     classes_want(classes_want_page, true);

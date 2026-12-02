@@ -865,10 +865,16 @@ the ground they stand on.
 
 The first cascade fits the casting character nearest the camera whose center is in view, so that a character the camera
 stands in or passes beside does not shrink it around the camera (only where none is centered, the nearest whose bounds
-reach into view): it ends at twice that character's far side, rounded up to a quarter power of 2 so that it does not
-change at each step, and the others grow from it to the far by one ratio. A shadow's edge is as soft in the world, a
-thirtieth of that character's size under a key light and close to half of it under the sky, however far the camera
-stands, and at least 1.5 texels of its cascade.
+reach into view): it ends at twice that character's far side, rounded up to a quarter power of 2, and the others grow
+from it to the far by one ratio. A shadow's edge is as soft in the world, a thirtieth of that character's size under a
+key light and close to half of it under the sky, however far the camera stands, and at least 1.5 texels of its
+cascade; a point is offset along its normal, and a ray starts off it, by a share of that size too.
+
+That fit holds while a walk goes on, so the shadows do not change their texels or their softness every few steps. The
+character, known by its owner, stays the one fitted to while its center stays in view, even when another comes nearer.
+The split, and with it the size the softness and the offsets follow, changes only when the one wanted is more than two
+quarter powers of 2 from it; another character fitted to within that keeps them. Where no character is in view, the
+last fit stays.
 
 A game that draws its own shadow, a projected one from a shadow map it renders and copies, marks that view
 `SL_VIEW_SHADOW_MAP` at its seam. While shadows are on, core hides that view's draws, so the copy holds its clear and

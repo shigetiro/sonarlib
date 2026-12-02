@@ -2273,7 +2273,7 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
     // The first cascade fitted to the caster would end past the mean split's first, so the mean split holds; the
     // filter's radius is a share of the caster's, and a point moves along its normal by as much.
     const render::FrameCaster sphere = caster_sphere(c);
-    const render::FirstSplit first = render::first_split(vd.camera.view, vd.camera.projection, &sphere, 1, 0.0);
+    const render::FirstSplit first = render::first_split(vd.camera.view, vd.camera.projection, &sphere, 1, {});
     if (!rays)
         CHECK(first.split >= fit.splits[1]);
     const double penumbra = first.radius * render::key_penumbra;

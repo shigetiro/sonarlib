@@ -3595,7 +3595,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t chosen = UINT32_MAX;    // its key, as a light's id - 1; UINT32_MAX: none
         bool sky = false;                // no key, but a far light too level to be one: the sky stands in
         ShadowShade shade;               // the frame's shares, and the present's filter radius
-        double first = 0.0;              // the last present's first split (first_split); 0: none
+        FirstSplit first;                // the last present's first cascade's fit (first_split)
         uint32_t fitted = UINT32_MAX;    // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
         ShadowUniforms uniforms; // the fitted view's receivers'
@@ -5419,7 +5419,7 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.serial = 0;
     shadow_.chosen = UINT32_MAX;
     shadow_.sky = false;
-    shadow_.first = 0.0;
+    shadow_.first = {};
     shadow_.fitted = UINT32_MAX;
     shadow_.marks.clear();
     empty_receiver_uniforms(shadow_.empty);
@@ -5846,10 +5846,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         projection = view.camera.projection;
         if (view_area(view, map).at.stretched)
             apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-        // The first cascade fitted to the nearest casting character, its filter a share of its size.
+        // The first cascade fitted to a casting character, its filter a share of its size, both held as it moves.
         const FirstSplit first = first_split(view.camera.view, projection, current.shadow_casters.data(),
                                              static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first);
-        shadow_.first = first.split;
+        shadow_.first = first;
         shadow_.shade.penumbra = first.radius * (sky ? sky_penumbra : key_penumbra);
         fitted = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {

@@ -16,6 +16,15 @@
    overlay) and writes the scene, and then with a display presents the display's window and writes what it showed,
    the scene's window picture; no later frame can be submitted meanwhile.
 
+   Settings changed during a run, by a device script's set steps (input_script.h) or any sl_settings_set_*, reach the
+   main target and the display when the display's next frame begins, which with a display is at the next capture, as
+   a player's window's next refresh takes them: the frames the game submitted before it were drawn under the old
+   values. So a test that compares a frame after a change made live with the frame of a run started with the value
+   (--set) captures one frame after the change, which takes it, and compares the frames after that one. A run is
+   started with a value as a window launched with it is only when it overrides the setting before sl_render_init
+   (sl_settings_override), where a window's settings file is loaded: the GPU sink decides as it starts whether it
+   keeps a scene of rays, by sonar.video.shadows (rays), before any bind registers the video settings.
+
    Files, under the output directory:
    - frames.tsv: one line a frame, tab-separated: its number, from 1, then each key as `<name>=<hex>`;
    - <scene>.ppm: the scene's shown rectangle as binary PPM (P6), RGB, 8 bits a channel, from the top row down, with

@@ -34,6 +34,7 @@
 #include <new>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -3489,6 +3490,163 @@ TEST_CASE("a hidden frame does nothing after one that showed the HUD and a toast
     CHECK_EQ(sonar::ui_update_count(), updates);
     CHECK_EQ(renderer.last_commands, 0u);
     library.frame_window = sl_window{0};
+}
+
+// ---- Each sonar.ui setting changed live ----
+
+namespace {
+
+// A stream as text: its numbers exactly, its textures by the order they first show in the frame, so two libraries'
+// frames compare.
+void stream_text(const sonar::ui::UiStream& s, std::map<uint64_t, size_t>& textures, std::ostringstream& o) {
+    for (uint32_t i = 0; i < s.vertex_count; ++i) {
+        const sonar::ui::UiVertex& v = s.vertices[i];
+        o << "v " << v.x << ' ' << v.y << ' ' << v.u << ' ' << v.v << ' ' << v.color << '\n';
+    }
+    for (uint32_t i = 0; i < s.index_count; ++i)
+        o << s.indices[i] << (i + 1 < s.index_count ? ' ' : '\n');
+    for (uint32_t i = 0; i < s.command_count; ++i) {
+        const sonar::ui::UiCommand& c = s.commands[i];
+        const size_t texture = c.texture ? textures.emplace(c.texture, textures.size() + 1).first->second : 0;
+        o << "c " << c.clip[0] << ' ' << c.clip[1] << ' ' << c.clip[2] << ' ' << c.clip[3] << ' ' << texture << ' '
+          << c.first_index << ' ' << c.index_count << ' ' << c.vertex_offset << ' ' << c.vertex_count << ' '
+          << unsigned(c.op) << ' ' << unsigned(c.mask_op) << ' ' << unsigned(c.blend) << ' ' << c.masked << ' '
+          << c.transform << ' ' << c.gradient << ' ' << c.source << ' ' << c.destination << ' ' << c.first_filter << ' '
+          << c.filter_count << '\n';
+    }
+    for (uint32_t i = 0; i < s.transform_count; ++i) {
+        o << 't';
+        for (const float m : s.transforms[i].m)
+            o << ' ' << m;
+        o << '\n';
+    }
+    for (uint32_t i = 0; i < s.filter_count; ++i) {
+        const sonar::ui::UiFilter& f = s.filters[i];
+        o << "f " << unsigned(f.kind) << ' ' << f.value << ' ' << f.sigma << ' ' << f.offset[0] << ' ' << f.offset[1];
+        for (const float c : f.color)
+            o << ' ' << c;
+        for (const float m : f.matrix)
+            o << ' ' << m;
+        o << '\n';
+    }
+    for (uint32_t i = 0; i < s.gradient_count; ++i) {
+        const sonar::ui::UiGradient& g = s.gradients[i];
+        o << "g " << unsigned(g.kind) << ' ' << g.p[0] << ' ' << g.p[1] << ' ' << g.v[0] << ' ' << g.v[1];
+        for (uint32_t j = 0; j < g.stop_count && j < sonar::ui::max_gradient_stops; ++j)
+            o << ' ' << g.positions[j] << ' ' << g.colors[j][0] << ' ' << g.colors[j][1] << ' ' << g.colors[j][2] << ' '
+              << g.colors[j][3];
+        o << '\n';
+    }
+}
+
+// The overlay's last frame as text: its bakes and its stream, and where it is drawn.
+std::string frame_text() {
+    const sonar::ui::UiDrawData& d = sonar::ui_draw_data();
+    std::map<uint64_t, size_t> textures;
+    std::ostringstream o;
+    o << std::hexfloat;
+    for (uint32_t i = 0; i < d.bake_count; ++i) {
+        const sonar::ui::UiBake& b = d.bakes[i];
+        o << "bake " << textures.emplace(b.texture, textures.size() + 1).first->second << ' ' << b.width << ' '
+          << b.height << ' ' << b.origin[0] << ' ' << b.origin[1] << ' ' << b.scale << '\n';
+        stream_text(b.stream, textures, o);
+    }
+    o << "frame " << d.reads_base << ' ' << d.display_pos[0] << ' ' << d.display_pos[1] << ' ' << d.display_size[0]
+      << ' ' << d.display_size[1] << ' ' << d.framebuffer_scale[0] << ' ' << d.framebuffer_scale[1] << '\n';
+    stream_text(d, textures, o);
+    return o.str();
+}
+
+// When a run's setting has its other value: never; from the start, set before the sheet first opens, as a --set
+// is; live, once the sheet has settled; from the start and set back live; live and set back live.
+enum class Change { never, start, live, start_back, live_back };
+
+// A value of the setting other than its default: a switch's other side, the next choice, or the far end of a range.
+void set_other(sl_setting setting) {
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(setting, &info), SL_OK);
+    switch (info.type) {
+    case SL_SETTING_BOOL: REQUIRE_EQ(sl_settings_set_bool(setting, info.target_int ? 0 : 1), SL_OK); break;
+    case SL_SETTING_CHOICE:
+        REQUIRE_EQ(sl_settings_set_choice(setting, uint32_t((info.target_int + 1) % info.choice_count)), SL_OK);
+        break;
+    case SL_SETTING_INT:
+        REQUIRE_EQ(sl_settings_set_int(setting, info.target_int == info.max_int ? info.min_int : info.max_int), SL_OK);
+        break;
+    default: std::fprintf(stderr, "a setting of a type this test does not change: %s\n", info.key); REQUIRE(false);
+    }
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME); // as the next presented frame does
+}
+
+// A player's overlay with the setting changed as `change` says: the sheet opened and closed, the changes made while
+// it is closed, as a script or the game makes them (one made in the sheet is the sheet's to undo), each frame
+// settled; then the sheet opened again, a switch on its first page turned on, with its notice, and the sheet closed
+// over the game, the HUD's window's records shown. The two last frames' text.
+std::vector<std::string> overlay_frames(const char* key, Change change) {
+    StubStats stats;
+    RecordingRenderer renderer;
+    Library library;
+    library.frame_window = sl_window{1};
+    REQUIRE(sonar::ui_set_stats_source(&stats));
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    const sl_setting bloom = add_bool("sonar.video.bloom", "Bloom");
+    const sl_setting setting = sl_settings_find(key);
+    REQUIRE(setting.id != 0);
+    if (change == Change::start || change == Change::start_back)
+        set_other(setting);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.settle();
+    if (change == Change::live || change == Change::live_back)
+        set_other(setting);
+    library.settle();
+    if (change == Change::start_back || change == Change::live_back) {
+        REQUIRE_EQ(sl_settings_reset(setting), SL_OK);
+        sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+    }
+    library.settle();
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    std::vector<std::string> frames;
+    library.click("sw-" + Library::row(bloom));
+    frames.push_back(frame_text());
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(1, 0.1f);
+    frames.push_back(frame_text());
+    REQUIRE_EQ(sl_settings_reset(setting), SL_OK);
+    sonar::settings_apply(SL_SETTING_APPLY_FRAME);
+    return frames;
+}
+
+} // namespace
+
+TEST_CASE("each sonar.ui setting changed live draws the frames a start with it draws, and set back, a start without") {
+    std::vector<std::string> keys;
+    {
+        Library library;
+        for (uint32_t i = 0; i < sl_settings_count(); ++i) {
+            sl_setting_info info{};
+            REQUIRE_EQ(sl_settings_get_info(sl_settings_at(i), &info), SL_OK);
+            if (std::strncmp(info.key, "sonar.ui.", 9) == 0)
+                keys.emplace_back(info.key);
+        }
+    }
+    CHECK(keys.size() >= 3); // the effects, the HUD, the notices
+    for (const std::string& key : keys) {
+        const std::vector<std::string> never = overlay_frames(key.c_str(), Change::never);
+        const std::vector<std::string> start = overlay_frames(key.c_str(), Change::start);
+        const bool changes = start != never, live = overlay_frames(key.c_str(), Change::live) == start,
+                   start_back = overlay_frames(key.c_str(), Change::start_back) == never,
+                   live_back = overlay_frames(key.c_str(), Change::live_back) == never;
+        if (!changes || !live || !start_back || !live_back)
+            std::fprintf(stderr, "%s: changes the frames %d, live %d, start set back %d, live set back %d\n",
+                         key.c_str(), changes, live, start_back, live_back);
+        CHECK(changes);
+        CHECK(live);
+        CHECK(start_back);
+        CHECK(live_back);
+    }
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

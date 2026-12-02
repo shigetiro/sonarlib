@@ -32,6 +32,8 @@ constexpr uint32_t max_run = 3 * 65536;
 
 // The views' ids (screen.h): the owner, "njscreen", and the kinds a frame gives ids.
 constexpr uint64_t view_owner = 0x6e6a73637265656eull;
+// The unordered runs' ids (run_id): the owner, "njunordr", with the frame's count.
+constexpr uint64_t unordered_owner = 0x6e6a756e6f726472ull;
 constexpr uint32_t max_view_kinds = 16;
 
 bool same_view(const sl_view_desc& a, const sl_view_desc& b) {
@@ -56,7 +58,7 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 &&
+           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 && s.unordered <= 1 &&
            sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR;
 }
 
@@ -537,6 +539,7 @@ struct sl_ninja_screen {
         Place place = Place::game_2d;
         sl_anchor anchor = SL_ANCHOR_CENTER; // the draws'
         bool text = false;
+        bool unordered = false; // of an id of its frame alone (run_id)
         sonar::Vector<sl_ninja_screen_vertex> vertices;
     } run;
 
@@ -550,6 +553,8 @@ struct sl_ninja_screen {
 
     // The frame's runs of each signature so far (run_id); reset each frame.
     sonar::HashMap<uint64_t, uint32_t> run_counts;
+    uint64_t frames = 0;         // frames ended (end_frame), which unordered runs' ids are made from
+    uint32_t unordered_runs = 0; // the frame's unordered runs so far; reset each frame
 
     // The game's 3D's vertices, as recorded last (record_world), and its tev's.
     sonar::Vector<sl_ninja_screen_vertex> world;
@@ -591,6 +596,8 @@ struct sl_ninja_screen {
     void end_frame() {
         view_kind_count = 0;
         run_counts.clear();
+        ++frames;
+        unordered_runs = 0;
     }
 
     // The game's 3D (sl_ninja_screen_draw_world), its arguments checked and drawing something: the open run closed,
@@ -733,10 +740,14 @@ struct sl_ninja_screen {
 
     // The open run's frame mesh id (screen.h): its signature, of its view's id, its material, its texture, its kind and
     // its vertices' count and texture coordinates, with its order among the frame's runs of that signature. 0 when its
-    // view has none or the order cannot be kept.
+    // view has none or the order cannot be kept. A run of unordered draws (screen.h) takes an id of its frame alone,
+    // made from the frames ended and its order among the frame's unordered runs, which no run of the last frame had,
+    // inside an owner or not.
     uint64_t run_id(const sl_material& material) {
         if (view_id == 0)
             return 0;
+        if (run.unordered)
+            return sl_id_make(unordered_owner + frames, unordered_runs++);
         // FNV-1a over 32-bit words: the coordinates' bits, the rest's halves.
         uint64_t h = 0xcbf29ce484222325ull;
         const auto mix = [&h](uint64_t word) {
@@ -864,6 +875,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     const Placed where = placed(s, place);
     const sl_view_desc view = view_of(s, where);
     const bool text = s.text != 0;
+    const bool unordered = s.unordered != 0;
     sl_texture_binding binding{};
     if (textured) {
         binding.texture = s.texture;
@@ -874,9 +886,10 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     sl_result result = SL_OK;
     sl_ninja_screen::Run& run = screen->run;
     const uint32_t n = expanded(p, count);
-    if (run.open && (run.frame != frame || run.lines != lines || !(run.key == key) ||
-                     !same_binding(run.binding, binding) || !same_view(run.view, view) || run.place != place ||
-                     run.anchor != where.draws || run.text != text || run.vertices.size() + n > max_run))
+    if (run.open &&
+        (run.frame != frame || run.lines != lines || !(run.key == key) || !same_binding(run.binding, binding) ||
+         !same_view(run.view, view) || run.place != place || run.anchor != where.draws || run.text != text ||
+         run.unordered != unordered || run.vertices.size() + n > max_run))
         result = screen->close_run();
     if (!run.open) {
         if (!run.vertices.reserve(n))
@@ -890,6 +903,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         run.place = place;
         run.anchor = where.draws;
         run.text = text;
+        run.unordered = unordered;
     }
     const size_t at = run.vertices.size();
     if (!run.vertices.resize(at + n)) {

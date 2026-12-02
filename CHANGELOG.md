@@ -53,6 +53,12 @@ change is listed with what callers have to do.
   draws mark their runs with it and give each an id made from its view, material, texture, kind, vertex count and
   texture coordinates ([time-and-frames.md](docs/time-and-frames.md#2d)).
 
+- `unordered`, appended to `sl_ninja_screen_state` (`sonar/kit/ninja/screen.h`): a seam's mark for draws of a list the
+  game rebuilds each tick in an order of its own, such as its particles' sprites. Their run takes a frame mesh id of
+  its frame alone, pairs with no run of the last frame and shows as recorded, where with smooth motion on its sprites
+  were blended with the last tick's sprites of the same place in the list, unrelated ones, and drew bursts collapsed or
+  strewn between the ticks. A caller that does not give it is unchanged.
+
 - `sl_gx_texture_cache_prepare` and `sl_gx_texture_cache_prepare_hashed`, in `sonar/fmt/gx/texture_cache.h`: a kit
   makes a GX texture when the game loads it, under its load screen, so that the texture's first draw decodes nothing.
   The cache holds such a texture however long nothing draws it, until `sl_gx_texture_cache_texels_changed` says its

@@ -327,7 +327,9 @@ ids and blends their positions and their vertex colors, so a window slides, a fa
 grows between the ticks, and a balloon placed from a head that blends follows it with no tick of lead. A run whose
 drawing changed, text being typed, a texture that scrolled or a slice whose texture coordinates follow its size (a
 balloon whose rounded ends are cropped to its height while it opens), pairs with nothing and shows as recorded, as
-does every run with the switch off. The GPU sink blends the colors in the general and native shaders of a mesh with
+does every run with the switch off. So does a run the kit is told is a list the game rebuilds each tick in an order of
+its own, as its particles' sprites: its quad k need not be the last tick's quad k, and blending them would draw each
+sprite between two unrelated places. The GPU sink blends the colors in the general and native shaders of a mesh with
 one color set that draws triangles or lines; other marked meshes blend their positions alone. The Ninja kit's screen
 draws are such a kit ([Kits and formats](kits-and-formats.md)).
 

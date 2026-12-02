@@ -30,7 +30,9 @@
    with the last frame's that drew the same, wherever the game moved it or however it faded it, and the presenter
    blends its positions and colors while smooth motion is on (sonar.video.smooth_motion). A run that changes what it
    draws, a glyph more of text that types out or coordinates that scroll, pairs with none and shows as recorded. A run
-   in a view of id 0 has the id 0.
+   in a view of id 0 has the id 0. A run of draws marked unordered, of a list the game rebuilds each tick in an order of
+   its own, such as its particles' sprites, whose quad k need not be the last frame's quad k, takes an id of its frame
+   alone, so it pairs with no run of the last frame, inside an owner or not, and shows as recorded.
 
    A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
    orthographic, under the kit's owner, with its order among the frame's views of that kind. So a view pairs with the
@@ -57,6 +59,8 @@
      reaches the frame's edge reaches the display's, and the rest is placed as the automatic kind's. With
      SL_ANCHOR_STRETCH the view is stretched, as the automatic kind's, without the flag.
    - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
+   - unordered: the draw is one of a list the game rebuilds each tick in an order of its own (above), drawn in a run
+     that pairs with none.
    Draws of other marks are of other runs. Fills and draws over the scene are SL_DRAW_CLASS_UNKNOWN, for core to
    class. Marks of 0 are the game's 2D centered, as before the marks were.
 
@@ -164,6 +168,10 @@ typedef struct sl_ninja_screen_state {
         alpha kept, as a copy of the frame drawn back over it at an alpha; GX_PASSCLR the vertex color alone, which
         reads no texture. */
     uint32_t tev_mode;
+    /** A seam's mark: 1, the draw is one of a list the game rebuilds each tick in an order of its own, such as its
+        particles' sprites, so its run takes an id of its frame alone, pairs with no run of the last frame and shows as
+        recorded (the file's comment); 0, as for a caller that does not give it, its run pairs by its signature. */
+    uint8_t unordered;
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */

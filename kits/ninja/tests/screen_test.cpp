@@ -827,6 +827,49 @@ TEST_CASE("kit ninja screen: a run pairs with the last frame's that drew the sam
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: unordered draws are a run that pairs with none, while smooth motion is on") {
+    Fixture f;
+    REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    sl_ninja_screen_state sprites = base_state(), plain = base_state();
+    sprites.unordered = 1;
+    // Each frame: a list of two sprites alike that the game rebuilt in another order, then a quad of the same
+    // signature unmarked. Quad 0 of the second frame is not the first frame's quad 0. Inside an owner, whose count
+    // would give a run of the id 0 the same id each frame, the runs recorded before it ends.
+    const auto record = [&](int frame_no) {
+        const float a = frame_no == 0 ? 100.0f : 400.0f, b = frame_no == 0 ? 400.0f : 105.0f;
+        sl_owner_begin(f.frame, 0x51);
+        draw_quad(f, sprites, quad(a, 50, a + 20, 70));
+        draw_quad(f, sprites, quad(b, 50, b + 20, 70));
+        draw_quad(f, plain, quad(500, 50, 520, 70));
+        REQUIRE_EQ(sl_ninja_screen_flush(f.screen), SL_OK);
+        sl_owner_end(f.frame);
+    };
+    for (int frame_no = 0; frame_no < 2; ++frame_no) {
+        if (frame_no != 0) {
+            f.frame = sl_frame_begin();
+            REQUIRE(f.frame != nullptr);
+        }
+        record(frame_no);
+        sl_ninja_screen_end_frame(f.screen);
+        REQUIRE_EQ(sl_frame_submit(f.frame), SL_OK);
+        f.frame = nullptr;
+        sl_resolved_frame r;
+        REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+        // The mark closes the run: the sprites' run, then the quad's.
+        REQUIRE_EQ(r.frame_mesh_count, 2u);
+        CHECK_EQ(r.frame_meshes[0].vertex_count, 12u);
+        CHECK_EQ(r.draws[0].desc.flags, SL_DRAW_SMOOTH_2D);
+        if (frame_no == 1) {
+            // The sprites show as recorded, blended with none; the unmarked quad pairs by its signature.
+            CHECK_EQ(static_cast<int>(r.frame_mesh_snaps[0]), SL_SNAP_UNMATCHED);
+            CHECK_EQ(r.previous_frame_meshes[0].vertex_count, 0u);
+            CHECK_EQ(mesh_vertices(r, 0)[0].position[0], 400.0f);
+            CHECK_EQ(static_cast<int>(r.frame_mesh_snaps[1]), SL_SNAP_NONE);
+        }
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: a view's id is its kind's order, the same from frame to frame") {
     Fixture f;
     sl_ninja_screen_state centered = base_state(), corner = base_state();

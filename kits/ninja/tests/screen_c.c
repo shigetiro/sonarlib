@@ -9,6 +9,10 @@
 _Static_assert(offsetof(sl_ninja_screen_state, anchor) == offsetof(sl_ninja_screen_state, alpha_op) + 1, "anchor");
 _Static_assert(offsetof(sl_ninja_screen_state, kind) == offsetof(sl_ninja_screen_state, alpha_op) + 2, "kind");
 _Static_assert(offsetof(sl_ninja_screen_state, text) == offsetof(sl_ninja_screen_state, alpha_op) + 3, "text");
+/* The unordered mark is appended after tev_mode, the last field before it, so a caller that gives the shorter size
+   reads it as 0. */
+_Static_assert(offsetof(sl_ninja_screen_state, unordered) == offsetof(sl_ninja_screen_state, tev_mode) + 4,
+               "unordered");
 _Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1 && SL_NINJA_SCREEN_EDGES == 2,
                "the kinds");
 

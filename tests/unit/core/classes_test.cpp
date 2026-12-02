@@ -1430,7 +1430,7 @@ void check_lights(const sl_frame* f, const WantLight* want, size_t count, const 
         const sonar::render::FrameLight& l = f->given_lights[i];
         const sonar::render::PlacedLight& p = placed[i];
         const WantLight& w = want[i];
-        bool same = l.draw == w.draw && near(p.reach, w.reach) && near(l.reach, w.reach);
+        bool same = l.draw == w.draw && near(p.reach, w.reach) && near(l.reach, w.reach) && p.size == l.size;
         for (int k = 0; k < 3; ++k)
             same = same && near(p.position[k], w.at[k]) && near(p.color[k], w.color[k]) && near(l.color[k], w.color[k]);
         if (same)
@@ -1583,6 +1583,10 @@ TEST_CASE("what gives light") {
         CHECK_EQ(r.f->xforms[r.f->given_lights[3].xform].id, xid(80));
         for (int k = 0; k < 3; ++k)
             CHECK_EQ(r.f->given_lights[4].center[k], 0.5f);
+        // Each an area light half as wide as its box's largest side by its transform's scale (FrameLight::size).
+        const float sizes[] = {0.5f, 0.5f, 0.5f, 0.5f, 1.0f, 0.5f, 0.5f};
+        for (size_t k = 0; k < 7; ++k)
+            CHECK_EQ(r.f->given_lights[k].size, sizes[k]);
     }
     sl_render_stats after = stats();
     CHECK_EQ(after.lights_added - before.lights_added, uint64_t{7});
@@ -1998,30 +2002,33 @@ TEST_CASE("each owner tag's header bins the lights of all draws and its owner's"
     for (uint32_t t = 0; t < 3; ++t)
         CHECK_EQ(words[t * 2 + 1], words[1]);
     CHECK_EQ(binned(1, &rows[0]), 0u);
-    // Each of the world view's headers names in its row 3 the view's owner bits, lights 1's and 2's set, and holds the
-    // least a ray toward a light stops short of it, in eye space: 0 where none is given; at world_view's scale of 1,
-    // the length given.
-    const auto row3 = [](const sonar::Vector<uint32_t>& w, uint32_t slot, uint32_t* owners, float* stop) {
+    // Each of the world view's headers names in its row 3 the view's ray stops, then 0: the least a ray toward each
+    // light stops short of it, in eye space, its size or the length given, the larger, at world_view's scale of 1; -1
+    // for lights 1 and 2, which light their owners alone.
+    const auto stops = [](const sonar::Vector<uint32_t>& w, uint32_t slot, float* out) {
         const uint32_t* row = &w[size_t{w[slot] + 3} * 4];
-        *owners = w[row[2]];
-        std::memcpy(stop, &row[3], sizeof *stop);
+        CHECK_EQ(row[3], 0u);
+        std::memcpy(out, &w[row[2]], 3 * sizeof *out);
     };
-    for (uint32_t t = 0; t < 3; ++t) {
-        uint32_t owners = 0;
-        float stop = -1.0f;
-        row3(words, t * 2, &owners, &stop);
-        CHECK_EQ(owners, 0x6u);
-        CHECK_EQ(stop, 0.0f);
-    }
+    const auto check_stops = [&](const LightsWriter& w, float first) {
+        for (uint32_t t = 0; t < 3; ++t) {
+            float stop[3] = {};
+            stops(w.words(), t * 2, stop);
+            CHECK_EQ(stop[0], first);
+            CHECK_EQ(stop[1], -1.0f);
+            CHECK_EQ(stop[2], -1.0f);
+        }
+    };
+    check_stops(writer, 0.0f);
     LightsWriter stopping;
     REQUIRE(stopping.write(lights, 3, views, 2, true, 2, 5.0f));
-    for (uint32_t t = 0; t < 3; ++t) {
-        uint32_t owners = 0;
-        float stop = -1.0f;
-        row3(stopping.words(), t * 2, &owners, &stop);
-        CHECK_EQ(owners, 0x6u);
-        CHECK_EQ(stop, 5.0f);
-    }
+    check_stops(stopping, 5.0f);
+    lights[0].size = 3.0f; // within the least
+    REQUIRE(stopping.write(lights, 3, views, 2, true, 2, 5.0f));
+    check_stops(stopping, 5.0f);
+    lights[0].size = 7.0f; // a glow wider than it
+    REQUIRE(stopping.write(lights, 3, views, 2, true, 2, 5.0f));
+    check_stops(stopping, 7.0f);
     // An empty buffer has a slot for each view at each tag too.
     std::vector<uint32_t> empty(sonar::render::empty_lights_words(2, 2));
     sonar::render::write_empty_lights(empty.data(), 2, 2);
@@ -2033,22 +2040,23 @@ TEST_CASE("lights near each other are one") {
     // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view, kind and owner within half the
     // smaller reach of the first kept before them are one, at their places' mean by power (their brightest part times
     // their coverage), their colors times their coverages over the coverages' sum or 1, reaching as far as the farthest
-    // reaching of them; others are kept as they are, in their order.
+    // reaching of them, as wide as the sphere about their place that holds each of theirs; others are kept as they
+    // are, in their order.
     using sonar::render::merge_lights;
     using sonar::render::PlacedLight;
     sonar::Vector<PlacedLight> lights;
     const auto add = [&](float x, float reach, float r, float g, float b, float kind, uint32_t view,
-                         float coverage = 1.0f) {
-        REQUIRE(lights.push_back(PlacedLight{{x, 0.0f, 0.0f}, reach, {r, g, b}, kind, view, coverage}));
+                         float coverage = 1.0f, float size = 0.0f) {
+        REQUIRE(lights.push_back(PlacedLight{{x, 0.0f, 0.0f}, reach, {r, g, b}, kind, view, coverage, 0, size}));
     };
-    add(0.0f, 4.0f, 0.8f, 0.4f, 0.0f, 0.0f, 0);         // a glow
-    add(1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);         // a layer of it, black: no power
-    add(1.5f, 8.0f, 0.4f, 0.0f, 0.0f, 0.0f, 0);         // another, within half the glow's reach
-    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 1);         // another view's
-    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 1.0f, 0);         // a fixed light
-    add(3.0f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 0);         // past half of the smaller reach from the mean
-    add(20.0f, 4.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0, 0.25f); // two sparks, of a quarter and half of a light's coverage
-    add(21.0f, 4.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0, 0.5f);
+    add(0.0f, 4.0f, 0.8f, 0.4f, 0.0f, 0.0f, 0, 1.0f, 1.0f);   // a glow
+    add(1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);               // a layer of it, black: no power
+    add(1.5f, 8.0f, 0.4f, 0.0f, 0.0f, 0.0f, 0, 1.0f, 2.0f);   // another, within half the glow's reach
+    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 1);               // another view's
+    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 1.0f, 0, 1.0f, 0.75f);  // a fixed light
+    add(3.0f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 0);               // past half of the smaller reach from the mean
+    add(20.0f, 4.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0, 0.25f, 0.5f); // two sparks, of a quarter and half of a light's coverage
+    add(21.0f, 4.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0, 0.5f, 0.5f);
     // An actor's light at the glow's place, which lights its owner's draws alone: kept apart.
     REQUIRE(lights.push_back(PlacedLight{{0.0f, 0.0f, 0.0f}, 4.0f, {0.1f, 0.1f, 0.1f}, 0.0f, 0, 1.0f, 1}));
     merge_lights(lights);
@@ -2062,6 +2070,10 @@ TEST_CASE("lights near each other are one") {
     CHECK_EQ(lights[0].color[2], 0.0f);
     CHECK_EQ(lights[0].reach, 8.0f);
     CHECK_EQ(lights[0].coverage, 1.0f);
+    // As wide as its farthest edge from its place: the third light's, 1 from it and 2 wide.
+    CHECK(std::fabs(lights[0].size - 3.0f) < 1e-6f);
+    CHECK_EQ(lights[1].size, 0.0f);
+    CHECK_EQ(lights[2].size, 0.75f);
     CHECK_EQ(lights[0].view, 0u);
     CHECK_EQ(lights[1].view, 1u);
     CHECK_EQ(lights[2].kind, 1.0f);
@@ -2072,6 +2084,7 @@ TEST_CASE("lights near each other are one") {
     CHECK(std::fabs(lights[4].color[0] - 0.2f) < 1e-6f);
     CHECK(std::fabs(lights[4].color[1] - 0.4f) < 1e-6f);
     CHECK_EQ(lights[4].reach, 4.0f);
+    CHECK(std::fabs(lights[4].size - (62.0f / 3.0f - 20.0f + 0.5f)) < 1e-5f);
 }
 
 TEST_CASE("the color a draw shows") {

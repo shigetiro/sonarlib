@@ -198,6 +198,9 @@ struct FrameLight {
     float score = 0.0f; // the classes' sort's: how bright it is at its view's camera
     // The owner whose draws it lights alone, as its tag (sl_frame::draw_light_owners), 1 to max_light_owners; 0: all.
     uint32_t owner = 0;
+    // The radius of what gives it, in the world's units: a glow's half its largest side, an area light's, which a ray
+    // toward it stops short of (lights.hpp, PlacedLight::size); 0 for a kit's light of the scene or the console's.
+    float size = 0.0f;
 };
 
 // A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,

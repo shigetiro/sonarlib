@@ -1179,14 +1179,15 @@ class ChannelLighting {
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
     // At SL_SHADOWS_RAYS, before add_lights' loop: where its rays start, the eye position moved along normal as
     // ray_visibility moves it, in the world; whether the view traces rays; and from header h4 of the lights buffer
-    // (lights.hpp), the word of its lights' owner bits and the least its rays stop short of a light.
+    // (lights.hpp), the word of its lights' ray stops.
     void start_rays(const F3& normal, Value h4);
     // In add_lights' loop, 1 where light, d from the point in eye space (d2 its square) and of reach reach there, is
     // seen, 0 where a ray toward it meets a draw that occludes (SL_RAY_MASK_OCCLUDES, prelit parts of the world among
     // them, whose makers shaded no added light): one ray, where lit, true where its light reaches the point at all,
-    // stopping short of the light by its source sphere (specular_source) or the header's least, the larger, so that
-    // what carries it, a lamp's glass or an actor's body, does not hide it. None from a view that traces none, or
-    // toward a light of an owner alone: that lights its owner's draws from within, and its rays would meet its owner.
+    // stopping short of the light by its source sphere (specular_source) or its ray stop, the larger: its size, an
+    // area light's, a glow's in the floor or the lintel it sits in, or the least, what carries a point light, a lamp's
+    // glass or an actor's body; so neither hides it. None from a view that traces none, or toward a light of an owner
+    // alone (a ray stop below 0): that lights its owner's draws from within, and its rays would meet its owner.
     Value light_seen(Value light, const F3& d, Value d2, Value reach, Value lit);
 
     Graph& g_;
@@ -1206,8 +1207,8 @@ class ChannelLighting {
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
-    // to the world; whether the view traces; and the owner bits' word.
-    Value ray_from_{}, ray_traced_{}, ray_owners_{}, ray_stop_{};
+    // to the world; whether the view traces; and the ray stops' word.
+    Value ray_from_{}, ray_traced_{}, ray_stops_{};
     std::array<Value, 3> ray_world_{};
 };
 
@@ -1736,26 +1737,19 @@ void ChannelLighting::start_rays(const F3& normal, Value h4) {
     // Whether the view traces the added lights' rays, with a key light or none (RayShadowUniforms::info).
     const Value info = g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32);
     ray_traced_ = g_.ne(g_.extract(info, 2), g_.cf(0.0f));
-    // The header's row 3 (lights.hpp): its third word, and its fourth as a float.
-    const Value at = g_.add(h4, g_.cu(12));
-    const Value header = g_.load(1, at, 4);
-    ray_owners_ = g_.extract(header, 2);
-    const Value floats = g_.cast(header, f32);
-    ray_stop_ = g_.extract(floats, 3);
+    // The header's row 3 (lights.hpp): its third word.
+    ray_stops_ = g_.load(1, g_.add(h4, g_.cu(14)));
 }
 
 Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reach, Value lit) {
     const Value zero = g_.cf(0.0f), none = g_.cu(0);
-    const Value at = g_.add(ray_owners_, g_.shr(light, g_.cu(5)));
-    const Value word = g_.load(1, at);
-    const Value shift = g_.band(light, g_.cu(31));
-    const Value bit = g_.band(g_.shr(word, shift), g_.cu(1));
-    const Value alone = g_.ne(bit, none);
-    // The share of the way to it where the ray stops, from the start: at its source sphere's edge, or the header's
-    // least short of it where that is more; none within that.
+    const Value stop = g_.cast(g_.load(1, g_.add(ray_stops_, light)), f32);
+    const Value alone = g_.gt(zero, stop);
+    // The share of the way to it where the ray stops, from the start: at its source sphere's edge, or its ray stop
+    // short of it where that is more; none within that.
     const Value length = g_.max(g_.sqrt(d2), g_.cf(1e-6f));
     const Value sphere = g_.mul(g_.cf(specular_source * 0.5f), reach);
-    const Value radius = g_.max(sphere, ray_stop_);
+    const Value radius = g_.max(sphere, stop);
     const Value short_of = g_.div(radius, length);
     const Value end = g_.sub(g_.cf(1.0f), short_of);
     const Value ahead = g_.gt(end, zero);

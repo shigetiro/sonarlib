@@ -423,7 +423,8 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
                            static_cast<float>(light.kind),
                            light.view,
                            light.coverage,
-                           light.owner};
+                           light.owner,
+                           light.size};
         (void)out.push_back(placed);
     }
     return true;
@@ -441,6 +442,8 @@ void merge_lights(Vector<PlacedLight>& lights) {
     Group groups[max_given_lights];
     // The kept lights' first light, by group: lights[kept_first[g]] holds the group's view and kind.
     uint16_t kept_first[max_given_lights];
+    // Each light's group, for its size.
+    uint16_t group_of[max_given_lights];
     const uint32_t count = static_cast<uint32_t>(std::min<size_t>(lights.size(), max_given_lights));
     uint32_t kept = 0;
     const auto place = [&](const Group& g, uint32_t i) {
@@ -471,6 +474,7 @@ void merge_lights(Vector<PlacedLight>& lights) {
             kept_first[kept] = static_cast<uint16_t>(i);
             ++kept;
         }
+        group_of[i] = static_cast<uint16_t>(joined);
         Group& g = groups[joined];
         for (int k = 0; k < 3; ++k) {
             g.sum[k] += light.position[k] * power;
@@ -480,6 +484,19 @@ void merge_lights(Vector<PlacedLight>& lights) {
         g.coverage += coverage;
         g.least = std::min(g.least, light.reach);
         g.most = std::max(g.most, light.reach);
+    }
+    // Each group's size: the sphere about its place that holds each of its lights' own.
+    float sizes[max_given_lights];
+    for (uint32_t g = 0; g < kept; ++g)
+        sizes[g] = 0.0f;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t g = group_of[i];
+        const PlacedLight& light = lights[i];
+        const Vec3 at = place(groups[g], kept_first[g]);
+        const float dx = light.position[0] - at.x, dy = light.position[1] - at.y, dz = light.position[2] - at.z;
+        const float size = std::sqrt(dx * dx + dy * dy + dz * dz) + std::max(light.size, 0.0f);
+        if (std::isfinite(size))
+            sizes[g] = std::max(sizes[g], size);
     }
     // Each kept light in the place of its first: a group's first light is at or past the group's place in the order,
     // so none is written over before it is read.
@@ -492,6 +509,7 @@ void merge_lights(Vector<PlacedLight>& lights) {
             out.color[k] = groups[g].color[k] / over;
         out.reach = groups[g].most;
         out.coverage = 1.0f;
+        out.size = sizes[g];
         lights[g] = out;
     }
     (void)lights.resize(kept); // shrinks, which cannot fail
@@ -581,17 +599,12 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         // one's, and the cells each one's box covers.
         const uint32_t header = static_cast<uint32_t>(words_.size() / 4);
         const uint32_t light_words = (header + light_header_rows) * 4;
-        const uint32_t owner_words = light_words + light_count * 8;
+        const uint32_t stop_words = light_words + light_count * 8;
         if (!boxes_.resize(light_count) || !cells_.resize(cell_count) ||
-            !words_.resize(size_t{owner_words} + (light_count + 31) / 32)) {
+            !words_.resize(size_t{stop_words} + light_count)) {
             words_.clear();
             return false;
         }
-        // Which lights light their owners' draws alone, a bit each.
-        std::fill(words_.begin() + owner_words, words_.end(), 0u);
-        for (uint32_t i = 0; i < light_count; ++i)
-            if (lights[i].owner != 0)
-                words_[owner_words + i / 32] |= 1u << (i % 32);
         for (uint32_t i = 0; i < light_count; ++i) {
             const PlacedLight& light = lights[i];
             const Eye& eye = eyes_[light.view < view_count && eyes_[light.view].lens == eyes_[v].lens ? light.view : v];
@@ -601,6 +614,10 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
             row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
             row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.kind;
+            // Its ray stop: none toward a light of its owner alone, else its size or the least, the larger.
+            const float size = std::isfinite(light.size) ? std::max(light.size, stop) : stop;
+            const float ray_stop = light.owner != 0 ? -1.0f : size * eye.scale;
+            std::memcpy(&words_[stop_words + i], &ray_stop, sizeof ray_stop);
 
             Box& box = boxes_[i];
             box.lo[0] = 1, box.hi[0] = 0; // culled
@@ -690,8 +707,8 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             std::memcpy(h, m0, sizeof m0);
             std::memcpy(h + 4, m1, sizeof m1);
             std::memcpy(h + 8, m3, sizeof m3);
-            h[12] = scale, h[13] = bias, h[15] = stop * eyes_[v].scale;
-            words_[size_t{at} * 4 + 14] = owner_words;
+            h[12] = scale, h[13] = bias, h[15] = 0.0f;
+            words_[size_t{at} * 4 + 14] = stop_words;
             uint32_t* offsets = &words_[size_t{at + light_header_rows - 1} * 4];
             offsets[0] = light_words;
             offsets[1] = cell_words;

@@ -341,8 +341,9 @@ typedef enum sl_shadows {
    own, so a shadow is sharp at its caster and softens away from it, at any distance; the same receivers, the same
    darkening, the same blob shadows hidden. With the added lights on (sl_render_set_lighting's SL_LIGHTING_ADDED) a
    receiver traces one ray toward each added light that lights it there, with a key light in the view or none, against
-   the draws that occlude (SL_RAY_MASK_OCCLUDES), stopping short of the light by its source sphere or by half a meter
-   by sl_render_desc.world_meter (none where it is 0), the larger, and takes none of that light where it meets one: a
+   the draws that occlude (SL_RAY_MASK_OCCLUDES), stopping short of the light by its size, a glow's half its largest
+   side and a merged light's the sphere that holds its glows, by its source sphere or by half a meter by
+   sl_render_desc.world_meter (none where it is 0), the largest, and takes none of that light where it meets one: a
    hard shadow, the light's highlight included. A light of its owner alone (SL_SCENE_LIGHT_OWNER_ONLY) is not traced.
    It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM, logged, and a scene of rays:
    SL_RENDER_RAY_SCENE's, or else one made for it at the next frame submitted, of every live mesh as

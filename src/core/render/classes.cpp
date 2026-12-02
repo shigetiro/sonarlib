@@ -1800,14 +1800,15 @@ void Classes::classify(Frame& f, Resources& r) {
             const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
             const float cover = coverage_side * reach;
             const float coverage = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
-            const FrameLight light{i,
-                                   xf ? d.xforms[0].id - 1 : UINT32_MAX,
-                                   {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
-                                   reach,
-                                   {light_color[0], light_color[1], light_color[2]},
-                                   coverage,
-                                   fixed ? LightKind::fixed : LightKind::moving,
-                                   v};
+            FrameLight light{i,
+                             xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                             {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
+                             reach,
+                             {light_color[0], light_color[1], light_color[2]},
+                             coverage,
+                             fixed ? LightKind::fixed : LightKind::moving,
+                             v};
+            light.size = 0.5f * side; // a glow is an area light, as wide as its piece
             if (!f.given_lights.push_back(light))
                 ++unshaped_lights;
         }

@@ -811,7 +811,12 @@ the point after the effects, in their order, while the scene's views between the
 occlusion would otherwise darken a fireball's sprites in the middle where the floor under them is occluded, and the
 characters drawn after a sprite would lose theirs if the point moved before it. One that a copy, a clear or a view
 that is neither marked nor in perspective (a fade or a bar across the scene) follows before the point stays where it
-is.
+is. The draws the frame classes as the HUD's ([Draw classes and rule files](#draw-classes-and-rule-files)) in the
+other views from the first view of the scene on are drawn at the point too, wherever their view is, in their views'
+order among the views over the scene, and the views' other draws where they are: a game's markers drawn in perspective
+among the scene's views take neither the occlusion nor the bloom. A view's own clear stays before its HUD draws; what a
+copy, a later clear or a fade follows before the point stays where it is. While bloom or the occlusion is on, the
+frames' draws are classed.
 
 Bloom takes only what a pixel has over a threshold, 0.8 of white by default. A pixel whose largest channel is `e`
 over the threshold gives `e * e / (e + knee)` of its color's light, and a pixel at the threshold or under it gives

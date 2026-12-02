@@ -2,6 +2,7 @@
 // The render module through its C API (render.h): resources and deferred release, frame recording and its
 // capacities, the null sink's checks and hashes, matching and blending by identity, the preparation's memo, and the
 // two threads meeting only at submission. Also the GPU sink's texture conversions, which need no GPU.
+#include "render/classes.hpp"
 #include "render/dynamic_resolution.hpp"
 #include "render/effects.hpp"
 #include "render/place.hpp"
@@ -33,6 +34,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" int sl_test_render_c(void);
@@ -2681,6 +2683,35 @@ TEST_CASE("the effect point and the scene view") {
             point({view(scene, SL_TARGET_MAIN, SL_ANCHOR_STRETCH), view(flat, SL_TARGET_MAIN, SL_ANCHOR_LEFT)});
         CHECK_EQ(at.before, 1u);
         CHECK_EQ(at.scene, 0u);
+    }
+    { // the HUD's draws: from the first view of the scene, a view that clears from its clear, past what a copy holds
+      // and a fade covers; with no scene, none
+        CHECK_EQ(point({view(scene), view(flat)}).hud_from, 0u);
+        CHECK_EQ(point({view(flat), view(scene), view(over), view(flat)}).hud_from, 1u);
+        sl_view_desc clears = view(scene);
+        clears.flags |= SL_VIEW_CLEAR_DEPTH;
+        const EffectPoint cleared = point({view(scene), view(over), clears, view(flat)});
+        CHECK_EQ(cleared.hud_from, 2u);
+        CHECK_EQ(cleared.over_from, 3u);
+        const EffectPoint held =
+            point({view(scene), view(scene), view(scene), view(flat)}, {}, {false, true, false, false});
+        CHECK_EQ(held.hud_from, 2u);
+        CHECK_EQ(point({view(scene), view(ortho), view(flat)}).hud_from, 2u);
+        CHECK_EQ(point({view(scene), view(ortho)}).hud_from, 2u);
+        CHECK_EQ(point({view(flat), view(flat)}).hud_from, 2u);
+        CHECK_EQ(point({view(over), view(flat)}).hud_from, 2u);
+        sl_view_desc map = view(scene);
+        map.flags = SL_VIEW_SHADOW_MAP;
+        const EffectPoint shadowed = point({map, view(scene), view(flat)});
+        CHECK_EQ(shadowed.hud_from, 1u);
+        const EffectPoint at = point({view(scene), view(over), view(ortho, SL_TARGET_LAYER), view(scene), view(flat)});
+        CHECK_EQ(at.hud_from, 0u);
+        CHECK(sonar::render::hud_at_point(at, view(scene), 0));
+        CHECK(sonar::render::hud_at_point(at, view(scene), 3));
+        CHECK(!sonar::render::hud_at_point(at, view(over), 1));
+        CHECK(!sonar::render::hud_at_point(at, view(flat), 4));
+        CHECK(!sonar::render::hud_at_point(at, map, 0));
+        CHECK(!sonar::render::hud_at_point(shadowed, view(scene), 2));
     }
     { // no views
         const EffectPoint at =
@@ -6314,6 +6345,60 @@ TEST_CASE("each view draws in turn, order-independent runs grouped by state and 
         CHECK_EQ(order[10 + i], in_b[i]);
         CHECK_EQ(batch[10 + i], 1u);
     }
+}
+
+TEST_CASE("an order-independent run's batches part where the frame classes its draws apart as the HUD's") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    REQUIRE(mesh.id);
+    REQUIRE(material.id);
+    using sonar::render::classes_want;
+    using sonar::render::classes_want_effects;
+
+    // Four draws of one state in a perspective view stretched to the window: the two anchored at its left edge are
+    // the HUD's (classes.hpp, the anchored reason), the two at its centre the world's. An anchor alone never parts a
+    // batch; a frame classed for the effects parts it there, as the GPU sink draws the HUD's at the effect point.
+    auto batches = [&](bool classed) {
+        classes_want(classes_want_effects, classed);
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        sl_view_desc vd = perspective_view_desc();
+        vd.anchor = SL_ANCHOR_STRETCH;
+        const sl_view view = sl_frame_view(f, &vd);
+        const Mat34 at = place(0, 0, -4);
+        const sl_xform x = sl_xform_set(f, 0, &at, 0);
+        for (const sl_anchor anchor : {SL_ANCHOR_CENTER, SL_ANCHOR_CENTER, SL_ANCHOR_LEFT, SL_ANCHOR_LEFT}) {
+            sl_draw_desc d = draw_desc(mesh, material, &x, 1);
+            d.flags = SL_DRAW_ORDER_INDEPENDENT;
+            d.anchor = anchor;
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK); // which waits for the frame to be prepared
+        CHECK_EQ(stats().problems, 0u);
+        // Each batch's size, and whether its draws are the HUD's.
+        std::vector<std::pair<uint32_t, bool>> out;
+        for (uint32_t k = 0; k < f->draw_count; k += f->batch[k]) {
+            REQUIRE(f->batch[k] >= 1);
+            const uint32_t n = f->batch[k];
+            const bool hud = classed && f->classes[f->order[k]].cls == SL_DRAW_CLASS_HUD;
+            for (uint32_t j = k; j < k + n && classed; ++j)
+                CHECK_EQ(f->classes[f->order[j]].cls == SL_DRAW_CLASS_HUD, hud);
+            out.emplace_back(n, hud);
+        }
+        return out;
+    };
+    const auto unclassed = batches(false);
+    REQUIRE_EQ(unclassed.size(), size_t{1});
+    CHECK_EQ(unclassed[0].first, 4u);
+    const auto classed = batches(true);
+    classes_want(classes_want_effects, false);
+    REQUIRE_EQ(classed.size(), size_t{2});
+    CHECK_EQ(classed[0].first, 2u);
+    CHECK_EQ(classed[1].first, 2u);
+    CHECK(classed[0].second != classed[1].second);
 }
 
 TEST_CASE(

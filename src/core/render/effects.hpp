@@ -14,12 +14,15 @@ namespace sonar::render {
 
 // Where a present's effects are drawn among its views: before view `before`, or after the last when it is the
 // views' count; from the scene view, or not at all with none (sl_render_stats::effects_unplaced). The views marked
-// SL_VIEW_OVER_SCENE from view `over_from` up to the point are drawn at it, after the effects, in their order.
+// SL_VIEW_OVER_SCENE from view `over_from` up to the point are drawn at it, after the effects, in their order; and with
+// them, in their views' order, the draws the frame classes as the HUD's (SL_DRAW_CLASS_HUD) in the other views from
+// view `hud_from` up to it.
 struct EffectPoint {
     static constexpr uint32_t no_scene = UINT32_MAX;
     uint32_t before = 0;
     uint32_t scene = no_scene;
     uint32_t over_from = 0;
+    uint32_t hud_from = 0;
 };
 
 // The effect point of a present's count views, drawn(v) true for each view the sink draws into the main target and
@@ -28,13 +31,17 @@ struct EffectPoint {
 // point that is marked neither and is in perspective, its projection's w depending on the depth. The views over the
 // scene drawn at the point are those after the first marked neither, after the last that clears or is held and after
 // the last marked neither that is not in perspective, so that nothing a copy holds, a clear covers or a fade across the
-// scene covers moves. A view of the game's own shadow map (SL_VIEW_SHADOW_MAP) is none of these.
+// scene covers moves. A view of the game's own shadow map (SL_VIEW_SHADOW_MAP) is none of these. The HUD's draws in
+// the views marked neither are drawn at the point from the first of them on, the draws of a view that clears after
+// its clear: so that none takes the scene's occlusion or bloom, wherever its view is, while what a copy holds and a
+// fade covers stays as drawn, as for the views over the scene.
 template <class Drawn, class Held>
 EffectPoint effect_point(const sl_view_desc* views, uint32_t count, Drawn&& drawn, Held&& held) {
-    EffectPoint at{count, EffectPoint::no_scene, count};
+    EffectPoint at{count, EffectPoint::no_scene, count, count};
     bool scene = false;     // a drawn view marked neither came before
     uint32_t first = count; // past the first of them
     uint32_t bar = 0;       // past the last view that clears or is held
+    uint32_t hud_bar = 0;   // the last view that clears, or past the last that is held
     for (uint32_t v = 0; v < count; ++v) {
         if (!drawn(v))
             continue;
@@ -51,18 +58,27 @@ EffectPoint effect_point(const sl_view_desc* views, uint32_t count, Drawn&& draw
             if (views[v].camera.projection.m[3][2] != 0.0f)
                 at.scene = v;
             else
-                bar = v + 1; // a fade or a bar across the scene, which what is over the scene before it stays under
+                bar = hud_bar = v + 1; // a fade or a bar across the scene, which what is over it before stays under
         }
-        if ((flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)) || held(v))
-            bar = v + 1;
+        if (flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH))
+            bar = v + 1, hud_bar = std::max(hud_bar, v);
+        if (held(v))
+            bar = hud_bar = v + 1;
     }
     at.over_from = std::min(std::max(first, bar), at.before);
+    at.hud_from = scene ? std::min(std::max(first - 1, hud_bar), at.before) : at.before;
     return at;
 }
 
 // Whether view v, among those before the effect point, is drawn at it.
 inline bool drawn_at_point(const EffectPoint& at, const sl_view_desc& view, uint32_t v) {
     return v >= at.over_from && v < at.before && (view.flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D)) == SL_VIEW_OVER_SCENE;
+}
+
+// Whether view v's draws the frame classes as the HUD's, before the effect point, are drawn at it, the view's others
+// where it is.
+inline bool hud_at_point(const EffectPoint& at, const sl_view_desc& view, uint32_t v) {
+    return v >= at.hud_from && v < at.before && !(view.flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D | SL_VIEW_SHADOW_MAP));
 }
 
 // How a depth a projection drew into a viewport's depth range turns into its w, the distance along the view:

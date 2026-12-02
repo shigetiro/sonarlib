@@ -215,8 +215,11 @@ SL_DEV_API sl_result sl_render_set_lod_bias(float levels);
    are drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
    comes after one marked neither that nor SL_VIEW_OVER_SCENE, among the frame's views of the main target the sink
    draws, or after the last view with no such one; the views marked SL_VIEW_OVER_SCENE before it are drawn after them
-   (frame.h). They read the scene view, the last view before the point that is marked neither and whose projection's w
-   depends on the depth, and apply within its pixels; a main pass with none draws neither
+   (frame.h), and with them, in their views' order, the draws the frame classes as the HUD's (SL_DRAW_CLASS_HUD) in the
+   views marked none of those and SL_VIEW_SHADOW_MAP, from the first on: from a view's clear in one that clears, and
+   past what a copy holds or a fade across the scene covers, so no HUD draw takes the scene's bloom or occlusion
+   wherever its view sits. They read the scene view, the last view before the point that is marked neither and whose
+   projection's w depends on the depth, and apply within its pixels; a main pass with none draws neither
    (sl_render_stats::effects_unplaced). While one is on, the main target, sl_render_read_pixels and copies after the
    point hold it; frames and their hashes do not change, nor does what is simulated. Goldens hold both off while they
    run but for a display's settings (goldens.h). Each applies from the next sl_render_present; SL_ERROR_BUSY while the

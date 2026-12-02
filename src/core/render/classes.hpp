@@ -76,6 +76,9 @@ constexpr uint32_t classes_want_rays = 64;        // the GPU sink keeps the scen
 // The player chose reflections, which the GPU sink takes at its next present (window_reflections_chosen): the frames
 // recorded before it list their planes too, so the present that turns them on draws the mirror, as a start's does.
 constexpr uint32_t classes_want_reflections_chosen = 128;
+// The GPU sink draws bloom or ambient occlusion (sl_render_set_bloom, sl_render_set_ambient_occlusion), which the HUD's
+// draws are kept out of (effects.hpp, hud_at_point).
+constexpr uint32_t classes_want_effects = 256;
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

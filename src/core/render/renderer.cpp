@@ -593,6 +593,10 @@ void order_draws(Frame& f, PrepareMemo* memo) {
         if (kept)
             std::copy(memo->order.data(), memo->order.data() + f.draw_count, order);
     }
+    // Whether the draw at position k is the HUD's, while the frame is classed: a batch's draws are all the HUD's or
+    // none, as the GPU sink draws the HUD's at the effect point (effects.hpp, hud_at_point).
+    const bool classed = f.classes.size() >= f.draw_count;
+    const auto hud = [&](uint32_t k) { return classed && f.classes[order[k]].cls == SL_DRAW_CLASS_HUD; };
     for (uint32_t v = 0; v < f.view_count; ++v) {
         for (uint32_t k = first[v]; k < first[v + 1];) {
             if (!independent(k)) {
@@ -625,7 +629,8 @@ void order_draws(Frame& f, PrepareMemo* memo) {
             }
             while (k < end) {
                 uint32_t n = 1;
-                while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc))
+                while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc) &&
+                       hud(k + n) == hud(k))
                     ++n;
                 f.batch[k] = n;
                 k += n;

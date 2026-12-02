@@ -343,8 +343,8 @@ struct sl_frame {
     // The order sinks draw in: draw indices, each view's in turn. view_first[v] is view v's first, and
     // view_first[view_count] one past the last. Each run of order-independent draws is grouped by material and
     // textures, and within a group draws that differ only in their transforms and anchor are next to each other, as a
-    // batch; batch[k] is the length of the batch at position k, 1 for any other draw, and is set only at a batch's
-    // first position.
+    // batch, its draws all the HUD's (SL_DRAW_CLASS_HUD) or none while the frame is classed; batch[k] is the length of
+    // the batch at position k, 1 for any other draw, and is set only at a batch's first position.
     sonar::Vector<uint32_t> order;
     sonar::Vector<uint32_t> batch;
     sonar::Vector<uint32_t> view_first;

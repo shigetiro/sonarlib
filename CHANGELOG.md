@@ -647,6 +647,13 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- The draws a frame classes as the HUD's (`SL_DRAW_CLASS_HUD`) never take the scene's bloom or ambient occlusion,
+  wherever their view is: the GPU sink draws those in the views of the scene before the effect point at the point,
+  after the effects, in their views' order with the views marked `SL_VIEW_OVER_SCENE`, and the views' other draws
+  where they were. What a copy, a later clear or a fade across the scene follows before the point stays where it is.
+  A game's 3D markers drawn in perspective among the scene's views no longer take the occlusion's darkening. While
+  bloom or the occlusion is on, the frames' draws are classed
+  ([Rendering](docs/rendering.md#bloom-and-ambient-occlusion)).
 - A run no player drives ends at its reset: `sl_os_reset` logs the reset, then ends the program with status 0 before
   any handler runs when a device script or a replay drives the run, or the runtime runs headless, on virtual time no
   host clock paces. Such a run launched again would play the same input from its first tick and reset again without

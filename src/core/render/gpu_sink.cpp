@@ -993,6 +993,9 @@ struct PreparedBatch {
     bool mirrors = false;
     bool mirror_normals = false;
     uint8_t reflects = 0;
+    // Its draws are the HUD's, as the frame classes its first (SL_DRAW_CLASS_HUD): on the main target, drawn at the
+    // effect point when their view is before it (effects.hpp, hud_at_point).
+    bool hud = false;
 };
 
 // Views' batches, each view's in order, with the uniforms and bindings they use. Consecutive batches that push or
@@ -2911,11 +2914,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Writes the placed lights' bins for frame's views and records their copy into cmd, before the main pass reads
     // them: false, with a warning once, when the views do not even fit the empty header. Main thread.
     bool upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
+    // Which of a view's calls draw_view() records: all, those of its batches that are not the HUD's, or the HUD's
+    // alone, without the view's clears, which the others drew (PreparedBatch::hud).
+    enum class Calls : uint8_t { all, scene, hud };
     // Records view v of the frame into a pass begun on its target: its clears, then its calls. `target` is 0 for
     // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
-                   uint32_t v, uint8_t target, const PreparedDraws& prepared, const Records& r,
-                   const ViewRecords& view);
+                   uint32_t v, uint8_t target, const PreparedDraws& prepared, const Records& r, const ViewRecords& view,
+                   Calls calls = Calls::all);
     // A combiner draw's generate block, and its size in bytes: a material without generators has a block of none.
     uint32_t make_generate(const sl_resolved_frame& frame, const sl_draw_desc& d, const MeshMirror& mesh,
                            const MaterialMirror* material, GenerateUniforms& g) const;
@@ -3780,6 +3786,7 @@ GpuSink::~GpuSink() {
     classes_want(classes_want_rays, false);
     classes_want(classes_want_reflections, false);
     classes_want(classes_want_reflections_chosen, false);
+    classes_want(classes_want_effects, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
@@ -5190,6 +5197,7 @@ void GpuSink::set_texture_detail(const TextureDetail& detail) {
 void GpuSink::set_effects(const Effects& effects) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     effects_ = effects;
+    classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion);
     // The device defers each release until the GPU is done with it.
     if (!effects.on() && effects_chain_)
         effects_chain_->release_textures();
@@ -7912,6 +7920,11 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                           v < frame.view_count && lights_view(frame.views[v]);
     // And whether they are drawn in the mirror, or blend it in: reflections are on and it is a view of the world.
     const bool reflecting = reflections_ && target == 0 && v < frame.view_count && lights_view(frame.views[v]);
+    // And whether its batches can be the HUD's, which the main pass draws at the effect point (effects.hpp,
+    // hud_at_point): the frame is classed, and it is a view of the main target marked none of SL_VIEW_OVER_SCENE,
+    // SL_VIEW_2D and SL_VIEW_SHADOW_MAP. A batch's draws are all the HUD's or none (frame.hpp, batch).
+    const bool hud_view = target == 0 && v < frame.view_count && frame.classes.size() >= frame.draw_count &&
+                          !(frame.views[v].flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D | SL_VIEW_SHADOW_MAP));
     const uint32_t* order = frame.order.data();
     for (uint32_t k = frame.view_first[v], end = frame.view_first[v + 1]; k < end; k += frame.batch[k]) {
         // A batch: draws that differ only in their transforms and anchor.
@@ -8046,6 +8059,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->unspecialized = specialized_ && material.combiner && !specialized;
         batch->made_normals = specialized && (own & own_made_normals) != 0;
         batch->receives = specialized && (own & own_shadows) != 0;
+        batch->hud = hud_view && frame.classes[order[head]].cls == SL_DRAW_CLASS_HUD;
         if (shadowed && own && pass_count == 1 && casts(frame, order[head], mesh, material)) {
             const PipelineKey key = caster_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
@@ -9295,7 +9309,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     // across the split, as it does at a copy.
     Effects effects = presented && effects_chain_ ? effects_ : Effects{};
     effects.history = presented && effects_chain_ && reflections_ != 0;
-    EffectPoint effects_at{views, EffectPoint::no_scene, views};
+    EffectPoint effects_at{views, EffectPoint::no_scene, views, views};
     if (effects.on())
         effects_at = effect_point(
             frame.views, views,
@@ -9558,14 +9572,18 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     const bool placed = m.effects.on() && m.effects_at.scene != EffectPoint::no_scene;
     if (m.effects.on() && !placed)
         effects_unplaced_.fetch_add(1, std::memory_order_relaxed);
-    // The effects, then the views over the scene drawn at their point, over the finished scene.
+    // The effects, then the views over the scene and the HUD's draws drawn at their point, over the finished scene,
+    // in their views' order.
     const auto effects_and_over = [&] {
         pass = draw_effects(cmd, pass);
-        for (uint32_t v = m.effects_at.over_from; pass && m.recorded && v < m.effects_at.before; ++v) {
+        for (uint32_t v = m.effects_at.hud_from; pass && m.recorded && v < m.effects_at.before; ++v) {
             const sl_view_desc& view = frame.views[v];
-            if (view.target == SL_TARGET_MAIN && drawable(view) && drawn_at_point(m.effects_at, view, v) &&
-                r.views[v].written)
+            if (view.target != SL_TARGET_MAIN || !drawable(view) || !r.views[v].written)
+                continue;
+            if (drawn_at_point(m.effects_at, view, v))
                 draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
+            else if (hud_at_point(m.effects_at, view, v))
+                draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v], Calls::hud);
         }
         return pass != nullptr;
     };
@@ -9578,7 +9596,8 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
         if (placed && drawn_at_point(m.effects_at, view, v))
             continue; // no copy follows it (effect_point)
         if (m.recorded && r.views[v].written)
-            draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
+            draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v],
+                      placed && hud_at_point(m.effects_at, view, v) ? Calls::scene : Calls::all);
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
         // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
@@ -10310,7 +10329,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             return false;
         if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.mirrored != y.mirrored ||
             x.surface != y.surface || x.mirrors != y.mirrors || x.mirror_normals != y.mirror_normals ||
-            x.reflects != y.reflects)
+            x.reflects != y.reflects || x.hud != y.hud)
             return false;
         if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||
             m.layout.vertex_blend != n.layout.vertex_blend || (m.layout.vertex_blend && &m != &n))
@@ -10477,7 +10496,7 @@ bool GpuSink::upload_records(Records& r, gpu::CommandBuffer* cmd, bool written) 
 
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
                         const Frame& current, uint32_t v, uint8_t target, const PreparedDraws& prepared,
-                        const Records& r, const ViewRecords& records) {
+                        const Records& r, const ViewRecords& records, Calls calls) {
     const sl_view_desc& view = frame.views[v];
     const gpu::Viewport& vp = records.area.viewport;
     device_->set_scissor(pass, records.area.scissor);
@@ -10486,7 +10505,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // not apply to it. It is a triangle past the viewport, which some GPUs cut at its edges rounded out to whole
     // pixels (NVIDIA's do): its scissor keeps it to the pixels whose centers the viewport covers, as a draw's edges
     // along the viewport's would. The 2D layer's clears color alone.
-    const uint32_t clears = view.flags & (target ? SL_VIEW_CLEAR_COLOR : SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
+    const uint32_t clears =
+        calls == Calls::hud ? 0u
+                            : view.flags & (target ? SL_VIEW_CLEAR_COLOR : SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH);
     gpu::GraphicsPipeline* clear = !clears  ? nullptr
                                    : target ? layer_clear(static_cast<gpu::Format>(target))
                                             : clear_pipelines_[clears == SL_VIEW_CLEAR_COLOR   ? clear_color
@@ -10550,9 +10571,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // What this view encodes for its draws, added to the sink's counts at its end (sl_render_stats).
     uint64_t draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
              uniform_pushes = 0;
+    bool first = true; // no call drawn yet
     for (uint32_t c = records.first; c < records.end; ++c) {
         const RecordCall& call = r.calls[c];
         const PreparedBatch& entry = prepared.batches[call.batch];
+        if (calls != Calls::all && entry.hud != (calls == Calls::hud)) {
+            c += std::max(call.run, 1u) - 1; // a run's calls are all the HUD's or none (write_view)
+            continue;
+        }
         const MeshMirror& mesh = *entry.mesh;
         gpu::GraphicsPipeline* const pipeline = entry.pipelines[call.pass];
         if (pipeline != bound) {
@@ -10560,7 +10586,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             bound = pipeline;
             ++pipeline_binds;
         }
-        if (c == records.first) {
+        if (first) {
+            first = false;
             // The records, for both stages, and the skin buffers when the frame's skinned draws can be drawn.
             const bool skins = r.skins_ready && refs.count != 0;
             gpu::Buffer* const buffers[4] = {r.data, r.skins, refs.data, r.skins_previous};
@@ -10687,9 +10714,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         ++draw_calls;
     }
-    draws_.fetch_add(records.draws, std::memory_order_relaxed);
-    draws_specialized_.fetch_add(records.specialized, std::memory_order_relaxed);
-    draws_unspecialized_.fetch_add(records.unspecialized, std::memory_order_relaxed);
+    if (calls != Calls::hud) { // the view's draws, counted once where it is drawn in two parts
+        draws_.fetch_add(records.draws, std::memory_order_relaxed);
+        draws_specialized_.fetch_add(records.specialized, std::memory_order_relaxed);
+        draws_unspecialized_.fetch_add(records.unspecialized, std::memory_order_relaxed);
+    }
     draw_calls_.fetch_add(draw_calls, std::memory_order_relaxed);
     pipeline_binds_.fetch_add(pipeline_binds, std::memory_order_relaxed);
     buffer_binds_.fetch_add(buffer_binds, std::memory_order_relaxed);

@@ -360,7 +360,7 @@ TEST_CASE("gpu: the scene's ray structures") {
     const bool rays_feature = (sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0;
 #if !SONAR_TEST_RAYS
     CHECK_EQ(before, SL_ERROR_UNSUPPORTED);
-    CHECK_FALSE(rays_feature);
+    CHECK(!rays_feature);
     return;
 #else
     REQUIRE_EQ(before, SL_ERROR_NOT_FOUND);

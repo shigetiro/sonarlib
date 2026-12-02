@@ -473,12 +473,12 @@ SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
     and the radius are in the units of the view's world. */
 typedef struct sl_scene_light_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_scene_light_desc); /**< in C: SL_SIZE(sl_scene_light_desc) */
-    sl_xform xform; /**< a transform of this frame it moves with, its position in that transform's space; zero: the
-                         position is in the view's world */
-    sl_vec3 position;
-    float radius;   /**< where its light ends, above 0 */
-    sl_vec3 color;  /**< its light, linear, its intensity in it: 1 is a full white light at its place; 0 or more */
-    uint32_t flags; /**< SL_SCENE_LIGHT_* */
+    sl_xform xform;   /**< a transform of this frame it moves with, its position in that transform's space; zero:
+                           the position is in the view's world */
+    sl_vec3 position; /**< where it is, in xform's space, or in the view's world when xform is zero */
+    float radius;     /**< where its light ends, above 0 */
+    sl_vec3 color;    /**< its light, linear, its intensity in it: 1 is a full white light at its place; 0 or more */
+    uint32_t flags;   /**< SL_SCENE_LIGHT_* */
 } sl_scene_light_desc;
 
 /** Adds a light of the scene to a view of the frame. SL_ERROR_NOT_INITIALIZED when the module is stopped;

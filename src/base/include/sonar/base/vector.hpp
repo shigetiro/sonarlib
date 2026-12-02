@@ -87,8 +87,13 @@ class Vector {
     [[nodiscard]] bool resize(size_t size) {
         if (size > capacity_ && !reallocate(grown_capacity(size)))
             return false;
-        while (size_ < size)
-            ::new (static_cast<void*>(data_ + size_++)) T();
+        // The new tail is counted apart from size_, which a store of a byte element may alias: counted in size_, the
+        // loop would store and reload it at each element, where this one fills the tail in one pass.
+        if (size > size_) {
+            for (T *p = data_ + size_, *end = data_ + size; p != end; ++p)
+                ::new (static_cast<void*>(p)) T();
+            size_ = size;
+        }
         truncate(size);
         return true;
     }
@@ -106,8 +111,11 @@ class Vector {
             *this = std::move(grown);
             return true;
         }
-        while (size_ < size)
-            ::new (static_cast<void*>(data_ + size_++)) T(value);
+        if (size > size_) {
+            for (T *p = data_ + size_, *end = data_ + size; p != end; ++p)
+                ::new (static_cast<void*>(p)) T(value);
+            size_ = size;
+        }
         truncate(size);
         return true;
     }

@@ -109,9 +109,13 @@ adds each entry with the disc ranges it reads and the conversion that makes it (
 (`sl_import_finish`). A conversion may also write entries it derives from the same inputs, each at a path of its own
 (`sl_import_write_entry`), such as a part of a converted file that the port finds by its hash; a part that several
 files share, at the same path with the same bytes, is kept once. An entry whose
-conversion, recipe version and input bytes match an earlier run's is taken from the cache, with the entries its
-conversion derived. The package is written to a temporary file and renamed over the output, so the output is always a whole
-package, and the same inputs give the same bytes.
+conversion, recipe version and input bytes match an earlier run's, made by the same build of the importer, is taken
+from the cache, with the entries its conversion derived. The build is told by the SHA-1 of the importer's executable
+file, so an importer built again with other code converts every entry again, whether or not a recipe's version was
+bumped: a cache file is never used by code other than the code that wrote it. The package is written to a temporary
+file and renamed over the output, so the output is always a whole package, and the same inputs give the same bytes.
+Then the cache files no entry of that import used are removed, so the cache holds the last import's: a cache directory
+is one importer's.
 
 ### The disc for the SDK's DVD calls
 

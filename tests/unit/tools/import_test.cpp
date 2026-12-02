@@ -356,6 +356,41 @@ TEST_CASE("a new recipe version converts only its entries") {
     CHECK(b.provenance.find("entry\tbanner.bin\tcopy\t2\n") != std::string::npos);
 }
 
+TEST_CASE("a finished import removes the cache files no add of its used, and only those") {
+    TempDir tmp("prune");
+    const Sources sources = make_sources(tmp);
+    const std::string cache = tmp / "cache";
+    import(sources.image, tmp / "a.slpack", cache, standard_entries(1));
+    REQUIRE_EQ(count_files(cache), size_t{5});
+    // Not a cache file's name: kept.
+    write_host_file(tmp / "cache/options", "kept");
+    write_host_file(tmp / "cache/0123456789abcdef0123456789abcdef01234567.x", "kept");
+
+    // An abort removes nothing; its adds' files stay with the earlier ones.
+    const sl_import_desc desc = desc_for(sources.image, tmp / "b.slpack", cache);
+    sl_import* imp = nullptr;
+    REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
+    for (const sl_import_entry& entry : standard_entries(2))
+        CHECK_EQ(sl_import_add(imp, &entry), SL_OK);
+    sl_import_abort(imp);
+    CHECK_EQ(count_files(cache), size_t{10});
+
+    // A finished import of version 2 keeps its five and the two that are no cache file's.
+    const sl_import_stats stats = import(sources.image, tmp / "b.slpack", cache, standard_entries(2));
+    CHECK_EQ(stats.converted, 0u);
+    CHECK_EQ(count_files(cache), size_t{7});
+    CHECK_EQ(read_host_file(tmp / "cache/options"), "kept");
+    runs.clear();
+    const sl_import_stats again = import(sources.image, tmp / "c.slpack", cache, standard_entries(2));
+    CHECK_EQ(again.converted, 0u);
+    CHECK(runs.empty());
+    CHECK(read_host_file(tmp / "c.slpack") == read_host_file(tmp / "b.slpack"));
+    // Version 1's were removed: they are converted again.
+    const sl_import_stats first = import(sources.image, tmp / "d.slpack", cache, standard_entries(1));
+    CHECK_EQ(first.converted, 3u);
+    CHECK(read_host_file(tmp / "d.slpack") == read_host_file(tmp / "a.slpack"));
+}
+
 TEST_CASE("entries added in another order give the same bytes") {
     TempDir tmp("order");
     const Sources sources = make_sources(tmp);

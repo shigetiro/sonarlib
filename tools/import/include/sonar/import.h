@@ -11,12 +11,17 @@
    source bytes (sl_import_add_copy). A convert may also write entries it derives from the same inputs
    (sl_import_write_entry). A file the port leaves out of the package is recorded with its reason (sl_import_leave).
 
-   Each add reads its inputs from the disc and computes a key from the importer, the recipe and the input bytes. A
-   cache file under that key from an earlier run is reused; otherwise the convert runs and its bytes, and those of the
-   entries it derived, are stored under the key. A copy is read only by finish, and the cache keeps nothing of it.
+   Each add reads its inputs from the disc and computes a key from the importer, the recipe, the input bytes and the
+   running program's identity, the SHA-1 of its executable file. A cache file under that key from an earlier run is
+   reused; otherwise the convert runs and its bytes, and those of the entries it derived, are stored under the key. A
+   program built again with other code makes other keys, so its converts run again: what an older build of a convert
+   wrote is never reused, whether or not its recipe's version was bumped. Where the host does not name the program's
+   file, nothing is reused. A copy is read only by finish, and the cache keeps nothing of it.
    Finish writes the package from the cache files and the copies' source bytes to `<output>.tmp`, flushes it to the disk
    and renames it over the output, so the output is either the old package or the new one. The same source bytes, desc
-   and entries, added in any order, give the same package bytes, whether the entries were converted or reused.
+   and entries, added in any order, give the same package bytes, whether the entries were converted or reused. A
+   finish that writes the package then removes the cache files no add of its import used, so the cache holds the last
+   import's outputs; a cache directory is used by one import at a time, and by one importer.
 
    After an add fails, refusals included, finish returns that first failure and writes nothing. Where a host file
    operation fails, a function returns the host's error as sonar/fs.h maps it: SL_ERROR_NOT_FOUND, SL_ERROR_BUSY,
@@ -38,7 +43,7 @@ typedef struct sl_import_output sl_import_output;
 typedef struct sl_import_desc {
     const char* source;   /**< a disc image sl_disc_open opens, or a directory in sl-disc's extracted layout */
     const char* output;   /**< the package to write; its directory is created if missing */
-    const char* cache;    /**< the directory of reusable outputs; created if missing */
+    const char* cache;    /**< the directory of reusable outputs, this import's alone; created if missing */
     const char* importer; /**< the port importer's id: 1 to 31 characters of a-z, 0-9, '_', '-' and '.' */
     /** The port importer's version: stored in the package's header and part of every entry's key, so another version
         converts every entry again. */

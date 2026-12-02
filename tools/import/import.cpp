@@ -7,6 +7,10 @@
 // derived (sl_import_write_entry), and for each a u32, its path's size, the path, a u64, its size, and a u64, its
 // hash; a u64, the entry's hash; and the entry's bytes, to the file's end. Each derived entry has a file of its own,
 // the convert's file's name, '.' and its index in decimal: its hash, then its bytes. Numbers are little-endian.
+//
+// A key holds the importer program's identity, the SHA-1 of its executable file: a convert's code is the program's,
+// and a change to it that writes otherwise, with no recipe's version bumped, must not reuse what the old code wrote.
+// A finished import removes the cache files no add of its own used, so the cache holds one import's outputs.
 #include <sonar/import.h>
 
 #include "fs/host_io.hpp"
@@ -14,8 +18,21 @@
 
 #include <sonar/endian.h>
 #include <sonar/hash.h>
+#include <sonar/base/config.h>
 #include <sonar/base/sha1.h>
 #include <sonar/fmt/disc/disc.h>
+
+#if defined(SL_PLATFORM_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(SL_PLATFORM_MACOS)
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -45,6 +62,78 @@ constexpr const char* copy_recipe = "copy";
 constexpr uint32_t copy_recipe_version = 1;
 // The bytes a copy or a check reads at a time.
 constexpr size_t read_chunk = size_t{1} << 20;
+
+// The running program's executable file, or "" where the host does not say.
+std::string program_path() {
+#if defined(SL_PLATFORM_LINUX)
+    return "/proc/self/exe";
+#elif defined(SL_PLATFORM_WINDOWS)
+    std::vector<wchar_t> wide(MAX_PATH);
+    for (;;) {
+        const DWORD size = GetModuleFileNameW(nullptr, wide.data(), static_cast<DWORD>(wide.size()));
+        if (size == 0)
+            return {};
+        if (size < wide.size())
+            break;
+        wide.resize(2 * wide.size());
+    }
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), -1, nullptr, 0, nullptr, nullptr);
+    if (size <= 0)
+        return {};
+    std::string path(static_cast<size_t>(size), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), -1, path.data(), size, nullptr, nullptr) <= 0)
+        return {};
+    path.resize(static_cast<size_t>(size) - 1);
+    return path;
+#elif defined(SL_PLATFORM_MACOS)
+    uint32_t size = 0;
+    (void)_NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (size == 0 || _NSGetExecutablePath(path.data(), &size) != 0)
+        return {};
+    path.resize(std::strlen(path.c_str()));
+    return path;
+#else
+    return {};
+#endif
+}
+
+// The SHA-1 of the running program's executable file: false where it cannot be read.
+bool program_identity(unsigned char out[SL_SHA1_SIZE]) {
+    const std::string path = program_path();
+    fs::HostFile file;
+    if (path.empty() || file.open_read(path.c_str()) != SL_OK)
+        return false;
+    std::vector<uint8_t> buffer(read_chunk);
+    sl_sha1_state state;
+    sl_sha1_reset(&state);
+    for (uint64_t at = 0;;) {
+        size_t read = 0;
+        if (file.read_at(at, buffer.data(), buffer.size(), &read) != SL_OK)
+            return false;
+        if (read == 0)
+            break;
+        sl_sha1_update(&state, buffer.data(), read);
+        at += read;
+    }
+    sl_sha1_digest(&state, out);
+    return true;
+}
+
+// Whether a name in the cache directory is a cache file's: a key's 40 hex digits, then for a derived entry's '.' and
+// its index.
+bool cache_file_name(const std::string& name) {
+    constexpr size_t key_size = 2 * SL_SHA1_SIZE;
+    if (name.size() < key_size || (name.size() > key_size && (name[key_size] != '.' || name.size() == key_size + 1)))
+        return false;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        const bool digit = c >= '0' && c <= '9';
+        if (i < key_size ? !(digit || (c >= 'a' && c <= 'f')) : i > key_size && !digit)
+            return false;
+    }
+    return true;
+}
 
 bool valid_recipe(const char* recipe) {
     if (!recipe)
@@ -252,6 +341,11 @@ struct sl_import {
     std::string cache;
     std::string importer;
     uint32_t importer_version = 0;
+    // The program's identity, in every key (program_identity). Where it is unknown nothing is reused: a cache file
+    // from another build of the importer could not be told apart.
+    std::array<unsigned char, SL_SHA1_SIZE> program{};
+    bool program_known = false;
+    std::set<std::string> cache_used; // the names of the cache files this import's adds read or wrote
 
     // An image, or a directory in sl-disc's layout.
     fs::HostFile image;
@@ -284,6 +378,7 @@ struct sl_import {
     sl_result add_copy(const char* path, const sl_import_input& input);
     sl_result leave(const char* path, sl_import_left kind, const char* reason);
     sl_result finish(sl_import_stats* stats);
+    void prune_cache() const;
     sl_result parse_path(const char* text, std::string& path, std::string& folded_path) const;
     bool holds_derived(const std::string& path, const std::string& folded_path, uint64_t size, uint64_t hash) const;
 
@@ -710,6 +805,7 @@ sl_result sl_import::add(const sl_import_entry& entry) {
     head.push_back('\0');
     append_le(head, importer_version, 4);
     head.push_back(static_cast<char>(cache_format));
+    head.append(reinterpret_cast<const char*>(program.data()), program.size());
     head.push_back(static_cast<char>(package::abi_pointer_size));
     head.push_back(static_cast<char>(package::abi_long_size));
     head.push_back(static_cast<char>(package::abi_byte_order));
@@ -745,7 +841,7 @@ sl_result sl_import::add(const sl_import_entry& entry) {
 
     // 4. Good cache files are reused; otherwise the convert runs and its outputs are stored.
     std::vector<Added> derived;
-    if (read_cached(entry, input_lines, added, derived)) {
+    if (program_known && read_cached(entry, input_lines, added, derived)) {
         ++reused;
     } else {
         derived.clear();
@@ -770,6 +866,9 @@ sl_result sl_import::add(const sl_import_entry& entry) {
             return result;
         ++converted;
     }
+    cache_used.insert(key_hex);
+    for (size_t i = 0; i < derived.size(); ++i)
+        cache_used.insert(std::string(key_hex) + "." + std::to_string(i));
 
     // 6. The derived entries' paths, checked again for a reused file's: an earlier entry of this run may hold one. One
     // an earlier add derived, with the same bytes, is that entry, kept once.
@@ -987,7 +1086,24 @@ sl_result sl_import::finish(sl_import_stats* stats) {
     result = fs::host_sync_directory(directory.c_str());
     if (result == SL_OK && stats)
         *stats = sl_import_stats{static_cast<uint32_t>(entries.size()), converted, reused, size};
+    if (result == SL_OK)
+        prune_cache();
     return result;
+}
+
+// Removes the cache files no add of this import used: an earlier import's, of another program or other inputs, which
+// no later import of this program reuses. One that cannot be removed stays, as do all when memory runs out: the
+// package is written by then.
+void sl_import::prune_cache() const {
+    try {
+        NameList list;
+        if (list.read(cache) != SL_OK)
+            return;
+        for (const std::string& name : list.names) {
+            if (cache_file_name(name) && !cache_used.count(name))
+                (void)fs::host_remove((cache + "/" + name).c_str());
+        }
+    } catch (const std::bad_alloc&) {}
 }
 
 sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out) {
@@ -1002,6 +1118,7 @@ sl_result sl_import_begin(const sl_import_desc* desc, sl_import** out) {
         imp->cache = desc->cache;
         imp->importer = desc->importer;
         imp->importer_version = desc->importer_version;
+        imp->program_known = program_identity(imp->program.data());
         sl_result result = imp->open_source(desc->source);
         if (result == SL_OK)
             result = fs::host_create_directories(desc->cache);

@@ -9,6 +9,10 @@ change is listed with what callers have to do.
 
 ### Added
 
+- `sonar_port_tree_lock(test...)` in `SonarPort.cmake`: the tests given take one ctest lock named by the build's tree,
+  for tests that build a target or run `sl_port.py` on the build's `sl_port` folder while ctest runs. The tests of
+  `sonar_port_declarations` and `sonar_port_puns` take it, so a port's tests can run in parallel (`ctest -j`).
+
 - Lights of the scene from a kit, in `sonar/render/frame.h`: `sl_frame_scene_light` adds to a view a point light that
   the game's own data says gives light, a lamp a map places, a spell's or a blast's light, an item's glow, as a kit's
   light record (`sl_scene_light_desc`: a position, optionally in a transform of the frame, a radius and a linear color;

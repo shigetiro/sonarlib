@@ -228,6 +228,9 @@ A port that builds sonarlib as a subdirectory also has these, which the package 
 - `sonar_port_declarations(NAME test TARGETS target... REVIEWED file [JOBS n])` adds a test that the targets'
   units agree on each name's declarations but those a reviewed list names, by GCC 15's LTO link of their
   bytecode, and skips it by another compiler ([Declarations that disagree](porting.md#declarations-that-disagree)).
+- `sonar_port_tree_lock(test...)` gives tests that change the build's tree while ctest runs, building a target in it
+  or running `sl_port.py` on its `sl_port` folder, one lock, so `ctest -j` runs them one at a time and the rest beside
+  them. The declarations and puns tests take it.
 - `sonar_add_shaders(target SOURCES ... [RAY_SOURCES ...])` compiles a port's own HLSL shaders as the library's are
   compiled, and with `SONAR_SDL3_RAYS` its GLSL ray query shaders to SPIR-V for Vulkan.
 - `sonar_profile_training(name [PREPARE ...] COMMAND ...)` adds a training run to a profile-guided build, and

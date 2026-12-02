@@ -100,6 +100,18 @@ macro(sonar_port_read)
     unset(_sonar_port_head)
 endmacro()
 
+# sonar_port_tree_lock(<test>...)
+#
+# The tests given change the build's tree while ctest runs: they build a target in it, or run sl_port.py on its sl_port
+# folder, whose reports, depfile and caches the commands write in place. Each takes ctest's RESOURCE_LOCK named by the
+# tree, so a parallel ctest (-j) runs them one at a time and every other test beside them. The tests of
+# sonar_port_declarations and sonar_port_puns take it; a port gives it to its own such tests.
+function(sonar_port_tree_lock)
+    if(ARGC GREATER 0)
+        set_property(TEST ${ARGN} APPEND PROPERTY RESOURCE_LOCK "sonar_port_tree:${CMAKE_BINARY_DIR}")
+    endif()
+endfunction()
+
 # sonar_port_declarations(NAME <test> TARGETS <target>... REVIEWED <file> [JOBS <n>])
 #
 # The test <test>: no declaration of a name in one of the targets' units disagrees with another's, but those the
@@ -155,6 +167,7 @@ function(sonar_port_declarations)
     add_test(NAME ${arg_NAME} COMMAND "${Python3_EXECUTABLE}" "${tool}" --port "${CMAKE_CURRENT_SOURCE_DIR}"
              declarations --reviewed "${reviewed}" --out "${CMAKE_CURRENT_BINARY_DIR}/sl_port" "${sarif}")
     set_tests_properties(${arg_NAME} PROPERTIES FIXTURES_REQUIRED ${arg_NAME}_sarif)
+    sonar_port_tree_lock(${arg_NAME}_link ${arg_NAME})
 endfunction()
 
 # sonar_port_puns(NAME <test> SAFE <file> [JOBS <n>])
@@ -180,4 +193,5 @@ function(sonar_port_puns)
              puns --safe "${safe}" --out "${CMAKE_CURRENT_BINARY_DIR}/sl_port" ${jobs} --skip-missing ${arg_NAME}
              "${CMAKE_BINARY_DIR}/compile_commands.json")
     set_tests_properties(${arg_NAME} PROPERTIES SKIP_REGULAR_EXPRESSION "${arg_NAME}: skipped, ")
+    sonar_port_tree_lock(${arg_NAME})
 endfunction()

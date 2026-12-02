@@ -946,6 +946,158 @@ TEST_CASE("kit ninja: Ginja's post stages and generators draw after a record's o
     sl_texture_release(copy);
 }
 
+TEST_CASE(
+    "kit ninja: a Ginja record whose stages take a use of the desc's indirect stages offsets them by its lookups") {
+    Library lib;
+    Draw draw;
+    Built b;
+    Image& im = b.image;
+    const uint32_t m = ginja_model(im, {{textured(im, texture0, modulate), textured_triangle(im)}});
+    Compiled c(b.src(), m, SL_NINJA_COMPILE_MODEL, sl_ninja_compile_ginja);
+    REQUIRE_EQ(c.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    const sl_mat34 texture_matrices[1] = {identity};
+    Texture rgba, lookup;
+    sl_texture_desc td{};
+    td.width = 256;
+    td.height = 256;
+    td.format = SL_TEXTURE_RGBA8;
+    td.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copy = sl_texture_create(&td);
+    REQUIRE(copy.id != 0);
+    // A refraction's: stage 1 DECAL of the frame's copy at map 1 through coordinates 1 of the position, offset by
+    // indirect stage 0's lookup of map 5 at coordinates 0 through matrix 0, as setup_indirect_tev_ordinary sets it.
+    sl_ninja_ginja_stage stage{1, 1, 1, 4, SL_NINJA_TEV_DECAL, {}, {}};
+    stage.texture.texture = copy;
+    const sl_ninja_ginja_texgen texgen{1, 0, 0, 30};
+    sl_ninja_indirect_stage indirect{};
+    indirect.texcoord = 0;
+    indirect.texture_map = 5;
+    indirect.texture.texture = lookup.entry.texture;
+    sl_ninja_tev_indirect use{};
+    use.stage = 1;
+    use.matrix = 1; // GX_ITM_0
+    const auto desc = [&](uint32_t flags) {
+        sl_ninja_ginja_desc d = ginja_desc(c.model, matrices, &rgba.entry, 1);
+        d.flags = flags;
+        d.texture_matrices = texture_matrices;
+        d.texture_matrix_count = 1;
+        d.extra_stage_count = 1;
+        d.extra_texgen_count = 1;
+        d.stages = &stage;
+        d.stage_count = 1;
+        d.texgens = &texgen;
+        d.texgen_count = 1;
+        d.indirects = &indirect;
+        d.indirect_count = 1;
+        d.stage_indirects = &use;
+        d.stage_indirect_count = 1;
+        const float k[2][3] = {{0.5f, 0, 0}, {0, 0.5f, 0}};
+        std::memcpy(d.indirect_matrices[0], k, sizeof k);
+        d.indirect_scale_exp[0] = -2;
+        const uint16_t sizes[8][2] = {{}, {640, 480}, {}, {}, {}, {64, 64}, {}, {}};
+        std::memcpy(d.map_sizes, sizes, sizeof sizes);
+        return d;
+    };
+    {
+        GinjaFrame f(draw.get(), c.model, desc(SL_NINJA_DRAW_EXTRA_STAGES));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.out.extra_drawn, 1u);
+        const sl_capture_draw& x = f.draw(0);
+        const sl_combiner_desc& cd = x.combiner;
+        REQUIRE_EQ(cd.stage_count, 2u);
+        // Bindings by first use: the record's texture, the copy, then the lookup.
+        REQUIRE_EQ(x.texture_count, 3u);
+        CHECK_EQ(cd.stages[1].texture, 1u);
+        REQUIRE_EQ(cd.indirect_count, 1u);
+        CHECK_EQ(cd.indirects[0].texture, 2u);
+        CHECK_EQ(cd.indirects[0].texcoord, 0u);
+        CHECK_EQ(cd.stages[0].indirect.matrix, SL_ITM_OFF);
+        CHECK_EQ(cd.stages[1].indirect.lookup, 0u);
+        CHECK_EQ(cd.stages[1].indirect.matrix, SL_ITM_0);
+        // The matrix as GXSetIndTexMtx takes it, and each coordinate's size as GX's last stage reading it sets it:
+        // coordinates 0 the record's texture's, over the lookup's map 5; coordinates 1 the copy's map, as given.
+        const sl_combiner_params& p = x.params;
+        const int16_t want[2][3] = {{512, 0, 0}, {0, 512, 0}};
+        CHECK(std::memcmp(p.ind_matrix[0], want, sizeof want) == 0);
+        CHECK_EQ(p.ind_scale_exp[0], -2);
+        CHECK_EQ(p.texcoord_size[0][0], 2u);
+        CHECK_EQ(p.texcoord_size[0][1], 2u);
+        CHECK_EQ(p.texcoord_size[1][0], 640u);
+        CHECK_EQ(p.texcoord_size[1][1], 480u);
+    }
+    {
+        // Without the extra stages the record's one stage takes no use: drawn as without indirect stages.
+        GinjaFrame f(draw.get(), c.model, desc(0));
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.draw(0).combiner.indirect_count, 0u);
+        CHECK_EQ(f.draw(0).texture_count, 1u);
+        CHECK_EQ(f.draw(0).params.ind_matrix[0][0][0], 0);
+    }
+    {
+        // GXSetNumIndStages(0): the use reads nothing.
+        sl_ninja_ginja_desc d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+        d.indirects = nullptr;
+        d.indirect_count = 0;
+        GinjaFrame f(draw.get(), c.model, d);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.draw(0).combiner.indirect_count, 0u);
+        CHECK_EQ(f.draw(0).combiner.stages[1].indirect.matrix, SL_ITM_OFF);
+        CHECK_EQ(f.draw(0).texture_count, 2u);
+    }
+    {
+        // A lookup whose map holds no texture: not drawn.
+        indirect.texture.texture = sl_texture{};
+        GinjaFrame f(draw.get(), c.model, desc(SL_NINJA_DRAW_EXTRA_STAGES));
+        REQUIRE_EQ(f.result, SL_OK);
+        CHECK_EQ(f.draws(), 0u);
+        CHECK_EQ(f.out.missing_textures, 1u);
+        indirect.texture.texture = lookup.entry.texture;
+    }
+    {
+        // A desc of the size before the indirect stages: none.
+        sl_ninja_ginja_desc old = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+        old.struct_size = offsetof(sl_ninja_ginja_desc, indirects);
+        GinjaFrame f(draw.get(), c.model, old);
+        REQUIRE_EQ(f.result, SL_OK);
+        REQUIRE_EQ(f.draws(), 1u);
+        CHECK_EQ(f.draw(0).combiner.indirect_count, 0u);
+    }
+    // What GX would misread: refused.
+    const auto refused = [&](const sl_ninja_ginja_desc& d) {
+        GinjaFrame f(draw.get(), c.model, d);
+        CHECK_EQ(f.result, SL_ERROR_INVALID_ARGUMENT);
+    };
+    sl_ninja_ginja_desc d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.indirect_count = 5;
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.stage_indirects = nullptr;
+    refused(d);
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.indirect_scale_exp[1] = 15;
+    refused(d);
+    const sl_ninja_tev_indirect twice[2] = {use, use};
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.stage_indirects = twice;
+    d.stage_indirect_count = 2;
+    refused(d);
+    sl_ninja_tev_indirect bad = use;
+    bad.matrix = 4;
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.stage_indirects = &bad;
+    refused(d);
+    sl_ninja_indirect_stage far = indirect;
+    far.scale_s = 9;
+    d = desc(SL_NINJA_DRAW_EXTRA_STAGES);
+    d.indirects = &far;
+    refused(d);
+    sl_texture_release(copy);
+}
+
 TEST_CASE("kit ninja: a Ginja motion walk's normals take the inverse transpose of each node's matrix") {
     Library lib;
     Draw draw;

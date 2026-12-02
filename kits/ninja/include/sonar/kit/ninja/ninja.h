@@ -1029,6 +1029,31 @@ typedef struct sl_ninja_ginja_desc {
     uint8_t swapped;
     uint8_t ras_swap[4];     /**< with swapped, each 0 to 3 */
     uint8_t texture_swap[4]; /**< with swapped, each 0 to 3 */
+    /** GX's indirect stages as the game set them before the draw, entry n GX_INDTEXSTAGEn, which no record's
+        parameters change: indirect_count entries, read as sl_ninja_screen_tev.indirects are. A texture map an
+        indirect stage reads holds what a record's stage reads there: a texture parameter's of the draw where one bound
+        it, else a given stage's texture of that map, else the first indirect stage's of it, else desc.start's; one
+        with no texture leaves the record undrawn (sl_ninja_ginja_result.missing_textures). NULL only with a count of
+        0, which is GXSetNumIndStages(0), as a desc of the size before these fields. */
+    const sl_ninja_indirect_stage* indirects;
+    uint32_t indirect_count; /**< GXSetNumIndStages: 0 to 4 */
+    /** The stages' uses of indirect stages, each stage at most once: a record's stage n, its own or one the extra
+        counts add, takes the use given for stage n, and GXSetTevDirect's where none is given. A record whose stages
+        take no use, or a draw with no indirect stage, draws as without these fields. NULL only with no entries. */
+    const sl_ninja_tev_indirect* stage_indirects;
+    uint32_t stage_indirect_count; /**< entries in stage_indirects, at most 16 */
+    /** GXSetIndTexMtx's matrices 0 to 2, as sl_ninja_screen_tev.indirect_matrices: each entry taken to 1024ths as
+        GXSetIndTexMtx takes it, truncated, in signed 11 bits. */
+    float indirect_matrices[3][2][3];
+    int8_t indirect_scale_exp[3]; /**< their scale exponents, each -17 to 14 */
+    uint8_t reserved3;            /**< 0 */
+    /** The size in texels of the texture each given stage's or indirect stage's map holds, width then height, as its
+        GXTexObj gives it; 0 and 0: not given. A record that takes a use of an indirect stage has its coordinates
+        scaled as GX scales them, by the size of the map the last stage reading them reads, else the last indirect
+        stage's: a texture parameter's texture by its sl_ninja_texture_info, a given map's by its size here, and
+        coordinates whose map's size is not given by the size of the texture each read samples, as every other
+        record's are. */
+    uint16_t map_sizes[8][2];
 } sl_ninja_ginja_desc;
 
 /** What a Ginja draw did. */
@@ -1079,6 +1104,9 @@ typedef struct sl_ninja_ginja_result {
       and extra_texgen_count of them, read from desc.stages and texgens; without counts the kit leaves them out and
       counts them.
 
+    A record whose stages take a use of desc's indirect stages (desc.stage_indirects) offsets those stages'
+    coordinates by its lookups, as core's combiner does (sl_combiner_stage), with the indirect matrices.
+
     Every record of the lists runs its parameters; a record whose display list Ginja skips draws nothing. A texture
     parameter binds its texture to its map, sampled as Ginja binds it (sl_ninja_sampler), and a map no parameter of
     the draw bound is desc.start's texture when its map is that one. Fog is off in the shadow pass, where both
@@ -1102,7 +1130,9 @@ typedef struct sl_ninja_ginja_result {
     argument's (a generator GXSetTexCoordGen would misread: a coordinate past 7, a matrix that is not one of GX's ten
     or GX_IDENTITY, a source its function does not read, an emboss of a later coordinate), uv_offsets or
     texture_writes NULL with a count, or one of a node the model does not have, a flag the kit does not know, a list
-    past the secondary, or a texture past 0x1FFF or given without SL_NINJA_TEXTURE_WRITE_INDEX;
+    past the secondary, or a texture past 0x1FFF or given without SL_NINJA_TEXTURE_WRITE_INDEX, NULL indirects or
+    stage_indirects with a count, more than 4 indirect stages or 16 uses, a use of a stage given twice, an indirect
+    stage or use with a value past its GX argument's, or a scale exponent outside -17 to 14;
     SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model,
     as when it was compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's
     transforms; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */

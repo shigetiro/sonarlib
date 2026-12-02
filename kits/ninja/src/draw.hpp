@@ -217,6 +217,22 @@ bool given_stages(const sl_ninja_ginja_stage* stages, uint32_t stage_count, cons
 // texture_matrix_count, and with environment, matrix 4 as the node's environment matrix.
 void texgen_of(uint32_t word, bool environment, uint32_t texture_matrix_count, uint8_t out[5], uint8_t& matrix);
 
+// GXSetIndTexMtx's entry as the GPU holds it: 1024 times it, truncated as fctiwz truncates (NaN 0, saturated past 32
+// bits), its low 11 bits signed.
+int16_t indirect_entry(float x);
+
+// Indirect stages and the stages' uses of them as GX takes them: at most 4 and 16, NULL only with no entries, each
+// field in its GX argument's range, each stage's use given once, and the scale exponents -17 to 14.
+bool valid_indirects(const sl_ninja_indirect_stage* indirects, uint32_t indirect_count,
+                     const sl_ninja_tev_indirect* uses, uint32_t use_count, const int8_t (&exps)[3]);
+
+// The uses of the stages below stage_count as IndirectKey::stage_indirects holds them, GXSetTevDirect's, all zero, for
+// a stage given none: whether any stage takes one.
+bool stage_uses(const sl_ninja_tev_indirect* uses, uint32_t use_count, uint32_t stage_count, uint8_t (&out)[16][8]);
+
+// The indirect matrices and their scale exponents into p, as the GPU holds them.
+void indirect_values(const float (&matrices)[3][2][3], const int8_t (&exps)[3], sl_combiner_params& p);
+
 // What a Ginja record's draw takes, per visit: its material, values, textures and texture matrices.
 struct GinjaVisitDraw {
     GinjaKey key;
@@ -227,8 +243,10 @@ struct GinjaVisitDraw {
     uint8_t matrices[SL_COMBINER_MAX_TEXGENS] = {}; // per generator: matrix_identity, 1 + k or matrix_environment
     uint8_t binding_count = 0;
     uint8_t texture_xform_count = 0;
-    uint8_t lights = 0; // the section takes the draw's lights
-    uint8_t drawn = 0;  // its sections are drawn
+    uint8_t lights = 0;                // the section takes the draw's lights
+    uint8_t drawn = 0;                 // its sections are drawn
+    uint8_t indirect = 0;              // its stages take a use of the desc's indirect stages: it draws an IndirectKey
+    uint8_t indirect_bindings[4] = {}; // with indirect, each indirect stage's binding
 };
 
 // The material colour a material parameter or chunk sets in the shadow pass.

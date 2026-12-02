@@ -12,6 +12,7 @@
 #include <sonar/fmt/gx/material.h>
 #include <sonar/fmt/gx/texture.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace sonar::ninja {
@@ -41,9 +42,16 @@ constexpr uint32_t stage_null = 8;
 
 // Reads the desc's stages and generators into given: false for one GX would misread, or one given twice.
 bool given_of(const sl_ninja_ginja_desc& d, Given& given) {
-    if (d.extra_stage_count > SL_COMBINER_MAX_STAGES - 1 || d.extra_texgen_count > SL_COMBINER_MAX_TEXGENS)
+    if (d.extra_stage_count > SL_COMBINER_MAX_STAGES - 1 || d.extra_texgen_count > SL_COMBINER_MAX_TEXGENS ||
+        !given_stages(d.stages, d.stage_count, d.texgens, d.texgen_count, given))
         return false;
-    return given_stages(d.stages, d.stage_count, d.texgens, d.texgen_count, given);
+    // A map no given stage gives a texture holds the first indirect stage's of it.
+    for (uint32_t i = 0; i < d.indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = d.indirects[i];
+        if (n.texture.texture.id != 0 && !given.maps[n.texture_map])
+            given.maps[n.texture_map] = &n.texture;
+    }
+    return true;
 }
 
 Gx gx_of(const sl_ninja_ginja_state& s) {
@@ -259,7 +267,9 @@ bool valid_ginja(const sl_ninja_model& model, const sl_ninja_ginja_desc& d) {
            (d.ginja_flags & ~known_ginja_flags) == 0 && valid_start(d.start) &&
            valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
            valid_writes(d.texture_writes, d.texture_write_count, model.nodes.size()) &&
-           valid_motion(d.motion_frame, d.motion_frames) && valid_swap(d.swapped, d.ras_swap, d.texture_swap);
+           valid_motion(d.motion_frame, d.motion_frames) && valid_swap(d.swapped, d.ras_swap, d.texture_swap) &&
+           valid_indirects(d.indirects, d.indirect_count, d.stage_indirects, d.stage_indirect_count,
+                           d.indirect_scale_exp);
 }
 
 // GX's normal matrix for an eye-space matrix m, as a motion walk loads it, in world space: the view's inverse
@@ -358,6 +368,70 @@ void texgen_of(uint32_t word, bool environment, uint32_t texture_matrix_count, u
         matrix = matrix_environment;
     else if (k < texture_matrix_count) // 10 is GX_IDENTITY
         matrix = static_cast<uint8_t>(1 + k);
+}
+
+int16_t indirect_entry(float x) {
+    const double v = 1024.0 * static_cast<double>(x);
+    int64_t i = 0;
+    if (v >= 2147483647.0)
+        i = 2147483647;
+    else if (v <= -2147483648.0)
+        i = -2147483648LL;
+    else if (v == v)
+        i = static_cast<int64_t>(v);
+    const int32_t low = static_cast<int32_t>(static_cast<uint64_t>(i) & 0x7FFu);
+    return static_cast<int16_t>((low ^ 0x400) - 0x400);
+}
+
+bool valid_indirects(const sl_ninja_indirect_stage* indirects, uint32_t indirect_count,
+                     const sl_ninja_tev_indirect* uses, uint32_t use_count, const int8_t (&exps)[3]) {
+    if (indirect_count > SL_COMBINER_MAX_INDIRECTS || use_count > SL_COMBINER_MAX_STAGES ||
+        (!indirects && indirect_count) || (!uses && use_count))
+        return false;
+    for (uint32_t i = 0; i < indirect_count; ++i) {
+        const sl_ninja_indirect_stage& n = indirects[i];
+        if (n.texcoord > 7 || n.texture_map > 7 || n.scale_s > 8 || n.scale_t > 8)
+            return false;
+    }
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < use_count; ++i) {
+        const sl_ninja_tev_indirect& u = uses[i];
+        // GX_ITM_OFF, GX_ITM_0 to 2, GX_ITM_S0 to S2 and GX_ITM_T0 to T2.
+        const bool matrix = u.matrix <= 11 && u.matrix != 4 && u.matrix != 8;
+        if (u.stage >= SL_COMBINER_MAX_STAGES || (used & (1u << u.stage)) || u.ind_stage > 3 || u.format > 3 ||
+            u.bias > 7 || !matrix || u.wrap_s > 6 || u.wrap_t > 6 || u.add_prev > 1 || u.utc_lod > 1 ||
+            u.bump_alpha > 3)
+            return false;
+        used |= 1u << u.stage;
+    }
+    for (const int8_t e : exps)
+        if (e < -17 || e > 14)
+            return false;
+    return true;
+}
+
+bool stage_uses(const sl_ninja_tev_indirect* uses, uint32_t use_count, uint32_t stage_count, uint8_t (&out)[16][8]) {
+    bool used = false;
+    for (uint32_t i = 0; i < use_count; ++i) {
+        const sl_ninja_tev_indirect& u = uses[i];
+        if (u.stage >= stage_count)
+            continue;
+        const uint8_t fields[8] = {u.ind_stage, u.format, u.bias,   u.bump_alpha,
+                                   u.matrix,    u.wrap_s, u.wrap_t, u.add_prev};
+        std::memcpy(out[u.stage], fields, sizeof fields);
+        for (const uint8_t f : fields)
+            used = used || f != 0;
+    }
+    return used;
+}
+
+void indirect_values(const float (&matrices)[3][2][3], const int8_t (&exps)[3], sl_combiner_params& p) {
+    for (uint32_t m = 0; m < 3; ++m) {
+        for (uint32_t r = 0; r < 2; ++r)
+            for (uint32_t c = 0; c < 3; ++c)
+                p.ind_matrix[m][r][c] = indirect_entry(matrices[m][r][c]);
+        p.ind_scale_exp[m] = exps[m];
+    }
 }
 
 // The combiner and material a Ginja key draws with: GXInit's state where Ginja sets none.
@@ -521,6 +595,13 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     const uint8_t fog = shadow ? static_cast<uint8_t>(SL_FOG_NONE) : d.fog;
     const Swap swap = swap_of(d.swapped, d.ras_swap, d.texture_swap);
     const uint32_t both = d.lists == known_lists ? pass_both : 0;
+    // The stages that take a use of an indirect stage, which only a draw with indirect stages reads.
+    uint32_t use_mask = 0;
+    for (uint32_t i = 0; d.indirect_count != 0 && i < d.stage_indirect_count; ++i) {
+        const sl_ninja_tev_indirect& u = d.stage_indirects[i];
+        if ((u.ind_stage | u.format | u.bias | u.bump_alpha | u.matrix | u.wrap_s | u.wrap_t | u.add_prev) != 0)
+            use_mask |= 1u << u.stage;
+    }
     bool any_drawn = false;
     for (uint32_t vi = 0; vi < visit_count; ++vi) {
         const Visit& v = (*run)[vi];
@@ -581,8 +662,39 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             }
         }
 
-        // Each stage's texture: a binding per texture map, the first stage to sample it making it.
+        // Each stage's texture: a binding per texture map, the first stage to sample it making it. The map's texture: a
+        // texture parameter's of the draw, else the game's, else the start's; false for none.
         int8_t map_binding[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        const auto bind = [&](uint32_t map) {
+            if (map_binding[map] >= 0)
+                return true;
+            if (!(map < 4 && (n.map_set & (1u << map))) && given.maps[map]) {
+                vd.bindings[vd.binding_count] = *given.maps[map];
+            } else {
+                if (map >= 4) // no parameter binds it
+                    return false;
+                int32_t index = -1;
+                uint8_t wrap_s = 1, wrap_t = 1;
+                if (n.map_set & (1u << map)) {
+                    const uint32_t w = map_word(n, map, d, written);
+                    index = static_cast<int32_t>(w & 0x1FFF);
+                    wrap_s = static_cast<uint8_t>((w >> 18) & 3);
+                    wrap_t = static_cast<uint8_t>((w >> 16) & 3);
+                } else if (map == d.start.texture_map) {
+                    index = d.start.texture;
+                    wrap_s = d.start.wrap_s;
+                    wrap_t = d.start.wrap_t;
+                }
+                if (index < 0 || static_cast<uint32_t>(index) >= d.texture_count || d.textures[index].texture.id == 0)
+                    return false;
+                const sl_ninja_draw_texture& t = d.textures[index];
+                sl_texture_binding& b = vd.bindings[vd.binding_count];
+                b.texture = t.texture;
+                sl_ninja_sampler(&t.info, wrap_s, wrap_t, &b.sampler);
+            }
+            map_binding[map] = static_cast<int8_t>(vd.binding_count++);
+            return true;
+        };
         bool missing = false;
         for (uint32_t s = 0; s < k.stage_count && !missing; ++s) {
             uint8_t* st = k.stages[s];
@@ -607,45 +719,19 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             }
             if (map == stage_null)
                 continue;
-            if (map >= 8) { // no GX map
+            if (map >= 8 || !bind(map)) { // no GX map, or no texture at it
                 missing = true;
                 break;
             }
-            if (map_binding[map] < 0) {
-                // The map's texture: a texture parameter's of the draw, else the game's, else the start's.
-                if (!(map < 4 && (n.map_set & (1u << map))) && given.maps[map]) {
-                    vd.bindings[vd.binding_count] = *given.maps[map];
-                    map_binding[map] = static_cast<int8_t>(vd.binding_count++);
-                    st[0] = static_cast<uint8_t>(map_binding[map]);
-                    continue;
-                }
-                int32_t index = -1;
-                uint8_t wrap_s = 1, wrap_t = 1;
-                if (map >= 4) { // no parameter binds it
-                    missing = true;
-                    break;
-                }
-                if (n.map_set & (1u << map)) {
-                    const uint32_t w = map_word(n, map, d, written);
-                    index = static_cast<int32_t>(w & 0x1FFF);
-                    wrap_s = static_cast<uint8_t>((w >> 18) & 3);
-                    wrap_t = static_cast<uint8_t>((w >> 16) & 3);
-                } else if (map == d.start.texture_map) {
-                    index = d.start.texture;
-                    wrap_s = d.start.wrap_s;
-                    wrap_t = d.start.wrap_t;
-                }
-                if (index < 0 || static_cast<uint32_t>(index) >= d.texture_count || d.textures[index].texture.id == 0) {
-                    missing = true;
-                    break;
-                }
-                const sl_ninja_draw_texture& t = d.textures[index];
-                sl_texture_binding& b = vd.bindings[vd.binding_count];
-                b.texture = t.texture;
-                sl_ninja_sampler(&t.info, wrap_s, wrap_t, &b.sampler);
-                map_binding[map] = static_cast<int8_t>(vd.binding_count++);
-            }
             st[0] = static_cast<uint8_t>(map_binding[map]);
+        }
+        // The desc's indirect stages, where a stage of the record takes a use of one: each its map's texture.
+        if (!missing && (use_mask & ((1u << k.stage_count) - 1u)) != 0) {
+            vd.indirect = 1;
+            for (uint32_t i = 0; i < d.indirect_count && !missing; ++i) {
+                missing = !bind(d.indirects[i].texture_map);
+                vd.indirect_bindings[i] = static_cast<uint8_t>(map_binding[d.indirects[i].texture_map]);
+            }
         }
         if (missing) {
             out.missing_textures += v.count;
@@ -692,6 +778,47 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         std::memcpy(p.ambient, d.ambient, sizeof p.ambient);
         std::memcpy(p.material[0], c.material, sizeof p.material[0]);
         std::memcpy(p.material[1], d.material1, sizeof p.material[1]);
+        if (vd.indirect) {
+            indirect_values(d.indirect_matrices, d.indirect_scale_exp, p);
+            // GX's scale of each coordinate (__GXSetSUTexRegs): the size of the map the last stage reading it reads,
+            // else the last indirect stage's. A parameter's texture's size is its info's, a given map's the desc's.
+            const auto map_size = [&](uint32_t map, uint16_t (&size)[2]) {
+                int32_t index = -1;
+                if (map < 4 && (n.map_set & (1u << map)))
+                    index = static_cast<int32_t>(map_word(n, map, d, written) & 0x1FFF);
+                else if (given.maps[map]) {
+                    std::memcpy(size, d.map_sizes[map], sizeof size);
+                    return;
+                } else if (map == d.start.texture_map)
+                    index = d.start.texture;
+                size[0] = size[1] = 0;
+                if (index >= 0 && static_cast<uint32_t>(index) < d.texture_count) {
+                    const sl_ninja_texture_info& info = d.textures[index].info;
+                    size[0] = static_cast<uint16_t>(std::min<uint32_t>(info.width, 0xFFFF));
+                    size[1] = static_cast<uint16_t>(std::min<uint32_t>(info.height, 0xFFFF));
+                }
+            };
+            uint16_t sizes[8][2] = {};
+            for (uint32_t i = 0; i < d.indirect_count; ++i)
+                map_size(d.indirects[i].texture_map, sizes[d.indirects[i].texcoord]);
+            for (uint32_t s = 0; s < k.stage_count; ++s) {
+                uint32_t coord = gx_null, map = gx_null;
+                if (n.stage_set & (1u << s)) {
+                    coord = (n.stages[s] >> 8) & 0xF;
+                    map = (n.stages[s] >> 4) & 0xF;
+                } else if (const sl_ninja_ginja_stage* gs = given.stages[s]) {
+                    coord = gs->texcoord;
+                    map = gs->texture_map;
+                }
+                if (coord < 8 && map < 8)
+                    map_size(map, sizes[coord]);
+            }
+            for (uint32_t t = 0; t < 8; ++t)
+                if (sizes[t][0] != 0 && sizes[t][1] != 0) {
+                    p.texcoord_size[t][0] = sizes[t][0];
+                    p.texcoord_size[t][1] = sizes[t][1];
+                }
+        }
 
         vd.drawn = 1;
         any_drawn = true;
@@ -740,7 +867,20 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     for (GinjaVisitDraw& vd : draw->visits) {
         if (!vd.drawn)
             continue;
-        vd.material = draw->material(vd.key);
+        if (vd.indirect) {
+            IndirectKey ik;
+            ik.base = vd.key;
+            ik.indirect_count = static_cast<uint8_t>(d.indirect_count);
+            for (uint32_t i = 0; i < d.indirect_count; ++i) {
+                const sl_ninja_indirect_stage& in = d.indirects[i];
+                const uint8_t fields[4] = {vd.indirect_bindings[i], in.texcoord, in.scale_s, in.scale_t};
+                std::memcpy(ik.indirects[i], fields, sizeof fields);
+            }
+            stage_uses(d.stage_indirects, d.stage_indirect_count, vd.key.stage_count, ik.stage_indirects);
+            vd.material = draw->material(ik);
+        } else {
+            vd.material = draw->material(vd.key);
+        }
         if (vd.material.id == 0)
             return sl_render_is_initialized() ? SL_ERROR_OUT_OF_MEMORY : SL_ERROR_NOT_INITIALIZED;
     }

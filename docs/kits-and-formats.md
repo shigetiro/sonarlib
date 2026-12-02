@@ -550,6 +550,14 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   PASSCLR) and its texture, which may be a copy target, and a generator's function, source and matrix as
   `GXSetTexCoordGen` takes them. A stage or generator the record sets is the record's; one neither sets is GXInit's.
   The result counts the sections drawn so (`extra_drawn`).
+- **The game's indirect stages.** GX's indirect state is not a record's: the game sets it before a draw, as a river's
+  or a seabed's warp is, and every record drawn while it stands reads it. The desc's `indirects`, `stage_indirects`,
+  `indirect_matrices` and `indirect_scale_exp` give it as `sl_ninja_screen_tev` does, and a record's stage, its own
+  or one the extra counts add, offsets its coordinates by the lookup its use names, through core's combiner. The
+  coordinates are scaled as GX scales them, by the size of the map the last stage reading them reads, else the last
+  indirect stage's: a texture parameter's by its texture, a given map's by `map_sizes`. An indirect stage's map holds
+  what a record's stage reads there, else the given stage's or indirect stage's texture of it; one with no texture
+  leaves the record undrawn (`missing_textures`). A desc with no indirect stage draws as before.
 - **Every node.** Both compiles leave out a hidden node's lists (`SL_NINJA_EVAL_HIDE`), as the console's walks do.
   With `SL_NINJA_COMPILE_ALL_NODES` they compile every node's, in the walk's order as if none were hidden, so that a
   draw can leave out the nodes a game hides frame by frame. A static walk still leaves out a broken-off node's

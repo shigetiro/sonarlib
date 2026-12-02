@@ -522,6 +522,12 @@ change is listed with what callers have to do.
   generator's matrix is a transform of the frame, so the presenter blends it. A tev GX would misread is refused, and a
   stage or lookup whose map has no texture draws nothing (`empty`). A world of the size before the field, or a NULL
   tev, draws as before, with the same materials.
+- `indirects`, `indirect_count`, `stage_indirects`, `stage_indirect_count`, `indirect_matrices`,
+  `indirect_scale_exp` and `map_sizes`, appended to `sl_ninja_ginja_desc`: GX's indirect stages as the game set them
+  before a Ginja draw, which its records' stages read as `sl_ninja_screen_tev`'s are, their coordinates offset by the
+  lookups and scaled by their maps' sizes as GX scales them: a river or a seabed warped by its scrolled lookup, or a
+  ring that samples a copy of the frame. A desc of the size before them, or with no indirect stage, draws as before,
+  with the same materials.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 

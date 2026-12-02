@@ -356,23 +356,6 @@ sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool
     return outcome;
 }
 
-// GXSetIndTexMtx's entry as the GPU holds it: 1024 times it, truncated as fctiwz truncates (NaN 0, saturated past
-// 32 bits), its low 11 bits signed.
-int16_t indirect_entry(float x) {
-    const double v = 1024.0 * static_cast<double>(x);
-    int64_t i = 0;
-    if (v >= 2147483647.0)
-        i = 2147483647;
-    else if (v <= -2147483648.0)
-        i = -2147483648LL;
-    else if (v == v)
-        i = static_cast<int64_t>(v);
-    const int32_t low = static_cast<int32_t>(static_cast<uint64_t>(i) & 0x7FFu);
-    return static_cast<int16_t>((low ^ 0x400) - 0x400);
-}
-
-bool indirect_matrix_valid(uint8_t m) { return m <= 11 && m != 4 && m != 8; }
-
 // A world's tev as GX takes it: every count and field in its range, NULL only with no entries, and each stage,
 // generator and stage's use given once; the stages and generators read into given.
 bool valid_tev(const sl_ninja_screen_tev& t, sonar::ninja::Given& given) {
@@ -382,24 +365,8 @@ bool valid_tev(const sl_ninja_screen_tev& t, sonar::ninja::Given& given) {
         (!t.stage_indirects && t.stage_indirect_count) || t.stage_indirect_count > SL_COMBINER_MAX_STAGES ||
         !sonar::ninja::given_stages(t.stages, t.stage_entries, t.texgens, t.texgen_entries, given))
         return false;
-    for (uint32_t i = 0; i < t.indirect_count; ++i) {
-        const sl_ninja_indirect_stage& n = t.indirects[i];
-        if (n.texcoord > 7 || n.texture_map > 7 || n.scale_s > 8 || n.scale_t > 8)
-            return false;
-    }
-    uint32_t used = 0;
-    for (uint32_t i = 0; i < t.stage_indirect_count; ++i) {
-        const sl_ninja_tev_indirect& u = t.stage_indirects[i];
-        if (u.stage >= SL_COMBINER_MAX_STAGES || (used & (1u << u.stage)) || u.ind_stage > 3 || u.format > 3 ||
-            u.bias > 7 || !indirect_matrix_valid(u.matrix) || u.wrap_s > 6 || u.wrap_t > 6 || u.add_prev > 1 ||
-            u.utc_lod > 1 || u.bump_alpha > 3)
-            return false;
-        used |= 1u << u.stage;
-    }
-    for (const int8_t e : t.indirect_scale_exp)
-        if (e < -17 || e > 14)
-            return false;
-    return true;
+    return sonar::ninja::valid_indirects(t.indirects, t.indirect_count, t.stage_indirects, t.stage_indirect_count,
+                                         t.indirect_scale_exp);
 }
 
 // What a world's tev draws with: the material's key, the bindings of the texture maps its stages and indirect
@@ -518,18 +485,9 @@ bool tev_of(const sl_ninja_screen_tev& t, const sonar::ninja::Given& given, cons
         to[2] = n.scale_s;
         to[3] = n.scale_t;
     }
-    bool used = t.indirect_count != 0;
-    for (uint32_t i = 0; i < t.stage_indirect_count; ++i) {
-        const sl_ninja_tev_indirect& u = t.stage_indirects[i];
-        if (u.stage >= k.stage_count)
-            continue;
-        const uint8_t fields[8] = {u.ind_stage, u.format, u.bias,   u.bump_alpha,
-                                   u.matrix,    u.wrap_s, u.wrap_t, u.add_prev};
-        std::memcpy(out.key.stage_indirects[u.stage], fields, sizeof fields);
-        for (const uint8_t f : fields)
-            used = used || f != 0;
-    }
-    out.indirect = used;
+    const bool uses =
+        sonar::ninja::stage_uses(t.stage_indirects, t.stage_indirect_count, k.stage_count, out.key.stage_indirects);
+    out.indirect = t.indirect_count != 0 || uses;
 
     // The combiner's values: the indirect matrices, and the coordinates' sizes where the tev gives them.
     sl_combiner_params& p = out.values;
@@ -541,14 +499,8 @@ bool tev_of(const sl_ninja_screen_tev& t, const sonar::ninja::Given& given, cons
             p.texcoord_size[c][1] = sizes[c][1];
             sized = true;
         }
-    if (out.indirect) {
-        for (uint32_t m = 0; m < 3; ++m) {
-            for (uint32_t r = 0; r < 2; ++r)
-                for (uint32_t c = 0; c < 3; ++c)
-                    p.ind_matrix[m][r][c] = indirect_entry(t.indirect_matrices[m][r][c]);
-            p.ind_scale_exp[m] = t.indirect_scale_exp[m];
-        }
-    }
+    if (out.indirect)
+        sonar::ninja::indirect_values(t.indirect_matrices, t.indirect_scale_exp, p);
     out.params = out.indirect || sized;
     return true;
 }

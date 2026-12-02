@@ -16,6 +16,7 @@ subdirectory, where its functions are in the static libraries. A player's build 
 | Does the same run give the same state and frames every time? | [Deterministic runs](#headless-and-deterministic-runs), [state hashes](#state-hashes), frame hashes |
 | Where do two runs part? | [State dumps](#state-dumps) and `sl-dump-compare` |
 | Do the port's frames look like the original's? | [Goldens](#frames-compared-with-dolphin) and `sl-capture` |
+| Does the port's game follow the original's under the same presses? | [State traces](#state-traced-in-dolphin) and `sl-capture trace` |
 | Does a seam draw what the original drew? | [Frame captures](#frame-captures) |
 | Does every frame rate show the same game? | [The frame-rate sweep](#the-frame-rate-sweep) |
 | Does the audio play? | [Audio checks](#audio-checks) |
@@ -48,7 +49,7 @@ tree:
 | `sl-symbols` | Writes a build's symbol manifest, which `sl-dump-compare` reads | ELF |
 | `sl-dump-compare` | Names the variables that differ between two state dumps | ELF |
 | `sl-replay` | Builds an input recording from a script, and prints a recording | all |
-| `sl-capture` | Captures the original's frames in Dolphin, and compares a port's frames with them | Unix, with SDL 3 |
+| `sl-capture` | Captures the original's frames and state in Dolphin, and compares a port's with them | Unix, with SDL 3 |
 | `gpu_timestamps` | A Vulkan layer and a script that time a program's GPU work | Linux |
 
 `sl-seam-audit` is different: it installs with the package's `Tools` component
@@ -251,6 +252,7 @@ sl-capture dolphin --dolphin /opt/dolphin/dolphin-emu-nogui --boot game.iso --sc
 ```
 
 A location is a hexadecimal address, then hexadecimal offsets for a pointer chain; `A-B` is the difference of two.
+`NAME:8=` and `NAME:16=` keep the top 8 or 16 bits of the word read, the byte or the half-word at the location.
 `--frame` is a value that changes once a frame, and `--lag N` reads frame `n`'s keys at frame `n - N`'s change.
 `--check-counter NAME` fails the run unless the watched counter `NAME` equals each frame's number, which proves the
 lag. `--cache DIR` writes into a folder keyed by Dolphin's version, the disc, the scenes and the command line, and does
@@ -331,6 +333,36 @@ added columns to its right and `right` all of them. A region fails as a scene do
 picture, and when the reference shows it in one color, as such a region would match a frame that drew nothing there.
 A failed region's difference is written as `SCENE_NAME_diff.png`. `--region` does not go with `--uniform-sides` or
 `--uniform-rows`, since the anchored draws are in the added columns.
+
+## State traced in Dolphin
+
+`sl-capture trace` plays a port's presses into the original in Dolphin and reads the same game values from both, tick
+by tick, so that the first tick where the port's game parts from the console's names the value and both sides of it.
+Both sides are lined up on the game's own tick counter, the main loop's, never on time: a port that loads at once and a
+console that shows a load screen still agree on the tick each press is read at.
+
+The port writes its side as a table: a header of names, the tick's first, then one row per game tick of hexadecimal
+values, or `-` for one it does not have. It writes the row at the last tick boundary of each game tick
+(`sl_state_listen`), when the game has read the next tick's pad, and its columns `pad` and `pad_c` are the words 0 and 1
+of the game's `PADStatus` for port 0 as the game read them.
+
+```sh
+sl-capture trace --dolphin /usr/bin/dolphin-emu --boot game.iso --out dolphin_trace \
+    --watches state.watch --pad port_trace.tsv --set Dolphin.Core.SlotA=1
+sl-capture compare-trace --reference dolphin_trace/trace.tsv --port port_trace.tsv
+```
+
+The watches file names the same values at the console's addresses, one `NAME[:BITS]=LOCATION` a line as `--watch`
+takes them, `#` starting a comment, the tick's watch first. `--pad FILE` plays the file's `pad` and `pad_c` columns into
+Dolphin's first GameCube port through its Pipes controller, each row as soon as Dolphin's tick reaches the one before
+it, so the game reads it at the same tick the port did; the sticks and triggers are set to their exact values. A row
+where the game read another pad than the file's fails the run: the press came late. The run stops once it has written
+the row of `--last`, by default the file's last tick. Dolphin runs as `sl-capture dolphin` runs it, with its frame
+dumps off; a game that needs a memory card gets one with `--set`.
+
+`compare-trace` compares the two tables on the ticks and the columns both have, values as numbers, `-` matching any,
+and prints the first tick each differing column differs at, with both values. It exits with 0 when they agree, 1 when
+they differ and 2 on wrong arguments.
 
 ## Frame captures
 

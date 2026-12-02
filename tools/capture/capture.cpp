@@ -21,10 +21,12 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -39,15 +41,20 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view usage =
     "usage: sl-capture dolphin --dolphin EXE --boot FILE --scenes FILE (--out DIR | --cache DIR)\n"
-    "                          --frame LOCATION --lag N --watch NAME=LOCATION[-LOCATION]...\n"
+    "                          --frame LOCATION --lag N --watch NAME[:BITS]=LOCATION[-LOCATION]...\n"
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
+    "       sl-capture trace --dolphin EXE --boot FILE --out DIR --watches FILE [--pad FILE] [--last TICK]\n"
+    "                        [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
+    "                        [--timeout SECONDS]\n"
     "       sl-capture compare (--reference DIR | --port-reference DIR) --port DIR --scenes FILE [--threshold N]\n"
     "                          [--share FRACTION] [--added COLUMNS [--uniform-sides | --uniform-rows |\n"
     "                          --region NAME,X,Y,W,H,ANCHOR...]]\n"
+    "       sl-capture compare-trace --reference FILE --port FILE\n"
     "\n"
     "dolphin runs Dolphin headless on FILE with no input, its frame dumps on, and MemoryWatcher reading each\n"
-    "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two). Each change of\n"
+    "LOCATION (hex address, then hex offsets: a pointer chain; A-B is the difference of two; :BITS, 8 or 16, keeps\n"
+    "that many top bits of the word read, the byte or the half-word at the location). Each change of\n"
     "--frame's value is the next dump; frame n's keys are the watched values at frame n-N's change. Once every\n"
     "scene has a frame and the frame buffer has changed once more, it stops Dolphin and writes frames.tsv,\n"
     "watch.tsv, each scene's dump as SCENE.png and done into the output directory. --cache DIR writes into\n"
@@ -67,6 +74,19 @@ constexpr std::string_view usage =
     "with another run of the port instead of Dolphin's: its scenes.tsv and SCENE.ppm, each frame its line's\n"
     "size, the scene by its name.\n"
     "\n"
+    "trace runs Dolphin headless on FILE, frame dumps off, and writes trace.tsv into the output directory: a header\n"
+    "of the watches' names, from the --watches file's lines NAME[:BITS]=LOCATION (# starts a comment), then a row\n"
+    "for each value the first watch, the game's tick, held: every watch's value in hex at the last field it held.\n"
+    "--pad FILE plays a trace's pad and pad_c columns, the words 0 and 1 of the game's PADStatus of port 0, into\n"
+    "Dolphin's first GameCube port through its Pipes controller: row T's pad as soon as the tick holds T-1, so the\n"
+    "game's read at the end of tick T-1 takes it, as a console's does; a row of Dolphin's whose pad differs from\n"
+    "the file's fails the run. It stops once the row of tick --last (hex; with --pad, by default its file's last)\n"
+    "is written.\n"
+    "\n"
+    "compare-trace compares two traces row by row on the tick both have and on the columns both name, hex values as\n"
+    "numbers and \"-\" matching any; for each column that differs it prints the first tick it differs at, with both\n"
+    "values.\n"
+    "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
 // The settings every run gives Dolphin, so a run is the console's as Dolphin plays it, at 1x with enhancements off.
@@ -80,10 +100,6 @@ constexpr const char* dolphin_settings[] = {
     "Dolphin.Core.CPUThread=False",
     "Dolphin.Core.FPRF=True",
     "Dolphin.Core.AccurateNaNs=True",
-    "Dolphin.Movie.DumpFrames=True",
-    "Dolphin.Movie.DumpFramesSilent=True",
-    "Graphics.Settings.DumpFramesAsImages=True",
-    "Graphics.Settings.FrameDumpsResolutionType=2",
     "Graphics.Settings.InternalResolution=1",
     "Graphics.Settings.MSAA=1",
     "Graphics.Settings.SSAA=False",
@@ -100,6 +116,21 @@ constexpr const char* dolphin_settings[] = {
     "Graphics.Hacks.EFBAccessEnable=True",
     "Graphics.Hacks.BBoxEnable=True",
     "Graphics.Hacks.FastTextureSampling=False",
+};
+
+// And those of sl-capture dolphin, whose frames are dumped.
+constexpr const char* dump_settings[] = {
+    "Dolphin.Movie.DumpFrames=True",
+    "Dolphin.Movie.DumpFramesSilent=True",
+    "Graphics.Settings.DumpFramesAsImages=True",
+    "Graphics.Settings.FrameDumpsResolutionType=2",
+};
+
+// And those of sl-capture trace --pad, whose input is a GameCube controller on port 1 that follows the pipe pad,
+// with the window's focus not asked for: there is no window.
+constexpr const char* pad_settings[] = {
+    "Dolphin.Core.SIDevice0=6",
+    "Dolphin.Input.BackgroundInput=True",
 };
 
 // ---- text ----
@@ -432,20 +463,76 @@ bool parse_location(std::string_view text, std::string& out) {
     return true;
 }
 
+// A watched value: a location's word, or the difference of two, of which `bits` top bits are kept: the byte or the
+// half-word at the location when 8 or 16.
 struct Watch {
     std::string name;
     size_t a = 0, b = 0; // locations
     bool difference = false;
+    uint32_t bits = 32;
 };
+
+// The locations a run reads, each once, in the order first named.
+class Locations {
+  public:
+    // A location's index, added when new. False when the text is not a location.
+    bool add(std::string_view text, size_t& index) {
+        std::string line;
+        if (!parse_location(text, line))
+            return false;
+        const auto found = std::find(lines_.begin(), lines_.end(), line);
+        index = static_cast<size_t>(found - lines_.begin());
+        if (found == lines_.end())
+            lines_.push_back(line);
+        return true;
+    }
+    const std::vector<std::string>& lines() const { return lines_; }
+
+  private:
+    std::vector<std::string> lines_;
+};
+
+// "NAME[:BITS]=LOCATION[-LOCATION]", its locations added. False when it is not one or names one of `reserved`.
+bool parse_watch(std::string_view text, Locations& locations, const std::vector<std::string_view>& reserved,
+                 Watch& watch) {
+    const size_t equals = text.find('=');
+    if (equals == std::string_view::npos)
+        return false;
+    std::string_view name = text.substr(0, equals);
+    const size_t colon = name.find(':');
+    if (colon != std::string_view::npos) {
+        if (!parse_decimal(name.substr(colon + 1), watch.bits) || (watch.bits != 8 && watch.bits != 16))
+            return false;
+        name = name.substr(0, colon);
+    }
+    watch.name = name;
+    if (!valid_key(watch.name) || std::find(reserved.begin(), reserved.end(), name) != reserved.end())
+        return false;
+    const std::string_view location = text.substr(equals + 1);
+    const size_t minus = location.find('-');
+    watch.difference = minus != std::string_view::npos;
+    return locations.add(location.substr(0, minus), watch.a) &&
+           (!watch.difference || locations.add(location.substr(minus + 1), watch.b));
+}
+
+// A watch's value from its locations' words.
+uint32_t watch_value(const Watch& watch, const std::vector<uint32_t>& values) {
+    const uint32_t shift = 32 - watch.bits;
+    const uint32_t a = values[watch.a] >> shift;
+    return watch.difference ? a - (values[watch.b] >> shift) : a;
+}
 
 struct GameSetting {
     std::string id, section, key, value;
 };
 
+// The options of sl-capture dolphin, or of trace (`trace`), which takes --dolphin, --boot, --out, --watches, --pad,
+// --last, --set, --game-ini and --timeout.
 struct DolphinOptions {
-    std::string dolphin, boot, scenes, out, cache, frame, check_counter;
-    uint32_t lag = 0, timeout = 300;
-    bool has_lag = false;
+    bool trace = false;
+    std::string dolphin, boot, scenes, out, cache, frame, check_counter, watches_file, pad;
+    uint32_t lag = 0, timeout = 300, last = 0;
+    bool has_lag = false, has_last = false;
     std::vector<std::string> watches, sets;
     std::vector<GameSetting> game;
 };
@@ -463,28 +550,37 @@ bool parse_dolphin_options(int argc, const char* const* argv, DolphinOptions& o,
             single = &o.dolphin;
         else if (arg == "--boot")
             single = &o.boot;
-        else if (arg == "--scenes")
-            single = &o.scenes;
         else if (arg == "--out")
             single = &o.out;
-        else if (arg == "--cache")
+        else if (arg == "--scenes" && !o.trace)
+            single = &o.scenes;
+        else if (arg == "--cache" && !o.trace)
             single = &o.cache;
-        else if (arg == "--frame")
+        else if (arg == "--frame" && !o.trace)
             single = &o.frame;
-        else if (arg == "--check-counter")
+        else if (arg == "--check-counter" && !o.trace)
             single = &o.check_counter;
+        else if (arg == "--watches" && o.trace)
+            single = &o.watches_file;
+        else if (arg == "--pad" && o.trace)
+            single = &o.pad;
         if (single) {
             if (!has_value)
                 return bad(std::string(arg) + " needs a value");
             *single = argv[++i];
-        } else if (arg == "--lag" || arg == "--timeout") {
+        } else if (arg == "--last" && o.trace) {
+            if (!has_value || !parse_hex(argv[i + 1], o.last))
+                return bad("--last needs a tick in hex");
+            ++i;
+            o.has_last = true;
+        } else if ((arg == "--lag" && !o.trace) || arg == "--timeout") {
             uint32_t& value = arg == "--lag" ? o.lag : o.timeout;
             if (!has_value || !parse_decimal(argv[i + 1], value))
                 return bad(std::string(arg) + " needs a number");
             ++i;
             if (arg == "--lag")
                 o.has_lag = true;
-        } else if (arg == "--watch" || arg == "--set") {
+        } else if ((arg == "--watch" && !o.trace) || arg == "--set") {
             const std::vector<std::string> values = flag_values(argc, argv, i);
             if (values.empty())
                 return bad(std::string(arg) + " needs a value");
@@ -506,10 +602,17 @@ bool parse_dolphin_options(int argc, const char* const* argv, DolphinOptions& o,
             return bad("unknown argument '" + std::string(arg) + "'");
         }
     }
-    if (o.dolphin.empty() || o.boot.empty() || o.scenes.empty() || o.frame.empty() || !o.has_lag || o.watches.empty())
+    if (o.trace) {
+        if (o.dolphin.empty() || o.boot.empty() || o.out.empty() || o.watches_file.empty())
+            return bad("trace needs --dolphin, --boot, --out and --watches");
+        if (!o.has_last && o.pad.empty())
+            return bad("trace needs --last or --pad");
+    } else if (o.dolphin.empty() || o.boot.empty() || o.scenes.empty() || o.frame.empty() || !o.has_lag ||
+               o.watches.empty()) {
         return bad("dolphin needs --dolphin, --boot, --scenes, --frame, --lag and --watch");
-    if (o.out.empty() == o.cache.empty())
+    } else if (o.out.empty() == o.cache.empty()) {
         return bad("dolphin needs one of --out and --cache");
+    }
     if (o.timeout == 0)
         return bad("--timeout needs a number of seconds above 0");
     for (const std::string& set : o.sets)
@@ -666,6 +769,41 @@ bool cache_key(const DolphinOptions& o, int argc, const char* const* argv, std::
     return true;
 }
 
+// ---- MemoryWatcher ----
+
+// One MemoryWatcher datagram, field `field`'s: "<location>\n<hex>\n" for each location whose value changed, and a NUL.
+// The values into `values`, by the locations' order. False, with error set, for one that is not MemoryWatcher's.
+bool read_field(std::string_view text, uint64_t field, const std::vector<std::string>& locations,
+                std::vector<uint32_t>& values, std::string& error) {
+    const size_t nul = text.find('\0');
+    if (nul != std::string_view::npos)
+        text = text.substr(0, nul);
+    std::vector<std::string_view> lines;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string_view::npos)
+            end = text.size();
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    if (lines.size() % 2 != 0) {
+        error = "field " + decimal(field) + ": a location without a value";
+        return false;
+    }
+    for (size_t i = 0; i < lines.size(); i += 2) {
+        const auto found = std::find(locations.begin(), locations.end(), lines[i]);
+        uint32_t value = 0;
+        if (found == locations.end() || !parse_hex(lines[i + 1], value)) {
+            error = "field " + decimal(field) + ": '" + std::string(lines[i]) + "' '" + std::string(lines[i + 1]) +
+                    "' is not a watched location and a value";
+            return false;
+        }
+        values[static_cast<size_t>(found - locations.begin())] = value;
+    }
+    return true;
+}
+
 // ---- sl-capture dolphin ----
 
 // What MemoryWatcher's datagrams have told a capture so far.
@@ -682,41 +820,15 @@ class Capture {
 
     // One datagram: a field. False, with error set, for one that is not MemoryWatcher's.
     bool datagram(std::string_view text, std::string& error) {
-        const size_t nul = text.find('\0');
-        if (nul != std::string_view::npos)
-            text = text.substr(0, nul);
         ++field_;
-        std::vector<std::string_view> lines;
-        size_t start = 0;
-        while (start < text.size()) {
-            size_t end = text.find('\n', start);
-            if (end == std::string_view::npos)
-                end = text.size();
-            lines.push_back(text.substr(start, end - start));
-            start = end + 1;
-        }
-        if (lines.size() % 2 != 0) {
-            error = "field " + decimal(field_) + ": a location without a value";
+        const uint32_t frame_before = values_[frame_location_];
+        if (!read_field(text, field_, locations_, values_, error))
             return false;
-        }
-        bool frame_changed = false;
-        for (size_t i = 0; i < lines.size(); i += 2) {
-            const auto found = std::find(locations_.begin(), locations_.end(), lines[i]);
-            uint32_t value = 0;
-            if (found == locations_.end() || !parse_hex(lines[i + 1], value)) {
-                error = "field " + decimal(field_) + ": '" + std::string(lines[i]) + "' '" + std::string(lines[i + 1]) +
-                        "' is not a watched location and a value";
-                return false;
-            }
-            const size_t index = static_cast<size_t>(found - locations_.begin());
-            frame_changed |= index == frame_location_ && values_[index] != value;
-            values_[index] = value;
-        }
+        const bool frame_changed = values_[frame_location_] != frame_before;
         for (size_t w = 0; w < watches_.size(); ++w) {
-            const Watch& watch = watches_[w];
-            const uint32_t value = watch.difference ? values_[watch.a] - values_[watch.b] : values_[watch.a];
+            const uint32_t value = watch_value(watches_[w], values_);
             if (value != watched_[w])
-                watch_text_ += decimal(field_) + "\t" + watch.name + "\t" + hex(value) + "\n";
+                watch_text_ += decimal(field_) + "\t" + watches_[w].name + "\t" + hex(value) + "\n";
             watched_[w] = value;
         }
         if (frame_changed)
@@ -807,39 +919,155 @@ class Socket {
     std::string path_;
 };
 
+// Dolphin's user directory under an output directory that is new or empty: MemoryWatcher's locations and the games'
+// settings. The user directory's path, or empty with err set.
+std::string make_user(const std::string& out_dir, const std::vector<std::string>& locations,
+                      const std::vector<GameSetting>& game, std::string& err) {
+    std::error_code ec;
+    if (fs::exists(out_dir, ec) && !fs::is_empty(out_dir, ec)) {
+        err += "sl-capture: " + out_dir + " exists and is not empty\n";
+        return {};
+    }
+    const std::string user = out_dir + "/user";
+    fs::create_directories(user + "/MemoryWatcher", ec);
+    std::string location_text;
+    for (const std::string& location : locations)
+        location_text += location + "\n";
+    if (ec || !write_text(user + "/MemoryWatcher/Locations.txt", location_text)) {
+        err += "sl-capture: cannot write " + user + "/MemoryWatcher/Locations.txt\n";
+        return {};
+    }
+    std::vector<std::string> ids;
+    for (const GameSetting& setting : game)
+        if (std::find(ids.begin(), ids.end(), setting.id) == ids.end())
+            ids.push_back(setting.id);
+    for (const std::string& id : ids) {
+        std::vector<std::string> sections;
+        for (const GameSetting& setting : game)
+            if (setting.id == id && std::find(sections.begin(), sections.end(), setting.section) == sections.end())
+                sections.push_back(setting.section);
+        std::string text;
+        for (const std::string& section : sections) {
+            text += "[" + section + "]\n";
+            for (const GameSetting& setting : game)
+                if (setting.id == id && setting.section == section)
+                    text += setting.key + " = " + setting.value + "\n";
+        }
+        fs::create_directories(user + "/GameSettings", ec);
+        if (ec || !write_text(user + "/GameSettings/" + id + ".ini", text)) {
+            err += "sl-capture: cannot write " + user + "/GameSettings/" + id + ".ini\n";
+            return {};
+        }
+    }
+    return user;
+}
+
+// Dolphin's command line: headless on Vulkan, the settings every run gives it, then a command's, then the user's.
+std::vector<std::string> dolphin_args(const std::string& dolphin, const std::string& user,
+                                      const std::vector<const char*>& own, const std::vector<std::string>& sets,
+                                      const std::string& boot) {
+    std::vector<std::string> args = {dolphin, "-u", user, "-p", "headless", "-v", "Vulkan"};
+    for (const char* setting : dolphin_settings) {
+        args.emplace_back("-C");
+        args.emplace_back(setting);
+    }
+    for (const char* setting : own) {
+        args.emplace_back("-C");
+        args.emplace_back(setting);
+    }
+    for (const std::string& setting : sets) {
+        args.emplace_back("-C");
+        args.push_back(setting);
+    }
+    args.emplace_back("-e");
+    args.push_back(boot);
+    return args;
+}
+
+// How a run of Dolphin ended.
+struct Run {
+    bool interrupted = false, timed_out = false, bad_datagram = false;
+    int status = 0;
+    std::string error;
+};
+
+// What a run does with a field: go on, stop Dolphin (SIGINT), or stop it on an error.
+enum class Next { go_on, stop, fail };
+
+// Runs Dolphin on `args`, giving each of MemoryWatcher's datagrams on `socket` to `field`, until it says stop or
+// fail, then waits for Dolphin to exit: SIGINT, and SIGKILL past `timeout` seconds from the start. The fields after a
+// stop are read and left uncounted. False when Dolphin does not start.
+template <typename Field>
+bool run_dolphin(const std::vector<std::string>& args, int socket, uint32_t timeout, Field&& field, Run& run) {
+    pid_t pid = 0;
+    if (!spawn(args, -1, pid, run.error))
+        return false;
+    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(timeout);
+    bool exited = false;
+    std::vector<char> buffer(size_t{1} << 20);
+    // Reads every datagram waiting.
+    auto drain = [&] {
+        for (;;) {
+            iovec io{buffer.data(), buffer.size()};
+            msghdr message{};
+            message.msg_iov = &io;
+            message.msg_iovlen = 1;
+            const ssize_t got = recvmsg(socket, &message, MSG_DONTWAIT);
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got < 0)
+                return;
+            if (run.interrupted || run.bad_datagram)
+                continue;
+            Next next = Next::fail;
+            if ((message.msg_flags & MSG_TRUNC) != 0)
+                run.error = "a datagram larger than " + decimal(buffer.size()) + " bytes";
+            else
+                next = field(std::string_view(buffer.data(), static_cast<size_t>(got)), run.error);
+            if (next == Next::fail) {
+                run.bad_datagram = true;
+            } else if (next == Next::stop) {
+                kill(pid, SIGINT);
+                run.interrupted = true;
+            }
+        }
+    };
+    while (!exited) {
+        pollfd wait{socket, POLLIN, 0};
+        poll(&wait, 1, 50);
+        drain();
+        if (run.bad_datagram && !run.interrupted) {
+            kill(pid, SIGINT);
+            run.interrupted = true;
+        }
+        const pid_t done = waitpid(pid, &run.status, WNOHANG);
+        if (done == pid) {
+            exited = true;
+            drain();
+        } else if (Clock::now() > deadline) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &run.status, 0) < 0 && errno == EINTR) {}
+            run.timed_out = true;
+            break;
+        }
+    }
+    return true;
+}
+
 int run_capture(const DolphinOptions& o, const std::vector<Scene>& scenes, const std::string& out_dir,
                 std::string& err) {
     // The locations, the frame's first, each once, and the watches on them.
-    std::vector<std::string> locations;
-    auto add_location = [&](std::string_view text, size_t& index) {
-        std::string line;
-        if (!parse_location(text, line))
-            return false;
-        const auto found = std::find(locations.begin(), locations.end(), line);
-        index = static_cast<size_t>(found - locations.begin());
-        if (found == locations.end())
-            locations.push_back(line);
-        return true;
-    };
+    Locations locations;
     size_t frame_location = 0;
-    if (!add_location(o.frame, frame_location)) {
+    if (!locations.add(o.frame, frame_location)) {
         err += "sl-capture: --frame '" + o.frame + "' is not a location\n";
         return 2;
     }
     std::vector<Watch> watches;
     for (const std::string& text : o.watches) {
-        const size_t equals = text.find('=');
         Watch watch;
-        if (equals != std::string::npos)
-            watch.name = text.substr(0, equals);
-        const std::string location = equals == std::string::npos ? std::string() : text.substr(equals + 1);
-        const size_t minus = location.find('-');
-        watch.difference = minus != std::string::npos;
-        bool ok = valid_key(watch.name) && watch.name != "frame" && watch.name != "field";
-        ok = ok && add_location(std::string_view(location).substr(0, minus), watch.a);
-        ok = ok && (!watch.difference || add_location(std::string_view(location).substr(minus + 1), watch.b));
-        if (!ok) {
-            err += "sl-capture: --watch '" + text + "' is not <name>=<location>[-<location>]\n";
+        if (!parse_watch(text, locations, {"frame", "field"}, watch)) {
+            err += "sl-capture: --watch '" + text + "' is not <name>[:<bits>]=<location>[-<location>]\n";
             return 2;
         }
         for (const Watch& other : watches)
@@ -867,117 +1095,35 @@ int run_capture(const DolphinOptions& o, const std::vector<Scene>& scenes, const
     if (unmatched)
         return 1;
 
-    // The output directory and Dolphin's user directory.
-    std::error_code ec;
-    if (fs::exists(out_dir, ec) && !fs::is_empty(out_dir, ec)) {
-        err += "sl-capture: " + out_dir + " exists and is not empty\n";
+    const std::string user = make_user(out_dir, locations.lines(), o.game, err);
+    if (user.empty())
         return 2;
-    }
-    const std::string user = out_dir + "/user";
-    fs::create_directories(user + "/MemoryWatcher", ec);
-    std::string location_text;
-    for (const std::string& location : locations)
-        location_text += location + "\n";
-    if (ec || !write_text(user + "/MemoryWatcher/Locations.txt", location_text)) {
-        err += "sl-capture: cannot write " + user + "/MemoryWatcher/Locations.txt\n";
-        return 2;
-    }
-    std::vector<std::string> ids;
-    for (const GameSetting& setting : o.game)
-        if (std::find(ids.begin(), ids.end(), setting.id) == ids.end())
-            ids.push_back(setting.id);
-    for (const std::string& id : ids) {
-        std::vector<std::string> sections;
-        for (const GameSetting& setting : o.game)
-            if (setting.id == id && std::find(sections.begin(), sections.end(), setting.section) == sections.end())
-                sections.push_back(setting.section);
-        std::string text;
-        for (const std::string& section : sections) {
-            text += "[" + section + "]\n";
-            for (const GameSetting& setting : o.game)
-                if (setting.id == id && setting.section == section)
-                    text += setting.key + " = " + setting.value + "\n";
-        }
-        fs::create_directories(user + "/GameSettings", ec);
-        if (ec || !write_text(user + "/GameSettings/" + id + ".ini", text)) {
-            err += "sl-capture: cannot write " + user + "/GameSettings/" + id + ".ini\n";
-            return 2;
-        }
-    }
-
     Socket socket;
     std::string error;
     if (!socket.bind_to(user + "/MemoryWatcher/MemoryWatcher", error)) {
         err += "sl-capture: " + error + "\n";
         return 2;
     }
+    const std::vector<std::string> args =
+        dolphin_args(o.dolphin, user, {std::begin(dump_settings), std::end(dump_settings)}, o.sets, o.boot);
 
-    std::vector<std::string> args = {o.dolphin, "-u", user, "-p", "headless", "-v", "Vulkan"};
-    for (const char* setting : dolphin_settings) {
-        args.emplace_back("-C");
-        args.emplace_back(setting);
-    }
-    for (const std::string& setting : o.sets) {
-        args.emplace_back("-C");
-        args.push_back(setting);
-    }
-    args.emplace_back("-e");
-    args.push_back(o.boot);
-
-    Capture capture(locations, frame_location, watches, scenes, o.lag);
-    pid_t pid = 0;
-    if (!spawn(args, -1, pid, error)) {
-        err += "sl-capture: Dolphin did not start: " + error + "\n";
+    Capture capture(locations.lines(), frame_location, watches, scenes, o.lag);
+    Run run;
+    if (!run_dolphin(
+            args, socket.fd(), o.timeout,
+            [&](std::string_view datagram, std::string& field_error) {
+                if (!capture.datagram(datagram, field_error))
+                    return Next::fail;
+                return capture.ready() ? Next::stop : Next::go_on;
+            },
+            run)) {
+        err += "sl-capture: Dolphin did not start: " + run.error + "\n";
         return 1;
     }
-    const Clock::time_point deadline = Clock::now() + std::chrono::seconds(o.timeout);
-    bool interrupted = false, exited = false, timed_out = false, bad_datagram = false;
-    int status = 0;
-    std::vector<char> buffer(size_t{1} << 20);
-    // Reads every datagram waiting. The fields after the SIGINT are read and left uncounted.
-    auto drain = [&] {
-        for (;;) {
-            iovec io{buffer.data(), buffer.size()};
-            msghdr message{};
-            message.msg_iov = &io;
-            message.msg_iovlen = 1;
-            const ssize_t got = recvmsg(socket.fd(), &message, MSG_DONTWAIT);
-            if (got < 0 && errno == EINTR)
-                continue;
-            if (got < 0)
-                return;
-            if (interrupted || bad_datagram)
-                continue;
-            if ((message.msg_flags & MSG_TRUNC) != 0) {
-                error = "a datagram larger than " + decimal(buffer.size()) + " bytes";
-                bad_datagram = true;
-            } else if (!capture.datagram(std::string_view(buffer.data(), static_cast<size_t>(got)), error)) {
-                bad_datagram = true;
-            } else if (capture.ready()) {
-                kill(pid, SIGINT);
-                interrupted = true;
-            }
-        }
-    };
-    while (!exited) {
-        pollfd wait{socket.fd(), POLLIN, 0};
-        poll(&wait, 1, 50);
-        drain();
-        if (bad_datagram && !interrupted) {
-            kill(pid, SIGINT);
-            interrupted = true;
-        }
-        const pid_t done = waitpid(pid, &status, WNOHANG);
-        if (done == pid) {
-            exited = true;
-            drain();
-        } else if (Clock::now() > deadline) {
-            kill(pid, SIGKILL);
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-            timed_out = true;
-            break;
-        }
-    }
+    const bool bad_datagram = run.bad_datagram, timed_out = run.timed_out, interrupted = run.interrupted;
+    const int status = run.status;
+    error = run.error;
+    std::error_code ec;
 
     std::vector<std::string> failures;
     if (bad_datagram)
@@ -1073,6 +1219,447 @@ int dolphin_command(int argc, const char* const* argv, std::string& out, std::st
         return status;
     }
     return run_capture(o, scenes, o.out, err);
+}
+
+// ---- sl-capture trace ----
+
+// A trace: its columns' names, the first the tick's, and its rows, each a tick's values as text.
+struct Table {
+    std::vector<std::string> names;
+    std::vector<std::vector<std::string>> rows;
+};
+
+bool parse_table(std::string_view text, Table& out, std::string& error) {
+    size_t start = 0;
+    uint32_t number = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string_view::npos)
+            end = text.size();
+        const std::vector<std::string_view> parts = words(text.substr(start, end - start));
+        start = end + 1;
+        ++number;
+        if (parts.empty())
+            continue;
+        std::vector<std::string> row(parts.begin(), parts.end());
+        if (out.names.empty()) {
+            out.names = std::move(row);
+            continue;
+        }
+        uint32_t tick = 0;
+        if (row.size() != out.names.size() || !parse_hex(row[0], tick)) {
+            error =
+                "line " + decimal(number) + " is not a row of " + decimal(out.names.size()) + " values, a tick first";
+            return false;
+        }
+        out.rows.push_back(std::move(row));
+    }
+    if (out.names.empty()) {
+        error = "no header";
+        return false;
+    }
+    return true;
+}
+
+bool load_table(const std::string& path, Table& out, std::string& err) {
+    std::string text, error;
+    if (!read_text(path, text)) {
+        err += "sl-capture: cannot read " + path + "\n";
+        return false;
+    }
+    if (!parse_table(text, out, error)) {
+        err += "sl-capture: " + path + ": " + error + "\n";
+        return false;
+    }
+    return true;
+}
+
+// A row of --pad's file: the tick and the words 0 and 1 of PADStatus the game reads at the end of the tick before.
+struct PadRow {
+    uint32_t tick = 0, pad = 0, pad_c = 0;
+};
+
+// PADStatus's buttons as Dolphin's pipe names them.
+constexpr struct {
+    uint32_t bit;
+    const char* name;
+} pad_buttons[] = {{0x0001, "D_LEFT"}, {0x0002, "D_RIGHT"}, {0x0004, "D_DOWN"}, {0x0008, "D_UP"},
+                   {0x0010, "Z"},      {0x0020, "R"},       {0x0040, "L"},      {0x0100, "A"},
+                   {0x0200, "B"},      {0x0400, "X"},       {0x0800, "Y"},      {0x1000, "START"}};
+
+// The bits of the words a pipe pad drives: the buttons above and the sticks, and every bit of word 1.
+constexpr uint32_t pad_mask = 0x1F7FFFFFu;
+
+// A stick's or a trigger's value as the pipe takes it, so that Dolphin's mapping, 127 * x + 128 for a stick with the
+// gate and calibration GCPadNew.ini gives it and 255 * x for a trigger, rounded, gives the byte back.
+std::string axis_value(int32_t value, double scale, double center) {
+    char text[32];
+    std::snprintf(text, sizeof text, "%.9g", center + value / scale);
+    return text;
+}
+
+// The pipe's commands that take the pad from words `from` to words `to`.
+std::string pad_commands(const PadRow& from, const PadRow& to) {
+    std::string text;
+    const uint32_t from_buttons = from.pad >> 16, to_buttons = to.pad >> 16;
+    for (const auto& button : pad_buttons)
+        if ((from_buttons & button.bit) != (to_buttons & button.bit))
+            text += std::string((to_buttons & button.bit) != 0 ? "PRESS " : "RELEASE ") + button.name + "\n";
+    auto signed_byte = [](uint32_t word, uint32_t shift) {
+        return static_cast<int32_t>(static_cast<int8_t>(static_cast<uint8_t>(word >> shift)));
+    };
+    if ((from.pad & 0xFFFF) != (to.pad & 0xFFFF))
+        text += "SET MAIN " + axis_value(signed_byte(to.pad, 8), 254.0, 0.5) + " " +
+                axis_value(signed_byte(to.pad, 0), 254.0, 0.5) + "\n";
+    if ((from.pad_c >> 16) != (to.pad_c >> 16))
+        text += "SET C " + axis_value(signed_byte(to.pad_c, 24), 254.0, 0.5) + " " +
+                axis_value(signed_byte(to.pad_c, 16), 254.0, 0.5) + "\n";
+    if (((from.pad_c >> 8) & 0xFF) != ((to.pad_c >> 8) & 0xFF))
+        text += "SET L " + axis_value(static_cast<int32_t>((to.pad_c >> 8) & 0xFF), 255.0, 0.0) + "\n";
+    if ((from.pad_c & 0xFF) != (to.pad_c & 0xFF))
+        text += "SET R " + axis_value(static_cast<int32_t>(to.pad_c & 0xFF), 255.0, 0.0) + "\n";
+    return text;
+}
+
+// GCPadNew.ini's GameCube controller on port 1, on the pipe pad: each button and axis on its pipe input, the sticks'
+// gates and calibrations alike and without dead zones, so the pipe's values reach PADStatus unchanged.
+std::string pad_ini() {
+    auto stick = [](const char* group, const char* axis) {
+        const std::string g = group, a = axis;
+        return g + "/Up = `Axis " + a + " Y +`\n" + g + "/Down = `Axis " + a + " Y -`\n" + g + "/Left = `Axis " + a +
+               " X -`\n" + g + "/Right = `Axis " + a + " X +`\n" + g +
+               "/Calibration = 100.00 100.00 100.00 100.00 100.00 100.00 100.00 100.00\n" + g + "/Gate Size = 100.0\n" +
+               g + "/Dead Zone = 0.0\n" + g + "/Virtual Notches = 0\n";
+    };
+    return "[GCPad1]\nDevice = Pipe/0/pad\nButtons/A = `Button A`\nButtons/B = `Button B`\nButtons/X = `Button X`\n"
+           "Buttons/Y = `Button Y`\nButtons/Z = `Button Z`\nButtons/Start = `Button START`\n" +
+           stick("Main Stick", "MAIN") + stick("C-Stick", "C") +
+           "Triggers/L = `Button L`\nTriggers/R = `Button R`\nTriggers/L-Analog = `Axis L +`\n"
+           "Triggers/R-Analog = `Axis R +`\nTriggers/Dead Zone = 0.0\nD-Pad/Up = `Button D_UP`\n"
+           "D-Pad/Down = `Button D_DOWN`\nD-Pad/Left = `Button D_LEFT`\nD-Pad/Right = `Button D_RIGHT`\n";
+}
+
+// What MemoryWatcher's datagrams have told a trace so far, and the pad it plays.
+class Trace {
+  public:
+    Trace(std::vector<std::string> locations, std::vector<Watch> watches, std::vector<PadRow> pads, size_t pad_watch,
+          size_t pad_c_watch, std::string fifo, uint32_t last)
+        : locations_(std::move(locations)), watches_(std::move(watches)), pads_(std::move(pads)), pad_watch_(pad_watch),
+          pad_c_watch_(pad_c_watch), fifo_(std::move(fifo)), last_(last), values_(locations_.size(), 0) {
+        for (size_t w = 0; w < watches_.size(); ++w)
+            text_ += (w == 0 ? "" : "\t") + watches_[w].name;
+        text_ += "\n";
+    }
+    ~Trace() {
+        if (fd_ >= 0)
+            close(fd_);
+    }
+
+    // One datagram: a field.
+    Next datagram(std::string_view text, std::string& error) {
+        ++field_;
+        if (!read_field(text, field_, locations_, values_, error))
+            return Next::fail;
+        std::vector<uint32_t> now(watches_.size());
+        for (size_t w = 0; w < watches_.size(); ++w)
+            now[w] = watch_value(watches_[w], values_);
+        const bool first = field_ == 1, new_tick = first || now[0] != held_[0];
+        if (!first && new_tick) {
+            // held_ is the last field of its tick: its row.
+            const uint32_t tick = held_[0];
+            for (size_t w = 0; w < held_.size(); ++w)
+                text_ += (w == 0 ? "" : "\t") + hex(held_[w]);
+            text_ += "\n";
+            const auto pad = std::find_if(pads_.begin(), pads_.end(), [&](const PadRow& r) { return r.tick == tick; });
+            if (pad != pads_.end() && pad_watch_ < watches_.size()) {
+                const uint32_t c = pad_c_watch_ < watches_.size() ? held_[pad_c_watch_] : pad->pad_c;
+                if ((held_[pad_watch_] & pad_mask) != (pad->pad & pad_mask) || c != pad->pad_c) {
+                    error = "tick " + hex(tick) + ": the game read pad " + hex(held_[pad_watch_]) + " " + hex(c) +
+                            ", not --pad's " + hex(pad->pad) + " " + hex(pad->pad_c) + ": the press came late";
+                    pad_failed_ = true;
+                    return Next::fail;
+                }
+            }
+            if (tick == last_) {
+                done_ = true;
+                held_ = std::move(now);
+                return Next::stop;
+            }
+        }
+        held_ = std::move(now);
+        // The pads of the ticks up to the next, which the game reads at the end of this one.
+        if (new_tick) {
+            PadRow to = sent_;
+            while (next_pad_ < pads_.size() && pads_[next_pad_].tick <= held_[0] + 1)
+                to = pads_[next_pad_++];
+            const std::string commands = pad_commands(sent_, to);
+            if (!commands.empty() && !write_pipe(commands, error))
+                return Next::fail;
+            sent_ = to;
+        }
+        return Next::go_on;
+    }
+
+    bool done() const { return done_; }
+    bool pad_failed() const { return pad_failed_; }
+    const std::string& text() const { return text_; }
+
+  private:
+    bool write_pipe(const std::string& commands, std::string& error) {
+        if (fd_ < 0)
+            fd_ = open(fifo_.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd_ < 0) {
+            error = "field " + decimal(field_) + ": cannot open the pipe " + fifo_ + ": " + std::strerror(errno);
+            return false;
+        }
+        if (write(fd_, commands.data(), commands.size()) != static_cast<ssize_t>(commands.size())) {
+            error = "field " + decimal(field_) + ": cannot write the pipe " + fifo_ + ": " + std::strerror(errno);
+            return false;
+        }
+        return true;
+    }
+
+    std::vector<std::string> locations_;
+    std::vector<Watch> watches_;
+    std::vector<PadRow> pads_;
+    size_t pad_watch_, pad_c_watch_, next_pad_ = 0;
+    std::string fifo_;
+    uint32_t last_;
+    std::vector<uint32_t> values_, held_;
+    PadRow sent_;
+    std::string text_;
+    uint64_t field_ = 0;
+    int fd_ = -1;
+    bool done_ = false, pad_failed_ = false;
+};
+
+int trace_command(int argc, const char* const* argv, std::string& out, std::string& err) {
+    (void)out;
+    DolphinOptions o;
+    o.trace = true;
+    if (!parse_dolphin_options(argc, argv, o, err))
+        return 2;
+
+    // The watches, the tick's first.
+    std::string text, error;
+    if (!read_text(o.watches_file, text)) {
+        err += "sl-capture: cannot read " + o.watches_file + "\n";
+        return 2;
+    }
+    Locations locations;
+    std::vector<Watch> watches;
+    uint32_t number = 0;
+    for (size_t start = 0; start < text.size();) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string_view line = std::string_view(text).substr(start, end - start);
+        start = end + 1;
+        ++number;
+        const size_t comment = line.find('#');
+        if (comment != std::string_view::npos)
+            line = line.substr(0, comment);
+        const std::vector<std::string_view> parts = words(line);
+        if (parts.empty())
+            continue;
+        // The line without its blanks at either end: a pointer chain's location has blanks inside.
+        line = line.substr(static_cast<size_t>(parts.front().data() - line.data()));
+        line = line.substr(0, static_cast<size_t>(parts.back().data() + parts.back().size() - line.data()));
+        Watch watch;
+        if (!parse_watch(line, locations, {}, watch)) {
+            err += "sl-capture: " + o.watches_file + ": line " + decimal(number) +
+                   " is not <name>[:<bits>]=<location>[-<location>]\n";
+            return 2;
+        }
+        for (const Watch& other : watches)
+            if (other.name == watch.name) {
+                err += "sl-capture: " + o.watches_file + ": " + watch.name + " is named twice\n";
+                return 2;
+            }
+        watches.push_back(std::move(watch));
+    }
+    if (watches.empty()) {
+        err += "sl-capture: " + o.watches_file + " names no watch\n";
+        return 2;
+    }
+    auto watch_index = [&](std::string_view name) {
+        size_t w = 0;
+        while (w < watches.size() && watches[w].name != name)
+            ++w;
+        return w;
+    };
+
+    // --pad's rows.
+    std::vector<PadRow> pads;
+    const size_t pad_watch = watch_index("pad"), pad_c_watch = watch_index("pad_c");
+    if (!o.pad.empty()) {
+        Table table;
+        if (!load_table(o.pad, table, err))
+            return 2;
+        size_t pad = 0, pad_c = 0;
+        while (pad < table.names.size() && table.names[pad] != "pad")
+            ++pad;
+        while (pad_c < table.names.size() && table.names[pad_c] != "pad_c")
+            ++pad_c;
+        if (pad == table.names.size()) {
+            err += "sl-capture: --pad " + o.pad + " has no column pad\n";
+            return 2;
+        }
+        if (pad_watch == watches.size()) {
+            err += "sl-capture: --pad needs a watch named pad, the game's pad's word 0\n";
+            return 2;
+        }
+        for (const std::vector<std::string>& row : table.rows) {
+            PadRow p;
+            if (!parse_hex(row[0], p.tick) || !parse_hex(row[pad], p.pad) ||
+                (pad_c < table.names.size() && !parse_hex(row[pad_c], p.pad_c))) {
+                err += "sl-capture: --pad " + o.pad + ": tick " + row[0] + " has no pad\n";
+                return 2;
+            }
+            if (!pads.empty() && p.tick <= pads.back().tick) {
+                err += "sl-capture: --pad " + o.pad + ": tick " + row[0] + " is not after the row before\n";
+                return 2;
+            }
+            pads.push_back(p);
+        }
+        if (!o.has_last && pads.empty()) {
+            err += "sl-capture: --pad " + o.pad + " has no rows\n";
+            return 2;
+        }
+        if (!o.has_last)
+            o.last = pads.back().tick;
+    }
+
+    const std::string user = make_user(o.out, locations.lines(), o.game, err);
+    if (user.empty())
+        return 2;
+    std::vector<const char*> own;
+    const std::string fifo = user + "/Pipes/pad";
+    if (!o.pad.empty()) {
+        std::error_code ec;
+        fs::create_directories(user + "/Config", ec);
+        fs::create_directories(user + "/Pipes", ec);
+        if (ec || !write_text(user + "/Config/GCPadNew.ini", pad_ini()) || mkfifo(fifo.c_str(), 0600) != 0) {
+            err += "sl-capture: cannot make " + user + "/Config/GCPadNew.ini and the pipe " + fifo + "\n";
+            return 2;
+        }
+        own.assign(std::begin(pad_settings), std::end(pad_settings));
+    }
+    Socket socket;
+    if (!socket.bind_to(user + "/MemoryWatcher/MemoryWatcher", error)) {
+        err += "sl-capture: " + error + "\n";
+        return 2;
+    }
+    const std::vector<std::string> args = dolphin_args(o.dolphin, user, own, o.sets, o.boot);
+
+    // A write to the pipe after Dolphin has gone fails with EPIPE rather than ending sl-capture.
+    struct sigaction ignore{}, before{};
+    ignore.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &ignore, &before);
+    Trace trace(locations.lines(), watches, std::move(pads), pad_watch, pad_c_watch, fifo, o.last);
+    Run run;
+    const bool started = run_dolphin(
+        args, socket.fd(), o.timeout,
+        [&](std::string_view datagram, std::string& field_error) { return trace.datagram(datagram, field_error); },
+        run);
+    sigaction(SIGPIPE, &before, nullptr);
+    if (!started) {
+        err += "sl-capture: Dolphin did not start: " + run.error + "\n";
+        return 1;
+    }
+
+    std::vector<std::string> failures;
+    if (run.bad_datagram)
+        failures.push_back(trace.pad_failed() ? run.error : "MemoryWatcher sent " + run.error);
+    if (run.timed_out)
+        failures.push_back("Dolphin ran past --timeout's " + decimal(o.timeout) + " s and was killed");
+    else if (!run.bad_datagram && !trace.done())
+        failures.push_back("Dolphin exited before tick " + hex(o.last) + "'s row, with " + exit_text(run.status));
+    if (!write_text(o.out + "/trace.tsv", trace.text()))
+        failures.push_back("cannot write " + o.out + "/trace.tsv");
+    for (const std::string& failure : failures)
+        err += "sl-capture: " + failure + "\n";
+    return failures.empty() ? 0 : 1;
+}
+
+// ---- sl-capture compare-trace ----
+
+int compare_trace_command(int argc, const char* const* argv, std::string& out, std::string& err) {
+    std::string reference_path, port_path;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        std::string* single = arg == "--reference" ? &reference_path : arg == "--port" ? &port_path : nullptr;
+        if (single == nullptr || i + 1 >= argc) {
+            err += "sl-capture: unknown argument or a flag without a value: '" + std::string(arg) + "'\n" +
+                   std::string(usage);
+            return 2;
+        }
+        *single = argv[++i];
+    }
+    if (reference_path.empty() || port_path.empty()) {
+        err += "sl-capture: compare-trace needs --reference and --port\n" + std::string(usage);
+        return 2;
+    }
+    Table reference, port;
+    if (!load_table(reference_path, reference, err) || !load_table(port_path, port, err))
+        return 2;
+    if (reference.names[0] != port.names[0]) {
+        err += "sl-capture: the traces' ticks are named " + reference.names[0] + " and " + port.names[0] + "\n";
+        return 2;
+    }
+    // The columns both name: the reference's and the port's index of each.
+    std::vector<std::pair<size_t, size_t>> columns;
+    for (size_t r = 1; r < reference.names.size(); ++r)
+        for (size_t p = 1; p < port.names.size(); ++p)
+            if (reference.names[r] == port.names[p])
+                columns.emplace_back(r, p);
+    std::map<uint32_t, size_t> port_rows;
+    for (size_t p = 0; p < port.rows.size(); ++p) {
+        uint32_t tick = 0;
+        parse_hex(port.rows[p][0], tick);
+        port_rows.emplace(tick, p);
+    }
+    // Each column's first difference: the tick and both values.
+    struct Difference {
+        uint32_t tick = 0;
+        size_t column = 0;
+        std::string reference, port;
+    };
+    std::vector<Difference> differences;
+    std::vector<bool> differs(columns.size(), false);
+    uint64_t compared = 0;
+    uint32_t first = 0, last = 0;
+    for (const std::vector<std::string>& row : reference.rows) {
+        uint32_t tick = 0;
+        parse_hex(row[0], tick);
+        const auto found = port_rows.find(tick);
+        if (found == port_rows.end())
+            continue;
+        first = compared == 0 ? tick : first;
+        last = tick;
+        ++compared;
+        const std::vector<std::string>& other = port.rows[found->second];
+        for (size_t c = 0; c < columns.size(); ++c) {
+            const std::string &a = row[columns[c].first], &b = other[columns[c].second];
+            uint32_t value_a = 0, value_b = 0;
+            const bool same = a == b || a == "-" || b == "-" ||
+                              (parse_hex(a, value_a) && parse_hex(b, value_b) && value_a == value_b);
+            if (!differs[c] && !same) {
+                differs[c] = true;
+                differences.push_back({tick, c, a, b});
+            }
+        }
+    }
+    if (compared == 0) {
+        err += "sl-capture: the traces have no tick in common\n";
+        return 1;
+    }
+    out += "sl-capture: ticks " + hex(first) + " to " + hex(last) + ", " + decimal(compared) + " of them, columns " +
+           decimal(columns.size()) + ", differing " + decimal(differences.size()) + "\n";
+    for (const Difference& d : differences)
+        out += "sl-capture: " + reference.names[columns[d.column].first] + " differs from tick " + hex(d.tick) +
+               ": reference " + d.reference + " port " + d.port + "\n";
+    return differences.empty() ? 0 : 1;
 }
 
 // ---- sl-capture compare ----
@@ -1542,8 +2129,12 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
 int run(int argc, const char* const* argv, std::string& out, std::string& err) {
     if (argc >= 1 && std::strcmp(argv[0], "dolphin") == 0)
         return dolphin_command(argc, argv, out, err);
+    if (argc >= 1 && std::strcmp(argv[0], "trace") == 0)
+        return trace_command(argc, argv, out, err);
     if (argc >= 1 && std::strcmp(argv[0], "compare") == 0)
         return compare_command(argc, argv, out, err);
+    if (argc >= 1 && std::strcmp(argv[0], "compare-trace") == 0)
+        return compare_trace_command(argc, argv, out, err);
     err += usage;
     return 2;
 }

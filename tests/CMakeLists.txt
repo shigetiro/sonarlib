@@ -169,8 +169,8 @@ if(TARGET sl-replay)
         add_dependencies(tools_replay sl-replay)
     endif()
 endif()
-# sl-capture's scenes, its run of a stand-in Dolphin that sends scripted MemoryWatcher fields and dumps, its cache and
-# its comparison, on files written below the build directory.
+# sl-capture's scenes, its run of a stand-in Dolphin that sends scripted MemoryWatcher fields and dumps and reads
+# the pad pipe, its cache, its traces and its comparisons, on files written below the build directory.
 if(TARGET sl-capture)
     sl_add_test(tools_capture TIER unit SOURCES unit/tools/capture_test.cpp
                 "${PROJECT_SOURCE_DIR}/tools/capture/capture.cpp" LIBRARIES sonar::base ${SONAR_SDL3_TARGET})

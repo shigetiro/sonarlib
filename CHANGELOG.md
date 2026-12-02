@@ -461,6 +461,11 @@ change is listed with what callers have to do.
 - `sl-capture compare --port-reference DIR` compares a run of the port with another of its runs, such as a wider
   display's with the console's size, by scene name; `--uniform-sides` fails a scene whose added columns are not one
   color.
+- `sl-capture trace` plays a port's pad, a trace of the words the game read each tick, into the original in Dolphin
+  through its Pipes controller, each row on the game tick the port read it at, and writes a trace of the same named
+  values read by MemoryWatcher, a row at each tick; `sl-capture compare-trace` names the first tick at which each of
+  their values parts ([State traced in Dolphin](docs/testing.md#state-traced-in-dolphin)). `sl-capture dolphin`'s
+  `--watch` and a trace's watches take `NAME:8=` and `NAME:16=`, the byte or the half-word at the location.
 - `SL_DRAW_TEXT`, a draw flag for a font's glyphs, which core passes to the sinks as given. `kits/jsys`'s glyph runs
   and `kits/ninja`'s text marks set it.
 - `sonar.video.smooth_text`, off by default, and `sl_render_set_smooth_text` in `sonar/dev/render.h`: the GPU sink's

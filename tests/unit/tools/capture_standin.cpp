@@ -7,9 +7,11 @@
 //     quiet_ms <ms>                waits ms; a SIGINT before its end is an error
 //     await_sigint                 waits up to 10 s for SIGINT; none is an error
 //     hang                         waits until killed
-//     exit <status>                exits
-// It writes its arguments to <user>/standin_args.txt, appends "run" to $SL_STANDIN_RUNS when set, and on exit writes
-// <user>/standin.txt: "sigint <count>" and its errors, a line each.
+//     read_pipe <ms>               waits ms, then appends what <user>/Pipes/pad holds and "--" to
+//     <user>/standin_pipe.txt exit <status>                exits
+// It writes its arguments to <user>/standin_args.txt, appends "run" to $SL_STANDIN_RUNS when set, opens
+// <user>/Pipes/pad when it is there, as Dolphin's Pipes controller does, and on exit writes <user>/standin.txt:
+// "sigint <count>" and its errors, a line each.
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -22,6 +24,7 @@
 #include <string>
 #include <thread>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -33,6 +36,18 @@ std::atomic<int> sigints{0};
 extern "C" void on_sigint(int) { sigints.fetch_add(1); }
 
 std::string user, errors;
+int pipe_fd = -1;
+
+// Appends what the pipe holds, and "--", to <user>/standin_pipe.txt.
+void read_pipe() {
+    std::string text;
+    char buffer[4096];
+    ssize_t got = 0;
+    while (pipe_fd >= 0 && (got = read(pipe_fd, buffer, sizeof buffer)) > 0)
+        text.append(buffer, static_cast<size_t>(got));
+    std::ofstream out(user + "/standin_pipe.txt", std::ios::app);
+    out << text << "--\n";
+}
 
 [[noreturn]] void finish(int status) {
     std::ofstream out(user + "/standin.txt", std::ios::trunc);
@@ -93,6 +108,9 @@ int main(int argc, char** argv) {
         out << args;
     }
 
+    if (std::filesystem::exists(user + "/Pipes/pad"))
+        pipe_fd = open((user + "/Pipes/pad").c_str(), O_RDONLY | O_NONBLOCK);
+
     const int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -127,6 +145,9 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             if (sigints.load() == 0)
                 errors += "no SIGINT\n";
+        } else if (command == "read_pipe") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(rest.c_str())));
+            read_pipe();
         } else if (command == "hang") {
             for (;;)
                 pause();

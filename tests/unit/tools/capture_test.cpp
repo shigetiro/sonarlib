@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sl-capture: `dolphin` on a stand-in Dolphin (capture_standin.cpp) that plays a script of MemoryWatcher fields and
 // frame dumps — the frames' keys and lag, differences of locations, scenes on each side, --check-counter, the SIGINT
-// and the timeout, each failure and the cache — and `compare` on images the test writes. Every case runs in its own
-// directory below the build directory, with relative paths, as a Unix socket's path is short.
+// and the timeout, each failure and the cache — `trace` on it with its pipe pad, and `compare` and `compare-trace` on
+// files the test writes. Every case runs in its own directory below the build directory, with relative paths, as a
+// Unix socket's path is short.
 #include "capture.hpp"
 
 #include "fs_test_util.hpp"
@@ -209,7 +210,8 @@ TEST_CASE("dolphin: keys behind by the lag, differences of locations, scenes on 
     CHECK(args.rfind("-u\no/user\n-p\nheadless\n-v\nVulkan\n-C\nDolphin.DSP.Backend=No Audio Output\n-C\n", 0) == 0);
     CHECK(contains(args, "-C\nGraphics.Enhancements.DisableCopyFilter=True\n"));
     CHECK(contains(args, "-C\nGraphics.Settings.FrameDumpsResolutionType=2\n"));
-    CHECK(contains(args, "-C\nGraphics.Hacks.FastTextureSampling=False\n-C\nDolphin.Core.CPUThread=True\n"
+    CHECK(contains(args, "-C\nGraphics.Hacks.FastTextureSampling=False\n-C\nDolphin.Movie.DumpFrames=True\n"));
+    CHECK(contains(args, "-C\nGraphics.Settings.FrameDumpsResolutionType=2\n-C\nDolphin.Core.CPUThread=True\n"
                          "-e\ngame.iso\n"));
     CHECK_EQ(args.size() - args.rfind("-e\n"), size_t{12});
     // Each scene's dump: first at frame 3, wrap at 6 and both at 7, by the reference's keys.
@@ -356,7 +358,7 @@ TEST_CASE("dolphin: arguments and inputs it refuses") {
     CHECK(contains(r.err, "dolphin needs one of --out and --cache"));
     r = capture(plus(counter_args("0"), {"--watch", "frame=80000000"}));
     CHECK_EQ(r.status, 2);
-    CHECK_EQ(r.err.c_str(), "sl-capture: --watch 'frame=80000000' is not <name>=<location>[-<location>]\n");
+    CHECK_EQ(r.err.c_str(), "sl-capture: --watch 'frame=80000000' is not <name>[:<bits>]=<location>[-<location>]\n");
     r = capture(plus(counter_args("0"), {"--watch", "x=8000000g"}));
     CHECK_EQ(r.status, 2);
     r = capture(plus(counter_args("0"), {"--check-counter", "nothing"}));
@@ -449,6 +451,183 @@ TEST_CASE("dolphin: the cache, keyed by the version, the disc, the scenes and th
     write_host_file("images/game.iso", script + "# changed\n");
     new_key(image);
     unsetenv("SL_STANDIN_RUNS");
+}
+
+// sl-capture trace on the stand-in: the watches of the trace test, and its pad file, ticks 0 to 5: A with the L
+// trigger at half from tick 2, the main stick at (40, -42) at 3, START alone at 4, nothing at 5.
+constexpr const char* trace_watches = "# the tick first\n"
+                                      "tick=805D53A4\n"
+                                      "phase=0x804FE120   # the main phase\n"
+                                      "\n"
+                                      "pad=8058D880\n"
+                                      "pad_c=8058D884\n"
+                                      "  hp:16=80001000 2C\n";
+constexpr const char* trace_pad = "tick\tpad\tpad_c\n"
+                                  "0\t0\t0\n"
+                                  "1\t0\t0\n"
+                                  "2\t1000000\t8000\n"
+                                  "3\t10028d6\t0\n"
+                                  "4\t10000000\t0\n"
+                                  "5\t0\t0\n";
+
+std::vector<std::string> trace_args(const std::string& out) {
+    return {"trace",     "--dolphin", SL_TEST_STANDIN, "--boot",  "script.txt", "--out", out,
+            "--watches", "w.txt",     "--pad",         "pad.tsv", "--timeout",  "30"};
+}
+
+TEST_CASE("trace: a row at each tick's last field, the pad played a tick ahead and the game's read of it checked") {
+    TempDir dir("trace");
+    InDir in(dir);
+    write_host_file("w.txt", trace_watches);
+    write_host_file("pad.tsv", trace_pad);
+    // Each tick's first field after the pipe has had its time; the pad's origin bit (80 of the buttons) is not
+    // compared.
+    write_host_file("script.txt", "send 805D53A4=0;804FE120=1;80001000 2C=1234ABCD\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=1\n"
+                                  "read_pipe 300\n"
+                                  "send 80001000 2C=1235ABCD\n"
+                                  "send 805D53A4=2;8058D880=1000000;8058D884=8000\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=3;8058D880=10028D6;8058D884=0\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=4;8058D880=10800000\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=5;8058D880=0\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=6\n"
+                                  "await_sigint\n"
+                                  "send 805D53A4=7\n"
+                                  "exit 0\n");
+    const Result r = capture(trace_args("o"));
+    CHECK_EQ(r.err.c_str(), "");
+    REQUIRE_EQ(r.status, 0);
+    CHECK_EQ(read_host_file("o/trace.tsv").c_str(), "tick\tphase\tpad\tpad_c\thp\n"
+                                                    "0\t1\t0\t0\t1234\n"
+                                                    "1\t1\t0\t0\t1235\n"
+                                                    "2\t1\t1000000\t8000\t1235\n"
+                                                    "3\t1\t10028d6\t0\t1235\n"
+                                                    "4\t1\t10800000\t0\t1235\n"
+                                                    "5\t1\t0\t0\t1235\n");
+    // Row T's pad as the tick turns T - 1: the sticks at 0.5 + v / 254 and the triggers at t / 255.
+    CHECK_EQ(read_host_file("o/user/standin_pipe.txt").c_str(), "--\n"
+                                                                "PRESS A\nSET L 0.501960784\n--\n"
+                                                                "SET MAIN 0.657480315 0.334645669\nSET L 0\n--\n"
+                                                                "RELEASE A\nPRESS START\nSET MAIN 0.5 0.5\n--\n"
+                                                                "RELEASE START\n--\n"
+                                                                "--\n");
+    CHECK_EQ(read_host_file("o/user/MemoryWatcher/Locations.txt").c_str(),
+             "805D53A4\n804FE120\n8058D880\n8058D884\n80001000 2C\n");
+    CHECK(contains(read_host_file("o/user/Config/GCPadNew.ini"), "[GCPad1]\nDevice = Pipe/0/pad\n"));
+    const std::string args = read_host_file("o/user/standin_args.txt");
+    CHECK(contains(args, "-C\nGraphics.Hacks.FastTextureSampling=False\n-C\nDolphin.Core.SIDevice0=6\n-C\n"
+                         "Dolphin.Input.BackgroundInput=True\n-e\nscript.txt\n"));
+    CHECK(!contains(args, "DumpFrames"));
+    CHECK_EQ(standin_report("o").c_str(), "sigint 1\n");
+}
+
+TEST_CASE("trace: each failure is named, and arguments and inputs it refuses") {
+    TempDir dir("trace_failures");
+    InDir in(dir);
+    write_host_file("w.txt", trace_watches);
+    write_host_file("pad.tsv", trace_pad);
+
+    // The game read tick 2's pad without A: the press came late. The rows up to it are written.
+    write_host_file("script.txt", "send 805D53A4=0\nsend 805D53A4=1\nsend 805D53A4=2\nsend 805D53A4=3\n"
+                                  "await_sigint\nexit 0\n");
+    Result r = capture(trace_args("o1"));
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.err.c_str(), "sl-capture: tick 2: the game read pad 0 0, not --pad's 1000000 8000: the press came "
+                            "late\n");
+    CHECK_EQ(read_host_file("o1/trace.tsv").c_str(),
+             "tick\tphase\tpad\tpad_c\thp\n0\t0\t0\t0\t0\n1\t0\t0\t0\t0\n2\t0\t0\t0\t0\n");
+    CHECK_EQ(standin_report("o1").c_str(), "sigint 1\n");
+
+    // Dolphin exits before --last's row; without --pad nothing is played.
+    write_host_file("script.txt", "send 805D53A4=0\nsend 805D53A4=1\nexit 0\n");
+    r = capture({"trace", "--dolphin", SL_TEST_STANDIN, "--boot", "script.txt", "--out", "o2", "--watches", "w.txt",
+                 "--last", "a"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.err.c_str(), "sl-capture: Dolphin exited before tick a's row, with status 0\n");
+    CHECK_EQ(read_host_file("o2/trace.tsv").c_str(), "tick\tphase\tpad\tpad_c\thp\n0\t0\t0\t0\t0\n");
+    CHECK(!host_exists("o2/user/Config/GCPadNew.ini"));
+    CHECK(!contains(read_host_file("o2/user/standin_args.txt"), "SIDevice0=6"));
+
+    // A field that is not MemoryWatcher's.
+    write_host_file("script.txt", "send 81234567=1\nawait_sigint\nexit 0\n");
+    r = capture(trace_args("o3"));
+    CHECK_EQ(r.status, 1);
+    CHECK(contains(r.err, "sl-capture: MemoryWatcher sent field 1: '81234567' '1' is not a watched location"));
+
+    // Arguments: no --watches, neither --pad nor --last, a flag of dolphin's, a watch line that is not one, a name
+    // twice, a pad file without its column or out of order.
+    write_host_file("bad.txt", "tick=805D53A4\nhp:12=80001000\n");
+    write_host_file("twice.txt", "tick=805D53A4\ntick=80001000\n");
+    write_host_file("nopad.tsv", "tick\tx\n0\t0\n");
+    write_host_file("order.tsv", "tick\tpad\n1\t0\n1\t0\n");
+    const std::vector<std::string> base = {"trace", "--dolphin", SL_TEST_STANDIN, "--boot", "script.txt"};
+    const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
+        {{"--out", "o4", "--last", "1"}, "trace needs --dolphin, --boot, --out and --watches"},
+        {{"--out", "o4", "--watches", "w.txt"}, "trace needs --last or --pad"},
+        {{"--out", "o4", "--watches", "w.txt", "--last", "1", "--lag", "2"}, "unknown argument '--lag'"},
+        {{"--out", "o4", "--watches", "bad.txt", "--last", "1"}, "bad.txt: line 2 is not"},
+        {{"--out", "o4", "--watches", "twice.txt", "--last", "1"}, "twice.txt: tick is named twice"},
+        {{"--out", "o4", "--watches", "w.txt", "--pad", "nopad.tsv"}, "--pad nopad.tsv has no column pad"},
+        {{"--out", "o4", "--watches", "w.txt", "--pad", "order.tsv"}, "tick 1 is not after the row before"}};
+    for (const auto& [more, message] : refused) {
+        r = capture(plus(base, more));
+        CHECK_EQ(r.status, 2);
+        if (!contains(r.err, message))
+            CHECK_EQ(r.err.c_str(), message.c_str());
+    }
+    CHECK(!host_exists("o4"));
+}
+
+TEST_CASE("compare-trace: each column's first difference on the ticks both have, hex as numbers, - as any") {
+    TempDir dir("compare_trace");
+    InDir in(dir);
+    write_host_file("ref.tsv", "tick\tphase\tpad\thp\tx\n"
+                               "0\t1\t0\t1234\t5\n"
+                               "1\t1\t0\t1235\t6\n"
+                               "2\t1\t1000000\t1235\t7\n"
+                               "3\t1\t10028d6\t-\t8\n");
+    write_host_file("port.tsv", "tick\tphase\tpad\thp\ty\n"
+                                "1\t1\t00000000\t1235\t9\n"
+                                "2\t2\t1000000\t1236\t9\n"
+                                "3\t3\t10028D6\t1\t9\n"
+                                "4\t3\t0\t1\t9\n");
+    Result r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "port.tsv"});
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: ticks 1 to 3, 3 of them, columns 3, differing 2\n"
+                            "sl-capture: phase differs from tick 2: reference 1 port 2\n"
+                            "sl-capture: hp differs from tick 2: reference 1235 port 1236\n");
+
+    r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "ref.tsv"});
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.out.c_str(), "sl-capture: ticks 0 to 3, 4 of them, columns 4, differing 0\n");
+
+    // Ticks by other names, none in common, a row short of the header, and a missing argument.
+    write_host_file("frame.tsv", "frame\tphase\n1\t1\n");
+    write_host_file("late.tsv", "tick\tphase\n9\t1\n");
+    write_host_file("short.tsv", "tick\tphase\n1\n");
+    r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "frame.tsv"});
+    CHECK_EQ(r.status, 2);
+    CHECK_EQ(r.err.c_str(), "sl-capture: the traces' ticks are named tick and frame\n");
+    r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "late.tsv"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.err.c_str(), "sl-capture: the traces have no tick in common\n");
+    r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "short.tsv"});
+    CHECK_EQ(r.status, 2);
+    CHECK_EQ(r.err.c_str(), "sl-capture: short.tsv: line 2 is not a row of 2 values, a tick first\n");
+    r = capture({"compare-trace", "--reference", "ref.tsv"});
+    CHECK_EQ(r.status, 2);
+    CHECK(contains(r.err, "compare-trace needs --reference and --port"));
 }
 
 namespace {

@@ -337,7 +337,32 @@ class Renderer {
     // Copies a checked frame mesh into the frame being recorded, with its id: the handle, or the zero handle counted
     // as an overflow.
     sl_mesh store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc);
-    void count_overflow() { overflows_.fetch_add(1, std::memory_order_relaxed); }
+    // The per-frame limits a recording call can find full. The first call refused at each is named in the log, with
+    // the sl_render_desc field that sets it: a port then knows which to raise without measuring.
+    enum class Limit : uint8_t {
+        views,
+        xforms,
+        draws,
+        xform_refs,
+        texture_refs,
+        light_refs,
+        morph_weights,
+        lights,
+        frame_meshes,
+        frame_mesh_bytes,
+        copies,
+        snaps,
+        owners,
+        ordinals,
+        retired,
+        count
+    };
+    void count_overflow(Limit limit);
+    // Makes room in the frame's reference lists for a draw's or an instance's transforms (refs), texture bindings,
+    // lights and morph weights. The lists start at sl_render_desc's sizes and grow, at twice, when a frame needs more:
+    // how many a draw names is the content's, which a port cannot know ahead. False, counted as an overflow, only when
+    // a list would pass 2^30 entries or memory runs out.
+    bool make_room(Frame& frame, uint64_t refs, uint64_t textures, uint64_t lights, uint64_t weights);
     void count_problem() { problems_.fetch_add(1, std::memory_order_relaxed); }
     // The plain owner whose ids the frame's id-0 transforms, frame meshes and instances take now: none outside every
     // plain owner, and past max_owner_depth, where the owner is not kept.
@@ -579,6 +604,7 @@ class Renderer {
     std::atomic<uint64_t> invalid_{0};
     std::atomic<uint64_t> problems_{0};
     std::atomic<uint64_t> overflows_{0};
+    std::atomic<uint32_t> overflows_named_{0}; // a bit per Limit named in the log
     std::atomic<uint32_t> meshes_{0};
     std::atomic<uint32_t> materials_{0};
     std::atomic<uint32_t> textures_{0};

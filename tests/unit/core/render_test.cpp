@@ -429,8 +429,9 @@ TEST_CASE("a frame records within its capacities and refuses what does not fit")
     const sl_draw_desc one = draw_desc(mesh, material, x + 2, 1);
     CHECK_EQ(sl_frame_draw(f, v1, &two), SL_OK);
     CHECK_EQ(sl_frame_draw(f, v2, &two), SL_OK);
-    CHECK_EQ(sl_frame_draw(f, v1, &two), SL_ERROR_BUSY); // overflow 3: six references
+    // Six references: the list starts at max_xform_refs, 5, and grows; the draws before keep theirs.
     CHECK_EQ(sl_frame_draw(f, v1, &one), SL_OK);
+    CHECK_EQ(sl_frame_draw(f, v1, &one), SL_ERROR_BUSY); // overflow 3: four draws
     const sl_draw_desc none{};
     CHECK_EQ(sl_frame_draw(f, v1, &none), SL_ERROR_BUSY); // overflow 4: four draws
 
@@ -604,7 +605,7 @@ TEST_CASE("textures are checked when they are created and released as meshes are
     CHECK_EQ(stats().textures, 5u);
 }
 
-TEST_CASE("draws bind textures within the frame's texture references, and the null sink checks them") {
+TEST_CASE("draws bind textures, the frame's texture references grow past their start, and the null sink checks them") {
     sl_render_desc desc = Library::hashing();
     desc.max_draws = 8;
     desc.max_texture_refs = 3;
@@ -634,13 +635,13 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     d.texture_count = 2;
     bindings[1].sampler.wrap_u = SL_WRAP_MIRROR;
     CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY); // overflow 1: four references
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // four references: the list grows from 3
     bindings[0].texture = sl_texture{0x12345};
     d.texture_count = 1;
     CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // problem 1: a stale texture
     bindings[0].texture = sl_texture{0};
-    CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY); // overflow 2: full
-    CHECK_EQ(stats().overflows, 2u);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    CHECK_EQ(stats().overflows, 0u);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
 
     sl_render_stats s = stats();
@@ -648,12 +649,16 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     CHECK_EQ(s.frames_invalid, 1u);
     sl_resolved_frame r;
     REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
-    REQUIRE_EQ(r.draw_count, 2u);
-    // Copied at sl_frame_draw: the bindings changed since.
-    REQUIRE_EQ(r.draws[0].desc.texture_count, 2u);
-    CHECK_EQ(r.draws[0].desc.textures[0].texture.id, texture.id);
-    CHECK_EQ(r.draws[0].desc.textures[1].sampler.wrap_u, SL_WRAP_MIRROR);
-    CHECK_EQ(r.draws[1].desc.textures[0].texture.id, 0x12345u);
+    REQUIRE_EQ(r.draw_count, 4u);
+    // Copied at sl_frame_draw: the bindings changed since, and the first draw's moved with the list.
+    for (uint32_t i = 0; i < 2; ++i) {
+        REQUIRE_EQ(r.draws[i].desc.texture_count, 2u);
+        CHECK_EQ(r.draws[i].desc.textures[0].texture.id, texture.id);
+        CHECK_EQ(r.draws[i].desc.textures[1].sampler.wrap_u, SL_WRAP_MIRROR);
+    }
+    CHECK(r.draws[1].desc.textures == r.draws[0].desc.textures + 2);
+    CHECK_EQ(r.draws[2].desc.textures[0].texture.id, 0x12345u);
+    CHECK_EQ(r.draws[3].desc.textures[0].texture.id, 0u);
 
     // A released or stale texture, and a sampler with values that are not finite, are problems at submit. The zero
     // handle leaves its slot empty, and its sampler is not checked.
@@ -674,7 +679,7 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     CHECK_EQ(s.problems, 5u);
     CHECK_EQ(s.frames_invalid, 2u);
 
-    // Without max_texture_refs, a frame takes as many as it takes draws.
+    // Without max_texture_refs, a frame's list starts at its draws, and grows past them.
     sl_shutdown();
     sl_render_desc small{};
     small.max_draws = 4;
@@ -693,11 +698,12 @@ TEST_CASE("draws bind textures within the frame's texture references, and the nu
     d.texture_count = 3;
     CHECK_EQ(sl_frame_draw(f, view2, &d), SL_OK);
     d.texture_count = 2;
-    CHECK_EQ(sl_frame_draw(f, view2, &d), SL_ERROR_BUSY);
+    CHECK_EQ(sl_frame_draw(f, view2, &d), SL_OK);
     d.texture_count = 1;
     CHECK_EQ(sl_frame_draw(f, view2, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(stats().overflows, 0u);
 }
 
 TEST_CASE("a frame's hash covers its draws' texture bindings") {
@@ -1530,7 +1536,7 @@ TEST_CASE("draws reference texture matrices among the frame's transforms, and a 
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     }
     CHECK_EQ(stats().problems, 3u);
-    // They count against max_xform_refs with the draw's transforms: 1 + 16 fit in 20, a second draw does not.
+    // They count with the draw's transforms toward max_xform_refs, which a second draw's 1 + 16 grow past.
     CHECK_EQ(stats().overflows, 0u);
     {
         sl_frame* f = sl_frame_begin();
@@ -1544,10 +1550,17 @@ TEST_CASE("draws reference texture matrices among the frame's transforms, and a 
         d.texture_xforms = texture;
         d.texture_xform_count = 2 * SL_COMBINER_MAX_TEXGENS;
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
-        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // the list grows past max_xform_refs
         CHECK_EQ(sl_frame_submit(f), SL_OK);
+        sl_resolved_frame grown;
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &grown), SL_OK);
+        REQUIRE_EQ(grown.draw_count, 2u);
+        for (uint32_t i = 0; i < 2; ++i) {
+            CHECK_EQ(grown.draws[i].desc.xforms[0].id, 1u);
+            CHECK(grown.draws[i].desc.texture_xforms == grown.draws[i].desc.xforms + 1);
+        }
     }
-    CHECK_EQ(stats().overflows, 1u);
+    CHECK_EQ(stats().overflows, 0u);
 }
 
 TEST_CASE("a texture matrix blends by id, and snaps with a cut of its draw's view") {
@@ -1975,7 +1988,7 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         CHECK_EQ(stats().overflows, 1u);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
     }
-    // References count against max_light_refs: 8 fit in 10, a second draw's do not.
+    // References count toward max_light_refs, 10: a second draw's 8 grow the list past it.
     {
         sl_frame* f = sl_frame_begin();
         REQUIRE(f);
@@ -1986,10 +1999,15 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         d.lights = none;
         d.light_count = SL_COMBINER_MAX_LIGHTS;
         CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
-        CHECK_EQ(sl_frame_draw(f, view, &d), SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
+        sl_resolved_frame grown;
+        REQUIRE_EQ(sl_render_present_resolved(1.0f, &grown), SL_OK);
+        REQUIRE_EQ(grown.draw_count, 2u);
+        CHECK_EQ(grown.draws[0].desc.light_count, uint32_t{SL_COMBINER_MAX_LIGHTS});
+        CHECK(grown.draws[1].desc.lights == grown.draws[0].desc.lights + SL_COMBINER_MAX_LIGHTS);
     }
-    CHECK_EQ(stats().overflows, 2u);
+    CHECK_EQ(stats().overflows, 1u);
 }
 
 TEST_CASE("a light blends with its transform by id, and snaps with a cut of its draw's view") {
@@ -5149,8 +5167,8 @@ TEST_CASE("a mesh's morph targets are checked as it is made, and draws' and inst
     }
     CHECK_EQ(stats().problems, 4u);
 
-    // The frame's weights are max_morph_weights, 6: an instance's count once for all its draws, and a draw past
-    // them is an overflow.
+    // The frame's weights start at max_morph_weights, 6, an instance's counting once for all its draws; past them the
+    // list grows, and the draws recorded before keep their weights.
     const Figure fig;
     const sl_model model = fig.create();
     REQUIRE(model.id != 0);
@@ -5171,10 +5189,9 @@ TEST_CASE("a mesh's morph targets are checked as it is made, and draws' and inst
         base[0].morph_weights = four;
         base[0].morph_weight_count = 2;
         CHECK_EQ(sl_frame_draw(f, view, &base[0]), SL_OK);
+        CHECK_EQ(sl_frame_draw(f, view, &base[0]), SL_OK);
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
         CHECK_EQ(stats().overflows, 0u);
-        CHECK_EQ(sl_frame_draw(f, view, &base[0]), SL_ERROR_BUSY);
-        CHECK_EQ(sl_frame_instance(f, view, &id), SL_ERROR_BUSY);
-        CHECK_EQ(stats().overflows, 2u);
         // An instance with a weight not finite is refused whole.
         const float bad[2] = {1.0f, std::numeric_limits<float>::quiet_NaN()};
         id.morph_weights = bad;
@@ -5186,15 +5203,20 @@ TEST_CASE("a mesh's morph targets are checked as it is made, and draws' and inst
         CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
         CHECK_EQ(sl_frame_submit(f), SL_OK);
         REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
-        REQUIRE_EQ(r.draw_count, 7u);
+        REQUIRE_EQ(r.draw_count, 11u);
         for (uint32_t i = 0; i < 3; ++i) {
             REQUIRE_EQ(r.draws[i].desc.morph_weight_count, 4u);
             CHECK(r.draws[i].desc.morph_weights == r.draws[0].desc.morph_weights); // one copy
             CHECK_EQ(r.draws[i].desc.morph_weights[3], 1.0f);
-            CHECK_EQ(r.draws[4 + i].desc.morph_weight_count, 0u);
+            REQUIRE_EQ(r.draws[5 + i].desc.morph_weight_count, 4u);
+            CHECK(r.draws[5 + i].desc.morph_weights == r.draws[0].desc.morph_weights + 8); // after the draws' 2 + 2
+            CHECK_EQ(r.draws[5 + i].desc.morph_weights[2], 0.5f);
+            CHECK_EQ(r.draws[8 + i].desc.morph_weight_count, 0u);
         }
-        CHECK_EQ(r.draws[3].desc.morph_weight_count, 2u);
-        CHECK_EQ(r.draws[3].desc.morph_weights[1], 0.25f);
+        for (uint32_t i = 3; i < 5; ++i) {
+            REQUIRE_EQ(r.draws[i].desc.morph_weight_count, 2u);
+            CHECK_EQ(r.draws[i].desc.morph_weights[1], 0.25f);
+        }
     }
     CHECK_EQ(stats().problems, 5u);
     sl_model_release(model);
@@ -5712,8 +5734,9 @@ TEST_CASE("models refuse what they cannot draw, instances what sl_frame_draw ref
     CHECK_EQ(r.draw_count, 0u);
 }
 
-TEST_CASE("an instance that does not fit records nothing, at each of the frame's limits") {
-    // The figure takes 3 draws, 6 transform references and 1 texture reference: once leaves 2, 6, 2 and 1.
+TEST_CASE("an instance that does not fit the frame's draws records nothing; past the reference lists they grow") {
+    // The figure takes 3 draws, 6 transform references and 1 texture reference: once leaves 2 draws, and 6, 2 and 1
+    // of the lists as they start.
     sl_render_desc desc = Library::hashing();
     desc.max_draws = 5;
     desc.max_xform_refs = 12;
@@ -5726,7 +5749,7 @@ TEST_CASE("an instance that does not fit records nothing, at each of the frame's
     REQUIRE(model.id != 0);
     const sl_xform identity[4] = {};
     const sl_texture_binding textures[3] = {fig.texture, fig.texture, fig.texture};
-    const sl_light light = {0};
+    const sl_light lights[2] = {{0}, {0}};
 
     sl_frame* f = sl_frame_begin();
     REQUIRE(f);
@@ -5736,32 +5759,44 @@ TEST_CASE("an instance that does not fit records nothing, at each of the frame's
     set_joints(f, j);
     const sl_instance_desc whole = instance_desc(model, j);
     CHECK_EQ(sl_frame_instance(f, view, &whole), SL_OK);
-    CHECK_EQ(sl_frame_instance(f, view, &whole), SL_ERROR_BUSY); // 3 draws
-    // Section 0 alone, with more than is left of one reference limit each.
-    for (uint32_t k = 0; k < 4; ++k) {
+    CHECK_EQ(sl_frame_instance(f, view, &whole), SL_ERROR_BUSY); // 3 draws, 2 left
+    CHECK_EQ(stats().overflows, 1u);
+    // Section 0 alone, with more than is left of each list: the lists grow, and the third finds the draws full.
+    for (uint32_t k = 0; k < 3; ++k) {
         sl_instance_section s[3]{};
         s[1].flags = s[2].flags = SL_INSTANCE_SECTION_SKIP;
         if (k == 0) {
             s[0].texture_xforms = identity; // 3 + 4 transforms
             s[0].texture_xform_count = 4;
-        } else if (k == 1) {
+        } else {
             s[0].textures = textures;
             s[0].texture_count = 3;
-        } else {
-            s[0].lights = &light; // fits once, then the light references are spent
-            s[0].light_count = 1;
+            s[0].lights = lights;
+            s[0].light_count = 2;
         }
         sl_instance_desc one = whole;
         one.sections = s;
-        CHECK_EQ(sl_frame_instance(f, view, &one), k == 2 ? SL_OK : SL_ERROR_BUSY);
+        CHECK_EQ(sl_frame_instance(f, view, &one), k < 2 ? SL_OK : SL_ERROR_BUSY);
     }
-    CHECK_EQ(stats().overflows, 4u);
+    CHECK_EQ(stats().overflows, 2u);
     CHECK_EQ(stats().problems, 0u);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     sl_resolved_frame r;
     REQUIRE_EQ(sl_render_present_resolved(1.0f, &r), SL_OK);
-    CHECK_EQ(r.draw_count, 4u);
-    CHECK_EQ(r.draws[3].desc.light_count, 1u);
+    REQUIRE_EQ(r.draw_count, 5u);
+    // The whole's draws kept their references through the lists' moves.
+    REQUIRE_EQ(r.draws[0].desc.xform_count, 3u);
+    CHECK_EQ(r.draws[0].desc.xforms[2].id, sl_frame_number(j[2].id));
+    REQUIRE_EQ(r.draws[1].desc.xform_count, 2u);
+    CHECK_EQ(r.draws[1].desc.xforms[0].id, sl_frame_number(j[2].id));
+    CHECK_EQ(r.draws[1].desc.xforms[1].id, sl_frame_number(j[0].id));
+    for (uint32_t i : {0u, 3u, 4u}) {
+        REQUIRE(r.draws[i].desc.texture_count >= 1u);
+        CHECK_EQ(r.draws[i].desc.textures[0].texture.id, fig.texture.texture.id);
+    }
+    CHECK_EQ(r.draws[3].desc.texture_xform_count, 4u);
+    CHECK_EQ(r.draws[4].desc.texture_count, 3u);
+    CHECK_EQ(r.draws[4].desc.light_count, 2u);
 }
 
 TEST_CASE("models count until a released one is destroyed, within max_models") {

@@ -100,7 +100,8 @@ A thread that makes several render calls in a row while another thread may shut 
 
 ### Capacities and overflows
 
-Every frame slot is allocated at `sl_render_init`, so recording allocates nothing. The descriptor sets the limits:
+Every frame slot is allocated at `sl_render_init`, so recording allocates nothing until a frame needs more references
+than it has. The descriptor sets the limits and the references' starting sizes:
 
 | Field | Default | Counts |
 |---|---|---|
@@ -108,17 +109,20 @@ Every frame slot is allocated at `sl_render_init`, so recording allocates nothin
 | `max_views` | 16 | Views a frame |
 | `max_draws` | 4096 | Draws a frame, an instance's draws included |
 | `max_xforms` | 4096 | Transforms a frame |
-| `max_xform_refs`, `max_texture_refs`, `max_light_refs` | 2 × draws, draws, 2 × draws | Handles all draws name together |
+| `max_xform_refs`, `max_texture_refs`, `max_light_refs` | 2 × draws, draws, 2 × draws | Handles all draws name together, to start |
 | `max_lights` | 256 | Lights a frame |
-| `max_morph_weights` | 4096 | Morph weights all draws give together, an instance's once |
+| `max_morph_weights` | 4096 | Morph weights all draws give together, an instance's once, to start |
 | `max_copies` | 64 | Copies a frame |
 | `max_frame_meshes`, `max_frame_mesh_bytes` | 256, 1 MiB | Meshes a frame owns, and their data |
 | `max_snaps` | 256 | Snap and forget calls a frame |
 | `max_owner_depth` | 16 | Nested owners |
 | `max_pipelines`, `max_samplers`, `max_specializations` | 1024, 256, 1024 | The GPU sink's tables |
 
-A full frame drops the call instead of growing: the call returns `SL_ERROR_BUSY` or a zero handle, and
-`sl_render_get_stats` counts it in `overflows`. A draw whose pipeline or sampler finds the GPU sink's table full is
+How many transforms, textures, lights and morph weights a draw names is the content's: a port cannot know it ahead.
+So those four lists grow, at twice, when a frame needs more, in the recording call that needs it, and each frame slot
+keeps the size it grew to. A frame full at any other limit drops the call: the call returns `SL_ERROR_BUSY` or a zero
+handle, `sl_render_get_stats` counts it in `overflows`, and the first call each limit refuses is logged with the
+descriptor's field that sets it. A draw whose pipeline or sampler finds the GPU sink's table full is
 skipped, and a material past `max_specializations` keeps the general shader; each is logged once.
 
 `frames_in_flight` sets how many presents the GPU may still be working on when the next starts, 1 to 3. Fewer show

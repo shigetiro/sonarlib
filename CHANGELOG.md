@@ -527,6 +527,12 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
+  `max_xform_refs`, `max_texture_refs`, `max_light_refs` and `max_morph_weights` are their starting sizes, doubled in
+  the recording call that needs more and kept by the frame slot. Before, a draw past them was refused `SL_ERROR_BUSY`:
+  Seabed Upper at `sonar.video.draw_distance=far_plane` binds two textures or more on most of its 3,596 draws, and the
+  default 4,096 texture references dropped every draw past them. A frame's other limits still refuse, and the first refusal
+  of each logs the `sl_render_desc` field to raise and its value.
 - A kit's `world` draw that the game scrolls under a blend that does not add, standing still, is classed water, as the
   frame finds water in a draw no kit classes, where before the kit's class stood. A kit that draws a map from its
   format, as the Ninja kit does, so has its map's water receive shadows as water and marked reflective when flat and

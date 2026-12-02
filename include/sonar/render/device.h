@@ -75,7 +75,10 @@ typedef struct sl_post_desc {
 
 /** How the render module starts: its sink, its capacities, the main target and the GPU sink's settings. A zeroed
     field means its documented default. Per-frame capacities are fixed at init: every frame slot is
-    allocated then. max_views, max_xforms and max_lights are at most 1048575: more is taken as that. */
+    allocated then. The four reference lists (max_xform_refs, max_texture_refs, max_light_refs, max_morph_weights) are
+    starting sizes: how many each draw names is the content's, so a frame that needs more grows its list, at twice,
+    in the recording call, and the frame slot keeps the size. max_views, max_xforms and max_lights are at most
+    1048575: more is taken as that. The first call a full limit refuses is logged with its field. */
 typedef struct sl_render_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_render_desc); /**< in C: SL_SIZE(sl_render_desc) */
     uint32_t max_meshes;                               /**< live and pending release at once; 0: 4096 */
@@ -85,8 +88,8 @@ typedef struct sl_render_desc {
     uint32_t max_views;                                /**< per frame; 0: 16 */
     uint32_t max_draws;                                /**< per frame; 0: 4096 */
     uint32_t max_xforms;                               /**< per frame; 0: 4096 */
-    uint32_t max_xform_refs;   /**< per frame: the transforms all draws name together; 0: 2 * max_draws */
-    uint32_t max_texture_refs; /**< per frame: the texture bindings all draws make together; 0: max_draws */
+    uint32_t max_xform_refs;   /**< per frame, to start: the transforms all draws name together; 0: 2 * max_draws */
+    uint32_t max_texture_refs; /**< per frame, to start: the texture bindings all draws make together; 0: max_draws */
     /** per frame: sl_xform_snap and sl_owner_snap calls, and sl_owner_forget calls between submits; 0: 256 */
     uint32_t max_snaps;
     uint32_t max_copies;       /**< per frame: sl_frame_copy calls; 0: 64 */
@@ -96,7 +99,7 @@ typedef struct sl_render_desc {
         0: 1 MiB; at most 1 GiB */
     uint32_t max_frame_mesh_bytes;
     uint32_t max_lights;     /**< per frame: sl_frame_light calls; 0: 256 */
-    uint32_t max_light_refs; /**< per frame: the lights all draws name together; 0: 2 * max_draws */
+    uint32_t max_light_refs; /**< per frame, to start: the lights all draws name together; 0: 2 * max_draws */
     sl_render_sink sink;     /**< what draws the frames; 0: the null sink */
     sl_gpu_backend backend;  /**< the GPU sink's */
     /** The main target's width in logical pixels, which the null sink checks copies against too: on the GPU sink, times
@@ -144,8 +147,8 @@ typedef struct sl_render_desc {
         the backend's own, 2 on SDL_GPU. Fewer show each frame sooner after the input it answers; more keep a busy
         GPU fed. A backend that cannot set it keeps its own, which sl_render_init logs. */
     uint32_t frames_in_flight;
-    /** per frame: the morph weights all draws give together (sl_draw_desc.morph_weights), an instance's once; 0: 4096.
-        A desc of the size before this field takes 4096. */
+    /** per frame, to start: the morph weights all draws give together (sl_draw_desc.morph_weights), an instance's
+        once; 0: 4096. A desc of the size before this field takes 4096. */
     uint32_t max_morph_weights;
 } sl_render_desc;
 

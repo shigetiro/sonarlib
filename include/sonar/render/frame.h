@@ -466,9 +466,9 @@ SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
     SL_DRAW_MAX_TEXTURES, texture_xform_count without texture_xforms or above 2 * SL_COMBINER_MAX_TEXGENS, a texture
     matrix not of this frame, light_count without lights or above SL_COMBINER_MAX_LIGHTS, a light not of this frame,
     or morph_weight_count without morph_weights, above SL_MESH_MAX_MORPH_TARGETS or with a weight not finite; each
-    refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow, when the frame's draws,
-    transform, texture, light references or morph weights are full. Meshes, materials, textures and ranges are
-    checked by the sink at submit. Game thread. */
+    refusal but a NULL desc counts as a problem. SL_ERROR_BUSY, counted as an overflow, when the frame's draws are
+    full, or its transform, texture or light references or morph weights cannot grow (sl_render_desc). Meshes,
+    materials, textures and ranges are checked by the sink at submit. Game thread. */
 SL_API sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc);
 
 /** A model: meshes and sections made once, which each frame records instances of. sl_model_create makes it and
@@ -573,7 +573,7 @@ typedef struct sl_instance_desc {
    joint or one not of this frame, morph weights sl_frame_draw refuses, and an instance section's texture, texture
    matrix or light counts or handles sl_frame_draw refuses; each refusal but a NULL desc counts as a problem.
    SL_ERROR_BUSY, counted as an overflow and recording nothing of it, when its draws do not fit in the frame's draws,
-   transform, texture, light references or morph weights. Game thread. */
+   or its transform, texture or light references or morph weights cannot grow (sl_render_desc). Game thread. */
 SL_API sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc);
 
 /** Adds a mesh the frame owns, for geometry the game writes every tick: particles, trails, weather, debug drawing. The

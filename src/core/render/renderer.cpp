@@ -1156,6 +1156,44 @@ void Renderer::collect() {
 
 // ---- Recording ------------------------------------------------------------------------------------------------
 
+void Renderer::count_overflow(Limit limit) {
+    overflows_.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t bit = 1u << static_cast<uint32_t>(limit);
+    if (overflows_named_.fetch_or(bit, std::memory_order_relaxed) & bit)
+        return;
+    const uint64_t owned = uint64_t{caps_.xforms} + caps_.draws + caps_.frame_meshes;
+    struct Named {
+        const char* field;
+        uint64_t value;
+    };
+    const Named named[] = {
+        {"sl_render_desc.max_views", caps_.views},
+        {"sl_render_desc.max_xforms", caps_.xforms},
+        {"sl_render_desc.max_draws", caps_.draws},
+        {"sl_render_desc.max_xform_refs", caps_.xform_refs},
+        {"sl_render_desc.max_texture_refs", caps_.texture_refs},
+        {"sl_render_desc.max_light_refs", caps_.light_refs},
+        {"sl_render_desc.max_morph_weights", caps_.morph_weights},
+        {"sl_render_desc.max_lights", caps_.lights},
+        {"sl_render_desc.max_frame_meshes", caps_.frame_meshes},
+        {"sl_render_desc.max_frame_mesh_bytes", caps_.frame_mesh_bytes},
+        {"sl_render_desc.max_copies", caps_.copies},
+        {"sl_render_desc.max_snaps", caps_.snaps},
+        {"the owner pairs, sl_render_desc.max_xforms + max_draws + max_frame_meshes", owned},
+        {"one owner pair's ordinals, fixed", uint64_t{1} << 24},
+        {"the retired owners, sl_render_desc.max_xforms + max_draws + max_frame_meshes", owned},
+    };
+    static_assert(std::size(named) == static_cast<size_t>(Limit::count));
+    const Named& n = named[static_cast<uint32_t>(limit)];
+    if (limit >= Limit::xform_refs && limit <= Limit::morph_weights)
+        SL_WARN("render",
+                "a frame's list for %s could not grow (2^30 entries or no memory): the calls past it are "
+                "dropped",
+                n.field);
+    else
+        SL_WARN("render", "a frame is full at %s, %" PRIu64 ": the calls past it are dropped", n.field, n.value);
+}
+
 bool Renderer::recording(const Frame* frame) {
     if (frame && frame == recording_)
         return true;
@@ -1197,7 +1235,7 @@ sl_view Renderer::frame_view(Frame* frame, const sl_view_desc& desc) {
     if (!recording(frame))
         return {0};
     if (frame->view_count == caps_.views) {
-        count_overflow();
+        count_overflow(Limit::views);
         return {0};
     }
     frame->views[frame->view_count] = desc;
@@ -1214,7 +1252,7 @@ sl_xform Renderer::xform_set(Frame* frame, uint64_t id, const sl_mat34& world, u
         return {0};
     }
     if (frame->xform_count == caps_.xforms) {
-        count_overflow();
+        count_overflow(Limit::xforms);
         return {0};
     }
     if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
@@ -1271,14 +1309,13 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    const uint64_t ref_count = uint64_t{desc.xform_count} + desc.texture_xform_count;
-    if (frame->draw_count == caps_.draws || ref_count > caps_.xform_refs - frame->ref_count ||
-        desc.texture_count > caps_.texture_refs - frame->texture_ref_count ||
-        desc.light_count > caps_.light_refs - frame->light_ref_count ||
-        desc.morph_weight_count > caps_.morph_weights - frame->morph_weight_count) {
-        count_overflow();
+    if (frame->draw_count == caps_.draws) {
+        count_overflow(Limit::draws);
         return SL_ERROR_BUSY;
     }
+    if (!make_room(*frame, uint64_t{desc.xform_count} + desc.texture_xform_count, desc.texture_count, desc.light_count,
+                   desc.morph_weight_count))
+        return SL_ERROR_BUSY;
     store_draw(frame, view, desc, nullptr, {}, false);
     return SL_OK;
 }
@@ -1310,13 +1347,12 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (draws > caps_.draws - frame->draw_count || refs > caps_.xform_refs - frame->ref_count ||
-        textures > caps_.texture_refs - frame->texture_ref_count ||
-        lights > caps_.light_refs - frame->light_ref_count ||
-        (draws && desc.morph_weight_count > caps_.morph_weights - frame->morph_weight_count)) {
-        count_overflow();
+    if (draws > caps_.draws - frame->draw_count) {
+        count_overflow(Limit::draws);
         return SL_ERROR_BUSY;
     }
+    if (!make_room(*frame, refs, textures, lights, draws ? desc.morph_weight_count : 0))
+        return SL_ERROR_BUSY;
     // The weights, once for all its draws.
     sl_instance_desc stored = desc;
     stored.morph_weights = nullptr;
@@ -1341,6 +1377,62 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
         ++frame->instance_draws;
     }
     return SL_OK;
+}
+
+namespace {
+
+// Makes `list` hold `used` + `more` entries, at twice its size or more, keeping its entries: where they moved, `moved`
+// is the distance in bytes, as addresses (the old block is gone, so no pointer arithmetic spans the two). False past
+// 2^30 entries or when memory runs out.
+template <class T>
+bool grow_list(sonar::Vector<T>& list, uint32_t used, uint64_t more, uintptr_t& moved) {
+    moved = 0;
+    const uint64_t need = uint64_t{used} + more;
+    if (need <= list.size())
+        return true;
+    if (need > (uint64_t{1} << 30))
+        return false;
+    const uintptr_t before = reinterpret_cast<uintptr_t>(list.data());
+    if (!list.resize(static_cast<size_t>(std::max<uint64_t>(need, uint64_t{list.size()} * 2))))
+        return false;
+    moved = reinterpret_cast<uintptr_t>(list.data()) - before; // modulo 2^N: adding it back is exact
+    return true;
+}
+
+template <class T>
+void move_pointer(const T*& p, uintptr_t moved) {
+    if (p && moved)
+        p = reinterpret_cast<const T*>(reinterpret_cast<uintptr_t>(p) + moved);
+}
+
+} // namespace
+
+bool Renderer::make_room(Frame& frame, uint64_t refs, uint64_t textures, uint64_t lights, uint64_t weights) {
+    uintptr_t refs_moved = 0, textures_moved = 0, lights_moved = 0, weights_moved = 0;
+    Limit full = Limit::count;
+    if (!grow_list(frame.refs, frame.ref_count, refs, refs_moved))
+        full = Limit::xform_refs;
+    else if (!grow_list(frame.texture_refs, frame.texture_ref_count, textures, textures_moved))
+        full = Limit::texture_refs;
+    else if (!grow_list(frame.light_refs, frame.light_ref_count, lights, lights_moved))
+        full = Limit::light_refs;
+    else if (!grow_list(frame.morph_weights, frame.morph_weight_count, weights, weights_moved))
+        full = Limit::morph_weights;
+    // The frame's draws point into the lists: those that moved are followed. A frame slot keeps a list's size once
+    // grown, so it grows once at most per slot and size.
+    if (refs_moved || textures_moved || lights_moved || weights_moved)
+        for (uint32_t i = 0; i < frame.draw_count; ++i) {
+            sl_draw_desc& d = frame.draws[i].desc;
+            move_pointer(d.xforms, refs_moved);
+            move_pointer(d.texture_xforms, refs_moved);
+            move_pointer(d.textures, textures_moved);
+            move_pointer(d.lights, lights_moved);
+            move_pointer(d.morph_weights, weights_moved);
+        }
+    if (full == Limit::count)
+        return true;
+    count_overflow(full);
+    return false;
 }
 
 void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, const uint32_t* joint_map,
@@ -1406,7 +1498,7 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
         return {0};
     }
     if (frame->light_count == caps_.lights) {
-        count_overflow();
+        count_overflow(Limit::lights);
         return {0};
     }
     frame->lights[frame->light_count] = desc;
@@ -1458,7 +1550,7 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
     const uint64_t index_bytes = uint64_t{desc.index_count} * (raw(desc.index_format) == SL_INDEX_U32 ? 4 : 2);
     const uint64_t bytes = aligned(vertex_bytes) + aligned(index_bytes);
     if (frame->mesh_count == caps_.frame_meshes || bytes > caps_.frame_mesh_bytes - frame->mesh_data_bytes) {
-        count_overflow();
+        count_overflow(frame->mesh_count == caps_.frame_meshes ? Limit::frame_meshes : Limit::frame_mesh_bytes);
         return {0};
     }
     if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
@@ -1496,7 +1588,7 @@ sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (frame->copy_count == caps_.copies) {
-        count_overflow();
+        count_overflow(Limit::copies);
         return SL_ERROR_BUSY;
     }
     frame->copies[frame->copy_count] = desc;
@@ -1533,7 +1625,7 @@ uint64_t Renderer::owner_id(Frame* frame, uint64_t key) {
         PairCount& entry = pair_counts_[i];
         if (entry.stamp != pair_stamp_) {
             if (pair_used_ == pair_limit_) {
-                count_overflow();
+                count_overflow(Limit::owners);
                 return 0;
             }
             ++pair_used_;
@@ -1543,7 +1635,7 @@ uint64_t Renderer::owner_id(Frame* frame, uint64_t key) {
         if (entry.pair == pair) {
             // An ordinal is below 2^24.
             if (entry.count == 1u << 24) {
-                count_overflow();
+                count_overflow(Limit::ordinals);
                 return 0;
             }
             return sl_id_make(pair, entry.count++);
@@ -1591,7 +1683,7 @@ sl_result Renderer::owner_retire(uint64_t owner) {
             entry = &retired_slot(owner);
         }
         if (retired_count_ == retired_limit_) {
-            count_overflow();
+            count_overflow(Limit::retired);
             return SL_ERROR_BUSY;
         }
         ++retired_count_;
@@ -1620,7 +1712,7 @@ sl_result Renderer::xform_snap(Frame* frame, uint64_t id) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (frame->snap_count + frame->owner_snap_count == caps_.snaps) {
-        count_overflow();
+        count_overflow(Limit::snaps);
         return SL_ERROR_BUSY;
     }
     frame->snaps[frame->snap_count++] = id;
@@ -1631,7 +1723,7 @@ sl_result Renderer::owner_snap(Frame* frame, uint64_t owner) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     if (frame->snap_count + frame->owner_snap_count == caps_.snaps) {
-        count_overflow();
+        count_overflow(Limit::snaps);
         return SL_ERROR_BUSY;
     }
     frame->owner_snaps[frame->owner_snap_count++] = owner_prefix(sl_id_make(owner_now(owner, false), 0));
@@ -1657,7 +1749,7 @@ void Renderer::snap_all(Frame* frame) {
 
 sl_result Renderer::forget(uint64_t owner) {
     if (forget_count_ == caps_.snaps) {
-        count_overflow();
+        count_overflow(Limit::snaps);
         return SL_ERROR_BUSY;
     }
     forgets_[forget_count_++] = owner_prefix(sl_id_make(owner_now(owner, false), 0));

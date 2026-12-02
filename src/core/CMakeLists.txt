@@ -39,6 +39,7 @@ add_library(sonar_core STATIC
     log/log_file.cpp
     measure.cpp
     mem/arena.cpp
+    mem/console_size.cpp
     mem/image.cpp
     net/addr.cpp
     net/host_socket.cpp

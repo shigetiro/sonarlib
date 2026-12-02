@@ -30,6 +30,16 @@ is a fault rewrite --faults fails on, until the decompilation spells it by sizeo
 too. A function that hands its own parameters to one of these as the pointer and the count, and that `byte_counts`
 does not name, is listed for the port to name.
 
+A pool of the game's that counts the console's bytes, its allocator one `[rewrite.layout] pools` names,
+`THeap::heap_alloc(n)`, or a function that gives its own integer parameter to one as the size, as a class's operator
+new over it does, is told the console's size of each record allocated from it that the host sizes otherwise: a
+new-expression of a class whose operator new, its own or a base's, is a pool's, and a call of one given sizeof of the
+record as the size, become `(sl_mem_console_size_next(sizeof(T), 0x2c), new T(...))`, and their file includes
+sonar/mem.h. The allocator reads it by sl_mem_console_size, so the pool fills where the console's filled. One spelled
+by a macro or in the port's text is listed. Every allocation from a pool is counted, of a record both size alike, of
+one the host sizes otherwise and of a size that is not one record's, which is listed: an array's by a class's
+operator new[] over the pool, and a call of one given any other integer as the size.
+
 Every definition of static storage whose type is an aggregate, an array or a record, of at least
 `aggregate_alignment` bytes on the host as the decompilation declares it, before host64 widens it, and aligned below
 that, is aligned to it, as GCC aligns such data on x86-64 and Clang does not: the console's linker placed the game's
@@ -83,7 +93,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 4
+VERSION = 5
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -94,16 +104,21 @@ _MOVED = "at an offset the host's layout moves"
 # byte_counts: the port's own functions that take a count of bytes, beside the C library's: each '<function>(<role>,
 # ...)', a role for each argument: p a pointer to the bytes, n their count, - any other. bytes: the counts a review
 # found count the console's bytes and not the objects', each '<file> <function> <callee>: <the count's text>'.
+# pools: the functions that allocate from one of the game's pools and count the console's bytes, each
+# '<function>(<role>, ...)', a role for each argument: n the size, - any other.
 DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": [], "punned": [], "data": [],
-            "byte_counts": [], "bytes": []}
+            "byte_counts": [], "bytes": [], "pools": []}
 # The keys only the solve reads, which a parse's facts do not depend on.
-SOLVE_KEYS = ("in_bounds", "punned", "data", "bytes")
+SOLVE_KEYS = ("in_bounds", "punned", "data", "bytes", "pools")
 # The pass's edits are made at every build, so the tree a check reads has them: --check does not take it.
 CHECKS = False
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
 # The C library's functions that take a count of bytes, by their arguments' roles.
 _BYTE_COUNTS = {"memcpy": "ppn", "memmove": "ppn", "memset": "p-n", "memcmp": "ppn", "bcopy": "ppn", "bzero": "pn"}
 _BYTE_COUNT = re.compile(r"\s*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(\s*([pn-](?:\s*,\s*[pn-])*)\s*\)\s*")
+_POOL = re.compile(r"\s*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(\s*([n-](?:\s*,\s*[n-])*)\s*\)\s*")
+# The header that declares sl_mem_console_size_next, which a file the pass says a pool's size in includes.
+_POOL_HEADER = "sonar/mem.h"
 _SIZEOF = re.compile(rb"\b(sizeof|offsetof|__builtin_offsetof)\b")
 CHECKED = ()
 CHECK_FLAGS = []
@@ -136,7 +151,21 @@ def config(table):
     for entry in out["bytes"]:
         if len(entry.split(None, 2)) != 3:
             raise Error(f"port.toml: rewrite.layout.bytes entry {entry!r} is not '<file> <function> <call>: <count>'")
+    for entry in out["pools"]:
+        if _pool(entry) is None:
+            raise Error(f"port.toml: rewrite.layout.pools entry {entry!r} is not '<function>(<n or - for each "
+                        "argument>)' with one n")
     return out
+
+
+def _pool(entry):
+    """(function, the index of its size argument) of a [rewrite.layout] pools entry, 'THeap::heap_alloc(n)', or
+    None."""
+    match = _POOL.fullmatch(entry)
+    if match is None:
+        return None
+    roles = "".join(match.group(2).replace(",", " ").split())
+    return (match.group(1), roles.index("n")) if roles.count("n") == 1 else None
 
 
 def _byte_count(entry):
@@ -1483,6 +1512,119 @@ class Walk:
                 seen.add((original, name))
                 facts.append(("INC", original, name))
 
+    # pools
+
+    def pool_call(self, e):
+        """PASS: a call that gives the function the walk is in its own integer parameter, under its casts, which makes
+        that function an allocator of the pool the callee allocates from, where the callee is one and the argument its
+        size. SIZED: a call given a record's size by sizeof, which the solve says the console's size of before, where
+        the callee allocates from a pool and the argument is its size. ASKED: a call of a function that returns a
+        pointer given any other integer, which the solve counts, where the callee allocates from a pool and the
+        argument is its size, as an allocation of a size that is not one record's."""
+        callee = e.referenced
+        if self.tmpl or callee is None or callee.kind not in self.functions:
+            return
+        usr = callee.get_usr()
+        if not usr:
+            return
+        K = self.K
+        name = self.qualified(callee)
+        params = list(self.function.get_arguments()) if self.function is not None else []
+        returns = callee.result_type.get_canonical().kind == self.T.POINTER
+        for index, argument in enumerate(e.get_arguments()):
+            a = self.inner(argument)
+            while a.kind in self.casts and self.operand(a) is not None:
+                a = self.inner(self.operand(a))
+            if a.kind == K.DECL_REF_EXPR and a.referenced in params:
+                place = self.site(self.function)
+                if a.type.get_canonical().kind in self.ints and place is not None:
+                    self.facts.append(("PASS", self.function.get_usr(), self.qualified(self.function),
+                                       params.index(a.referenced), usr, name, index, place[0], place[1]))
+                continue
+            rt = self.sizeof_record(a) if a.kind == K.CXX_UNARY_EXPR else None
+            if rt is None:
+                if returns and a.type.get_canonical().kind in self.ints:
+                    self.pool_asked(e, argument, usr, name, index)
+                continue
+            where = self.site(e)
+            key = self.emit(rt) if where is not None else None
+            if key is None:
+                continue
+            span = self.span(e)
+            begin, end, why = (None, None, span) if isinstance(span, str) else (span[1], span[2], "")
+            self.facts.append(("SIZED", where[0], where[1], begin, end, usr, name, index, key, self.spelling(rt), why))
+
+    def pool_asked(self, e, size, usr, name, index):
+        """ASKED: the call or new-expression e, of the function usr given size as its argument index, and the size's
+        text, or why it has none."""
+        where = self.site(e)
+        if where is None:
+            return
+        span = self.span(size)
+        text = span if isinstance(span, str) else " ".join(span[3].decode("latin-1").split())
+        self.facts.append(("ASKED", where[0], where[1], usr, name, index, text[:96]))
+
+    def sizeof_record(self, e):
+        """The record `sizeof(T)` is the size of, or None."""
+        tokens = list(e.get_tokens())
+        kids = list(e.get_children())
+        if not tokens or tokens[0].spelling != "sizeof" or len(kids) != 1 or kids[0].kind != self.K.TYPE_REF:
+            return None
+        t = kids[0].type.get_canonical()
+        return t if t.kind == self.T.RECORD and t.get_size() > 0 else None
+
+    def pool_new(self, e):
+        """NEW: a new-expression of one record, neither `::new`, a placement's nor an array's, and the operator new of
+        one argument its class declares or inherits, which the solve says the console's size of the record before,
+        where that operator allocates from a pool. An array's, by the operator new[] of one argument its class
+        declares or inherits, is ASKED, of that operator."""
+        if self.tmpl:
+            return
+        rt = self.record_of(e.type)
+        kids = list(e.get_children())
+        if rt is None or rt.get_size() <= 0 or not kids or kids[0].kind != self.K.TYPE_REF:
+            return
+        tokens = list(e.get_tokens())
+        if len(tokens) < 2 or tokens[0].spelling != "new" or tokens[1].spelling == "(":
+            return
+        typed = kids[0].extent.end.offset
+        after = [token.spelling for token in tokens if token.extent.start.offset >= typed]
+        if after and after[0] == "[":
+            op = self.class_new(self.definition(rt), "operator new[]")
+            if op is not None and op.get_usr():
+                self.pool_asked(e, e, op.get_usr(), self.qualified(op), 0)
+            return
+        op = self.class_new(self.definition(rt))
+        where = self.site(e) if op is not None else None
+        key = self.emit(rt) if where is not None else None
+        if key is None:
+            return
+        span = self.span(e)
+        begin, end, why = (None, None, span) if isinstance(span, str) else (span[1], span[2], "")
+        self.facts.append(("NEW", where[0], where[1], begin, end, op.get_usr(), self.qualified(op), key,
+                           self.spelling(rt), why))
+
+    def class_new(self, decl, operator="operator new", depth=0):
+        """The operator new, or the operator new[] where operator is that, of one argument a class declares, else the
+        one C++'s lookup finds among its bases', or None: the global one's, or one that a class's operator of other
+        arguments hides."""
+        K = self.K
+        declared = False
+        for child in decl.get_children():
+            if child.kind == K.CXX_METHOD and child.spelling == operator:
+                declared = True
+                if len(list(child.get_arguments())) == 1:
+                    return child
+        if declared or depth >= 16:
+            return None
+        for child in decl.get_children():
+            if child.kind == K.CXX_BASE_SPECIFIER:
+                bt = child.type.get_canonical()
+                found = self.class_new(self.definition(bt), operator, depth + 1) if bt.kind == self.T.RECORD else None
+                if found is not None:
+                    return found
+        return None
+
     # the walk
 
     def run(self, tu):
@@ -1567,6 +1709,9 @@ class Walk:
             elif k == K.CALL_EXPR:
                 self.stride_call(e)
                 self.byte_count(e)
+                self.pool_call(e)
+            elif k == K.CXX_NEW_EXPR:
+                self.pool_new(e)
             elif k in self.casts:
                 self.sized(e)
                 self.neighbor(e)
@@ -2310,7 +2455,14 @@ class Result:
                                     "console's bytes"),
                 ("counts_stale", "[rewrite.layout] bytes entries that name no such count"),
                 ("count_wrappers", "functions that give their own pointer and count to a function that takes a "
-                                   "count of bytes, which [rewrite.layout] byte_counts does not name"))
+                                   "count of bytes, which [rewrite.layout] byte_counts does not name"),
+                ("pools", "functions that allocate from a pool [rewrite.layout] pools names, or give their own size to "
+                          "one"),
+                ("pools_said", "allocations from a pool of a record the host sizes otherwise, before which the pass "
+                               "says the console's size"),
+                ("pools_left", "such allocations the pass cannot say the size of"),
+                ("pools_other", "allocations from a pool of a size that is not one record's, an array's or one "
+                                "computed, which the pool counts as the host's bytes"))
     # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, an
     # object read as a type the host lays out otherwise that the pass neither retypes nor types by the data list and no
     # review names, and a review or a data entry of a cast or a read the decompilation no longer has.
@@ -2345,6 +2497,10 @@ class Result:
         self.counts_reviewed = []  # the same
         self.counts_stale = []  # (None, 0, the entry)
         self.count_wrappers = []  # (file, offset, the function and its roles, the function it calls)
+        self.pools = []  # (file, offset, the function, its size argument): None and 0 for a function pools names
+        self.pools_said = []  # (file, offset, the record, its sizes, the allocator)
+        self.pools_left = []  # (file, offset, the record, its sizes, why)
+        self.pools_other = []  # (file, offset, the allocator, the size's text)
 
 
 def solve(facts, conf):
@@ -2482,6 +2638,7 @@ def solve(facts, conf):
     for key in sorted(set(reviewed) - named):
         result.stale.append((None, 0, reviewed[key]))
     _counted(facts, conf, layouts, result, edits)
+    _pools(facts, conf, layouts, records, result, edits)
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)
@@ -2496,6 +2653,92 @@ def solve(facts, conf):
     counts["records modeled"] = sum(1 for k in records if not isinstance(layouts.get(k), str))
     counts["records not modeled"] = sum(1 for k in records if isinstance(layouts.get(k), str))
     return result
+
+
+# Pools
+
+
+def _pools(facts, conf, layouts, records, result, edits):
+    """The console's size said before each allocation from a pool of a record the host sizes otherwise: a pool is a
+    function [rewrite.layout] pools names or one that gives its own parameter to one as its size, so a class's
+    operator new over a pool's allocator is one, and an allocation is a new-expression of a class whose operator new
+    is one or a call of one given sizeof of the record as its size. The pool reads the size said and counts the
+    console's bytes, so it fills where the console's filled."""
+    counts = result.counts
+    named = dict(_pool(entry) for entry in conf["pools"])
+    passes = set()
+    allocations = {}
+    asked = {}
+    for fact in facts:
+        if fact[0] == "PASS":
+            passes.add(fact[1:])
+        elif fact[0] in ("NEW", "SIZED"):
+            # Seen once for each unit that parses the line; a macro's allocations share its use's place, so each is
+            # its record's and its allocator's there.
+            record = fact[7] if fact[0] == "NEW" else fact[8]
+            allocations.setdefault((fact[1], fact[2], fact[3], fact[5], str(record)), fact)
+        elif fact[0] == "ASKED":
+            asked.setdefault((fact[1], fact[2], fact[3], fact[5]), fact)
+    pools = {}  # USR: (name, the size argument's index, the file and offset of its definition, or None and 0)
+    for _, _, _, callee, name, index, _, _ in passes:
+        if named.get(name) == index:
+            pools[callee] = (name, index, None, 0)
+    grown = True
+    while grown:
+        grown = False
+        for caller, caller_name, param, callee, _, index, file, offset in sorted(passes):
+            if caller not in pools and callee in pools and pools[callee][1] == index:
+                pools[caller] = (caller_name, param, file, offset)
+                grown = True
+    for name, index, file, offset in sorted(pools.values(), key=lambda p: p[0]):
+        result.pools.append((file, offset, name, f"its size argument {index + 1}"))
+    for where in sorted(allocations, key=lambda w: (w[0], w[1], w[2] or 0, w[3], w[4])):
+        fact = allocations[where]
+        if fact[0] == "NEW":
+            _, file, offset, begin, end, usr, name, key, spelling, why = fact
+            index = 0
+        else:
+            _, file, offset, begin, end, usr, name, index, key, spelling, why = fact
+        found = pools.get(usr)
+        if found is None and fact[0] == "SIZED" and named.get(name) == index:
+            found = (name, index, None, 0)
+        if found is None or found[1] != index:
+            continue
+        lay = layouts.get(key)
+        if isinstance(lay, str):
+            result.pools_left.append((file, offset, spelling or "?", f"by {name}", f"not modeled: {lay}"))
+            continue
+        console = lay["size"]
+        host = records[key][11][0]
+        if console <= 0 or console == host:
+            counts["pool allocations of a record sized alike"] = \
+                counts.get("pool allocations of a record sized alike", 0) + 1
+            continue
+        counts["pool allocations of a record the host sizes otherwise"] = \
+            counts.get("pool allocations of a record the host sizes otherwise", 0) + 1
+        sizes = f"{console:#x} bytes on the console, {host:#x} on the host"
+        if begin is None or not spelling:
+            result.pools_left.append((file, offset, spelling or lay["name"], sizes,
+                                      why or "a record with no name to spell"))
+            continue
+        edits.setdefault(file, []).append(
+            (begin, begin, f"(sl_mem_console_size_next(sizeof({spelling}), {console:#x}), ".encode()))
+        edits[file].append((end, end, b")"))
+        names = result.includes.setdefault(file, [])
+        if _POOL_HEADER not in names:
+            names.append(_POOL_HEADER)
+        result.pools_said.append((file, offset, spelling, sizes, f"by {name}"))
+        counts["pool sizes said"] = counts.get("pool sizes said", 0) + 1
+    for where in sorted(asked):
+        _, file, offset, usr, name, index, text = asked[where]
+        found = pools.get(usr)
+        if found is None and named.get(name) == index:
+            found = (name, index, None, 0)
+        if found is None or found[1] != index:
+            continue
+        result.pools_other.append((file, offset, name, text))
+        counts["pool allocations of a size not one record's"] = \
+            counts.get("pool allocations of a size not one record's", 0) + 1
 
 
 # Counts of bytes

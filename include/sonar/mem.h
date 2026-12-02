@@ -139,6 +139,31 @@ SL_API uint32_t sl_mem_image_data(sl_mem_range* out, uint32_t max);
     way to read them. On ELF, each non-executable loaded segment's part past its file size. Any thread. */
 SL_API uint32_t sl_mem_image_zero_data(sl_mem_range* out, uint32_t max);
 
+/** The console's size of the record the next allocation from one of the game's pools is of: the port's layout pass
+    says it before each such allocation of a record the host sizes otherwise (docs/porting.md, The layout pass's
+    pools), and the pool's allocator, which counts the console's bytes, reads it by sl_mem_console_size so the pool
+    fills where the console's filled. host_size is the size the allocation asks for, the record's sizeof here, and
+    console_size the console's. It stays said until sl_mem_console_size_done, the next one said, or an allocation of
+    another size read. Per thread. */
+SL_API void sl_mem_console_size_next(size_t host_size, size_t console_size);
+/** The console's size of an allocation of host_size bytes from a pool: the one said for it by
+    sl_mem_console_size_next, else host_size, the console's size of bytes the host sizes alike (an array of chars,
+    a file's bytes). One said for another size is forgotten. Reading leaves it said, so a pool that falls back to
+    another when the block does not fit reads it again. scale is the host's bytes the pool holds for each byte it
+    counts, its memory that many times the console's, 0 meaning 1: a host of 64 bits lays a record whose scalars are
+    aligned to their size out in at most twice its console size, so a scale of sizeof(void *) / 4 holds each. A host
+    of 32 bits whose doubles are aligned to 8 can lay a class out larger than the console did where it moves the
+    vtable pointer first. A record the slot does not hold is counted at the fewest bytes whose slot holds it,
+    host_size / scale rounded up, never past its slot nor refused, logged as an error and counted by
+    sl_mem_console_size_overruns. Per thread. */
+SL_API size_t sl_mem_console_size(size_t host_size, uint32_t scale);
+/** Forgets the size said: the pool calls it once it gives the block, before the record's constructor runs and
+    makes allocations of its own. Per thread. */
+SL_API void sl_mem_console_size_done(void);
+/** How many records sl_mem_console_size found larger on the host than the console's size said times the pool's scale,
+    since the process started: 0 where every pool holds its records in the console's count. Any thread. */
+SL_API uint64_t sl_mem_console_size_overruns(void);
+
 SL_EXTERN_C_END
 
 #endif

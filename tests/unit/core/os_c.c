@@ -53,6 +53,11 @@ int sl_test_os_c(void) {
     failures += today.year == 2001 && today.month == 3 && today.day == 4 ? 0 : 1;
 
     failures += sl_mem_scale_size(48, 2, 1) == 96 ? 0 : 1;
+    sl_mem_console_size_next(48, 24);
+    failures += sl_mem_console_size(48, 2) == 24 ? 0 : 1;
+    sl_mem_console_size_done();
+    failures += sl_mem_console_size(48, 2) == 48 ? 0 : 1;
+    failures += sl_mem_console_size_overruns() == 0 ? 0 : 1;
     sl_os_stop();
     return failures;
 }

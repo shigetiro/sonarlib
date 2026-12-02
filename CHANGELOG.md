@@ -41,6 +41,21 @@ change is listed with what callers have to do.
   windows by the window it falls in ([Rendering](docs/rendering.md#a-games-windows-the-hud-and-the-menus)). Seven new
   functions; nothing a caller has to change.
 
+- `sl_mem_console_size_next`, `sl_mem_console_size`, `sl_mem_console_size_done` and `sl_mem_console_size_overruns`,
+  in `sonar/mem.h`, and the `layout` pass's `[rewrite.layout] pools`: a game's pool that counts the console's bytes
+  fills where the console's filled. The port names the pool's allocators, `pools = ["Heap::alloc(n)"]`; a function
+  that gives its own size to one is one too, as a class's `operator new` over it is. Before each allocation from one of
+  a record the host sizes otherwise, a new-expression of a class whose `operator new` is a pool's or a call given
+  `sizeof` of the record, the pass says the console's size,
+  `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`, and the allocator, the port's override, reads it by
+  `sl_mem_console_size(size, scale)` and counts it, holding the host's record in `scale` times its console size,
+  `sizeof(void *) / 4`, which holds any record a host of 64 bits lays out from scalars aligned to their size. A record
+  its slot does not hold is counted at the fewest bytes whose slot does, logged as an error and counted by
+  `sl_mem_console_size_overruns`. The report counts every allocation from a pool, of a record both size alike, of one
+  the host sizes otherwise and of a size that is not one record's, which it lists. Where a pool counted the host's
+  larger records it refused effects, enemies or messages the console made, or made more where a portability edit grew
+  it ([Porting](docs/porting.md#pools), [Threads and memory](docs/threads-and-memory.md#arenas-and-heaps)).
+
 - `sl_dolphin_sdk_start_program`, in the Dolphin SDK kit: a port's seam for a game that starts another program of its
   disc, a launcher or a web browser, by reading the program's image and jumping into it, which no host can run. It
   logs a warning that names the program and restarts through `OSResetSystem`, which launches the game again at its

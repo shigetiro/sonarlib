@@ -127,6 +127,7 @@ command = ["python3", "gate.py"]
 | `rewrite.layout.data` | The reads through a pointer member of an object of another type than the member's, each `<file> <function> <what> as <type>`, the report's key and the type the object is, which the `layout` pass spells as that type's member at the bytes the console read ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.byte_counts` | The game's own functions that take a count of bytes, beside the C library's, each `<function>(<p, n or - for each argument>)`: `p` a pointer to the bytes counted, `n` the count, `-` any other, as `copy_bytes(p, p, n)`. The `layout` pass names the counts their callers give them by `sizeof` ([The layout pass](#the-layout-pass)). |
 | `rewrite.layout.bytes` | The counts of bytes over objects the host sizes otherwise that a review found count the console's bytes and no objects, each `<file> <function> <call>: <count>` as the report keys it, which `rewrite --faults` passes ([The layout pass](#the-layout-pass)). |
+| `rewrite.layout.pools` | The allocators of the game's pools, which count the console's bytes, each `<function>(<n or - for each argument>)`, `n` the size, as `Heap::alloc(n)`. The `layout` pass says the console's size of each record allocated from one, which the allocator reads ([Pools](#pools)). |
 | `rewrite.convert.function` | The name of the console's conversion of a float to an unsigned 32-bit integer, `__cvt_fp2unsigned` by default, which the `convert` pass calls ([The convert pass](#the-convert-pass)). |
 | `rewrite.convert.include` | The header each file with a wrapped conversion to unsigned includes for it, `sonar/legacy/runtime.h` by default. |
 | `rewrite.convert.reviewed` | The functions a review found the console converts to unsigned another way than the conversions the pass found, each `<file> <function> <the console's calls>`, which `rewrite --faults` passes ([The convert pass](#the-convert-pass)). |
@@ -415,7 +416,7 @@ source depends on the console's sizes and sections.
 | Floats converted to unsigned integers, which the console's runtime gave 0 below 0 and all ones past the range | The `convert` pass calls the console's conversion where its compiler did ([The convert pass](#the-convert-pass)). |
 | Floats converted to signed or narrow integers, which the console's `fctiwz` saturated at the signed 32-bit range | The `convert` pass converts them by `sl_fp_fctiwz_i32`, which gives `fctiwz`'s integer ([The convert pass](#the-convert-pass)). |
 | A value's bytes read at another width than they were written: a color's word read as its four bytes, `((u8 *)&word)[3]`, bytes copied into a word, a union of a word and its bytes | `sonar_port_puns`'s test lists each and fails on any a review has not read ([Byte-order puns](#byte-order-puns)); a portability edit builds the console's value by value. |
-| Pools the game sizes in console bytes for structures that are larger on the host | A portability edit grows the pool; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
+| Pools the game sizes in console bytes for structures that are larger on the host | The `layout` pass says the console's size of each record allocated from one, and the pool's allocator counts it, so the pool fills where the console's did ([Pools](#pools)). A portability edit grows the pool's own memory; `sl_mem_scale_size` in `sonar/mem.h` scales a size by a ratio. |
 | Integer division by zero, and `INT32_MIN / -1`, which give a result on the console and trap on x86 | `sl_int_divw`, `sl_int_divwu` and their remainders in `sonar/legacy/math.h` give the console's results. |
 
 ### The host64 pass
@@ -499,6 +500,9 @@ at the offset, and names it, at every build, so it keeps up with upstream.
   console, becomes a count of the same objects by `sizeof`: `memset(table, 0, 0x1000)` over 1,024 pointers becomes
   `memset(table, 0, (1024 * sizeof(void *)))`, and `memcpy(slot + 1, slot, (count - lo) * 4)` becomes
   `memcpy(slot + 1, slot, (count - lo) * sizeof(void *))` ([Counts of bytes](#counts-of-bytes), below).
+- **An allocation from one of the game's pools** of a record the host sizes otherwise is told the console's size,
+  `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`, so the pool counts the console's bytes
+  ([Pools](#pools), below).
 
 The console's layout is CodeWarrior's: the bases in order, each at its whole size, and an empty base at none; the
 vtable pointer is the first base's when that base has one, and otherwise sits where, among its fields, the class
@@ -577,6 +581,51 @@ judged at all, whatever objects the caller keeps in them. A count named `sizeof(
 padding at its end included: where the pointer shows storage that is no object of `T`, as bytes allotted by a formula
 for a record that ends in an array of one, the pass does not see how much storage there is, and it is for the port to
 see that it holds the host's record. A count made longer than the variable whose address the call takes is a fault.
+
+#### Pools
+
+Some games carve records from pools of their own, a heap of a fixed size made at boot whose allocator counts the
+console's bytes, and their play depends on where a pool fills: an effect, an enemy or a message the pool refuses is
+not made. A host's records are larger, so the same pool fills sooner, and one a portability edit grows fills later.
+The pool fills where the console's did when its allocator counts each record at its console size. The port names the
+allocators in `[rewrite.layout] pools`, the size argument's role `n` and any other's `-`:
+
+```toml
+[rewrite.layout]
+# The game's pools; the allocator's override counts the console's bytes.
+pools = ["Heap::alloc(n)"]
+```
+
+A function that gives its own integer parameter, under its casts, to a pool's allocator as the size is one too: a
+class's `operator new` that allocates from the pool, and a wrapper of the allocator. Before each allocation from one
+of them of a record whose console size differs from the host's, the pass says the console's size by
+`sl_mem_console_size_next` (`sonar/mem.h`), and the file includes `sonar/mem.h` first:
+
+- **A new-expression of a class whose `operator new`**, its own or a base's, is a pool's:
+  `new Enemy(3)` becomes `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`.
+- **A call of a pool's allocator given `sizeof` of a record** as the size: the same around the call.
+
+The allocator, the port's override, reads the size by `sl_mem_console_size(size, scale)`, which gives the console's
+size when the one said is for an allocation of `size` bytes and `size` otherwise, as for a buffer of bytes, which both
+count alike. It counts that size in the pool and calls `sl_mem_console_size_done` once it gives the block, before the
+record's constructor runs and allocates on its own. How the pool holds the host's larger record in the console's count
+is the override's: a pool whose nodes it places at `scale` times the console's offsets, in memory `scale` times the
+pool's size, holds each record in a slot of `scale` times its console size. A host of 64 bits lays a record whose
+scalars are aligned to their size out in at most twice its console size, so a scale of `sizeof(void *) / 4` holds
+every such record ([Threads and memory](threads-and-memory.md#arenas-and-heaps)). The library checks each record
+against its slot: one the slot does not hold is counted at the fewest bytes whose slot holds it, never written past
+nor refused, logged as an error and counted by `sl_mem_console_size_overruns`, which the port's tests expect to be 0.
+The size said is per thread.
+
+The report lists the allocators it found, under "functions that allocate from a pool [rewrite.layout] pools names, or
+give their own size to one", each allocation it said the size before, with both sizes, and those it cannot: an
+allocation a macro spells, one in an override's text or the port's, which its author tells by
+`sl_mem_console_size_next` itself, and one of a record with no name to spell. A new-expression of a single record by
+the global `operator new`, `::new` or a placement's is not a pool's. Every allocation from a pool is counted, under
+"edits": those of a record both size alike, of one the host sizes otherwise, whose count is the sizes said and the
+allocations left together, and of a size that is not one record's, which the report lists with the size's text under
+"allocations from a pool of a size that is not one record's": an array's, by a class's `operator new[]` over the pool,
+a constant and one computed, which the pool counts as the host's bytes. A change to `pools` alone parses nothing again.
 
 The pass also aligns the game's data as the console's linker placed it. Every definition of static storage in the
 decompilation's text, a global, a class's static member or a static local, whose type is an array or a record of at

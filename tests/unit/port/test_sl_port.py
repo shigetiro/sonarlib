@@ -1958,6 +1958,172 @@ class Counts(unittest.TestCase):
                        "<count>'", "rewrite", "--out", out, "--pass", "layout", commands)
 
 
+# The layout pass's pools' fixture: a unit that allocates records from a pool by their operator new and by sizeof,
+# and the port's pool, which counts the console's bytes the pass says, with sonarlib's calls standing in.
+POOLS = os.path.join(FIXTURE, "pools")
+POOLS_SPLITS = "\nmain/pool.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
+POOLS_TABLE = '\n[rewrite.layout]\npools = ["PoolHeap::heap_alloc(n)"]\n'
+POOLS_MEM_H = """#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void sl_mem_console_size_next(size_t host_size, size_t console_size);
+size_t sl_mem_console_size(size_t host_size, unsigned int scale);
+void sl_mem_console_size_done(void);
+#ifdef __cplusplus
+}
+#endif
+"""
+POOLS_MAIN = """#include <sonar/mem.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "game/pool.h"
+
+static size_t said_host, said_console;
+static int said;
+
+extern "C" void sl_mem_console_size_next(size_t host_size, size_t console_size)
+{
+    said_host = host_size;
+    said_console = console_size;
+    said = 1;
+}
+
+extern "C" size_t sl_mem_console_size(size_t host_size, unsigned int scale)
+{
+    (void)scale;
+    if (!said || said_host != host_size) {
+        said = 0;
+        return host_size;
+    }
+    return said_console;
+}
+
+extern "C" void sl_mem_console_size_done(void) { said = 0; }
+
+static PoolHeap the_pool;
+PoolHeap *pool_heap = &the_pool;
+
+void *PoolHeap::heap_alloc(size_t size)
+{
+    used += (u32)sl_mem_console_size(size, 2);
+    sl_mem_console_size_done();
+    return malloc(size);
+}
+
+int main(void)
+{
+    /* The console's bytes of the three said, and of the one alike; the macros', unsaid, count the host's, and so do
+       the sizes that are not one record's. */
+    u32 expected = 8 + 12 + 8 + 8 + 2 * (u32)sizeof(PoolObject) + (u32)sizeof(PoolChild) +
+                   2 * (u32)sizeof(PoolRequest) + 0x40 + 3 * (u32)sizeof(PoolArray);
+    printf("pools %d\\n", pool_run() == expected);
+    return 0;
+}
+"""
+
+
+class Pools(unittest.TestCase):
+    """The layout pass's pools: before each allocation from a pool of a record the host sizes otherwise, by the
+    record's operator new or by sizeof, the console's size said, which the pool reads and counts."""
+
+    def prepared(self, table=POOLS_TABLE):
+        ws = fixture_workspace(self, POOLS, POOLS_SPLITS, table)
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        stub = os.path.join(ws.root, "stub")
+        write(os.path.join(stub, "sonar", "mem.h"), POOLS_MEM_H)
+        commands, entries = compile_commands(ws, out, [f"-I{stub}"])
+        return ws, out, commands, entries, stub
+
+    def test_sizes_said_compile_and_run(self):
+        ws, out, commands, entries, stub = self.prepared()
+        ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        unit = read(os.path.join(out, "tree", "src/main/pool.cpp")).decode()
+        self.assertRegex(unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/mem\.h>\n#line 1 ")
+        if struct.calcsize("P") == 8:
+            for text in (
+                    # By the record's operator new, its own and its base's, and by sizeof through a function that
+                    # gives its own size to the pool.
+                    "    PoolObject *object = (sl_mem_console_size_next(sizeof(PoolObject), 0x8), new PoolObject);\n",
+                    "    PoolChild *child = (sl_mem_console_size_next(sizeof(PoolChild), 0xc), new PoolChild(3));\n",
+                    "    PoolRequest *request = (PoolRequest *)(sl_mem_console_size_next(sizeof(PoolRequest), 0x8), "
+                    "pool_alloc_from(sizeof(PoolRequest)));\n"):
+                self.assertIn(text, unit)
+        # A record both size alike, macros' text, the global operator new's, arrays and other sizes stay.
+        for text in ("    PoolPlain *plain = new PoolPlain;\n", "    PoolObject *spelled = POOL_MAKE();\n",
+                     "    PoolGlobal *global = new PoolGlobal;\n", "    PoolObject *global_object = ::new PoolObject;\n",
+                     "    PoolObject *array = new PoolObject[2];\n",
+                     "    PoolRequest *pair = (PoolRequest *)pool_alloc_from(2 * sizeof(PoolRequest));\n",
+                     "    void *bytes = pool_heap->heap_alloc(0x40);\n", "    PoolArray *values = new PoolArray[3];\n",
+                     "    POOL_PAIR(first, second, PoolChild);\n"):
+            self.assertIn(text, unit)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertRegex(report, r"functions that allocate from a pool \[rewrite.layout\] pools names, or give their "
+                                 r"own size to one: 5\n  port\.toml: PoolHeap::heap_alloc: its size argument 1\n")
+        for name in ("PoolObject::operator new", "PoolPlain::operator new", "PoolArray::operator new\\[\\]",
+                     "pool_alloc_from"):
+            self.assertRegex(report, rf"  src/main/pool\.cpp:\d+: {name}: its size argument 1\n")
+        # Every allocation from a pool is counted: of a record each sizes alike, of one the host sizes otherwise, and
+        # of a size that is not one record's, listed with its text.
+        self.assertRegex(report, r"allocations from a pool of a size that is not one record's, an array's or one "
+                                 r"computed, which the pool counts as the host's bytes: 3\n"
+                                 r"  src/main/pool\.cpp:\d+: pool_alloc_from: 2 \* sizeof\(PoolRequest\)\n"
+                                 r"  src/main/pool\.cpp:\d+: PoolHeap::heap_alloc: 0x40\n"
+                                 r"  src/main/pool\.cpp:\d+: PoolArray::operator new\[\]: new PoolArray\[3\]\n")
+        self.assertIn("  pool allocations of a size not one record's: 3\n", report)
+        if struct.calcsize("P") == 8:
+            self.assertIn("  pool allocations of a record sized alike: 1\n", report)
+            self.assertIn("  pool allocations of a record the host sizes otherwise: 6\n", report)
+            self.assertIn("  pool sizes said: 3\n", report)
+            self.assertIn("allocations from a pool of a record the host sizes otherwise, before which the pass says "
+                          "the console's size: 3\n", report)
+            # A macro's, each of the two at one use of a macro among them.
+            left = re.search(r"such allocations the pass cannot say the size of: 3\n((?:  .*\n){3})", report)
+            self.assertIsNotNone(left, report)
+            self.assertEqual(sorted(re.sub(r":\d+:", ":", line) for line in left.group(1).splitlines()), [
+                "  src/main/pool.cpp: PoolChild: 0xc bytes on the console, 0x10 on the host: in a macro",
+                "  src/main/pool.cpp: PoolObject: 0x8 bytes on the console, 0x10 on the host: in a macro",
+                "  src/main/pool.cpp: PoolObject: 0x8 bytes on the console, 0x10 on the host: in a macro"])
+        # Built by the host's compiler and run, the pool counts the console's bytes of each said.
+        cc, cxx = host_compiler(False), host_compiler(True)
+        if not cxx or sys.platform == "win32":
+            return
+        entry = next(entry for entry in entries if entry["file"].endswith("/src/main/pool.cpp"))
+        source = entry["file"]
+        result = subprocess.run([cxx, "-Werror", *entry["arguments"][1:]], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, f"{source}:\n{result.stderr}")
+        main = os.path.join(ws.root, "main.cpp")
+        write(main, POOLS_MAIN)
+        program = os.path.join(ws.root, "pools_run")
+        result = subprocess.run([cxx, f"-I{os.path.join(ws.decomp, 'include')}", f"-I{stub}", "-o", program, main,
+                                 source + ".o"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "pools 1\n")
+
+    def test_none_named(self):
+        ws, out, commands, _, _ = self.prepared("\n[rewrite.layout]\n")
+        ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        unit = read(os.path.join(out, "tree", "src/main/pool.cpp")).decode()
+        self.assertNotIn("sl_mem_console_size_next", unit)
+        self.assertNotIn("sonar/mem.h", unit)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("functions that allocate from a pool [rewrite.layout] pools names, or give their own size to "
+                      "one: 0\n", report)
+        # Named, a change to pools alone parses nothing again.
+        write(ws.path("port.toml"), read(ws.path("port.toml")) + b'pools = ["PoolHeap::heap_alloc(n)"]\n')
+        result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        self.assertRegex(result.stdout, r"parsed 0 of \d+ units")
+        self.assertIn("sl_mem_console_size_next", read(os.path.join(out, "tree", "src/main/pool.cpp")).decode())
+
+    def test_bad_entry(self):
+        ws, out, commands, _, _ = self.prepared("\n[rewrite.layout]\n")
+        write(ws.path("port.toml"), read(ws.path("port.toml")) + b'pools = ["PoolHeap::heap_alloc(-)"]\n')
+        ws.fails(self, "rewrite.layout.pools entry 'PoolHeap::heap_alloc(-)' is not '<function>(<n or - for each "
+                       "argument>)' with one n", "rewrite", "--out", out, "--pass", "layout", commands)
+
+
 # A header with a count of the console's bytes over an object the host sizes otherwise, as a library's loads and
 # stores of bytes have: the pass lists it, where the header is the port's text, as one it cannot prove.
 FOLDERS_HEADER = """static inline unsigned long {name}(const void *p)

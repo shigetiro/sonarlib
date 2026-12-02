@@ -303,6 +303,28 @@ original sizes, reports its use with `sl_mem_heap_note_used`, and on failure wri
 `sl_mem_heap_describe_failure` gives, naming the heap, its size, its high-water mark and the request. No kit registers
 heaps. Arenas are listed for state dumps; [Testing a port](testing.md) covers dumps.
 
+A pool the game sizes in the console's bytes fills where the console's did when its allocator counts each record at
+its console size. The port's `layout` pass says that size before each allocation of a record the host sizes otherwise
+([Pools](porting.md#pools)), and the allocator reads it:
+
+```c
+/* the size said for this allocation, else size; the pool holds 2 host bytes for each it counts */
+size_t console = sl_mem_console_size(size, 2);
+/* ... find a node of `console` bytes in the pool's count, its slot 2 * console bytes, holding the host's `size` ... */
+sl_mem_console_size_done(); /* before the record's constructor allocates */
+```
+
+`sl_mem_console_size` gives the size said only for an allocation of the host's size it was said for, and leaves it
+said, so a pool that falls back to another reads it again; one said for another size is forgotten. The size said is
+per thread. Its second argument is the pool's scale, the host's bytes the pool holds for each byte it counts. A host of
+64 bits lays a record whose scalars are aligned to their size out in at most twice its console size: each scalar is at
+most twice the console's in size and alignment, so each field lands at most twice as far in, and the 8 bytes of a
+vtable pointer the host moves first are the 4 the console placed later, doubled. A scale of `sizeof(void *) / 4` holds
+every such record. A record the slot does not hold, as on a host of 32 bits that aligns doubles to 8 and moves a
+vtable pointer first, is counted at the fewest bytes whose slot holds it, never written past its slot nor refused; the
+library logs it as an error and counts it, and `sl_mem_console_size_overruns` gives the count, which a port's tests
+expect to be 0.
+
 ### Main memory and ARAM
 
 The dolphin_os kit makes the console's main memory one arena whose first byte stands for physical address 0, so the

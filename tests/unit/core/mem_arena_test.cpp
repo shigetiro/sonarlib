@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, and scale
-// factors.
+// Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, scale
+// factors and the console sizes a pool reads.
 #include <sonar/mem.h>
 #include <sonar/dev/mem.h>
 
@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <thread>
 
 namespace {
 
@@ -189,4 +190,48 @@ TEST_CASE("scale factors round up to 32 bytes and saturate") {
     if (sizeof(size_t) == 8)
         CHECK_EQ(static_cast<uint64_t>(sl_mem_scale_size(static_cast<size_t>((uint64_t{1} << 62) - 1), 3, 2)),
                  uint64_t{3} << 61);
+}
+
+TEST_CASE("a pool reads the console's size said for its allocation until the block is given") {
+    // None said: the host's size is the console's.
+    CHECK_EQ(sl_mem_console_size(24, 2), size_t{24});
+    // Said for a record of 0x118 bytes here and 0xd0 on the console: read again by a pool that falls back to another.
+    sl_mem_console_size_next(0x118, 0xd0);
+    CHECK_EQ(sl_mem_console_size(0x118, 2), size_t{0xd0});
+    CHECK_EQ(sl_mem_console_size(0x118, 2), size_t{0xd0});
+    sl_mem_console_size_done();
+    CHECK_EQ(sl_mem_console_size(0x118, 2), size_t{0x118});
+    // An allocation of another size reads its own and forgets the one said.
+    sl_mem_console_size_next(0x118, 0xd0);
+    CHECK_EQ(sl_mem_console_size(40, 2), size_t{40});
+    CHECK_EQ(sl_mem_console_size(0x118, 2), size_t{0x118});
+    // A later one replaces it, and each thread has its own.
+    sl_mem_console_size_next(0x118, 0xd0);
+    sl_mem_console_size_next(0x60, 0x30);
+    CHECK_EQ(sl_mem_console_size(0x60, 2), size_t{0x30});
+    size_t other = 0;
+    std::thread([&] { other = sl_mem_console_size(0x60, 2); }).join();
+    CHECK_EQ(other, size_t{0x60});
+    sl_mem_console_size_done();
+}
+
+TEST_CASE("a record its pool's slot does not hold is counted at the fewest bytes whose slot holds it") {
+    uint64_t before = sl_mem_console_size_overruns();
+    // Twice the console's size holds the host's: no overrun, up to the slot's last byte.
+    sl_mem_console_size_next(0x30, 0x18);
+    CHECK_EQ(sl_mem_console_size(0x30, 2), size_t{0x18});
+    CHECK_EQ(sl_mem_console_size_overruns(), before);
+    // 0x31 host bytes in a slot of 0x30: counted as 0x19, logged and counted once a read.
+    sl_mem_console_size_next(0x31, 0x18);
+    CHECK_EQ(sl_mem_console_size(0x31, 2), size_t{0x19});
+    CHECK_EQ(sl_mem_console_size_overruns(), before + 1);
+    // A scale of 0 is 1: the host's size whole.
+    sl_mem_console_size_next(0x30, 0x18);
+    CHECK_EQ(sl_mem_console_size(0x30, 0), size_t{0x30});
+    CHECK_EQ(sl_mem_console_size_overruns(), before + 2);
+    // A size said that the scale would carry past SIZE_MAX holds any host's.
+    sl_mem_console_size_next(SIZE_MAX, SIZE_MAX / 2 + 1);
+    CHECK_EQ(sl_mem_console_size(SIZE_MAX, 2), SIZE_MAX / 2 + 1);
+    CHECK_EQ(sl_mem_console_size_overruns(), before + 2);
+    sl_mem_console_size_done();
 }

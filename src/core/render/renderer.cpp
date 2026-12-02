@@ -764,7 +764,7 @@ void Renderer::shutdown() {
     free_capture(capture_);
     capture_ = nullptr;
     capture_frames_ = false;
-    classes_.shutdown(resources_, false); // its load stopped, before the meshes and textures it marked go
+    classes_.shutdown(resources_); // its load stopped, before the meshes and textures it marked go
     resources_.meshes.for_each([this](uint32_t id, Mesh&) { sink_->mesh_destroyed(id); });
     resources_.materials.for_each([this](uint32_t id, Material&) { sink_->material_destroyed(id); });
     resources_.textures.for_each([this](uint32_t id, Texture&) { sink_->texture_destroyed(id); });
@@ -788,25 +788,23 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     if (!valid_mesh(desc) || !valid_morph(desc))
         return {0};
     collect();
-    // For captures and the scene's classes, the vertices then the indices, zero where they are NULL, as the GPU sink
-    // has them.
+    // The vertices then the indices, zero where they are NULL, as the GPU sink has them, kept while the mesh lives:
+    // what a setting turned on later needs of it is made from them (Mesh::data).
     Vector<uint8_t> data;
-    if (capture_frames_ || classes_wanted()) {
-        const size_t vertex_bytes = size_t{desc.vertex_count} * desc.vertex_stride;
-        const uint32_t index_format = raw(desc.index_format);
-        const size_t index_bytes =
-            index_format == SL_INDEX_NONE ? 0 : size_t{desc.index_count} * (index_format == SL_INDEX_U32 ? 4u : 2u);
-        if (!data.resize(vertex_bytes + index_bytes))
-            return {0};
-        if (desc.vertices && vertex_bytes)
-            std::memcpy(data.data(), desc.vertices, vertex_bytes);
-        if (desc.indices && index_bytes)
-            std::memcpy(data.data() + vertex_bytes, desc.indices, index_bytes);
-    }
+    const size_t vertex_bytes = size_t{desc.vertex_count} * desc.vertex_stride;
+    const uint32_t index_format = raw(desc.index_format);
+    const size_t index_bytes =
+        index_format == SL_INDEX_NONE ? 0 : size_t{desc.index_count} * (index_format == SL_INDEX_U32 ? 4u : 2u);
+    if (!data.resize(vertex_bytes + index_bytes))
+        return {0};
+    if (desc.vertices && vertex_bytes)
+        std::memcpy(data.data(), desc.vertices, vertex_bytes);
+    if (desc.indices && index_bytes)
+        std::memcpy(data.data() + vertex_bytes, desc.indices, index_bytes);
     // And its terms.
     Vector<uint32_t> term_starts;
     Vector<sl_mesh_term> terms;
-    if ((capture_frames_ || classes_wanted()) && desc.term_starts) {
+    if (desc.term_starts) {
         if (!term_starts.resize(size_t{desc.vertex_count} + 1) || !terms.resize(desc.term_count))
             return {0};
         std::memcpy(term_starts.data(), desc.term_starts, sizeof(uint32_t) * (size_t{desc.vertex_count} + 1));
@@ -817,7 +815,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     const uint32_t targets = desc.morph_target_count;
     const float* morph_normals = targets ? desc.morph_normals : nullptr;
     Vector<float> morph;
-    if (targets && (capture_frames_ || classes_wanted())) {
+    if (targets) {
         const size_t deltas = size_t{targets} * (desc.term_starts ? desc.term_count : desc.vertex_count) * 3;
         if (!morph.resize(morph_normals ? 2 * deltas : deltas))
             return {0};
@@ -949,14 +947,11 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
     // Its means, from which a draw that gives light without a rule's color finds the color it shows (lights.hpp).
-    t.mean_alpha = 0;
-    t.glow_color = 0;
-    t.mean_color = classes_wanted(classes_want_lights | classes_want_shadows)
-                       ? texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color)
-                       : 0;
-    // Its paint's busyness, from which a flat, level floor is found polished (reflections.hpp), while reflections are
-    // drawn. A texture made before they were turned on stays unmeasured.
-    t.paint_detail = classes_wanted(classes_want_reflections) ? paint_detail(t, desc.data) : detail_unmeasured;
+    // And its paint's busyness, from which a flat, level floor is found polished (reflections.hpp). Both are made of
+    // every texture, each from a bounded sample of its texels, as its data is at hand only now: added lights, shadows
+    // and reflections turned on later find them on the textures made before.
+    t.mean_color = texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color);
+    t.paint_detail = paint_detail(t, desc.data);
     // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
     t.pack = 0;
     if (const uint32_t generation = texture_pack_generation();
@@ -1999,7 +1994,7 @@ sl_result Renderer::submit(Frame* frame) {
     packs_.follow_packs();
     // The scene's classes, while wanted: after the capture and the hash, which keep a hidden class's draws, and before
     // a worker derives the rest, which then passes them by as every sink does.
-    classes_.submit(*frame, resources_, capture_frames_);
+    classes_.submit(*frame, resources_);
     if (!frame->classes.empty())
         sink_->classified(*frame);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the

@@ -135,8 +135,8 @@ typedef struct sl_render_stats {
     uint64_t occlusion_presents; /**< main passes drawn with ambient occlusion */
     uint64_t effects_unplaced;   /**< main passes with either on and no scene view before the effect point */
     /** The scene's classes (the overlay's Classes page, goldens): the frames classed;
-        the draws of views of the world classed without their mesh's shape, one made before classes were wanted,
-        summed over them; the textures given names (sl_texture_set_names); and, of the rule files loaded last, the
+        the draws of views of the world classed without their mesh's shape, one of a mesh with no data, summed
+        over them; the textures given names (sl_texture_set_names); and, of the rule files loaded last, the
         rules and the bad lines skipped. */
     uint64_t classes_frames;
     uint64_t classes_unshaped;       /**< draws classed without their mesh's shape, summed over the frames */

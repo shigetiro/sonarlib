@@ -171,9 +171,9 @@ class Classes {
     Classes& operator=(const Classes&) = delete;
 
     // At each submit, after the sink's checks and the capture: while wanted, classes the frame's draws, refuses
-    // the hidden classes' and fills the snapshot; once they stop being wanted, frees everything, the meshes' data
-    // too unless keep_mesh_data (a capture's).
-    void submit(Frame& f, Resources& r, bool keep_mesh_data);
+    // the hidden classes' and fills the snapshot; once they stop being wanted, frees everything but the meshes' data,
+    // which they keep while they live (Mesh::data).
+    void submit(Frame& f, Resources& r);
     // sl_texture_set_names: ignored while not wanted.
     void set_names(Texture& t, const char* const* names, uint32_t count);
     // A texture's first name, as set_names gave it; empty for none.
@@ -181,7 +181,7 @@ class Classes {
     // sl_render_stats' classes fields. Any thread.
     void stats(sl_render_stats& out) const;
     // At sl_render_shutdown: as stopping being wanted.
-    void shutdown(Resources& r, bool keep_mesh_data);
+    void shutdown(Resources& r);
 
     // The root rule files are read from; tests set another before the first want.
     void set_root(const char* root);
@@ -190,7 +190,7 @@ class Classes {
     struct State;
 
     void start(Frame& f);
-    void stop(Resources& r, bool keep_mesh_data);
+    void stop(Resources& r);
     void begin_load(bool now);
     static void load_job(void* self);
     void take_loaded();

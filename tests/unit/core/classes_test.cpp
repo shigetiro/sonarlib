@@ -604,8 +604,9 @@ TEST_CASE("classes come from each source in order") {
         {d_rigid, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
         {d_two, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static},
         {d_sky, SL_DRAW_CLASS_SKY, R::follows_camera, 0},
-        // Of the world, what its material lights casts; a prelit part receives only.
-        {d_world, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
+        // Of the world, what its material lights casts; a prelit part receives only. One painted plain is polished,
+        // its texture measured as it is made, whatever is wanted.
+        {d_world, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_reflective | f_static},
         {d_loose, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static},
         {d_lit, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
         {d_lit_alpha, SL_DRAW_CLASS_WORLD, R::world, f_lit | f_casts | f_receives | f_static},
@@ -838,7 +839,7 @@ TEST_CASE("classes come from each source in order") {
     std::snprintf(line, sizeof line, "\n%u\t%u\twater\trule\treceives_shadows|reflective\ttex_water\n",
                   static_cast<unsigned>(d_ruled), main_view);
     CHECK(tsv.view().find(line) != std::string_view::npos);
-    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|receives_shadows\t-\n",
+    std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|receives_shadows|reflective\t-\n",
                   static_cast<unsigned>(d_world), main_view);
     CHECK(tsv.view().find(line) != std::string_view::npos);
     std::snprintf(line, sizeof line, "\n%u\t%u\tworld\tworld\tstatic|lit|casts_shadows|receives_shadows\t-\n",
@@ -1019,9 +1020,9 @@ TEST_CASE("a still draw far from a walking camera is never sky") {
 
 // ---- Shapes ---------------------------------------------------------------------------------------------------
 
-TEST_CASE("a mesh made before classes were wanted is classed without its shape") {
+TEST_CASE("a mesh made before classes were wanted is classed by its shape, as one made after") {
     Scene scene("classes_unshaped");
-    const sl_mesh early = make_mesh(square_desc(flat_square_vertices)); // its data not kept
+    const sl_mesh early = make_mesh(square_desc(flat_square_vertices)); // its data kept all the same
     classes_want(classes_want_goldens, true);
     const sl_mesh late = make_mesh(square_desc(flat_square_vertices));
     const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
@@ -1044,17 +1045,17 @@ TEST_CASE("a mesh made before classes were wanted is classed without its shape")
         const sl_xform xf[1] = {r.place(xid(60), 0.0f)};
         r.draw_at(5, w, draw_of(own, decal, xf, 1));
         r.submit();
-        CHECK_CLASS_AT(frame, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(frame, r.f, 0, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
         CHECK_CLASS_AT(frame, r.f, 1, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
-        CHECK_CLASS_AT(frame, r.f, 2, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_static);
+        CHECK_CLASS_AT(frame, r.f, 2, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_reflective | f_static);
         CHECK_CLASS_AT(frame, r.f, 3, SL_DRAW_CLASS_WATER, R::kit, f_receives | f_reflective | f_static);
         CHECK_CLASS_AT(frame, r.f, 4, SL_DRAW_CLASS_HUD, R::view_2d, f_static);
         CHECK_CLASS_AT(frame, r.f, 5, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
-        CHECK_EQ(stats().classes_unshaped, uint64_t{2} * (frame + 1));
+        CHECK_EQ(stats().classes_unshaped, uint64_t{0});
     }
     const Snapshot snap = read_snapshot();
     REQUIRE(snap.valid);
-    CHECK_EQ(snap.unshaped, 2u);
+    CHECK_EQ(snap.unshaped, 0u);
 }
 
 // ---- Rule files -----------------------------------------------------------------------------------------------
@@ -1273,8 +1274,8 @@ TEST_CASE("nothing is done while classes are not wanted") {
     CHECK_EQ(s.classes_frames, uint64_t{0});
     CHECK_EQ(s.classes_unshaped, uint64_t{0});
 
-    // The page wants them: classed from the next submit, the frame's hash as it was. The meshes made before have
-    // no shape.
+    // The page wants them: classed from the next submit, the frame's hash as it was, the meshes made before by
+    // their shapes.
     classes_want(classes_want_page, true);
     {
         Recorder r;
@@ -1282,7 +1283,7 @@ TEST_CASE("nothing is done while classes are not wanted") {
         r.submit();
         CHECK_EQ(sl_render_frame_hash(), hash);
         CHECK(r.f->classes.size() >= r.f->draw_count);
-        CHECK_CLASS(r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS(r.f, 0, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
         CHECK_CLASS(r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
     }
     CHECK(classes_names_generation() != 0);
@@ -1290,7 +1291,7 @@ TEST_CASE("nothing is done while classes are not wanted") {
         const Snapshot snap = read_snapshot();
         REQUIRE(snap.valid);
         CHECK_EQ(snap.rows.size(), size_t{2});
-        CHECK_EQ(snap.unshaped, 2u);
+        CHECK_EQ(snap.unshaped, 0u);
         sonar::String tsv;
         REQUIRE_EQ(classes_tsv(tsv), SL_OK);
         CHECK(tsv.view().substr(0, tsv_header.size()) == tsv_header);
@@ -1298,10 +1299,10 @@ TEST_CASE("nothing is done while classes are not wanted") {
     set_names(texture, names);
     s = stats();
     CHECK_EQ(s.classes_frames, uint64_t{1});
-    CHECK_EQ(s.classes_unshaped, uint64_t{2});
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
     CHECK_EQ(s.classes_textures_named, uint64_t{1});
 
-    // Made while wanted, a mesh keeps its data for its shape; a transform's moves are followed.
+    // Made while wanted, a mesh is classed by its shape as well; a transform's moves are followed.
     const sl_mesh late = make_mesh(square_desc(flat_square_vertices));
     const sl_mesh late_cube = make_mesh(cube_desc());
     const auto more = [&](Recorder& r, sl_view w, float x) {
@@ -1329,7 +1330,7 @@ TEST_CASE("nothing is done while classes are not wanted") {
     }
     s = stats();
     CHECK_EQ(s.classes_frames, uint64_t{3});
-    CHECK_EQ(s.classes_unshaped, uint64_t{6});
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
 
     // No longer wanted: at the next submit everything is freed, and the frame is as it was.
     classes_want(classes_want_page, false);
@@ -1344,11 +1345,12 @@ TEST_CASE("nothing is done while classes are not wanted") {
     set_names(texture, names);
     s = stats();
     CHECK_EQ(s.classes_frames, uint64_t{3});
-    CHECK_EQ(s.classes_unshaped, uint64_t{6});
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
     CHECK_EQ(s.classes_textures_named, uint64_t{1});
     CHECK_EQ(s.classes_rules, 0u);
 
-    // Wanted again: the meshes' data went, so their shapes are not known, and the moves start again.
+    // Wanted again: the meshes' shapes known as before, as a mesh keeps its data while it lives, and the moves start
+    // again.
     classes_want(classes_want_page, true);
     {
         Recorder r;
@@ -1356,12 +1358,12 @@ TEST_CASE("nothing is done while classes are not wanted") {
         base(r, w);
         more(r, w, 6.0f);
         r.submit();
-        CHECK_CLASS(r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS(r.f, 2, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
         CHECK_CLASS(r.f, 3, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
     }
     s = stats();
     CHECK_EQ(s.classes_frames, uint64_t{4});
-    CHECK_EQ(s.classes_unshaped, uint64_t{10}); // all four draws
+    CHECK_EQ(s.classes_unshaped, uint64_t{0});
 }
 
 // ---- Lights given ---------------------------------------------------------------------------------------------
@@ -1957,8 +1959,8 @@ TEST_CASE("the color a draw shows") {
     CHECK_EQ(shown_light(blade, d, &glow, 1, ras), light_color_set | 0x80FFFFu);
 }
 TEST_CASE("nothing is done while lighting is off") {
-    // While the sink adds no lights, no texture's mean is taken and no frame keeps lights; while it does, the frame's
-    // hash is as it was.
+    // While the sink adds no lights, no frame keeps lights; while it does, the frame's hash is as it was. A texture's
+    // means are taken as it is made, whatever is wanted, so one made before lights were wanted gives one too.
     Scene scene("classes_lights_off");
     const sl_mesh unshaped_cube = make_mesh(cube_desc());
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
@@ -1999,17 +2001,18 @@ TEST_CASE("nothing is done while lighting is off") {
     CHECK_EQ(s.lights_added, before.lights_added);
     CHECK_EQ(s.lights_unshaped, before.lights_unshaped);
 
-    // Lights wanted: the textures made before have no mean, so their draws give none; one made now gives one.
+    // Lights wanted: the textures made before have their means as the one made now has, so each draw gives one.
     classes_want(classes_want_lights, true);
     const sl_texture t_on = make_texture();
     const sl_texture textures[3] = {t_off, t_page, t_on};
     f = frame(cube, textures, 3);
     const uint64_t lit_hash = sl_render_frame_hash();
-    REQUIRE_EQ(f->given_lights.size(), size_t{1});
-    CHECK_EQ(f->given_lights[0].draw, 2u);
+    REQUIRE_EQ(f->given_lights.size(), size_t{3});
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(f->given_lights[i].draw, i);
     s = stats();
-    CHECK_EQ(s.lights_added - before.lights_added, uint64_t{1});
-    CHECK_EQ(s.lights_unshaped - before.lights_unshaped, uint64_t{2});
+    CHECK_EQ(s.lights_added - before.lights_added, uint64_t{3});
+    CHECK_EQ(s.lights_unshaped - before.lights_unshaped, uint64_t{0});
 
     // No longer wanted: at the next submit the lights are freed, the frame's hash as it was with them.
     classes_want(classes_want_lights, false);
@@ -2019,14 +2022,14 @@ TEST_CASE("nothing is done while lighting is off") {
     classes_want(classes_want_page, false);
     f = frame(cube, textures, 3);
     CHECK_EQ(sl_render_frame_hash(), lit_hash);
-    CHECK_EQ(stats().lights_added - before.lights_added, uint64_t{1});
+    CHECK_EQ(stats().lights_added - before.lights_added, uint64_t{3});
 }
 
 TEST_CASE("the blob shadows hidden") {
     // While the GPU sink draws shadows, the classes are wanted and a blob shadow's draw is hidden, but for one whose
-    // shown color is bright, a luminance above one half: a glow the model takes for a shadow. One whose texture has no
-    // means, made before, is hidden. The user's mask is not changed, and the frame's hash is the same; with shadows
-    // off, nothing is hidden.
+    // shown color is bright, a luminance above one half: a glow the model takes for a shadow. A texture made before
+    // shadows were turned on has its means as one made after: a white one is kept. The user's mask is not changed, and
+    // the frame's hash is the same; with shadows off, nothing is hidden.
     using sonar::render::shown_luminance;
     CHECK_EQ(shown_luminance(0), 0.0f);
     CHECK_EQ(shown_luminance(sonar::render::light_color_set | 0xFFFFFFu), 1.0f);
@@ -2036,7 +2039,7 @@ TEST_CASE("the blob shadows hidden") {
     const sl_mesh box = make_mesh(cube_desc());
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
     const sl_material decal = make_material(SL_BLEND_ALPHA, no_depth_write, -0.01f);
-    const sl_texture t_before = make_texture(); // white, but made before shadows: no means
+    const sl_texture t_before = make_texture(); // white, made before shadows: measured all the same
     CHECK(!classes_wanted());
     classes_want(classes_want_shadows, true);
     CHECK(classes_wanted());
@@ -2070,21 +2073,21 @@ TEST_CASE("the blob shadows hidden") {
         CHECK_CLASS(f, 3, SL_DRAW_CLASS_BLOB_SHADOW, R::decal, f_static);
     };
 
-    // Shadows on: the dark one, the one without means and the kit's are hidden, the glow kept.
+    // Shadows on: the dark one and the kit's are hidden, the glow and the white one made before kept.
     const sl_render_stats before = stats();
     const sl_frame* f = record();
-    CHECK_OK(f, 1, 0, 1, 0, 0);
+    CHECK_OK(f, 1, 0, 1, 1, 0);
     classed(f);
     CHECK_EQ(f->classes[4].cls, uint8_t{SL_DRAW_CLASS_BLOB_SHADOW});
     CHECK_EQ(classes_hidden(), 0u);
-    CHECK_EQ(stats().blob_shadows_hidden - before.blob_shadows_hidden, uint64_t{3});
+    CHECK_EQ(stats().blob_shadows_hidden - before.blob_shadows_hidden, uint64_t{2});
     const uint64_t hash = sl_render_frame_hash();
     CHECK(hash != 0);
 
     // With the user's mask hiding the HUD, the same; the mask as it was.
     sl_render_set_hidden_classes(1u << SL_DRAW_CLASS_HUD);
     f = record();
-    CHECK_OK(f, 1, 0, 1, 0, 0);
+    CHECK_OK(f, 1, 0, 1, 1, 0);
     CHECK_EQ(classes_hidden(), 1u << SL_DRAW_CLASS_HUD);
     sl_render_set_hidden_classes(0);
 
@@ -2276,9 +2279,9 @@ TEST_CASE("hidden classes") {
 
 TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     // While reflections are drawn, an opaque part of the world reflects where its maker gave it a shine, an
-    // environment map, or its paint is smooth, a floor or a wall alike; busy paint and a texture made before
-    // reflections were wanted do not. Only the floors have a plane to mirror, each emitted with a polished surface's
-    // f0; the walls read the screen, a step rougher.
+    // environment map, or its paint is smooth, a floor or a wall alike, a texture made before reflections were wanted
+    // as one made after; busy paint does not. Only the floors have a plane to mirror, each emitted with a polished
+    // surface's f0; the walls read the screen, a step rougher.
     Scene scene("classes_polished");
     const sl_texture t_early = make_paint(8, false);
     classes_want(classes_want_goldens | classes_want_reflections, true);
@@ -2314,11 +2317,12 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_CLASS(r.f, d_busy, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
     CHECK_CLASS(r.f, d_shiny, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
     CHECK_CLASS(r.f, d_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
-    CHECK_CLASS(r.f, d_early, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_CLASS(r.f, d_early, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
     CHECK_CLASS(r.f, d_busy_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
     CHECK_CLASS(r.f, d_shiny_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
     CHECK_EQ(r.f->classes[d_smooth].plane, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny].plane, uint8_t{1});
+    CHECK_EQ(r.f->classes[d_early].plane, uint8_t{1});
     CHECK_EQ(r.f->classes[d_wall].plane, uint8_t{0});
     CHECK_EQ(r.f->classes[d_shiny_wall].plane, uint8_t{0});
     // A wall is a step rougher than a floor of its paint, to the roughest.
@@ -2328,11 +2332,12 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_EQ(r.f->classes[d_wall].rough, rougher(r.f->classes[d_smooth].rough));
     CHECK_EQ(r.f->classes[d_shiny].rough, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{2});
-    REQUIRE_EQ(r.f->reflectors.size(), size_t{2});
+    REQUIRE_EQ(r.f->reflectors.size(), size_t{3});
     CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_smooth});
     CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shiny});
-    CHECK_EQ(r.f->reflectors[0].f0, sonar::render::polished_f0);
-    CHECK_EQ(r.f->reflectors[1].f0, sonar::render::polished_f0);
+    CHECK_EQ(r.f->reflectors[2].draw, uint32_t{d_early});
+    for (const auto& reflector : r.f->reflectors)
+        CHECK_EQ(reflector.f0, sonar::render::polished_f0);
 }
 
 TEST_CASE("a floor's plane is at its floor, not midway up its rim") {

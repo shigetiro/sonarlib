@@ -622,7 +622,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result =
             register_bool(video_key::made_normals, "Made normals",
                           "Gives shapes the game made without a surface direction one made from their triangles, "
-                          "for per-pixel lighting to light them by; applies to shapes made after it is turned on",
+                          "for per-pixel lighting to light them by",
                           false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
@@ -630,9 +630,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     if (!sl_settings_find(video_key::added_lights).id) {
         const sl_result result =
             register_bool(video_key::added_lights, "Added lights",
-                          "Glowing things light what is around them: a lamp, a window by night, a fire; applies to "
-                          "textures and shapes made after it is turned on",
-                          false, {.cost = cost_moderate});
+                          "Glowing things light what is around them: a lamp, a window by night, a fire", false,
+                          {.cost = cost_moderate});
         if (result != SL_OK)
             return result;
     }
@@ -641,7 +640,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             video_key::shadows, "Shadows", shadows_names, shadows_count, 0,
             "Things cast shadows from the sun or the brightest far light, on themselves and what is under them, in "
             "place of the game's round ones; higher is sharper and reaches farther, for more GPU. Rays trace each "
-            "shadow toward the light instead of drawing maps, on GPUs with ray queries, from the next start",
+            "shadow toward the light instead of drawing maps, on GPUs with ray queries",
             {.cost = cost_heavy, .costs = shadows_costs});
         if (result != SL_OK)
             return result;
@@ -1552,11 +1551,15 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     apply_video_interpolation();
     apply_video_resolution();
     apply_video_picture();
-    // A preset on the command line, taken before it was registered, overrides its settings for the session.
-    if (const sl_setting preset = sl_settings_find(video_key::preset); preset.id && sl_settings_is_overridden(preset))
+    // A preset on the command line, taken before it was registered, overrides its settings for the session. They are
+    // the start's, as each named on the command line itself is: applied now, before the game makes what they change,
+    // not at the first frame's start, after it made it.
+    if (const sl_setting preset = sl_settings_find(video_key::preset); preset.id && sl_settings_is_overridden(preset)) {
         choose_preset();
-    else
+        settings_apply(SL_SETTING_APPLY_FRAME);
+    } else {
         follow_preset();
+    }
     // The display, from the bind: a frame recorded before the window's first frame_begin asks for it too.
     if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height)
         set_display(now.pixel_width, now.pixel_height, widescreen_);

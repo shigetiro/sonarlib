@@ -128,20 +128,20 @@ struct Mesh {
     // vertex's, or each vertex's without indices; for a model's sections' ranges (Model::highest_joints). Empty
     // otherwise.
     Vector<uint8_t> element_joints;
-    // With SL_RENDER_CAPTURE_FRAMES or while the scene's classes are wanted, its vertices, then its indices, as
-    // sl_mesh_create read them, zero where they were NULL; empty otherwise. For captures and classes alone: sinks
-    // have the data at mesh_created.
+    // Its vertices, then its indices, as sl_mesh_create read them, zero where they were NULL: kept while it lives, so
+    // that what a setting turned on later needs of it is made from them (the scene's classes, the scene of rays) as
+    // for a mesh made after, and for captures. Sinks have the data at mesh_created too.
     Vector<uint8_t> data;
-    // With data kept and terms, the terms' starts, vertex_count + 1 of them, and the terms, as sl_mesh_create read
-    // them; empty otherwise.
+    // With terms, the terms' starts, vertex_count + 1 of them, and the terms, as sl_mesh_create read them; empty
+    // otherwise.
     Vector<uint32_t> term_starts;
     Vector<sl_mesh_term> term_list;
     // Its morph targets (sl_mesh_desc.morph_target_count), their flags, and whether they have normal deltas.
     uint32_t morph_target_count = 0;
     uint32_t morph_flags = 0;
     bool morph_normals = false;
-    // As data is kept, its targets' deltas: morph_target_count * vertex_count position deltas of 3 floats, or
-    // morph_target_count * term_count with terms, then as many normal deltas where it has them; empty otherwise.
+    // As data, its targets' deltas: morph_target_count * vertex_count position deltas of 3 floats, or
+    // morph_target_count * term_count with terms, then as many normal deltas where it has them; empty without targets.
     Vector<float> morph;
     // While classes are wanted, the shapes of the ranges drawn, by first then count, the pieces of the ranges that
     // give light, and the pieces of the reflective ranges' flat parts.
@@ -220,14 +220,13 @@ struct Texture {
     uint32_t class_name = 0;
     uint32_t rule = 0;
     uint32_t names_generation = 0;
-    // Made while the scene's classes are wanted, from the texels it was given: its mean color, weighted by alpha, as
-    // light_color_set | 0xRRGGBB, its mean alpha and its glow, the color its bright texels add (lights.hpp,
-    // texture_mean); 0 for none.
+    // Made as it is made, from the texels it was given: its mean color, weighted by alpha, as light_color_set |
+    // 0xRRGGBB, its mean alpha and its glow, the color its bright texels add (lights.hpp, texture_mean); 0 for none.
     uint32_t mean_color = 0;
     uint8_t mean_alpha = 0;
     uint32_t glow_color = 0;
-    // Made while the scene's classes are wanted, as its means: its paint's busyness (reflections.hpp, paint_detail);
-    // detail_unmeasured otherwise.
+    // Made as its means are: its paint's busyness (reflections.hpp, paint_detail); detail_unmeasured for a format or
+    // texture it does not measure.
     uint8_t paint_detail = 255;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.

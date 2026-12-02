@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <numeric>
 #include <shared_mutex>
@@ -1896,7 +1897,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return SL_OK;
     }
     sl_result trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits) override {
-        return rays_ && rays_asked_ ? rays_->trace(rays, count, mask, hits) : SL_ERROR_UNSUPPORTED;
+        return rays_asked_ && rays_ ? rays_->trace(rays, count, mask, hits) : SL_ERROR_UNSUPPORTED;
     }
     sl_result set_shader_wait(bool on) override {
         shader_wait_.store(on, std::memory_order_relaxed);
@@ -2409,7 +2410,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Main thread: whether specialized pipelines draw their materials in floats, from the next present, as
     // use_specialized() changes its choice.
     void use_floats(bool on);
-    // As use_floats, for lighting_; and whether meshes made from now are given normals (make_normals_).
+    // As use_floats, for lighting_.
     void use_lighting(uint32_t flags);
     // As use_floats, for smooth_text_.
     void use_smooth_text(bool on);
@@ -2620,6 +2621,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                     uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights);
     // Stages size bytes of data for the copy to the start of buffer, dropped with the mesh id's. Game thread.
     bool stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, uint32_t size);
+    // A new scene of rays, logged and null when it cannot be made. Init or game thread.
+    RayScene* make_rays();
+    // Feeds a retained mesh made to the scene of rays the game thread feeds, if any. Game thread.
+    void feed_ray_mesh(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
+                       const uint32_t* term_starts, const sl_mesh_term* terms);
+    // At a frame: destroys a scene of rays the main thread gave up, and makes one from every live mesh when they are
+    // wanted and the game thread feeds none, for the main thread to take. Game thread.
+    void feed_rays(const Resources& resources);
+    // At a present: takes the scene of rays the game thread made, and gives it up once no longer wanted and no build
+    // of it is recorded unsubmitted. Main thread, holding draw_mutex_.
+    void take_rays();
+    // A scene of rays readied for receivers to trace: its top level of no instances built in a command buffer of its
+    // own, so that the receivers of the present that first builds it trace that build, as at every present after.
+    // Init or main thread.
+    void ready_rays(RayScene& scene);
     // How a drawn draw's material covers what is behind it, for its ray mask: blended, cut out by an alpha test or
     // cutoff, or opaque.
     RayCover ray_cover(const sl_draw_desc& d) const {
@@ -2647,6 +2663,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool grow_staged(uint64_t bytes);
     // Drops the staged copies of the texture or mesh id, which is being destroyed. Game thread.
     void drop_staged(uint32_t id, bool texture);
+    // Drops the staged copies into the ray-input buffers of rays, which is being destroyed. Game thread.
+    void drop_staged(const RayScene& rays);
     // Records the staged copies in a copy pass at cmd's start, through the kept transfer buffer or, past its most, one
     // of their own. False when they cannot be, the pass possibly part recorded: the copies stay staged. Main thread.
     bool record_staged(gpu::CommandBuffer* cmd);
@@ -2973,9 +2991,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (texture && !retired_.push_back(texture))
             device_->release(texture); // a texture destroyed before the present that releases it
     }
-    // Game thread, at a submit: the textures queued for levels, at most levels_frame_bytes of them past the first,
-    // each given a stand-in its next upload's command buffer makes the levels of (record_staged), and the queue
-    // filled again after levels turn on, the packs change, or their replacements stop being drawn.
+    // Game thread, at a submit: the textures queued for levels, each given a stand-in its next upload's command
+    // buffer makes the levels of (record_staged). The queue is filled again, and made whole at once, after levels
+    // turn on, the packs change, or their replacements stop being drawn; else at most levels_frame_bytes of it past
+    // the first texture go a submit.
     void stage_levels(const Resources& resources);
     void queue_levels(TextureMirror& t, uint64_t serial) {
         t.levels_serial = levels_queue_.push_back(t.id) ? serial : 0;
@@ -3077,14 +3096,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool pending = false;
     };
     Held held_;
-    // The scene's ray structures (SL_RENDER_RAY_SCENE on a device with ray queries), null without them: the draws a
-    // present placed, built in the command buffer that draws it. Main thread, but for the meshes' hooks.
+    // The scene's ray structures, on a device with ray queries, while they are wanted: asked for (SL_RENDER_RAY_SCENE)
+    // or shadows are rays. The draws a present placed, built in the command buffer that draws it. Made at init where
+    // wanted then, else by the game thread at the first frame after they are (feed_rays) from every live mesh's kept
+    // data (Mesh::data), as a mesh made after feeds it; dropped at the first present after they are not (take_rays).
+    // rays_ is the main thread's; the meshes' hooks feed rays_fed_, the same scene once the main thread took it.
     RayScene* rays_ = nullptr;
+    RayScene* rays_fed_ = nullptr;                 // game thread
+    std::atomic<RayScene*> rays_made_{nullptr};    // made by the game thread, for the main thread to take
+    std::atomic<RayScene*> rays_dropped_{nullptr}; // given up by the main thread, for the game thread to destroy
+    std::atomic<bool> rays_wanted_{false};         // the main thread's, for the game thread
+    bool rays_capable_ = false;                    // the device has ray queries
+    bool rays_refused_ = false;                    // use_shadows logged that rays draw as medium
+    uint32_t rays_meshes_ = 0;                     // the meshes a scene holds: init's max_meshes
     bool rays_asked_ = false;  // SL_RENDER_RAY_SCENE: built every present, not only while shadows are rays
     bool rays_placed_ = false; // present placed the next build's draws
     // Whether this present builds the scene of rays: it was asked for, or shadows trace it.
     bool rays_built() const { return rays_ && (rays_asked_ || shadow_level_ == shadow_rays); }
-    // Whether receivers trace the key's shadows by rays: shadows are rays, and the first build was submitted.
+    // Whether receivers trace the key's shadows by rays: shadows are rays, and the scene was readied (ready_rays) or
+    // its first build submitted. A preparation's too: the main thread sets rays_ holding change_lock_ alone.
     bool rays_traced() const { return shadow_level_ == shadow_rays && rays_ && rays_->shader_ready(); }
     bool rays_building_ = false; // a build is recorded in a command buffer not yet submitted or cancelled
     // The build recorded, its command buffer submitted (ok) or not.
@@ -3213,7 +3243,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool levels_warned_ = false;
     uint64_t levels_formats_ = 0;                            // bit f: gpu::Format f takes made levels; fixed after init
     std::atomic<uint64_t> mipmapped_{0};                     // sl_render_stats::mipmapped
-    static constexpr uint64_t levels_frame_bytes = 8u << 20; // the most levels made a frame past the first texture's
+    static constexpr uint64_t levels_frame_bytes = 8u << 20; // a submit's levels past the first, but after a change
     // A block-compressed texture takes made levels, held in RGBA8; fixed after init.
     bool levels_decode_ = false;
     // Serializes what records the main target or the shared draw state: present() and read_pixels(),
@@ -3555,12 +3585,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool exact_asked_ = true;
     bool exact_held_ = false;
     // The lighting draws take, sl_render_set_lighting's flags, kept the same way, from sl_render_set_lighting and the
-    // goldens library's hold of lighting off. Whether a mesh made now is given normals, which the game thread reads at
-    // its make: lighting_'s SL_LIGHTING_MADE_NORMALS where specialized shaders can draw them.
+    // goldens library's hold of lighting off.
     uint32_t lighting_ = 0;
     uint32_t lighting_asked_ = 0;
     bool lighting_held_off_ = false;
-    std::atomic<bool> make_normals_{false};
     // Whether text draws are smoothed where specialized shaders draw them (own_smooth_text), kept as specialized_ is,
     // from sl_render_set_smooth_text and the window.
     bool smooth_text_ = false;
@@ -3830,7 +3858,12 @@ GpuSink::~GpuSink() {
         device_->release(s);
     release(targets());
     device_->release(image_depth_);
-    mem_delete(rays_);
+    // The scene of rays, where the threads have not yet handed it over.
+    RayScene* const scenes[] = {rays_, rays_fed_, rays_made_.load(std::memory_order_acquire),
+                                rays_dropped_.load(std::memory_order_acquire)};
+    for (size_t i = 0; i < std::size(scenes); ++i)
+        if (std::find(scenes, scenes + i, scenes[i]) == scenes + i)
+            mem_delete(scenes[i]);
     device_->destroy();
 }
 
@@ -3885,10 +3918,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
     device_desc.shader_formats = library_formats();
-    // The scene of rays where asked for, or where the player chose rays for shadows (window_shadows_rays_chosen).
+    // Ray queries wherever the build and the GPU have them, so that the scene of rays can be made whenever it is
+    // wanted: asked for, or shadows are rays, at the start (window_shadows_rays_chosen) or later.
     rays_asked_ = (desc.flags & SL_RENDER_RAY_SCENE) != 0;
     const bool rays_wanted = rays_asked_ || window_shadows_rays_chosen();
-    device_desc.rays = rays_wanted;
+    device_desc.rays = true;
     if (device_desc.shader_formats == 0) {
         SL_ERROR("render", "the GPU sink's shaders were built in no format a GPU backend takes");
         return SL_ERROR_UNSUPPORTED;
@@ -3939,13 +3973,16 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     }
     cover_format_ = device_->supports_format(cover_format, gpu::TextureType::tex2d,
                                              gpu::texture_color_target | gpu::texture_sampler);
-    if (rays_wanted && !device_->caps().ray_queries) {
+    rays_capable_ = device_->caps().ray_queries;
+    rays_meshes_ = max_meshes;
+    if (rays_wanted && !rays_capable_) {
         SL_WARN("render", "the GPU has no ray queries: the GPU sink runs without the scene's ray structures");
     } else if (rays_wanted) {
-        rays_ = mem_new<RayScene>(*device_, max_meshes, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"),
-                                  sl_shader_blob_library_find(&ray_shaders, "rays_skin.comp"));
-        if (!rays_ || !rays_->ok())
+        rays_ = rays_fed_ = make_rays();
+        if (!rays_)
             return SL_ERROR_OUT_OF_MEMORY;
+        ready_rays(*rays_);
+        rays_wanted_.store(true, std::memory_order_relaxed);
         classes_want(classes_want_rays, true);
     }
     asked_samples_ = std::max(desc.samples, 1u);
@@ -4069,11 +4106,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
                            const uint32_t* term_starts, const sl_mesh_term* terms, const float* morph_positions,
                            const float* morph_normals) {
-    if (rays_)
-        rays_->mesh_created(id, mesh, vertices, indices, term_starts, terms,
-                            [this](uint32_t mesh_id, gpu::Buffer* buffer, const void* data, uint32_t size) {
-                                return stage_buffer(mesh_id, buffer, data, size);
-                            });
+    feed_ray_mesh(id, mesh, vertices, indices, term_starts, terms);
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
@@ -4121,11 +4154,13 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
         made.indices = made.index_block->buffer;
         made.first_index = index_offset / index_size;
     }
-    // While normals are made, a triangle mesh's, in its vertex buffer's companion, made with the first of them: as
-    // many as the buffer has room for vertices of its stride, so each is at its vertex's place.
+    // Where specialized shaders draw, the only ones that read them, a triangle mesh's normals when it has none of its
+    // own, made whether made normals are on or not, so that turning them on lights every mesh already made as one made
+    // after (reads_made_normals reads them only while on): in its vertex buffer's companion, made with the first of
+    // them, as many as the buffer has room for vertices of its stride, so each is at its vertex's place.
     Vector<float> normals;
-    if (made.vertex_block && make_normals_.load(std::memory_order_relaxed) &&
-        mesh.primitive == SL_PRIMITIVE_TRIANGLES && !mesh.terms && make_normals(mesh, vertices, indices, normals)) {
+    if (made.vertex_block && special_ready_ && mesh.primitive == SL_PRIMITIVE_TRIANGLES && !mesh.terms &&
+        made.layout.normal_format == no_vector && make_normals(mesh, vertices, indices, normals)) {
         SharedBuffer& block = *made.vertex_block;
         const uint64_t size = uint64_t{block.ranges.capacity()} / stride * (3 * sizeof(float));
         if (!block.normals && size <= UINT32_MAX)
@@ -4189,8 +4224,8 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     const MeshMirror gone = m;
     m = {};
     drop_staged(id, false);
-    if (rays_)
-        rays_->mesh_destroyed(id);
+    if (rays_fed_)
+        rays_fed_->mesh_destroyed(id);
     give_back(gone.vertex_block, gone.base_vertex * gone.layout.stride, gone.vertex_bytes);
     give_back(gone.index_block, gone.first_index * (gone.index_size == gpu::IndexSize::u32 ? 4u : 2u),
               gone.index_bytes);
@@ -4503,6 +4538,84 @@ bool GpuSink::stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, u
     return true;
 }
 
+RayScene* GpuSink::make_rays() {
+    auto* rays = mem_new<RayScene>(*device_, rays_meshes_, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"),
+                                   sl_shader_blob_library_find(&ray_shaders, "rays_skin.comp"));
+    if (!rays || !rays->ok()) {
+        SL_ERROR("render", "the GPU sink cannot make the scene of rays: out of memory");
+        mem_delete(rays);
+        return nullptr;
+    }
+    return rays;
+}
+
+void GpuSink::feed_ray_mesh(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
+                            const uint32_t* term_starts, const sl_mesh_term* terms) {
+    if (rays_fed_)
+        rays_fed_->mesh_created(id, mesh, vertices, indices, term_starts, terms,
+                                [this](uint32_t mesh_id, gpu::Buffer* buffer, const void* data, uint32_t size) {
+                                    return stage_buffer(mesh_id, buffer, data, size);
+                                });
+}
+
+void GpuSink::feed_rays(const Resources& resources) {
+    if (RayScene* dropped = rays_dropped_.exchange(nullptr, std::memory_order_acquire)) {
+        if (dropped == rays_fed_)
+            rays_fed_ = nullptr;
+        drop_staged(*dropped);
+        mem_delete(dropped); // SDL_GPU frees what the GPU still reads once it is done with it
+        classes_want(classes_want_rays, false);
+    }
+    if (rays_fed_ || !rays_capable_ || !rays_wanted_.load(std::memory_order_relaxed))
+        return;
+    // Every live mesh, from the data it keeps, as when it was made: a released one may still be drawn.
+    rays_fed_ = make_rays();
+    if (!rays_fed_)
+        return;
+    resources.meshes.for_each([this](uint32_t id, const Mesh& m) {
+        const uint8_t* data = m.data.data();
+        feed_ray_mesh(id, m, data,
+                      m.index_format == SL_INDEX_NONE ? nullptr : data + size_t{m.vertex_count} * m.vertex_stride,
+                      m.terms ? m.term_starts.data() : nullptr, m.terms ? m.term_list.data() : nullptr);
+    });
+    classes_want(classes_want_rays, true);
+    rays_made_.store(rays_fed_, std::memory_order_release);
+}
+
+void GpuSink::take_rays() {
+    // A scene taken or given up changes what the frames' preparations decide (rays_traced): they are forgotten, and
+    // the present prepares its frame's views itself.
+    const auto change = [this](RayScene* scene) {
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        rays_ = scene;
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    };
+    if (!rays_) {
+        if (RayScene* made = rays_made_.exchange(nullptr, std::memory_order_acquire)) {
+            ready_rays(*made);
+            change(made);
+        }
+        return;
+    }
+    if (rays_asked_ || shadow_level_ == shadow_rays || rays_building_ || rays_dropped_.load(std::memory_order_relaxed))
+        return;
+    rays_placed_ = false;
+    rays_dropped_.store(rays_, std::memory_order_release);
+    change(nullptr);
+}
+
+void GpuSink::ready_rays(RayScene& scene) {
+    gpu::CommandBuffer* cmd = device_->acquire_command_buffer();
+    if (!cmd)
+        return;
+    if (!scene.build_empty(cmd)) {
+        device_->cancel(cmd);
+        return;
+    }
+    scene.submitted(device_->submit(cmd));
+}
+
 bool GpuSink::stage_mesh(const MeshMirror& m, const void* vertex_data, uint32_t vertex_bytes, const void* index_data,
                          uint32_t index_bytes, const Vector<float>& normals, const Vector<float>& weights) {
     // Into the ranges as they are, without cycling: a new buffer would leave the other meshes behind.
@@ -4574,6 +4687,18 @@ void GpuSink::drop_staged(uint32_t id, bool texture) {
     for (size_t i = staged_.copies.size(); i-- > 0;) {
         const StagedCopy& c = staged_.copies[i];
         if (c.id != id || (c.texture != nullptr) != texture)
+            continue;
+        staged_.copies.erase(i);
+        if (i < staged_.recorded)
+            --staged_.recorded; // its object stays alive while the command buffer holds it
+    }
+}
+
+void GpuSink::drop_staged(const RayScene& rays) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    for (size_t i = staged_.copies.size(); i-- > 0;) {
+        const StagedCopy& c = staged_.copies[i];
+        if (c.texture || !rays.stages_into(c.id, c.buffer))
             continue;
         staged_.copies.erase(i);
         if (i < staged_.recorded)
@@ -4787,9 +4912,12 @@ void GpuSink::stage_levels(const Resources& resources) {
         return;
     }
     // Every alive texture that can have them, once levels turn on, the packs change or their replacements stop
-    // being drawn: a texture of a pack's entry waits for its replacement, or for texture_kept.
+    // being drawn: a texture of a pack's entry waits for its replacement, or for texture_kept. Those are made at
+    // this submit, all of them, so the frame after a change draws as a start with it; levels_frame_bytes spreads
+    // only the textures a game makes, as a load's.
     const uint32_t packs = texture_pack_generation();
-    if (serial != levels_scanned_ || packs != levels_generation_ || levels_rescan_) {
+    const bool changed = serial != levels_scanned_ || packs != levels_generation_ || levels_rescan_;
+    if (changed) {
         levels_scanned_ = serial;
         levels_generation_ = packs;
         levels_rescan_ = false;
@@ -4819,7 +4947,7 @@ void GpuSink::stage_levels(const Resources& resources) {
         uint64_t chain = 0;
         for (uint32_t level = 0; level < levels; ++level)
             chain += gpu::format_bytes(format, texture_level_side(width, level), texture_level_side(height, level));
-        if (bytes && bytes + chain > levels_frame_bytes)
+        if (!changed && bytes && bytes + chain > levels_frame_bytes)
             break; // the rest at the next submits
         bytes += chain;
         gpu::TextureDesc desc{};
@@ -5346,7 +5474,6 @@ void GpuSink::use_lighting(uint32_t flags) {
     }
     // Only native shaders draw them, so the classes the general shader would draw stay drawn without.
     classes_want(classes_want_lights, specialized_ && (flags & SL_LIGHTING_ADDED) != 0);
-    make_normals_.store((flags & SL_LIGHTING_MADE_NORMALS) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
     {
@@ -5361,9 +5488,14 @@ void GpuSink::use_lighting(uint32_t flags) {
 void GpuSink::use_shadows(uint32_t level) {
     if (!special_ready_)
         return;
-    // Rays need the scene of rays, made at init: without it, the medium maps.
-    if (level == shadow_rays && !rays_)
+    // Rays need ray queries: without them, the medium maps. Chosen with no scene of rays, receivers trace from the
+    // present that takes the one the next frame makes (take_rays), and draw unshadowed until then.
+    if (level == shadow_rays && !rays_capable_) {
+        if (!rays_refused_)
+            SL_WARN("render", "the GPU has no ray queries: shadows=rays draw as medium");
+        rays_refused_ = true;
         level = SL_SHADOWS_MEDIUM;
+    }
     level = shadow_cascades(level) || level == shadow_rays ? level : 0u;
     if (level == shadow_level_)
         return;
@@ -5415,6 +5547,9 @@ void GpuSink::use_shadows(uint32_t level) {
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
+    // The game thread makes the scene of rays at its next frame, from every live mesh, for the present after to take
+    // and trace (take_rays), or gives it up.
+    rays_wanted_.store(rays_asked_ || level == shadow_rays, std::memory_order_relaxed);
     ++pair_generation_;
     shadow_.key.reset();
     shadow_.serial = 0;
@@ -5855,7 +5990,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         fitted = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {
             // Rays toward the key, spread as wide as it seems, lifted off each receiver by a share of the nearest
-            // character's size and reaching the view's far; none until the first build of the scene was submitted.
+            // character's size and reaching the view's far; none until the scene is readied (rays_traced).
             fitted = fitted && rays_traced();
             if (fitted)
                 ray_receiver_uniforms(view.camera.view, projection, toward, sky ? ray_spread_sky : ray_spread_key,
@@ -6877,6 +7012,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 // ---- Frames ---------------------------------------------------------------------------------------------------
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
+    feed_rays(resources);
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
     morph_frame(frame);
@@ -7470,7 +7606,7 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         t.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
         // The ray scene's skinning reads them too.
         t.data = device_->create_buffer(
-            {gpu::buffer_graphics_storage | (rays_ ? gpu::buffer_compute_read : 0u), t.capacity, "transforms"});
+            {gpu::buffer_graphics_storage | (rays_capable_ ? gpu::buffer_compute_read : 0u), t.capacity, "transforms"});
         if (motion_vectors_)
             t.previous = device_->create_buffer({gpu::buffer_graphics_storage, t.capacity / 2, "previous transforms"});
         t.transfer = device_->create_transfer_buffer(
@@ -8609,6 +8745,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (reflections_ && !place_reflectors(frame, current, previous, pairing, mirror_.placed))
         mirror_.placed.clear();
     // The draws rays see, for the build in the command buffer that draws it.
+    take_rays();
     rays_placed_ =
         rays_built() && place_ray_draws(
                             frame, current, previous, pairing, [this](uint32_t id) { return rays_->traced(id); },

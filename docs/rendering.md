@@ -806,10 +806,12 @@ fire, light what is around them. Shadows cast real shadows from the key light, t
 lights, in place of the game's blob shadows. All four need native shaders; on a device without them, the settings are
 unavailable.
 
-Made normals and added lights act when a resource is made: meshes and textures made before the setting is turned on
-have no made normals and give no light. A made normal points to the side its triangles' winding gives, and a game may
-take either winding for the front (GX's is the other of core's); a pixel that shows its triangle's back turns it, so
-it points to the side seen.
+Made normals are made with each mesh that has none of its own, on a device that draws native shaders, whether the
+setting is on or off, and read only while it is on, so that turning it on lights the meshes already made as those made
+after. They cost a few microseconds of the game thread a mesh as it is made, and 12 bytes of GPU memory for each vertex
+its vertex buffer has room for. A made normal points to the side its triangles' winding gives, and a game may take
+either winding for the front (GX's is the other of core's); a pixel that shows its triangle's back turns it, so it
+points to the side seen.
 
 What gives light, unless a rule file says otherwise ([Draw classes and rule files](#draw-classes-and-rule-files)), is a
 draw whose material adds its color and lights no channel: every such effect, a game's own per-frame meshes and particle
@@ -902,8 +904,11 @@ normal by 0.002 of its distance from the camera, at least a sixtieth of the near
 a surface does not shadow itself. 4 rays a pixel, and 12 more where those 4 disagree, at a shadow's edge. Only what
 the game drew in views from the main camera that frame casts: a caster it culled, behind the camera, casts nothing.
 The scene of rays is made when the render module starts while rays are chosen, by the settings file or the command
-line, or while `SL_RENDER_RAY_SCENE` asks for it; rays chosen later take effect from the next start, and until then,
-or on a device without ray queries, shadows draw at medium.
+line, or while `SL_RENDER_RAY_SCENE` asks for it. Chosen later, it is made at the next frame from every live shape,
+from the data each keeps, and traced from the present of that frame on, as from a start's first present; it is dropped
+at the first present after rays are no longer chosen, unless `SL_RENDER_RAY_SCENE` asks for it. The device is made
+with ray queries wherever the library is built with them (`SONAR_SDL3_RAYS`) and the GPU has them, so that rays can
+be chosen at any time; on a device without them, shadows draw at medium.
 
 ### Reflections
 

@@ -71,6 +71,11 @@ class RayScene {
     // A retained mesh destroyed: its buffer and bottom levels released at the next build, which leaves them out of the
     // top level, and freed once the GPU is done with them.
     void mesh_destroyed(uint32_t id);
+    // Whether buffer is the ray-input buffer of mesh id, which mesh_created staged into. Game thread.
+    bool stages_into(uint32_t id, const gpu::Buffer* buffer) const {
+        const uint32_t i = handle_index(id);
+        return id && i < meshes_.size() && meshes_[i].id == id && meshes_[i].buffer == buffer;
+    }
     // How a mesh's ranges are traced, none when they are not, and its elements. Main thread.
     RayMesh traced(uint32_t id) const;
 
@@ -89,6 +94,10 @@ class RayScene {
     // After build: whether its command buffer was submitted. The levels it built count as built from here, the top
     // level the one traced; a cancelled build's are built again by the next.
     void submitted(bool ok);
+    // Records the build of the top level of no instances in cmd, before any build, so that shader_ready() once cmd is
+    // submitted (submitted(true)), and a pass recorded after the first build reads that build's top level. False, with
+    // nothing recorded, where it was built or cannot be made: then the first build builds it.
+    bool build_empty(gpu::CommandBuffer* cmd);
 
     // sl_render_trace_rays against the latest top level submitted, waiting for the GPU: SL_ERROR_NOT_FOUND before
     // one is.
@@ -155,6 +164,7 @@ class RayScene {
     };
 
     Traced* slot(uint32_t id);
+    bool make_empty(); // empty_, logged when it cannot be made
     bool make_buffer(Traced& t, size_t size, RayKind kind);
     // Its buffer and bottom levels released, or retired for the next build to release where retire.
     void drop(Traced& t, bool retire = false);

@@ -1096,7 +1096,7 @@ void Classes::start(Frame& f) {
     begin_load((g_wanted.load(std::memory_order_relaxed) & classes_want_goldens) != 0);
 }
 
-void Classes::stop(Resources& r, bool keep_mesh_data) {
+void Classes::stop(Resources& r) {
     {
         std::lock_guard lock(mutex_);
         load_serial_.fetch_add(1, std::memory_order_relaxed);
@@ -1122,8 +1122,6 @@ void Classes::stop(Resources& r, bool keep_mesh_data) {
         m.glow_pieces.reset();
         m.reflect_ranges.reset();
         m.reflect_pieces.reset();
-        if (!keep_mesh_data)
-            m.data.reset();
     });
     r.textures.for_each([](uint32_t, Texture& t) {
         t.class_name = 0;
@@ -1136,9 +1134,9 @@ void Classes::stop(Resources& r, bool keep_mesh_data) {
     g_snapshot_valid = false;
 }
 
-void Classes::shutdown(Resources& r, bool keep_mesh_data) {
+void Classes::shutdown(Resources& r) {
     if (state_)
-        stop(r, keep_mesh_data);
+        stop(r);
     frames_.store(0, std::memory_order_relaxed);
     unshaped_.store(0, std::memory_order_relaxed);
     named_.store(0, std::memory_order_relaxed);
@@ -1185,10 +1183,10 @@ void Classes::stats(sl_render_stats& out) const {
     out.classes_bad_lines = bad_lines_.load(std::memory_order_relaxed);
 }
 
-void Classes::submit(Frame& f, Resources& r, bool keep_mesh_data) {
+void Classes::submit(Frame& f, Resources& r) {
     if (!classes_wanted()) {
         if (state_)
-            stop(r, keep_mesh_data);
+            stop(r);
         if (!f.classes.empty())
             f.classes.reset(); // each frame slot's at its next submit
         if (f.given_lights.capacity())
@@ -1491,7 +1489,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp): a floor, a
         // wall, a pillar or a machine's panel alike. Water is sharp; a glossy surface is polish, not a mirror: a shine
         // at the glossiest step, a paint as rough as it is busy (roughness_step). Like water, only a mesh with a shape,
-        // made while reflections, added lights or shadows were on: reflections act when a mesh is made.
+        // which every retained mesh has from its kept data (Mesh::data), whenever it was made.
         bool glossy = false;
         uint8_t rough = 0;
         if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && !blended && !no_depth_write) {

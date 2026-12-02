@@ -1288,7 +1288,7 @@ uint64_t channels_differ(const Drawn& a, const Drawn& b) {
 }
 
 // A draw lit at each pixel whose mesh has no normal stream reads its made normals as it would the same normals in a
-// stream, and a mesh made while the setting was off has none: its draws light as without them, and are counted.
+// stream, also where the setting was turned on only after its mesh was made: each mesh is given them as it is made.
 TEST_CASE("material lowering: made normals light as the same normals in a stream") {
     const std::vector<Cell> with = made_normal_cells();
     std::vector<Cell> without = with;
@@ -1314,15 +1314,16 @@ TEST_CASE("material lowering: made normals light as the same normals in a stream
     CHECK(lit > 0);
     CHECK(changed > 0);
     CHECK_EQ(channels_differ(a, b), uint64_t{0});
-    CHECK_EQ(channels_differ(c, none), uint64_t{0});
-    // Each cell's mesh and the probe's given normals while the setting is on, and none missing; none while it was
-    // off, each lit draw of the two frames counted.
-    CHECK_EQ(a.stats.normals_made, uint64_t{0});
+    // Each cell's mesh and the probe's given normals, the setting on or off as they were made, and none missing; where
+    // the cells' meshes have normals of their own, the probe's alone.
+    CHECK_EQ(channels_differ(c, b), uint64_t{0});
+    CHECK_EQ(a.stats.normals_made, uint64_t{1});
     CHECK_EQ(b.stats.normals_made, uint64_t{with.size() + 1});
     CHECK_EQ(b.stats.normals_missing, uint64_t{0});
+    CHECK_EQ(none.stats.normals_made, uint64_t{with.size() + 1});
     CHECK_EQ(none.stats.normals_missing, uint64_t{0});
-    CHECK_EQ(c.stats.normals_made, uint64_t{0});
-    CHECK_EQ(c.stats.normals_missing, 2 * lit);
+    CHECK_EQ(c.stats.normals_made, uint64_t{with.size() + 1});
+    CHECK_EQ(c.stats.normals_missing, uint64_t{0});
     CHECK_EQ(b.stats.draws_unspecialized, uint64_t{0});
 }
 
@@ -1894,8 +1895,10 @@ struct ShadowFrames {
 
 // Each scene drawn as three frames in one library, at its level, the last one's pixels kept: in GX's steps (exact) or
 // in floats; and with a lamp, a draw that gives light beside the caster, while lights are added and normals made, so
-// that a prelit floor is lit at each pixel.
-ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = true, bool lamp = false) {
+// that a prelit floor is lit at each pixel. The scene of rays, where a scene's shadows trace them, is asked for at the
+// start, or else made when they are chosen (rays_chosen).
+ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = true, bool lamp = false,
+                          bool rays_chosen = false) {
     ShadowFrames out;
     const Library library(nullptr);
     sl_init_desc init{};
@@ -1909,9 +1912,8 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     desc.width = shadow_target;
     desc.height = shadow_target;
     desc.pipeline_cache = "";
-    // The scene of rays, where a scene's shadows trace them.
     for (const ShadowScene& s : scenes)
-        if (s.level == SL_SHADOWS_RAYS)
+        if (s.level == SL_SHADOWS_RAYS && !rays_chosen)
             desc.flags = SL_RENDER_RAY_SCENE;
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
@@ -2427,7 +2429,9 @@ TEST_CASE("material lowering: a shadow by numbers") {
 TEST_CASE("material lowering: a shadow by rays by numbers") {
     // The box over the floor near and far, the key light overhead and slanted 45°, and the box with a second light,
     // at SL_SHADOWS_RAYS; each drawn with shadows, without, and without with the key light black, and checked as the
-    // maps' shadows are. A cut-out casts no shadow by rays yet (ray_place.hpp), so has no case.
+    // maps' shadows are. A cut-out casts no shadow by rays yet (ray_place.hpp), so has no case. Then drawn again with
+    // no scene of rays asked for at the start: made when rays are chosen, from the meshes made before, dropped when
+    // they are not and made again, each frame is the same.
 #if !SONAR_TEST_RAYS
     // A build without ray queries draws nothing by rays: nothing to check.
 #else
@@ -2462,6 +2466,10 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
             CHECK(r.brightest_deep <= 20);
         CHECK(frames.pixels[i * 3] != frames.pixels[i * 3 + 1]);
     }
+    const ShadowFrames chosen = draw_shadows(scenes, true, false, true);
+    REQUIRE_EQ(chosen.pixels.size(), scenes.size());
+    for (size_t i = 0; i < scenes.size(); ++i)
+        CHECK(chosen.pixels[i] == frames.pixels[i]);
 #endif
 }
 

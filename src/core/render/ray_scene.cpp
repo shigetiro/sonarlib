@@ -702,18 +702,8 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     }
 
     // The top level of no instances, made and built once.
-    if (!empty_ && !empty_ready_.load(std::memory_order_relaxed)) {
-        gpu::AccelerationStructureDesc desc{};
-        desc.level = gpu::AccelerationLevel::top;
-        desc.flags = gpu::accel_fast_build;
-        desc.max_instances = 1;
-        desc.debug_name = "ray empty top level";
-        empty_ = device_.create_acceleration_structure(desc);
-        if (!empty_) {
-            SL_WARN("render", "the GPU cannot make an empty top level: rays are not traced");
-            return undo();
-        }
-    }
+    if (!empty_ && !empty_ready_.load(std::memory_order_relaxed) && !make_empty())
+        return undo();
 
     const size_t bottoms = pending_.size() + skinned_pending_.size();
     if (!geometries_.reserve(bottoms) || !builds_.reserve(bottoms + 2))
@@ -742,6 +732,28 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         return undo();
     top_pending_ = true;
     empty_pending_ = empty;
+    return true;
+}
+
+bool RayScene::make_empty() {
+    gpu::AccelerationStructureDesc desc{};
+    desc.level = gpu::AccelerationLevel::top;
+    desc.flags = gpu::accel_fast_build;
+    desc.max_instances = 1;
+    desc.debug_name = "ray empty top level";
+    empty_ = device_.create_acceleration_structure(desc);
+    if (!empty_)
+        SL_WARN("render", "the GPU cannot make an empty top level: rays are not traced");
+    return empty_ != nullptr;
+}
+
+bool RayScene::build_empty(gpu::CommandBuffer* cmd) {
+    if (!cmd || serial_ || empty_ready_.load(std::memory_order_relaxed) || (!empty_ && !make_empty()))
+        return false;
+    const gpu::AccelerationBuild build{empty_, false, nullptr, 0, nullptr, 0};
+    if (!device_.build_acceleration_structures(cmd, &build, 1))
+        return false;
+    empty_pending_ = true;
     return true;
 }
 

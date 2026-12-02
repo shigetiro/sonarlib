@@ -327,9 +327,10 @@ typedef enum sl_shadows {
    the key light, or the sky's, through the scene of rays (sl_render_trace_rays) against the draws that cast
    (SL_RAY_MASK_CASTS_SHADOWS), 4 rays and 12 more where those 4 do not agree, spread over a disc as wide as the light's
    own, so a shadow is sharp at its caster and softens away from it, at any distance; the same receivers, the same
-   darkening, the same blob shadows hidden. It takes a device with ray queries and a scene of rays, which
-   SL_RENDER_RAY_SCENE asks for at sl_render_init, as does sonar.video.shadows' choice "rays" there; without them it
-   is SL_SHADOWS_MEDIUM. Until the scene's first build is submitted it draws unshadowed. Main thread. */
+   darkening, the same blob shadows hidden. It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM,
+   logged, and a scene of rays: SL_RENDER_RAY_SCENE's, or else one made for it at the next frame submitted, of every
+   live mesh as SL_RENDER_RAY_SCENE's would hold it, and traced from that frame's present on, as from a start's first
+   present; given up at the first present after the level is changed again. Main thread. */
 SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
 /* sl_render_set_reflections's choices. */
 typedef enum sl_reflections {

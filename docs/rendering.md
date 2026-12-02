@@ -873,8 +873,11 @@ cascade; a point is offset along its normal, and a ray starts off it, by a share
 That fit holds while a walk goes on, so the shadows do not change their texels or their softness every few steps. The
 character, known by its owner, stays the one fitted to while its center stays in view, even when another comes nearer.
 The split, and with it the size the softness and the offsets follow, changes only when the one wanted is more than two
-quarter powers of 2 from it; another character fitted to within that keeps them. Where no character is in view, the
-last fit stays.
+quarter powers of 2 from it; another character fitted to within that keeps them. That size is the character's at the
+nearest quarter power of 2, so a pose's few hundredths do not change it from one fit to the next. Where no character is
+in view, the last fit stays. Shadows turned on while the game runs fit from that frame, where a start has held its fit
+since its first frames: the two draw alike unless the start's held split or size is within those quarters of what the
+frame of the change picks but not the same.
 
 A game that draws its own shadow, a projected one from a shadow map it renders and copies, marks that view
 `SL_VIEW_SHADOW_MAP` at its seam. While shadows are on, core hides that view's draws, so the copy holds its clear and

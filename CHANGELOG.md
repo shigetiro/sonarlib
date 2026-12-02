@@ -649,8 +649,8 @@ change is listed with what callers have to do.
 - Shadows changed their pattern every few steps of a walk. The first cascade's split was held within two quarter powers
   of 2, but the size its softness and its offsets follow was the nearest character's each frame, so it jumped as
   characters came into and left the view's sides, and the character fitted to changed with whichever was nearest. The
-  fit now holds the character, by its owner, while its center stays in view, holds the size together with the split,
-  and keeps the last fit where no character is in view ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)).
+  fit now holds the character, by its owner, while its center stays in view, holds the size, at the nearest quarter
+  power of 2, together with the split, and keeps the last fit where no character is in view ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)).
 - A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the
   next frame. SDL_GPU's Vulkan backend (3.4) defragments its memory in any submit while no window is claimed, as in a
   goldens run: it moves a block's buffers and textures to new memory and re-points them, and a command buffer

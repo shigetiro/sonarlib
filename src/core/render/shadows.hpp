@@ -131,7 +131,7 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
 // none (0) for a view that is not a perspective one.
 struct FirstSplit {
     double split = 0.0;  // 0: none
-    double radius = 0.0; // the caster's sphere's when the split was chosen, in the world's units
+    double radius = 0.0; // the caster's sphere's when the split was chosen, at the nearest quarter power of 2
     uint64_t owner = 0;  // the caster's owner (FrameCaster); 0: one without
 };
 FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const FrameCaster* casters, uint32_t count,

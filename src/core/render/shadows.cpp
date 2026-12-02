@@ -415,7 +415,9 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
     const double split = wanted(best);
     if (within(split))
         return FirstSplit{previous.split, previous.radius, best.owner};
-    return FirstSplit{split, best.radius, best.owner};
+    // Its radius at the nearest quarter power of 2, so a pose's few hundredths do not change it from one pick to the
+    // next, nor a change made live from a start's (sonar.video.shadows).
+    return FirstSplit{split, std::exp2(std::round(4.0 * std::log2(best.radius)) / 4.0), best.owner};
 }
 
 bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]) {

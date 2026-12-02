@@ -153,6 +153,10 @@ struct DrawClass {
     // own data gives), and its Fresnel reflectance; 0 for any other.
     float strength;
     float f0;
+    // 1: it stops the rays toward the added lights (SL_RAY_MASK_OCCLUDES), as an opaque draw of the world or a
+    // character that writes depth, prelit or not, does where no rule file says it casts nothing; or it casts
+    // (SL_DRAW_CASTS_SHADOWS). 0 for any other.
+    uint8_t occludes;
 };
 
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.

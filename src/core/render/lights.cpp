@@ -527,7 +527,7 @@ void write_empty_lights(uint32_t* out, uint32_t view_count, uint32_t light_owner
 }
 
 bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
-                         uint32_t view_count, bool one_cell, uint32_t light_owners) {
+                         uint32_t view_count, bool one_cell, uint32_t light_owners, float stop) {
     words_.clear();
     const uint32_t gx = one_cell ? 1 : light_grid_x, gy = one_cell ? 1 : light_grid_y;
     const uint32_t gz = one_cell ? 1 : light_grid_z;
@@ -581,11 +581,17 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         // one's, and the cells each one's box covers.
         const uint32_t header = static_cast<uint32_t>(words_.size() / 4);
         const uint32_t light_words = (header + light_header_rows) * 4;
+        const uint32_t owner_words = light_words + light_count * 8;
         if (!boxes_.resize(light_count) || !cells_.resize(cell_count) ||
-            !words_.resize(size_t{light_words} + light_count * 8)) {
+            !words_.resize(size_t{owner_words} + (light_count + 31) / 32)) {
             words_.clear();
             return false;
         }
+        // Which lights light their owners' draws alone, a bit each.
+        std::fill(words_.begin() + owner_words, words_.end(), 0u);
+        for (uint32_t i = 0; i < light_count; ++i)
+            if (lights[i].owner != 0)
+                words_[owner_words + i / 32] |= 1u << (i % 32);
         for (uint32_t i = 0; i < light_count; ++i) {
             const PlacedLight& light = lights[i];
             const Eye& eye = eyes_[light.view < view_count && eyes_[light.view].lens == eyes_[v].lens ? light.view : v];
@@ -684,7 +690,8 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             std::memcpy(h, m0, sizeof m0);
             std::memcpy(h + 4, m1, sizeof m1);
             std::memcpy(h + 8, m3, sizeof m3);
-            h[12] = scale, h[13] = bias, h[14] = 0.0f, h[15] = 0.0f;
+            h[12] = scale, h[13] = bias, h[15] = stop * eyes_[v].scale;
+            words_[size_t{at} * 4 + 14] = owner_words;
             uint32_t* offsets = &words_[size_t{at + light_header_rows - 1} * 4];
             offsets[0] = light_words;
             offsets[1] = cell_words;

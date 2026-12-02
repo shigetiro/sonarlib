@@ -794,6 +794,20 @@ TEST_CASE("classes come from each source in order") {
         CHECK_EQ(last->draw_ok[i], uint8_t{1});
     for (const Expected& e : expected)
         CHECK_CLASS_AT(9, last, e.draw, e.cls, e.reason, e.flags);
+    // What stops the added lights' rays: an opaque draw of the world or a character that writes depth, prelit or lit,
+    // and what casts, an effect a rule makes cast among them; not water, a blended draw, one that writes no depth, nor
+    // the sky.
+    REQUIRE(last->classes.size() >= d_count);
+    const auto occludes = [&](uint32_t i) { return last->classes[i].occludes != 0; };
+    CHECK(occludes(d_world));
+    CHECK(occludes(d_loose));
+    CHECK(occludes(d_lit));
+    CHECK(occludes(d_skinned));
+    CHECK(occludes(d_second_name));
+    CHECK(!occludes(d_kit_water));
+    CHECK(!occludes(d_kit_world));
+    CHECK(!occludes(d_plain_ground));
+    CHECK(!occludes(d_sky));
 
     // The snapshot: each row as classed, with its first texture's first name and its rule's file and line.
     const Snapshot snap = read_snapshot();
@@ -1984,6 +1998,30 @@ TEST_CASE("each owner tag's header bins the lights of all draws and its owner's"
     for (uint32_t t = 0; t < 3; ++t)
         CHECK_EQ(words[t * 2 + 1], words[1]);
     CHECK_EQ(binned(1, &rows[0]), 0u);
+    // Each of the world view's headers names in its row 3 the view's owner bits, lights 1's and 2's set, and holds the
+    // least a ray toward a light stops short of it, in eye space: 0 where none is given; at world_view's scale of 1,
+    // the length given.
+    const auto row3 = [](const sonar::Vector<uint32_t>& w, uint32_t slot, uint32_t* owners, float* stop) {
+        const uint32_t* row = &w[size_t{w[slot] + 3} * 4];
+        *owners = w[row[2]];
+        std::memcpy(stop, &row[3], sizeof *stop);
+    };
+    for (uint32_t t = 0; t < 3; ++t) {
+        uint32_t owners = 0;
+        float stop = -1.0f;
+        row3(words, t * 2, &owners, &stop);
+        CHECK_EQ(owners, 0x6u);
+        CHECK_EQ(stop, 0.0f);
+    }
+    LightsWriter stopping;
+    REQUIRE(stopping.write(lights, 3, views, 2, true, 2, 5.0f));
+    for (uint32_t t = 0; t < 3; ++t) {
+        uint32_t owners = 0;
+        float stop = -1.0f;
+        row3(stopping.words(), t * 2, &owners, &stop);
+        CHECK_EQ(owners, 0x6u);
+        CHECK_EQ(stop, 5.0f);
+    }
     // An empty buffer has a slot for each view at each tag too.
     std::vector<uint32_t> empty(sonar::render::empty_lights_words(2, 2));
     sonar::render::write_empty_lights(empty.data(), 2, 2);
@@ -2685,8 +2723,10 @@ TEST_CASE("a floor's plane is at its floor, not midway up its rim") {
 }
 
 TEST_CASE("the draws rays see: a range of count 0 reaches its mesh's end") {
-    // As the sink draws it: the whole cube from 0, its last 24 indices from 12, and 12 from 6 as given.
+    // As the sink draws it: the whole cube from 0, its last 24 indices from 12, and 12 from 6 as given. Shadows want
+    // the classes, as rays do, so the draws are classed.
     Scene scene("classes_rays");
+    classes_want(classes_want_shadows, true);
     const sl_mesh cube = make_mesh(cube_desc());
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
     struct Want {
@@ -2724,6 +2764,9 @@ TEST_CASE("the draws rays see: a range of count 0 reaches its mesh's end") {
         CHECK_EQ(placed[i].draw, i);
         CHECK_EQ(placed[i].first, want[i].first);
         CHECK_EQ(placed[i].count, want[i].count);
+        // Prelit, opaque and writing depth: it casts no shadow of the key light, and stops the added lights' rays.
+        CHECK_EQ(uint32_t{placed[i].mask}, SL_RAY_MASK_WORLD | SL_RAY_MASK_OCCLUDES);
     }
     CHECK(handles.empty());
+    classes_want(classes_want_shadows, false);
 }

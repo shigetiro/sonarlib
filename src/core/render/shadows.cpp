@@ -550,13 +550,20 @@ void ray_receiver_uniforms(const sl_mat34& view, const sl_mat44& projection, con
     std::memset(&out, 0, sizeof out);
     const Affine eye_from_world = affine(view);
     Affine world_from_eye;
-    const V3 t{toward[0], toward[1], toward[2]};
-    const double size = length(t);
-    if (!(size > 0.0) || !std::isfinite(size) || !invert(eye_from_world, world_from_eye))
+    if (!invert(eye_from_world, world_from_eye))
         return;
     for (int r = 0; r < 3; ++r)
         for (int k = 0; k < 4; ++k)
             out.world[r][k] = static_cast<float>(world_from_eye.m[r][k]);
+    const double scale = eye_scale(eye_from_world);
+    out.lift[0] = static_cast<float>(ray_lift_depth);
+    out.lift[1] = static_cast<float>(lift * scale);
+    out.lift[2] = static_cast<float>(reach);
+    out.info[2] = 1.0f; // the added lights' rays, with a key light or none
+    const V3 t{toward[0], toward[1], toward[2]};
+    const double size = length(t);
+    if (!(size > 0.0) || !std::isfinite(size))
+        return;
     // Two directions square to the light's, from the world's axis least along it.
     const V3 n = t * (1.0 / size);
     const V3 a0 = cross(std::fabs(n.y) < 0.9 ? V3{0.0, 1.0, 0.0} : V3{1.0, 0.0, 0.0}, n);
@@ -569,10 +576,6 @@ void ray_receiver_uniforms(const sl_mat34& view, const sl_mat44& projection, con
         (*into[r])[1] = static_cast<float>(rows[r]->y * s);
         (*into[r])[2] = static_cast<float>(rows[r]->z * s);
     }
-    const double scale = eye_scale(eye_from_world);
-    out.lift[0] = static_cast<float>(ray_lift_depth);
-    out.lift[1] = static_cast<float>(lift * scale);
-    out.lift[2] = static_cast<float>(reach);
     out.info[0] = 1.0f;
     out.info[1] = std::clamp(shade.ambient, 0.0f, 1.0f);
     fill_disc(out.disc);

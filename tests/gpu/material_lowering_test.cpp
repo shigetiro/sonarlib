@@ -1390,6 +1390,12 @@ struct LampOptions {
     // reaching 4, after the quad, not drawn: 1 a light of all draws, 2 of the quad's owner alone (SL_SCENE_LIGHT_
     // OWNER_ONLY, in that owner begun again), 3 of another owner's alone.
     uint32_t scene_lights = 0;
+    // Not SL_SHADOWS_OFF: shadows at this level, the scene of rays asked for at the start at SL_SHADOWS_RAYS, and each
+    // list of lamps drawn as three frames rather than two, so the scene is readied before the pixels are kept.
+    sl_shadows shadows = SL_SHADOWS_OFF;
+    // A prelit wall of the world, opaque, in the plane x = 0 over the quad's height, from the quad to 2 nearer the
+    // camera: seen edge on, between the quad's halves.
+    bool wall = false;
 };
 
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
@@ -1409,6 +1415,8 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     desc.width = lamp_target;
     desc.height = lamp_target;
     desc.pipeline_cache = "";
+    if (options.shadows == SL_SHADOWS_RAYS)
+        desc.flags = SL_RENDER_RAY_SCENE;
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
     REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
@@ -1416,6 +1424,8 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     // Before the meshes and textures, so that their shapes and means are taken.
     REQUIRE_EQ(sl_render_set_lighting(lighting), SL_OK);
     out.lights_wanted = render::classes_wanted(render::classes_want_lights);
+    if (options.shadows != SL_SHADOWS_OFF)
+        REQUIRE_EQ(sl_render_set_shadows(options.shadows), SL_OK);
 
     struct SurfaceVertex {
         float position[3];
@@ -1461,6 +1471,18 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     cd.indices = cube_indices;
     const sl_mesh lamp_mesh = sl_mesh_create(&cd);
     REQUIRE(lamp_mesh.id != 0);
+    const float near_z = quad.corners[0][2] + 2.0f;
+    const float wall_vertices[4][3] = {{0.0f, quad.corners[0][1], quad.corners[0][2]},
+                                       {0.0f, quad.corners[2][1], quad.corners[0][2]},
+                                       {0.0f, quad.corners[2][1], near_z},
+                                       {0.0f, quad.corners[0][1], near_z}};
+    sl_mesh_desc wd = md;
+    wd.vertex_stride = 12;
+    wd.attribute_count = 1;
+    wd.vertices = wall_vertices;
+    wd.indices = quad_indices[0];
+    const sl_mesh wall = options.wall ? sl_mesh_create(&wd) : sl_mesh{};
+    REQUIRE((wall.id != 0) == options.wall);
     sl_texture lamp_textures[3];
     for (uint32_t t = 0; t < 3; ++t) {
         sl_texture_desc td{};
@@ -1511,6 +1533,18 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
         params.material[0][k] = options.prelit && k < 3 ? options.level : 255;
         params.konst[0][k] = k < 3 ? options.konst : 255;
     }
+    // The wall's: its channel lighting nothing, of prelit_level.
+    sl_combiner_desc wall_combiner = combiner;
+    wall_combiner.lighting[0] = wall_combiner.lighting[2];
+    wall_combiner.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD,
+                                     SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    sl_material_desc wall_material = surface_material;
+    wall_material.combiner = &wall_combiner;
+    const sl_material prelit_wall = options.wall ? sl_material_create(&wall_material) : sl_material{};
+    REQUIRE((prelit_wall.id != 0) == options.wall);
+    sl_combiner_params wall_params = params;
+    for (uint32_t k = 0; k < 3; ++k)
+        wall_params.material[0][k] = prelit_level;
     sl_material_desc lamp_material{};
     lamp_material.cull = SL_CULL_NONE;
     lamp_material.flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_DEPTH_WRITE;
@@ -1529,8 +1563,9 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     vd.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
     vd.clear_depth = 1.0f;
     const size_t frame_bytes = size_t{lamp_target} * lamp_target * 4;
+    const uint32_t passes = options.shadows != SL_SHADOWS_OFF ? 3 : 2;
     for (const std::vector<Lamp>& lamps : frames) {
-        for (uint32_t pass = 0; pass < 2; ++pass) {
+        for (uint32_t pass = 0; pass < passes; ++pass) {
             sl_frame* frame = sl_frame_begin();
             REQUIRE(frame != nullptr);
             const sl_view view = sl_frame_view(frame, &vd);
@@ -1571,6 +1606,15 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             if (options.scene_lights != 0)
                 sl_owner_end(frame);
+            if (options.wall) {
+                sl_draw_desc w = d;
+                w.mesh = wall;
+                w.material = prelit_wall;
+                w.combiner_params = &wall_params;
+                w.lights = nullptr;
+                w.light_count = 0;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &w), SL_OK);
+            }
             for (uint32_t n = 0; n < lamps.size() && options.scene_lights != 0; ++n) {
                 sl_scene_light_desc light{};
                 light.struct_size = sizeof light;
@@ -1953,6 +1997,72 @@ TEST_CASE("material lowering: an actor's light lights its owner's draws alone") 
         CHECK(own.pixels[1] == all.pixels[1]);
         CHECK(other.pixels[1] == all.pixels[1]);
     }
+}
+
+TEST_CASE("material lowering: a wall shadows an added light by rays") {
+    // A kit's light before the facing quad's left half, 1 left of its center and half a unit off it, and the prelit
+    // wall between the halves, with no key light. At SL_SHADOWS_RAYS the wall stops the light's rays to the right
+    // half, which is as unlit as with no light, each pixel within 1, while the left half is as lit as at
+    // SL_SHADOWS_HIGH, which shadows no added light and lights the right half too; at rays without the wall, both
+    // halves are as at high.
+#if !SONAR_TEST_RAYS
+    // A build without ray queries draws nothing by rays: nothing to check.
+#else
+    const std::vector<std::vector<Lamp>> frames = {{{{-1.0f, 0.0f, -3.5f}, 1}}, {}};
+    LampOptions options{};
+    options.scene_lights = 1;
+    options.wall = true;
+    options.shadows = SL_SHADOWS_RAYS;
+    const uint32_t lighting = SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED;
+    const LampFrames rays = draw_lamps(facing_quad, lighting, true, false, frames, options);
+    options.shadows = SL_SHADOWS_HIGH;
+    const LampFrames high = draw_lamps(facing_quad, lighting, true, false, frames, options);
+    options.shadows = SL_SHADOWS_RAYS;
+    options.wall = false;
+    const LampFrames open = draw_lamps(facing_quad, lighting, true, false, frames, options);
+    REQUIRE_EQ(rays.pixels.size(), size_t{2});
+    REQUIRE_EQ(high.pixels.size(), size_t{2});
+    REQUIRE_EQ(open.pixels.size(), size_t{2});
+    // The largest difference of a pixel's color between two frames.
+    const auto apart = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t px, uint32_t py) {
+        const size_t at = (size_t{py} * lamp_target + px) * 4;
+        int most = 0;
+        for (size_t k = 0; k < 3; ++k)
+            most = std::max(most, std::abs(int{a[at + k]} - int{b[at + k]}));
+        return most;
+    };
+    // The quad's pixels 8 to 55 each way; its halves' apart from the two columns about the wall, seen edge on.
+    uint32_t shadowed = 0, unshadowed = 0, left_lit = 0, right_lit = 0, wrong = 0;
+    for (uint32_t py = 8; py < 56; ++py)
+        for (uint32_t px = 8; px < 56; ++px) {
+            if (px == 31 || px == 32)
+                continue;
+            const bool right = px > 32;
+            const bool lit_high = apart(high.pixels[0], high.pixels[1], px, py) > 2;
+            (right ? right_lit : left_lit) += lit_high ? 1u : 0u;
+            const int unlit = apart(rays.pixels[0], rays.pixels[1], px, py);
+            const int as_high = apart(rays.pixels[0], high.pixels[0], px, py);
+            const int as_open = apart(open.pixels[0], high.pixels[0], px, py);
+            const bool fails = (right ? unlit > 1 : as_high > 1) || as_open > 1;
+            if (fails && wrong++ < 6)
+                std::printf("  pixel (%u, %u): %d from unlit at rays, %d from high, %d from high without the wall\n",
+                            px, py, unlit, as_high, as_open);
+            if (right && lit_high)
+                shadowed += unlit <= 1 ? 1u : 0u;
+            if (!right && lit_high)
+                unshadowed += as_high <= 1 ? 1u : 0u;
+        }
+    std::printf("  lit at high: %u left, %u right; at rays %u of the right shadowed, %u of the left lit as at high; "
+                "%u wrong\n",
+                left_lit, right_lit, shadowed, unshadowed, wrong);
+    CHECK(right_lit > 200);
+    CHECK(left_lit > 200);
+    CHECK_EQ(shadowed, right_lit);
+    CHECK_EQ(unshadowed, left_lit);
+    CHECK_EQ(wrong, 0u);
+    // With no light, the levels draw the same.
+    CHECK(rays.pixels[1] == high.pixels[1]);
+#endif
 }
 
 TEST_CASE("material lowering: clustering the added lights changes no pixel") {

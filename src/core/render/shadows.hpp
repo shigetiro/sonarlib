@@ -199,7 +199,9 @@ struct RayShadowUniforms {
     float lift[4]; // how far a ray starts off its surface along its normal, in eye units: a share of the eye depth, and
                    // the least; then its greatest length, in the world's; then 0
     float unused[9][4];
-    float info[4]; // 1 where rays are traced, 0 for a view with none; then as ShadowUniforms::info
+    float info[4]; // 1 where rays toward the key light are traced, 0 for a view with none; the sky's share, as
+                   // ShadowUniforms::info; 1 where the added lights' rays are traced, 0 for a view with none;
+                   // then 0
     float unused_radii[4];
     float disc[shadow_disc_taps / 2][4];
     float eye[3][4];
@@ -284,9 +286,10 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
 void empty_receiver_uniforms(ShadowUniforms& out);
 // SL_SHADOWS_RAYS' block of a view: its eye from world and its projection as its draws have it, toward the light at
 // toward in the world, its rays spread by spread (ray_spread_key or ray_spread_sky), lifted at least lift and reaching
-// reach, both in the world's units, shaded by shade. A view whose eye from world cannot be inverted, or a toward of no
-// length, has the block of none, all 0; a projection whose rows of x, y and w cannot be inverted leaves the eye rows
-// and the prelit share 0, as receiver_uniforms does.
+// reach, both in the world's units, shaded by shade. A view whose eye from world cannot be inverted has the block of
+// none, all 0. A toward of no length, a view with no key light, traces the added lights' rays alone: its block has
+// the world rows, the lift and reach and info[2], and the rest 0. A projection whose rows of x, y and w cannot be
+// inverted leaves the eye rows and the prelit share 0, as receiver_uniforms does.
 void ray_receiver_uniforms(const sl_mat34& view, const sl_mat44& projection, const double (&toward)[3], double spread,
                            double lift, double reach, const ShadowShade& shade, RayShadowUniforms& out);
 

@@ -621,6 +621,7 @@ TEST_CASE("the ray shadows' block") {
     sonar::render::ray_receiver_uniforms(view, p, toward, 0.02, 0.1, 500.0, shade, block);
     CHECK_EQ(block.info[0], 1.0f);
     CHECK_NEAR(block.info[1], 0.25f, 1e-6);
+    CHECK_EQ(block.info[2], 1.0f);
     CHECK_NEAR(block.key[3], 0.4f, 1e-6);
     // The rows take the eye's origin to the camera.
     for (int r = 0; r < 3; ++r)
@@ -653,10 +654,21 @@ TEST_CASE("the ray shadows' block") {
     CHECK_EQ(std::memcmp(block.disc, maps.disc, sizeof block.disc), 0);
     CHECK_EQ(std::memcmp(block.eye, maps.eye, sizeof block.eye), 0);
 
-    // No direction, or a camera that cannot be inverted, traces none: the block of a view with none.
+    // No direction, a view with no key light, traces the added lights' rays alone: the world rows, the lift and reach
+    // and info[2], the rest 0.
     const double none[3] = {0.0, 0.0, 0.0};
+    sonar::render::RayShadowUniforms keyed = block;
     sonar::render::ray_receiver_uniforms(view, p, none, 0.02, 0.1, 500.0, shade, block);
     CHECK_EQ(block.info[0], 0.0f);
+    CHECK_EQ(block.info[1], 0.0f);
+    CHECK_EQ(block.info[2], 1.0f);
+    CHECK_EQ(std::memcmp(block.world, keyed.world, sizeof block.world), 0);
+    CHECK_EQ(std::memcmp(block.lift, keyed.lift, sizeof block.lift), 0);
+    const float zeros[4] = {};
+    CHECK_EQ(std::memcmp(block.toward, zeros, sizeof zeros), 0);
+    CHECK_EQ(std::memcmp(block.key, zeros, sizeof zeros), 0);
+    // A camera that cannot be inverted traces none: the block of a view with none.
     sonar::render::ray_receiver_uniforms(sl_mat34{}, p, toward, 0.02, 0.1, 500.0, shade, block);
     CHECK_EQ(block.info[0], 0.0f);
+    CHECK_EQ(block.info[2], 0.0f);
 }

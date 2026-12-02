@@ -1031,6 +1031,11 @@ bool reads_eye_point(const Specialization& special, const ShaderVariant& variant
     return lit_per_pixel(special, variant) || vertices_keep_lighting(special, variant);
 }
 
+// Whether a variant's draws receive the key light's shadow by rays (SL_SHADOWS_RAYS), and so read the scene of rays.
+bool ray_receiver(const ShaderVariant& variant) {
+    return variant.shadows == shadow_rays && !variant.caster && !variant.particles;
+}
+
 // Whether a variant's draws take the key light's shadow on the color they show: a mesh's receiver whose material
 // lights no channel, a prelit one, whose colors are its light already, and writes its combiner's value
 // (SL_COMBINER_WRITE_VALUE): a constant has nothing to shade, and an inverted value would come out lighter.
@@ -1093,8 +1098,9 @@ class ChannelLighting {
     // The added lights at eye_position by normal, eye_normal or the face's (lit_by_face), from the header of view in
     // the lights buffer at storage slot 1 (lights.hpp): the light of the point's cell's lights, linear, by their kinds
     // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
-    // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color.
-    void add_lights(Value view, bool scale_unlit, const F3& normal);
+    // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color. At
+    // SL_SHADOWS_RAYS (rays), each light's light by whether it is seen there (light_seen).
+    void add_lights(Value view, bool scale_unlit, const F3& normal, bool rays);
     // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
     // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
     // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
@@ -1171,6 +1177,17 @@ class ChannelLighting {
         return g_.mul(g_.cf(0.5f), visibility);
     }
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
+    // At SL_SHADOWS_RAYS, before add_lights' loop: where its rays start, the eye position moved along normal as
+    // ray_visibility moves it, in the world; whether the view traces rays; and from header h4 of the lights buffer
+    // (lights.hpp), the word of its lights' owner bits and the least its rays stop short of a light.
+    void start_rays(const F3& normal, Value h4);
+    // In add_lights' loop, 1 where light, d from the point in eye space (d2 its square) and of reach reach there, is
+    // seen, 0 where a ray toward it meets a draw that occludes (SL_RAY_MASK_OCCLUDES, prelit parts of the world among
+    // them, whose makers shaded no added light): one ray, where lit, true where its light reaches the point at all,
+    // stopping short of the light by its source sphere (specular_source) or the header's least, the larger, so that
+    // what carries it, a lamp's glass or an actor's body, does not hide it. None from a view that traces none, or
+    // toward a light of an owner alone: that lights its owner's draws from within, and its rays would meet its owner.
+    Value light_seen(Value light, const F3& d, Value d2, Value reach, Value lit);
 
     Graph& g_;
     const Specialization& special_;
@@ -1188,9 +1205,13 @@ class ChannelLighting {
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
     F3 past_{};
     bool has_past_ = false;
+    // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
+    // to the world; whether the view traces; and the owner bits' word.
+    Value ray_from_{}, ray_traced_{}, ray_owners_{}, ray_stop_{};
+    std::array<Value, 3> ray_world_{};
 };
 
-void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal) {
+void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, bool rays) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
     const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
@@ -1224,9 +1245,13 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal)
     // The way to the eye, at the origin, for the specular light.
     F3 to_eye{g_.neg(e[0]), g_.neg(e[1]), g_.neg(e[2])};
     normalize_nonzero(to_eye);
+    if (rays) {
+        start_rays(normal, h4);
+    }
 
     // Each of its lights: within its reach r, w^2 / (1 + 8 (d/r)^2) where w = 1 - (d/r)^4, near the inverse square
-    // of the distance and 0 at r, times max(0, n·l), times its light, summed by its kind.
+    // of the distance and 0 at r, times max(0, n·l), times its light, summed by its kind; at SL_SHADOWS_RAYS, times
+    // whether it is seen.
     // The carries' starts are made before the loop, which the loop_carries follow directly.
     const Value none = g_.zero(of(f32, 3));
     const Value i = g_.loop_begin(count);
@@ -1250,7 +1275,14 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal)
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
     const Value diffuse = g_.sel(near, g_.max(zero, g_.mul(dot3(d, normal), g_.rsqrt(d2))), one);
-    const Value scale = g_.mul(falloff, diffuse);
+    Value lit = falloff;
+    if (rays) {
+        const Value reaches = g_.gt(falloff, zero);
+        const Value faces = g_.gt(diffuse, zero);
+        const Value seen = light_seen(light, d, d2, reach, g_.land(reaches, faces));
+        lit = g_.mul(falloff, seen);
+    }
+    const Value scale = g_.mul(lit, diffuse);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
     const Value kind = g_.extract(color, 3);
@@ -1288,7 +1320,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal)
     const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
     const Value fresnel = g_.add(g_.cf(0.04f), g_.mul(g_.cf(0.96f), g_.mul(g_.mul(grazing2, grazing2), grazing)));
     const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), fresnel), nl);
-    const Value shone = g_.mul(rgb, g_.mul(falloff, g_.sel(near, specular, zero)));
+    const Value shone = g_.mul(rgb, g_.mul(lit, g_.sel(near, specular, zero)));
     g_.loop_next(specular_fixed_sum, g_.add(specular_fixed_sum, g_.mul(shone, fixed)));
     g_.loop_next(specular_moving_sum, g_.add(specular_moving_sum, g_.mul(shone, moving)));
     g_.loop_end();
@@ -1633,12 +1665,9 @@ Value cutout_candidate_passes(Graph& g, Value candidate) {
     return g.ne(g.band(g.shr(pass, g.band(a, g.cu(31))), g.cu(1)), zero);
 }
 
-// A ray receiver's visibility of the key light at a pixel, 0 to 1 (SL_SHADOWS_RAYS): rays from its eye position moved
-// along its unit normal by a share of its eye depth, at least the block's least, taken to the world, toward the light
-// turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast. 4 rays, and 12 more in
-// a loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block traces none.
-Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
-    const Value zero = g.cf(0.0f), one = g.cf(1.0f);
+// Where a ray receiver's rays start (SL_SHADOWS_RAYS): its eye position moved along its unit normal by a share of its
+// eye depth, at least the block's least, taken to the world; with 0, their least length.
+Value ray_start(Graph& g, const F3& eye, const F3& normal) {
     const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
     const Value lift = row(ray_lift_row);
     const Value depth = g.max(g.mul(g.abs(eye[2]), g.extract(lift, 0)), g.extract(lift, 1));
@@ -1652,8 +1681,19 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
         Value sum = g.add(g.mul(g.extract(m, 0), p[0]), g.mul(g.extract(m, 1), p[1]));
         origin[r] = g.add(g.add(sum, g.mul(g.extract(m, 2), p[2])), g.extract(m, 3));
     }
-    origin[3] = zero;
-    const Value from = g.construct(origin);
+    origin[3] = g.cf(0.0f);
+    return g.construct(origin);
+}
+
+// A ray receiver's visibility of the key light at a pixel, 0 to 1 (SL_SHADOWS_RAYS): rays from its start (ray_start)
+// toward the light turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast. 4
+// rays, and 12 more in a loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block
+// traces none.
+Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
+    const Value zero = g.cf(0.0f), one = g.cf(1.0f);
+    const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
+    const Value from = ray_start(g, eye, normal);
+    const Value lift = row(ray_lift_row);
     const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
     const Value reach = g.extract(lift, 2);
     const Value mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS);
@@ -1686,6 +1726,58 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
     const Value visibility =
         g.sub(one, g.sel(agree, g.mul(hits, g.cf(0.25f)), g.mul(g.add(hits, inner), g.cf(1.0f / shadow_disc_taps))));
     return g.sel(g.eq(g.extract(row(shadow_info_row), 0), zero), one, visibility);
+}
+
+void ChannelLighting::start_rays(const F3& normal, Value h4) {
+    ray_from_ = ray_start(g_, eye_position, normal);
+    for (uint32_t r = 0; r < 3; ++r) {
+        ray_world_[r] = g_.cast(g_.uniform_load(0, g_.cu(ray_world_row + r)), f32);
+    }
+    // Whether the view traces the added lights' rays, with a key light or none (RayShadowUniforms::info).
+    const Value info = g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32);
+    ray_traced_ = g_.ne(g_.extract(info, 2), g_.cf(0.0f));
+    // The header's row 3 (lights.hpp): its third word, and its fourth as a float.
+    const Value at = g_.add(h4, g_.cu(12));
+    const Value header = g_.load(1, at, 4);
+    ray_owners_ = g_.extract(header, 2);
+    const Value floats = g_.cast(header, f32);
+    ray_stop_ = g_.extract(floats, 3);
+}
+
+Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reach, Value lit) {
+    const Value zero = g_.cf(0.0f), none = g_.cu(0);
+    const Value at = g_.add(ray_owners_, g_.shr(light, g_.cu(5)));
+    const Value word = g_.load(1, at);
+    const Value shift = g_.band(light, g_.cu(31));
+    const Value bit = g_.band(g_.shr(word, shift), g_.cu(1));
+    const Value alone = g_.ne(bit, none);
+    // The share of the way to it where the ray stops, from the start: at its source sphere's edge, or the header's
+    // least short of it where that is more; none within that.
+    const Value length = g_.max(g_.sqrt(d2), g_.cf(1e-6f));
+    const Value sphere = g_.mul(g_.cf(specular_source * 0.5f), reach);
+    const Value radius = g_.max(sphere, ray_stop_);
+    const Value short_of = g_.div(radius, length);
+    const Value end = g_.sub(g_.cf(1.0f), short_of);
+    const Value ahead = g_.gt(end, zero);
+    const Value open = g_.land(lit, ahead);
+    const Value traced = g_.land(ray_traced_, g_.lnot(alone));
+    const Value cast = g_.land(open, traced);
+    // The way in the world, its length the way's; and its greatest length, 0 for none.
+    std::array<Value, 4> way{};
+    for (uint32_t r = 0; r < 3; ++r) {
+        const Value m = ray_world_[r];
+        Value sum = g_.mul(g_.extract(m, 0), d[0]);
+        sum = g_.add(sum, g_.mul(g_.extract(m, 1), d[1]));
+        way[r] = g_.add(sum, g_.mul(g_.extract(m, 2), d[2]));
+    }
+    way[3] = g_.sel(cast, end, zero);
+    const Value mask = g_.sel(cast, g_.cu(SL_RAY_MASK_OCCLUDES), none);
+    // Cut-outs are candidates, met where their alpha passes.
+    const Value toward = g_.construct(way);
+    const Value candidate = g_.ray_candidates(ray_scene_slot, ray_from_, toward, mask);
+    const Value passes = cutout_candidate_passes(g_, candidate);
+    const Value met = g_.ray_candidates_end(candidate, passes);
+    return g_.sel(met, zero, g_.cf(1.0f));
 }
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
@@ -2163,8 +2255,8 @@ void FragmentLowering::read_row() {
     if (added) {
         // Its normal, or its face's where it has none (lit_by_face); GX's lights keep its own.
         const F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
-                              normal);
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_), normal,
+                              ray_receiver(variant_));
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -4169,7 +4261,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
                                    : receiver                        ? shadow_uniform_rows
                                                                      : 0;
     // At SL_SHADOWS_RAYS no maps, but the scene of rays.
-    const bool rays = receiver && variant.shadows == shadow_rays;
+    const bool rays = ray_receiver(variant);
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
     // that place whether or not it reads it, then the cut-outs' records and words.
     const bool eye_point = reads_eye_point(special, variant);

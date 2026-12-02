@@ -43,6 +43,14 @@ change is listed with what callers have to do.
   start, as the console booted the disc again when that program ended; a port no longer stops or crashes there
   ([Threads and memory](docs/threads-and-memory.md#the-sdks-os-calls)).
 
+- Added lights shadowed by rays: at `sonar.video.shadows` `rays` with `sonar.video.added_lights` on, each receiver
+  traces one ray toward each added light that lights it and takes none of that light, diffuse and highlight, where
+  the ray meets a draw, so a fire's or a lamp's light stays on its side of a wall. The ray stops short of the light
+  by its source sphere or half a meter by `world_meter`, the larger; a light of its owner alone is not traced.
+  `sonar/dev/render.h` gains `SL_RAY_MASK_OCCLUDES` (0x80), appended: the draws these rays stop at, every caster and
+  the prelit opaque world that writes depth, whose makers shaded no added light; a rule file's `-casts_shadows`
+  removes it. No new setting; the receivers' programs at every other level are unchanged.
+
 - Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
   cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes
   into the scene of rays as not opaque, and each receiver's ray reads the alpha the material's test would read at the

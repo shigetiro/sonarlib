@@ -3636,6 +3636,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct AddedLights {
         Vector<PlacedLight> placed;
         uint32_t owners = 0; // the owner tags of the frame placed (sl_frame::light_owner_count)
+        float stop = 0.0f;   // ray_light_stop_meters in the world's units (sl_render_desc.world_meter), at init
         LightsWriter writer;
         gpu::Buffer* data = nullptr;
         gpu::TransferBuffer* transfer = nullptr;
@@ -3921,6 +3922,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     target_height_ = height_ * scale_;
     ceiling_ = draw_scale_floor * scale_;
     draw_scale_ = drawn_scale_ = ceiling_;
+    added_.stop = ray_light_stop_meters * desc.world_meter;
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
@@ -6127,15 +6129,16 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     const sl_light_desc* key =
         shadow_.chosen < current.light_count && !shadow_.marks.empty() ? &current.lights[shadow_.chosen] : nullptr;
     const bool sky = !key && shadow_.sky;
+    const bool keyed = sky || (key && key->xform.id && key->xform.id <= frame.xform_count);
     KeyReach reach{};
     Mat44 projection;
-    bool fitted = fv != UINT32_MAX && (sky || (key && key->xform.id && key->xform.id <= frame.xform_count)) &&
-                  key_reach(frame.views[fv], reach);
+    // At rays, a view with no key still traces the added lights' rays.
+    bool fitted = fv != UINT32_MAX && (keyed || shadow_level_ == shadow_rays) && key_reach(frame.views[fv], reach);
     if (fitted) {
         const sl_view_desc& view = frame.views[fv];
-        // Toward the key from the camera, or the sky's straight up.
-        double toward[3] = {0.0, 1.0, 0.0}, length = 1.0;
-        if (!sky) {
+        // Toward the key from the camera, or the sky's straight up; with no key, none (ray_receiver_uniforms).
+        double toward[3] = {0.0, keyed ? 1.0 : 0.0, 0.0}, length = 1.0;
+        if (keyed && !sky) {
             const sl_mat34& world = frame.xforms[key->xform.id - 1];
             length = 0.0;
             for (int k = 0; k < 3; ++k) {
@@ -6172,16 +6175,17 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             fitted = fitted && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
                                             device_->caps().depth_clamp, first.split, shadow_.fit);
     }
-    if (!fitted) {
+    if (!fitted || !keyed) {
         if (presented)
             shadow_keyless_.fetch_add(1, std::memory_order_relaxed);
-        return;
+        if (!fitted)
+            return;
     }
     if (shadow_level_ != shadow_rays)
         receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shadow_.shade,
                           shadow_.uniforms);
     shadow_.fitted = fv;
-    if (presented)
+    if (presented && keyed)
         shadow_presents_.fetch_add(1, std::memory_order_relaxed);
     if (!recorded || shadow_level_ == shadow_rays)
         return; // the main pass draws nothing either; rays draw no maps
@@ -10381,7 +10385,7 @@ bool GpuSink::upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     AddedLights& a = added_;
     const bool one_cell = light_one_cell.load(std::memory_order_relaxed);
     bool written = a.writer.write(a.placed.data(), static_cast<uint32_t>(a.placed.size()), frame.views,
-                                  frame.view_count, one_cell, a.owners);
+                                  frame.view_count, one_cell, a.owners, a.stop);
     if (written && !grow_lights(uint64_t{a.writer.words().size()} * sizeof(uint32_t)))
         written = false;
     const size_t words = written ? a.writer.words().size() : empty_lights_words(frame.view_count, a.owners);

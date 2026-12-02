@@ -218,7 +218,8 @@ class RayScene {
     void put_attributes(Traced& t, const Mesh& mesh, const void* vertices, const void* indices);
     // The cut-outs' records and the words written since the last upload, copied in cmd; false when they could not be.
     bool upload_cutouts(gpu::CommandBuffer* cmd);
-    // Each draw of RayCover::cutout made unseen, without SL_RAY_MASK_CASTS_SHADOWS, as none of them is tested.
+    // Each draw of RayCover::cutout made unseen, without SL_RAY_MASK_CASTS_SHADOWS and SL_RAY_MASK_OCCLUDES, as none
+    // of them is tested.
     void unsee_cutouts();
     // Its buffer and bottom levels released, or retired for the next build to release where retire.
     void drop(Traced& t, bool retire = false);

@@ -100,6 +100,10 @@ TEST_CASE("the ray masks") {
         all |= m;
     }
     CHECK(all <= 0xFFu);
+    // Nor do the marks of what casts and what occludes share a bit with a kind or each other.
+    CHECK((all & (SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES)) == 0);
+    CHECK(SL_RAY_MASK_CASTS_SHADOWS != SL_RAY_MASK_OCCLUDES);
+    CHECK((all | SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES) <= 0xFFu);
 }
 
 TEST_CASE("the meshes rays see") {

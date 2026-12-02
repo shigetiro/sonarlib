@@ -462,7 +462,7 @@ void RayScene::unsee_cutouts() {
     for (RayDraw& r : draws_) {
         if (r.cover == RayCover::cutout) {
             r.cover = RayCover::cutout_unseen;
-            r.mask = static_cast<uint8_t>(r.mask & ~SL_RAY_MASK_CASTS_SHADOWS);
+            r.mask = static_cast<uint8_t>(r.mask & ~(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES));
         }
     }
     records_.clear();
@@ -968,7 +968,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         }
         for (gpu::AccelerationInstance& in : instances_)
             if (in.id < draws_.size() && draws_[in.id].cover == RayCover::cutout)
-                in.mask = static_cast<uint8_t>(in.mask & ~SL_RAY_MASK_CASTS_SHADOWS);
+                in.mask = static_cast<uint8_t>(in.mask & ~(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES));
     }
     if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size()))) {
         // The records copied are this build's, which the top level traced until now does not match.

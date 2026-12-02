@@ -418,7 +418,8 @@ typedef enum sl_draw_class {
 /** An opaque draw that writes depth: a character's, or the world's with SL_DRAW_LIT. A part of the world whose
     material lights no channel, a prelit one, has its shade in its colors already, so core does not find this flag
     for it; a rule file's +casts_shadows makes it cast. Found by core, as SL_DRAW_STATIC is. Only draws with it cast
-    shadows (sonar.video.shadows, window.h). */
+    shadows (sonar.video.shadows, window.h), but for the added lights' ray shadows, which a prelit one casts too
+    unless a rule file's -casts_shadows says not (SL_RAY_MASK_OCCLUDES, dev/render.h). */
 #define SL_DRAW_CASTS_SHADOWS 0x4u
 /** A world, character or water draw. Found by core, as SL_DRAW_STATIC is. Only draws with it receive shadows: in a
     material that lights a channel, with SL_DRAW_LIT, on the key light's share of its lighting; in one that lights

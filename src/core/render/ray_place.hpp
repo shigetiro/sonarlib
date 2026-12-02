@@ -26,8 +26,8 @@ inline bool ray_cutout(RayCover c) {
 
 // The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): its kind's bit, so a query names the
 // kinds it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD. An
-// opaque or cut-out draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too, unless it is an unseen
-// cut-out (place_ray_draws).
+// opaque or cut-out draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too, and one that occludes
+// (DrawClass::occludes) or casts SL_RAY_MASK_OCCLUDES, unless it is an unseen cut-out (place_ray_draws).
 uint8_t ray_mask(uint32_t cls, RayCover cover);
 
 // A traceable mesh's positions as builds read them: vertex_count of three floats, then with indices index_count of
@@ -104,7 +104,7 @@ struct RayDraw {
     // handle_count 0 for a rigid draw.
     uint32_t handle_first;
     uint32_t handle_count;
-    uint8_t mask; // ray_mask, with SL_RAY_MASK_CASTS_SHADOWS where it casts
+    uint8_t mask; // ray_mask, with SL_RAY_MASK_CASTS_SHADOWS where it casts and SL_RAY_MASK_OCCLUDES where it occludes
     RayCover cover;
     RayMorph morph; // a skinned draw's, set by the sink after placing
 };
@@ -147,9 +147,15 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
             continue;
         // An opaque caster's shadow is traced (SL_SHADOWS_RAYS), and a cut-out's where its alpha passes; a blended
         // one's would be its whole triangles'.
+        // The added lights' rays stop at it where it occludes, as they do at every caster.
         if ((covered == RayCover::opaque || covered == RayCover::cutout || covered == RayCover::cutout_whole) &&
-            d < current.classes.size() && (current.classes[d].flags & SL_DRAW_CASTS_SHADOWS))
-            mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);
+            d < current.classes.size()) {
+            const DrawClass& c = current.classes[d];
+            if (c.flags & SL_DRAW_CASTS_SHADOWS)
+                mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);
+            if (c.occludes)
+                mask = static_cast<uint8_t>(mask | SL_RAY_MASK_OCCLUDES);
+        }
         RayDraw* r = out.emplace_back();
         if (!r)
             return false;

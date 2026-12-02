@@ -1547,6 +1547,8 @@ void Classes::classify(Frame& f, Resources& r) {
         // no channel, has its shade in its colors: it would cast on the world its maker shaded already.
         if (solid && !blended && !no_depth_write && (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT)))
             flags |= SL_DRAW_CASTS_SHADOWS;
+        // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
+        bool occludes = solid && !blended && !no_depth_write;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
         // Its textures' means (lights.hpp, TextureMean), the colors they show or, as a light, their glows': each
@@ -1608,9 +1610,14 @@ void Classes::classify(Frame& f, Resources& r) {
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
             flags = (flags | rule.add) & ~rule.remove;
+            if (rule.remove & SL_DRAW_CASTS_SHADOWS)
+                occludes = false;
         }
-        if (reason == ClassReason::shadow_map)
+        if (reason == ClassReason::shadow_map) {
             flags &= SL_DRAW_ORDER_INDEPENDENT; // it neither casts, receives nor gives light
+            occludes = false;
+        }
+        out.occludes = (occludes || (flags & SL_DRAW_CASTS_SHADOWS)) ? 1 : 0;
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};

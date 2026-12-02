@@ -336,10 +336,15 @@ typedef enum sl_shadows {
    the key light, or the sky's, through the scene of rays (sl_render_trace_rays) against the draws that cast
    (SL_RAY_MASK_CASTS_SHADOWS), 4 rays and 12 more where those 4 do not agree, spread over a disc as wide as the light's
    own, so a shadow is sharp at its caster and softens away from it, at any distance; the same receivers, the same
-   darkening, the same blob shadows hidden. It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM,
-   logged, and a scene of rays: SL_RENDER_RAY_SCENE's, or else one made for it at the next frame submitted, of every
-   live mesh as SL_RENDER_RAY_SCENE's would hold it, and traced from that frame's present on, as from a start's first
-   present; given up at the first present after the level is changed again. Main thread. */
+   darkening, the same blob shadows hidden. With the added lights on (sl_render_set_lighting's SL_LIGHTING_ADDED) a
+   receiver traces one ray toward each added light that lights it there, with a key light in the view or none, against
+   the draws that occlude (SL_RAY_MASK_OCCLUDES), stopping short of the light by its source sphere or by half a meter
+   by sl_render_desc.world_meter (none where it is 0), the larger, and takes none of that light where it meets one: a
+   hard shadow, the light's highlight included. A light of its owner alone (SL_SCENE_LIGHT_OWNER_ONLY) is not traced.
+   It takes a device with ray queries, without which it is SL_SHADOWS_MEDIUM, logged, and a scene of rays:
+   SL_RENDER_RAY_SCENE's, or else one made for it at the next frame submitted, of every live mesh as
+   SL_RENDER_RAY_SCENE's would hold it, and traced from that frame's present on, as from a start's first present; given
+   up at the first present after the level is changed again. Main thread. */
 SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
 /* sl_render_set_reflections's choices. */
 typedef enum sl_reflections {
@@ -524,7 +529,9 @@ SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
    BLENDED where it blends; water is WATER whatever its material. The sky, effects, blob shadows and the HUD are never
    seen. A cut-out is hit over its whole triangles, as if opaque. CASTS_SHADOWS is not a kind: an opaque draw whose
    class casts shadows (SL_DRAW_CASTS_SHADOWS) has it besides its kind's, and SL_SHADOWS_RAYS traces toward the key
-   light against it. */
+   light against it. Nor is OCCLUDES: a draw that casts has it too, and so does an opaque draw of the world that writes
+   depth where its material lights no channel, a prelit one, whose maker shaded none of the added lights; unless a rule
+   file's -casts_shadows removes it. SL_SHADOWS_RAYS traces toward the added lights against it. */
 #define SL_RAY_MASK_WORLD 0x1u
 #define SL_RAY_MASK_CHARACTER 0x2u
 #define SL_RAY_MASK_WATER 0x4u
@@ -532,6 +539,7 @@ SL_DEV_API sl_result sl_render_set_smooth_cutouts(int on);
 #define SL_RAY_MASK_CUTOUT 0x10u
 #define SL_RAY_MASK_BLENDED 0x20u
 #define SL_RAY_MASK_CASTS_SHADOWS 0x40u
+#define SL_RAY_MASK_OCCLUDES 0x80u
 
 /* A ray in the world's space: a hit lies at origin + t * direction, t from t_min to t_max. */
 typedef struct sl_ray {

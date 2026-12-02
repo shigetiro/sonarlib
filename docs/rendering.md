@@ -1007,6 +1007,18 @@ be chosen at any time; on a device without them, shadows draw at medium, which t
 `SL_RENDER_FEATURE_RAYS` says whether the device can trace, and the overlay marks the `rays` choice unavailable with
 the reason where it cannot.
 
+With added lights on, `rays` shadows them too, which the maps do not. Each pixel an added light reaches traces one ray
+toward it, started off the surface as the key light's are, in a view with a key light or none, and takes none of its
+light, diffuse and highlight, where the ray meets a draw: a hard shadow, so that a fire's or a lamp's light stays on its
+side of a wall. The draws that stop these rays are those that cast, and the opaque parts of the world that write depth
+even where their material lights no channel: a prelit wall's baked colors hold the lamps its maker placed and none of
+the added lights, so it stops them as it would the light it was shaded for. A rule file's `-casts_shadows` keeps a draw
+from stopping them. A ray stops short of its light by the light's source sphere, 0.03 of its reach across, or by half a
+meter by `sl_render_desc.world_meter` (none where it is 0), the larger, so that a light inside what carries it, an
+actor's light at its center or a lamp in its glass, is not hidden by it; a light within that of a surface lights it
+unshadowed. A light of its owner alone (`SL_SCENE_LIGHT_OWNER_ONLY`) lights its owner from within and is not traced. At
+every other level the added lights are unshadowed, as before, and their shader modules are the same.
+
 A cut-out caster, a leaf, a fence or a grate whose holes the game cuts by its alpha test, casts by its holes under
 rays as under the maps. Such a draw goes into the scene as not opaque, and a ray that meets it finds the alpha the
 material's test would have read at that point and goes on through where the test fails. The alpha followed is a

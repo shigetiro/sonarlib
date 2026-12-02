@@ -113,16 +113,24 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 // - each header, light_header_rows rows:
 //   - 0 to 2, floats: M0, M1 and M3. For a point e = (x, y, z, 1) in eye space, w = max(M3·e, 1e-6); its cell's
 //     column is clamp(M0·e / w, 0, X - 1) and its row clamp(M1·e / w, 0, Y - 1), each truncated;
-//   - 3, floats: the slices' scale and bias: its slice is clamp(log2(w) * scale + bias, 0, Z - 1), truncated;
+//   - 3: the slices' scale and bias, floats: its slice is clamp(log2(w) * scale + bias, 0, Z - 1), truncated; then
+//     the word of its view's owner bits; then, a float, the least a ray toward a light stops short of it (write's
+//     stop, in the view's eye space);
 //   - 4: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
 // - each light, 2 rows of floats: its eye-space position and reach, then its color and its kind (PlacedLight::kind),
-//   once for each view, its tags' headers naming tag 0's;
+//   once for each view, its tags' headers naming tag 0's; then the view's owner bits, a word for each 32 lights, bit
+//   i % 32 of word i / 32 set where light i lights its owner's draws alone (PlacedLight::owner), which a ray receiver
+//   casts no ray toward (material_lowering.cpp, ChannelLighting::light_seen);
 // - each cell, by (slice * Y + row) * X + column, a word: its first index in the low light_cell_first_bits bits
 //   and their count above them;
 // - the indices, a byte each, four to a word, the first in its lowest bits.
 // A view that bins no lights has the empty header, at every tag: one cell with none.
 constexpr uint32_t light_header_rows = 5;
 constexpr uint32_t light_cell_first_bits = 23;
+// The least a receiver's ray toward an added light stops short of it at SL_SHADOWS_RAYS, in meters by
+// sl_render_desc.world_meter (none without it): about the half of a lamp's glass or an actor's body, where the light
+// sits inside what carries it, which would otherwise block its every ray.
+constexpr float ray_light_stop_meters = 0.5f;
 
 // The words of a buffer whose views all have the empty header, at each of light_owners tags and tag 0, and writes them
 // to out, which holds that many.
@@ -134,9 +142,10 @@ class LightsWriter {
     // Writes the buffer's words for a present's views and lights, with light_owners owner tags. Each view that bins
     // lights takes each light at its place in the eye space of the light's own view where that view is of its lens
     // (same_lens), else at its place in the world by its own camera. one_cell: each view's grid is one cell (the GPU
-    // sink's test hook). False, with no words, when out of memory.
+    // sink's test hook). stop: the least a receiver's ray toward a light stops short of it, a length in the world
+    // (ray_light_stop_meters). False, with no words, when out of memory.
     bool write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views, uint32_t view_count,
-               bool one_cell, uint32_t light_owners = 0);
+               bool one_cell, uint32_t light_owners = 0, float stop = 0.0f);
     const Vector<uint32_t>& words() const { return words_; }
 
   private:

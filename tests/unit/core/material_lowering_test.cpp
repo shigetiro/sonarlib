@@ -1380,7 +1380,7 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
     // are not flat (the flat ones are the hoist's, which has more to carry). One whose material writes a constant or
     // its value inverted reads nothing more than without shadows, and neither does one in floats whose color is 0
     // whatever its pixel, as a stage's rasterized color is for a mesh that has none: its share folds away.
-    size_t compared = 0, marked = 0, ambient_only = 0, prelit = 0, by_clip = 0, unshaded = 0, black = 0;
+    size_t compared = 0, marked = 0, ambient_only = 0, by_added = 0, prelit = 0, by_clip = 0, unshaded = 0, black = 0;
     // Whether the color a fragment program writes has red, green and blue of 0 whatever its pixel.
     const auto writes_black = [](const ir::Program& p) {
         const std::span<const ir::Instruction> code = p.instructions();
@@ -1486,10 +1486,23 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             for (uint32_t j = 0; j < std::min(c.special.channel_count, 2u); ++j) {
                 lit_color = lit_color || (c.special.channels[j] & 1) != 0;
             }
+            // At rays the added lights trace rays of their own wherever they light, a channel the game leaves unlit
+            // among them: a record that compares so, with no mark and no lit color, does not without them.
+            bool added_rays = false;
+            if (rays && compares && marks == others && !lit_color &&
+                (c.variant.lighting == lighting_added || c.variant.lighting == lighting_vertices_added)) {
+                Lowered bare = c;
+                bare.variant.lighting = c.variant.lighting == lighting_added ? lighting_pixels : lighting_vertices;
+                LoweredPrograms unadded;
+                REQUIRE(lower(bare, &unadded));
+                added_rays = count_of(unadded.fragment, Op::ray_candidates) == 0 &&
+                             count_of(unadded.fragment, Op::ray_blocked) == 0;
+            }
             CHECK(marks >= others);
             CHECK(compares || marks == others);
-            CHECK(!compares || marks > others || lit_color);
-            ambient_only += compares && marks == others ? 1u : 0u;
+            CHECK(!compares || marks > others || lit_color || added_rays);
+            ambient_only += compares && marks == others && !added_rays ? 1u : 0u;
+            by_added += added_rays ? 1u : 0u;
             CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx));
         } else if (!writes_value) {
             // A constant has no color to shade, and an inverted one would come out lighter: neither is shadowed.
@@ -1532,8 +1545,9 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
         }
     }
     std::printf("  receivers: %zu compare with the maps, %zu read the key's mark, %zu lit by their ambient alone, %zu "
-                "prelit, %zu of them by their clip position, %zu with no color to shade, %zu whose color is 0\n",
-                compared, marked, ambient_only, prelit, by_clip, unshaded, black);
+                "by the added lights' rays alone, %zu prelit, %zu of them by their clip position, %zu with no color to "
+                "shade, %zu whose color is 0\n",
+                compared, marked, ambient_only, by_added, prelit, by_clip, unshaded, black);
     CHECK(compared > 0);
     CHECK(marked > 0);
     CHECK(prelit > by_clip);

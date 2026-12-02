@@ -7459,11 +7459,18 @@ class EffectScene {
           card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), pane_(quad(-0.5f, -0.8f, 0.5f, -0.2f, -2.0f)),
           corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)), opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
 
+    // The scene view from the next present on: one of its own, which goes on from no previous present, and seen
+    // through `eye`.
+    void cut() const { ++id_; }
+    void look(const sl_mat34& eye) const { eye_ = eye; }
+
     // Records the scene's views into `frame`; a copy of the scene view's pixels into `copy` when it is a texture.
     void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0},
                 sl_mesh standing = {0}) const {
         sl_view_desc scene = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.05f, 0.05f, 0.1f, 1.0f});
+        scene.camera.view = eye_;
         scene.camera.projection = effects_projection();
+        scene.id = id_;
         const sl_view v = sl_frame_view(frame, &scene);
         const sl_vec4 grey{shade, shade, shade, 1.0f};
         draw(frame, v, {floor_, opaque_, grey});
@@ -7503,6 +7510,8 @@ class EffectScene {
     }
     sl_mesh floor_, wall_, card_, pane_, corner_;
     sl_material opaque_;
+    mutable uint64_t id_ = 0; // 0: the frame's first view, which goes on from the last present's first
+    mutable sl_mat34 eye_ = Mat34{};
 };
 
 sl_render_stats effect_stats() {
@@ -7760,8 +7769,10 @@ TEST_CASE("gpu render: a cut-out moved by part of an occlusion texel darkens the
     scene.present(0.3f, false, false, {0}, {0}, at[0]);
     const std::vector<uint8_t> off = target_pixels();
     REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    // Each a view of its own, so each present shows its estimate alone, not blended with the last.
     std::vector<uint8_t> on[2];
     for (int shift = 0; shift < 2; ++shift) {
+        scene.cut();
         scene.present(0.3f, false, false, {0}, {0}, at[shift]);
         on[shift] = target_pixels();
     }
@@ -7808,6 +7819,7 @@ TEST_CASE("gpu render: leaves filling part of each occlusion texel darken by par
     }
     REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
     for (int k = 0; k < 3; ++k) {
+        scene.cut(); // its estimate alone
         scene.present(0.3f, false, false, {0}, {0}, at[k]);
         on[k] = target_pixels();
     }
@@ -7830,6 +7842,47 @@ TEST_CASE("gpu render: leaves filling part of each occlusion texel darken by par
         CHECK(quarter * 3 < filled);
         CHECK_NEAR(moved, quarter, filled / 16);
     }
+}
+
+TEST_CASE("gpu render: the occlusion of a view that goes on keeps part of the last present's, and a cut none") {
+    Library lib;
+    sl_effects_tuning tuning{};
+    tuning.occlusion_radius = 0.25f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    const EffectScene scene;
+    // The scene alone, each a view of its own: from the eye, and from 1/20 to its right, under half a pixel at the
+    // card.
+    const sl_mat34 still = Mat34{}, moved = Mat34::from_translation(Vec3{-0.05f, 0.0f, 0.0f});
+    scene.cut();
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> still_alone = target_pixels();
+    scene.look(moved);
+    scene.cut();
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> moved_alone = target_pixels();
+
+    // A view that goes on with its camera still keeps the estimator's pattern: the picture alone, present after
+    // present, within a level of rounding.
+    scene.look(still);
+    scene.cut();
+    scene.present(0.3f, true, false);
+    for (int i = 0; i < 3; ++i) {
+        scene.present(0.3f, true, false);
+        CHECK(box_apart(target_pixels(), still_alone, 0, 0, size, size) <= 1);
+    }
+    // Its camera moved: the pattern turns and the kept occlusion blends in, so not the picture alone, but near it.
+    scene.look(moved);
+    scene.present(0.3f, true, false);
+    const std::vector<uint8_t> moved_on = target_pixels();
+    CHECK(moved_on != moved_alone);
+    const int apart = box_apart(moved_on, moved_alone, 0, 0, size, size);
+    CHECK(apart <= 12); // 9 on the host GPU
+    // A cut: the picture alone, byte for byte.
+    scene.cut();
+    scene.present(0.3f, true, false);
+    CHECK(target_pixels() == moved_alone);
+    CHECK_EQ(effect_stats().occlusion_presents, 8u);
 }
 
 TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it") {

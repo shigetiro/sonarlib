@@ -4,8 +4,8 @@
 // each texel's footprint its surface covers (effects_occlusion_depth.frag), read by its texels.
 //
 // Ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) as XeGTAO computes it at its medium quality:
-// 2 slices of the view's hemisphere, turned by an R2 sequence over a 4 x 4 ordered pattern that does not change from
-// frame to frame, which the blur's 7 taps average out, with 2 steps each way out to the radius, squared toward the
+// 2 slices of the view's hemisphere, turned by an R2 sequence over a 4 x 4 ordered pattern, which the blur's 7 taps
+// average out, the next 16 of the sequence at each phase, with 2 steps each way out to the radius, squared toward the
 // texel. Each side's horizon is the highest angle of what lies within reach, weighted down over the last 61.5% of the
 // radius; the two bound the arc the texel sees, integrated against the cosine about the normal projected into the
 // slice. The normal is from the texel's neighbors on each axis whose w is nearer its own. Unlike XeGTAO, each horizon
@@ -113,7 +113,8 @@ float4 estimate(float2 position) {
     const float falloff_add = (1.0 - falloff) / falloff + 1.0;
     static const uint order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
     const uint2 m = uint2(q) & 3u;
-    const float2 noise = frac(0.5 + float(order[m.y * 4u + m.x]) * float2(0.75487766624669276, 0.56984029099805327));
+    const float2 noise =
+        frac(0.5 + float(order[m.y * 4u + m.x] + 16u * phase) * float2(0.75487766624669276, 0.56984029099805327));
     // A radius of under 10 texels is faded out, as in XeGTAO.
     float visibility = saturate((10.0 - half_radius) / 100.0) * 0.5;
     const float min_s = 1.3 / half_radius; // the first step leaves the texel

@@ -145,6 +145,9 @@ struct ScreenHistory {
 
 // The clip from the world of a view: its projection times its eye from the world.
 void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&out)[4][4]);
+// A kept view's clip of a point in another view's eye space: the kept clip from the world times the world from that
+// eye, `view` inverted. False where it cannot be inverted or the product is not finite.
+bool clip_from_eye(const double (&clip_from_world)[4][4], const sl_mat34& view, double (&out)[4][4]);
 
 // The march through a kept scene (MarchUniforms::trace): pso-rewritten's medium, its steps, stopped at the first that
 // lands, then 4 halvings, with a length that scales with the surface's distance in place of its world units.

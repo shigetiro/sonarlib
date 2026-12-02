@@ -482,24 +482,32 @@ bool world_from_eye(const sl_mat34& view, double (&out)[4][4]) {
 
 } // namespace
 
-bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out) {
-    std::memset(&out, 0, sizeof out);
+bool clip_from_eye(const double (&clip_from_world)[4][4], const sl_mat34& view, double (&out)[4][4]) {
     double world[4][4];
-    if (!history.kept || !world_from_eye(view, world))
+    if (!world_from_eye(view, world))
         return false;
-    // The kept clip of a point in this view's eye space: C W e, its rows of x, y and w.
-    static constexpr int rows[3] = {0, 1, 3};
-    for (int r = 0; r < 3; ++r)
+    for (int r = 0; r < 4; ++r)
         for (int k = 0; k < 4; ++k) {
             double sum = 0.0;
             for (int j = 0; j < 4; ++j)
-                sum += history.clip_from_world[rows[r]][j] * world[j][k];
-            if (!std::isfinite(sum)) {
-                std::memset(&out, 0, sizeof out);
+                sum += clip_from_world[r][j] * world[j][k];
+            if (!std::isfinite(sum))
                 return false;
-            }
-            out.march[r][k] = static_cast<float>(sum);
+            out[r][k] = sum;
         }
+    return true;
+}
+
+bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    // The kept clip of a point in this view's eye space: C W e, its rows of x, y and w.
+    double clip[4][4];
+    if (!history.kept || !clip_from_eye(history.clip_from_world, view, clip))
+        return false;
+    static constexpr int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            out.march[r][k] = static_cast<float>(clip[rows[r]][k]);
     std::memcpy(out.screen, history.screen, sizeof out.screen);
     std::memcpy(out.limit, history.limit, sizeof out.limit);
     out.trace[0] = march_steps;

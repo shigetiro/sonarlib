@@ -827,10 +827,21 @@ full within the occlusion's reach behind the nearest, less as it lies farther, a
 the sky. The estimator weighs each texel it samples by its share and darkens a texel by its share of the occlusion, so
 leaves smaller than a texel at a canopy's edge darken the less the less of it they cover, which changes little as they
 move, where the texel flipped between a leaf's whole darkening and none. The texels an outline crosses, of a near
-surface against a far one, darken by their share too, a rim a texel wide lighter than the surface inside it. The
-occlusion costs GPU time while it is on: it reads every pixel of the main depth once a present, four gathers a texel,
-then the texels' w and share at each of the estimator's taps, and the darkening in the blur and the full-size blend.
-With it off, none of this is drawn or read.
+surface against a far one, darken by their share too, a rim a texel wide lighter than the surface inside it.
+
+A scene view that continues from the last present, as the camera's blend pairs views (`sl_view_desc.id`), keeps its
+occlusion. Each texel takes 85% of the darkening the last present had at the same surface: its place there from its
+pixel and w through the last present's camera, read from the texels whose w matches the surface's w then, and kept
+between the least and the most darkening of the texel's own surface about it this present. The estimator turns its
+pattern of taps at each present whose camera moved and keeps it while the camera stays. So what changes from present
+to present as the camera moves, the estimator's few taps and a crease's texels taking its nearer or its farther side,
+averages out over about seven presents instead of shimmering; a still camera draws the same picture present after
+present; and ground a character walks off follows at once. A view with no previous, the first present with the
+occlusion on, or one after the scene view's size changed draws that present's alone.
+
+The occlusion costs GPU time while it is on: it reads every pixel of the main depth once a present, four gathers a
+texel, then the texels' w and share at each of the estimator's taps, the darkening in the blur, the blend with the
+kept darkening, and the full-size blend. With it off, none of this is drawn or read, and nothing is kept.
 
 `sl_render_set_effects_tuning` tunes them for the game: bloom's threshold and knee, the strength of each bloom level,
 the occlusion's radius, strength and fade, and how much of a prelit draw's color a shadow takes

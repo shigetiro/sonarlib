@@ -803,6 +803,14 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- Ambient occlusion shook and flickered as the camera moved: each present drew it anew from a few taps turned by a
+  pattern fixed to the screen, so foliage and its ground took another estimate every present and a crease's
+  half-size texels flipped between its sides. A scene view that continues from the last present now keeps 85% of the
+  darkening the last one had at each surface it saw, reprojected through the two cameras and held between the least
+  and the most of the surface's darkening about it this present, so nothing trails behind a character; the
+  estimator's pattern turns only while the camera moves. A cut (a view with no previous), the first present with the
+  occlusion on or a new scene size draws its present's own, as before. No setting: the occlusion's switch covers it
+  ([Bloom and ambient occlusion](docs/rendering.md#bloom-and-ambient-occlusion)).
 - A game compiled its pipelines' shaders again at every start on NVIDIA's driver outside Windows once the driver's
   shader cache, one folder for every program on the host, was full: at its limit (1 GB by default) it keeps what it
   holds and stores no new shader. The GPU sink now points the driver at a folder of the game's own, `driver` beside the

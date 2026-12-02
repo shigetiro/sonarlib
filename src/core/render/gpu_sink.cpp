@@ -9630,7 +9630,10 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     Mat44 projection = view.camera.projection;
     if (area.at.stretched)
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-    const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor), area.viewport, projection};
+    // The occlusion the last present kept is blended in where the view continues it.
+    const bool continues = m.frame.view_history && m.frame.view_history[v];
+    const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor), area.viewport, projection,
+                                   view.camera.view, continues};
     // The depth it reads: the main depth at one sample, else its resolved color; neither, no occlusion.
     gpu::Texture* const depth =
         samples_ > 1 ? (depth_colors_ ? depth_color_ : nullptr) : (depth_sampled_ ? depth_ : nullptr);

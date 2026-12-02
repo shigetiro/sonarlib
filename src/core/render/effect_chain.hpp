@@ -10,9 +10,18 @@
 //
 // Ambient occlusion, at the first level's size: each texel the w of the nearest surface among the main depth's pixels
 // it covers (effects_occlusion_depth.frag), ground-truth ambient occlusion from it (effects_occlusion.frag), a
-// depth-aware blur across and one down (effects_occlusion_blur.frag), then an upsample to the target's size
-// (effects_upsample.frag), which blends the nearest half-size texels whose w is near the pixel's, or all of them where
-// none is, and keeps from the darkening what the main target's cover marks as hidden by see-through layers.
+// depth-aware blur across and one down (effects_occlusion_blur.frag), the blend with what the last present kept at the
+// same surfaces (effects_occlusion_temporal.frag), then an upsample to the target's size (effects_upsample.frag),
+// which blends the nearest half-size texels whose w is near the pixel's, or all of them where none is, and keeps from
+// the darkening what the main target's cover marks as hidden by see-through layers.
+//
+// The occlusion kept over presents. Each present keeps its occlusion and the camera it was drawn from; the next one
+// that continues the scene view (sl_resolved_frame::view_history) takes 85% of it at each surface the last one saw at
+// the same w, reprojected by the two cameras, and the rest its own. As the view moves the estimator's pattern turns,
+// the next 16 of its sequence a present, so its few samples average out over presents instead of crawling with the
+// screen; while it stays, the pattern does too, and the occlusion settles on one picture. A present with no kept
+// occlusion, as the first, the first after a cut or after the occlusion was off or its textures made again, draws its
+// own alone, with the pattern it started with.
 //
 // The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
 // first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn. The march through it
@@ -49,10 +58,15 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"effects_bright.frag",      "effects_tent.frag",
-                                                     "effects_occlusion_w.frag", "effects_occlusion_depth.frag",
-                                                     "effects_occlusion.frag",   "effects_occlusion_blur.frag",
-                                                     "effects_upsample.frag",    "effects_composite.frag"};
+    static constexpr const char* fragment_names[] = {"effects_bright.frag",
+                                                     "effects_tent.frag",
+                                                     "effects_occlusion_w.frag",
+                                                     "effects_occlusion_depth.frag",
+                                                     "effects_occlusion.frag",
+                                                     "effects_occlusion_blur.frag",
+                                                     "effects_occlusion_temporal.frag",
+                                                     "effects_upsample.frag",
+                                                     "effects_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -75,6 +89,8 @@ class EffectChain {
         gpu::Rect region;       // its pixels in the target
         gpu::Viewport viewport; // mapped
         sl_mat44 projection;    // widened for the display
+        sl_mat34 view;          // its eye from the world
+        bool continues;         // the view the last present showed, with no cut: the occlusion it kept is blended in
     };
     // Records the passes before the composite in cmd, outside any pass, and keeps what the composite draws. False
     // when it draws nothing: both effects off or undrawable, or the scene's pixels empty.
@@ -128,6 +144,7 @@ class EffectChain {
         stage_occlusion_depth,
         stage_occlusion,
         stage_occlusion_blur,
+        stage_occlusion_temporal,
         stage_upsample,
         stage_composite,
         stage_count
@@ -171,7 +188,7 @@ class EffectChain {
     bool ready_ = false;
     // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the kept scene's w into
     // r32_float; the occlusion's w and the share of each texel its surface covers into rg32_float; the occlusion and
-    // its blur into rg16_float; the upsample into r8_unorm.
+    // its blur and its blend with the kept one into rg16_float; the upsample into r8_unorm.
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;
@@ -179,6 +196,7 @@ class EffectChain {
     gpu::GraphicsPipeline* occlusion_depth_ = nullptr;
     gpu::GraphicsPipeline* occlusion_ = nullptr;
     gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_temporal_ = nullptr;
     gpu::GraphicsPipeline* upsample_ = nullptr;
     gpu::GraphicsPipeline* composite_ = nullptr;
     Attachments composite_for_{};
@@ -189,7 +207,22 @@ class EffectChain {
     gpu::Texture* w_half_ = nullptr;
     gpu::Texture* occlusion_half_[2] = {};
     gpu::Texture* occlusion_full_ = nullptr;
+    // The occlusion kept over presents, each present's blend into the one the last did not write.
+    gpu::Texture* occlusion_kept_[2] = {};
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
+    // What the last present kept in occlusion_kept_[kept_.index], and where it was drawn from: its scene view's clip
+    // from the world, its clip's x / w and y / w to its texels (x = to_texel[0] x/w + to_texel[1], y likewise), its
+    // part's last texel and the unit its w is kept in; and the estimator's pattern then.
+    struct KeptOcclusion {
+        bool valid = false;
+        uint32_t index = 0;
+        double clip_from_world[4][4] = {};
+        double to_texel[4] = {};
+        int32_t high[2] = {};
+        float w_unit = 0.0f;
+        uint32_t phase = 0;
+    };
+    KeptOcclusion kept_;
     History history_;
     uint32_t history_width_ = 0, history_height_ = 0;
     bool bloom_failed_ = false, occlusion_failed_ = false, history_failed_ = false; // logged, for their sizes

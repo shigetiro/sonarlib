@@ -5,8 +5,10 @@
 // checked against the scene's own numbers; the floor moved in a second frame and traced at the presents of alpha 0.5
 // and 1, as each blends it; and the arguments the call refuses. Then three skinned quads, by joints, by weights and by
 // terms, each bent by moving its second joint, traced where each present's transforms put their vertices, over more
-// presents than a bottom level is refit before it is built afresh. A build without SONAR_SDL3_RAYS has no structures:
-// the call is unsupported. Runs again on lavapipe as gpu_ray_scene_lavapipe.
+// presents than a bottom level is refit before it is built afresh; and the three with a morph target, which raises
+// their far corners, at weights, without weights, bent, and the one without joints in a frame of no skinned draw. A
+// build without SONAR_SDL3_RAYS has no structures: the call is unsupported. Runs again on lavapipe as
+// gpu_ray_scene_lavapipe.
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
 #include <sonar/sonar.h>
@@ -15,6 +17,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 
 namespace {
@@ -240,6 +243,104 @@ struct Skinned {
     }
 };
 
+// The quads of Skinned with a morph target each, which raises their far corners (x = 1) by 2: one without joints, one
+// with joint 1 at the far corners, and one of terms, half joint 1's at the far corners.
+struct Morphed {
+    sl_mesh rigid{}, jointed{}, termed{};
+    sl_material material{};
+
+    Morphed() {
+        static const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+        struct Vertex {
+            float position[3];
+            uint8_t joints[4];
+        };
+        static const Vertex vertices[4] = {{{-1, 0, -1}, {0, 0, 0, 0}},
+                                           {{1, 0, -1}, {1, 0, 0, 0}},
+                                           {{1, 0, 1}, {1, 0, 0, 0}},
+                                           {{-1, 0, 1}, {0, 0, 0, 0}}};
+        static const float raised[4][3] = {{0, 0, 0}, {0, 2, 0}, {0, 2, 0}, {0, 0, 0}};
+        static const sl_vertex_attribute attributes[2] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                          {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12}};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = sizeof(Vertex);
+        md.attributes = attributes;
+        md.attribute_count = 1;
+        md.vertices = vertices;
+        md.index_format = SL_INDEX_U16;
+        md.index_count = 6;
+        md.indices = indices;
+        md.morph_positions = &raised[0][0];
+        md.morph_target_count = 1;
+        rigid = sl_mesh_create(&md);
+        REQUIRE(rigid.id != 0);
+        md.attribute_count = 2;
+        jointed = sl_mesh_create(&md);
+        REQUIRE(jointed.id != 0);
+        static const uint32_t starts[5] = {0, 1, 3, 5, 6};
+        static const sl_mesh_term terms[6] = {{0, 1.0f, {-1, 0, -1}, {0, 1, 0}}, {0, 0.5f, {1, 0, -1}, {0, 1, 0}},
+                                              {1, 0.5f, {1, 0, -1}, {0, 1, 0}},  {0, 0.5f, {1, 0, 1}, {0, 1, 0}},
+                                              {1, 0.5f, {1, 0, 1}, {0, 1, 0}},   {0, 1.0f, {-1, 0, 1}, {0, 1, 0}}};
+        static const float term_raised[6][3] = {{0, 0, 0}, {0, 2, 0}, {0, 2, 0}, {0, 2, 0}, {0, 2, 0}, {0, 0, 0}};
+        md.vertices = nullptr;
+        md.vertex_stride = 12;
+        md.attribute_count = 1;
+        md.term_starts = starts;
+        md.terms = terms;
+        md.term_count = 6;
+        md.morph_positions = &term_raised[0][0];
+        termed = sl_mesh_create(&md);
+        REQUIRE(termed.id != 0);
+        sl_material_desc desc{};
+        desc.cull = SL_CULL_NONE;
+        material = sl_material_create(&desc);
+        REQUIRE(material.id != 0);
+    }
+
+    // A frame of the three quads, draws 0 to 2, characters, joint 0 at height a and joint 1 at b, each draw's target
+    // at weight, or with no weights when weighted is false. The rigid quad's draw names joint 0 alone; with alone, it
+    // is the frame's one draw.
+    void submit(float a, float b, float weight, bool weighted = true, bool alone = false) const {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f != nullptr);
+        sl_view_desc main{};
+        main.id = 1;
+        main.camera.view = translation(0.0f, -1.0f, -10.0f);
+        sl_mat44 projection{};
+        projection.m[0][0] = 1.0f;
+        projection.m[1][1] = 1.0f;
+        projection.m[2][2] = -1.01f;
+        projection.m[2][3] = -0.101f;
+        projection.m[3][2] = -1.0f;
+        main.camera.projection = projection;
+        main.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        main.clear_depth = 1.0f;
+        main.anchor = SL_ANCHOR_CENTER;
+        const sl_view v = sl_frame_view(f, &main);
+        REQUIRE(v.id != 0);
+        const sl_mesh meshes[3] = {rigid, jointed, termed};
+        const float x[3] = {0.0f, 4.0f, -4.0f};
+        for (uint32_t i = 0; i < (alone ? 1u : 3u); ++i) {
+            const sl_mat34 first = translation(x[i], a, 0.0f), second = translation(x[i], b, 0.0f);
+            const sl_xform xforms[2] = {sl_xform_set(f, SL_ID(2, 2 * i), &first, 0),
+                                        sl_xform_set(f, SL_ID(2, 2 * i + 1), &second, 0)};
+            sl_draw_desc d{};
+            d.mesh = meshes[i];
+            d.range = {0, 6};
+            d.material = material;
+            d.xforms = xforms;
+            d.xform_count = i == 0 ? 1u : 2u;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_CHARACTER;
+            d.morph_weights = weighted ? &weight : nullptr;
+            d.morph_weight_count = weighted ? 1u : 0u;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+        }
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    }
+};
+
 sl_ray ray(float ox, float oy, float oz, float dx, float dy, float dz) {
     return {{ox, oy, oz}, 0.0f, {dx, dy, dz}, 100.0f};
 }
@@ -255,11 +356,15 @@ TEST_CASE("gpu: the scene's ray structures") {
     const sl_ray down = ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f);
     // Nothing is built before the first present; without rays, nothing ever is.
     const sl_result before = sl_render_trace_rays(&down, 1, SL_RAY_MASK_WORLD, &hit);
+    // The sink says whether it can make the scene, as the shadows' rays choice is marked by.
+    const bool rays_feature = (sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0;
 #if !SONAR_TEST_RAYS
     CHECK_EQ(before, SL_ERROR_UNSUPPORTED);
+    CHECK_FALSE(rays_feature);
     return;
 #else
     REQUIRE_EQ(before, SL_ERROR_NOT_FOUND);
+    CHECK(rays_feature);
 #endif
 
     scene.submit(-0.5f);
@@ -386,5 +491,46 @@ TEST_CASE("gpu: the scene's ray structures of skinned meshes") {
     scene.submit(1.0f, 1.0f);
     REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     check(1.0f, 1.0f);
+#endif
+}
+
+TEST_CASE("gpu: the scene's ray structures of morphed meshes") {
+    Library library;
+    Morphed scene;
+#if !SONAR_TEST_RAYS
+    sl_ray_hit hit{};
+    const sl_ray down = ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f);
+    CHECK_EQ(sl_render_trace_rays(&down, 1, SL_RAY_MASK_CHARACTER, &hit), SL_ERROR_UNSUPPORTED);
+#else
+    // Down onto each quad at x = 0.3 of it, from height 5: its far corners' share there is 0.65, and joint 1's 0, 0.65
+    // and 0.325.
+    const sl_ray rays[3] = {ray(0.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f), ray(4.3f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f),
+                            ray(-3.7f, 5.0f, 0.25f, 0.0f, -1.0f, 0.0f)};
+    const float share[3] = {0.0f, 0.65f, 0.325f};
+    const auto check = [&](float a, float b, float weight, uint32_t count = 3) {
+        sl_ray_hit hits[3];
+        REQUIRE_EQ(sl_render_trace_rays(rays, count, SL_RAY_MASK_CHARACTER, hits), SL_OK);
+        for (uint32_t i = 0; i < count; ++i) {
+            CHECK_NEAR(hits[i].t, 5.0f - (a + share[i] * (b - a) + 0.65f * 2.0f * weight), 1e-3f);
+            CHECK_EQ(hits[i].draw, i);
+        }
+    };
+
+    // Unweighted, then at 0, a half and whole, then bent by joint 1 and raised.
+    for (const float weight : {0.0f, 0.5f, 1.0f}) {
+        scene.submit(-0.5f, -0.5f, weight);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        check(-0.5f, -0.5f, weight);
+    }
+    scene.submit(-0.5f, -0.5f, 1.0f, false);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(-0.5f, -0.5f, 0.0f);
+    scene.submit(-0.5f, -1.5f, 0.5f);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(-0.5f, -1.5f, 0.5f);
+    // The quad without joints alone, its frame without a skinned draw: raised all the same.
+    scene.submit(0.5f, 0.5f, 1.0f, true, true);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    check(0.5f, 0.5f, 1.0f, 1);
 #endif
 }

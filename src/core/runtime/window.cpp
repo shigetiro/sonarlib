@@ -640,7 +640,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             video_key::shadows, "Shadows", shadows_names, shadows_count, 0,
             "Things cast shadows from the sun or the brightest far light, on themselves and what is under them, in "
             "place of the game's round ones; higher is sharper and reaches farther, for more GPU. Rays trace each "
-            "shadow toward the light instead of drawing maps, on GPUs with ray queries",
+            "shadow toward the light instead of drawing maps, on a build and GPU with ray queries; without them, "
+            "medium maps are drawn and the choice says why",
             {.cost = cost_heavy, .costs = shadows_costs});
         if (result != SL_OK)
             return result;

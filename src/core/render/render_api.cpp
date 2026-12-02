@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -26,6 +27,7 @@
 namespace sonar {
 namespace {
 
+using render::RaysMissing;
 using render::Renderer;
 
 struct State {
@@ -157,15 +159,34 @@ constexpr FeatureSetting feature_settings[] = {
      "This GPU backend cannot time its frames beside its submits"},
 };
 
+// sonar.video.shadows's rays, traced only where the sink can make the scene of rays: without it, the choice says why
+// and what is drawn instead, the medium maps (GpuSink::use_shadows).
+void mark_rays_choice(uint32_t features, RaysMissing missing) {
+    const sl_setting setting = sl_settings_find("sonar.video.shadows");
+    sl_setting_info info{};
+    if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
+        return;
+    for (uint32_t i = 0; i < info.choice_count; ++i)
+        if (const char* name = sl_settings_get_choice_name(setting, i); name && std::strcmp(name, "rays") == 0)
+            (void)sl_settings_set_choice_available(
+                setting, i, (features & SL_RENDER_FEATURE_RAYS) != 0,
+                missing == RaysMissing::unbuilt ? "This build has no ray queries: medium shadow maps are drawn instead"
+                                                : "This GPU has no ray queries: medium shadow maps are drawn instead");
+}
+
 } // namespace
 
 void render_mark_video_settings() {
     uint32_t features = ~0u;
-    if (Use r; r && r->on_gpu())
+    RaysMissing missing = RaysMissing::unbuilt;
+    if (Use r; r && r->on_gpu()) {
         features = r->features();
+        missing = r->rays_missing();
+    }
     for (const FeatureSetting& f : feature_settings)
         if (const sl_setting setting = sl_settings_find(f.key); setting.id)
             (void)sl_settings_set_available(setting, (features & f.feature) != 0, f.note);
+    mark_rays_choice(features, missing);
 }
 
 void render_shutdown() {

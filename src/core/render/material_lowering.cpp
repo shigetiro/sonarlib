@@ -6,6 +6,7 @@
 // components it reads.
 #include "render/material_lowering.hpp"
 
+#include "render/ray_cutouts.hpp"
 #include "render/shadows.hpp"
 
 #include <sonar/base/vector.hpp>
@@ -56,6 +57,9 @@ bool makes_no_value(Op op) {
 }
 bool is_loop(Op op) {
     return op == Op::loop_begin || op == Op::loop_carry || op == Op::loop_next || op == Op::loop_end;
+}
+bool is_ray_body(Op op) {
+    return op == Op::ray_candidates || op == Op::ray_candidate_barycentrics || op == Op::ray_candidates_end;
 }
 bool is_sample(Op op) {
     return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
@@ -115,7 +119,7 @@ bool evaluate(Op op, Scalar s, uint32_t a, uint32_t b, uint32_t c, uint32_t* r) 
 }
 
 // What a program declares beside its textures, which are those its samples use.
-struct Resources {
+struct ProgramResources {
     uint32_t storage_buffers;
     uint32_t uniform_rows;   // 0: no uniform buffer
     uint32_t shadow_texture; // a receiver's shadow texture's slot, declared whether it is read or not; UINT32_MAX: none
@@ -251,6 +255,19 @@ class Graph {
     Value ray_blocked(uint32_t slot, Value origin, Value ray, Value mask) {
         return make(Op::ray_blocked, of(boolean), {origin, ray, mask}, std::span<const uint32_t>(&slot, 1));
     }
+    // A ray's candidates through that scene, as ray_blocked's ray: the body that follows runs for each hit on a draw
+    // that is not opaque, with its instance's custom index and its triangle, and its barycentrics; its end commits the
+    // hit where commit is and gives whether a hit, opaque or committed, was met. What a body makes is not shared with
+    // what comes after it.
+    Value ray_candidates(uint32_t slot, Value origin, Value ray, Value mask) {
+        return make(Op::ray_candidates, of(u32, 2), {origin, ray, mask}, std::span<const uint32_t>(&slot, 1));
+    }
+    Value ray_candidate_barycentrics(Value candidate) {
+        return make(Op::ray_candidate_barycentrics, of(f32, 2), {candidate});
+    }
+    Value ray_candidates_end(Value candidate, Value commit) {
+        return make(Op::ray_candidates_end, of(boolean), {candidate, commit});
+    }
 
     // Inputs and fetches.
     Value load(uint32_t slot, Value index, uint32_t count = 1) {
@@ -296,7 +313,8 @@ class Graph {
 
     // Drops what no output needs, emits the rest in order with its resources, and finishes the program; the
     // varyings it reads into *varyings when that is not null.
-    [[nodiscard]] sl_result finish(const Resources& resources, ir::Program* out, Varyings* varyings, ir::Error* error);
+    [[nodiscard]] sl_result finish(const ProgramResources& resources, ir::Program* out, Varyings* varyings,
+                                   ir::Error* error);
 
     // The nodes as made, each operand earlier than its reader, for a pass that copies them into another graph.
     size_t size() const { return nodes_.size(); }
@@ -343,10 +361,15 @@ class Graph {
     static uint32_t hash(const ir::Instruction& in);
     static bool same(const ir::Instruction& a, const ir::Instruction& b);
 
-    // Whether node id is in a loop that has ended.
+    // Whether node id is in a loop or a ray body that has ended.
     bool in_ended_loop(uint32_t id) const {
         for (uint32_t l = 0; l < loops_; ++l) {
             if (id >= ended_[l][0] && id < ended_[l][1]) {
+                return true;
+            }
+        }
+        for (uint32_t l = 0; l < bodies_; ++l) {
+            if (id >= ended_bodies_[l][0] && id < ended_bodies_[l][1]) {
                 return true;
             }
         }
@@ -359,6 +382,9 @@ class Graph {
     uint32_t loop_ = ir::no_instruction; // the open loop's loop_begin
     uint32_t loops_ = 0;                 // ended, each by its loop_begin and loop_end
     std::array<std::array<uint32_t, 2>, ir::max_loops> ended_{};
+    uint32_t body_ = ir::no_instruction; // the open ray body's ray_candidates
+    uint32_t bodies_ = 0;                // ended, each by its ray_candidates and ray_candidates_end
+    std::array<std::array<uint32_t, 2>, ir::max_ray_bodies> ended_bodies_{};
     Stage stage_;
     bool early_ = false;
     bool failed_ = false;
@@ -507,6 +533,18 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
                 ended_[loops_++] = {loop_, v.id};
             }
             loop_ = ir::no_instruction;
+        }
+        return v;
+    }
+    if (is_ray_body(op)) {
+        const Value v = append(in);
+        if (op == Op::ray_candidates) {
+            body_ = v.id;
+        } else if (op == Op::ray_candidates_end && body_ != ir::no_instruction) {
+            if (bodies_ < ir::max_ray_bodies) {
+                ended_bodies_[bodies_++] = {body_, v.id};
+            }
+            body_ = ir::no_instruction;
         }
         return v;
     }
@@ -810,7 +848,7 @@ Value Graph::append(const ir::Instruction& in) {
     return {id};
 }
 
-sl_result Graph::finish(const Resources& resources, ir::Program* out, Varyings* varyings, ir::Error* error) {
+sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Varyings* varyings, ir::Error* error) {
     if (failed_) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
@@ -1300,6 +1338,91 @@ constexpr uint32_t ray_world_row = offsetof(RayShadowUniforms, world) / 16,
                    ray_up_row = offsetof(RayShadowUniforms, up) / 16,
                    ray_lift_row = offsetof(RayShadowUniforms, lift) / 16;
 constexpr uint32_t ray_scene_slot = 0;
+// A ray receiver's storage buffers after the records and the added lights' place: the cut-outs' records and words
+// (render/ray_cutouts.hpp), which the sink binds for each of them.
+constexpr uint32_t ray_records_slot = 2, ray_words_slot = 3, ray_receiver_buffers = 4;
+constexpr uint32_t cutout_head_word = offsetof(CutoutRecord, attributes) / 4,
+                   cutout_matrix_word = offsetof(CutoutRecord, matrix) / 4,
+                   cutout_pass_word = offsetof(CutoutRecord, pass) / 4;
+static_assert(offsetof(CutoutRecord, size) / 4 == cutout_head_word + 4 && offsetof(CutoutRecord, flags) / 4 == 5 &&
+              cutout_matrix_word == 6 && cutout_pass_word == 12 && hit_vertex_bytes == 24);
+
+// The largest whole number not above x, for x within 2^23 of 0.
+Value floor_of(Graph& g, Value x) {
+    const Value c = g.clamp(x, g.cf(-8388608.0f), g.cf(8388608.0f));
+    const Value t = g.to(g.to(c, i32), f32);
+    return g.sub(t, g.sel(g.gt(t, c), g.cf(1.0f), g.cf(0.0f)));
+}
+
+// A coordinate into 0 to 1 by a wrap (sl_wrap): repeated, clamped or mirrored.
+Value wrapped(Graph& g, Value x, Value wrap) {
+    const Value one = g.cf(1.0f), two = g.cf(2.0f);
+    const Value repeat = g.sub(x, floor_of(g, x));
+    const Value twice = g.sub(x, g.mul(two, floor_of(g, g.mul(x, g.cf(0.5f)))));
+    const Value mirror = g.sel(g.gt(twice, one), g.sub(two, twice), twice);
+    const Value clamped = g.clamp(x, g.cf(0.0f), one);
+    return g.sel(g.eq(wrap, g.cu(SL_WRAP_CLAMP)), clamped, g.sel(g.eq(wrap, g.cu(SL_WRAP_MIRROR)), mirror, repeat));
+}
+
+// GX's product of two alphas, 0 to 255 (cutout_multiply).
+Value alpha_product(Graph& g, Value a, Value b) { return g.shr(g.mul(a, g.add(b, g.shr(b, g.cu(7)))), g.cu(8)); }
+
+// Whether a ray's candidate on a cut-out passes its alpha test there, as its rasterized fragments are kept: its
+// record by its instance's custom index; its triangle's vertices' first coordinates and alphas weighed by the hit's
+// barycentrics; its texture's mask at those coordinates through the record's matrix and wraps, 255 for none; times
+// the vertex's alpha where the record takes it, then its constant; and that alpha's bit of the pass set. Every word
+// read lies in its buffer: one that a record has none of reads word 0 in its place.
+Value cutout_candidate_passes(Graph& g, Value candidate) {
+    const Value zero = g.cu(0);
+    const Value record = g.mul(g.extract(candidate, 0), g.cu(cutout_record_words));
+    const Value triangle = g.extract(candidate, 1);
+    const Value head = g.load(ray_records_slot, g.add(record, g.cu(cutout_head_word)), 4);
+    const Value attributes = g.extract(head, 0), indices = g.extract(head, 1), first = g.extract(head, 2),
+                mask = g.extract(head, 3);
+    const Value tail = g.load(ray_records_slot, g.add(record, g.cu(cutout_head_word + 4)), 4);
+    const Value size = g.extract(tail, 0), flags = g.extract(tail, 1);
+    const Value rows = g.cast(g.load(ray_records_slot, g.add(record, g.cu(cutout_matrix_word + 2)), 4), f32);
+    const Value m00 = g.cast(g.extract(tail, 2), f32), m01 = g.cast(g.extract(tail, 3), f32);
+    const Value m02 = g.extract(rows, 0), m10 = g.extract(rows, 1), m11 = g.extract(rows, 2), m12 = g.extract(rows, 3);
+
+    // The vertices' coordinates and alpha, weighed.
+    const Value weights = g.ray_candidate_barycentrics(candidate);
+    const Value w1 = g.extract(weights, 0), w2 = g.extract(weights, 1);
+    const Value w0 = g.sub(g.sub(g.cf(1.0f), w1), w2);
+    const Value indexed = g.ne(indices, g.cu(hit_none));
+    const Value base = g.add(first, g.mul(triangle, g.cu(3)));
+    Value s = g.cf(0.0f), t = s, alpha = s;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value element = g.add(base, g.cu(k));
+        const Value index = g.load(ray_words_slot, g.sel(indexed, g.add(indices, element), zero));
+        const Value vertex = g.sel(indexed, index, element);
+        const Value at = g.add(attributes, g.mul(vertex, g.cu(hit_vertex_bytes / 4)));
+        const Value v = g.load(ray_words_slot, g.add(at, g.cu(3)), 3);
+        const Value w = k == 0 ? w0 : k == 1 ? w1 : w2;
+        s = g.add(s, g.mul(w, g.cast(g.extract(v, 0), f32)));
+        t = g.add(t, g.mul(w, g.cast(g.extract(v, 1), f32)));
+        alpha = g.add(alpha, g.mul(w, g.to(g.shr(g.extract(v, 2), g.cu(24)), f32)));
+    }
+
+    // The texture's alpha, at its mask's nearest texel.
+    const Value u = wrapped(g, g.add(g.add(g.mul(m00, s), g.mul(m01, t)), m02), g.band(flags, g.cu(3)));
+    const Value v = wrapped(g, g.add(g.add(g.mul(m10, s), g.mul(m11, t)), m12), g.band(g.shr(flags, g.cu(2)), g.cu(3)));
+    const Value width = g.band(size, g.cu(0xFFFF)), height = g.shr(size, g.cu(16));
+    const Value textured = g.ne(mask, g.cu(hit_none));
+    const Value x = g.min(g.to(g.mul(u, g.to(width, f32)), u32), g.sub(g.max(width, g.cu(1)), g.cu(1)));
+    const Value y = g.min(g.to(g.mul(v, g.to(height, f32)), u32), g.sub(g.max(height, g.cu(1)), g.cu(1)));
+    const Value texel = g.add(g.mul(y, width), x);
+    const Value word = g.load(ray_words_slot, g.sel(textured, g.add(mask, g.shr(texel, g.cu(2))), zero));
+    const Value byte = g.band(g.shr(word, g.shl(g.band(texel, g.cu(3)), g.cu(3))), g.cu(255));
+    Value a = g.sel(textured, byte, g.cu(255));
+
+    // Times the vertex's alpha, then the constant.
+    const Value vertex_alpha = g.to(g.round_even(g.clamp(alpha, g.cf(0.0f), g.cf(255.0f))), u32);
+    a = g.sel(g.ne(g.band(flags, g.cu(cutout_vertex_alpha)), zero), alpha_product(g, a, vertex_alpha), a);
+    a = alpha_product(g, a, g.band(g.shr(flags, g.cu(8)), g.cu(255)));
+    const Value pass = g.load(ray_records_slot, g.add(record, g.add(g.cu(cutout_pass_word), g.shr(a, g.cu(5)))));
+    return g.ne(g.band(g.shr(pass, g.band(a, g.cu(31))), g.cu(1)), zero);
+}
 
 // A ray receiver's visibility of the key light at a pixel, 0 to 1 (SL_SHADOWS_RAYS): rays from its eye position moved
 // along its unit normal by a share of its eye depth, at least the block's least, taken to the world, toward the light
@@ -1338,7 +1461,9 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
             d[c] = g.add(g.add(g.extract(toward, c), g.mul(g.extract(across, c), du)), g.mul(g.extract(up, c), dv));
         }
         d[3] = reach;
-        return g.sel(g.ray_blocked(ray_scene_slot, from, g.construct(d), mask), one, zero);
+        // Cut-outs are candidates, met where their alpha passes.
+        const Value candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), mask);
+        return g.sel(g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate)), one, zero);
     };
     Value hits = blocked(g.cu(0));
     for (uint32_t k = 1; k < 4; ++k) {
@@ -3566,11 +3691,12 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
         }
     }
     uint32_t reserved = 1u << row_location;
-    bool in_loop = false; // what a loop's body makes stays in it
+    bool in_loop = false, in_body = false; // what a loop's or ray body's makes stays in it
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
         in_loop = (in_loop || in.op == Op::loop_begin) && in.op != Op::loop_end;
-        if (live[i] == 0 || in_loop) {
+        in_body = (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end;
+        if (live[i] == 0 || in_loop || in_body) {
             continue;
         }
         // A contracted graph's floats need not give the same bits in both: its divisions and math hoist too.
@@ -3827,9 +3953,6 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     }
     LoweredPrograms lowered;
     Varyings varyings{};
-    // The records, and the added lights' buffer for a variant that adds them (lights.hpp).
-    const bool per_pixel = lit_per_pixel(special, variant);
-    const uint32_t fragment_buffers = variant.lighting == lighting_added && per_pixel ? 2 : 1;
     // A receiver's block and maps, which the sink binds for every mesh that has a level of shadows: one lit per pixel
     // and a prelit one read them.
     const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
@@ -3839,6 +3962,12 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
                                                                      : 0;
     // At SL_SHADOWS_RAYS no maps, but the scene of rays.
     const bool rays = receiver && variant.shadows == shadow_rays;
+    // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
+    // that place whether or not it reads it, then the cut-outs' records and words.
+    const bool per_pixel = lit_per_pixel(special, variant);
+    const uint32_t fragment_buffers = rays                                              ? ray_receiver_buffers
+                                      : variant.lighting == lighting_added && per_pixel ? 2
+                                                                                        : 1;
     const uint32_t shadow_texture = receiver && !rays ? shadow_texture_slot : UINT32_MAX;
     sl_result result =
         fs->finish({fragment_buffers, fragment_rows, shadow_texture, rays}, &lowered.fragment, &varyings, error);
@@ -3852,7 +3981,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         }
     }
     Graph vertex(Stage::vertex);
-    Resources vertex_resources{1, 0, UINT32_MAX, false};
+    ProgramResources vertex_resources{1, 0, UINT32_MAX, false};
     Value row{};
     if (variant.particles) {
         ParticleVertex lowering(vertex, varyings, variant);

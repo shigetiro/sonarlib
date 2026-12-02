@@ -689,6 +689,9 @@ struct MaterialMirror {
     // With a specialization: an opaque cutout, whose alpha test or cutoff is a threshold its alpha crosses
     // (smooths_cutouts()) and whose depth is tested after it. Its draws take own_coverage.
     bool cutout = false;
+    // An opaque material that keeps fragments by an alpha test or cutoff: how rays find its alpha at a hit
+    // (render/ray_cutouts.hpp). Not followed for any other.
+    CutoutRecipe rays;
 };
 
 // CombinerUniforms::inputs for a draw: what a mesh layout has, and what a material's generators and channels make
@@ -1993,6 +1996,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     float widening() const override;
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
+    RaysMissing rays_missing() const override { return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt; }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -2554,6 +2558,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void morph_frame(const Frame& frame);
     // The frame's morphs into its slot's buffer, once a frame, before anything draws it. Main thread.
     void run_morphs(gpu::CommandBuffer* cmd, const Frame& frame);
+    // The present's ray draws of meshes the frame morphs given their morphs (RayDraw::morph), and the buffer
+    // run_morphs fills; null when the frame morphs none. Main thread.
+    gpu::Buffer* ray_morphs(const Frame& frame);
     // Preparation worker: a frame's copies, in one command buffer and copy pass begun by the first that has something
     // to copy, and submitted by prepare after the last.
     struct WorkerCopy {
@@ -2566,7 +2573,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
     bool upload_refs(const Frame& frame, WorkerCopy& copy);
     void refs_lost(const Frame& frame, const char* problem);
-    void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current);
+    // The frame's transforms up, when it has a skinned draw or, with rays, the scene of rays skins one.
+    void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
+                         bool rays = false);
     bool finish_presents();
     // A present's drawing, and a frame's drawn unpresented, into the main target, in cmd, null when it cannot be
     // drawn: the staged copies, the views up to `views` and their copies, then the fenced submit, numbered with
@@ -2631,6 +2640,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Feeds a retained mesh made to the scene of rays the game thread feeds, if any. Game thread.
     void feed_ray_mesh(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
                        const uint32_t* term_starts, const sl_mesh_term* terms);
+    // Keeps a texture made's alpha for rays (ray_masks_), and gives it to the scene of rays the game thread feeds, if
+    // any. Game thread.
+    void keep_ray_mask(uint32_t id, const Texture& texture, const void* data);
     // At a frame: destroys a scene of rays the main thread gave up, and makes one from every live mesh when they are
     // wanted and the game thread feeds none, for the main thread to take. Game thread.
     void feed_rays(const Resources& resources);
@@ -2642,13 +2654,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Init or main thread.
     void ready_rays(RayScene& scene);
     // How a drawn draw's material covers what is behind it, for its ray mask: blended, cut out by an alpha test or
-    // cutoff, or opaque.
-    RayCover ray_cover(const sl_draw_desc& d) const {
-        const MaterialMirror& m = materials_[handle_index(d.material.id)];
-        if (m.blend != SL_BLEND_OPAQUE)
-            return RayCover::blended;
-        return m.alpha_cutoff > 0.0f || (m.alpha_test >> 24) != 0 ? RayCover::cutout : RayCover::opaque;
-    }
+    // cutoff as its recipe, texture and mesh make it (cutout_cover), or opaque.
+    RayCover ray_cover(const sl_draw_desc& d) const;
+    // A tested cut-out draw's record (render/ray_cutouts.hpp), from the current frame's values.
+    CutoutRecord cutout_record(const sl_resolved_frame& frame, const RayDraw& r) const;
     // Stages a mesh's vertices, or with terms its weights buffer's rows, then its morph targets' position deltas and
     // normal deltas, three floats an element (a vertex, or a term), for the copy to its morph buffer. Game thread.
     bool stage_morph(const MeshMirror& m, const void* data, uint32_t data_bytes, uint32_t elements,
@@ -3114,7 +3123,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool rays_capable_ = false;                    // the device has ray queries
     bool rays_refused_ = false;                    // use_shadows logged that rays draw as medium
     uint32_t rays_meshes_ = 0;                     // the meshes a scene holds: init's max_meshes
-    bool rays_asked_ = false;  // SL_RENDER_RAY_SCENE: built every present, not only while shadows are rays
+    uint32_t rays_textures_ = 0;                   // and textures: init's max_textures
+    // Game thread, on a device with ray queries: each live texture's alpha as cutout_mask made it at its creation, by
+    // handle index, which a scene of rays made then or later takes (RayScene::texture_mask).
+    struct KeptMask {
+        uint32_t id = 0; // its texture's handle while kept; 0: none
+        uint32_t width = 0, height = 0;
+        CutoutMask mask;
+        Vector<uint32_t> words;
+    };
+    Vector<KeptMask> ray_masks_;
+    bool rays_asked_ = false; // SL_RENDER_RAY_SCENE: built every present, not only while shadows are rays
+    bool rays_built_ = false; // the device's build has ray queries (Caps::ray_queries_built)
+    // Why the device has no ray queries, for the logs: its build or its GPU.
+    const char* rays_missing_reason() const {
+        return rays_built_ ? "the GPU has no ray queries" : "this build has no ray queries";
+    }
     bool rays_placed_ = false; // present placed the next build's draws
     // Whether this present builds the scene of rays: it was asked for, or shadows trace it.
     bool rays_built() const { return rays_ && (rays_asked_ || shadow_level_ == shadow_rays); }
@@ -3995,10 +4019,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     }
     cover_format_ = device_->supports_format(cover_format, gpu::TextureType::tex2d,
                                              gpu::texture_color_target | gpu::texture_sampler);
+    rays_built_ = device_->caps().ray_queries_built;
     rays_capable_ = device_->caps().ray_queries;
     rays_meshes_ = max_meshes;
+    rays_textures_ = max_textures;
+    if (rays_capable_ && !ray_masks_.resize(max_textures))
+        return SL_ERROR_OUT_OF_MEMORY;
     if (rays_wanted && !rays_capable_) {
-        SL_WARN("render", "the GPU has no ray queries: the GPU sink runs without the scene's ray structures");
+        SL_WARN("render", "%s: the GPU sink runs without the scene's ray structures", rays_missing_reason());
     } else if (rays_wanted) {
         rays_ = rays_fed_ = make_rays();
         if (!rays_)
@@ -4355,6 +4383,10 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.lit = false;
     m.specialization = 0;
     m.cutout = false;
+    m.rays = {};
+    if (material.blend == SL_BLEND_OPAQUE &&
+        (material.alpha_cutoff > 0.0f || (material.has_combiner && material.combiner.alpha_test)))
+        m.rays = cutout_recipe(material);
     if (!material.has_combiner)
         return;
     pack_combiner(material.combiner, m);
@@ -4397,6 +4429,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     t.id = id;
     t.size = (logical.width & 0xFFFFu) | (logical.height & 0xFFFFu) << 16;
     t.copy_target = (logical.flags & SL_TEXTURE_COPY_TARGET) != 0;
+    const void* const given = data;
     // A copy target is made at the render scale, as copies write it, with each texel it starts with repeated over
     // its pixels. It is RGBA8 of one level.
     Texture texture = logical;
@@ -4488,11 +4521,17 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     t.texture = made;
     if (const uint64_t serial = levels_serial_.load(std::memory_order_acquire); serial && t.levels_fit)
         queue_levels(t, serial);
+    // Its alpha as rays test cut-outs by it: of a texture made, as one that is not samples as white.
+    keep_ray_mask(id, logical, given);
 }
 
 void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
     drop_staged(id, true);
+    if (const uint32_t i = handle_index(id); i < ray_masks_.size() && ray_masks_[i].id == id)
+        ray_masks_[i] = {};
+    if (rays_fed_)
+        rays_fed_->texture_destroyed(id);
     // The main thread may hold a rescaled copy of it, its replacement or its made levels, which it releases at the
     // next present; a replacement or levels still staged go now, before the texture their making copies from.
     const bool replaced = replaced_any_.load(std::memory_order_relaxed);
@@ -4512,6 +4551,82 @@ void GpuSink::texture_destroyed(uint32_t id) {
             SL_WARN("render", "a rescaled copy target or a replacement outlives its texture until its slot is reused");
     }
     t = {};
+}
+
+RayCover GpuSink::ray_cover(const sl_draw_desc& d) const {
+    const MaterialMirror& m = materials_[handle_index(d.material.id)];
+    if (m.blend != SL_BLEND_OPAQUE)
+        return RayCover::blended;
+    if (m.alpha_cutoff <= 0.0f && (m.alpha_test >> 24) == 0)
+        return RayCover::opaque;
+    const CutoutRecipe& recipe = m.rays;
+    const RayScene::CutoutMesh mesh = rays_->cutout_mesh(d.mesh.id);
+    // The mask of the texture its alpha takes: none where the slot is empty or its texture was not made, which the
+    // draw samples as white, and where a draw without a combiner has no coordinates, so samples no texture.
+    RayScene::CutoutTexture texture;
+    const CutoutMask* mask = nullptr;
+    if (recipe.texture != CutoutRecipe::none && recipe.texture < d.texture_count && d.textures &&
+        (recipe.combiner || mesh.uv)) {
+        texture = rays_->cutout_texture(d.textures[recipe.texture].texture.id);
+        if (texture.id)
+            mask = &texture.mask;
+    }
+    uint32_t constant = cutout_constant(recipe, d.combiner_params, d.color);
+    if (recipe.vertex) {
+        // The vertex's alpha is color 0's, or white where it has none, as the words hold it; but color 1's where a
+        // lighting channel takes the mesh's color 1 alone, which they do not hold, and 0 where a combiner without
+        // channels reads a color 0 the mesh has not.
+        if (recipe.channels && !mesh.color0 && mesh.color1)
+            return RayCover::cutout_unseen;
+        if (recipe.combiner && !recipe.channels && !mesh.color0)
+            constant = 0;
+    }
+    return cutout_cover(recipe, mask, mesh.attributes != hit_none, mesh.solid, constant);
+}
+
+CutoutRecord GpuSink::cutout_record(const sl_resolved_frame& frame, const RayDraw& r) const {
+    const sl_draw_desc& d = frame.draws[r.draw].desc;
+    const CutoutRecipe& recipe = materials_[handle_index(d.material.id)].rays;
+    const RayScene::CutoutMesh mesh = rays_->cutout_mesh(r.mesh);
+    CutoutRecord c{};
+    c.attributes = mesh.attributes;
+    c.indices = mesh.indices;
+    c.first = r.first;
+    c.mask = hit_none;
+    c.flags = cutout_constant(recipe, d.combiner_params, d.color) << 8 | (recipe.vertex ? cutout_vertex_alpha : 0u);
+    std::memcpy(c.pass, recipe.pass, sizeof c.pass);
+    const float (*rows[2])[4] = {nullptr, nullptr};
+    float scale[2] = {1.0f, 1.0f};
+    if (recipe.texture != CutoutRecipe::none && recipe.texture < d.texture_count && d.textures &&
+        (recipe.combiner || mesh.uv)) {
+        const sl_texture_binding& b = d.textures[recipe.texture];
+        const RayScene::CutoutTexture texture = rays_->cutout_texture(b.texture.id);
+        if (texture.id && texture.mask.kind == CutoutMaskKind::mask) {
+            c.mask = texture.at;
+            c.size = texture.mask.width | texture.mask.height << 16;
+            c.flags |= (static_cast<uint32_t>(b.sampler.wrap_u) & 3u) | (static_cast<uint32_t>(b.sampler.wrap_v) & 3u)
+                                                                            << 2;
+        }
+        // Its coordinates through the generator's matrices, by the texels they span over the texture's.
+        const uint32_t n = recipe.generator == CutoutRecipe::none ? 0u : recipe.generator;
+        if (recipe.generator != CutoutRecipe::none) {
+            for (uint32_t k = 0; k < 2; ++k) {
+                const uint32_t entry = k * SL_COMBINER_MAX_TEXGENS + n;
+                const uint32_t id = entry < d.texture_xform_count && d.texture_xforms ? d.texture_xforms[entry].id : 0;
+                if (id && id <= frame.xform_count)
+                    rows[k] = frame.xforms[id - 1].m;
+            }
+        }
+        if (d.combiner_params && texture.id) {
+            const uint16_t (&size)[2] = d.combiner_params->texcoord_size[n];
+            if (size[0] && texture.width)
+                scale[0] = static_cast<float>(size[0]) / static_cast<float>(texture.width);
+            if (size[1] && texture.height)
+                scale[1] = static_cast<float>(size[1]) / static_cast<float>(texture.height);
+        }
+    }
+    hit_matrix(rows[0], rows[1], scale[0], scale[1], c.matrix);
+    return c;
 }
 
 bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
@@ -4561,7 +4676,8 @@ bool GpuSink::stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, u
 }
 
 RayScene* GpuSink::make_rays() {
-    auto* rays = mem_new<RayScene>(*device_, rays_meshes_, sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"),
+    auto* rays = mem_new<RayScene>(*device_, rays_meshes_, rays_textures_,
+                                   sl_shader_blob_library_find(&ray_shaders, "rays_trace.comp"),
                                    sl_shader_blob_library_find(&ray_shaders, "rays_skin.comp"));
     if (!rays || !rays->ok()) {
         SL_ERROR("render", "the GPU sink cannot make the scene of rays: out of memory");
@@ -4578,6 +4694,22 @@ void GpuSink::feed_ray_mesh(uint32_t id, const Mesh& mesh, const void* vertices,
                                 [this](uint32_t mesh_id, gpu::Buffer* buffer, const void* data, uint32_t size) {
                                     return stage_buffer(mesh_id, buffer, data, size);
                                 });
+}
+
+void GpuSink::keep_ray_mask(uint32_t id, const Texture& texture, const void* data) {
+    const uint32_t i = handle_index(id);
+    if (i >= ray_masks_.size())
+        return;
+    KeptMask& k = ray_masks_[i];
+    k.id = id;
+    k.width = texture.width;
+    k.height = texture.height;
+    if (!cutout_mask(texture, data, k.words, k.mask)) {
+        k.mask = {}; // unknown
+        k.words.reset();
+    }
+    if (rays_fed_)
+        rays_fed_->texture_mask(id, k.width, k.height, k.mask, k.words.data());
 }
 
 void GpuSink::feed_rays(const Resources& resources) {
@@ -4600,6 +4732,10 @@ void GpuSink::feed_rays(const Resources& resources) {
                       m.index_format == SL_INDEX_NONE ? nullptr : data + size_t{m.vertex_count} * m.vertex_stride,
                       m.terms ? m.term_starts.data() : nullptr, m.terms ? m.term_list.data() : nullptr);
     });
+    // And every live texture's alpha, kept since it was made.
+    for (const KeptMask& k : ray_masks_)
+        if (k.id)
+            rays_fed_->texture_mask(k.id, k.width, k.height, k.mask, k.words.data());
     classes_want(classes_want_rays, true);
     rays_made_.store(rays_fed_, std::memory_order_release);
 }
@@ -5510,11 +5646,12 @@ void GpuSink::use_lighting(uint32_t flags) {
 void GpuSink::use_shadows(uint32_t level) {
     if (!special_ready_)
         return;
-    // Rays need ray queries: without them, the medium maps. Chosen with no scene of rays, receivers trace from the
-    // present that takes the one the next frame makes (take_rays), and draw unshadowed until then.
+    // Rays need ray queries: without them, the medium maps, logged once and said by the rays choice
+    // (render_mark_video_settings). Chosen with no scene of rays, receivers trace from the present that takes the one
+    // the next frame makes (take_rays), and draw unshadowed until then.
     if (level == shadow_rays && !rays_capable_) {
         if (!rays_refused_)
-            SL_WARN("render", "the GPU has no ray queries: shadows=rays draw as medium");
+            SL_WARN("render", "%s: shadows=rays draw as medium shadow maps", rays_missing_reason());
         rays_refused_ = true;
         level = SL_SHADOWS_MEDIUM;
     }
@@ -6763,7 +6900,7 @@ static_assert(gpu::feature_native_materials == SL_RENDER_FEATURE_NATIVE_MATERIAL
                   gpu::feature_post == SL_RENDER_FEATURE_POST && gpu::feature_bloom == SL_RENDER_FEATURE_BLOOM &&
                   gpu::feature_ambient_occlusion == SL_RENDER_FEATURE_AMBIENT_OCCLUSION &&
                   gpu::feature_dynamic_resolution == SL_RENDER_FEATURE_DYNAMIC_RESOLUTION &&
-                  gpu::feature_morph == SL_RENDER_FEATURE_MORPH,
+                  gpu::feature_morph == SL_RENDER_FEATURE_MORPH && gpu::feature_rays == SL_RENDER_FEATURE_RAYS,
               "the backends' feature bits are the renderer's");
 
 void GpuSink::find_features(bool post_made, bool effects_made) {
@@ -6790,6 +6927,8 @@ void GpuSink::find_features(bool post_made, bool effects_made) {
         made |= SL_RENDER_FEATURE_DYNAMIC_RESOLUTION;
     if (morph_pipeline_)
         made |= SL_RENDER_FEATURE_MORPH;
+    if (rays_capable_)
+        made |= SL_RENDER_FEATURE_RAYS;
     features_ = caps.render_features & made;
     const uint32_t declared_only = caps.render_features & ~made;
     if (declared_only)
@@ -7409,9 +7548,11 @@ void GpuSink::morph_frame(const Frame& frame) {
         s.capacity = 0;
         if (words * 4 <= (uint64_t{1} << 30)) {
             const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(words * 4), morph_least));
-            s.data =
-                device_->create_buffer({gpu::buffer_vertex | gpu::buffer_graphics_storage | gpu::buffer_compute_write,
-                                        capacity, "morphed vertices"});
+            // A scene of rays, made now or later, skins its morphed draws from it.
+            const uint32_t read = rays_capable_ ? gpu::buffer_compute_read : 0u;
+            s.data = device_->create_buffer(
+                {gpu::buffer_vertex | gpu::buffer_graphics_storage | gpu::buffer_compute_write | read, capacity,
+                 "morphed vertices"});
             s.capacity = s.data ? capacity : 0;
         }
         if (!s.data)
@@ -7456,7 +7597,9 @@ void GpuSink::run_morphs(gpu::CommandBuffer* cmd, const Frame& frame) {
         push.pair_count = run.pair_count;
         push.flags = run.flags;
         push.normals_from = run.normals_from;
-        std::memcpy(push.pairs, &s.pairs[size_t{run.first_pair} * 2], sizeof(uint32_t) * 2 * run.pair_count);
+        // A run at no weight but 0 has no pairs: its vertices as given.
+        if (run.pair_count)
+            std::memcpy(push.pairs, &s.pairs[size_t{run.first_pair} * 2], sizeof(uint32_t) * 2 * run.pair_count);
         // The pairs in whole rows of two.
         const uint32_t size = offsetof(MorphPush, pairs) + (run.pair_count + 1) / 2 * 4u * uint32_t{sizeof(uint32_t)};
         device_->push_uniforms(cmd, gpu::ShaderStage::compute, 0, &push, size);
@@ -7465,6 +7608,21 @@ void GpuSink::run_morphs(gpu::CommandBuffer* cmd, const Frame& frame) {
     }
     device_->end_compute_pass(pass);
     s.serial = frame.serial;
+}
+
+gpu::Buffer* GpuSink::ray_morphs(const Frame& frame) {
+    const MorphSlot& s = morph_slots_[frame.slot];
+    if (!s.count || !s.data)
+        return nullptr;
+    for (RayDraw& r : rays_->draws()) {
+        const uint32_t run = r.draw < s.draw_mirrors.size() ? s.draw_mirrors[r.draw] : 0u;
+        if (!run)
+            continue;
+        // A term mesh's terms after its vertices' rows; a mesh's vertices from its first word.
+        const MorphRun& m = s.runs[run - 1];
+        r.morph = RayMorph{m.out_word + m.head_words, m.stride_words, m.position_word};
+    }
+    return s.data;
 }
 
 gpu::CopyPass* GpuSink::worker_pass(WorkerCopy& copy) {
@@ -7620,11 +7778,12 @@ void GpuSink::refs_lost(const Frame& frame, const char* problem) {
 
 // The transforms of a frame with a skinned draw, and with motion vectors the last present's, to the buffers its
 // skinned draws read, ahead of its draws.
-void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current) {
+void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
+                              bool rays) {
     SkinTransforms& t = skin_transforms_;
     t.ready = false;
     t.serial = frame.serial;
-    if (skin_refs_[current.slot].count == 0)
+    if (skin_refs_[current.slot].count == 0 && !rays)
         return;
     // Each transform's rows, then its normal matrix's; the last present's alone.
     const uint32_t previous_bytes = frame.xform_count * uint32_t{sizeof(sl_mat34)}, bytes = 2 * previous_bytes;
@@ -8783,6 +8942,12 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         rays_built() && place_ray_draws(
                             frame, current, previous, pairing, [this](uint32_t id) { return rays_->traced(id); },
                             [this](const sl_draw_desc& d) { return ray_cover(d); }, rays_->draws(), rays_->handles());
+    // The tested cut-outs first, with their records, which their instances' custom indices name.
+    if (rays_placed_) {
+        const uint32_t tested = rays_->order_cutouts();
+        for (uint32_t i = 0; i < tested; ++i)
+            rays_->cutout_records()[i] = cutout_record(frame, rays_->draws()[i]);
+    }
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -9163,12 +9328,15 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (presented)
             copy_previous_particles(cmd, frame);
         run_morphs(cmd, current);
+        // The scene of rays skins its skinned draws by the transforms too, a morphed draw without joints among them,
+        // which the frame's other draws may not need.
+        const bool ray_skins = rays_ && presented && rays_placed_ && !rays_->handles().empty();
         if (gpu) {
             // The pair's template, recorded at its first present and again when what it holds changes, then the
             // present's own rows and the dispatch that blends the records and the transforms at its alpha. The
             // transforms are written for the skinned draws, and with motion vectors as the next present's history.
             const bool packed = b.serial && b.serial == frame.serial && b.previous_serial == frame.previous_serial;
-            transform_count = motion_ || refs.count ? frame.xform_count : 0;
+            transform_count = motion_ || refs.count || ray_skins ? frame.xform_count : 0;
             recorded = packed && reserve_transforms(transform_count);
             r.skins = b.transforms[b.current ^ 1];
             r.skins_previous = b.previous;
@@ -9192,7 +9360,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
                 b.logged = b.logged || packed;
             }
         } else {
-            copy_transforms(cmd, frame, current);
+            copy_transforms(cmd, frame, current, ray_skins);
             r.gpu = false;
             r.keyed = false; // its calls and views are this frame's now
             r.skins = skin_transforms_.data;
@@ -9204,8 +9372,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The scene's ray structures, the skinned draws' by the transforms just written.
         if (rays_ && presented && rays_placed_) {
             rays_done(false); // a held build never submitted
-            const bool skins = r.skins_ready && (!gpu || recorded);
-            rays_building_ = rays_->build(cmd, skins ? r.skins : nullptr, skins ? transform_count : 0);
+            const bool skins = ray_skins && (gpu ? recorded && transform_count : skin_transforms_.ready);
+            rays_building_ =
+                rays_->build(cmd, skins ? r.skins : nullptr, skins ? transform_count : 0, ray_morphs(current));
             rays_placed_ = false;
         }
         // The added lights, which the main pass's receivers read.
@@ -10346,10 +10515,15 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             const bool skins = r.skins_ready && refs.count != 0;
             gpu::Buffer* const buffers[4] = {r.data, r.skins, refs.data, r.skins_previous};
             device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? (motion ? 4 : 3) : 1);
-            // The fragment programs' records, then the added lights for those that receive them.
-            gpu::Buffer* const reads[2] = {r.data, added_.data};
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, reads,
-                                          (lighting_ & SL_LIGHTING_ADDED) && added_.data ? 2 : 1);
+            // The fragment programs' records, then the added lights for those that receive them; ray receivers' then
+            // the cut-outs' records and words (ray_cutouts.hpp), the records in a place none of them fills.
+            const bool added = (lighting_ & SL_LIGHTING_ADDED) && added_.data;
+            const bool traced = shadowed && rays_traced();
+            gpu::Buffer* const cut_records = traced ? rays_->records_buffer() : nullptr;
+            gpu::Buffer* const cut_words = traced ? rays_->words_buffer() : nullptr;
+            gpu::Buffer* const reads[4] = {r.data, added ? added_.data : r.data, cut_records ? cut_records : r.data,
+                                           cut_words ? cut_words : r.data};
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, reads, traced ? 4 : added ? 2 : 1);
             storage_binds += 2;
         }
         // A weighted mesh's weights, after the skin buffers (mesh.hlsli, MESH_WEIGHTS).

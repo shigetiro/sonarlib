@@ -3,11 +3,14 @@
 // The scene's ray structures (M6 steps 17l.2 and 17l.3), with SL_RENDER_RAY_SCENE on a device with ray queries: each
 // rigid retained mesh's positions decoded once at its creation, a bottom level for each of its ranges a frame draws,
 // built once; each skinned mesh's terms decoded once at its creation, its positions skinned on the GPU at each present
-// by the transforms that present blended, and a bottom level for each of its drawn ranges refit to them; and at each
-// present a top level of the frame's draws of the world in views from the main camera, each placed as that present
-// blends its transform (render/ray_place.hpp). RayScene holds the GPU's objects, which the GPU sink builds in its
-// command buffers.
+// by the transforms that present blended, from its terms' positions as its frame morphed them where it did, and a
+// bottom level for each of its drawn ranges refit to them; and at each present a top level of the frame's draws of the
+// world in views from the main camera, each placed as that present blends its transform (render/ray_place.hpp).
+// RayScene holds the GPU's objects, which the GPU sink builds in its command buffers, and what ray receivers read of
+// the cut-outs (render/ray_cutouts.hpp): each traced mesh's attributes and each texture's alpha mask in one buffer of
+// words, and the present's cut-out draws' records in another.
 
+#include "render/ray_cutouts.hpp"
 #include "render/ray_place.hpp"
 #include "render/sink.hpp"
 
@@ -25,14 +28,15 @@
 namespace sonar::render {
 
 // The GPU's side: a ray-input buffer for each traced mesh, a bottom level for each of its ranges drawn, and the top
-// level of the latest present that drew. Made by the GPU sink at init with SL_RENDER_RAY_SCENE where the device has
-// ray queries. Threads as the sink's mesh mirrors: mesh_created and mesh_destroyed on the game thread, which destroys
-// a mesh only once no frame the sink may still draw refers to it; the rest on the main thread.
+// level of the latest present that drew. Made by the GPU sink where the device has ray queries while it is wanted
+// (GpuSink::rays_). Threads as the sink's mesh mirrors: mesh_created, mesh_destroyed and the textures' on the game
+// thread, which destroys a mesh only once no frame the sink may still draw refers to it; the rest on the main thread.
 class RayScene {
   public:
     // trace is the sink's tracing shader (rays_trace.comp), or null where the build made none: then trace() is
     // SL_ERROR_UNSUPPORTED. skin is its skinning shader (rays_skin.comp), or null: then skinned meshes are not traced.
-    RayScene(gpu::Device& device, uint32_t max_meshes, const sl_shader_blob_set* trace, const sl_shader_blob_set* skin);
+    RayScene(gpu::Device& device, uint32_t max_meshes, uint32_t max_textures, const sl_shader_blob_set* trace,
+             const sl_shader_blob_set* skin);
     ~RayScene();
     RayScene(const RayScene&) = delete;
     RayScene& operator=(const RayScene&) = delete;
@@ -67,6 +71,7 @@ class RayScene {
         t->layout = layout;
         t->skin = skin;
         t->id = id;
+        put_attributes(*t, mesh, vertices, indices);
     }
     // A retained mesh destroyed: its buffer and bottom levels released at the next build, which leaves them out of the
     // top level, and freed once the GPU is done with them.
@@ -79,6 +84,43 @@ class RayScene {
     // How a mesh's ranges are traced, none when they are not, and its elements. Main thread.
     RayMesh traced(uint32_t id) const;
 
+    // A traced mesh's attributes in the cut-outs' words (hit_attributes, then one vertex more for an index past its
+    // vertices, then its indices): attributes hit_none where they are not; whether every vertex alpha is 255; and
+    // which vertex colors and whether first coordinates it has. Main thread, for a mesh a present draws.
+    struct CutoutMesh {
+        uint32_t attributes = hit_none;
+        uint32_t indices = hit_none; // hit_none: the vertices three by three
+        bool solid = false;
+        bool color0 = false, color1 = false, uv = false;
+    };
+    CutoutMesh cutout_mesh(uint32_t id) const;
+    // A texture's alpha mask (cutout_mask) and its first word in the cut-outs' words, hit_none for none, and the
+    // texture's size. Made at its creation from its data on the game thread, which destroys it only once no frame the
+    // sink may still draw refers to it; read on the main thread for a texture a present draws.
+    struct CutoutTexture {
+        CutoutMask mask;
+        uint32_t at = hit_none;
+        uint32_t width = 0, height = 0;
+        uint32_t id = 0; // its handle while made; 0: none
+    };
+    CutoutTexture cutout_texture(uint32_t id) const;
+    void texture_created(uint32_t id, const Texture& texture, const void* data);
+    // As texture_created, from the mask cutout_mask made of it (words: its cutout_mask_words), kept by the sink since
+    // its creation, so that a scene made later holds the textures made before it.
+    void texture_mask(uint32_t id, uint32_t width, uint32_t height, const CutoutMask& mask, const uint32_t* words);
+    void texture_destroyed(uint32_t id);
+    // After the draws are placed: the draws of RayCover::cutout moved first, each part in its order, and their count,
+    // with as many records (cutout_records), which the sink fills by draw before build uploads them. Out of memory,
+    // none is tested: each is unseen, and casts no shadow.
+    uint32_t order_cutouts();
+    Vector<CutoutRecord>& cutout_records() { return records_; }
+    // The buffers ray receivers read after the scene of rays, the records then the words: those the latest build
+    // recorded, made by the first; null before it.
+    gpu::Buffer* records_buffer() const { return records_buffer_; }
+    gpu::Buffer* words_buffer() const { return words_buffer_; }
+    // For the proof: the words the cut-outs' attributes and masks hold.
+    uint32_t cutout_words() const { return cutout_words_.load(std::memory_order_relaxed); }
+
     // The draws of the next build, placed at a present (place_ray_draws), and their transforms' handles.
     Vector<RayDraw>& draws() { return draws_; }
     Vector<uint32_t>& handles() { return handles_; }
@@ -86,11 +128,14 @@ class RayScene {
     // Records the builds of the draws' new bottom levels and of a top level over the draws in cmd, outside any pass,
     // after the copies that staged their meshes. The skinned draws' positions are skinned first by transforms, the
     // buffer of the present's transform_count transforms as the mesh shaders read them (copy_transforms), which cmd
-    // has written by then; without it the skinned draws are left out. Their bottom levels are refit to them, and
-    // built afresh every so many refits. A draw whose bottom level cannot be made is left out, logged once. Then
-    // submitted(cmd's submission) once cmd is submitted or cancelled. False, with nothing recorded, when the top level
-    // could not be made or the builds not recorded: nothing is traced until a build succeeds.
-    bool build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms = nullptr, uint32_t transform_count = 0);
+    // has written by then; without it the skinned draws are left out. A skinned draw with a morph (RayDraw::morph)
+    // takes its terms' positions from morphed, the buffer of its frame's morphs, which cmd has written by then too;
+    // without it, or with none, they are as given. Their bottom levels are refit to them, and built afresh every so
+    // many refits. A draw whose bottom level cannot be made is left out, logged once. Then submitted(cmd's
+    // submission) once cmd is submitted or cancelled. False, with nothing recorded, when the top level could not be
+    // made or the builds not recorded: nothing is traced until a build succeeds.
+    bool build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms = nullptr, uint32_t transform_count = 0,
+               gpu::Buffer* morphed = nullptr);
     // After build: whether its command buffer was submitted. The levels it built count as built from here, the top
     // level the one traced; a cancelled build's are built again by the next.
     void submitted(bool ok);
@@ -134,6 +179,8 @@ class RayScene {
         RayPositions layout; // rigid
         RaySkin skin;        // skinned
         Vector<Bottom> bottoms;
+        CutoutMesh cutout;
+        uint32_t cutout_words = 0; // from cutout.attributes
     };
     struct Pending {
         uint32_t slot, bottom;
@@ -151,10 +198,11 @@ class RayScene {
         bool pending = false; // in the build recorded and not yet submitted
         bool full = false;    // pending as a full build, not a refit
     };
-    // The skinned positions of a mesh by one list of handles, which its draws of those handles share: from out_at,
+    // The skinned positions of a mesh by one list of handles and morph, which its draws of those share: from out_at,
     // in floats, in the skinned positions buffer, its vertex_count + 1 positions.
     struct SkinOutput {
         uint32_t mesh, handle_first, handle_count, out_at;
+        RayMorph morph;
     };
     struct SkinDraw {
         uint32_t draw, output;
@@ -166,6 +214,12 @@ class RayScene {
     Traced* slot(uint32_t id);
     bool make_empty(); // empty_, logged when it cannot be made
     bool make_buffer(Traced& t, size_t size, RayKind kind);
+    // A traced mesh's attributes put in the cut-outs' words; left out where they cannot be. Game thread.
+    void put_attributes(Traced& t, const Mesh& mesh, const void* vertices, const void* indices);
+    // The cut-outs' records and the words written since the last upload, copied in cmd; false when they could not be.
+    bool upload_cutouts(gpu::CommandBuffer* cmd);
+    // Each draw of RayCover::cutout made unseen, without SL_RAY_MASK_CASTS_SHADOWS, as none of them is tested.
+    void unsee_cutouts();
     // Its buffer and bottom levels released, or retired for the next build to release where retire.
     void drop(Traced& t, bool retire = false);
     bool release_retired(); // whether there were any
@@ -176,7 +230,7 @@ class RayScene {
     gpu::TriangleGeometry skinned_geometry(const Traced& t, uint32_t first, uint32_t count, uint32_t out_at) const;
     // The skinned draws' positions skinned into skin_out_ in cmd; false, with the skinned draws to be left out, when
     // they could not be.
-    bool skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count);
+    bool skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count, gpu::Buffer* morphed);
     // A skinned draw's bottom level for this build; null when it cannot be made.
     Skinned* skinned(const RayDraw& r, const gpu::TriangleGeometry& g, uint32_t& index);
     // Releases the skinned bottom levels no build placed for a while.
@@ -214,6 +268,20 @@ class RayScene {
     std::mutex retire_mutex_; // guards retired_ between mesh_destroyed and build
     Vector<gpu::Buffer*> retired_buffers_;
     Vector<gpu::AccelerationStructure*> retired_structures_;
+    // The cut-outs': the words and the textures' masks, guarded by cutout_mutex_ between the game thread's makes and
+    // destroys and build's uploads; the records of the draws placed; their buffers on the GPU, grown to them.
+    std::mutex cutout_mutex_;
+    CutoutWords words_;
+    Vector<CutoutTexture> textures_; // by handle index
+    Vector<CutoutRecord> records_;
+    Vector<RayDraw> ordered_; // order_cutouts' other draws
+    gpu::Buffer* records_buffer_ = nullptr;
+    gpu::Buffer* words_buffer_ = nullptr;
+    gpu::TransferBuffer* records_transfer_ = nullptr; // the records, then the words written
+    uint32_t records_capacity_ = 0, words_capacity_ = 0, records_transfer_capacity_ = 0; // in bytes
+    bool words_whole_ = false; // the words buffer was made anew: every word is uploaded
+    bool cutout_logged_ = false;
+    std::atomic<uint32_t> cutout_words_{0};
     bool missed_logged_ = false;
     bool bottom_logged_ = false;
     std::atomic<uint32_t> bottom_count_{0};

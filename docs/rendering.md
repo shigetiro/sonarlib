@@ -84,8 +84,8 @@ Direct3D 12 or Metal. Only its Vulkan driver is tested. There is no OpenGL backe
 
 `sl_render_get_features` returns what the running sink can draw beyond the game's own frames, as
 `SL_RENDER_FEATURE_*` bits: native materials, added lights, shadows, multisampling, the post chain, bloom, ambient
-occlusion, dynamic resolution and morph targets. The null sink returns 0. A video setting that needs a missing feature
-stays stored, but the overlay shows it as unavailable and says why
+occlusion, dynamic resolution, morph targets and the scene of rays. The null sink returns 0. A video setting that needs
+a missing feature stays stored, but the overlay shows it as unavailable and says why
 ([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).
 
 ### Threads
@@ -912,7 +912,21 @@ line, or while `SL_RENDER_RAY_SCENE` asks for it. Chosen later, it is made at th
 from the data each keeps, and traced from the present of that frame on, as from a start's first present; it is dropped
 at the first present after rays are no longer chosen, unless `SL_RENDER_RAY_SCENE` asks for it. The device is made
 with ray queries wherever the library is built with them (`SONAR_SDL3_RAYS`) and the GPU has them, so that rays can
-be chosen at any time; on a device without them, shadows draw at medium.
+be chosen at any time; on a device without them, shadows draw at medium, which the log says once.
+`SL_RENDER_FEATURE_RAYS` says whether the device can trace, and the overlay marks the `rays` choice unavailable with
+the reason where it cannot.
+
+A cut-out caster, a leaf, a fence or a grate whose holes the game cuts by its alpha test, casts by its holes under
+rays as under the maps. Such a draw goes into the scene as not opaque, and a ray that meets it finds the alpha the
+material's test would have read at that point and goes on through where the test fails. The alpha followed is a
+product, as the combiner's alpha units make it: at most one texture's alpha at the mesh's first coordinates, as they
+are or through a matrix, the vertex's alpha, and constants (a konst, a register's start, a channel's material alpha,
+the draw's color), read from the material once, when it is made (`ray_cutouts.cpp`). A material whose alpha is more
+than that, a texture copied from the screen or in BC7, or coordinates projected or made from normals or
+positions, leaves its draws out of the shadows under rays. Each texture's alpha is kept once, when it is made, on a
+device with ray queries, whether rays are chosen or not, so that a scene made then or later holds it: one byte a texel
+at the nearest texel, every 2^k-th column and row where a side is larger than 256, in one buffer the receivers read.
+A texture pack's replacement is tested by its original's alpha.
 
 ### Reflections
 
@@ -1091,10 +1105,11 @@ DXIL or MSL yet, so on Direct3D 12 and Metal every classic material falls back t
 driver but tested only on Vulkan. Ray queries are sonarlib's own patch on SDL_GPU, built only with `SONAR_SDL3_RAYS`; a
 device that lacks them is still made, without them. Shadows at `rays` trace them
 ([Lighting and shadows](#lighting-and-shadows)); while they are chosen, or with the development flag
-`SL_RENDER_RAY_SCENE`, the GPU sink keeps the scene's ray structures for them: rigid and skinned triangle meshes, not
-yet those with morph targets, the world's draws in views from the main camera placed as each present blends them, the
-skinned ones skinned on the GPU by that present's transforms and their bottom levels refit to them, which
-`sl_render_trace_rays` traces for tests and tools. [Building and packaging](building.md) describes the shader build.
+`SL_RENDER_RAY_SCENE`, the GPU sink keeps the scene's ray structures for them: rigid, skinned and morphed triangle
+meshes, the world's draws in views from the main camera placed as each present blends them, the skinned ones skinned
+on the GPU by that present's transforms and their bottom levels refit to them, which `sl_render_trace_rays` traces for
+tests and tools. A morphed draw is skinned so from the vertices or term rows its frame's morph pass wrote, at its
+weights; one without joints by its first transform. [Building and packaging](building.md) describes the shader build.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests; it is outside the
 version promise and described in [Testing a port](testing.md).

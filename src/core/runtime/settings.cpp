@@ -233,21 +233,43 @@ sl_result Settings::set_available(uint32_t id, bool available, std::string_view 
         slot->note = "";
         return SL_OK;
     }
+    const char* kept = keep_note(note);
+    if (!kept)
+        return SL_ERROR_OUT_OF_MEMORY;
+    slot->unavailable = true;
+    slot->note = kept;
+    return SL_OK;
+}
+
+sl_result Settings::set_choice_available(uint32_t id, uint32_t index, bool available, std::string_view note) {
+    Slot* slot = registered_slot(id);
+    if (!slot || slot->type != SL_SETTING_CHOICE || index >= slot->choices.size())
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (available) {
+        if (index < slot->choice_notes.size())
+            slot->choice_notes[index] = nullptr;
+        return SL_OK;
+    }
+    const char* kept = keep_note(note);
+    if (!kept || !slot->choice_notes.resize(slot->choices.size()))
+        return SL_ERROR_OUT_OF_MEMORY;
+    slot->choice_notes[index] = kept;
+    return SL_OK;
+}
+
+const char* Settings::choice_note(uint32_t id, uint32_t index) const {
+    const Slot* slot = registered_slot(id);
+    return slot && index < slot->choice_notes.size() ? slot->choice_notes[index] : nullptr;
+}
+
+const char* Settings::keep_note(std::string_view note) {
     // A String's text stays where it is when notes_ grows, so a note once kept never moves.
-    const String* kept = nullptr;
     for (const String& text : notes_)
         if (text.view() == note)
-            kept = &text;
-    if (!kept) {
-        String text;
-        String* added = text.assign(note) ? notes_.emplace_back(std::move(text)) : nullptr;
-        if (!added)
-            return SL_ERROR_OUT_OF_MEMORY;
-        kept = added;
-    }
-    slot->unavailable = true;
-    slot->note = kept->c_str();
-    return SL_OK;
+            return text.c_str();
+    String text;
+    const String* added = text.assign(note) ? notes_.emplace_back(std::move(text)) : nullptr;
+    return added ? added->c_str() : nullptr;
 }
 
 const char* Settings::choice_name(uint32_t id, uint32_t index) const {

@@ -845,3 +845,50 @@ TEST_CASE("an unavailable setting keeps its value and says why") {
     CHECK_EQ(sl_settings_set_available(bloom, 0, long_note.c_str()), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_settings_set_available(bloom, 0, long_note.substr(1).c_str()), SL_OK);
 }
+
+TEST_CASE("an unavailable choice keeps the setting's value and says why") {
+    CHECK_EQ(sl_settings_set_choice_available(sl_setting{1}, 0, 0, nullptr), SL_ERROR_NOT_INITIALIZED);
+    CHECK(sl_settings_get_choice_note(sl_setting{1}, 0) == nullptr);
+    Library library;
+    const sl_setting backend = add_choice("sonar.video.backend", 0);
+    const sl_setting bloom = add_bool("sonar.video.bloom", 1);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(sl_settings_get_choice_note(backend, i) == nullptr);
+
+    // NULL gives the default note; a note is copied and kept like a setting's.
+    REQUIRE_EQ(sl_settings_set_choice_available(backend, 1, 0, nullptr), SL_OK);
+    CHECK_EQ(std::string_view(sl_settings_get_choice_note(backend, 1)),
+             std::string_view("Not available on this system"));
+    char note[] = "No OpenGL here: Vulkan is used instead";
+    REQUIRE_EQ(sl_settings_set_choice_available(backend, 3, 0, note), SL_OK);
+    note[0] = 'X';
+    const char* kept = sl_settings_get_choice_note(backend, 3);
+    CHECK_EQ(std::string_view(kept), std::string_view("No OpenGL here: Vulkan is used instead"));
+    CHECK(sl_settings_get_choice_note(backend, 0) == nullptr);
+    CHECK(sl_settings_get_choice_note(backend, 2) == nullptr);
+    REQUIRE_EQ(sl_settings_set_available(bloom, 0, "No OpenGL here: Vulkan is used instead"), SL_OK);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
+    CHECK(info.unavailable_note == kept);
+
+    // The setting stays available and its value is untouched: chosen, saved and read back.
+    REQUIRE_EQ(sl_settings_get_info(backend, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    REQUIRE_EQ(sl_settings_set_choice(backend, 3), SL_OK);
+    CHECK_EQ(sl_settings_get_choice(backend), 3u);
+    char text[256];
+    CHECK(saved(text, sizeof text).find("backend = \"gl\"") != std::string_view::npos);
+
+    REQUIRE_EQ(sl_settings_set_choice_available(backend, 3, 1, "ignored"), SL_OK);
+    CHECK(sl_settings_get_choice_note(backend, 3) == nullptr);
+    CHECK(sl_settings_get_choice_note(backend, 1) != nullptr);
+
+    CHECK_EQ(sl_settings_set_choice_available(sl_setting{999}, 0, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_choice_available(bloom, 0, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_choice_available(backend, 4, 0, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_settings_set_choice_available(backend, 0, 0, ""), SL_ERROR_INVALID_ARGUMENT);
+    const std::string long_note(SL_SETTINGS_NOTE_MAX_LEN + 1, 'n');
+    CHECK_EQ(sl_settings_set_choice_available(backend, 0, 0, long_note.c_str()), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(sl_settings_get_choice_note(backend, 4) == nullptr);
+    CHECK(sl_settings_get_choice_note(bloom, 0) == nullptr);
+}

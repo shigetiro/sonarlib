@@ -85,31 +85,51 @@ void bc1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* o
 void bc2_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
     decode_blocks(in, 16, width, height, out, [](const uint8_t* block, Rgba* texels) {
         color_block(block + 8, true, texels);
+        uint8_t alphas[16];
+        bc2_alphas(block, alphas);
         for (uint32_t i = 0; i < 16; ++i)
-            texels[i].a = static_cast<uint8_t>(((block[i / 2] >> (4 * (i & 1))) & 15u) * 17);
+            texels[i].a = alphas[i];
     });
 }
 
 void bc3_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
     decode_blocks(in, 16, width, height, out, [](const uint8_t* block, Rgba* texels) {
         color_block(block + 8, true, texels);
-        const uint8_t a0 = block[0], a1 = block[1];
-        uint8_t alphas[8] = {a0, a1};
-        if (a0 > a1) {
-            for (uint32_t i = 2; i < 8; ++i)
-                alphas[i] = mix(a0, a1, 8 - i, i - 1);
-        } else {
-            for (uint32_t i = 2; i < 6; ++i)
-                alphas[i] = mix(a0, a1, 6 - i, i - 1);
-            alphas[6] = 0;
-            alphas[7] = 255;
-        }
-        uint64_t indices = 0;
-        for (uint32_t i = 0; i < 6; ++i)
-            indices |= uint64_t{block[2 + i]} << (8 * i);
+        uint8_t alphas[16];
+        bc3_alphas(block, alphas);
         for (uint32_t i = 0; i < 16; ++i)
-            texels[i].a = alphas[(indices >> (3 * i)) & 7u];
+            texels[i].a = alphas[i];
     });
+}
+
+void bc1_alphas(const uint8_t* block, uint8_t* alphas) {
+    const bool four_colors = load_le16(block) > load_le16(block + 2);
+    for (uint32_t i = 0; i < 16; ++i)
+        alphas[i] = !four_colors && ((block[4 + i / 4] >> (2 * (i % 4))) & 3u) == 3u ? 0 : 255;
+}
+
+void bc2_alphas(const uint8_t* block, uint8_t* alphas) {
+    for (uint32_t i = 0; i < 16; ++i)
+        alphas[i] = static_cast<uint8_t>(((block[i / 2] >> (4 * (i & 1))) & 15u) * 17);
+}
+
+void bc3_alphas(const uint8_t* block, uint8_t* alphas) {
+    const uint8_t a0 = block[0], a1 = block[1];
+    uint8_t values[8] = {a0, a1};
+    if (a0 > a1) {
+        for (uint32_t i = 2; i < 8; ++i)
+            values[i] = mix(a0, a1, 8 - i, i - 1);
+    } else {
+        for (uint32_t i = 2; i < 6; ++i)
+            values[i] = mix(a0, a1, 6 - i, i - 1);
+        values[6] = 0;
+        values[7] = 255;
+    }
+    uint64_t indices = 0;
+    for (uint32_t i = 0; i < 6; ++i)
+        indices |= uint64_t{block[2 + i]} << (8 * i);
+    for (uint32_t i = 0; i < 16; ++i)
+        alphas[i] = values[(indices >> (3 * i)) & 7u];
 }
 
 } // namespace sonar::render

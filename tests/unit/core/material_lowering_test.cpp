@@ -1463,7 +1463,8 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
                 CHECK_EQ(in.literals[0], 8u);
                 compares = true;
             }
-            if (in.op == Op::ray_blocked) {
+            // A ray's candidates: its casters, cut-outs met where their alpha passes.
+            if (in.op == Op::ray_blocked || in.op == Op::ray_candidates) {
                 CHECK(rays);
                 CHECK_EQ(in.literals[0], 0u);
                 compares = true;

@@ -116,6 +116,12 @@ calls `sl_settings_set_available` with 0 and a one-line note of at most `SL_SETT
 value stays stored and saved, so a settings file shared with another computer loses nothing. The overlay shows the
 row disabled, with the note, or "Not available on this system" without one. Marking runs no watches.
 
+One choice of a `CHOICE` setting can be marked so while the setting is not: `sl_settings_set_choice_available` with 0
+and a note of what is done instead, read back by `sl_settings_get_choice_note`. The choice stays selectable, and
+chosen it is stored, saved and returned like any other; the overlay dims it in its list, tags its row "not
+available" while it is the one chosen, and shows the note. The renderer marks `sonar.video.shadows`'s `rays` so
+while there is no scene of rays ([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).
+
 ### Replays
 
 While input replays a recording, a replay layer sits over the tick settings. A tick setting's value is the one the

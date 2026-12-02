@@ -58,6 +58,12 @@ class Settings {
     // the store's end, so info()'s pointer stays valid. SL_ERROR_INVALID_ARGUMENT for an id that names no
     // registered setting.
     sl_result set_available(uint32_t id, bool available, std::string_view note);
+    // Marks a CHOICE setting's index-th choice available or not, with the note kept as set_available keeps it.
+    // SL_ERROR_INVALID_ARGUMENT for an id that names no registered CHOICE setting or an index out of range.
+    sl_result set_choice_available(uint32_t id, uint32_t index, bool available, std::string_view note);
+    // Why a CHOICE setting's index-th choice is unavailable, valid until the store's end; null while it is
+    // available, for any other setting or an index out of range.
+    const char* choice_note(uint32_t id, uint32_t index) const;
 
     // Each change sets `changed` when the value in effect changed at once (SL_SETTING_APPLY_NOW); otherwise a
     // change of the target leaves the setting pending until apply() for its mode.
@@ -146,6 +152,8 @@ class Settings {
         // Availability: while unavailable, why, one of notes_.
         bool unavailable = false;
         const char* note = "";
+        // By choice, null while that choice is available, else one of notes_; empty until a choice is marked.
+        Vector<const char*> choice_notes;
         // Before registration: the file's value, written back as it was, and the override's and the replay's
         // text.
         toml::Entry file;
@@ -182,6 +190,8 @@ class Settings {
     // Moves every registered TICK slot toward its target, for a change of the replay layer.
     void retarget_tick();
     [[nodiscard]] bool reserve_lists();
+    // The kept copy of an availability note, one of notes_; null when out of memory.
+    const char* keep_note(std::string_view note);
 
     HandlePool<Slot> slots_;
     HashMap<std::string_view, uint32_t> index_; // every slot's key, registered or not; views of Slot::key

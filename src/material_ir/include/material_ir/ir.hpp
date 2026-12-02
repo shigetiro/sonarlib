@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The material IR: a typed program in SSA form, of 68 operations, without branches but for a counted loop, with its
-// resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V writer
-// (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
+// The material IR: a typed program in SSA form, of 72 operations, without branches but for a counted loop and a ray's
+// candidates' body, with its resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V
+// writer (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
 //
 // A finished program is made only by Builder::finish, which validates it: every error is reported with its code,
 // its instruction and its operand, and a finished Program is valid. Each instruction's result is named by its index.
@@ -141,8 +141,19 @@ enum class Op : uint8_t {
     // fragment and compute shaders only; a device without ray queries takes no program that declares one.
     ray_blocked, // origin and least length F×4, direction and greatest length F×4, mask U → B: an instance whose mask
                  // shares no bit of the mask's low 8 is not met. Literals: the ray scene's slot
+    // A ray's candidates, by a ray query: a body, as a loop's, run for each hit between the ray's lengths on a triangle
+    // of an instance that is not opaque, in no set order, until a hit is committed. A hit on an opaque instance is
+    // committed at once, and the first committed hit ends the query. A body may stand in a loop; no loop, body or
+    // ray_blocked stands in it, and what it makes is read in it alone.
+    ray_candidates, // origin and least length F×4, direction and greatest length F×4, mask U → U×2: the candidate's
+                    // instance's custom index (24 bits) and its triangle's index in its geometry. The mask as
+                    // ray_blocked's. Literals: the ray scene's slot
+    ray_candidate_barycentrics, // the open body's ray_candidates → F×2: the candidate's weights of its triangle's
+                                // second and third vertices
+    ray_candidates_end, // the open body's ray_candidates, commit B → B: the body's end, the candidate committed where
+                        // commit is true; once every candidate has run, whether a hit was committed
 };
-inline constexpr uint32_t op_count = 69;
+inline constexpr uint32_t op_count = 72;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -164,6 +175,7 @@ inline constexpr uint32_t max_location = 15;
 inline constexpr uint32_t max_target = 3;
 inline constexpr uint32_t max_loops = 16; // a program's loops, one after another
 inline constexpr uint32_t max_ray_scenes = 1;
+inline constexpr uint32_t max_ray_bodies = 16; // a program's ray_candidates bodies, one after another
 
 // The validation errors.
 enum class Code : uint8_t {
@@ -192,9 +204,13 @@ enum class Code : uint8_t {
                               // (wrong_stage also: a ray scene declared in a vertex program)
     loop_structure, // a loop_begin in a loop or past max_loops; a loop_carry, loop_next or loop_end outside one; a
                     // loop_carry not directly after loop_begin or a carry; a loop_next not of its loop's carry, or a
-                    // second one; a loop_end before every carry's loop_next; a program that ends in a loop
-    loop_scope,     // an operand made in a loop that has ended, but its carries; a loop_carry's made in its loop
-    not_in_loop,    // an output, discard_if, ddx, ddy, sample or sample_bias in a loop
+                    // second one; a loop_end before every carry's loop_next; a program that ends in a loop. A
+                    // ray_candidates in a body or past max_ray_bodies; a ray_candidate_barycentrics or
+                    // ray_candidates_end not of the open body; a loop_begin, loop_next, loop_end or ray_blocked in a
+                    // body; a program that ends in a body
+    loop_scope,     // an operand made in a loop that has ended, but its carries, or in a body that has ended; a
+                    // loop_carry's made in its loop
+    not_in_loop,    // an output, discard_if, ddx, ddy, sample or sample_bias in a loop or a body
     texture_kind,   // a sample_compare of a texture that is not a shadow texture, or another sample of one that is
 };
 inline constexpr uint32_t code_count = 26;
@@ -258,7 +274,7 @@ class Builder {
     // textures'.
     uint32_t declare_shadow_texture();
     uint32_t declare_storage_buffer();
-    // A top level read by ray_blocked: a fragment program's, bound after its storage buffers.
+    // A top level read by ray_blocked and ray_candidates: a fragment program's, bound after its storage buffers.
     uint32_t declare_ray_scene();
     uint32_t declare_uniform_buffer(uint32_t rows); // rows: 1-256 uvec4s; the caller pushes at least rows * 16 bytes
     void set_early_fragment_tests();

@@ -125,8 +125,9 @@ void write_control(Markup& m, sl_setting setting, const sl_setting_info& info, c
             m.raw("<div class=\"seg\">");
             for (uint32_t i = 0; i < info.choice_count; ++i) {
                 choice_text(value, sizeof value, setting, i);
-                m.format("<div class=\"opt%s\" id=\"seg-%s-%u\" data-act=\"choice\" data-v=\"%s:%u\">",
-                         static_cast<int64_t>(i) == info.target_int ? " on" : "", row, i, row, i);
+                m.format("<div class=\"opt%s%s\" id=\"seg-%s-%u\" data-act=\"choice\" data-v=\"%s:%u\">",
+                         static_cast<int64_t>(i) == info.target_int ? " on" : "",
+                         sl_settings_get_choice_note(setting, i) ? " unavailable" : "", row, i, row, i);
                 m.text(value);
                 m.raw("</div>");
             }
@@ -388,7 +389,9 @@ bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, S
     m.raw("<div class=\"lbl\"><div class=\"dot\"></div><span class=\"name\">");
     m.text(info.label[0] ? info.label : info.key);
     m.raw("</span>");
-    if (info.unavailable)
+    // The setting, or the choice it is set to (sl_settings_set_choice_available), which this system cannot honor.
+    if (info.unavailable || (info.type == SL_SETTING_CHOICE &&
+                             sl_settings_get_choice_note(setting, static_cast<uint32_t>(info.target_int))))
         m.raw("<span class=\"tag locked\">NOT AVAILABLE</span>");
     if (locked)
         m.raw("<span class=\"tag locked\">SET BY PORT</span>");
@@ -562,6 +565,32 @@ bool setting_is_field(sl_setting setting) {
     }
 }
 
+namespace {
+
+// A fact for each choice this system cannot honor: the choice and its note.
+bool choice_notes(String& out, sl_setting setting, const sl_setting_info& info) {
+    if (info.type != SL_SETTING_CHOICE)
+        return true;
+    char label[SL_SETTINGS_KEY_SIZE * 2];
+    char head[128];
+    for (uint32_t i = 0; i < info.choice_count; ++i) {
+        const char* why = sl_settings_get_choice_note(setting, i);
+        if (!why)
+            continue;
+        choice_text(label, sizeof label, setting, i);
+        std::snprintf(head, sizeof head,
+                      "<div class=\"fact\" id=\"detail-unavailable-%u\"><div class=\"k\">Not available</div>"
+                      "<div class=\"v\">",
+                      i);
+        if (!out.append(head) || !append_escaped(out, label) || !out.append(": ") || !append_escaped(out, why) ||
+            !out.append("</div></div>"))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool write_details(String& out, sl_setting setting, const SettingRules& rules) {
     out.clear();
     sl_setting_info info;
@@ -619,6 +648,7 @@ bool write_details(String& out, sl_setting setting, const SettingRules& rules) {
             (out.append("<div class=\"fact\" id=\"detail-unavailable\"><div class=\"k\">Not available</div>"
                         "<div class=\"v\">") &&
              append_escaped(out, info.unavailable_note) && out.append("</div></div>"))) &&
+           choice_notes(out, setting, info) &&
            (!note || (out.append("<div class=\"fact\" id=\"detail-port\"><div class=\"k\">Port</div>"
                                  "<div class=\"v\">") &&
                       append_escaped(out, note) && out.append("</div></div>"))) &&

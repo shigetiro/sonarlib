@@ -81,7 +81,8 @@ TEST_CASE("the ray masks") {
     CHECK(ray_mask(SL_DRAW_CLASS_WORLD, RayCover::opaque) == SL_RAY_MASK_WORLD);
     CHECK(ray_mask(SL_DRAW_CLASS_CHARACTER, RayCover::opaque) == SL_RAY_MASK_CHARACTER);
     CHECK(ray_mask(SL_DRAW_CLASS_UNKNOWN, RayCover::opaque) == SL_RAY_MASK_UNKNOWN);
-    CHECK(ray_mask(SL_DRAW_CLASS_WORLD, RayCover::cutout) == SL_RAY_MASK_CUTOUT);
+    for (const RayCover cover : {RayCover::cutout, RayCover::cutout_whole, RayCover::cutout_unseen})
+        CHECK(ray_mask(SL_DRAW_CLASS_WORLD, cover) == SL_RAY_MASK_CUTOUT);
     CHECK(ray_mask(SL_DRAW_CLASS_CHARACTER, RayCover::blended) == SL_RAY_MASK_BLENDED);
     CHECK(ray_mask(SL_DRAW_CLASS_WATER, RayCover::blended) == SL_RAY_MASK_WATER);
     CHECK(ray_mask(SL_DRAW_CLASS_WATER, RayCover::opaque) == SL_RAY_MASK_WATER);
@@ -160,7 +161,7 @@ TEST_CASE("how rays see a mesh") {
         m.attributes[1].semantic = SL_VERTEX_TEXCOORD;
         CHECK(ray_kind(m) == RayKind::none);
     }
-    // Terms, without a position attribute too; none of them, or morph targets, never.
+    // Terms, without a position attribute too; none of them never.
     {
         Mesh m = triangles(3);
         m.attribute_count = 0;
@@ -169,14 +170,34 @@ TEST_CASE("how rays see a mesh") {
         CHECK(ray_kind(m) == RayKind::skinned);
         m.term_count = 0;
         CHECK(ray_kind(m) == RayKind::none);
-        m.term_count = 3;
-        m.morph_target_count = 1;
-        CHECK(ray_kind(m) == RayKind::none);
-        m = jointed(3, true);
-        m.morph_target_count = 1;
-        CHECK(ray_kind(m) == RayKind::none);
         m = jointed(3, true);
         m.primitive = SL_PRIMITIVE_LINES;
+        CHECK(ray_kind(m) == RayKind::none);
+    }
+    // Morph targets: skinned, a rigid mesh's too, so the present's morphs move them; seen or not as without them.
+    {
+        Mesh m = triangles(3);
+        m.morph_target_count = 1;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        CHECK(!ray_traceable(m));
+        m = jointed(3, false);
+        m.highest_joint = 0;
+        m.morph_target_count = 1;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m = jointed(3, true);
+        m.morph_target_count = 2;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m = triangles(3);
+        m.attribute_count = 0;
+        m.terms = true;
+        m.term_count = 3;
+        m.morph_target_count = 1;
+        CHECK(ray_kind(m) == RayKind::skinned);
+        m.term_count = 0;
+        CHECK(ray_kind(m) == RayKind::none);
+        m = triangles(3);
+        m.morph_target_count = 1;
+        m.attributes[0].format = SL_VERTEX_UNORM8X4;
         CHECK(ray_kind(m) == RayKind::none);
     }
 }
@@ -212,6 +233,26 @@ TEST_CASE("the skins builds read") {
         CHECK(read_u32(out, 14 * 4) == 1);
         for (uint32_t i = 16; i < 19; ++i)
             CHECK(std::isnan(read_float(out, i * 4u)));
+        CHECK(!layout.terms);
+    }
+    // A rigid mesh with morph targets: joint 0 a vertex, with joints or without, its elements its vertices.
+    {
+        const JointedVertex vertices[3] = {
+            {{1.0f, 2.0f, 3.0f}, {7, 0, 0, 0}, {}}, {{4.0f, 5.0f, 6.0f}, {}, {}}, {{7.0f, 8.0f, 9.0f}, {}, {}}};
+        Mesh m = jointed(3, false);
+        m.highest_joint = 0;
+        m.morph_target_count = 1;
+        REQUIRE(ray_skin(m, vertices, nullptr, nullptr, nullptr, out, layout));
+        CHECK(layout.term_count == 3);
+        CHECK(!layout.terms);
+        check_term(4, 0, 1.0f, 1.0f, 2.0f, 3.0f);
+        check_term(14, 0, 1.0f, 7.0f, 8.0f, 9.0f);
+        m = triangles(3);
+        m.morph_target_count = 1;
+        const float plain[3][5] = {{1.0f, 2.0f, 3.0f, 0, 0}, {4.0f, 5.0f, 6.0f, 0, 0}, {7.0f, 8.0f, 9.0f, 0, 0}};
+        REQUIRE(ray_skin(m, plain, nullptr, nullptr, nullptr, out, layout));
+        CHECK(layout.term_count == 3);
+        check_term(9, 0, 1.0f, 4.0f, 5.0f, 6.0f);
     }
     // Weights: a term for each joint of nonzero weight, none for a vertex weighing nothing, which sits at the origin.
     {
@@ -257,6 +298,7 @@ TEST_CASE("the skins builds read") {
         CHECK(read_u32(out, 19 * 4) == 2);
         CHECK(read_u32(out, 20 * 4) == 0);
         CHECK(read_u32(out, 21 * 4) == 3);
+        CHECK(layout.terms);
 
         // Starts that are not the terms'.
         uint32_t bad[4] = {1, 2, 2, 3};

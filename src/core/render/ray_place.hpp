@@ -16,12 +16,18 @@
 
 namespace sonar::render {
 
-// How a draw's material covers what is behind it.
-enum class RayCover : uint8_t { opaque, cutout, blended };
+// How a draw's material covers what is behind it. A cut-out keeps its fragments by an alpha test or cutoff
+// (render/ray_cutouts.hpp): cutout where its alpha varies over it, so rays test each hit by its alpha there; whole
+// where every hit passes as its constant alpha does; unseen where none does, or its alpha is not followed.
+enum class RayCover : uint8_t { opaque, cutout, cutout_whole, cutout_unseen, blended };
+inline bool ray_cutout(RayCover c) {
+    return c == RayCover::cutout || c == RayCover::cutout_whole || c == RayCover::cutout_unseen;
+}
 
 // The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): its kind's bit, so a query names the
 // kinds it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD. An
-// opaque draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too (place_ray_draws).
+// opaque or cut-out draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too, unless it is an unseen
+// cut-out (place_ray_draws).
 uint8_t ray_mask(uint32_t cls, RayCover cover);
 
 // A traceable mesh's positions as builds read them: vertex_count of three floats, then with indices index_count of
@@ -34,10 +40,10 @@ struct RayPositions {
 };
 
 // How rays see a retained mesh's ranges. Rigid: triangles placed by their draw's first transform, of a position the
-// shapes read, with no weights and every joint 0. Skinned: triangles with joints past the first or weights, and that
-// position, or with terms, each vertex taken to world space at each present by the transforms its joints, weights or
-// terms name, as the mesh's vertex shader takes it. None: not triangles, empty, without such a position or terms, or
-// with morph targets, which rays do not see yet.
+// shapes read, with no weights, every joint 0 and no morph targets. Skinned: triangles with joints past the first or
+// weights, and that position, or with terms, or with morph targets, each vertex taken to world space at each present
+// by the transforms its joints, weights or terms name, as the mesh's vertex shader takes it, from its positions as the
+// present morphs them (RayMorph). None: not triangles, empty, or without such a position or terms.
 enum class RayKind : uint8_t { none, rigid, skinned };
 RayKind ray_kind(const Mesh& mesh);
 // A mesh as placement sees it: how rays see its ranges, and its elements, indices or vertices without them.
@@ -57,15 +63,17 @@ bool ray_positions(const Mesh& mesh, const void* vertices, const void* indices, 
 // vertex's first term and the next's; then from terms_at the terms, five words each: the joint, the weight's bits and
 // the position the joint's transform takes. With indices, index_count of 32 bits follow from index_offset, in bytes,
 // one past the mesh's vertices naming the vertex the shader adds past them, all NaN. A joint alone is a term of weight
-// 1, each joint of nonzero weight of a weighted vertex a term of its weight, and a mesh's terms are as given; a
-// position that is not finite, or a joint's position that cannot be read, is all NaN, so the vertex's triangles are
-// never hit.
+// 1, a vertex without joints (a rigid mesh with morph targets) joint 0's, each joint of nonzero weight of a weighted
+// vertex a term of its weight, and a mesh's terms are as given; a position that is not finite, or a joint's position
+// that cannot be read, is all NaN, so the vertex's triangles are never hit. terms: the mesh's terms are the skin's, one
+// for one, so a morph's elements are its terms (RayMorph); else its vertices.
 struct RaySkin {
     uint32_t vertex_count = 0; // the mesh's; the shader writes one more
     uint32_t term_count = 0;
     uint32_t terms_at = 0;
     uint32_t index_count = 0; // 0: none, the vertices are the triangles three by three
     uint32_t index_offset = 0;
+    bool terms = false;
 };
 
 // A skinned mesh's skin and indices, as RaySkin lays them out, into out: from its vertices' joints, weights and
@@ -73,6 +81,17 @@ struct RaySkin {
 // its terms' starts are out of order, or out of memory.
 bool ray_skin(const Mesh& mesh, const void* vertices, const void* indices, const uint32_t* term_starts,
               const sl_mesh_term* terms, Vector<uint8_t>& out, RaySkin& layout);
+
+// Where a skinned draw's mesh is morphed at a present (the sink's morphs of its frame, morph.comp), in words of the
+// frame's morphed buffer: its first element at at, the next stride words on, each element's position at word
+// position of it; its elements its terms where its skin's are (RaySkin::terms), else its vertices. at none: the draw
+// is not morphed, and its terms take their positions as given.
+struct RayMorph {
+    static constexpr uint32_t none = 0xFFFFFFFFu;
+    uint32_t at = none;
+    uint32_t stride = 0;
+    uint32_t position = 0;
+};
 
 // One instance of a present's top level: a draw of a traced mesh's range, placed.
 struct RayDraw {
@@ -86,6 +105,8 @@ struct RayDraw {
     uint32_t handle_first;
     uint32_t handle_count;
     uint8_t mask; // ray_mask, with SL_RAY_MASK_CASTS_SHADOWS where it casts
+    RayCover cover;
+    RayMorph morph; // a skinned draw's, set by the sink after placing
 };
 
 // The current frame's draws rays see at a present: each draw the sink drew of a traced mesh (traced(handle), its
@@ -124,10 +145,10 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
         uint8_t mask = ray_mask(cls, covered);
         if (!mask)
             continue;
-        // An opaque caster's shadow is traced (SL_SHADOWS_RAYS); a cut-out's or a blended one's would be its whole
-        // triangles'.
-        if (covered == RayCover::opaque && d < current.classes.size() &&
-            (current.classes[d].flags & SL_DRAW_CASTS_SHADOWS))
+        // An opaque caster's shadow is traced (SL_SHADOWS_RAYS), and a cut-out's where its alpha passes; a blended
+        // one's would be its whole triangles'.
+        if ((covered == RayCover::opaque || covered == RayCover::cutout || covered == RayCover::cutout_whole) &&
+            d < current.classes.size() && (current.classes[d].flags & SL_DRAW_CASTS_SHADOWS))
             mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);
         RayDraw* r = out.emplace_back();
         if (!r)
@@ -156,6 +177,8 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
         r->first = first;
         r->count = count;
         r->mask = mask;
+        r->cover = covered;
+        r->morph = RayMorph{};
     }
     return true;
 }

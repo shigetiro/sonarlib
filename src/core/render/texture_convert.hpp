@@ -29,4 +29,10 @@ void bc2_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* o
 // fifth is 0 and the sixth 255. Each mix is rounded to nearest.
 void bc3_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
 
+// The 16 alphas of one block, row by row, as bc1_to_rgba8, bc2_to_rgba8 and bc3_to_rgba8 decode them, for a reader of
+// alpha alone (ray_cutouts.hpp): a BC1 block of 8 bytes, a BC2 or BC3 block of 16.
+void bc1_alphas(const uint8_t* block, uint8_t* alphas);
+void bc2_alphas(const uint8_t* block, uint8_t* alphas);
+void bc3_alphas(const uint8_t* block, uint8_t* alphas);
+
 } // namespace sonar::render

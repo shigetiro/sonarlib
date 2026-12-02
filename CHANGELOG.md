@@ -9,6 +9,34 @@ change is listed with what callers have to do.
 
 ### Added
 
+- Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
+  cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes
+  into the scene of rays as not opaque, and each receiver's ray reads the alpha the material's test would read at the
+  hit: at most one texture's alpha through the mesh's first coordinates, the vertex's alpha and constants, found from
+  the combiner once, when the material is made ([Rendering](docs/rendering.md#lighting-and-shadows)). Each texture's
+  alpha is kept when it is made, on a device with ray queries whether rays are chosen or not, so that rays chosen in
+  play cast by it too; at the nearest texel, at most 256 texels a side, in one storage buffer, with the meshes'
+  positions, coordinates and colors; the receivers' native programs at rays read it and a buffer of each cut-out draw's
+  record as their third and fourth fragment storage buffers. A material whose alpha is more than that product, a texture
+  copied from the screen or in BC7, and projected or normal-made coordinates leave their draws out of the shadows under
+  rays, as before. Other settings' programs are unchanged. The material IR gains `ray_candidates`,
+  `ray_candidate_barycentrics` and `ray_candidates_end`, a ray query's candidate loop.
+
+- Morphed meshes in the scene of rays: a draw of a mesh with morph targets (a character's proportions) casts under
+  rays and is traced by `sl_render_trace_rays` at its weights, where it was left out before. It is skinned on the GPU
+  from the vertices its frame's morph pass wrote, by its joints, or by its first transform without joints; the
+  transforms are written for it in a frame without other skinned draws.
+
+- `sl_settings_set_choice_available` and `sl_settings_get_choice_note`, in `sonar/settings.h`: a module marks one
+  choice of a `CHOICE` setting unavailable on this system, with a note of what it does instead, while the setting
+  stays available and the choice selectable and stored. The overlay dims the choice and shows the note
+  ([Settings and overlay](docs/settings-and-overlay.md#hidden-transient-and-unavailable-settings)).
+
+- `SL_RENDER_FEATURE_RAYS` (`sonar/render/device.h`): the running sink can make the scene of rays, on a GPU with ray
+  queries in a build with `SONAR_SDL3_RAYS`. Without it the renderer marks `sonar.video.shadows`'s `rays`
+  unavailable, with a note that says whether the build or GPU has no ray queries and that medium shadow maps are
+  drawn instead, and the log says so once; it no longer falls back silently. The shadows help says the same.
+
 - `sonar.video.smooth_motion`, a bool, on by default: while frames blend, a looping motion that restarts between two
   ticks (a gate's beams, a light's pulse; `sl_xform_set_phase`) goes on at the rate of the tick before up to its loop's
   last pose, then comes in from its start, instead of holding the new pose for the whole pair. A motion at a constant
@@ -58,7 +86,7 @@ change is listed with what callers have to do.
   through the scene of rays, against the draws that cast (`SL_RAY_MASK_CASTS_SHADOWS`, appended), spread so that a
   shadow is sharp at its caster and softens away from it, at any distance
   ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)). The scene of rays is made at `sl_render_init` when
-  rays are chosen there; chosen later, from the next start. Without ray queries it is medium. The shaders at the other
+  rays are chosen there; chosen later, at the next frame. Without ray queries it is medium. The shaders at the other
   levels are unchanged. The pipeline list's key version is now 14: a list an older build wrote is not read, and is
   written again.
 

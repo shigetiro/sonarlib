@@ -2,6 +2,7 @@
 #include "render/ray_scene.hpp"
 
 #include "render/classes.hpp"
+#include "render/hit_records.hpp"
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/log.h>
@@ -21,7 +22,7 @@ struct RayRecord {
     float direction_tmax[4];
 };
 static_assert(sizeof(RayRecord) == 32 && sizeof(sl_ray) == 32);
-struct HitRecord {
+struct TraceHit {
     float t;
     uint32_t draw;
     uint32_t primitive;
@@ -29,7 +30,7 @@ struct HitRecord {
     float barycentrics[2];
     float unused2[2];
 };
-static_assert(sizeof(HitRecord) == 32);
+static_assert(sizeof(TraceHit) == 32);
 
 // The most rays one trace dispatches: 65535 groups of 64.
 constexpr uint32_t max_rays = 65535u * 64u;
@@ -41,9 +42,19 @@ constexpr uint32_t max_refits = 120;
 constexpr uint64_t skinned_idle = 120;
 // The mask bits that name a draw's kind (SL_RAY_MASK_WORLD to BLENDED), which a hit reports.
 constexpr uint32_t ray_kinds = 0x3Fu;
+// The cut-outs' words at most: 128 MiB, a storage buffer every GPU with ray queries binds whole.
+constexpr uint32_t max_cutout_words = 1u << 25;
+
+// A tested cut-out's triangles are candidates, which a receiver's rays test at their hits; every other's is opaque.
+uint8_t instance_flags(const RayDraw& r) {
+    return static_cast<uint8_t>(
+        gpu::instance_cull_disable |
+        (r.cover == RayCover::cutout ? gpu::instance_force_no_opaque : gpu::instance_force_opaque));
+}
 // The skinning shader's parameters (rays_skin.comp.glsl).
 struct SkinParams {
-    uint32_t vertex_count, terms_at, handle_first, handle_count, out_at, transform_count, unused0, unused1;
+    uint32_t vertex_count, terms_at, handle_first, handle_count, out_at, transform_count, morph_at, morph_stride;
+    uint32_t morph_position, morph_terms, unused0, unused1;
 };
 
 const sl_vertex_attribute* ray_position(const Mesh& m) {
@@ -69,7 +80,7 @@ uint8_t ray_mask(uint32_t cls, RayCover cover) {
         return 0;
     if (cover == RayCover::blended)
         return SL_RAY_MASK_BLENDED;
-    if (cover == RayCover::cutout)
+    if (ray_cutout(cover))
         return SL_RAY_MASK_CUTOUT;
     if (cls == SL_DRAW_CLASS_WORLD)
         return SL_RAY_MASK_WORLD;
@@ -77,7 +88,7 @@ uint8_t ray_mask(uint32_t cls, RayCover cover) {
 }
 
 RayKind ray_kind(const Mesh& m) {
-    if (m.primitive != SL_PRIMITIVE_TRIANGLES || !m.vertex_count || m.morph_target_count)
+    if (m.primitive != SL_PRIMITIVE_TRIANGLES || !m.vertex_count)
         return RayKind::none;
     if (m.terms)
         return m.term_count ? RayKind::skinned : RayKind::none;
@@ -90,7 +101,8 @@ RayKind ray_kind(const Mesh& m) {
                                                                                                 : RayKind::none;
     if (m.highest_joint != 0)
         return joints && joints->format == SL_VERTEX_UINT8X4 ? RayKind::skinned : RayKind::none;
-    return RayKind::rigid;
+    // A rigid mesh with morph targets is skinned by joint 0, so its positions follow the present's morphs.
+    return m.morph_target_count ? RayKind::skinned : RayKind::rigid;
 }
 
 bool ray_traceable(const Mesh& m) { return ray_kind(m) == RayKind::rigid; }
@@ -205,9 +217,10 @@ bool ray_skin(const Mesh& m, const void* vertices, const void* indices, const ui
         float p[3];
         if (!read_position(vertex(v) + position->offset, static_cast<uint32_t>(position->format), p))
             p[0] = p[1] = p[2] = nan;
-        const uint8_t* j = vertex(v) + joints->offset;
+        // Every joint 0 without joints past the first: a rigid mesh with morph targets.
+        const uint8_t* j = m.highest_joint != 0 || weights ? vertex(v) + joints->offset : nullptr;
         if (!weights) {
-            term(starts_words + t * 5u, j[0], 1.0f, p);
+            term(starts_words + t * 5u, j ? j[0] : 0u, 1.0f, p);
             ++t;
             continue;
         }
@@ -239,13 +252,14 @@ bool ray_skin(const Mesh& m, const void* vertices, const void* indices, const ui
     layout.terms_at = static_cast<uint32_t>(starts_words);
     layout.index_count = indexed ? m.index_count : 0;
     layout.index_offset = indexed ? static_cast<uint32_t>(skin_bytes) : 0;
+    layout.terms = m.terms;
     return true;
 }
 
-RayScene::RayScene(gpu::Device& device, uint32_t max_meshes, const sl_shader_blob_set* trace,
+RayScene::RayScene(gpu::Device& device, uint32_t max_meshes, uint32_t max_textures, const sl_shader_blob_set* trace,
                    const sl_shader_blob_set* skin)
-    : device_(device) {
-    if (!meshes_.resize(max_meshes)) {
+    : device_(device), words_(max_cutout_words) {
+    if (!meshes_.resize(max_meshes) || !textures_.resize(max_textures)) {
         meshes_.reset();
         return;
     }
@@ -274,6 +288,9 @@ RayScene::~RayScene() {
     device_.release(skin_out_);
     device_.release(handle_buffer_);
     device_.release(handle_transfer_);
+    device_.release(records_buffer_);
+    device_.release(words_buffer_);
+    device_.release(records_transfer_);
     if (trace_)
         device_.release(trace_);
     if (skin_)
@@ -324,6 +341,13 @@ void RayScene::drop(Traced& t, bool retire) {
             device_.release(t.buffer);
         input_bytes_.fetch_sub(t.bytes, std::memory_order_relaxed);
     }
+    if (t.cutout.attributes != hit_none) {
+        const std::lock_guard<std::mutex> words(cutout_mutex_);
+        words_.free(t.cutout.attributes, t.cutout_words);
+        cutout_words_.store(words_.used(), std::memory_order_relaxed);
+    }
+    t.cutout = {};
+    t.cutout_words = 0;
     t.bottoms.reset();
     t.buffer = nullptr;
     t.bytes = 0;
@@ -343,6 +367,199 @@ bool RayScene::release_retired() {
     retired_structures_.clear();
     retired_buffers_.clear();
     return any;
+}
+
+void RayScene::put_attributes(Traced& t, const Mesh& mesh, const void* vertices, const void* indices) {
+    Vector<uint8_t> bytes;
+    HitAttributes layout;
+    if (!hit_attributes(mesh, vertices, indices, bytes, layout))
+        return;
+    // Its vertices, one more of coordinates 0 and alpha 255 for an index clamped past them, then its indices.
+    const uint64_t vertex_words = (uint64_t{layout.vertex_count} + 1u) * (hit_vertex_bytes / 4u);
+    const uint64_t count = vertex_words + layout.index_count;
+    Vector<uint32_t> words;
+    if (count > max_cutout_words || !words.resize(static_cast<size_t>(count)))
+        return;
+    const size_t vertex_bytes = size_t{layout.vertex_count} * hit_vertex_bytes;
+    std::memcpy(words.data(), bytes.data(), vertex_bytes);
+    uint32_t* extra = words.data() + vertex_bytes / 4u;
+    std::memset(extra, 0, hit_vertex_bytes);
+    extra[5] = 0xFFFFFFFFu;
+    if (layout.index_count)
+        std::memcpy(words.data() + vertex_words, bytes.data() + layout.index_offset, size_t{layout.index_count} * 4u);
+    CutoutMesh c;
+    c.solid = cutout_solid_vertices(bytes, layout.vertex_count);
+    c.color0 = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_COLOR) != nullptr;
+    c.color1 = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_COLOR1) != nullptr;
+    c.uv = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_TEXCOORD) != nullptr;
+    const std::lock_guard<std::mutex> lock(cutout_mutex_);
+    c.attributes = words_.put(words.data(), static_cast<uint32_t>(count));
+    if (c.attributes == hit_none)
+        return;
+    c.indices = layout.index_count ? c.attributes + static_cast<uint32_t>(vertex_words) : hit_none;
+    t.cutout = c;
+    t.cutout_words = static_cast<uint32_t>(count);
+    cutout_words_.store(words_.used(), std::memory_order_relaxed);
+}
+
+RayScene::CutoutMesh RayScene::cutout_mesh(uint32_t id) const {
+    const uint32_t i = handle_index(id);
+    if (!id || i >= meshes_.size() || meshes_[i].id != id)
+        return {};
+    return meshes_[i].cutout;
+}
+
+RayScene::CutoutTexture RayScene::cutout_texture(uint32_t id) const {
+    const uint32_t i = handle_index(id);
+    if (!id || i >= textures_.size() || textures_[i].id != id)
+        return {};
+    return textures_[i];
+}
+
+void RayScene::texture_created(uint32_t id, const Texture& texture, const void* data) {
+    Vector<uint32_t> words;
+    CutoutMask mask;
+    if (!cutout_mask(texture, data, words, mask))
+        mask = {}; // unknown
+    texture_mask(id, texture.width, texture.height, mask, words.data());
+}
+
+void RayScene::texture_mask(uint32_t id, uint32_t width, uint32_t height, const CutoutMask& mask,
+                            const uint32_t* words) {
+    const uint32_t i = handle_index(id);
+    if (!id || i >= textures_.size())
+        return;
+    texture_destroyed(textures_[i].id);
+    CutoutTexture made;
+    made.width = width;
+    made.height = height;
+    made.mask = mask;
+    if (made.mask.kind == CutoutMaskKind::mask) {
+        const std::lock_guard<std::mutex> lock(cutout_mutex_);
+        made.at = words_.put(words, cutout_mask_words(made.mask));
+        if (made.at == hit_none)
+            made.mask = {};
+        cutout_words_.store(words_.used(), std::memory_order_relaxed);
+    }
+    made.id = id;
+    textures_[i] = made;
+}
+
+void RayScene::texture_destroyed(uint32_t id) {
+    const uint32_t i = handle_index(id);
+    if (!id || i >= textures_.size() || textures_[i].id != id)
+        return;
+    CutoutTexture& t = textures_[i];
+    if (t.at != hit_none) {
+        const std::lock_guard<std::mutex> lock(cutout_mutex_);
+        words_.free(t.at, cutout_mask_words(t.mask));
+        cutout_words_.store(words_.used(), std::memory_order_relaxed);
+    }
+    t = {};
+}
+
+void RayScene::unsee_cutouts() {
+    for (RayDraw& r : draws_) {
+        if (r.cover == RayCover::cutout) {
+            r.cover = RayCover::cutout_unseen;
+            r.mask = static_cast<uint8_t>(r.mask & ~SL_RAY_MASK_CASTS_SHADOWS);
+        }
+    }
+    records_.clear();
+}
+
+uint32_t RayScene::order_cutouts() {
+    ordered_.clear();
+    uint32_t n = 0;
+    for (uint32_t d = 0; d < draws_.size(); ++d) {
+        if (draws_[d].cover == RayCover::cutout) {
+            draws_[n++] = draws_[d];
+        } else if (!ordered_.push_back(draws_[d])) {
+            // The tested ones moved so far are kept apart from the rest no more: none is tested.
+            for (uint32_t k = 0; k < ordered_.size(); ++k)
+                draws_[n + k] = ordered_[k];
+            unsee_cutouts();
+            return 0;
+        }
+    }
+    for (uint32_t k = 0; k < ordered_.size(); ++k)
+        draws_[n + k] = ordered_[k];
+    if (!records_.resize(n)) {
+        unsee_cutouts();
+        return 0;
+    }
+    return n;
+}
+
+bool RayScene::upload_cutouts(gpu::CommandBuffer* cmd) {
+    const uint64_t record_bytes = uint64_t{records_.size()} * sizeof(CutoutRecord);
+    if (record_bytes > (1u << 30))
+        return false;
+    // The records' buffer, made at the first build so receivers always have one to read.
+    if (!records_buffer_ || record_bytes > records_capacity_) {
+        device_.release(records_buffer_);
+        records_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(record_bytes), 4u << 10));
+        records_buffer_ =
+            device_.create_buffer({gpu::buffer_graphics_storage, records_capacity_, "ray cut-out records"});
+        if (!records_buffer_) {
+            records_capacity_ = 0;
+            return false;
+        }
+    }
+    const std::lock_guard<std::mutex> lock(cutout_mutex_);
+    const uint32_t capacity = static_cast<uint32_t>(words_.words().size()) * 4u;
+    if (!words_buffer_ || capacity > words_capacity_) {
+        device_.release(words_buffer_);
+        words_capacity_ = std::bit_ceil(std::max<uint32_t>(capacity, 64u << 10));
+        words_buffer_ = device_.create_buffer({gpu::buffer_graphics_storage, words_capacity_, "ray cut-out words"});
+        words_whole_ = true;
+        if (!words_buffer_) {
+            words_capacity_ = 0;
+            return false;
+        }
+    }
+    uint32_t first = words_.written_first(), end = words_.written_end();
+    if (words_whole_) {
+        first = 0;
+        end = static_cast<uint32_t>(words_.words().size());
+    }
+    const uint64_t word_bytes = uint64_t{end - first} * 4u, bytes = record_bytes + word_bytes;
+    if (!bytes)
+        return true;
+    if (bytes > records_transfer_capacity_) {
+        device_.release(records_transfer_);
+        records_transfer_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(bytes), 64u << 10));
+        records_transfer_ = device_.create_transfer_buffer(
+            {gpu::TransferUsage::upload, records_transfer_capacity_, "ray cut-out records and words"});
+        if (!records_transfer_) {
+            records_transfer_capacity_ = 0;
+            return false;
+        }
+    }
+    auto* to = static_cast<uint8_t*>(device_.map(records_transfer_, true));
+    if (!to)
+        return false;
+    std::memcpy(to, records_.data(), static_cast<size_t>(record_bytes));
+    if (word_bytes)
+        std::memcpy(to + record_bytes, words_.words().data() + first, static_cast<size_t>(word_bytes));
+    device_.unmap(records_transfer_);
+    gpu::CopyPass* copy = device_.begin_copy_pass(cmd);
+    if (!copy)
+        return false;
+    bool uploaded = true;
+    if (record_bytes)
+        uploaded =
+            device_.upload(copy, records_transfer_, 0, {records_buffer_, 0, static_cast<uint32_t>(record_bytes)}, true);
+    // The words in place, the rest kept.
+    if (uploaded && word_bytes)
+        uploaded = device_.upload(copy, records_transfer_, static_cast<uint32_t>(record_bytes),
+                                  {words_buffer_, first * 4u, static_cast<uint32_t>(word_bytes)}, false);
+    device_.end_copy_pass(copy);
+    if (!uploaded)
+        return false;
+    words_.clear_written();
+    words_whole_ = false;
+    return true;
 }
 
 void RayScene::missed(const Mesh& mesh) {
@@ -461,7 +678,7 @@ RayScene::Skinned* RayScene::skinned(const RayDraw& r, const gpu::TriangleGeomet
     return &k;
 }
 
-bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count) {
+bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count, gpu::Buffer* morphed) {
     // The positions' and the handles' buffers, grown to the build's.
     uint64_t floats = 0;
     for (const SkinOutput& o : outputs_)
@@ -517,10 +734,22 @@ bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t t
     device_.bind_pipeline(pass, skin_);
     for (const SkinOutput& o : outputs_) {
         const Traced& t = *slot(o.mesh);
-        gpu::Buffer* const buffers[3] = {t.buffer, transforms, handle_buffer_};
-        device_.bind_storage_buffers(pass, 0, buffers, 3);
-        const SkinParams params{
-            t.skin.vertex_count, t.skin.terms_at, o.handle_first, o.handle_count, o.out_at, transform_count, 0, 0};
+        // An output not morphed binds its skin in the morphs' place, which the shader does not read then.
+        const bool morph = morphed && o.morph.at != RayMorph::none;
+        gpu::Buffer* const buffers[4] = {t.buffer, transforms, handle_buffer_, morph ? morphed : t.buffer};
+        device_.bind_storage_buffers(pass, 0, buffers, 4);
+        const SkinParams params{t.skin.vertex_count,
+                                t.skin.terms_at,
+                                o.handle_first,
+                                o.handle_count,
+                                o.out_at,
+                                transform_count,
+                                morph ? o.morph.at : RayMorph::none,
+                                o.morph.stride,
+                                o.morph.position,
+                                t.skin.terms ? 1u : 0u,
+                                0,
+                                0};
         device_.push_uniforms(cmd, gpu::ShaderStage::compute, 0, &params, sizeof params);
         device_.dispatch(pass, (t.skin.vertex_count + 1 + 63) / 64, 1, 1);
     }
@@ -568,7 +797,7 @@ RayScene::Bottom* RayScene::bottom(Traced& t, uint32_t first, uint32_t count, ui
     return b;
 }
 
-bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count) {
+bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count, gpu::Buffer* morphed) {
     // A top level built with a released mesh's bottom levels is not traced again.
     if (release_retired())
         top_valid_.store(false, std::memory_order_relaxed);
@@ -587,7 +816,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         return false;
 
     // The draws' bottom levels, each new rigid one built once though drawn many times; the skinned draws' outputs,
-    // one for each mesh and list of handles.
+    // one for each mesh, list of handles and morph.
     if (!instances_.reserve(draws_.size()))
         return false;
     uint64_t out_at = 0;
@@ -602,16 +831,17 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
                 uint64_t{r.first} + r.count > (k.index_count ? k.index_count : k.vertex_count) ||
                 (uint64_t{k.vertex_count} + 64u) / 64u > 65535u)
                 continue;
+            const RayMorph morph = morphed ? r.morph : RayMorph{};
             uint32_t o = 0;
             for (; o < outputs_.size(); ++o) {
                 const SkinOutput& x = outputs_[o];
-                if (x.mesh == r.mesh && x.handle_count == r.handle_count &&
+                if (x.mesh == r.mesh && x.handle_count == r.handle_count && x.morph.at == morph.at &&
                     std::memcmp(&handles_[x.handle_first], &handles_[r.handle_first], size_t{r.handle_count} * 4u) == 0)
                     break;
             }
             if (o == outputs_.size()) {
                 if (out_at > UINT32_MAX ||
-                    !outputs_.push_back({r.mesh, r.handle_first, r.handle_count, static_cast<uint32_t>(out_at)}))
+                    !outputs_.push_back({r.mesh, r.handle_first, r.handle_count, static_cast<uint32_t>(out_at), morph}))
                     continue;
                 out_at += (uint64_t{k.vertex_count} + 1u) * 3u;
             }
@@ -632,12 +862,12 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         std::memcpy(in->transform, r.transform, sizeof in->transform);
         in->id = d;
         in->mask = r.mask;
-        in->flags = gpu::instance_cull_disable | gpu::instance_force_opaque;
+        in->flags = instance_flags(r);
         in->bottom = b->structure;
     }
 
     // The skinned draws' positions, then their bottom levels, refit to them or built afresh.
-    if (!skin_draws_.empty() && !skin(cmd, transforms, transform_count)) {
+    if (!skin_draws_.empty() && !skin(cmd, transforms, transform_count, morphed)) {
         if (!skin_logged_) {
             skin_logged_ = true;
             SL_WARN("render",
@@ -664,7 +894,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         std::memcpy(in->transform, r.transform, sizeof in->transform);
         in->id = s.draw;
         in->mask = r.mask;
-        in->flags = gpu::instance_cull_disable | gpu::instance_force_opaque;
+        in->flags = instance_flags(r);
         in->bottom = k->structure;
     }
 
@@ -728,8 +958,23 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     const bool empty = !empty_ready_.load(std::memory_order_relaxed);
     if (empty && !builds_.push_back({empty_, false, nullptr, 0, nullptr, 0}))
         return undo();
-    if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size())))
+    // The cut-outs' records and words, which this top level's instances name. Where they could not be copied, no
+    // tested cut-out casts: its record would be another draw's.
+    if (!upload_cutouts(cmd)) {
+        if (!cutout_logged_) {
+            cutout_logged_ = true;
+            SL_WARN("render", "the GPU sink could not copy the cut-outs for rays: cut-outs cast no ray shadows "
+                              "(logged once)");
+        }
+        for (gpu::AccelerationInstance& in : instances_)
+            if (in.id < draws_.size() && draws_[in.id].cover == RayCover::cutout)
+                in.mask = static_cast<uint8_t>(in.mask & ~SL_RAY_MASK_CASTS_SHADOWS);
+    }
+    if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size()))) {
+        // The records copied are this build's, which the top level traced until now does not match.
+        top_valid_.store(false, std::memory_order_relaxed);
         return undo();
+    }
     top_pending_ = true;
     empty_pending_ = empty;
     return true;
@@ -855,9 +1100,9 @@ sl_result RayScene::trace(const sl_ray* rays, uint32_t count, uint32_t mask, sl_
     if (fence) {
         if (device_.wait(fence)) {
             if (const void* from = device_.map(down, false)) {
-                const auto* records = static_cast<const HitRecord*>(from);
+                const auto* records = static_cast<const TraceHit*>(from);
                 for (uint32_t i = 0; i < count; ++i) {
-                    const HitRecord& h = records[i];
+                    const TraceHit& h = records[i];
                     if (h.t < 0.0f || h.draw >= built_.size())
                         continue;
                     const RayDraw& r = built_[h.draw];

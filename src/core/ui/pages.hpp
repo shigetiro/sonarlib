@@ -238,7 +238,7 @@ bool setting_is_select(sl_setting setting);
 bool setting_is_field(sl_setting setting);
 
 // The details of a setting: its label, key, help, when a change applies, its cost, its default, the note of an
-// unavailable one and, locked, the rule's note, as markup.
+// unavailable one or of each unavailable choice and, locked, the rule's note, as markup.
 bool write_details(String& out, sl_setting setting, const SettingRules& rules);
 
 // Every visible sonar.* setting not on sonarlib's settings pages, as the page Other lists them: a section per the

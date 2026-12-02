@@ -429,6 +429,23 @@ sl_result sl_settings_set_available(sl_setting setting, int32_t available, const
     return state().settings.set_available(setting.id, available != 0, note ? note : "Not available on this system");
 }
 
+sl_result sl_settings_set_choice_available(sl_setting setting, uint32_t index, int32_t available, const char* note) {
+    if (!available && note && (!note[0] || std::strlen(note) > SL_SETTINGS_NOTE_MAX_LEN))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    std::lock_guard lock(state().mutex);
+    return state().settings.set_choice_available(setting.id, index, available != 0,
+                                                 note ? note : "Not available on this system");
+}
+
+const char* sl_settings_get_choice_note(sl_setting setting, uint32_t index) {
+    if (!sl_is_initialized())
+        return nullptr;
+    std::lock_guard lock(state().mutex);
+    return state().settings.choice_note(setting.id, index);
+}
+
 sl_result sl_settings_override(const char* assignment) {
     if (!assignment)
         return SL_ERROR_INVALID_ARGUMENT;

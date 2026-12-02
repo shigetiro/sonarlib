@@ -396,11 +396,13 @@ class SdlDevice final : public Device {
         // Every feature the renderer has was written on this backend; only its Vulkan driver is tested.
         caps_.render_features = feature_native_materials | feature_added_lights | feature_shadows | feature_msaa |
                                 feature_post | feature_bloom | feature_ambient_occlusion | feature_dynamic_resolution |
-                                feature_morph;
+                                feature_morph | feature_rays;
 #if SONAR_SDL3_RAYS
         caps_.ray_queries = SDL_SonarGPUSupportsRays(gpu_);
+        caps_.ray_queries_built = true;
 #else
         caps_.ray_queries = false;
+        caps_.ray_queries_built = false;
 #endif
     }
 

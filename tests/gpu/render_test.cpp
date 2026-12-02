@@ -53,6 +53,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -7933,14 +7934,24 @@ TEST_CASE("gpu render: the sink's features are the backend's it made, and mark t
     sl_setting bloom{};
     REQUIRE_EQ(sl_settings_register(&desc, &bloom), SL_OK);
     REQUIRE_EQ(sl_settings_set_available(bloom, 0, "not yet"), SL_OK);
+    // The shadows' choices, rays not chosen: the sink can still trace them later wherever the build and GPU have ray
+    // queries.
+    static const char* const shadow_choices[] = {"off", "low", "medium", "high", "rays"};
+    desc.key = "sonar.video.shadows";
+    desc.type = SL_SETTING_CHOICE;
+    desc.choices = shadow_choices;
+    desc.choice_count = 5;
+    sl_setting shadows{};
+    REQUIRE_EQ(sl_settings_register(&desc, &shadows), SL_OK);
     sl_render_desc render{};
     render.sink = SL_RENDER_SINK_GPU;
     render.width = render.height = size;
     REQUIRE_EQ(sl_render_init(&render), SL_OK);
     // SDL_GPU declares every feature; a device that takes SPIR-V makes the native shaders', and every device the
-    // post chain's, the effects' and, running compute, the morph targets'.
+    // post chain's, the effects' and, running compute, the morph targets'; the scene of rays where the build and GPU
+    // have ray queries.
     const uint32_t features = sl_render_get_features();
-    CHECK_EQ(features & ~uint32_t{0x1ff}, 0u);
+    CHECK_EQ(features & ~uint32_t{0x3ff}, 0u);
     CHECK((features & SL_RENDER_FEATURE_NATIVE_MATERIALS) != 0);
     CHECK((features & SL_RENDER_FEATURE_ADDED_LIGHTS) != 0);
     CHECK((features & SL_RENDER_FEATURE_POST) != 0);
@@ -7949,6 +7960,20 @@ TEST_CASE("gpu render: the sink's features are the backend's it made, and mark t
     sl_setting_info info{};
     REQUIRE_EQ(sl_settings_get_info(bloom, &info), SL_OK);
     CHECK_EQ(info.unavailable, 0);
+    // Without ray queries, the rays choice says why, by the build or the GPU, and what is drawn instead; with them it
+    // has no note. The others and the setting stay available.
+    REQUIRE_EQ(sl_settings_get_info(shadows, &info), SL_OK);
+    CHECK_EQ(info.unavailable, 0);
+    for (uint32_t i = 0; i < 4; ++i)
+        CHECK(sl_settings_get_choice_note(shadows, i) == nullptr);
+    const char* const note = sl_settings_get_choice_note(shadows, 4);
+    if (features & SL_RENDER_FEATURE_RAYS) {
+        CHECK(note == nullptr);
+    } else {
+        REQUIRE(note != nullptr);
+        CHECK((std::string_view(note).starts_with("This build has no ray queries: medium shadow maps") ||
+               std::string_view(note).starts_with("This GPU has no ray queries: medium shadow maps")));
+    }
     sl_render_shutdown();
     CHECK_EQ(sl_render_get_features(), 0u);
 }

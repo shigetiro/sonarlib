@@ -306,6 +306,23 @@ SL_API sl_result sl_settings_add_watch(sl_settings_watch_fn fn, void* user);
     thread. */
 SL_API sl_result sl_settings_remove_watch(sl_settings_watch_fn fn, void* user);
 
+/** Marks a CHOICE setting's index-th choice available (`available` nonzero) or unavailable on this system, as
+    sl_settings_set_available marks a whole setting. Each choice is available from registration. The module that
+    applies the setting marks a choice unavailable while this system cannot honor it, with what it does instead in
+    `note`, such as the renderer for a shadows choice a GPU cannot draw. The setting stays available and the
+    choice stays selectable: chosen, it is stored, saved and returned by the getters like any other, so a settings
+    file shared with another system loses nothing, and the module applies the note's stand-in. The overlay marks
+    the choice and shows the note. `note`, read only when `available` is 0, is one line of at most
+    SL_SETTINGS_NOTE_MAX_LEN bytes, copied; NULL shows "Not available on this system". Runs no watches.
+    SL_ERROR_INVALID_ARGUMENT for an invalid handle, a setting that is not a CHOICE, an index out of range, or a
+    note that is empty or too long; SL_ERROR_OUT_OF_MEMORY when the note cannot be copied. Any thread. */
+SL_API sl_result sl_settings_set_choice_available(sl_setting setting, uint32_t index, int32_t available,
+                                                  const char* note);
+/** Why a CHOICE setting's index-th choice is unavailable (sl_settings_set_choice_available), valid until
+    sl_shutdown; NULL while that choice is available, for any other setting or an index out of range. Any
+    thread. */
+SL_API const char* sl_settings_get_choice_note(sl_setting setting, uint32_t index);
+
 SL_EXTERN_C_END
 
 #endif

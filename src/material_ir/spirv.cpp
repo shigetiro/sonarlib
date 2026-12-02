@@ -141,13 +141,17 @@ class Writer {
     uint32_t sampled_image_type_ = 0;
     uint32_t shadow_image_type_ = 0; // a shadow texture's sampled image: depth, arrayed
     uint32_t ray_scene_type_ = 0;    // an acceleration structure
-    uint32_t ray_query_ = 0;         // the one ray query every ray_blocked takes in turn
+    uint32_t ray_query_ = 0;         // the one ray query every ray_blocked and ray body takes in turn
     uint32_t next_id_ = function_type_id + 1;
     uint32_t label_ = 0; // the block being written
     // The open loop: its blocks, its index and the index's phi's word for the next index.
     struct {
         uint32_t header, body, next, merge, index, index_next_at;
     } loop_{};
+    // The open ray body's blocks.
+    struct {
+        uint32_t header, next, merge;
+    } ray_{};
     bool depth_ = false;
     bool ok_ = true;
 };
@@ -612,6 +616,73 @@ uint32_t Writer::instruction(uint32_t index) {
         put(function_, spv::Op::OpRayQueryProceedKHR, {scalar_type(Scalar::boolean), proceed, ray_query_});
         const uint32_t kind = new_id();
         put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR, {u, kind, ray_query_, constant(Scalar::u32, 1)});
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpINotEqual,
+            {scalar_type(Scalar::boolean), id, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        return id;
+    }
+    case Op::ray_candidates: {
+        // The query initialized as ray_blocked's but for Opaque, then a loop that proceeds it while it gives
+        // candidates; its body reads the candidate's custom index and triangle.
+        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32);
+        std::array<uint32_t, 4> ray{};
+        for (uint32_t k = 0; k < 2; ++k) {
+            ray[2 * k] = new_id();
+            put(function_, spv::Op::OpVectorShuffle, {f3, ray[2 * k], arg(in, k), arg(in, k), 0, 1, 2});
+            ray[2 * k + 1] = new_id();
+            put(function_, spv::Op::OpCompositeExtract, {f1, ray[2 * k + 1], arg(in, k), 3});
+        }
+        const uint32_t scene = new_id();
+        put(function_, spv::Op::OpLoad, {ray_scene_type_, scene, ray_scenes_[in.literals[0]]});
+        const uint32_t flags = constant(Scalar::u32, word(spv::RayFlagsMask::TerminateOnFirstHitKHR));
+        put(function_, spv::Op::OpRayQueryInitializeKHR,
+            {ray_query_, scene, flags, arg(in, 2), ray[0], ray[1], ray[2], ray[3]});
+        ray_.header = new_id();
+        ray_.next = new_id();
+        ray_.merge = new_id();
+        const uint32_t test = new_id(), body = new_id();
+        put(function_, spv::Op::OpBranch, {ray_.header});
+        put(function_, spv::Op::OpLabel, {ray_.header});
+        put(function_, spv::Op::OpLoopMerge, {ray_.merge, ray_.next, word(spv::LoopControlMask::MaskNone)});
+        put(function_, spv::Op::OpBranch, {test});
+        put(function_, spv::Op::OpLabel, {test});
+        const uint32_t proceed = new_id();
+        put(function_, spv::Op::OpRayQueryProceedKHR, {scalar_type(Scalar::boolean), proceed, ray_query_});
+        put(function_, spv::Op::OpBranchConditional, {proceed, body, ray_.merge});
+        put(function_, spv::Op::OpLabel, {body});
+        label_ = body;
+        const uint32_t candidate = constant(Scalar::u32, 0);
+        const uint32_t custom = new_id(), triangle = new_id();
+        put(function_, spv::Op::OpRayQueryGetIntersectionInstanceCustomIndexKHR, {u, custom, ray_query_, candidate});
+        put(function_, spv::Op::OpRayQueryGetIntersectionPrimitiveIndexKHR, {u, triangle, ray_query_, candidate});
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpCompositeConstruct, {type(in.type), id, custom, triangle});
+        return id;
+    }
+    case Op::ray_candidate_barycentrics: {
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpRayQueryGetIntersectionBarycentricsKHR,
+            {type(in.type), id, ray_query_, constant(Scalar::u32, 0)});
+        return id;
+    }
+    case Op::ray_candidates_end: {
+        // The candidate confirmed where commit is, the continue block back to the header, then the merge, where the
+        // committed intersection's type tells whether there is one.
+        const uint32_t confirm = new_id(), after = new_id();
+        put(function_, spv::Op::OpSelectionMerge, {after, word(spv::SelectionControlMask::MaskNone)});
+        put(function_, spv::Op::OpBranchConditional, {arg(in, 1), confirm, after});
+        put(function_, spv::Op::OpLabel, {confirm});
+        put(function_, spv::Op::OpRayQueryConfirmIntersectionKHR, {ray_query_});
+        put(function_, spv::Op::OpBranch, {after});
+        put(function_, spv::Op::OpLabel, {after});
+        put(function_, spv::Op::OpBranch, {ray_.next});
+        put(function_, spv::Op::OpLabel, {ray_.next});
+        put(function_, spv::Op::OpBranch, {ray_.header});
+        put(function_, spv::Op::OpLabel, {ray_.merge});
+        label_ = ray_.merge;
+        const uint32_t kind = new_id();
+        put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR,
+            {scalar_type(Scalar::u32), kind, ray_query_, constant(Scalar::u32, 1)});
         const uint32_t id = new_id();
         put(function_, spv::Op::OpINotEqual,
             {scalar_type(Scalar::boolean), id, kind, constant(Scalar::u32, 0)}); // 0: none committed

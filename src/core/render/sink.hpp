@@ -351,6 +351,10 @@ struct Pairing {
     uint32_t restart_count = 0;
 };
 
+// Why a sink can make no scene of rays (RenderSink::rays_missing): unbuilt, its build has no ray queries;
+// unsupported, its GPU has none.
+enum class RaysMissing : uint8_t { unbuilt, unsupported };
+
 class RenderSink {
   public:
     virtual ~RenderSink() = default;
@@ -501,6 +505,9 @@ class RenderSink {
     virtual uint32_t samples() const { return 0; }
     // Any thread: sl_render_get_features, the SL_RENDER_FEATURE_* bits the sink can draw; set once at init.
     virtual uint32_t features() const { return 0; }
+    // Any thread: why features() lacks SL_RENDER_FEATURE_RAYS: the build has no ray queries, or its GPU has none. Set
+    // once at init.
+    virtual RaysMissing rays_missing() const { return RaysMissing::unbuilt; }
     // Main thread: sl_render_set_samples, a checked count (valid_samples), applied at the start of the next
     // present().
     virtual sl_result set_samples(uint32_t samples) {

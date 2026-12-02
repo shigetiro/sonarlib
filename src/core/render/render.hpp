@@ -235,6 +235,7 @@ class Renderer {
     sl_result target_layout(sl_target_layout* out) const;
     float widening() const { return sink_->widening(); }
     uint32_t features() const { return sink_->features(); }
+    RaysMissing rays_missing() const { return sink_->rays_missing(); }
     // Whether the sink is the GPU sink, whose features gate the video settings (render_mark_video_settings).
     bool on_gpu() const { return on_gpu_; }
     sl_result samples(uint32_t* samples) const;

@@ -2427,11 +2427,13 @@ TEST_CASE("material lowering: a shadow by numbers") {
 }
 
 TEST_CASE("material lowering: a shadow by rays by numbers") {
-    // The box over the floor near and far, the key light overhead and slanted 45°, and the box with a second light,
-    // at SL_SHADOWS_RAYS; each drawn with shadows, without, and without with the key light black, and checked as the
-    // maps' shadows are. A cut-out casts no shadow by rays yet (ray_place.hpp), so has no case. Then drawn again with
-    // no scene of rays asked for at the start: made when rays are chosen, from the meshes made before, dropped when
-    // they are not and made again, each frame is the same.
+    // The box over the floor near and far, the key light overhead and slanted 45°, the cut-out quad, whose hole the
+    // rays pass by its texture's alpha, and the box with a second light, at SL_SHADOWS_RAYS; each drawn with shadows,
+    // without, and without with the key light black, and checked as the maps' shadows are. Then the prelit floor under
+    // the box overhead and slanted and under the cut-out quad, checked as the maps' are in GX's steps: a deep pixel
+    // its color less the share bit for bit. Then drawn again with no scene of rays asked for at the start: made when
+    // rays are chosen, from the meshes and textures made before, the cut-out quad's alpha among them, dropped when they
+    // are not and made again, each frame is the same.
 #if !SONAR_TEST_RAYS
     // A build without ray queries draws nothing by rays: nothing to check.
 #else
@@ -2439,7 +2441,12 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
     for (const bool slanted : {false, true})
         for (const double w : {cascade_w(SL_SHADOWS_HIGH, 0), cascade_w(SL_SHADOWS_HIGH, 2)})
             cases.push_back({SL_SHADOWS_RAYS, w, slanted, false, true, false, false, 0.0f});
-    cases.push_back({SL_SHADOWS_RAYS, cascade_w(SL_SHADOWS_MEDIUM, 1), true, false, true, true, false, 0.0f});
+    const double mid_w = cascade_w(SL_SHADOWS_MEDIUM, 1);
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, false, 0.0f});
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, false, true, true, false, 0.0f});
+    for (const bool slanted : {false, true})
+        cases.push_back({SL_SHADOWS_RAYS, mid_w, slanted, false, true, false, true, 0.0f});
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, true, 0.0f});
     std::vector<ShadowScene> scenes;
     for (const ShadowScene& c : cases) {
         ShadowScene off = c;
@@ -2454,13 +2461,24 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
     CHECK_EQ(frames.stats.shadow_casters, uint64_t{0});
     for (size_t i = 0; i < cases.size(); ++i) {
         const ShadowScene& s = cases[i];
-        const ShadowCheck r = check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + 2]);
-        std::printf("  rays, %s, w %.2f%s: %u deep (brightest %d), %u lit, %u between, %u off\n",
-                    s.slanted ? "slanted" : "overhead", s.w, s.second ? ", a second light" : "", r.deep,
-                    r.brightest_deep, r.lit, r.edge, r.off);
+        // A prelit scene's dark is made from its frame without shadows.
+        const ShadowCheck r =
+            check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + (s.prelit ? 1 : 2)]);
+        std::printf("  rays, %s, w %.2f%s%s: %u deep (brightest %d), %u lit, %u between, %u through the hole, "
+                    "%u off\n",
+                    s.slanted ? "slanted" : "overhead", s.w, s.prelit ? ", prelit" : "",
+                    s.cutout   ? ", cut out"
+                    : s.second ? ", a second light"
+                               : "",
+                    r.deep, r.brightest_deep, r.lit, r.edge, r.hole, r.off);
         CHECK_EQ(r.off, 0u);
         CHECK(r.deep >= 8);
-        if (s.second)
+        if (s.cutout)
+            CHECK(r.hole >= 4);
+        if (s.prelit)
+            CHECK_EQ(r.brightest_deep,
+                     static_cast<int>(std::nearbyint(prelit_color[0] * (1.0 - double{prelit_share(s)}))));
+        else if (s.second)
             CHECK(r.brightest_deep > 20);
         else
             CHECK(r.brightest_deep <= 20);

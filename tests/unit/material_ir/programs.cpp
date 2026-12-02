@@ -401,6 +401,9 @@ constexpr Extra extras[] = {
     {"sample_level", Op::sample_level, Stage::fragment, Scalar::f32, 0},
     {"sample_compare", Op::sample_compare, Stage::fragment, Scalar::f32, 0},
     {"ray_blocked", Op::ray_blocked, Stage::fragment, Scalar::f32, 0},
+    {"ray_candidates", Op::ray_candidates, Stage::fragment, Scalar::u32, 0},
+    {"ray_candidate_barycentrics", Op::ray_candidate_barycentrics, Stage::fragment, Scalar::f32, 0},
+    {"ray_candidates_end", Op::ray_candidates_end, Stage::fragment, Scalar::boolean, 0},
     {"discard_if", Op::discard_if, Stage::fragment, Scalar::boolean, 0},
     {"color_out_f", Op::color_out, Stage::fragment, Scalar::f32, 0},
     {"color_out_i", Op::color_out, Stage::fragment, Scalar::i32, 0},
@@ -533,6 +536,25 @@ void extra_row(Builder& b, uint32_t n) {
         const Value from = emit(b, Op::varying, F4, {}, {0, smooth});
         const Value toward = emit(b, Op::constant, F4, {}, {0, 0, fm1, f2});
         const Value blocked = emit(b, Op::ray_blocked, B1, {from, toward, u32(b, 0xFF)}, {scene});
+        const Value lit = emit(b, Op::select, U1, {blocked, u32(b, 0), u32(b, 1)});
+        emit(b, Op::color_out, no_type, {lit}, {0});
+        break;
+    }
+    case Op::ray_candidates:
+    case Op::ray_candidate_barycentrics:
+    case Op::ray_candidates_end: {
+        // The body's three rows are one program: a candidate committed where its instance's word of storage buffer 0
+        // is not 0 and its first weight is below one half; a hit, opaque or committed, writes 0, none 1.
+        b.declare_storage_buffer();
+        const uint32_t scene = b.declare_ray_scene();
+        const Value from = emit(b, Op::varying, F4, {}, {0, smooth});
+        const Value toward = emit(b, Op::constant, F4, {}, {0, 0, fm1, f2});
+        const Value candidate = emit(b, Op::ray_candidates, U2, {from, toward, u32(b, 0xFF)}, {scene});
+        const Value weights = emit(b, Op::ray_candidate_barycentrics, F2, {candidate});
+        const Value word = emit(b, Op::storage_load, U1, {emit(b, Op::extract, U1, {candidate}, {0})}, {0, 1});
+        const Value near = emit(b, Op::lt, B1, {emit(b, Op::extract, F1, {weights}, {0}), f32(b, f0_5)});
+        const Value commit = emit(b, Op::logical_and, B1, {near, emit(b, Op::ne, B1, {word, u32(b, 0)})});
+        const Value blocked = emit(b, Op::ray_candidates_end, B1, {candidate, commit});
         const Value lit = emit(b, Op::select, U1, {blocked, u32(b, 0), u32(b, 1)});
         emit(b, Op::color_out, no_type, {lit}, {0});
         break;

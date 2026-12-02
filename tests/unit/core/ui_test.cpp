@@ -2304,6 +2304,54 @@ TEST_CASE("an unavailable setting's row is marked, says why and changes nothing 
     CHECK_EQ(sl_settings_get_bool(flag), 0);
 }
 
+TEST_CASE("an unavailable choice is marked, says what stands in and stays selectable in the overlay") {
+    Library library;
+    const sl_setting mode = add_choice("port.mode", "Mode");
+    const sl_setting shape = add_choice("port.shape", "Shape", shapes, 5);
+    const sl_ui_item items[] = {{SL_UI_ITEM_SETTING, "port.mode"}, {SL_UI_ITEM_SETTING, "port.shape"}};
+    const sl_ui_page game = add_items_page("Game", items, 2);
+    REQUIRE_EQ(sl_settings_set_choice_available(mode, 2, 0, "Needs ray queries: mid is drawn instead"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_choice_available(shape, 4, 0, nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(game), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    const std::string mode_row = Library::row(mode), shape_row = Library::row(shape);
+
+    // The row stays open; its segment is dimmed and the details say what stands in.
+    CHECK(!Library::has_class(mode_row.c_str(), "locked"));
+    CHECK(Library::has_class(("seg-" + mode_row + "-2").c_str(), "unavailable"));
+    CHECK(!Library::has_class(("seg-" + mode_row + "-1").c_str(), "unavailable"));
+    CHECK(Library::text(mode_row.c_str()).find("NOT AVAILABLE") == std::string::npos);
+    CHECK(Library::text("detail-unavailable-2").find("High: Needs ray queries: mid is drawn instead") !=
+          std::string::npos);
+    CHECK(!Library::has("detail-unavailable-1"));
+    CHECK(!Library::has("detail-unavailable"));
+
+    // Chosen, it is the setting's value, and the row says the system cannot honor it.
+    library.click("seg-" + mode_row + "-2");
+    CHECK_EQ(sl_settings_get_choice(mode), 2u);
+    library.frame();
+    CHECK(Library::text(mode_row.c_str()).find("NOT AVAILABLE") != std::string::npos);
+
+    // A select's list marks it too, and it is picked like any other.
+    library.click("sel-" + shape_row);
+    REQUIRE(Library::has("pick-4"));
+    CHECK(Library::has_class("pick-4", "unavailable"));
+    CHECK(!Library::has_class("pick-3", "unavailable"));
+    CHECK(Library::text("pick-4").find("NOT AVAILABLE") != std::string::npos);
+    library.click("pick-4");
+    CHECK_EQ(sl_settings_get_choice(shape), 4u);
+    CHECK(Library::text("detail-unavailable-4").find("Star: Not available on this system") != std::string::npos);
+
+    // Available again: plain.
+    REQUIRE_EQ(sl_settings_set_choice_available(mode, 2, 1, nullptr), SL_OK);
+    library.click(mode_row);
+    library.frame();
+    CHECK(!Library::has_class(("seg-" + mode_row + "-2").c_str(), "unavailable"));
+    CHECK(Library::text(mode_row.c_str()).find("NOT AVAILABLE") == std::string::npos);
+    CHECK(!Library::has("detail-unavailable-2"));
+}
+
 TEST_CASE("a setting rule is refused when it is not one") {
     Library library;
     CHECK_EQ(sl_ui_set_setting_rule(nullptr), SL_ERROR_INVALID_ARGUMENT);

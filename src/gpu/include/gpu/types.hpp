@@ -83,6 +83,7 @@ inline constexpr uint32_t feature_bloom = 0x20;
 inline constexpr uint32_t feature_ambient_occlusion = 0x40;
 inline constexpr uint32_t feature_dynamic_resolution = 0x80;
 inline constexpr uint32_t feature_morph = 0x100;
+inline constexpr uint32_t feature_rays = 0x200;
 
 // What a device can do. A feature the backend lacks is reported here and never emulated silently, so callers
 // choose the workaround.
@@ -115,6 +116,9 @@ struct Caps {
     // Acceleration structures, their builds and refits, and ray queries on them in compute and fragment shaders:
     // asked for by DeviceDesc::rays, on a build with SONAR_SDL3_RAYS, on Vulkan 1.2 with VK_KHR_ray_query.
     bool ray_queries;
+    // The backend was built with ray queries (SONAR_SDL3_RAYS), so a device asked for them has them where its GPU
+    // does: whether ray_queries can be true, whatever DeviceDesc::rays was.
+    bool ray_queries_built;
 };
 
 // ---- Formats --------------------------------------------------------------------------------------------------------

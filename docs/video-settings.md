@@ -55,6 +55,11 @@ are marked unavailable (`sl_settings_set_available`). The overlay shows them dis
 | `bloom`, `ambient_occlusion` | The backend cannot draw the effects, or for ambient occlusion read the depth it needs. |
 | `dynamic_resolution` | The backend cannot time its frames beside its submits. |
 
+One choice can be unavailable while its setting is not (`sl_settings_set_choice_available`): the overlay shows it
+dimmed in its list, with the reason as its note (`sl_settings_get_choice_note`). `shadows`'s `rays` is so when the
+running sink cannot make the scene of rays (`SL_RENDER_FEATURE_RAYS`): its note says that this build or GPU has no
+ray queries, and that medium shadow maps are drawn instead. A stored `rays` stays stored.
+
 With the null sink every setting is available, since nothing is drawn.
 
 ### What the settings never change

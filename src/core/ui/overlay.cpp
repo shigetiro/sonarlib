@@ -1005,8 +1005,9 @@ void Overlay::write_popup() {
     char label[SL_SETTINGS_KEY_SIZE * 2];
     char head[96];
     for (uint32_t i = 0; i < count; ++i) {
-        std::snprintf(head, sizeof head, "<div class=\"opt%s%s\" id=\"pick-%u\" data-act=\"pick\" data-v=\"%u\">",
-                      i == at ? " on" : "", i == popup_focus_ ? " focus" : "", i, i);
+        const bool unavailable = sl_settings_get_choice_note(setting, i) != nullptr;
+        std::snprintf(head, sizeof head, "<div class=\"opt%s%s%s\" id=\"pick-%u\" data-act=\"pick\" data-v=\"%u\">",
+                      i == at ? " on" : "", i == popup_focus_ ? " focus" : "", unavailable ? " unavailable" : "", i, i);
         markup += head;
         // Each choice's own cost, when the setting gives one: a dot floated to the list's right edge, so it comes
         // before the label.
@@ -1018,6 +1019,9 @@ void Overlay::write_popup() {
         scratch_.clear();
         if (append_escaped(scratch_, label))
             markup.append(scratch_.c_str(), scratch_.size());
+        // A choice this system cannot honor (sl_settings_set_choice_available); the details say what stands in.
+        if (unavailable)
+            markup += "<span class=\"tag locked\">NOT AVAILABLE</span>";
         markup += "</div>";
     }
     popup_element_->SetInnerRML(markup);

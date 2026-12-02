@@ -48,6 +48,8 @@ constexpr uint32_t Select = 169, INotEqual = 171, ULessThan = 176, FOrdLessThan 
 constexpr uint32_t VectorShuffle = 79, CompositeExtract = 81;
 constexpr uint32_t TypeRayQuery = 4472, RayQueryInitialize = 4473, RayQueryProceed = 4477,
                    RayQueryGetIntersectionType = 4479, TypeAccelerationStructure = 5341;
+constexpr uint32_t RayQueryConfirmIntersection = 4476, RayQueryGetIntersectionInstanceCustomIndex = 6019,
+                   RayQueryGetIntersectionPrimitiveIndex = 6023, RayQueryGetIntersectionBarycentrics = 6024;
 constexpr uint32_t DPdx = 207, DPdy = 208;
 constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250,
                    Kill = 252, Return = 253;
@@ -82,6 +84,7 @@ bool no_result(uint32_t op) {
     switch (op) {
     case spec::Extension:
     case spec::RayQueryInitialize:
+    case spec::RayQueryConfirmIntersection:
     case spec::MemoryModel:
     case spec::EntryPoint:
     case spec::ExecutionMode:
@@ -509,6 +512,42 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ(m.count(spec::TypeAccelerationStructure), size_t{1});
         CHECK_EQ(m.body(spec::VectorShuffle).size(), size_t{2});
         CHECK_EQ(m.body(spec::CompositeExtract).size(), size_t{2});
+        break;
+    }
+    case Op::ray_candidates:
+    case Op::ray_candidate_barycentrics:
+    case Op::ray_candidates_end: {
+        // A select on whether the committed intersection's type is not none after a loop that proceeds the query,
+        // initialized with TerminateOnFirstHit alone; in its body the candidate's custom index, triangle and
+        // barycentrics, and a confirm under a selection.
+        CHECK_EQ(value->opcode, spec::Select);
+        const Inst* blocked = m.def((*value)[3]);
+        REQUIRE(blocked != nullptr);
+        CHECK_EQ(blocked->opcode, spec::INotEqual);
+        const Inst* kind = m.def((*blocked)[3]);
+        REQUIRE(kind != nullptr);
+        REQUIRE_EQ(kind->opcode, spec::RayQueryGetIntersectionType);
+        const Inst* committed = m.def((*kind)[4]);
+        REQUIRE(committed != nullptr);
+        CHECK_EQ((*committed)[3], 1u);
+        const std::vector<const Inst*> inits = m.body(spec::RayQueryInitialize);
+        REQUIRE_EQ(inits.size(), size_t{1});
+        const Inst* flags = m.def((*inits[0])[3]);
+        REQUIRE(flags != nullptr);
+        CHECK_EQ((*flags)[3], 4u);
+        CHECK_EQ(m.count(spec::LoopMerge), size_t{1});
+        CHECK_EQ(m.count(spec::SelectionMerge), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryConfirmIntersection).size(), size_t{1});
+        for (const uint32_t op :
+             {spec::RayQueryGetIntersectionInstanceCustomIndex, spec::RayQueryGetIntersectionPrimitiveIndex,
+              spec::RayQueryGetIntersectionBarycentrics}) {
+            const std::vector<const Inst*> reads = m.body(op);
+            REQUIRE_EQ(reads.size(), size_t{1});
+            const Inst* candidate = m.def((*reads[0])[4]);
+            REQUIRE(candidate != nullptr);
+            CHECK_EQ((*candidate)[3], 0u);
+        }
         break;
     }
     case Op::discard_if: {

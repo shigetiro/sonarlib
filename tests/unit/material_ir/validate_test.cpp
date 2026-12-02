@@ -1161,6 +1161,146 @@ TEST_CASE("ray_blocked: a ray of F×4, F×4 and U to B through a declared ray sc
     CHECK_EQ(program.textures(), 1u);
 }
 
+TEST_CASE("ray_candidates: a body for each candidate, its barycentrics and its end, one at a time, read in it alone") {
+    // 0-1: smallest, 2-3: constant F×4 twice, 4: constant U, 5: constant B; the body at 6.
+    const auto inputs = [](Builder& b) {
+        b.declare_ray_scene();
+        smallest(b);
+        emit(b, Op::constant, F4, {}, {0, 0, 0, 0});
+        emit(b, Op::constant, F4, {}, {0, 0, one_f, one_f});
+        u32(b, 0xFF);
+        emit(b, Op::constant, B1, {}, {1});
+    };
+    const auto body = [](Builder& b) { return emit(b, Op::ray_candidates, U2, {Value{2}, Value{3}, Value{4}}, {0}); };
+    expect(
+        "ray_candidates in a vertex program", vertex,
+        [](Builder& b) {
+            position(b);
+            const Value v = emit(b, Op::constant, F4, {}, {0, 0, 0, 0});
+            emit(b, Op::ray_candidates, U2, {v, v, u32(b, 1)}, {0});
+        },
+        Code::wrong_stage, 4, no_operand);
+    expect(
+        "ray scene 0 of none", fragment,
+        [](Builder& b) {
+            smallest(b);
+            const Value v = emit(b, Op::constant, F4, {}, {0, 0, 0, 0});
+            emit(b, Op::ray_candidates, U2, {v, v, u32(b, 1)}, {0});
+        },
+        Code::undeclared_resource, 4, 0);
+    expect(
+        "ray_candidates to U", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            emit(b, Op::ray_candidates, U1, {Value{2}, Value{3}, Value{4}}, {0});
+        },
+        Code::result_type, 6, no_operand);
+    expect(
+        "ray_candidates_end of a U×2 not its body's", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+            emit(b, Op::ray_candidates_end, B1, {emit(b, Op::constant, U2, {}, {0, 0}), Value{5}});
+        },
+        Code::loop_structure, 8, 0);
+    expect(
+        "ray_candidate_barycentrics outside a body", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            const Value c = body(b);
+            emit(b, Op::ray_candidates_end, B1, {c, Value{5}});
+            emit(b, Op::ray_candidate_barycentrics, F2, {c});
+        },
+        Code::loop_structure, 8, 0);
+    expect(
+        "a body in a body", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+            body(b);
+        },
+        Code::loop_structure, 7, no_operand);
+    expect(
+        "a loop in a body", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+            emit(b, Op::loop_begin, U1, {Value{4}});
+        },
+        Code::loop_structure, 7, no_operand);
+    expect(
+        "a loop's end in a body begun in it", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            emit(b, Op::loop_begin, U1, {Value{4}});
+            body(b);
+            emit(b, Op::loop_end, no_type);
+        },
+        Code::loop_structure, 8, no_operand);
+    expect(
+        "ray_blocked in a body", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+            emit(b, Op::ray_blocked, B1, {Value{2}, Value{3}, Value{4}}, {0});
+        },
+        Code::loop_structure, 7, no_operand);
+    expect(
+        "a sample in a body", fragment,
+        [&](Builder& b) {
+            b.declare_texture();
+            inputs(b);
+            body(b);
+            emit(b, Op::sample, F4, {emit(b, Op::constant, F2, {}, {0, 0})}, {0});
+        },
+        Code::not_in_loop, 8, no_operand);
+    expect(
+        "a body's value after its end", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            const Value c = body(b);
+            const Value w = emit(b, Op::ray_candidate_barycentrics, F2, {c});
+            emit(b, Op::ray_candidates_end, B1, {c, Value{5}});
+            emit(b, Op::color_out, no_type, {w}, {1});
+        },
+        Code::loop_scope, 9, 0);
+    expect(
+        "a program that ends in a body", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+        },
+        Code::loop_structure, 6, no_operand);
+    expect(
+        "past max_ray_bodies", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            for (uint32_t k = 0; k <= max_ray_bodies; ++k) {
+                emit(b, Op::ray_candidates_end, B1, {body(b), Value{5}});
+            }
+        },
+        Code::loop_structure, 6 + 2 * max_ray_bodies, no_operand);
+    // In a loop, as jittered rays are, reading what the loop made before it and giving the loop its end's value.
+    Builder b(fragment);
+    inputs(b);
+    const Value zero = u32(b, 0);
+    const Value i = emit(b, Op::loop_begin, U1, {Value{4}});
+    const Value sum = emit(b, Op::loop_carry, U1, {zero});
+    const Value c = body(b);
+    const Value w = emit(b, Op::ray_candidate_barycentrics, F2, {c});
+    const Value near = emit(b, Op::lt, B1, {emit(b, Op::extract, F1, {w}, {0}), f32(b, 0)});
+    const Value index = emit(b, Op::extract, U1, {c}, {0});
+    const Value commit = emit(b, Op::logical_and, B1, {near, emit(b, Op::eq, B1, {index, i})});
+    const Value blocked = emit(b, Op::ray_candidates_end, B1, {c, commit});
+    emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, U1, {sum, emit(b, Op::select, U1, {blocked, i, i})})});
+    emit(b, Op::loop_end, no_type);
+    emit(b, Op::color_out, no_type, {sum}, {1});
+    Program program;
+    Error error{};
+    CHECK_EQ(std::move(b).finish(&program, &error), SL_OK);
+    CHECK_EQ(program.ray_scenes(), 1u);
+}
+
 // ---- The first of two errors ----------------------------------------------------------------------------------------
 
 TEST_CASE("order: memory, count, declarations, instructions, then the program") {
@@ -1393,7 +1533,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 304u);
+    CHECK_EQ(program_count(), 307u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

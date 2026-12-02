@@ -596,6 +596,7 @@ sl_settings_get_bool
 sl_settings_get_choice
 sl_settings_get_choice_label
 sl_settings_get_choice_name
+sl_settings_get_choice_note
 sl_settings_get_cost
 sl_settings_get_float
 sl_settings_get_info
@@ -615,6 +616,7 @@ sl_settings_save_text
 sl_settings_set_available
 sl_settings_set_bool
 sl_settings_set_choice
+sl_settings_set_choice_available
 sl_settings_set_float
 sl_settings_set_int
 sl_settings_set_string

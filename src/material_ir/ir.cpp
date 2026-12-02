@@ -76,7 +76,10 @@ Stages stages(Op op) {
     case Op::color_out:
     case Op::depth_out:
     case Op::coverage_out:
-    case Op::ray_blocked: return Stages::fragment;
+    case Op::ray_blocked:
+    case Op::ray_candidates:
+    case Op::ray_candidate_barycentrics:
+    case Op::ray_candidates_end: return Stages::fragment;
     case Op::attribute:
     case Op::vertex_index:
     case Op::position_out:
@@ -133,13 +136,15 @@ Counts counts(Op op, Type result) {
     case Op::sample_level: return {2, 2, 1, 1};
     case Op::sample_grad: return {3, 3, 1, 1};
     case Op::sample_compare: return {2, 2, 1, 1};
-    case Op::ray_blocked: return {3, 3, 1, 1};
+    case Op::ray_blocked:
+    case Op::ray_candidates: return {3, 3, 1, 1};
+    case Op::ray_candidate_barycentrics: return {1, 1, 0, 0};
     case Op::color_out: return {1, 1, 1, 1};
     case Op::varying_out: return {1, 1, 2, 2};
     case Op::loop_begin:
     case Op::loop_carry: return {1, 1, 0, 0};
     case Op::loop_end: return {0, 0, 0, 0};
-    default: return {2, 2, 0, 0}; // the binary operations and loop_next
+    default: return {2, 2, 0, 0}; // the binary operations, loop_next and ray_candidates_end
     }
 }
 
@@ -188,6 +193,7 @@ constexpr Type f2 = scalar_type(Scalar::f32, 2);
 constexpr Type f3 = scalar_type(Scalar::f32, 3);
 constexpr Type f4 = scalar_type(Scalar::f32, 4);
 constexpr Type u1 = scalar_type(Scalar::u32);
+constexpr Type u2 = scalar_type(Scalar::u32, 2);
 constexpr Type u4 = scalar_type(Scalar::u32, 4);
 constexpr Type b1 = scalar_type(Scalar::boolean);
 
@@ -330,6 +336,9 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::sample_grad: return exactly(in, t, {f2, f2, f2}, f4);
     case Op::sample_compare: return exactly(in, t, {f3, f1}, f1);
     case Op::ray_blocked: return exactly(in, t, {f4, f4, u1}, b1);
+    case Op::ray_candidates: return exactly(in, t, {f4, f4, u1}, u2);
+    case Op::ray_candidate_barycentrics: return exactly(in, t, {u2}, f2);
+    case Op::ray_candidates_end: return exactly(in, t, {u2, b1}, b1);
     case Op::discard_if: return t[0] == b1 ? pass : fail(Code::operand_type, 0);
     case Op::color_out:
     case Op::varying_out: return fiu(t[0]) ? pass : fail(Code::operand_type, 0);
@@ -412,6 +421,9 @@ struct Seen {
     bool carries = false;           // the instruction before is the open loop's loop_begin or a carry
     uint32_t loops = 0;             // ended, each by its loop_begin and loop_end
     std::array<std::array<uint32_t, 2>, max_loops> ended{};
+    uint32_t body = no_instruction; // the open body's ray_candidates
+    uint32_t bodies = 0;            // ended, each by its ray_candidates and ray_candidates_end
+    std::array<std::array<uint32_t, 2>, max_ray_bodies> ended_bodies{};
 };
 
 bool claim(uint32_t& mask, uint32_t bit) {
@@ -431,15 +443,38 @@ struct Resources {
     uint32_t ray_scenes;
 };
 
-// The loops' rules: structure, scope, then what is not in a loop. The instruction's index is prior's size.
+// The loops' and the ray bodies' rules: structure, scope, then what is not in a loop or a body. The instruction's index
+// is prior's size.
 Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Seen& seen) {
     const auto index = static_cast<uint32_t>(prior.size());
-    const bool in_loop = seen.loop != no_instruction;
+    const bool in_body = seen.body != no_instruction;
+    const bool in_loop = seen.loop != no_instruction || in_body;
     const bool after_carries = std::exchange(seen.carries, false);
     // Whether instruction k of the open loop is a loop_next of carry c.
     const auto next_of = [&prior](uint32_t k, uint32_t c) {
         return prior[k].op == Op::loop_next && prior[k].operands[0] == c;
     };
+    switch (in.op) {
+    case Op::loop_next:
+    case Op::loop_end:
+    case Op::ray_blocked:
+        if (in_body) {
+            return fail(Code::loop_structure);
+        }
+        break;
+    case Op::ray_candidates:
+        if (in_body || seen.bodies == max_ray_bodies) {
+            return fail(Code::loop_structure);
+        }
+        break;
+    case Op::ray_candidate_barycentrics:
+    case Op::ray_candidates_end:
+        if (!in_body || in.operands[0] != seen.body) {
+            return fail(Code::loop_structure, 0);
+        }
+        break;
+    default: break;
+    }
     switch (in.op) {
     case Op::loop_begin:
         if (in_loop || seen.loops == max_loops) {
@@ -488,6 +523,7 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
         seen.ended[seen.loops++] = {seen.loop, index};
         seen.loop = no_instruction;
         break;
+    case Op::ray_candidates: seen.body = index; break;
     default: break;
     }
     for (uint32_t k = 0; k < in.operand_count; ++k) {
@@ -497,6 +533,16 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
                 return fail(Code::loop_scope, index8(k));
             }
         }
+        for (uint32_t l = 0; l < seen.bodies; ++l) {
+            if (id >= seen.ended_bodies[l][0] && id < seen.ended_bodies[l][1]) {
+                return fail(Code::loop_scope, index8(k));
+            }
+        }
+    }
+    if (in.op == Op::ray_candidates_end) {
+        seen.ended_bodies[seen.bodies++] = {seen.body, index};
+        seen.body = no_instruction;
+        return pass;
     }
     if (in_loop) {
         switch (in.op) {
@@ -545,6 +591,7 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
         }
         break;
     case Op::ray_blocked:
+    case Op::ray_candidates:
         if (in.literals[0] >= res.ray_scenes) {
             return fail(Code::undeclared_resource, 0);
         }
@@ -824,8 +871,8 @@ sl_result Builder::finish(Program* out, Error* error) && {
             return SL_ERROR_INVALID_ARGUMENT;
         }
     }
-    if (seen.loop != no_instruction) {
-        e = {Code::loop_structure, seen.loop, no_operand};
+    if (seen.loop != no_instruction || seen.body != no_instruction) {
+        e = {Code::loop_structure, seen.loop != no_instruction ? seen.loop : seen.body, no_operand};
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (stage_ == Stage::vertex && !seen.position) {

@@ -204,6 +204,11 @@ SL_API void sl_render_hold_end(void);
 #define SL_RENDER_FEATURE_DYNAMIC_RESOLUTION 0x80u /**< sonar.video.dynamic_resolution: GPU timing beside submits */
 /** Morph targets (sl_mesh_desc.morph_target_count) drawn by their weights; without it, meshes as given. */
 #define SL_RENDER_FEATURE_MORPH 0x100u
+/** The scene of rays, which sonar.video.shadows's rays trace: the sink can make it, on a build (SONAR_SDL3_RAYS) and
+    GPU with ray queries, while SL_RENDER_RAY_SCENE asks for it or rays are the chosen shadows, from the next frame
+    after they are chosen. Without it the setting stays available, its rays choice is marked unavailable
+    (sl_settings_set_choice_available) with why, and chosen, medium shadow maps are drawn in its place. */
+#define SL_RENDER_FEATURE_RAYS 0x200u
 /** @} */
 /** The running sink's SL_RENDER_FEATURE_* bits: 0 on the null sink and while stopped. Any thread. */
 SL_API uint32_t sl_render_get_features(void);

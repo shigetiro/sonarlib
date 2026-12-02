@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // sonar/legacy/libc.h, forced into this file and legacy_libc_c.c by sonar::legacy, as into a port's game units: rand
-// and srand take MSL's names, and memcpy is memmove. legacy_libc_msl.c stands in for a port's MSL, its rand.c.
+// and srand take MSL's names, memcpy is memmove, and the string copies are MSL's forward ones. legacy_libc_msl.c stands
+// in for a port's MSL, its rand.c.
 #include "sl_test.hpp"
 
 #include <algorithm>
@@ -37,4 +38,27 @@ TEST_CASE("memcpy moves overlapping bytes as the console's did") {
     char down[] = "abcdefgh";
     memcpy(down, down + 1, 6);
     CHECK_EQ(std::strcmp(down, "bcdefggh"), 0);
+}
+
+TEST_CASE("the string copies copy forward as MSL's did, in C and C++") {
+    CHECK_EQ(std::strcmp(SL_TEST_NAME(strcpy), "sl_legacy_strcpy"), 0);
+    CHECK_EQ(std::strcmp(SL_TEST_NAME(strncpy), "sl_legacy_strncpy"), 0);
+    CHECK_EQ(std::strcmp(SL_TEST_NAME(strcat), "sl_legacy_strcat"), 0);
+    CHECK_EQ(std::strcmp(SL_TEST_NAME(strncat), "sl_legacy_strncat"), 0);
+    // A string trimmed of its leading spaces in place, as the game's quest list trims its lines.
+    char trimmed[] = "   left";
+    std::strcpy(trimmed, trimmed + 3);
+    CHECK_EQ(std::strcmp(trimmed, "left"), 0);
+    char shifted[] = "abcdefgh";
+    strncpy(shifted, shifted + 2, 4);
+    CHECK_EQ(std::strcmp(shifted, "cdefefgh"), 0);
+    // strncpy fills the rest of its n with zeros; strncat ends what it appends with one.
+    char filled[8] = {'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x'};
+    strncpy(filled, "ab", 5);
+    CHECK_EQ(std::memcmp(filled, "ab\0\0\0xxx", 8), 0);
+    char joined[16] = "abc";
+    std::strncat(joined, joined, 2);
+    CHECK_EQ(std::strcmp(joined, "abcab"), 0);
+    strcat(joined, "!");
+    CHECK_EQ(std::strcmp(joined, "abcab!"), 0);
 }

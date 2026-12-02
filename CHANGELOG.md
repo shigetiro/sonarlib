@@ -670,6 +670,10 @@ change is listed with what callers have to do.
   changed, so they kept the original header. `sl_port.py configure` now ends `<PREFIX>_PORT_INCLUDE_DIRS` with an empty
   folder named by the set of shadowed headers, so a header shadowed or no longer shadowed changes every compile command
   that uses them and compiles them all again ([porting.md](docs/porting.md)). Ports need no change.
+- A game that copies a string onto itself, its source after its destination (a line trimmed of its leading spaces in
+  place), got the host's `strcpy`, undefined there: glibc's copies such a string in blocks and can drop or repeat its
+  bytes. `sonar/legacy/libc.h` now names `strcpy`, `strncpy`, `strcat` and `strncat` `sl_legacy_strcpy` and the rest,
+  which `sonar::legacy`'s runtime defines as MSL's do: first byte to last, so such a copy moves them as `memmove` would.
 - `sl_port.py rewrite --check` with `--pass layout` ends with a line saying that a check does not take the
   pass, whose edits are made at every build, where it ended in a traceback.
 - A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the

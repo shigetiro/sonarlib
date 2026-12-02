@@ -62,9 +62,10 @@ function(sl_legacy_usage target)
             "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-changes-meaning>")
     endif()
 endfunction()
-# legacy's runtime: CodeWarrior's runtime helpers, by their own names with C linkage (sonar/legacy/runtime.h). They are
-# the compiler's runtime, not sonarlib's API, so a shared build keeps them in this static library too.
-add_library(sonar_legacy_runtime STATIC legacy_runtime.cpp)
+# legacy's runtime: CodeWarrior's runtime helpers, by their own names with C linkage (sonar/legacy/runtime.h), and
+# MSL's string copies that sonar/legacy/libc.h names. They are the compiler's runtime and the console's C library, not
+# sonarlib's API, so a shared build keeps them in this static library too.
+add_library(sonar_legacy_runtime STATIC legacy_runtime.cpp legacy_libc.cpp)
 target_include_directories(sonar_legacy_runtime
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>" "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 sl_target_defaults(sonar_legacy_runtime)

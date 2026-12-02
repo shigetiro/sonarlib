@@ -10,6 +10,10 @@
      above the source, so a copy between overlapping bytes moves them as memmove does; the host's memcpy may not. The
      host's memmove gives the console's bytes, and the compiler still expands a small one in place. A port compiles
      neither the runtime's memcpy nor MSL's memmove: the host's stands in.
+   - strcpy, strncpy, strcat and strncat take names of their own, sl_legacy_strcpy and the rest, which sonar::legacy's
+     runtime defines. MSL's copy forward, a byte or a word at a time, so a copy whose source lies after its
+     destination in the same bytes (a string trimmed of its leading spaces in place) moves them as memmove would; the
+     host's are undefined there and may copy otherwise. Each copies the bytes MSL's copies wherever MSL's ends.
 
    The host's `<stdlib.h>` and `<string.h>`, and `<cstdlib>` and `<cstring>` in C++, come first, so the host's
    declarations keep the host's names. In C++ std::rand and std::srand are MSL's as well. Valid C11 and C++20. */
@@ -34,6 +38,11 @@
 #define srand sl_legacy_srand
 /** memcpy is memmove, which moves overlapping bytes as the console's memcpy did. */
 #define memcpy memmove
+/** The string copies become sl_legacy_strcpy and the rest, which copy forward as MSL's did. */
+#define strcpy sl_legacy_strcpy
+#define strncpy sl_legacy_strncpy
+#define strcat sl_legacy_strcat
+#define strncat sl_legacy_strncat
 /** @} */
 
 /** MSL's: rand returns 0 to 32767. */
@@ -48,15 +57,27 @@ extern "C" {
 int sl_legacy_rand(void);
 /** MSL's srand: seeds sl_legacy_rand. */
 void sl_legacy_srand(unsigned int seed);
+/** MSL's strcpy: src's bytes up to and with its terminator to dst, first to last; dst. */
+char* sl_legacy_strcpy(char* dst, const char* src);
+/** MSL's strncpy: n bytes to dst, first to last, src's up to its terminator and zeros after it; dst. */
+char* sl_legacy_strncpy(char* dst, const char* src, size_t n);
+/** MSL's strcat: src's bytes, first to last, with its terminator from dst's terminator on; dst. */
+char* sl_legacy_strcat(char* dst, const char* src);
+/** MSL's strncat: up to n of src's bytes, first to last, from dst's terminator on, and a terminator; dst. */
+char* sl_legacy_strncat(char* dst, const char* src, size_t n);
 
 #ifdef __cplusplus
 }
 
 /* std::rand is MSL's too, as a host header included later spells it, such as the C++ library's random_shuffle: the
-   macro makes it std::sl_legacy_rand. */
+   macro makes it std::sl_legacy_rand. So are std::strcpy and the rest. */
 namespace std {
 using ::sl_legacy_rand;
 using ::sl_legacy_srand;
+using ::sl_legacy_strcat;
+using ::sl_legacy_strcpy;
+using ::sl_legacy_strncat;
+using ::sl_legacy_strncpy;
 } // namespace std
 #endif
 

@@ -625,6 +625,11 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- A run no player drives ends at its reset: `sl_os_reset` logs the reset, then ends the program with status 0 before
+  any handler runs when a device script or a replay drives the run, or the runtime runs headless, on virtual time no
+  host clock paces. Such a run launched again would play the same input from its first tick and reset again without
+  end. A player's run boots again as before, and a port's reset handler now runs only for a player's run
+  ([Threads and memory](docs/threads-and-memory.md#reset)).
 - `sonar.video.preset`'s `original` is the console's picture: it turns off everything the library adds to the game's
   look, where before it set only the picture's quality and left widescreen, frame interpolation, the effects, the
   lighting, smooth text, texture packs and the draw distance as they were. It draws at render scale 1, the console's

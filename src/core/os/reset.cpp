@@ -3,10 +3,13 @@
 //   u32 magic "SLRS", u32 version 1, u32 code, u32 region size, region bytes
 // in host byte order, since the same build reads it back.
 #include "os/cpu.hpp"
+#include "runtime/runtime.hpp"
 
 #include <sonar/alloc.h>
 #include <sonar/base/config.h>
 #include <sonar/base/sized.h>
+#include <sonar/dev/input_script.h>
+#include <sonar/input.h>
 #include <sonar/log.h>
 
 #include <cstdio>
@@ -60,6 +63,19 @@ bool parse_locked(const void* state, size_t state_size) {
         std::memcpy(boot_region, bytes + header_size, size);
     boot_loaded = true;
     return true;
+}
+
+// Why the run ends at its reset instead of booting again, or null when it boots again: no player drives it, so a
+// launch with the same arguments would play the same input from its first tick and come to the same reset, without
+// end.
+const char* reset_end_reason() {
+    if (sl_input_script_is_loaded())
+        return "a device script drives it";
+    if (sl_input_replay_is_active())
+        return "a replay drives it";
+    if (runtime_is_unpaced_virtual())
+        return "it runs headless, on virtual time no host clock paces";
+    return nullptr;
 }
 
 // The state the default handler left in a file for this process. Under reset_lock.
@@ -180,6 +196,13 @@ sl_result sl_os_reset(const sl_os_reset_desc* desc) {
     if (desc->region_size)
         std::memcpy(state + header_size, desc->region, desc->region_size);
     SL_INFO("os", "reset with code %u and %zu bytes kept", desc->code, desc->region_size);
+    if (const char* reason = reset_end_reason()) {
+        SL_INFO("os", "the reset ends the program: %s", reason);
+        sl_mem_free(state, size, 16);
+        sl_log_flush();
+        std::fflush(nullptr);
+        std::_Exit(0);
+    }
     const sl_result result = fn(user, state, size);
     sl_mem_free(state, size, 16);
     return result == SL_OK ? SL_ERROR_IO : result; // returning means it did not happen

@@ -5,10 +5,24 @@
 #include "os_test_util.hpp"
 #include "runtime/settings.hpp"
 
+#include <sonar/dev/input_script.h>
+#include <sonar/input.h>
 #include <sonar/rate.h>
+#include <sonar/runtime.h>
 #include <sonar/settings.h>
+#include <sonar/sonar.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#endif
 
 using namespace os_test;
 
@@ -428,3 +442,67 @@ TEST_CASE("reset carries a code and a region to the next boot") {
     too_big.region_size = SL_OS_RESET_REGION_MAX + 1;
     CHECK_EQ(sl_os_reset(&too_big), SL_ERROR_INVALID_ARGUMENT);
 }
+
+#if !defined(_WIN32)
+namespace {
+
+// A handler that stands for a re-launch: the program would boot again.
+sl_result relaunch_reset(void*, const void*, size_t) { _Exit(3); }
+
+// Who drives the run that resets.
+enum class Driver { player, script, headless, paced };
+
+// Resets in a child whose run the driver drives, and reports how the child ended: 3 for the handler's re-launch, 10
+// when the run did not start.
+int reset_in_child(Driver driver) {
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_WARN;
+        if (sl_init(&init) != SL_OK)
+            _Exit(10);
+        if (driver == Driver::script) {
+            sl_input_desc input{};
+            const char text[] = "0 0 add gamepad\n";
+            const sl_input_script_desc script{text, sizeof text - 1, {}};
+            if (sl_input_init(&input) != SL_OK || sl_input_script_load(&script, nullptr) != SL_OK)
+                _Exit(10);
+        }
+        if (driver == Driver::headless || driver == Driver::paced) {
+            sl_runtime_desc runtime{};
+            runtime.deterministic = 1;
+            runtime.paced = driver == Driver::paced;
+            if (sl_runtime_start(&runtime) != SL_OK)
+                _Exit(10);
+        }
+        sl_os_set_reset_handler(relaunch_reset, nullptr);
+        sl_os_reset_desc desc{};
+        desc.code = 0x80000000u;
+        sl_os_reset(&desc);
+        _Exit(11); // a reset never returns
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return status;
+}
+
+} // namespace
+
+TEST_CASE("a run no player drives ends at its reset instead of booting again") {
+    // Launched again, a scripted or headless run would play the same input from its first tick and reset again,
+    // without end: it ends cleanly at the reset, before the handler runs.
+    for (const Driver driver : {Driver::script, Driver::headless}) {
+        const int ended = reset_in_child(driver);
+        REQUIRE(WIFEXITED(ended));
+        CHECK_EQ(WEXITSTATUS(ended), 0);
+    }
+    // A player's run, with no runtime yet or one paced by the host's clock, boots again through the handler.
+    for (const Driver driver : {Driver::player, Driver::paced}) {
+        const int relaunched = reset_in_child(driver);
+        REQUIRE(WIFEXITED(relaunched));
+        CHECK_EQ(WEXITSTATUS(relaunched), 3);
+    }
+}
+#endif

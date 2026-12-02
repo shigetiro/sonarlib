@@ -121,6 +121,9 @@ class Runtime {
     // callbacks. Any thread, not from a retrace callback or the tick hook.
     void stop();
     bool running() const { return running_.load(std::memory_order_acquire); }
+    // True while running on a virtual clock that no host clock paces: a headless run, as fast as the host goes. Any
+    // thread.
+    bool unpaced_virtual() const { return running() && clock_.is_virtual && !paced_; }
     // True on the thread that owns the ticks: the last to call start or wait_tick.
     bool is_tick_thread() const;
 
@@ -280,6 +283,8 @@ uint64_t runtime_frame_time(uint64_t host_ns);
 uint64_t runtime_next_partition_deadline();
 // True on the library's runtime's tick thread (Runtime::is_tick_thread).
 bool runtime_is_tick_thread();
+// True while the library's runtime runs headless (Runtime::unpaced_virtual), for sl_os_reset.
+bool runtime_is_unpaced_virtual();
 // The library's runtime's Runtime::shown and Runtime::tick_fraction, for the window's presentation delay.
 TickClock::Shown runtime_shown(uint64_t present_ns, double delay);
 bool runtime_tick_fraction(uint64_t host_ns, double* out);

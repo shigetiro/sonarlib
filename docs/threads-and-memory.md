@@ -213,6 +213,13 @@ serialized state, carries it to the new process, and hands it to `sl_os_reset_st
 returns has failed, and `sl_os_reset` returns its error, or `SL_ERROR_IO` in place of `SL_OK`, so a port cannot return
 to its title screen from a handler. Reset is not tested on Windows or macOS.
 
+A run no player drives ends at its reset instead of booting again: the reset is logged as always, then the program
+ends with status 0 before any handler runs. Such a run is one a device script drives (`sonar/dev/input_script.h`), one
+a replay drives (`sl_input_replay_is_active`), and a headless one, its runtime on virtual time that no host clock
+paces (`sl_runtime_desc.deterministic` without `paced`). Launched again with the same arguments it would play the same
+input from its first tick and come to the same reset, without end; a scripted test of a path that resets ends there
+cleanly. A player's run, in a window on the host's clock or paced by it, boots again.
+
 ## The SDK's OS calls
 
 A port that keeps the game's OS calls links the Dolphin SDK kit, which defines the SDK's functions under their own

@@ -12,6 +12,7 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -736,6 +737,128 @@ TEST_CASE("kit ninja screen: over the scene is a stretched view, its draws ancho
     CHECK_EQ(problems(), 0u);
 }
 
+namespace {
+
+// The least and greatest x and y of a mesh's vertices first to first + count.
+struct Box {
+    float x0, y0, x1, y1;
+};
+Box box_of(const sl_ninja_screen_vertex* v, uint32_t first, uint32_t count) {
+    Box b{v[first].position[0], v[first].position[1], v[first].position[0], v[first].position[1]};
+    for (uint32_t i = first; i < first + count; ++i) {
+        b.x0 = std::min(b.x0, v[i].position[0]);
+        b.y0 = std::min(b.y0, v[i].position[1]);
+        b.x1 = std::max(b.x1, v[i].position[0]);
+        b.y1 = std::max(b.y1, v[i].position[1]);
+    }
+    return b;
+}
+
+void check_box(const Box& b, float x0, float y0, float x1, float y1) {
+    CHECK_NEAR(b.x0, x0, 1e-3f);
+    CHECK_NEAR(b.y0, y0, 1e-3f);
+    CHECK_NEAR(b.x1, x1, 1e-3f);
+    CHECK_NEAR(b.y1, y1, 1e-3f);
+}
+
+} // namespace
+
+TEST_CASE("kit ninja screen: the 2D at a point of the scene is a stretched 2D view, scaled about the point") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.kind = SL_NINJA_SCREEN_IN_SCENE;
+    s.anchor = SL_ANCHOR_RIGHT; // not read
+    s.point[0] = 400.0f;        // a speaker's head, as GXProject gave it
+    s.point[1] = 120.0f;
+    draw_quad(f, s, quad(380, 60, 460, 110)); // the display's rule: 100 on the null sink, the game's vertices
+    s.ui_scale = 50;
+    draw_quad(f, s, quad(380, 60, 460, 110)); // half its distance from the head on each side
+    s.ui_scale = 100;
+    draw_quad(f, s, quad(380, 60, 460, 110));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.views[0].flags, SL_VIEW_2D);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
+    CHECK_EQ(r.views[0].ui_scale, 0u);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_CENTER);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.cls), SL_DRAW_CLASS_HUD);
+    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 18u);
+    const sl_ninja_screen_vertex* v = mesh_vertices(r, 0);
+    check_box(box_of(v, 0, 6), 380, 60, 460, 110);
+    check_box(box_of(v, 6, 6), 390, 90, 430, 115);
+    // At 100 the vertices are the game's, bit for bit.
+    for (uint32_t i = 0; i < 6; ++i)
+        CHECK(std::memcmp(v[12 + i].position, v[i].position, sizeof v[i].position) == 0);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: the point of the scene is held within the display, and is the middle where not finite") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.kind = SL_NINJA_SCREEN_IN_SCENE;
+    s.ui_scale = 50;
+    s.point[0] = -200.0f; // past the left edge and the bottom: held at the bottom left corner
+    s.point[1] = 700.0f;
+    draw_quad(f, s, quad(100, 100, 200, 200));
+    s.point[0] = std::numeric_limits<float>::quiet_NaN();
+    s.point[1] = std::numeric_limits<float>::infinity();
+    draw_quad(f, s, quad(300, 200, 340, 240));
+    // The point in the frame's pixels through a viewport of the right half: its middle is the frame's (480, 240).
+    s.viewport = sl_viewport{320.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f};
+    s.point[0] = 480.0f;
+    s.point[1] = 240.0f;
+    draw_quad(f, s, quad(300, 200, 340, 240));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 12u);
+    const sl_ninja_screen_vertex* v = mesh_vertices(r, 0);
+    check_box(box_of(v, 0, 6), 50, 290, 100, 340);
+    check_box(box_of(v, 6, 6), 310, 220, 330, 240);
+    // The projection's middle is the viewport's: the logical (320, 240) of the projection.
+    check_box(box_of(mesh_vertices(r, 1), 0, 6), 310, 220, 330, 240);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: the 2D at a point of the scene in a perspective scales on the screen at each depth") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.kind = SL_NINJA_SCREEN_IN_SCENE;
+    s.ui_scale = 50;
+    s.orthographic = 0;
+    // GX's frustum: x = m00 x + m02 z and y = m11 y + m12 z over w = -z.
+    s.projection = sl_mat44{};
+    s.projection.m[0][0] = 1.5f;
+    s.projection.m[0][2] = 0.25f;
+    s.projection.m[1][1] = 2.0f;
+    s.projection.m[1][2] = -0.5f;
+    s.projection.m[2][2] = -0.01f;
+    s.projection.m[2][3] = -1.0f;
+    s.point[0] = 160.0f; // clip x -0.5 and y 0.5
+    s.point[1] = 120.0f;
+    sl_ninja_screen_vertex q[4] = {vertex(-2, -1, -4), vertex(-2, 3, -4), vertex(1, 3, -8), vertex(1, -1, -8)};
+    REQUIRE_EQ(sl_ninja_screen_draw(f.screen, f.frame, &s, SL_NINJA_SCREEN_QUADS, q, 4), SL_OK);
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    const sl_ninja_screen_vertex* v = mesh_vertices(r, 0);
+    const auto ndc = [&](const float p[3], int axis) {
+        const float m = axis == 0 ? 1.5f : 2.0f, z = axis == 0 ? 0.25f : -0.5f;
+        return (m * p[axis] + z * p[2]) / -p[2];
+    };
+    // Each corner stands half its distance from the point on the screen, its depth kept.
+    const int corner[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; ++i) {
+        const float* was = q[corner[i]].position;
+        CHECK_EQ(v[i].position[2], was[2]);
+        CHECK_NEAR(ndc(v[i].position, 0), 0.5f * ndc(was, 0) + 0.5f * -0.5f, 1e-5f);
+        CHECK_NEAR(ndc(v[i].position, 1), 0.5f * ndc(was, 1) + 0.5f * 0.5f, 1e-5f);
+    }
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: the edges' kind is the game's 2D with SL_VIEW_EDGES, of a view kind of its own") {
     Fixture f;
     sl_ninja_screen_state s = base_state();
@@ -1131,7 +1254,7 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 49; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 151; }), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 3; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 4; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.ras_swap[2] = 4; }),

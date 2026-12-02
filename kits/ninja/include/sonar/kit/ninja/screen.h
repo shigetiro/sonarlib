@@ -60,6 +60,14 @@
      no artwork: as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well (frame.h), so on a wider display what
      reaches the frame's edge reaches the display's, and the rest is placed as the automatic kind's. With
      SL_ANCHOR_STRETCH the view is stretched, as the automatic kind's, without the flag.
+   - SL_NINJA_SCREEN_IN_SCENE, the game's 2D that it places at a point of the scene it projected, the state's point,
+     such as a speech balloon at its speaker's head or a name over an object: a view stretched and SL_VIEW_2D, its
+     draws SL_ANCHOR_CENTER and SL_DRAW_CLASS_HUD, so it lands where the widened scene shows the point, in the added
+     columns too, and keeps its shape. It is drawn at the state's ui_scale, or for 0 at the display's rule for the
+     frame's middle (sl_anchor_ui_scale of SL_ANCHOR_CENTER at sl_target_layout::ui_scale, read once a frame; 100 where
+     there is no layout, on the null sink), about the point, held within the display: the kit scales each vertex's
+     place on the screen toward the point in the eye's space, where a vertex position moves at every present as the
+     point does. At 100 the vertices are the game's. The state's anchor and offsets are not read.
    - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
    - unordered: the draw is one of a list the game rebuilds each tick in an order of its own (above), drawn in a run
      that pairs with none.
@@ -116,7 +124,10 @@ typedef enum sl_ninja_screen_kind {
     /** Over the 3D, at a place the scene's projection gives: a stretched view, its draws anchored by the anchor */
     SL_NINJA_SCREEN_OVER_SCENE = 1,
     /** The game's 2D, as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well */
-    SL_NINJA_SCREEN_EDGES = 2
+    SL_NINJA_SCREEN_EDGES = 2,
+    /** The game's 2D at a point of the scene, sl_ninja_screen_state::point: where the widened scene shows it, at the
+        UI scale about it */
+    SL_NINJA_SCREEN_IN_SCENE = 3
 } sl_ninja_screen_kind;
 
 /** A vertex as the game hands it to GX: position, RGBA8 color and texture coordinate. */
@@ -175,11 +186,16 @@ typedef struct sl_ninja_screen_state {
         recorded (the file's comment); 0, as for a caller that does not give it, its run pairs by its signature. */
     uint8_t unordered;
     /** The game's 2D view's own UI scale, sl_view_desc::ui_scale: 0 the display's rule, else 50 to 150 percent; a
-        mark like anchor, read for SL_NINJA_SCREEN_AUTOMATIC and SL_NINJA_SCREEN_EDGES not anchored SL_ANCHOR_STRETCH.
-        A seam sets it for what it sizes apart from the rest of the game's 2D, such as a menu. */
+        mark like anchor, read for SL_NINJA_SCREEN_AUTOMATIC and SL_NINJA_SCREEN_EDGES not anchored SL_ANCHOR_STRETCH,
+        and for SL_NINJA_SCREEN_IN_SCENE as the scale about its point. A seam sets it for what it sizes apart from the
+        rest of the game's 2D, such as a menu. */
     uint32_t ui_scale;
     int32_t ui_offset_x; /**< that view's offset in logical pixels after its scale, sl_view_desc::ui_offset_x */
     int32_t ui_offset_y; /**< its y, sl_view_desc::ui_offset_y */
+    /** A mark read for SL_NINJA_SCREEN_IN_SCENE: the point of the scene the draw belongs to, as the game projected it
+        (GXProject), x and y in the frame's pixels of the state's viewport. A coordinate that is not finite is read as
+        the viewport's middle. */
+    float point[2];
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */
@@ -216,7 +232,7 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
 /** Draws count vertices of primitive in the state, as GXBegin and the vertices after it drew them. SL_OK when taken
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
-    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_EDGES, a text mark
+    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_IN_SCENE, a text mark
     past 1, a ui_scale neither 0 nor 50 to 150, an unknown primitive, more than 65535 vertices, or a count the
     primitive does not take: quads in fours, triangles in threes and lines in twos, none of them 0. A strip or fan of
     fewer than three vertices or a line strip of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in

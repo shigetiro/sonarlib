@@ -12,6 +12,7 @@ sl_afs_write
 sl_afs_write_size
 sl_allocator_system
 sl_anchor_of_rect
+sl_anchor_ui_scale
 sl_audio_effect_create
 sl_audio_effect_destroy
 sl_audio_effect_process

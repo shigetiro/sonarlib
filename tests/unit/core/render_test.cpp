@@ -6823,6 +6823,24 @@ TEST_CASE("a rectangle's nearest anchor") {
     CHECK_EQ(static_cast<int>(sl_anchor_of_rect(424, 400, 200, 64, 1920, 1080)), left);
 }
 
+TEST_CASE("the UI scale an anchor's 2D is drawn at") {
+    const uint32_t left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT, center = SL_ANCHOR_CENTER;
+    const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    // At a corner the setting, elsewhere at most the game's own 100.
+    CHECK_EQ(sl_anchor_ui_scale(left | top, 150), 150u);
+    CHECK_EQ(sl_anchor_ui_scale(right | bottom, 69), 69u);
+    CHECK_EQ(sl_anchor_ui_scale(center, 150), 100u);
+    CHECK_EQ(sl_anchor_ui_scale(center, 69), 69u);
+    CHECK_EQ(sl_anchor_ui_scale(center | bottom, 150), 100u);
+    CHECK_EQ(sl_anchor_ui_scale(left, 150), 100u);
+    // The setting held to its range, and an anchor core does not take.
+    CHECK_EQ(sl_anchor_ui_scale(left | top, 10), 50u);
+    CHECK_EQ(sl_anchor_ui_scale(left | top, 400), 150u);
+    CHECK_EQ(sl_anchor_ui_scale(center, 0), 50u);
+    CHECK_EQ(sl_anchor_ui_scale(left | top | bottom, 69), 100u);
+    CHECK_EQ(sl_anchor_ui_scale(0x40u, 69), 100u);
+}
+
 TEST_CASE("a view tied to a rectangle of the game's 2D") {
     // A radar's view: a perspective camera drawn into a corner's square of the console's 640 x 480.
     sl_view_desc v = perspective_view_desc();

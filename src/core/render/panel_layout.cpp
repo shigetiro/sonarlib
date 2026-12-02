@@ -474,3 +474,11 @@ uint32_t sl_panel_layout_menu_scale(const sl_panel_layout* layout) {
 }
 
 int sl_panel_layout_one_scale(uint32_t ui_scale) { return ui_scale == game_ui_scale; }
+
+uint32_t sl_anchor_ui_scale(uint32_t anchor, uint32_t ui_scale) {
+    if (!sonar::render::anchor_valid(anchor))
+        return game_ui_scale;
+    Display on;
+    on.ui_scale = std::clamp(ui_scale, min_ui_scale, max_ui_scale);
+    return sonar::render::anchor_ui_scale(on, anchor);
+}

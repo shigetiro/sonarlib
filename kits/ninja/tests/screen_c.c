@@ -13,8 +13,11 @@ _Static_assert(offsetof(sl_ninja_screen_state, text) == offsetof(sl_ninja_screen
    reads it as 0. */
 _Static_assert(offsetof(sl_ninja_screen_state, unordered) == offsetof(sl_ninja_screen_state, tev_mode) + 4,
                "unordered");
-_Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1 && SL_NINJA_SCREEN_EDGES == 2,
+_Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1 && SL_NINJA_SCREEN_EDGES == 2 &&
+                   SL_NINJA_SCREEN_IN_SCENE == 3,
                "the kinds");
+/* The point is appended after ui_offset_y, so a caller that gives the shorter size reads it as 0. */
+_Static_assert(offsetof(sl_ninja_screen_state, point) == offsetof(sl_ninja_screen_state, ui_offset_y) + 4, "point");
 
 int sl_test_ninja_screen_c(void);
 void sl_test_ninja_screen_unknown_primitive(sl_ninja_screen* screen, sl_frame* frame,

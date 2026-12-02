@@ -231,6 +231,15 @@ SL_API sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width
 SL_API sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_t frame_width,
                                    uint32_t frame_height);
 
+/** The UI scale in percent at which the game's 2D anchored `anchor` is drawn at the UI scale ui_scale
+    (sonar.video.ui_scale, window.h, held to its range of 50 to 150): the display's rule, which a view of the game's 2D
+    of no UI scale of its own (sl_view_desc::ui_scale 0) and the HUD's windows (sl_panel_layout_run) follow. At a
+    corner, an anchor of the left or right column and of the top or bottom row, it is ui_scale; elsewhere at most 100,
+    the game's own size, so that what stands in the middle or along an edge never grows past the console's share of
+    the height. 100 for an anchor core does not take. It is the size a kit draws by what it places itself, as the game's
+    2D drawn at a point of the scene. It reads only its arguments. Any thread, with or without the render module. */
+SL_API uint32_t sl_anchor_ui_scale(uint32_t anchor, uint32_t ui_scale);
+
 /** Ties a view to a rectangle of the game's 2D laid out in a logical frame frame_width by frame_height pixels, x and y
     its top left corner: the rule a kit marks a view by that the game draws inside a HUD window or gauge through a
     camera of its own, a radar's map, an area map or a portrait. The view takes SL_VIEW_2D and the rectangle's anchor

@@ -17,6 +17,8 @@
 #include <sonar/fmt/gx/projection.h>
 #include <sonar/kit/ninja/screen.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -59,7 +61,7 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 && s.unordered <= 1 &&
+           s.kind <= SL_NINJA_SCREEN_IN_SCENE && s.text <= 1 && s.unordered <= 1 &&
            sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR &&
            (s.ui_scale == 0 || (s.ui_scale >= 50 && s.ui_scale <= 150));
 }
@@ -220,17 +222,23 @@ void widen(const sl_mat44& c, const sl_viewport& viewport, double half_width, sl
         out[i] = q[corner[i]];
 }
 
-// How a draw is placed (screen.h): a fill, the game's 2D by its anchor, or over the scene.
-enum class Place : uint8_t { fill, game_2d, over_scene };
+// How a draw is placed (screen.h): a fill, the game's 2D by its anchor, over the scene, or the game's 2D at a point of
+// the scene.
+enum class Place : uint8_t { fill, game_2d, over_scene, in_scene };
 
 Place place_of(const sl_ninja_screen_state& s, bool fills) {
     if (fills)
         return Place::fill;
-    return s.kind == SL_NINJA_SCREEN_OVER_SCENE ? Place::over_scene : Place::game_2d;
+    switch (s.kind) {
+    case SL_NINJA_SCREEN_OVER_SCENE: return Place::over_scene;
+    case SL_NINJA_SCREEN_IN_SCENE: return Place::in_scene;
+    default: return Place::game_2d;
+    }
 }
 
 // The view's anchor and flags, and its draws' anchor: the game's 2D SL_VIEW_2D, and SL_VIEW_EDGES as well for the
-// edges' kind, unless stretched; a draw over the scene SL_VIEW_OVER_SCENE, drawn over the finished scene.
+// edges' kind, unless stretched; a draw over the scene SL_VIEW_OVER_SCENE, drawn over the finished scene; the game's
+// 2D at a point of the scene a stretched SL_VIEW_2D, its draws centered.
 struct Placed {
     sl_anchor view;
     uint32_t flags;
@@ -242,6 +250,7 @@ Placed placed(const sl_ninja_screen_state& s, Place place) {
     switch (place) {
     case Place::fill: return {SL_ANCHOR_STRETCH, 0u, SL_ANCHOR_STRETCH};
     case Place::over_scene: return {SL_ANCHOR_STRETCH, SL_VIEW_OVER_SCENE, mark};
+    case Place::in_scene: return {SL_ANCHOR_STRETCH, SL_VIEW_2D, SL_ANCHOR_CENTER};
     case Place::game_2d: break;
     }
     if ((s.anchor & 0xFu) == SL_ANCHOR_STRETCH)
@@ -271,6 +280,46 @@ sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed) {
         d.ui_offset_y = s.ui_offset_y;
     }
     return d;
+}
+
+// A draw's scale about its point of the scene (screen.h, SL_NINJA_SCREEN_IN_SCENE): a vertex at the eye's x and z
+// is drawn at keep * x + (1 - keep) * (x0 + xz * z), the eye's x the projection puts on the point's column at that
+// depth, and y alike, so on the screen it stands keep of its distance from the point. Off, the vertices are the game's.
+struct About {
+    bool on = false;
+    double keep = 1.0;
+    double x0 = 0.0, xz = 0.0, y0 = 0.0, yz = 0.0;
+};
+
+// The scale about s's point at percent, the point held within the display, reach of the viewport's clip x over w each
+// side and its rows. Off at 100 and for a projection that puts no x or no y on the screen.
+About about_of(const sl_ninja_screen_state& s, uint32_t percent, double reach) {
+    About a;
+    const sl_mat44& p = s.projection;
+    const double sx = p.m[0][0], sy = p.m[1][1];
+    if (percent == 100 || !std::isfinite(sx) || !std::isfinite(sy) || sx == 0.0 || sy == 0.0)
+        return a;
+    // The point in clip x and y over w, through the viewport as GXProject gave it; the middle where not finite.
+    double px = std::isfinite(s.point[0])
+                    ? 2.0 * (double{s.point[0]} - double{s.viewport.x}) / double{s.viewport.width} - 1.0
+                    : 0.0;
+    double py = std::isfinite(s.point[1])
+                    ? 1.0 - 2.0 * (double{s.point[1]} - double{s.viewport.y}) / double{s.viewport.height}
+                    : 0.0;
+    px = std::clamp(px, -reach, reach);
+    py = std::clamp(py, -1.0, 1.0);
+    a.on = true;
+    a.keep = percent / 100.0;
+    // GX's projections (screen.h): an orthographic one's x is m[0][0] x + m[0][3] at w 1, a perspective one's
+    // m[0][0] x + m[0][2] z at w -z.
+    if (s.orthographic) {
+        a.x0 = (px - double{p.m[0][3]}) / sx;
+        a.y0 = (py - double{p.m[1][3]}) / sy;
+    } else {
+        a.xz = -(px + double{p.m[0][2]}) / sx;
+        a.yz = -(py + double{p.m[1][2]}) / sy;
+    }
+    return a;
 }
 
 // The fill rule (screen.h), J2D's: the corners, through the position matrix, the projection and the viewport in
@@ -568,6 +617,12 @@ struct sl_ninja_screen {
     sonar::Vector<sl_ninja_screen_vertex> world;
     WorldTev tev;
 
+    // The display's rule for the frame's middle and its columns over the frame's, which the draws at a point of the
+    // scene are scaled and held by (about_of): read at the frame's first such draw (display); reset each frame.
+    bool display_read = false;
+    uint32_t display_ui = 100;
+    double display_reach = 1.0;
+
     // The last view recorded, which a run of the same view records into.
     bool viewed = false;
     sl_frame* view_frame = nullptr;
@@ -600,9 +655,25 @@ struct sl_ninja_screen {
         return r;
     }
 
+    // Reads the display for the frame once (display_ui): 100 and the frame's width where there is no layout.
+    void display() {
+        if (display_read)
+            return;
+        display_read = true;
+        display_ui = 100;
+        display_reach = 1.0;
+        sl_target_layout layout{};
+        if (sl_render_get_target_layout(&layout) != SL_OK || layout.width == 0)
+            return;
+        if (layout.ui_scale != 0)
+            display_ui = sl_anchor_ui_scale(SL_ANCHOR_CENTER, layout.ui_scale);
+        display_reach = static_cast<double>(layout.width + layout.added_columns) / layout.width;
+    }
+
     // Starts the next frame's view kinds and runs.
     void end_frame() {
         view_kind_count = 0;
+        display_read = false;
         run_counts.clear();
         ++frames;
         unordered_runs = 0;
@@ -814,8 +885,9 @@ struct sl_ninja_screen {
         d.mesh = mesh;
         d.material = material;
         d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
-        d.cls =
-            run.place == Place::game_2d && (run.view.flags & SL_VIEW_2D) ? SL_DRAW_CLASS_HUD : SL_DRAW_CLASS_UNKNOWN;
+        d.cls = (run.place == Place::game_2d || run.place == Place::in_scene) && (run.view.flags & SL_VIEW_2D)
+                    ? SL_DRAW_CLASS_HUD
+                    : SL_DRAW_CLASS_UNKNOWN;
         d.flags = SL_DRAW_SMOOTH_2D | (run.text ? SL_DRAW_TEXT : 0u);
         d.anchor = run.anchor;
         if (run.binding.texture.id != 0) {
@@ -919,7 +991,13 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
             run.open = false;
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // GX's transform of each position by the position matrix; the color and coordinate as handed.
+    // GX's transform of each position by the position matrix, scaled about the point of the scene the draw is at; the
+    // color and coordinate as handed.
+    About about;
+    if (place == Place::in_scene) {
+        screen->display();
+        about = about_of(s, s.ui_scale ? s.ui_scale : screen->display_ui, screen->display_reach);
+    }
     const sl_mat34& m = s.position;
     sl_ninja_screen_vertex* out = run.vertices.data() + at;
     for (uint32_t i = 0; i < n; ++i) {
@@ -928,6 +1006,11 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         for (int r = 0; r < 3; ++r)
             o.position[r] =
                 m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+        if (about.on) {
+            const double z = o.position[2], toward = 1.0 - about.keep;
+            o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));
+            o.position[1] = static_cast<float>(about.keep * o.position[1] + toward * (about.y0 + about.yz * z));
+        }
         std::memcpy(o.color, v.color, sizeof o.color);
         o.uv[0] = v.uv[0];
         o.uv[1] = v.uv[1];

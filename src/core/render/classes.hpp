@@ -191,6 +191,9 @@ class Classes {
     void set_root(const char* root);
     // sl_render_desc.world_meter, at sl_render_init.
     void set_world_meter(float meter) { world_meter_ = meter; }
+    // The reach the library gives a light of the scene of a kind, fixed or one that moves, in the world's units by
+    // world_meter; 0 without it. Any thread after sl_render_init.
+    float light_reach(bool fixed) const;
 
   private:
     struct State;

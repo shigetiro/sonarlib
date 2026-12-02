@@ -863,7 +863,9 @@ What gives light is what the game says gives light, never a list of textures, mo
   a map's maker set in it, such as a lamp's halo. A static unfogged one, a beam or a shaft of light seen from afar,
   gives none.
 - **A kit's light records.** `sl_frame_scene_light` adds a point light the game's own data says gives light: a lamp a
-  map places, a spell's or a blast's light, an item's glow. `SL_SCENE_LIGHT_FIXED` marks a map's lamp.
+  map places, a spell's or a blast's light, an item's glow, a character's light turned to a spell's color.
+  `SL_SCENE_LIGHT_FIXED` marks a map's lamp. A radius of 0 takes the reach the library gives a glow of its kind, 11
+  meters for a fixed light and 5 for one that moves, by `world_meter`, so a kit gives the game's data and no rule.
 - **The console's own lights.** A positional light of the game's (`sl_frame_light`) that a drawn draw binds, one whose
   distance attenuation falls and that is no spot, already lights the draws' lit channels by GX's vertex lighting; it
   lights the prelit surfaces of the world too, out to where its attenuation, k0 + k1 d + k2 d^2, is 32.

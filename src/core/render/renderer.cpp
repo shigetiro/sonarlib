@@ -1509,9 +1509,12 @@ sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t v = frame_number(*frame, view.id, frame->view_count);
     const uint32_t xform = desc.xform.id ? frame_number(*frame, desc.xform.id, frame->xform_count) : UINT32_MAX;
-    const float values[7] = {desc.position.x, desc.position.y, desc.position.z, desc.radius,
+    // A radius of 0 takes the library's reach for its kind, by the world's units.
+    const float radius =
+        desc.radius == 0.0f ? classes_.light_reach((desc.flags & SL_SCENE_LIGHT_FIXED) != 0) : desc.radius;
+    const float values[7] = {desc.position.x, desc.position.y, desc.position.z, radius,
                              desc.color.x,    desc.color.y,    desc.color.z};
-    bool valid = v != 0 && xform != 0 && desc.radius > 0.0f && (desc.flags & ~SL_SCENE_LIGHT_FIXED) == 0;
+    bool valid = v != 0 && xform != 0 && radius > 0.0f && (desc.flags & ~SL_SCENE_LIGHT_FIXED) == 0;
     for (int i = 0; valid && i < 7; ++i)
         valid = std::isfinite(values[i]) && (i < 4 || values[i] >= 0.0f);
     if (!valid) {
@@ -1524,7 +1527,7 @@ sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene
     }
     frame->scene_lights[frame->scene_light_count++] =
         SceneLight{xform == UINT32_MAX ? UINT32_MAX : xform - 1,        v - 1,
-                   {desc.position.x, desc.position.y, desc.position.z}, desc.radius,
+                   {desc.position.x, desc.position.y, desc.position.z}, radius,
                    {desc.color.x, desc.color.y, desc.color.z},          desc.flags};
     return SL_OK;
 }

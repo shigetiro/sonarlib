@@ -599,17 +599,19 @@ typedef struct sl_scene_light_desc {
     sl_xform xform;   /**< a transform of this frame it moves with, its position in that transform's space; zero:
                            the position is in the view's world */
     sl_vec3 position; /**< where it is, in xform's space, or in the view's world when xform is zero */
-    float radius;     /**< where its light ends, above 0 */
+    float radius;     /**< where its light ends, 0 or more; 0: the library's reach for its kind, 11 meters for a
+                           fixed light and 5 for one that moves, by sl_render_desc.world_meter, as the glows reach */
     sl_vec3 color;    /**< its light, linear, its intensity in it: 1 is a full white light at its place; 0 or more */
     uint32_t flags;   /**< SL_SCENE_LIGHT_* */
 } sl_scene_light_desc;
 
 /** Adds a light of the scene to a view of the frame. SL_ERROR_NOT_INITIALIZED when the module is stopped;
     SL_ERROR_INVALID_ARGUMENT for a NULL desc, a frame that is not the one being recorded, NULL included, a view not of
-    this frame, a transform not of this frame, a position, radius or color that is not finite, a radius not above 0, a
-    color part below 0 or an unknown flag, each refusal but a NULL desc counted as a problem; SL_ERROR_BUSY, counted
-    as an overflow, past the frame's 256. The renderer keeps the 256 brightest at the camera of the lights the scene's
-    glows give and these together, and merges lights that lie within half the smaller of their radii. Game thread. */
+    this frame, a transform not of this frame, a position, radius or color that is not finite, a radius below 0, or 0
+    with no world_meter, a color part below 0 or an unknown flag, each refusal but a NULL desc counted as a problem;
+    SL_ERROR_BUSY, counted as an overflow, past the frame's 256. The renderer keeps the 256 brightest at the camera
+    of the lights the scene's glows give and these together, and merges lights that lie within half the smaller of
+    their radii. Game thread. */
 SL_API sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_light_desc* desc);
 
 /** Adds a draw in a view of this frame. SL_ERROR_NOT_INITIALIZED when the module is stopped. SL_ERROR_INVALID_ARGUMENT

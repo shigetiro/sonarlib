@@ -1186,6 +1186,10 @@ std::string_view Classes::texture_name(const Texture& t) const {
     return state_->name_chars.data() + (t.class_name - 1);
 }
 
+float Classes::light_reach(bool fixed) const {
+    return world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
+}
+
 void Classes::stats(sl_render_stats& out) const {
     out.lights_added = lights_added_.load(std::memory_order_relaxed);
     out.lights_dropped = lights_dropped_.load(std::memory_order_relaxed);

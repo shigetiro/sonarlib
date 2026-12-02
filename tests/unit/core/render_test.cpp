@@ -2054,7 +2054,7 @@ TEST_CASE("a kit's lights of the scene are checked and kept to 256 a frame") {
     };
     CHECK(refused([](sl_scene_light_desc& l) { l.xform = sl_xform{l.xform.id + 1}; })); // not set in this frame
     CHECK(refused([](sl_scene_light_desc& l) { l.position.y = NAN; }));
-    CHECK(refused([](sl_scene_light_desc& l) { l.radius = 0.0f; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.radius = 0.0f; })); // no world_meter for the library's reach
     CHECK(refused([](sl_scene_light_desc& l) { l.radius = -1.0f; }));
     CHECK(refused([](sl_scene_light_desc& l) { l.radius = INFINITY; }));
     CHECK(refused([](sl_scene_light_desc& l) { l.color.z = -0.1f; }));
@@ -2078,6 +2078,28 @@ TEST_CASE("a kit's lights of the scene are checked and kept to 256 a frame") {
     CHECK_EQ(sl_frame_scene_light(f, again, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().overflows, 1u);
+}
+
+TEST_CASE("a kit's light of the scene of radius 0 takes the library's reach by the world's units") {
+    // With world_meter, a radius of 0 is the reach the library gives its kind, a fixed light's or a moving one's;
+    // one below 0 is still refused.
+    sl_render_desc desc = Library::hashing();
+    desc.world_meter = 10.0f;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_scene_light_desc d{};
+    d.color = {1.0f, 0.5f, 0.0f};
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    d.flags = SL_SCENE_LIGHT_FIXED;
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    d.radius = -1.0f;
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, 1u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
 }
 
 TEST_CASE("a light blends with its transform by id, and snaps with a cut of its draw's view") {

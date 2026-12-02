@@ -12,7 +12,8 @@ change is listed with what callers have to do.
 - Lights of the scene from a kit, in `sonar/render/frame.h`: `sl_frame_scene_light` adds to a view a point light that
   the game's own data says gives light, a lamp a map places, a spell's or a blast's light, an item's glow, as a kit's
   light record (`sl_scene_light_desc`: a position, optionally in a transform of the frame, a radius and a linear color;
-  `SL_SCENE_LIGHT_FIXED` for a map's lamp). With added lights on (`sonar.video.added_lights`) it lights the view's
+  `SL_SCENE_LIGHT_FIXED` for a map's lamp; a radius of 0 takes the reach the library gives a glow of its kind by
+  `world_meter`, refused without it). With added lights on (`sonar.video.added_lights`) it lights the view's
   world, walls, floors and characters, as the lights the scene's glows give do; with them off it does nothing. Up to 256
   a frame; past them `SL_ERROR_BUSY`, counted as an overflow. `sl_render_desc` gains `world_meter`, appended: the game's
   world units in a meter, by which the scene's glows reach (0, as a desc of the size before it takes: by their glows'

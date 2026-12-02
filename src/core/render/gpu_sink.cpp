@@ -2743,11 +2743,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // The display as the latest present left it, for a view's place (render/place.hpp), at a UI scale.
     Display display(uint32_t ui_scale) const { return {width_, height_, display_width_, ui_scale}; }
-    // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale,
-    // or stretched, its columns display_width_ / width_ as wide; a stretched view's draws
-    // then move by their own anchors (column_place()).
+    // Where a view lands on the display, by its anchor: at its size, or for a view of the game's 2D at the UI scale
+    // or its own, moved by its offset, or stretched, its columns display_width_ / width_ as wide; a stretched view's
+    // draws then move by their own anchors (column_place()).
     Place place(const sl_view_desc& view) const {
-        return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0);
+        return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0,
+                             {view.ui_scale, view.ui_offset_x, view.ui_offset_y});
     }
     // Where a view's logical frame is at the game's size: what its copies read and where its dither starts. A
     // stretched view's is the centered one, and a view of the game's 2D has it where it stands at a UI scale of 100.

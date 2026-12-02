@@ -399,7 +399,9 @@ sl_frame* sl_frame_begin(void) {
 sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc) {
     Use r;
     sl_view_desc scratch;
-    return r && desc && (desc = SL_SIZED_READ(sl_view_desc, desc, &scratch)) ? r->frame_view(frame, *desc) : sl_view{0};
+    return r && desc && (desc = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, desc, &scratch))
+               ? r->frame_view(frame, *desc)
+               : sl_view{0};
 }
 
 sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags) {
@@ -641,7 +643,7 @@ float sl_render_get_draw_distance(void) { return sonar::window_draw_distance(); 
 
 int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
     sl_view_desc scratch;
-    if (!view || !width || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))
+    if (!view || !width || !(view = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, view, &scratch)))
         return 0;
     // The view's columns, as the sinks read them: a viewport of no width or no height is the whole target, and a
     // scissor of no width is none.
@@ -657,7 +659,7 @@ int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
 
 sl_anchor sl_view_default_anchor(const sl_view_desc* view, uint32_t width) {
     sl_view_desc scratch;
-    if (!view || !width || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))
+    if (!view || !width || !(view = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, view, &scratch)))
         return SL_ANCHOR_CENTER;
     // An orthographic projection's clip w is the same everywhere.
     const sl_mat44& p = view->camera.projection;
@@ -683,7 +685,7 @@ sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, uint32_
 
 sl_result sl_view_tie_to_rect(sl_view_desc* view, float x, float y, float width, float height, uint32_t frame_width,
                               uint32_t frame_height) {
-    if (!view || !SL_SIZED_CHECK(sl_view_desc, view))
+    if (!view || !SL_SIZED_CHECK_GROWN(sl_view_desc, ui_scale, view))
         return SL_ERROR_INVALID_ARGUMENT;
     view->flags |= SL_VIEW_2D;
     view->anchor = sl_anchor_of_rect(x, y, width, height, frame_width, frame_height);

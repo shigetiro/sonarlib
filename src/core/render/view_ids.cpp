@@ -34,7 +34,7 @@ void sl_view_ids_begin(sl_view_ids* ids, uint64_t owner) {
 
 uint64_t sl_view_ids_next(sl_view_ids* ids, const sl_view_desc* view, uint32_t tag) {
     sl_view_desc scratch;
-    if (!ids || !view || !(view = SL_SIZED_READ(sl_view_desc, view, &scratch)))
+    if (!ids || !view || !(view = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, view, &scratch)))
         return 0;
     // The key: the tag's low two bits, orthographic, SL_VIEW_2D, the anchor and the target in emu64's places,
     // SL_VIEW_EDGES in a bit emu64 left 0, and the rest of the tag above them, so a tag below 4 keeps emu64's keys.

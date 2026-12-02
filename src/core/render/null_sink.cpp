@@ -193,6 +193,12 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.f32(v.clear_color.w);
         w.f32(v.clear_depth);
         w.u32(raw(v.anchor));
+        // A view's own UI scale and offset only where it has one, so a frame without keeps its hash.
+        if (v.ui_scale || v.ui_offset_x || v.ui_offset_y) {
+            w.u32(v.ui_scale);
+            w.i32(v.ui_offset_x);
+            w.i32(v.ui_offset_y);
+        }
         w.u32(f.cut[i]);
     }
     for (uint32_t i = 0; i < f.xform_count; ++i) {
@@ -370,6 +376,12 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));
         if ((v.flags & SL_VIEW_EDGES) && !(v.flags & SL_VIEW_2D) && p.add())
             SL_WARN("render", "frame %llu: view %u is SL_VIEW_EDGES without SL_VIEW_2D", serial, i + 1);
+        if (!view_ui_scale_valid(v.ui_scale) && p.add())
+            SL_WARN("render", "frame %llu: view %u has an unknown UI scale %u", serial, i + 1, v.ui_scale);
+        const bool scaled = (v.flags & SL_VIEW_2D) && anchor_column(raw(v.anchor)) != SL_ANCHOR_STRETCH;
+        if (!scaled && (v.ui_scale || v.ui_offset_x || v.ui_offset_y) && p.add())
+            SL_WARN("render", "frame %llu: view %u has a UI scale or offset but is no placed view of the game's 2D",
+                    serial, i + 1);
         if (!(v.viewport.width >= 0.0f && v.viewport.height >= 0.0f) && p.add())
             SL_WARN("render", "frame %llu: view %u has a negative or invalid viewport size", serial, i + 1);
         if ((!finite(&v.camera.view.m[0][0], 12) || !finite(&v.camera.projection.m[0][0], 16)) && p.add())

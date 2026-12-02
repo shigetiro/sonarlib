@@ -35,9 +35,9 @@
    alone, so it pairs with no run of the last frame, inside an owner or not, and shows as recorded.
 
    A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
-   orthographic, under the kit's owner, with its order among the frame's views of that kind. So a view pairs with the
-   last frame's of its kind, as the game adds or drops others. Past 16 kinds in a frame a view has the id 0, and core
-   pairs it by its place, counted in views_over.
+   orthographic (not its UI scale or offset), under the kit's owner, with its order among the frame's views of that
+   kind. So a view pairs with the last frame's of its kind, as the game adds or drops others. Past 16 kinds in a frame a
+   view has the id 0, and core pairs it by its place, counted in views_over.
 
    The fill rule is the JSystem kit's (jsys/j2d.h): a draw of four vertices of quads, a fan or a strip, in a view that
    spans the frame's width (sl_view_spans_width), whose corners, through the position matrix, the projection and the
@@ -48,7 +48,8 @@
    Every other draw is placed by the state's marks, which say what the console's 4:3 frame cannot. A seam sets them
    where it knows what the game draws:
    - SL_NINJA_SCREEN_AUTOMATIC, the game's 2D: a view SL_VIEW_2D, anchored by anchor, SL_ANCHOR_CENTER at 0, and
-     drawn at the UI scale about its anchor, its draws anchored at 0 and SL_DRAW_CLASS_HUD. With SL_ANCHOR_STRETCH the
+     drawn at the UI scale about its anchor, or at the state's ui_scale and moved by its ui_offset_x and ui_offset_y
+     (sl_view_desc::ui_scale), its draws anchored at 0 and SL_DRAW_CLASS_HUD. With SL_ANCHOR_STRETCH the
      view is stretched and not SL_VIEW_2D, its draws anchored SL_ANCHOR_STRETCH: a bar the console's width wide spans
      a wider display, as a fill does.
    - SL_NINJA_SCREEN_OVER_SCENE, drawn over the 3D at the places the scene's projection gives, such as a lens flare:
@@ -172,6 +173,12 @@ typedef struct sl_ninja_screen_state {
         particles' sprites, so its run takes an id of its frame alone, pairs with no run of the last frame and shows as
         recorded (the file's comment); 0, as for a caller that does not give it, its run pairs by its signature. */
     uint8_t unordered;
+    /** The game's 2D view's own UI scale, sl_view_desc::ui_scale: 0 the display's rule, else 50 to 150 percent; a
+        mark like anchor, read for SL_NINJA_SCREEN_AUTOMATIC and SL_NINJA_SCREEN_EDGES not anchored SL_ANCHOR_STRETCH.
+        A seam sets it for what it sizes apart from the rest of the game's 2D, such as a menu. */
+    uint32_t ui_scale;
+    int32_t ui_offset_x; /**< that view's offset in logical pixels after its scale, sl_view_desc::ui_offset_x */
+    int32_t ui_offset_y; /**< its y, sl_view_desc::ui_offset_y */
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */
@@ -209,11 +216,11 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
     SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_EDGES, a text mark
-    past 1, an unknown primitive, more than 65535 vertices, or a count the primitive does not take: quads in fours,
-    triangles in threes and lines in twos, none of them 0. A strip or fan of fewer than three vertices or a line strip
-    of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in refused, when core refuses the open run this
-    draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY, nothing taken, when the kit cannot hold the
-    run's vertices. Game thread. */
+    past 1, a ui_scale neither 0 nor 50 to 150, an unknown primitive, more than 65535 vertices, or a count the
+    primitive does not take: quads in fours, triangles in threes and lines in twos, none of them 0. A strip or fan of
+    fewer than three vertices or a line strip of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in
+    refused, when core refuses the open run this draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY,
+    nothing taken, when the kit cannot hold the run's vertices. Game thread. */
 SL_API sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const sl_ninja_screen_state* state,
                                       sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
                                       uint32_t count);

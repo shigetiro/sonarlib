@@ -129,7 +129,7 @@ typedef enum sl_anchor {
 /** The view is of the game's 2D: its menus, text and HUD, laid out against the screen and not seen through a camera. A
     kit sets it on the views of its middleware's 2D. The GPU sink draws such a view's logical frame at the UI scale
     (sonar.video.ui_scale, window.h) about its anchor, above 100 only one anchored at a corner, one anchored left or
-    right against the display's edge: its
+    right against the display's edge, or at the view's own UI scale and offset (sl_view_desc::ui_scale): its
     viewport and scissor are placed so, and its projection is as given, so all it draws scales together, and views of
     one anchor stay in register. Without the flag a view is the game's frame as it drew it, at its size, a left or right
     one against the display's edge. On a view anchored SL_ANCHOR_STRETCH the flag does nothing. For a view of either
@@ -176,6 +176,16 @@ typedef struct sl_view_desc {
         so an ordinary clear sets 1. */
     float clear_depth;
     sl_anchor anchor; /**< on a display wider than the logical size, and at a UI scale; 0: centered, the middle row */
+    /** The UI scale this view of the game's 2D is drawn at about its anchor, in percent from 50 to 150, in place of
+        the display's rule: for a kit that sizes part of its game's 2D, a menu, apart from the rest, which follows
+        sonar.video.ui_scale. 0: the display's rule, the setting at a corner and at most 100 elsewhere. Read only on a
+        view with SL_VIEW_2D whose anchor is not SL_ANCHOR_STRETCH; the null sink reports any other value, and the GPU
+        sink draws it as 0. Aligned to 8 bytes, so it starts past the padding that ended the struct before it grew. */
+    SL_ALIGNAS(8) uint32_t ui_scale;
+    /** Moves this view of the game's 2D on the display by whole logical pixels, x right and y down, after its anchor
+        and UI scale place it: for a kit that lays its game's 2D out anew where the game's own places would overlap at
+        the UI scale. Read as ui_scale is; 0 moves nothing. */
+    int32_t ui_offset_x, ui_offset_y;
 } sl_view_desc;
 
 /** Whether a view spans a logical size `width` pixels wide, as the sinks read a view's columns: 1 when its viewport is
@@ -221,6 +231,111 @@ SL_API sl_anchor sl_anchor_of_rect(float x, float y, float width, float height, 
     the render module. */
 SL_API sl_result sl_view_tie_to_rect(sl_view_desc* view, float x, float y, float width, float height,
                                      uint32_t frame_width, uint32_t frame_height);
+
+/** A window of a game's 2D, a panel, for sl_panel_layout_run: where the game rests it on its logical frame, and what
+    it is. An array element. */
+typedef struct sl_panel {
+    /** Where it rests, x and y its top left corner, in the frame's logical pixels: where an opening or closing window
+        slides or grows toward. It is read within the frame. A window of no width or no height gives no place of its
+        own, as one a callback draws where the callback places it. */
+    float x, y, width, height;
+    uint32_t flags; /**< SL_PANEL_* */
+} sl_panel;
+
+/** @name sl_panel flags */
+/** @{ */
+/** A menu's window, opened on the player's call: drawn at the menus' scale and laid out clear of the HUD. A window
+    without it is the HUD's, on screen through play, which follows sonar.video.ui_scale. */
+#define SL_PANEL_MENU 0x1u
+/** A HUD window open and drawn in its last frame: it holds its place, and a menu keeps clear of it, unless a menu's
+    block covers its middle on the frame, as the game lets a menu hide what it opens over. A HUD window without it, one
+    closing or open with nothing drawn, holds no place. */
+#define SL_PANEL_SHOWN 0x2u
+/** A window that joins no block and keeps the frame's middle: one the game places in the scene's frame, as a speech
+    balloon at its speaker's projected head. */
+#define SL_PANEL_ALONE 0x4u
+/** @} */
+
+/** Where sl_panel_layout_run places a window: the marks its draws, and the views tied to it, take. An array element. */
+typedef struct sl_panel_place {
+    /** The rectangle of the window's block on the frame, x and y its top left corner: the views the window's draws
+        open are tied to it (sl_view_tie_to_rect). 0 by 0 for a window of no block. */
+    float x, y, width, height;
+    uint32_t anchor;   /**< the block's sl_anchor: its first window's (sl_anchor_of_rect); SL_ANCHOR_CENTER for none */
+    uint32_t ui_scale; /**< for sl_view_desc::ui_scale: 0, the display's rule, or the menus' scale */
+    int32_t offset_x;  /**< for sl_view_desc::ui_offset_x: whole logical pixels right */
+    int32_t offset_y;  /**< for sl_view_desc::ui_offset_y: whole logical pixels down */
+} sl_panel_place;
+
+/** The windows of one root of a game's 2D, the windows it draws as siblings, and the display they are laid out on,
+    for sl_panel_layout_run. */
+typedef struct sl_panel_layout_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_panel_layout_desc); /**< in C: SL_SIZE(sl_panel_layout_desc) */
+    /** The logical frame the game lays its windows out in: sl_target_layout's width and height. */
+    uint32_t frame_width, frame_height;
+    /** The display's logical columns: the frame's width and the columns the display adds (sl_target_layout's width
+        plus added_columns). Less than the frame's width is read as its width. */
+    uint32_t columns;
+    /** sonar.video.ui_scale in percent (sl_target_layout::ui_scale), held to its range of 50 to 150. */
+    uint32_t ui_scale;
+    /** The windows, in the order the game opened them, the order it draws them in. */
+    const sl_panel* panels;
+    uint32_t panel_count; /**< panels' count */
+} sl_panel_layout_desc;
+
+/** A game's windows laid out on a display: the rule a port's or kit's windows are drawn by on any display and at any
+    UI scale, which sl_panel_layout_run states. It keeps the last few runs' results, so a frame whose windows and
+    display are as before costs a comparison, the blocks of the runs since sl_panel_layout_begin, and the menus' scale.
+    One thread at a time. It needs no render module. */
+typedef struct sl_panel_layout sl_panel_layout;
+
+/** Creates a layout, with no runs and the menus' scale 100; NULL when out of memory. Any thread. */
+SL_API sl_panel_layout* sl_panel_layout_create(void);
+/** Frees a layout. NULL is ignored. */
+SL_API void sl_panel_layout_destroy(sl_panel_layout* layout);
+/** Starts a frame's 2D: forgets the blocks of the runs before, which sl_panel_layout_place_rect reads. The kept results
+    and the menus' scale stay. NULL is ignored. */
+SL_API void sl_panel_layout_begin(sl_panel_layout* layout);
+
+/** Lays out one root's windows on the display and writes each window's place to places[i], one per window.
+    - Blocks. Windows whose rectangles touch, or stand within 10 logical pixels, are one block, which moves and scales
+      as one: a menu and its sub-windows, a status and its gauges. At the UI scale 100 any windows join; at any other
+      only windows of one kind, the HUD's or the menus' (SL_PANEL_MENU). A block takes the anchor of its first
+      window in the array (sl_anchor_of_rect of its rectangle), so a window that opens beside a block joins it where it
+      is, and a block in a corner keeps to the display's corner. A window of no size, or with SL_PANEL_ALONE, joins
+      none. The first 64 windows join blocks; each one past them is a block of its own.
+    - The HUD's blocks follow the display's rule (ui_scale 0: the setting at a corner, at most 100 elsewhere), never
+      moved, so the HUD stays still when a menu opens.
+    - The menus' blocks, at a UI scale other than 100, are drawn at the menus' scale, never under 100, the game's own
+      size, and at most the UI scale and 150: the greatest at which every menu's block finds a place on the display
+      clear of the HUD windows that hold a place (SL_PANEL_SHOWN) and of the menus' blocks before it, with 4
+      logical pixels between. A block that overlaps where its anchor puts it is moved by the fewest whole logical
+      pixels, right or left and down or up, that clear it: past an edge of a block laid before it, or back onto the
+      display. At 100, where no block moved alone finds a place, the blocks are moved together, the fewest pixels in
+      all, within a bounded search; a block that still finds none stays where its anchor puts it.
+    - At the UI scale 100 every block follows the display's rule: the console's layout on any display.
+    - A window of no size takes the menus' scale while a menu's block is open, and the display's rule otherwise; the
+      port anchors it by what it draws. One with SL_PANEL_ALONE takes the display's rule and the frame's middle.
+    The run's blocks are added to those since sl_panel_layout_begin, up to 64. A run whose windows and display are one
+    of the last four kept is not laid out again. SL_ERROR_INVALID_ARGUMENT for a NULL layout or desc, a desc whose
+    struct_size is not this library's, a frame of no size, or NULL panels or places with a count. */
+SL_API sl_result sl_panel_layout_run(sl_panel_layout* layout, const sl_panel_layout_desc* desc, sl_panel_place* places);
+
+/** The place of what a game's 2D draws outside its windows by a window's place on the frame, as a press's flash
+    placed from a palette's place: the place of the first block of the runs since sl_panel_layout_begin whose rectangle
+    holds the middle of the rectangle x, y, width by height, written to *out. 1 when one does; 0, with *out left as it
+    was, when none does, or for a NULL layout or out. */
+SL_API int sl_panel_layout_place_rect(const sl_panel_layout* layout, float x, float y, float width, float height,
+                                      sl_panel_place* out);
+
+/** The menus' scale in percent of the last run with a menu's block, which a menu's backdrop and the scene a menu
+    moves follow: 100 at the UI scale 100, and before any such run. 100 for a NULL layout. */
+SL_API uint32_t sl_panel_layout_menu_scale(const sl_panel_layout* layout);
+
+/** 1 when the menus and the HUD are drawn at one scale at the UI scale ui_scale, the game's own 100, so a menu joins
+    the HUD's windows it touches into one block as on the console; 0 at any other, where the menus are sized apart
+    (sl_panel_layout_run). It reads only its argument. Any thread. */
+SL_API int sl_panel_layout_one_scale(uint32_t ui_scale);
 
 /** The ids of a frame's views by their kind: the ids a recorder gives its views so that each pairs with the last
     frame's view of the same kind, and a view the game adds or drops moves no view of another kind to its place.

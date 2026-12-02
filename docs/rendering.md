@@ -661,6 +661,43 @@ Above 100 only what stands at a corner grows: a view or draw anchored `SL_ANCHOR
 as a layout made for the frame's height has no room to grow on a display of that height. What a grown corner places
 past the display is cut at the target's edge, and in the 2D layer at the edge of the window's picture.
 
+A view can be drawn at a UI scale of its own instead, 50 to 150 percent, and moved by whole logical pixels after it
+(`sl_view_desc`'s `ui_scale`, `ui_offset_x` and `ui_offset_y`). 0 is the rule above. The null sink reports a scale out
+of range, and a scale or offset on a view that is not a placed view of the game's 2D, which the GPU sink draws without
+them. A port or kit does not choose them itself: `sl_panel_layout` does.
+
+### A game's windows: the HUD and the menus
+
+`sl_panel_layout` (`sonar/render/frame.h`) is the rule a game's windows are drawn by on any display and at any UI scale.
+Each frame, the port or kit gives it each root's windows as the game rests them on its logical frame, marked only by
+what they are: a menu's window (`SL_PANEL_MENU`), opened on the player's call; a HUD window, shown through play, which
+holds its place when it was open and drawn last frame (`SL_PANEL_SHOWN`); or one placed in the scene's frame, a speech
+balloon (`SL_PANEL_ALONE`). It gives back a place for each window, the anchor, UI scale and offset that the views its
+draws open are tied to. A port lists no windows, positions or offsets of its own.
+
+- Windows that touch or stand within 10 logical pixels are one block, which moves and scales as one, anchored as its
+  first window rests in the frame (`sl_anchor_of_rect`). At 100 any windows join; at any other scale only windows of
+  one kind, the HUD's or the menus'.
+- The HUD follows the display's rule above, the setting at the corners, and is never moved: it stays still when a
+  menu opens.
+- The menus are drawn at a scale of their own, never under 100, the game's size, and at most the setting and 150: the
+  greatest at which every menu's block finds a place on the display clear of the HUD windows that hold one and of the
+  menus before it. A block that would overlap is moved by the fewest whole logical pixels that clear it. At 100,
+  where no block moved alone finds a place, the blocks are moved together, the fewest pixels in all, in a bounded
+  search; one that still finds none stays where its anchor puts it. The fit is only a guard against overlap: below a
+  setting of 100 the menus are at 100 beside a smaller HUD, as large as the console drew them.
+- A HUD window open with nothing drawn, closing, or under a menu's block's middle, as a palette the menu opens over,
+  holds no place.
+- A window of no size, one a callback draws, takes the menus' scale while a menu is open; a balloon takes the display's
+  rule and the frame's middle.
+- At 100 every block follows the display's rule: the console's layout on any display.
+
+What the game draws outside its windows, a press's flash, takes the place of the block it falls in since the frame's
+`sl_panel_layout_begin` (`sl_panel_layout_place_rect`), and a menu's backdrop and the scene a menu moves follow the
+menus' scale (`sl_panel_layout_menu_scale`). Laying a run out again costs a comparison when the windows and display are
+as one of the last four. The layout needs no render module; `tests/unit/core/panel_layout_test.cpp` proves the rule on
+4:3, 16:9 and 21:9 displays at the scales 69, 100, 120 and 150 without a game.
+
 At 100 every element is at the game's size; with widescreen off every element is at its place on the console, and the
 UI scale still applies. A 2D view's clear covers its scaled canvas only, and scaled 2D has no filter of its own: it is
 sampled by its material's filter.

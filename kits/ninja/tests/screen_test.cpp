@@ -651,6 +651,34 @@ TEST_CASE("kit ninja screen: an anchor places the game's 2D view against its edg
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: the state's UI scale and offset go to its 2D view, which they split from the rest") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.anchor = SL_ANCHOR_LEFT | SL_ANCHOR_TOP;
+    draw_quad(f, s, quad(10, 10, 100, 40)); // view 1: the display's rule
+    s.ui_scale = 100;
+    s.ui_offset_x = -3;
+    s.ui_offset_y = 12;
+    draw_quad(f, s, quad(10, 50, 100, 80)); // view 2: a menu at its own size, moved under the HUD
+    s.anchor = SL_ANCHOR_STRETCH;
+    draw_quad(f, s, quad(0, 0, 640, 70)); // view 3: stretched, which takes no scale
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK_EQ(r.views[0].ui_scale, 0u);
+    CHECK_EQ(r.views[0].ui_offset_x, 0);
+    CHECK_EQ(r.views[0].ui_offset_y, 0);
+    CHECK_EQ(r.views[1].ui_scale, 100u);
+    CHECK_EQ(r.views[1].ui_offset_x, -3);
+    CHECK_EQ(r.views[1].ui_offset_y, 12);
+    CHECK_EQ(static_cast<int>(r.views[1].anchor), SL_ANCHOR_LEFT | SL_ANCHOR_TOP);
+    CHECK_EQ(r.views[2].ui_scale, 0u);
+    CHECK_EQ(r.views[2].ui_offset_y, 0);
+    // Views of one kind, in order.
+    CHECK(r.views[0].id != r.views[1].id);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: a stretch mark stretches what covers part of the frame, as a fill") {
     Fixture f;
     sl_ninja_screen_state s = base_state();
@@ -1101,6 +1129,8 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = 0x40; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.anchor = SL_ANCHOR_TOP | SL_ANCHOR_BOTTOM; }),
              SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 49; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 151; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 3; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 2; }), SL_ERROR_INVALID_ARGUMENT);

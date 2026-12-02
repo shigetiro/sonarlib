@@ -20,6 +20,21 @@ change is listed with what callers have to do.
   distance attenuation, no spot) light the prelit surfaces of the world too, which GX's lighting left unlit, out to
   where their attenuation leaves a 32nd of their light.
 
+- A view of the game's 2D at a UI scale and offset of its own: `sl_view_desc` gains `ui_scale` (0, the display's
+  rule, or 50 to 150 percent) and `ui_offset_x` and `ui_offset_y` (whole logical pixels after the scale), and the
+  ninja kit's `sl_ninja_screen_state` the same three marks for its 2D views. A port draws its menus at a size of
+  their own while its HUD follows `sonar.video.ui_scale`, and lays a menu out anew where the game's places would
+  overlap ([Rendering](docs/rendering.md#the-games-2d-and-the-ui-scale)). Both structs grow at their ends: a caller
+  built before has 0 in each, the rule as before. A frame without them keeps its null sink hash.
+
+- `sl_panel_layout` (`sonar/render/frame.h`): the rule a game's windows are drawn by on any display and UI scale, which
+  gives those marks. A port gives each frame's windows as the game rests them, marked only as a menu's, the HUD's or a
+  balloon, and takes each one's place back: the HUD at the display's rule and never moved when a menu opens, the menus
+  at 100 or the setting up to 150, at the greatest scale that clears the HUD, moved by the fewest pixels where they
+  would overlap, and the console's layout at 100. `sl_panel_layout_place_rect` places what the game draws outside its
+  windows by the window it falls in ([Rendering](docs/rendering.md#a-games-windows-the-hud-and-the-menus)). Seven new
+  functions; nothing a caller has to change.
+
 - Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
   cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes
   into the scene of rays as not opaque, and each receiver's ray reads the alpha the material's test would read at the

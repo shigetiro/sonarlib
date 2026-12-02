@@ -531,6 +531,13 @@ sl_pad_init
 sl_pad_read
 sl_pad_set_spec
 sl_pad_shutdown
+sl_panel_layout_begin
+sl_panel_layout_create
+sl_panel_layout_destroy
+sl_panel_layout_menu_scale
+sl_panel_layout_one_scale
+sl_panel_layout_place_rect
+sl_panel_layout_run
 sl_prs_decode
 sl_prs_decoded_size
 sl_prs_encode

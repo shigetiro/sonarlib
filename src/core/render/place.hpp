@@ -107,9 +107,10 @@ struct Place {
     // Where a logical column and row stand, in 200ths of a logical pixel.
     constexpr int64_t column200(int64_t x) const { return held_x2 * 100 + (2 * x - pivot_x2) * percent; }
     constexpr int64_t row200(int64_t y) const { return held_y2 * 100 + (2 * y - pivot_y2) * percent; }
-    // The columns the frame moves right at 100: whole, since the display adds an even number.
+    // The columns the frame moves right at 100: whole, since the display adds an even number and a view's offset
+    // is whole.
     constexpr int64_t offset() const { return (held_x2 - pivot_x2) / 2; }
-    // At 100 a column is moved by a whole number and a row stays, with no arithmetic that could round.
+    // At 100 a column and a row are moved by whole numbers, with no arithmetic that could round.
     constexpr double column(double x) const {
         return percent == 100 ? x + static_cast<double>(offset())
                               : (static_cast<double>(held_x2) * 100.0 +
@@ -117,17 +118,31 @@ struct Place {
                                     200.0;
     }
     constexpr double row(double y) const {
-        return percent == 100 ? y
+        return percent == 100 ? y + static_cast<double>((held_y2 - pivot_y2) / 2)
                               : (static_cast<double>(held_y2) * 100.0 +
                                  (2.0 * y - static_cast<double>(pivot_y2)) * static_cast<double>(percent)) /
                                     200.0;
     }
 };
 
+// Whether a view's own UI scale (sl_view_desc::ui_scale) is one it is drawn at: 0, the display's rule, or the
+// setting's range.
+constexpr bool view_ui_scale_valid(uint32_t percent) {
+    return percent == 0 || (percent >= min_ui_scale && percent <= max_ui_scale);
+}
+
+// A view of the game's 2D's own UI scale and offset (sl_view_desc::ui_scale, ui_offset_x and ui_offset_y): a scale of
+// 0, or one out of range, is the display's rule, and the offset moves it by whole logical pixels after its scale.
+struct ViewScale {
+    uint32_t percent = 0;
+    int32_t x = 0, y = 0;
+};
+
 // The place of a view of a valid anchor: a left or right one against the display's edge, a centered one in its
 // middle. A view of the game's 2D (SL_VIEW_2D) is drawn at the UI scale about its anchor's column and row, above 100
-// only at a corner (anchor_ui_scale). Any other is at its size, its rows where they are.
-constexpr Place place(const Display& on, uint32_t anchor, bool two_d) {
+// only at a corner (anchor_ui_scale), or at its own (`own`), then moved by its offset. Any other is at its size, its
+// rows where they are.
+constexpr Place place(const Display& on, uint32_t anchor, bool two_d, ViewScale own = {}) {
     const uint32_t column = anchor_column(anchor);
     Place at;
     if (column == SL_ANCHOR_STRETCH) {
@@ -144,11 +159,13 @@ constexpr Place place(const Display& on, uint32_t anchor, bool two_d) {
     }
     if (!two_d)
         return at;
-    at.percent = anchor_ui_scale(on, anchor);
+    at.percent = own.percent && view_ui_scale_valid(own.percent) ? own.percent : anchor_ui_scale(on, anchor);
     // The display adds no rows, so a row is held where it is.
     at.held_y2 = at.pivot_y2 = (anchor & SL_ANCHOR_TOP)      ? 0
                                : (anchor & SL_ANCHOR_BOTTOM) ? 2 * int64_t{on.height}
                                                              : int64_t{on.height};
+    at.held_x2 += 2 * int64_t{own.x};
+    at.held_y2 += 2 * int64_t{own.y};
     return at;
 }
 

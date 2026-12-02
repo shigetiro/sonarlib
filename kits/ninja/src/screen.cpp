@@ -39,7 +39,8 @@ constexpr uint32_t max_view_kinds = 16;
 bool same_view(const sl_view_desc& a, const sl_view_desc& b) {
     return std::memcmp(&a.camera, &b.camera, sizeof a.camera) == 0 &&
            std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0 &&
-           std::memcmp(&a.scissor, &b.scissor, sizeof a.scissor) == 0 && a.flags == b.flags && a.anchor == b.anchor;
+           std::memcmp(&a.scissor, &b.scissor, sizeof a.scissor) == 0 && a.flags == b.flags && a.anchor == b.anchor &&
+           a.ui_scale == b.ui_scale && a.ui_offset_x == b.ui_offset_x && a.ui_offset_y == b.ui_offset_y;
 }
 
 bool same_binding(const sl_texture_binding& a, const sl_texture_binding& b) {
@@ -59,7 +60,8 @@ bool valid(const sl_ninja_screen_state& s) {
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
            s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 && s.unordered <= 1 &&
-           sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR;
+           sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR &&
+           (s.ui_scale == 0 || (s.ui_scale >= 50 && s.ui_scale <= 150));
 }
 
 // Whether the state's stage reads its texture: it has one and its mode is not GX_PASSCLR.
@@ -262,6 +264,12 @@ sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed) {
     d.scissor.y -= s.scissor_offset_y & ~1;
     d.flags = placed.flags;
     d.anchor = placed.view;
+    // The seam's own UI scale and offset, for a placed view of the game's 2D alone.
+    if ((placed.flags & SL_VIEW_2D) && (placed.view & 0xFu) != SL_ANCHOR_STRETCH) {
+        d.ui_scale = s.ui_scale;
+        d.ui_offset_x = s.ui_offset_x;
+        d.ui_offset_y = s.ui_offset_y;
+    }
     return d;
 }
 

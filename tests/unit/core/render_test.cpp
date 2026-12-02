@@ -531,6 +531,17 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     (void)sl_frame_view(f, &layer); // fine: the 2D layer
     layer.target = SL_TARGET_LAYER + 1;
     (void)sl_frame_view(f, &layer); // 9: no such target
+    sl_view_desc own = view_desc();
+    own.flags |= SL_VIEW_2D;
+    own.anchor = SL_ANCHOR_LEFT;
+    own.ui_scale = 100;
+    own.ui_offset_y = 7;
+    (void)sl_frame_view(f, &own); // fine: a menu at its own size, moved
+    own.ui_scale = 151;
+    (void)sl_frame_view(f, &own); // 10: no such UI scale
+    own.ui_scale = 0;
+    own.flags &= ~SL_VIEW_2D;
+    (void)sl_frame_view(f, &own); // 11: an offset on a view that is not of the game's 2D
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     // The repeated id counts once the frame is prepared, which the present waits for.
     CHECK_EQ(sl_render_present(1.0f), SL_OK);
@@ -538,7 +549,7 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     const sl_render_stats s = stats();
     CHECK_EQ(s.frames_submitted, 2u);
     CHECK_EQ(s.frames_invalid, 1u);
-    CHECK_EQ(s.problems, 9u);
+    CHECK_EQ(s.problems, 11u);
 }
 
 TEST_CASE("textures are checked when they are created and released as meshes are") {
@@ -6708,6 +6719,12 @@ TEST_CASE("a view tied to a rectangle of the game's 2D") {
     CHECK_EQ(sl_view_tie_to_rect(&other, 480, 64, 128, 128, 640, 480), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(other.flags, before.flags);
     CHECK_EQ(other.anchor, before.anchor);
+    // A desc built before the view's own UI scale and offset is tied, and so is read whole.
+    sl_view_desc older = before;
+    older.struct_size = static_cast<uint32_t>(offsetof(sl_view_desc, ui_scale));
+    CHECK_EQ(sl_view_tie_to_rect(&older, 480, 64, 128, 128, 640, 480), SL_OK);
+    CHECK_EQ(static_cast<int>(older.anchor), SL_ANCHOR_RIGHT | SL_ANCHOR_TOP);
+    CHECK_EQ(sl_view_default_anchor(&older, 640), SL_ANCHOR_CENTER);
 }
 
 TEST_CASE("a 2D view's place on the display") {
@@ -6905,6 +6922,53 @@ TEST_CASE("the HUD at the corners above 100") {
             if (to.rows)
                 CHECK_EQ(to.s, static_cast<float>(scale) / 100.0f);
         }
+}
+
+TEST_CASE("a 2D view at a UI scale and offset of its own") {
+    // Numbers alone: a menu kept at the game's size, or above it, while the HUD follows the setting.
+    namespace render = sonar::render;
+    using render::Display;
+    using render::Place;
+    using render::ViewScale;
+    const uint32_t left = SL_ANCHOR_LEFT, right = SL_ANCHOR_RIGHT, center = SL_ANCHOR_CENTER;
+    const uint32_t top = SL_ANCHOR_TOP, bottom = SL_ANCHOR_BOTTOM;
+    const Display small{640, 480, 854, 69};
+    // The display's rule: the corner at the setting, the middle at most 100.
+    CHECK_EQ(render::place(small, left | top, true).percent, 69u);
+    CHECK_EQ(render::place(small, left, true).percent, 69u);
+    // Its own scale, at any anchor, about the same column and row.
+    const Place menu = render::place(small, left | top, true, ViewScale{100, 0, 0});
+    CHECK_EQ(menu.percent, 100u);
+    CHECK_EQ(menu.column(28.0), 28.0);
+    CHECK_EQ(menu.row(85.0), 85.0);
+    const Place big = render::place(small, right | bottom, true, ViewScale{120, 0, 0});
+    CHECK_EQ(big.percent, 120u);
+    CHECK_EQ(big.column(640.0), 854.0);
+    CHECK_EQ(big.row(480.0), 480.0);
+    CHECK_EQ(big.column(540.0), 854.0 - 120.0);
+    CHECK_EQ(render::place(small, center, true, ViewScale{150, 0, 0}).percent, 150u);
+    // Out of range it is the display's rule.
+    CHECK(!render::view_ui_scale_valid(49));
+    CHECK(!render::view_ui_scale_valid(151));
+    CHECK(render::view_ui_scale_valid(0));
+    CHECK_EQ(render::place(small, left | top, true, ViewScale{151, 0, 0}).percent, 69u);
+    // The offset moves the frame by whole logical pixels after the scale, in both forms, at 100 and not.
+    const Place moved = render::place(small, left, true, ViewScale{100, -3, 12});
+    CHECK_EQ(moved.column(28.0), 25.0);
+    CHECK_EQ(moved.row(85.0), 97.0);
+    CHECK_EQ(moved.column200(28), 25 * 200);
+    CHECK_EQ(moved.row200(85), 97 * 200);
+    CHECK_EQ(moved.offset(), -3);
+    const Place scaled = render::place(small, left | top, true, ViewScale{0, 4, 6});
+    CHECK_EQ(scaled.column(100.0), 69.0 + 4.0);
+    CHECK_EQ(scaled.row(100.0), 69.0 + 6.0);
+    CHECK_EQ(scaled.row200(100), (69 + 6) * 200);
+    // A view that is not 2D, or a stretched one, takes neither.
+    const Place bare = render::place(small, right, false, ViewScale{120, 5, 5});
+    CHECK_EQ(bare.percent, 100u);
+    CHECK_EQ(bare.row(10.0), 10.0);
+    CHECK_EQ(bare.offset(), 214);
+    CHECK(render::place(small, SL_ANCHOR_STRETCH, true, ViewScale{120, 5, 5}).stretched);
 }
 
 TEST_CASE("a placed scissor stays inside its target") {

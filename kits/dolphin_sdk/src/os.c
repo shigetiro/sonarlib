@@ -8,8 +8,9 @@
    hold no registers: the glue keeps the last one set per thread, and a thread's own is the first field of its OSThread.
    The sound and progressive modes are the kit's, on core os's settings. OSResetSystem runs the reset functions in their
    priority order, as the SDK did, then the kit's reset, or ends the program when the game forces the console's menu,
-   which a host does not have; the reset button reads released. OSLink links no module and returns FALSE. OSReport
-   writes whole lines to the log, and OSPanic logs and stops the program. */
+   which a host does not have; the reset button reads released. A game's start of another program of its disc
+   restarts through it (sl_dolphin_sdk_start_program). OSLink links no module and returns FALSE. OSReport writes
+   whole lines to the log, and OSPanic logs and stops the program. */
 #include "internal.h"
 
 #include <sonar/log.h>
@@ -583,6 +584,18 @@ void OSResetSystem(int reset, uint32_t code, int force_menu) {
     SL_ERROR("os", "OSResetSystem(%d, 0x%08x) failed: %d", reset, (unsigned)code, (int)result);
     sl_log_flush();
     abort();
+}
+
+/* A game's own code started another program of its disc: it read the program's image, ran the SDK's reset functions
+   and jumped into it, and the console booted the disc again when that program ended, or at once when the program
+   was the game itself. A port is the one program it was built from and runs no image of the disc, so the disc boots
+   again here, through OSResetSystem's restart, and the log names the program the console would have run. */
+void sl_dolphin_sdk_start_program(const char* path) {
+    SL_WARN("os",
+            "the game starts %s, a program of its disc: a port runs only the game it was built from, so the "
+            "disc boots again, as the console's did when that program ended",
+            path != NULL ? path : "(no name)");
+    OSResetSystem(SL_DOLPHIN_OS_RESET_RESTART, 0, 0);
 }
 
 int OSGetResetButtonState(void) { return 0; }

@@ -37,6 +37,12 @@ change is listed with what callers have to do.
   windows by the window it falls in ([Rendering](docs/rendering.md#a-games-windows-the-hud-and-the-menus)). Seven new
   functions; nothing a caller has to change.
 
+- `sl_dolphin_sdk_start_program`, in the Dolphin SDK kit: a port's seam for a game that starts another program of its
+  disc, a launcher or a web browser, by reading the program's image and jumping into it, which no host can run. It
+  logs a warning that names the program and restarts through `OSResetSystem`, which launches the game again at its
+  start, as the console booted the disc again when that program ended; a port no longer stops or crashes there
+  ([Threads and memory](docs/threads-and-memory.md#the-sdks-os-calls)).
+
 - Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
   cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes
   into the scene of rays as not opaque, and each receiver's ray reads the alpha the material's test would read at the

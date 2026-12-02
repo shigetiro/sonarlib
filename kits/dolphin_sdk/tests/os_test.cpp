@@ -575,9 +575,9 @@ sl_result relaunch(void* user, const void* state, size_t size) {
     _Exit(3);
 }
 
-// Boots in a child, resets as given and reports how the child ended and whether the reset functions' final call
-// ran.
-int reset_in_child(int reset, int force_menu, bool* final_ran) {
+// Boots in a child, resets as given, or starts the disc's program when one is named, and reports how the child ended
+// and whether the reset functions' final call ran.
+int reset_in_child(int reset, int force_menu, bool* final_ran, const char* program = nullptr) {
     int fds[2];
     REQUIRE_EQ(pipe(fds), 0);
     std::fflush(nullptr);
@@ -592,7 +592,10 @@ int reset_in_child(int reset, int force_menu, bool* final_ran) {
         static sl_dolphin_sdk_reset_function_info info{reset_to_pipe, 127, nullptr, nullptr};
         OSRegisterResetFunction(&info);
         sl_os_set_reset_handler(relaunch, nullptr);
-        OSResetSystem(reset, 0, force_menu);
+        if (program)
+            sl_dolphin_sdk_start_program(program);
+        else
+            OSResetSystem(reset, 0, force_menu);
         _Exit(11); // a restart or hot reset never returns
     }
     close(fds[1]);
@@ -627,6 +630,16 @@ TEST_CASE("a reset that forces the console's menu ends the program instead of la
     REQUIRE(WIFEXITED(relaunched));
     CHECK_EQ(WEXITSTATUS(relaunched), 3);
     CHECK(relaunch_final);
+}
+
+TEST_CASE("the start of another program of the disc boots the disc again") {
+    // A game's launcher or browser is not the port's to run: the reset functions run and the program is launched
+    // again at the game's start, through the reset handler, as the console booted the disc when that program ended.
+    bool final_ran = false;
+    const int started = reset_in_child(0, 0, &final_ran, "switcher.dol");
+    REQUIRE(WIFEXITED(started));
+    CHECK_EQ(WEXITSTATUS(started), 3);
+    CHECK(final_ran);
 }
 #endif
 

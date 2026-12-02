@@ -84,6 +84,13 @@ sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size);
     Returns SL_OK, or SL_ERROR_INVALID_ARGUMENT for a channel or device past 2. Main thread, before the game's first
     EXIGetType, or a game thread. */
 sl_result sl_dolphin_sdk_set_exi_type(int32_t chan, uint32_t dev, const uint32_t* type);
+/** The start of another program of the disc at path, such as a game's launcher or browser, which the game's own code
+    made by reading the program's image and jumping into it. A port is the one program it was built from and runs no
+    image of the disc, so this logs a warning that names the program and boots the disc again, as the console did when
+    that program ended: OSResetSystem's restart, which runs the reset functions and launches the port again at the
+    game's start. It never returns. A port calls it from the seam that stands in for the game's code that started the
+    program. Game thread, after the game's OSInit. */
+void sl_dolphin_sdk_start_program(const char* path);
 
 SL_EXTERN_C_END
 

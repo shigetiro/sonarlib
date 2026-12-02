@@ -241,6 +241,11 @@ game. It does not emulate the console's processor.
   restart or hot reset that forces the console's menu (`forceMenu`), its calendar among it, ends the program
   instead, with status 0, since a host has no such menu and launching the game again would bring it back to the
   question that sent it there.
+- `sl_dolphin_sdk_start_program` stands in for a game's start of another program of its disc, a launcher or a web
+  browser whose image it read and jumped into. A port is the one program it was built from and runs no image of the
+  disc, so it logs a warning that names the program and restarts through `OSResetSystem`, which launches the game
+  again at its start, as the console booted the disc again when that program ended. The port calls it from the seam
+  that replaces the game's own code for the jump, which no host can run.
 
 ## Memory
 

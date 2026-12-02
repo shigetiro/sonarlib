@@ -3928,6 +3928,18 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
     device_desc.shader_formats = library_formats();
+    // The driver's compiled shaders in "driver" beside the list, so that the pipelines the list makes again at the
+    // next start find theirs, whatever other programs filled the driver's default cache with.
+    fs::PathBuf driver_cache;
+    if (!list_path_.empty()) {
+        size_t folder = 0;
+        for (size_t i = 0; i < list_path_.size(); ++i)
+            if (list_path_.c_str()[i] == '/' || list_path_.c_str()[i] == '\\')
+                folder = i + 1;
+        if (!(driver_cache.assign(list_path_.c_str(), folder) && driver_cache.append_raw("driver", 6)))
+            driver_cache.truncate(0);
+    }
+    device_desc.driver_cache = driver_cache.c_str();
     // Ray queries wherever the build and the GPU have them, so that the scene of rays can be made whenever it is
     // wanted: asked for, or shadows are rays, at the start (window_shadows_rays_chosen) or later.
     rays_asked_ = (desc.flags & SL_RENDER_RAY_SCENE) != 0;

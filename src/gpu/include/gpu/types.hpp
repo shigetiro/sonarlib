@@ -66,6 +66,10 @@ struct DeviceDesc {
     // Ray queries (Caps::ray_queries), where the build (SONAR_SDL3_RAYS) and the GPU have them. Never fails the
     // device: one without them reports none. False: the device is made as without the option.
     bool rays;
+    // A folder of the caller's own for the driver's cache of compiled shaders, where the backend can name one: NVIDIA's
+    // outside Windows, Apple and Android, unless __GL_SHADER_DISK_CACHE_PATH is set. Null or empty: the driver's
+    // default.
+    const char* driver_cache;
 };
 
 // The renderer's features a backend declares in Caps::render_features: SL_RENDER_FEATURE_* (sonar/render/device.h),

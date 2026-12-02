@@ -334,6 +334,22 @@ void release_video() {
         SDL_Quit();
 }
 
+// Points the driver's cache of compiled shaders at the caller's folder, before the driver is loaded, where a driver
+// takes one: NVIDIA's, by __GL_SHADER_DISK_CACHE_PATH. Its default folder is shared by every program on the host and,
+// once full (1 GB by default), keeps what it holds and stores no new shader, so a program whose shaders it does not
+// hold yet compiles them at every start. A variable the user set is kept.
+void use_driver_cache(const char* folder) {
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+    static const char* const variable = "__GL_SHADER_DISK_CACHE_PATH";
+    if (!folder || !*folder || SDL_getenv_unsafe(variable))
+        return;
+    if (!SDL_CreateDirectory(folder) || SDL_setenv_unsafe(variable, folder, 0) != 0)
+        SL_WARN(log_module, "the driver's shaders stay in its default cache, not %s: %s", folder, SDL_GetError());
+#else
+    (void)folder;
+#endif
+}
+
 // ---- The device -----------------------------------------------------------------------------------------------------
 
 class SdlDevice final : public Device {
@@ -1210,6 +1226,7 @@ class SdlDevice final : public Device {
 sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
     *out = nullptr;
     const uint32_t formats = desc.shader_formats ? desc.shader_formats : shader_all;
+    use_driver_cache(desc.driver_cache);
     if (!acquire_video())
         return SL_ERROR_UNSUPPORTED;
     const SDL_PropertiesID props = SDL_CreateProperties();

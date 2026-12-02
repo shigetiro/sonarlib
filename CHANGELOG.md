@@ -660,6 +660,11 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A game compiled its pipelines' shaders again at every start on NVIDIA's driver outside Windows once the driver's
+  shader cache, one folder for every program on the host, was full: at its limit (1 GB by default) it keeps what it
+  holds and stores no new shader. The GPU sink now points the driver at a folder of the game's own, `driver` beside the
+  pipeline list, before the device is made, unless the user set `__GL_SHADER_DISK_CACHE_PATH`; with no list, the
+  driver's default as before ([Rendering](docs/rendering.md)). A first start after the change compiles once more.
 - Shadows changed their pattern every few steps of a walk. The first cascade's split was held within two quarter powers
   of 2, but the size its softness and its offsets follow was the nearest character's each frame, so it jumped as
   characters came into and left the view's sides, and the character fitted to changed with whichever was nearest. The

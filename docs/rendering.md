@@ -492,7 +492,11 @@ test. Off, or at one sample a pixel, no key, pipeline or module changes.
 
 The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slpc` in the user cache folder
 (`sl_render_desc.pipeline_cache`), and makes the listed ones again at the next start, the native ones in the
-background, so later runs draw with native shaders from their first frames.
+background, so later runs draw with native shaders from their first frames. Beside the list, in a folder `driver`,
+it keeps the driver's own cache of the shaders it compiled, where a driver lets a program choose one: NVIDIA's,
+outside Windows, Apple and Android, by `__GL_SHADER_DISK_CACHE_PATH`, which a user who sets it keeps. The driver's
+default cache is shared by every program on the host and, once full (1 GB by default), stores no new shader, so the
+listed pipelines would be compiled again at every start. With no list, the driver keeps its default.
 
 ### Lighting
 
@@ -938,8 +942,11 @@ state, with no list of a game's assets:
   all of Fresnel's share.
 
 No draw that reads a copy of the frame reflects, water or not: the game draws its own reflection or refraction there,
-from its own copy, and the enhancement would draw a second one over it. A copy whose latest source was a view marked
-`SL_VIEW_SHADOW_MAP` holds the game's shadow map, not the frame: a floor its shadows fall on reflects as before.
+from its own copy, and the enhancement would draw a second one over it. The rule covers refraction too, a copy read
+to bend or warp the scene behind a surface (glass, a heat haze), where a reflection would not double anything: a copy
+of a mirrored view and a copy of the main view are not told apart, so either stands the enhancement aside. A copy
+whose latest source was a view marked `SL_VIEW_SHADOW_MAP` holds the game's shadow map, not the frame: a floor its
+shadows fall on reflects as before.
 
 A reflective draw takes its share of Fresnel's of what it reflects at its angle to the view and its roughness (Karis's
 analytic environment term): water's (f0 0.02) for water, a dielectric's (f0 0.04) for any other, times

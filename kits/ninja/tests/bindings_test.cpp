@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// kits/ninja's bindings: roots bound to compiled models and found by root and walk, nodes found by their models'
-// addresses and counted over every binding, binds refused whole, and unbinds by range taking exactly the roots inside
-// it, in their order, whatever order they were bound in.
+// kits/ninja's bindings: roots bound to compiled models and found by root and walk, trees found by their inner nodes,
+// nodes found by their models' addresses and counted over every binding, binds refused whole, and unbinds by range
+// taking exactly the roots inside it, in their order, whatever order they were bound in.
 #include <sonar/kit/ninja/ninja.h>
 
 #include "chunk_lists.hpp"
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <vector>
@@ -251,5 +252,79 @@ TEST_CASE("bindings unbind exactly the roots in a range, in their order") {
     CHECK_EQ(c.nodes, 0u);
     CHECK_EQ(c.model_addresses, 0u);
     CHECK_EQ(c.unbound, 9u);
+    sl_ninja_bindings_destroy(table);
+}
+
+TEST_CASE("bindings find a tree by an inner node under its walk while a tree that holds it is bound") {
+    Tree tree;
+    sl_ninja_bindings* table = sl_ninja_bindings_create();
+    REQUIRE(table);
+    const sl_ninja_binding_node nodes[] = {{0x8000, 0, 0}};
+    // Given out of order and one twice: each counts once.
+    const uint64_t inner[] = {0x1100, 0x1080, 0x1100};
+    sl_ninja_binding_desc d = desc_of(0x1000, tree.model, nodes, 1);
+    d.inner = inner;
+    d.inner_count = 3;
+    const sl_ninja_binding* still = nullptr;
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, &d, &still), SL_OK);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, 0) == still);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1100, 0) == still);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1000, 0) == nullptr); // the root is found by sl_ninja_bindings_find
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, SL_NINJA_COMPILE_MOTION) == nullptr);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, SL_NINJA_COMPILE_MODEL) == nullptr);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, SL_NINJA_COMPILE_ALL_NODES) == nullptr);
+    CHECK(sl_ninja_bindings_find_inner(nullptr, 0x1080, 0) == nullptr);
+
+    // The same tree under the motion walk, and a tree bound later that holds 0x1100 as well.
+    d.walk = SL_NINJA_COMPILE_MOTION;
+    const sl_ninja_binding* motion = nullptr;
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, &d, &motion), SL_OK);
+    const uint64_t shared[] = {0x1100};
+    sl_ninja_binding_desc later = desc_of(0x2000, tree.model, nullptr, 0);
+    later.inner = shared;
+    later.inner_count = 1;
+    const sl_ninja_binding* other = nullptr;
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, &later, &other), SL_OK);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, SL_NINJA_COMPILE_MOTION) == motion);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, 0) == still);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1100, 0) == still);
+
+    // Refused whole: NULL inner nodes with a count, one at 0, inner nodes under the model walk, reserved2.
+    const uint64_t zero[] = {0x3080, 0};
+    sl_ninja_binding_desc bad = desc_of(0x3000, tree.model, nullptr, 0);
+    bad.inner_count = 1;
+    CHECK_EQ(sl_ninja_bindings_bind(table, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    bad.inner = zero;
+    bad.inner_count = 2;
+    CHECK_EQ(sl_ninja_bindings_bind(table, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    bad.inner_count = 1;
+    bad.walk = SL_NINJA_COMPILE_MODEL;
+    CHECK_EQ(sl_ninja_bindings_bind(table, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    bad.walk = 0;
+    bad.reserved2 = 1;
+    CHECK_EQ(sl_ninja_bindings_bind(table, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x3080, 0) == nullptr);
+    CHECK_EQ(counts_of(table).bindings, 3u);
+
+    // A desc of the size before the inner nodes binds none.
+    bad.reserved2 = 0;
+    bad.struct_size = static_cast<uint32_t>(offsetof(sl_ninja_binding_desc, inner));
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, &bad, nullptr), SL_OK);
+    CHECK(sl_ninja_bindings_find(table, 0x3000, 0) != nullptr);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x3080, 0) == nullptr);
+
+    // The first tree unbound: its inner nodes go under both walks, and the one the later tree holds is found there.
+    CHECK_EQ(sl_ninja_bindings_unbind(table, 0x1000, 1, nullptr, nullptr), 2u);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, 0) == nullptr);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1080, SL_NINJA_COMPILE_MOTION) == nullptr);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1100, 0) == other);
+    CHECK_EQ(sl_ninja_bindings_unbind(table, 0x2000, 1, nullptr, nullptr), 1u);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1100, 0) == nullptr);
+
+    // Both holders unbound by one range, the first bound passing its node to the other on the way.
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, (d.walk = 0, &d), nullptr), SL_OK);
+    REQUIRE_EQ(sl_ninja_bindings_bind(table, &later, nullptr), SL_OK);
+    CHECK_EQ(sl_ninja_bindings_unbind(table, 0x1000, 0x1001, nullptr, nullptr), 2u);
+    CHECK(sl_ninja_bindings_find_inner(table, 0x1100, 0) == nullptr);
     sl_ninja_bindings_destroy(table);
 }

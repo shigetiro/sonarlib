@@ -573,6 +573,12 @@ change is listed with what callers have to do.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 
+- `sl_ninja_bindings_find_inner`, in `sonar/kit/ninja/ninja.h`: finds a bound tree by one of its NJS_OBJECTs other
+  than its root, under its walk, for a game whose walk begins at a node inside a tree it loaded whole (a draw of one
+  node's subtree). `sl_ninja_binding_desc` gains `inner` and `inner_count`, appended, the nodes a binding is found by;
+  a desc of the size before them gives none, as before. Where several bound trees hold a node, the first bound of them
+  still bound is found.
+
 - `sl_ninja_screen_state` gains `tev_mode`, appended: GXSetTevOp's mode of the screen's one stage, `SL_NINJA_TEV_DECAL`
   for the texture over the vertex color by the texture's alpha with the vertex alpha kept (a copy of the frame drawn
   back over it), or `SL_NINJA_TEV_PASSCLR`, which reads no texture. 0 is `GX_MODULATE`, as before.

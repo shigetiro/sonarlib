@@ -139,6 +139,7 @@ int sl_test_ninja_c(void) {
     binding_desc.node_count = 1;
     if (!bindings || sl_ninja_bindings_bind(bindings, &binding_desc, &binding) != SL_OK || !binding ||
         sl_ninja_bindings_find(bindings, 0x200, SL_NINJA_COMPILE_MODEL) != binding ||
+        sl_ninja_bindings_find_inner(bindings, 0x200, 0) != NULL ||
         sl_ninja_binding_find_node(binding, 0x200, &first) != 1 || first != 0 ||
         sl_ninja_bindings_model_count(bindings, 0x200) != 1 ||
         sl_ninja_bindings_get_counts(bindings, &binding_counts) || binding_counts.bindings != 1 ||

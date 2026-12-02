@@ -1220,6 +1220,13 @@ typedef struct sl_ninja_binding_desc {
     uint32_t node_count;                /**< entries in nodes */
     uint32_t reserved;                  /**< 0 */
     void* user;                         /**< the port's, given back by the finds and the unbinds' calls */
+    /** The addresses of the tree's NJS_OBJECTs other than its root, where a game's walk may begin as well, as a draw
+        of one node's subtree does (njDrawObject of a node's child): sl_ninja_bindings_find_inner finds the binding by
+        any of them under its walk. NULL with no count; none is 0, and a binding under SL_NINJA_COMPILE_MODEL has none.
+        A desc of the size before this field gives none. */
+    const uint64_t* inner;
+    uint32_t inner_count; /**< entries in inner */
+    uint32_t reserved2;   /**< 0 */
 } sl_ninja_binding_desc;
 
 /** What a table holds, and what it has done. */
@@ -1242,9 +1249,10 @@ SL_API sl_ninja_bindings* sl_ninja_bindings_create(void);
 SL_API void sl_ninja_bindings_destroy(sl_ninja_bindings* bindings);
 
 /** Binds desc's root under its walk to its model, and each of its nodes' model addresses to the node, so that
-    sl_ninja_bindings_find finds it by its root and sl_ninja_bindings_model_count counts its nodes by their models'
-    addresses; its nodes are kept in the order of their models' addresses, then their indices. A model several nodes
-    draw is given once for each of them. When out is not NULL, *out is the binding.
+    sl_ninja_bindings_find finds it by its root, sl_ninja_bindings_find_inner by its inner nodes and
+    sl_ninja_bindings_model_count counts its nodes by their models' addresses; its nodes are kept in the order of their
+    models' addresses, then their indices. A model several nodes draw is given once for each of them. When out is not
+    NULL, *out is the binding.
 
     SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL table or desc, a desc of a size the kit does not know, a walk other than
     0, SL_NINJA_COMPILE_MOTION or SL_NINJA_COMPILE_MODEL, a root of 0, a NULL model, NULL nodes with a count, a node at
@@ -1257,6 +1265,14 @@ SL_API sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ni
 /** The binding of root under walk (0, SL_NINJA_COMPILE_MOTION or SL_NINJA_COMPILE_MODEL); NULL when there is none, or
     for a NULL table. A search of the table by its roots' order. */
 SL_API const sl_ninja_binding* sl_ninja_bindings_find(const sl_ninja_bindings* bindings, uint64_t root, uint32_t walk);
+
+/** The binding whose tree holds node as one of its inner nodes (sl_ninja_binding_desc.inner) under walk (0 or
+    SL_NINJA_COMPILE_MOTION): a game's walk that begins there draws a part of that tree, whose leaves are the binding's
+    nodes by their models' addresses (sl_ninja_binding_find_node), and a draw of it leaves out the nodes the walk did
+    not reach (drawn_nodes). A node several bound trees hold under walk is found in the first bound of them that is
+    still bound. NULL when no bound tree holds node, or for a NULL table. A lookup of one map. */
+SL_API const sl_ninja_binding* sl_ninja_bindings_find_inner(const sl_ninja_bindings* bindings, uint64_t node,
+                                                            uint32_t walk);
 
 /** The nodes of a binding whose model is at model: their count, with *first the index in binding->nodes of the first,
     the rest after it, in the order of their indices. 0, with *first 0, when no node's model is there, or for a NULL

@@ -609,6 +609,8 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   `sl_ninja_bindings_bind` binds a root, the tree's `NJS_OBJECT` or the one model a `SL_NINJA_COMPILE_MODEL`
   compile made, under the walk it was compiled for (static, motion or model alone), to the compiled model, with each
   node's model address and its index in the model; `sl_ninja_bindings_find` finds a binding by root and walk,
+  `sl_ninja_bindings_find_inner` a tree's binding by one of its other nodes, where a game's draw of a part of a
+  model begins its walk (`njDrawObject` of a node's child), when the bind gave the tree's nodes,
   `sl_ninja_binding_find_node` a binding's nodes by a model's address, and `sl_ninja_bindings_model_count` the nodes
   of every binding at one, which is 0 for a model a game draws that nothing bound. `sl_ninja_bindings_unbind`
   unbinds every root in a range of memory, as when the game frees it or loads other bytes into it, and calls the port

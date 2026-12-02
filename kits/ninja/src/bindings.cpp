@@ -3,8 +3,8 @@
 // its bindings by their roots' order in one sorted list, so a find by root and an unbind of a range of memory are a
 // search, and the unbind then takes the run of bindings in the range at once; each binding keeps its nodes by their
 // models' order, so a find by a model's address in a binding is a search too, and a count by model address over every
-// binding is one map's lookup. Each binding is its own allocation, so the pointers the table gives out stay until it
-// is unbound.
+// binding is one map's lookup, as is a find by an inner node. Each binding is its own allocation, so the pointers the
+// table gives out stay until it is unbound.
 #include <sonar/kit/ninja/ninja.h>
 
 #include <sonar/base/hash_map.hpp>
@@ -19,7 +19,18 @@ namespace {
 struct Binding {
     sl_ninja_binding binding{};
     sonar::Vector<sl_ninja_binding_node> nodes;
+    sonar::Vector<uint64_t> inner; // the tree's nodes other than its root, in order, each once
+    uint64_t order = 0;            // the table's bound count when it was bound
 };
+
+// The bindings that hold one inner node under each walk that has them (0, then SL_NINJA_COMPILE_MOTION): the one a
+// find gives, the first bound of those still bound, and how many hold it.
+struct Inner {
+    Binding* by_walk[2] = {nullptr, nullptr};
+    uint32_t holders[2] = {0, 0};
+};
+
+uint32_t inner_slot(uint32_t walk) { return walk == SL_NINJA_COMPILE_MOTION ? 1u : 0u; }
 
 // One entry of the roots' list, in the order of root, then walk.
 struct Root {
@@ -45,6 +56,7 @@ bool valid_walk(uint32_t walk) {
 struct sl_ninja_bindings {
     sonar::Vector<Root> roots;
     sonar::HashMap<uint64_t, uint32_t> models; // the nodes bound at each model address
+    sonar::HashMap<uint64_t, Inner> inner;     // the bindings that hold each inner node
     uint32_t nodes = 0;
     uint64_t bound = 0;
     uint64_t unbound = 0;
@@ -55,7 +67,7 @@ struct sl_ninja_bindings {
         return static_cast<size_t>(at - roots.begin());
     }
 
-    // Takes a binding's nodes out of the models' counts.
+    // Takes a binding's nodes out of the models' counts and its inner nodes out of the inner map.
     void forget(const Binding& binding) {
         for (const sl_ninja_binding_node& node : binding.nodes) {
             uint32_t* count = models.find(node.model);
@@ -64,6 +76,33 @@ struct sl_ninja_bindings {
                 models.erase(node.model);
         }
         nodes -= static_cast<uint32_t>(binding.nodes.size());
+        const uint32_t slot = inner_slot(binding.binding.walk);
+        for (uint64_t node : binding.inner) {
+            Inner* held = inner.find(node);
+            SL_ASSERT(held && held->holders[slot] > 0);
+            if (!held)
+                continue;
+            if (--held->holders[slot] == 0)
+                held->by_walk[slot] = nullptr;
+            else if (held->by_walk[slot] == &binding)
+                held->by_walk[slot] = holder(node, binding.binding.walk, &binding);
+            if (held->holders[0] == 0 && held->holders[1] == 0)
+                inner.erase(node);
+        }
+    }
+
+    // The first bound binding other than gone that holds node under walk: only when a binding that two hold goes.
+    Binding* holder(uint64_t node, uint32_t walk, const Binding* gone) const {
+        Binding* first = nullptr;
+        for (const Root& entry : roots) {
+            Binding* binding = entry.binding;
+            if (!binding || binding == gone || entry.walk != walk ||
+                !std::binary_search(binding->inner.begin(), binding->inner.end(), node))
+                continue;
+            if (!first || binding->order < first->order)
+                first = binding;
+        }
+        return first;
     }
 };
 
@@ -84,10 +123,11 @@ sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_bin
     if (out)
         *out = nullptr;
     sl_ninja_binding_desc scratch;
-    if (!bindings || !desc || !(desc = SL_SIZED_READ(sl_ninja_binding_desc, desc, &scratch)))
+    if (!bindings || !desc || !(desc = SL_SIZED_READ_GROWN(sl_ninja_binding_desc, inner, desc, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     if (!valid_walk(desc->walk) || desc->root == 0 || !desc->model || (!desc->nodes && desc->node_count) ||
-        desc->reserved != 0)
+        desc->reserved != 0 || (!desc->inner && desc->inner_count) ||
+        (desc->inner_count && desc->walk == SL_NINJA_COMPILE_MODEL) || desc->reserved2 != 0)
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t model_nodes = sl_ninja_model_nodes(desc->model, nullptr);
     for (uint32_t i = 0; i < desc->node_count; ++i) {
@@ -95,6 +135,9 @@ sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_bin
         if (node.model == 0 || node.index >= model_nodes || node.reserved != 0)
             return SL_ERROR_INVALID_ARGUMENT;
     }
+    for (uint32_t i = 0; i < desc->inner_count; ++i)
+        if (desc->inner[i] == 0)
+            return SL_ERROR_INVALID_ARGUMENT;
     const size_t at = bindings->lower(desc->root, desc->walk);
     if (at < bindings->roots.size() && bindings->roots[at].root == desc->root && bindings->roots[at].walk == desc->walk)
         return SL_ERROR_BUSY;
@@ -104,12 +147,18 @@ sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_bin
     // Everything that allocates first, so that nothing is bound when it fails.
     Binding* binding = sonar::mem_new<Binding>();
     if (!binding || !binding->nodes.assign(desc->nodes, desc->node_count) ||
+        !binding->inner.assign(desc->inner, desc->inner_count) ||
         !bindings->roots.reserve(bindings->roots.size() + 1) ||
-        !bindings->models.reserve(bindings->models.size() + desc->node_count)) {
+        !bindings->models.reserve(bindings->models.size() + desc->node_count) ||
+        !bindings->inner.reserve(bindings->inner.size() + desc->inner_count)) {
         sonar::mem_delete(binding);
         return SL_ERROR_OUT_OF_MEMORY;
     }
     std::sort(binding->nodes.begin(), binding->nodes.end(), node_before);
+    std::sort(binding->inner.begin(), binding->inner.end());
+    (void)binding->inner.resize(
+        static_cast<size_t>(std::unique(binding->inner.begin(), binding->inner.end()) - binding->inner.begin()));
+    binding->order = bindings->bound;
     binding->binding.root = desc->root;
     binding->binding.model = desc->model;
     binding->binding.nodes = binding->nodes.data();
@@ -126,6 +175,12 @@ sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_bin
     std::rotate(bindings->roots.begin() + at, bindings->roots.end() - 1, bindings->roots.end());
     for (const sl_ninja_binding_node& node : binding->nodes)
         ++*bindings->models.try_emplace(node.model, 0u).value;
+    const uint32_t slot = inner_slot(desc->walk);
+    for (uint64_t node : binding->inner) {
+        Inner* held = bindings->inner.try_emplace(node, Inner{}).value;
+        if (held->holders[slot]++ == 0)
+            held->by_walk[slot] = binding;
+    }
     bindings->nodes += desc->node_count;
     ++bindings->bound;
     if (out)
@@ -140,6 +195,14 @@ const sl_ninja_binding* sl_ninja_bindings_find(const sl_ninja_bindings* bindings
     if (at == bindings->roots.size() || bindings->roots[at].root != root || bindings->roots[at].walk != walk)
         return nullptr;
     return &bindings->roots[at].binding->binding;
+}
+
+const sl_ninja_binding* sl_ninja_bindings_find_inner(const sl_ninja_bindings* bindings, uint64_t node, uint32_t walk) {
+    if (!bindings || (walk != 0 && walk != SL_NINJA_COMPILE_MOTION))
+        return nullptr;
+    const Inner* held = bindings->inner.find(node);
+    const Binding* binding = held ? held->by_walk[inner_slot(walk)] : nullptr;
+    return binding ? &binding->binding : nullptr;
 }
 
 uint32_t sl_ninja_binding_find_node(const sl_ninja_binding* binding, uint64_t model, uint32_t* first) {
@@ -182,6 +245,7 @@ uint32_t sl_ninja_bindings_unbind(sl_ninja_bindings* bindings, uint64_t start, u
             unbound(&binding->binding, context);
         bindings->forget(*binding);
         sonar::mem_delete(binding);
+        bindings->roots[i].binding = nullptr; // so that a later forget's holder search passes it
     }
     const size_t count = end - first;
     std::move(bindings->roots.begin() + end, bindings->roots.end(), bindings->roots.begin() + first);

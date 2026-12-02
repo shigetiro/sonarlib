@@ -404,6 +404,7 @@ sl_ninja_bindings_bind
 sl_ninja_bindings_create
 sl_ninja_bindings_destroy
 sl_ninja_bindings_find
+sl_ninja_bindings_find_inner
 sl_ninja_bindings_get_counts
 sl_ninja_bindings_model_count
 sl_ninja_bindings_unbind

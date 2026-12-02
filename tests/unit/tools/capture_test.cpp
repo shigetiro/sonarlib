@@ -531,6 +531,61 @@ TEST_CASE("trace: a row at each tick's last field, the pad played a tick ahead a
     CHECK_EQ(standin_report("o").c_str(), "sigint 1\n");
 }
 
+TEST_CASE("trace: a tick set back begins a part, whose first pad goes as the tick holds the row before it") {
+    TempDir dir("trace_parts");
+    InDir in(dir);
+    write_host_file("w.txt", trace_watches);
+    // The game sets its tick back to 0 after tick 2 (PSO as the game proper starts): part 1's tick 0 holds A, which
+    // the game reads at the end of part 0's tick 2.
+    write_host_file("pad.tsv", "tick\tpad\tpad_c\n"
+                               "0\t0\t0\n"
+                               "1\t0\t0\n"
+                               "2\t0\t0\n"
+                               "0\t1000000\t0\n"
+                               "1\t0\t0\n");
+    write_host_file("script.txt", "send 805D53A4=0\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=1\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=2\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=0;8058D880=1000000\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=1;8058D880=0\n"
+                                  "read_pipe 300\n"
+                                  "send\n"
+                                  "send 805D53A4=2\n"
+                                  "await_sigint\n"
+                                  "exit 0\n");
+    Result r = capture(trace_args("o"));
+    CHECK_EQ(r.err.c_str(), "");
+    REQUIRE_EQ(r.status, 0);
+    CHECK_EQ(read_host_file("o/trace.tsv").c_str(), "tick\tphase\tpad\tpad_c\thp\n"
+                                                    "0\t0\t0\t0\t0\n"
+                                                    "1\t0\t0\t0\t0\n"
+                                                    "2\t0\t0\t0\t0\n"
+                                                    "0\t0\t1000000\t0\t0\n"
+                                                    "1\t0\t0\t0\t0\n");
+    CHECK_EQ(read_host_file("o/user/standin_pipe.txt").c_str(), "--\n"
+                                                                "--\n"
+                                                                "PRESS A\n--\n"
+                                                                "RELEASE A\n--\n"
+                                                                "--\n");
+    CHECK_EQ(standin_report("o").c_str(), "sigint 1\n");
+
+    // --last names a later part's tick as PART:TICK, and the failures name it so.
+    write_host_file("script.txt", "send 805D53A4=0\nsend 805D53A4=1\nsend 805D53A4=0\nexit 0\n");
+    r = capture({"trace", "--dolphin", SL_TEST_STANDIN, "--boot", "script.txt", "--out", "o2", "--watches", "w.txt",
+                 "--last", "1:1"});
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.err.c_str(), "sl-capture: Dolphin exited before tick 1:1's row, with status 0\n");
+    CHECK_EQ(read_host_file("o2/trace.tsv").c_str(), "tick\tphase\tpad\tpad_c\thp\n0\t0\t0\t0\t0\n1\t0\t0\t0\t0\n");
+}
+
 TEST_CASE("trace: each failure is named, and arguments and inputs it refuses") {
     TempDir dir("trace_failures");
     InDir in(dir);
@@ -564,8 +619,8 @@ TEST_CASE("trace: each failure is named, and arguments and inputs it refuses") {
     CHECK_EQ(r.status, 1);
     CHECK(contains(r.err, "sl-capture: MemoryWatcher sent field 1: '81234567' '1' is not a watched location"));
 
-    // Arguments: no --watches, neither --pad nor --last, a flag of dolphin's, a watch line that is not one, a name
-    // twice, a pad file without its column or out of order.
+    // Arguments: no --watches, neither --pad nor --last, a --last that is not a place, a flag of dolphin's, a watch
+    // line that is not one, a name twice, a pad file without its column or with a tick twice in a row.
     write_host_file("bad.txt", "tick=805D53A4\nhp:12=80001000\n");
     write_host_file("twice.txt", "tick=805D53A4\ntick=80001000\n");
     write_host_file("nopad.tsv", "tick\tx\n0\t0\n");
@@ -574,11 +629,13 @@ TEST_CASE("trace: each failure is named, and arguments and inputs it refuses") {
     const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
         {{"--out", "o4", "--last", "1"}, "trace needs --dolphin, --boot, --out and --watches"},
         {{"--out", "o4", "--watches", "w.txt"}, "trace needs --last or --pad"},
+        {{"--out", "o4", "--watches", "w.txt", "--last", "1:"}, "--last needs a tick in hex, after its part"},
         {{"--out", "o4", "--watches", "w.txt", "--last", "1", "--lag", "2"}, "unknown argument '--lag'"},
         {{"--out", "o4", "--watches", "bad.txt", "--last", "1"}, "bad.txt: line 2 is not"},
         {{"--out", "o4", "--watches", "twice.txt", "--last", "1"}, "twice.txt: tick is named twice"},
         {{"--out", "o4", "--watches", "w.txt", "--pad", "nopad.tsv"}, "--pad nopad.tsv has no column pad"},
-        {{"--out", "o4", "--watches", "w.txt", "--pad", "order.tsv"}, "tick 1 is not after the row before"}};
+        {{"--out", "o4", "--watches", "w.txt", "--pad", "order.tsv"},
+         "order.tsv: line 3 has the tick of the row before"}};
     for (const auto& [more, message] : refused) {
         r = capture(plus(base, more));
         CHECK_EQ(r.status, 2);
@@ -588,7 +645,8 @@ TEST_CASE("trace: each failure is named, and arguments and inputs it refuses") {
     CHECK(!host_exists("o4"));
 }
 
-TEST_CASE("compare-trace: each column's first difference on the ticks both have, hex as numbers, - as any") {
+TEST_CASE("compare-trace: each column's first difference on the ticks both have in each part, hex as numbers, - "
+          "as any") {
     TempDir dir("compare_trace");
     InDir in(dir);
     write_host_file("ref.tsv", "tick\tphase\tpad\thp\tx\n"
@@ -611,6 +669,15 @@ TEST_CASE("compare-trace: each column's first difference on the ticks both have,
     r = capture({"compare-trace", "--reference", "ref.tsv", "--port", "ref.tsv"});
     CHECK_EQ(r.status, 0);
     CHECK_EQ(r.out.c_str(), "sl-capture: ticks 0 to 3, 4 of them, columns 4, differing 0\n");
+
+    // A tick set back begins a part: rows match by part and tick, a later part's written PART:TICK.
+    write_host_file("parts.tsv", "tick\thp\n0\t5\n1\t5\n0\t6\n1\t7\n");
+    write_host_file("parts_port.tsv", "tick\thp\n1\t5\n0\t6\n1\t8\n2\t8\n");
+    r = capture({"compare-trace", "--reference", "parts.tsv", "--port", "parts_port.tsv"});
+    CHECK_EQ(r.err.c_str(), "");
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.out.c_str(), "sl-capture: ticks 1 to 1:1, 3 of them, columns 1, differing 1\n"
+                            "sl-capture: hp differs from tick 1:1: reference 7 port 8\n");
 
     // Ticks by other names, none in common, a row short of the header, and a missing argument.
     write_host_file("frame.tsv", "frame\tphase\n1\t1\n");

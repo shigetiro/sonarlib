@@ -44,7 +44,7 @@ constexpr std::string_view usage =
     "                          --frame LOCATION --lag N --watch NAME[:BITS]=LOCATION[-LOCATION]...\n"
     "                          [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                          [--check-counter NAME] [--timeout SECONDS]\n"
-    "       sl-capture trace --dolphin EXE --boot FILE --out DIR --watches FILE [--pad FILE] [--last TICK]\n"
+    "       sl-capture trace --dolphin EXE --boot FILE --out DIR --watches FILE [--pad FILE] [--last [PART:]TICK]\n"
     "                        [--set System.Section.Key=VALUE...] [--game-ini ID Section.Key=VALUE...]\n"
     "                        [--timeout SECONDS]\n"
     "       sl-capture compare (--reference DIR | --port-reference DIR) --port DIR --scenes FILE [--threshold N]\n"
@@ -77,15 +77,17 @@ constexpr std::string_view usage =
     "trace runs Dolphin headless on FILE, frame dumps off, and writes trace.tsv into the output directory: a header\n"
     "of the watches' names, from the --watches file's lines NAME[:BITS]=LOCATION (# starts a comment), then a row\n"
     "for each value the first watch, the game's tick, held: every watch's value in hex at the last field it held.\n"
+    "A game may set its tick back (PSO does, to 0, as the game proper starts): a row whose tick is below the row\n"
+    "before's begins the trace's next part, and a tick of part 1 on is written PART:TICK, the part in decimal.\n"
     "--pad FILE plays a trace's pad and pad_c columns, the words 0 and 1 of the game's PADStatus of port 0, into\n"
     "Dolphin's first GameCube port through its Pipes controller: row T's pad as soon as the tick holds T-1, so the\n"
-    "game's read at the end of tick T-1 takes it, as a console's does; a row of Dolphin's whose pad differs from\n"
-    "the file's fails the run. It stops once the row of tick --last (hex; with --pad, by default its file's last)\n"
-    "is written.\n"
+    "game's read at the end of tick T-1 takes it, as a console's does, and a part's first row's as soon as the tick\n"
+    "holds the row before it; a row of Dolphin's whose pad differs from the file's fails the run. It stops once the\n"
+    "row of --last (its tick in hex; with --pad, by default its file's last) is written.\n"
     "\n"
-    "compare-trace compares two traces row by row on the tick both have and on the columns both name, hex values as\n"
-    "numbers and \"-\" matching any; for each column that differs it prints the first tick it differs at, with both\n"
-    "values.\n"
+    "compare-trace compares two traces row by row on the part and tick both have and on the columns both name, hex\n"
+    "values as numbers and \"-\" matching any; for each column that differs it prints the first tick it differs at,\n"
+    "with both values.\n"
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
@@ -224,6 +226,46 @@ std::string decimal(uint64_t value) {
     std::snprintf(text, sizeof text, "%llu", static_cast<unsigned long long>(value));
     return text;
 }
+
+// A row's place in a trace: its part above, the game's tick below. A game may set its tick back, as PSO does to 0 as
+// the game proper starts, so a tick names a row only within a part: a row whose tick is below the row before's begins
+// the next part.
+using Place = uint64_t;
+
+Place place_of(uint32_t part, uint32_t tick) { return uint64_t{part} << 32 | tick; }
+
+// TICK in hex for part 0, PART:TICK from part 1 on.
+std::string place_text(Place place) {
+    const uint32_t part = static_cast<uint32_t>(place >> 32), tick = static_cast<uint32_t>(place);
+    return part == 0 ? hex(tick) : decimal(part) + ":" + hex(tick);
+}
+
+bool parse_place(std::string_view text, Place& out) {
+    uint32_t part = 0, tick = 0;
+    const size_t colon = text.find(':');
+    if (colon != std::string_view::npos && !parse_decimal(text.substr(0, colon), part))
+        return false;
+    if (!parse_hex(colon == std::string_view::npos ? text : text.substr(colon + 1), tick))
+        return false;
+    out = place_of(part, tick);
+    return true;
+}
+
+// The places of a trace's ticks in their order.
+class Parts {
+  public:
+    Place next(uint32_t tick) {
+        if (any_ && tick < tick_)
+            ++part_;
+        any_ = true;
+        tick_ = tick;
+        return place_of(part_, tick);
+    }
+
+  private:
+    uint32_t part_ = 0, tick_ = 0;
+    bool any_ = false;
+};
 
 // A key's name: letters, digits and '_'.
 bool valid_key(std::string_view name) {
@@ -531,7 +573,8 @@ struct GameSetting {
 struct DolphinOptions {
     bool trace = false;
     std::string dolphin, boot, scenes, out, cache, frame, check_counter, watches_file, pad;
-    uint32_t lag = 0, timeout = 300, last = 0;
+    uint32_t lag = 0, timeout = 300;
+    Place last = 0;
     bool has_lag = false, has_last = false;
     std::vector<std::string> watches, sets;
     std::vector<GameSetting> game;
@@ -569,8 +612,8 @@ bool parse_dolphin_options(int argc, const char* const* argv, DolphinOptions& o,
                 return bad(std::string(arg) + " needs a value");
             *single = argv[++i];
         } else if (arg == "--last" && o.trace) {
-            if (!has_value || !parse_hex(argv[i + 1], o.last))
-                return bad("--last needs a tick in hex");
+            if (!has_value || !parse_place(argv[i + 1], o.last))
+                return bad("--last needs a tick in hex, after its part and a colon from part 1 on");
             ++i;
             o.has_last = true;
         } else if ((arg == "--lag" && !o.trace) || arg == "--timeout") {
@@ -1223,15 +1266,17 @@ int dolphin_command(int argc, const char* const* argv, std::string& out, std::st
 
 // ---- sl-capture trace ----
 
-// A trace: its columns' names, the first the tick's, and its rows, each a tick's values as text.
+// A trace: its columns' names, the first the tick's, and its rows, each a tick's values as text, with their places.
 struct Table {
     std::vector<std::string> names;
     std::vector<std::vector<std::string>> rows;
+    std::vector<Place> places;
 };
 
 bool parse_table(std::string_view text, Table& out, std::string& error) {
     size_t start = 0;
-    uint32_t number = 0;
+    uint32_t number = 0, before = 0;
+    Parts parts_of;
     while (start < text.size()) {
         size_t end = text.find('\n', start);
         if (end == std::string_view::npos)
@@ -1252,6 +1297,12 @@ bool parse_table(std::string_view text, Table& out, std::string& error) {
                 "line " + decimal(number) + " is not a row of " + decimal(out.names.size()) + " values, a tick first";
             return false;
         }
+        if (!out.rows.empty() && tick == before) {
+            error = "line " + decimal(number) + " has the tick of the row before";
+            return false;
+        }
+        before = tick;
+        out.places.push_back(parts_of.next(tick));
         out.rows.push_back(std::move(row));
     }
     if (out.names.empty()) {
@@ -1274,9 +1325,10 @@ bool load_table(const std::string& path, Table& out, std::string& err) {
     return true;
 }
 
-// A row of --pad's file: the tick and the words 0 and 1 of PADStatus the game reads at the end of the tick before.
+// A row of --pad's file: its place and the words 0 and 1 of PADStatus the game reads at the end of the row before.
 struct PadRow {
-    uint32_t tick = 0, pad = 0, pad_c = 0;
+    Place place = 0;
+    uint32_t pad = 0, pad_c = 0;
 };
 
 // PADStatus's buttons as Dolphin's pipe names them.
@@ -1343,7 +1395,7 @@ std::string pad_ini() {
 class Trace {
   public:
     Trace(std::vector<std::string> locations, std::vector<Watch> watches, std::vector<PadRow> pads, size_t pad_watch,
-          size_t pad_c_watch, std::string fifo, uint32_t last)
+          size_t pad_c_watch, std::string fifo, Place last)
         : locations_(std::move(locations)), watches_(std::move(watches)), pads_(std::move(pads)), pad_watch_(pad_watch),
           pad_c_watch_(pad_c_watch), fifo_(std::move(fifo)), last_(last), values_(locations_.size(), 0) {
         for (size_t w = 0; w < watches_.size(); ++w)
@@ -1366,31 +1418,38 @@ class Trace {
         const bool first = field_ == 1, new_tick = first || now[0] != held_[0];
         if (!first && new_tick) {
             // held_ is the last field of its tick: its row.
-            const uint32_t tick = held_[0];
+            const Place at = held_place_;
             for (size_t w = 0; w < held_.size(); ++w)
                 text_ += (w == 0 ? "" : "\t") + hex(held_[w]);
             text_ += "\n";
-            const auto pad = std::find_if(pads_.begin(), pads_.end(), [&](const PadRow& r) { return r.tick == tick; });
+            const auto pad = std::find_if(pads_.begin(), pads_.end(), [&](const PadRow& r) { return r.place == at; });
             if (pad != pads_.end() && pad_watch_ < watches_.size()) {
                 const uint32_t c = pad_c_watch_ < watches_.size() ? held_[pad_c_watch_] : pad->pad_c;
                 if ((held_[pad_watch_] & pad_mask) != (pad->pad & pad_mask) || c != pad->pad_c) {
-                    error = "tick " + hex(tick) + ": the game read pad " + hex(held_[pad_watch_]) + " " + hex(c) +
+                    error = "tick " + place_text(at) + ": the game read pad " + hex(held_[pad_watch_]) + " " + hex(c) +
                             ", not --pad's " + hex(pad->pad) + " " + hex(pad->pad_c) + ": the press came late";
                     pad_failed_ = true;
                     return Next::fail;
                 }
             }
-            if (tick == last_) {
+            if (at >= last_) {
                 done_ = true;
                 held_ = std::move(now);
                 return Next::stop;
             }
         }
         held_ = std::move(now);
-        // The pads of the ticks up to the next, which the game reads at the end of this one.
+        // The pads of the ticks up to the next, which the game reads at the end of this one: in this part, up to this
+        // tick + 1; a later part's first row once this tick is the row before it.
         if (new_tick) {
+            held_place_ = parts_.next(held_[0]);
+            const auto due = [&](size_t i) {
+                const Place p = pads_[i].place;
+                return p <= held_place_ + 1 ||
+                       (i > 0 && pads_[i - 1].place <= held_place_ && p >> 32 > held_place_ >> 32);
+            };
             PadRow to = sent_;
-            while (next_pad_ < pads_.size() && pads_[next_pad_].tick <= held_[0] + 1)
+            while (next_pad_ < pads_.size() && due(next_pad_))
                 to = pads_[next_pad_++];
             const std::string commands = pad_commands(sent_, to);
             if (!commands.empty() && !write_pipe(commands, error))
@@ -1424,7 +1483,8 @@ class Trace {
     std::vector<PadRow> pads_;
     size_t pad_watch_, pad_c_watch_, next_pad_ = 0;
     std::string fifo_;
-    uint32_t last_;
+    Place last_, held_place_ = 0;
+    Parts parts_;
     std::vector<uint32_t> values_, held_;
     PadRow sent_;
     std::string text_;
@@ -1509,15 +1569,12 @@ int trace_command(int argc, const char* const* argv, std::string& out, std::stri
             err += "sl-capture: --pad needs a watch named pad, the game's pad's word 0\n";
             return 2;
         }
-        for (const std::vector<std::string>& row : table.rows) {
+        for (size_t r = 0; r < table.rows.size(); ++r) {
+            const std::vector<std::string>& row = table.rows[r];
             PadRow p;
-            if (!parse_hex(row[0], p.tick) || !parse_hex(row[pad], p.pad) ||
-                (pad_c < table.names.size() && !parse_hex(row[pad_c], p.pad_c))) {
-                err += "sl-capture: --pad " + o.pad + ": tick " + row[0] + " has no pad\n";
-                return 2;
-            }
-            if (!pads.empty() && p.tick <= pads.back().tick) {
-                err += "sl-capture: --pad " + o.pad + ": tick " + row[0] + " is not after the row before\n";
+            p.place = table.places[r];
+            if (!parse_hex(row[pad], p.pad) || (pad_c < table.names.size() && !parse_hex(row[pad_c], p.pad_c))) {
+                err += "sl-capture: --pad " + o.pad + ": tick " + place_text(p.place) + " has no pad\n";
                 return 2;
             }
             pads.push_back(p);
@@ -1527,7 +1584,7 @@ int trace_command(int argc, const char* const* argv, std::string& out, std::stri
             return 2;
         }
         if (!o.has_last)
-            o.last = pads.back().tick;
+            o.last = pads.back().place;
     }
 
     const std::string user = make_user(o.out, locations.lines(), o.game, err);
@@ -1574,7 +1631,8 @@ int trace_command(int argc, const char* const* argv, std::string& out, std::stri
     if (run.timed_out)
         failures.push_back("Dolphin ran past --timeout's " + decimal(o.timeout) + " s and was killed");
     else if (!run.bad_datagram && !trace.done())
-        failures.push_back("Dolphin exited before tick " + hex(o.last) + "'s row, with " + exit_text(run.status));
+        failures.push_back("Dolphin exited before tick " + place_text(o.last) + "'s row, with " +
+                           exit_text(run.status));
     if (!write_text(o.out + "/trace.tsv", trace.text()))
         failures.push_back("cannot write " + o.out + "/trace.tsv");
     for (const std::string& failure : failures)
@@ -1613,30 +1671,27 @@ int compare_trace_command(int argc, const char* const* argv, std::string& out, s
         for (size_t p = 1; p < port.names.size(); ++p)
             if (reference.names[r] == port.names[p])
                 columns.emplace_back(r, p);
-    std::map<uint32_t, size_t> port_rows;
-    for (size_t p = 0; p < port.rows.size(); ++p) {
-        uint32_t tick = 0;
-        parse_hex(port.rows[p][0], tick);
-        port_rows.emplace(tick, p);
-    }
-    // Each column's first difference: the tick and both values.
+    std::map<Place, size_t> port_rows;
+    for (size_t p = 0; p < port.rows.size(); ++p)
+        port_rows.emplace(port.places[p], p);
+    // Each column's first difference: the place and both values.
     struct Difference {
-        uint32_t tick = 0;
+        Place place = 0;
         size_t column = 0;
         std::string reference, port;
     };
     std::vector<Difference> differences;
     std::vector<bool> differs(columns.size(), false);
     uint64_t compared = 0;
-    uint32_t first = 0, last = 0;
-    for (const std::vector<std::string>& row : reference.rows) {
-        uint32_t tick = 0;
-        parse_hex(row[0], tick);
-        const auto found = port_rows.find(tick);
+    Place first = 0, last = 0;
+    for (size_t r = 0; r < reference.rows.size(); ++r) {
+        const std::vector<std::string>& row = reference.rows[r];
+        const Place at = reference.places[r];
+        const auto found = port_rows.find(at);
         if (found == port_rows.end())
             continue;
-        first = compared == 0 ? tick : first;
-        last = tick;
+        first = compared == 0 ? at : first;
+        last = at;
         ++compared;
         const std::vector<std::string>& other = port.rows[found->second];
         for (size_t c = 0; c < columns.size(); ++c) {
@@ -1646,7 +1701,7 @@ int compare_trace_command(int argc, const char* const* argv, std::string& out, s
                               (parse_hex(a, value_a) && parse_hex(b, value_b) && value_a == value_b);
             if (!differs[c] && !same) {
                 differs[c] = true;
-                differences.push_back({tick, c, a, b});
+                differences.push_back({at, c, a, b});
             }
         }
     }
@@ -1654,10 +1709,10 @@ int compare_trace_command(int argc, const char* const* argv, std::string& out, s
         err += "sl-capture: the traces have no tick in common\n";
         return 1;
     }
-    out += "sl-capture: ticks " + hex(first) + " to " + hex(last) + ", " + decimal(compared) + " of them, columns " +
-           decimal(columns.size()) + ", differing " + decimal(differences.size()) + "\n";
+    out += "sl-capture: ticks " + place_text(first) + " to " + place_text(last) + ", " + decimal(compared) +
+           " of them, columns " + decimal(columns.size()) + ", differing " + decimal(differences.size()) + "\n";
     for (const Difference& d : differences)
-        out += "sl-capture: " + reference.names[columns[d.column].first] + " differs from tick " + hex(d.tick) +
+        out += "sl-capture: " + reference.names[columns[d.column].first] + " differs from tick " + place_text(d.place) +
                ": reference " + d.reference + " port " + d.port + "\n";
     return differences.empty() ? 0 : 1;
 }

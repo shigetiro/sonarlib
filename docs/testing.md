@@ -344,7 +344,9 @@ console that shows a load screen still agree on the tick each press is read at.
 The port writes its side as a table: a header of names, the tick's first, then one row per game tick of hexadecimal
 values, or `-` for one it does not have. It writes the row at the last tick boundary of each game tick
 (`sl_state_listen`), when the game has read the next tick's pad, and its columns `pad` and `pad_c` are the words 0 and 1
-of the game's `PADStatus` for port 0 as the game read them.
+of the game's `PADStatus` for port 0 as the game read them. A game may set its tick back, as PSO does to 0 as the game
+proper starts: a row whose tick is below the row before's begins the table's next part, rows are matched by part and
+tick, and a tick of part 1 on is written `PART:TICK`, the part in decimal, as `--last` takes it too.
 
 ```sh
 sl-capture trace --dolphin /usr/bin/dolphin-emu --boot game.iso --out dolphin_trace \

@@ -3682,7 +3682,8 @@ void MeshVertex::run() {
         out(13, eye_position);
         out(14, eye_normal_unnormalized);
         // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
-        // index, which its row of the records holds in word 2 (gpu_sink.cpp, write_view).
+        // slot in their buffer at its draw's owner tag, which its row of the records holds in word 2 (gpu_sink.cpp,
+        // write_view).
         const std::array<Value, 3> rows{g_.extract(table, 1), head[1],
                                         g_.load(0, g_.add(g_.mul(head[3], g_.cu(4)), g_.cu(2)))};
         const uint32_t row_count = adds_lights(variant_) ? 3 : 2;

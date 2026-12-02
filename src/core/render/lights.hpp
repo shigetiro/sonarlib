@@ -58,7 +58,8 @@ float shown_luminance(uint32_t color);
 // ChannelLighting): 0 a light that moves, 1 a fixed one, 2 the console's. Its view is its light's, as an index in the
 // present's views (FrameLight::view): the views of its lens take it at its place in that view's eye space, and any
 // other at its place in the world by their own camera (LightsWriter::write). Its coverage is its light's
-// (FrameLight::coverage), which merge_lights takes into its color.
+// (FrameLight::coverage), which merge_lights takes into its color, and its owner its light's (FrameLight::owner): the
+// tag of the owner whose draws it lights alone, 0 for all.
 struct PlacedLight {
     float position[3];
     float reach;
@@ -66,6 +67,7 @@ struct PlacedLight {
     float kind = 0.0f;
     uint32_t view = 0;
     float coverage = 1.0f;
+    uint32_t owner = 0;
 };
 
 // A transform of the current frame, as an index in its xforms, as a present places it: blended from previous as the
@@ -82,9 +84,9 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
 
 // Merges placed lights in place, as pso-rewritten's clusters, so that one glow drawn in several layers, a fixture's
 // halos or an effect's sparks give one light and not one for each: in their order, each joins the first light kept
-// before it of its view and kind whose place, the mean of its lights' places weighted by their power (their brightest
-// part times their coverage), is within half the smaller of their reaches, the smaller of the kept light's lights'
-// reaches, or is kept. A kept light's color is its lights' colors times their coverages, summed, over their
+// before it of its view, kind and owner whose place, the mean of its lights' places weighted by their power (their
+// brightest part times their coverage), is within half the smaller of their reaches, the smaller of the kept light's
+// lights' reaches, or is kept. A kept light's color is its lights' colors times their coverages, summed, over their
 // coverages' sum or 1 where that is less, so that sparks light as much together as their area does; its reach the
 // largest of theirs, and its coverage 1. At most max_given_lights are merged; any past them are dropped.
 void merge_lights(Vector<PlacedLight>& lights);
@@ -105,32 +107,36 @@ bool lights_view(const sl_view_desc& view);
 bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 
 // The lights buffer, in 32-bit words, which the fragment programs read at storage slot 1:
-// - a word for each view: its header's row, a row being 4 words;
+// - a word for each view and owner tag, at tag * views + view: its header's row, a row being 4 words. Tag 0's header
+//   bins the lights of all draws, and tag t's those and the lights of tag t's owner (FrameLight::owner), whose draws
+//   read it (sl_frame::draw_light_owners);
 // - each header, light_header_rows rows:
 //   - 0 to 2, floats: M0, M1 and M3. For a point e = (x, y, z, 1) in eye space, w = max(M3·e, 1e-6); its cell's
 //     column is clamp(M0·e / w, 0, X - 1) and its row clamp(M1·e / w, 0, Y - 1), each truncated;
 //   - 3, floats: the slices' scale and bias: its slice is clamp(log2(w) * scale + bias, 0, Z - 1), truncated;
 //   - 4: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
-// - each light, 2 rows of floats: its eye-space position and reach, then its color from 0 to 255 and 0;
+// - each light, 2 rows of floats: its eye-space position and reach, then its color and its kind (PlacedLight::kind),
+//   once for each view, its tags' headers naming tag 0's;
 // - each cell, by (slice * Y + row) * X + column, a word: its first index in the low light_cell_first_bits bits
 //   and their count above them;
 // - the indices, a byte each, four to a word, the first in its lowest bits.
-// A view that bins no lights has the empty header: one cell with none.
+// A view that bins no lights has the empty header, at every tag: one cell with none.
 constexpr uint32_t light_header_rows = 5;
 constexpr uint32_t light_cell_first_bits = 23;
 
-// The words of a buffer whose views all have the empty header, and writes them to out, which holds that many.
-size_t empty_lights_words(uint32_t view_count);
-void write_empty_lights(uint32_t* out, uint32_t view_count);
+// The words of a buffer whose views all have the empty header, at each of light_owners tags and tag 0, and writes them
+// to out, which holds that many.
+size_t empty_lights_words(uint32_t view_count, uint32_t light_owners = 0);
+void write_empty_lights(uint32_t* out, uint32_t view_count, uint32_t light_owners = 0);
 
 class LightsWriter {
   public:
-    // Writes the buffer's words for a present's views and lights. Each view that bins lights takes each light at its
-    // place in the eye space of the light's own view where that view is of its lens (same_lens), else at its place in
-    // the world by its own camera. one_cell: each view's grid is one cell (the GPU sink's test hook). False, with no
-    // words, when out of memory.
+    // Writes the buffer's words for a present's views and lights, with light_owners owner tags. Each view that bins
+    // lights takes each light at its place in the eye space of the light's own view where that view is of its lens
+    // (same_lens), else at its place in the world by its own camera. one_cell: each view's grid is one cell (the GPU
+    // sink's test hook). False, with no words, when out of memory.
     bool write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views, uint32_t view_count,
-               bool one_cell);
+               bool one_cell, uint32_t light_owners = 0);
     const Vector<uint32_t>& words() const { return words_; }
 
   private:

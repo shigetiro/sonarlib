@@ -1386,6 +1386,10 @@ struct LampOptions {
     uint8_t level = prelit_level; // a prelit quad's material
     uint8_t konst = 0;            // not 0: the stage's color konst color 0 of this level times the channel's, not it
     bool gx_light = false;        // a lit quad's channel also lit by a game's white light one before the quad's center
+    // Not 0: the quad drawn in an owner, and each lamp given as a kit's light (sl_frame_scene_light) of its glow
+    // reaching 4, after the quad, not drawn: 1 a light of all draws, 2 of the quad's owner alone (SL_SCENE_LIGHT_
+    // OWNER_ONLY, in that owner begun again), 3 of another owner's alone.
+    uint32_t scene_lights = 0;
 };
 
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
@@ -1561,8 +1565,27 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
                 d.lights = &gx_light;
                 d.light_count = 1;
             }
+            constexpr uint64_t quad_owner = 0x51u, other_owner = 0x52u;
+            if (options.scene_lights != 0)
+                sl_owner_begin(frame, quad_owner);
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
-            for (uint32_t n = 0; n < lamps.size(); ++n) {
+            if (options.scene_lights != 0)
+                sl_owner_end(frame);
+            for (uint32_t n = 0; n < lamps.size() && options.scene_lights != 0; ++n) {
+                sl_scene_light_desc light{};
+                light.struct_size = sizeof light;
+                light.position = {lamps[n].at[0], lamps[n].at[1], lamps[n].at[2]};
+                light.radius = 4.0f;
+                light.color = {lamp_glows[lamps[n].color][0] / 255.0f, lamp_glows[lamps[n].color][1] / 255.0f,
+                               lamp_glows[lamps[n].color][2] / 255.0f};
+                light.flags = options.scene_lights > 1 ? SL_SCENE_LIGHT_OWNER_ONLY : 0u;
+                if (options.scene_lights > 1)
+                    sl_owner_begin(frame, options.scene_lights == 2 ? quad_owner : other_owner);
+                REQUIRE_EQ(sl_frame_scene_light(frame, view, &light), SL_OK);
+                if (options.scene_lights > 1)
+                    sl_owner_end(frame);
+            }
+            for (uint32_t n = 0; n < lamps.size() && options.scene_lights == 0; ++n) {
                 const Lamp& lamp = lamps[n];
                 const sl_mat34 at = translation(lamp.at[0], lamp.at[1], lamp.at[2]);
                 const sl_xform xf = sl_xform_set(frame, 0x900u + n, &at, 0);
@@ -1901,6 +1924,35 @@ TEST_CASE("material lowering: a bright prelit surface lit past its channel's cla
                           baked ? "baked" : "an effect's");
             check_prelit(drawn, frames[0], baked, floats, options, label, !baked);
         }
+}
+
+TEST_CASE("material lowering: an actor's light lights its owner's draws alone") {
+    // A kit's light over the facing quad, in the quad's owner alone, lights it as a light of all draws does, pixel for
+    // pixel, in the sink's grid and in one cell; in another owner's alone, not at all, as with no lights.
+    const std::vector<std::vector<Lamp>> frames = {{{{0.0f, 0.0f, -3.0f}, 0}}, {}};
+    for (const bool one_cell : {false, true}) {
+        LampOptions options{};
+        options.scene_lights = 1;
+        const LampFrames all =
+            draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, true, one_cell, frames, options);
+        options.scene_lights = 2;
+        const LampFrames own =
+            draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, true, one_cell, frames, options);
+        options.scene_lights = 3;
+        const LampFrames other =
+            draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED, true, one_cell, frames, options);
+        REQUIRE_EQ(all.pixels.size(), size_t{2});
+        REQUIRE_EQ(own.pixels.size(), size_t{2});
+        REQUIRE_EQ(other.pixels.size(), size_t{2});
+        CHECK_EQ(all.stats.lights_added, uint64_t{2});
+        CHECK_EQ(own.stats.lights_added, uint64_t{2});
+        CHECK_EQ(other.stats.lights_added, uint64_t{2});
+        CHECK(all.pixels[0] != all.pixels[1]);
+        CHECK(own.pixels[0] == all.pixels[0]);
+        CHECK(other.pixels[0] == all.pixels[1]);
+        CHECK(own.pixels[1] == all.pixels[1]);
+        CHECK(other.pixels[1] == all.pixels[1]);
+    }
 }
 
 TEST_CASE("material lowering: clustering the added lights changes no pixel") {

@@ -2059,10 +2059,11 @@ TEST_CASE("a kit's lights of the scene are checked and kept to 256 a frame") {
     CHECK(refused([](sl_scene_light_desc& l) { l.radius = INFINITY; }));
     CHECK(refused([](sl_scene_light_desc& l) { l.color.z = -0.1f; }));
     CHECK(refused([](sl_scene_light_desc& l) { l.color.x = INFINITY; }));
-    CHECK(refused([](sl_scene_light_desc& l) { l.flags = 0x2u; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.flags = 0x4u; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.flags |= SL_SCENE_LIGHT_OWNER_ONLY; })); // outside every owner
     CHECK_EQ(sl_frame_scene_light(f, sl_view{view.id + 1}, &d), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(sl_frame_scene_light(nullptr, view, &d), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(stats().problems, 10u);
+    CHECK_EQ(stats().problems, 11u);
     // Up to 256 a frame; past them an overflow.
     for (uint32_t i = 2; i < 256; ++i)
         CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
@@ -2078,6 +2079,37 @@ TEST_CASE("a kit's lights of the scene are checked and kept to 256 a frame") {
     CHECK_EQ(sl_frame_scene_light(f, again, &d), SL_OK);
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().overflows, 1u);
+}
+
+TEST_CASE("a kit's light of an owner's draws alone takes an owner kept open around it") {
+    // Inside a plain or a keyed owner it is taken; nested past max_owner_depth, where the owner is not kept, it is
+    // refused as a problem, as it is outside every owner.
+    sl_render_desc desc = Library::hashing();
+    desc.max_owner_depth = 1;
+    Library lib(desc);
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_scene_light_desc d{};
+    d.radius = 50.0f;
+    d.color = {1.0f, 0.5f, 0.0f};
+    d.flags = SL_SCENE_LIGHT_OWNER_ONLY;
+    sl_owner_begin(f, 7);
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    sl_owner_begin(f, 8); // past max_owner_depth
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_ERROR_INVALID_ARGUMENT);
+    sl_owner_end(f);
+    sl_owner_end(f);
+    sl_owner_begin_keyed(f, 9);
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    sl_owner_end(f);
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, 2u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    // The nesting past max_owner_depth is a problem of its own at submit.
+    CHECK_EQ(stats().problems, 3u);
 }
 
 TEST_CASE("a kit's light of the scene of radius 0 takes the library's reach by the world's units") {

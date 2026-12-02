@@ -588,6 +588,13 @@ SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
     of the prelit surfaces around it: on those it adds by how lit they are (half where they are lit, none where they
     are baked black). Without it the light moves (an effect's, a spell's, an item's glow) and adds in full. */
 #define SL_SCENE_LIGHT_FIXED 0x1u
+/** sl_scene_light_desc.flags: the light of an actor, which lights that actor alone: the draws of the innermost owner
+    open around the sl_frame_scene_light call (sl_owner_begin or sl_owner_begin_keyed), those recorded inside that
+    owner anywhere in the frame, before the call or after it, in any of its begins and in the owners nested in it but
+    those with such lights of their own, and no other: a charge or an aura lights the one who has it and not the floor
+    around. The first 15 owners the frame's such lights name take theirs; the lights of any other owner are
+    dropped. */
+#define SL_SCENE_LIGHT_OWNER_ONLY 0x2u
 
 /** A light of the scene that the game's own data says gives light, a light record of a kit's: a lamp the map places,
     a spell's or a blast's light, an item's glow. While the added lights are on (sonar.video.added_lights,
@@ -608,10 +615,11 @@ typedef struct sl_scene_light_desc {
 /** Adds a light of the scene to a view of the frame. SL_ERROR_NOT_INITIALIZED when the module is stopped;
     SL_ERROR_INVALID_ARGUMENT for a NULL desc, a frame that is not the one being recorded, NULL included, a view not of
     this frame, a transform not of this frame, a position, radius or color that is not finite, a radius below 0, or 0
-    with no world_meter, a color part below 0 or an unknown flag, each refusal but a NULL desc counted as a problem;
-    SL_ERROR_BUSY, counted as an overflow, past the frame's 256. The renderer keeps the 256 brightest at the camera
-    of the lights the scene's glows give and these together, and merges lights that lie within half the smaller of
-    their radii. Game thread. */
+    with no world_meter, a color part below 0, an unknown flag, or SL_SCENE_LIGHT_OWNER_ONLY outside every owner or in
+    one nested past max_owner_depth, each refusal but a NULL desc counted as a problem; SL_ERROR_BUSY, counted as an
+    overflow, past the frame's 256. The renderer keeps the 256 brightest at the camera of the lights the scene's glows
+    give and these together, and merges lights that lie within half the smaller of their radii and light the same
+    draws. Game thread. */
 SL_API sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_light_desc* desc);
 
 /** Adds a draw in a view of this frame. SL_ERROR_NOT_INITIALIZED when the module is stopped. SL_ERROR_INVALID_ARGUMENT

@@ -3635,6 +3635,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // header.
     struct AddedLights {
         Vector<PlacedLight> placed;
+        uint32_t owners = 0; // the owner tags of the frame placed (sl_frame::light_owner_count)
         LightsWriter writer;
         gpu::Buffer* data = nullptr;
         gpu::TransferBuffer* transfer = nullptr;
@@ -8943,6 +8944,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     blended_previous_serial_ = frame.previous_serial;
     blended_alpha_ = frame.alpha;
     // Its added lights, where it draws their givers, those near each other as one.
+    added_.owners = (lighting_ & SL_LIGHTING_ADDED) ? current.light_owner_count : 0;
     if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, previous, pairing, added_.placed))
         added_.placed.clear();
     if (lighting_ & SL_LIGHTING_ADDED)
@@ -9097,6 +9099,7 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     layer_current_ = &current;
     layer_previous_ = nullptr;
     blend_.alpha = blend_.shown_alpha = 1.0f;
+    added_.owners = (lighting_ & SL_LIGHTING_ADDED) ? current.light_owner_count : 0;
     if ((lighting_ & SL_LIGHTING_ADDED) && !place_lights(frame, current, nullptr, nullptr, added_.placed))
         added_.placed.clear();
     if (lighting_ & SL_LIGHTING_ADDED)
@@ -9906,8 +9909,10 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         r.job_rows += rows;
         return true;
     };
-    // The view's row, its viewport's half size in pixels, which motion vectors read; written with its first record.
-    uint32_t view_row = UINT32_MAX;
+    // The view's rows, its viewport's half size in pixels, which motion vectors read, by owner tag
+    // (sl_frame::draw_light_owners): each written with its first record.
+    uint32_t view_row_of[max_light_owners + 1];
+    std::fill(std::begin(view_row_of), std::end(view_row_of), UINT32_MAX);
     // The blocks last written in this view, which a draw with the same reads again. The fragment block's is its
     // entry, kind and constant alpha bit (fragment_key()). A generate or light block is the same by what it is made
     // of, the transforms by their ids, so the records' rows are the same whichever blends them.
@@ -10076,18 +10081,24 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         // Writes draw j's record and returns its row: its first row, then its transforms, on the GPU an operation's.
         const auto add_record = [&](uint32_t j, uint32_t lights) {
             const sl_draw_desc& instance = frame.draws[j].desc;
+            // A draw of an owner that lights light alone reads its tag's headers (LightsWriter::write).
+            const uint32_t tag =
+                target == 0 && j < current.draw_light_owners.size() && current.draw_light_owners[j] <= added_.owners
+                    ? current.draw_light_owners[j]
+                    : 0u;
+            uint32_t& view_row = view_row_of[tag];
             if (view_row == UINT32_MAX) {
-                // Its z, the view's index, finds its header in the lights buffer (lights.hpp). A view of the game's
-                // 2D with SL_VIEW_EDGES has its edge row after it, which edges pipelines read (ShaderVariant::edges):
-                // the frame's edges and a logical pixel in its viewport's clip x, or where its edges are not the
-                // display's now, edges no vertex comes near, so that a pipeline prepared for a wider display moves
-                // none.
+                // Its z, the view's slot at the tag, finds its header in the lights buffer (lights.hpp). A view of
+                // the game's 2D with SL_VIEW_EDGES has its edge row after it, which edges pipelines read
+                // (ShaderVariant::edges): the frame's edges and a logical pixel in its viewport's clip x, or where its
+                // edges are not the display's now, edges no vertex comes near, so that a pipeline prepared for a wider
+                // display moves none.
                 constexpr float far = 1e30f;
                 const EdgesPlace& e = out.area.edges;
                 const bool edges = (view.flags & (SL_VIEW_2D | SL_VIEW_EDGES)) == (SL_VIEW_2D | SL_VIEW_EDGES);
                 const float pixels[8] = {vp.width * 0.5f,
                                          vp.height * -0.5f,
-                                         std::bit_cast<float>(v),
+                                         std::bit_cast<float>(tag * frame.view_count + v),
                                          0.0f,
                                          out.area.edged ? e.left : -far,
                                          out.area.edged ? e.right : far,
@@ -10351,10 +10362,10 @@ bool GpuSink::upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     AddedLights& a = added_;
     const bool one_cell = light_one_cell.load(std::memory_order_relaxed);
     bool written = a.writer.write(a.placed.data(), static_cast<uint32_t>(a.placed.size()), frame.views,
-                                  frame.view_count, one_cell);
+                                  frame.view_count, one_cell, a.owners);
     if (written && !grow_lights(uint64_t{a.writer.words().size()} * sizeof(uint32_t)))
         written = false;
-    const size_t words = written ? a.writer.words().size() : empty_lights_words(frame.view_count);
+    const size_t words = written ? a.writer.words().size() : empty_lights_words(frame.view_count, a.owners);
     auto* to =
         words * sizeof(uint32_t) <= a.capacity ? static_cast<uint32_t*>(device_->map(a.transfer, true)) : nullptr;
     bool ok = to != nullptr;
@@ -10362,7 +10373,7 @@ bool GpuSink::upload_lights(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
         if (written)
             std::memcpy(to, a.writer.words().data(), words * sizeof(uint32_t));
         else
-            write_empty_lights(to, frame.view_count);
+            write_empty_lights(to, frame.view_count, a.owners);
         device_->unmap(a.transfer);
         gpu::CopyPass* copy = device_->begin_copy_pass(cmd);
         ok = copy &&

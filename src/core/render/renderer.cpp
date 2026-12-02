@@ -29,12 +29,12 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            draws.resize(caps.draws) && combiner_params.resize(caps.draws) && draw_instances.resize(caps.draws) &&
            refs.resize(caps.xform_refs) && texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) &&
            owner_snaps.resize(caps.snaps) && forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) &&
-           trs.resize(caps.xforms) && local.resize(caps.xforms) && snap_cause.resize(caps.xforms) &&
-           places.resize(caps.xforms) && sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) &&
-           next_draw.resize(caps.draws) && instance_sorted.resize(caps.draws) && order.resize(caps.draws) &&
-           batch.resize(caps.draws) && draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) &&
-           draw_ok.resize(caps.draws) && copies.resize(caps.copies) && copy_ok.resize(caps.copies) &&
-           mesh_descs.resize(caps.frame_meshes) &&
+           owner_spans.resize(caps.draws) && trs.resize(caps.xforms) && local.resize(caps.xforms) &&
+           snap_cause.resize(caps.xforms) && places.resize(caps.xforms) && sorted.resize(caps.xforms) &&
+           xform_draw.resize(caps.xforms) && next_draw.resize(caps.draws) && instance_sorted.resize(caps.draws) &&
+           order.resize(caps.draws) && batch.resize(caps.draws) && draw_keys.resize(caps.draws) &&
+           view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) && copies.resize(caps.copies) &&
+           copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
            mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
            mesh_ids.resize(caps.frame_meshes) && mesh_smooth.resize(caps.frame_meshes) &&
            mesh_data.resize(caps.frame_mesh_bytes) && mesh_snap_cause.resize(caps.frame_meshes) &&
@@ -53,7 +53,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
     morph_weight_count = phase_count = scene_light_count = 0;
     snap_all = false;
-    owner_depth = owner_underflows = owner_overflows = 0;
+    owner_depth = owner_underflows = owner_overflows = owner_span_count = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
     label = 0;
     hash = 0;
@@ -1180,6 +1180,7 @@ void Renderer::count_overflow(Limit limit) {
         {"one owner pair's ordinals, fixed", uint64_t{1} << 24},
         {"the retired owners, sl_render_desc.max_xforms + max_draws + max_frame_meshes", owned},
         {"the scene lights, fixed", max_given_lights},
+        {"the owners' runs of draws, sl_render_desc.max_draws", caps_.draws},
     };
     static_assert(std::size(named) == static_cast<size_t>(Limit::count));
     const Named& n = named[static_cast<uint32_t>(limit)];
@@ -1514,7 +1515,12 @@ sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene
         desc.radius == 0.0f ? classes_.light_reach((desc.flags & SL_SCENE_LIGHT_FIXED) != 0) : desc.radius;
     const float values[7] = {desc.position.x, desc.position.y, desc.position.z, radius,
                              desc.color.x,    desc.color.y,    desc.color.z};
-    bool valid = v != 0 && xform != 0 && radius > 0.0f && (desc.flags & ~SL_SCENE_LIGHT_FIXED) == 0;
+    // A light of an owner's draws alone takes the innermost owner open, one kept within max_owner_depth.
+    const bool owned = (desc.flags & SL_SCENE_LIGHT_OWNER_ONLY) != 0;
+    const uint32_t depth = frame->owner_depth;
+    bool valid = v != 0 && xform != 0 && radius > 0.0f &&
+                 (desc.flags & ~(SL_SCENE_LIGHT_FIXED | SL_SCENE_LIGHT_OWNER_ONLY)) == 0 &&
+                 (!owned || (depth != 0 && depth <= caps_.owner_depth));
     for (int i = 0; valid && i < 7; ++i)
         valid = std::isfinite(values[i]) && (i < 4 || values[i] >= 0.0f);
     if (!valid) {
@@ -1528,7 +1534,8 @@ sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene
     frame->scene_lights[frame->scene_light_count++] =
         SceneLight{xform == UINT32_MAX ? UINT32_MAX : xform - 1,        v - 1,
                    {desc.position.x, desc.position.y, desc.position.z}, radius,
-                   {desc.color.x, desc.color.y, desc.color.z},          desc.flags};
+                   {desc.color.x, desc.color.y, desc.color.z},          desc.flags,
+                   owned ? frame->owners[depth - 1].owner : 0};
     return SL_OK;
 }
 
@@ -1629,7 +1636,7 @@ void Renderer::owner_begin(Frame* frame, uint64_t owner, bool keyed) {
     if (depth < caps_.owner_depth) {
         // A keyed owner leaves the id-0 items to the plain owner around it.
         const uint32_t plain = !keyed ? depth + 1 : depth ? frame->owners[depth - 1].plain : 0;
-        frame->owners[depth] = {owner_now(owner, true), 0, 0, 0, plain};
+        frame->owners[depth] = {owner_now(owner, true), 0, 0, 0, plain, frame->draw_count};
     } else {
         ++frame->owner_overflows;
     }
@@ -1724,10 +1731,20 @@ sl_result Renderer::owner_retire(uint64_t owner) {
 void Renderer::owner_end(Frame* frame) {
     if (!recording(frame))
         return;
-    if (frame->owner_depth == 0)
+    if (frame->owner_depth == 0) {
         ++frame->owner_underflows;
-    else
-        --frame->owner_depth;
+        return;
+    }
+    // The draws recorded inside the owner, for the lights that light its draws alone (SL_SCENE_LIGHT_OWNER_ONLY).
+    const uint32_t depth = --frame->owner_depth;
+    if (depth >= caps_.owner_depth || frame->owners[depth].first_draw == frame->draw_count)
+        return;
+    if (frame->owner_span_count == frame->owner_spans.size()) {
+        count_overflow(Limit::owner_spans);
+        return;
+    }
+    const OwnerEntry& entry = frame->owners[depth];
+    frame->owner_spans[frame->owner_span_count++] = {entry.owner, entry.first_draw, frame->draw_count};
 }
 
 sl_result Renderer::xform_snap(Frame* frame, uint64_t id) {

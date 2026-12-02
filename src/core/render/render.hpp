@@ -358,6 +358,7 @@ class Renderer {
         ordinals,
         retired,
         scene_lights,
+        owner_spans,
         count
     };
     void count_overflow(Limit limit);

@@ -1210,6 +1210,9 @@ void Classes::submit(Frame& f, Resources& r) {
             f.classes.reset(); // each frame slot's at its next submit
         if (f.given_lights.capacity())
             f.given_lights.reset();
+        if (f.draw_light_owners.capacity())
+            f.draw_light_owners.reset();
+        f.light_owner_count = 0;
         if (f.reflectors.capacity())
             f.reflectors.reset();
         if (f.shadow_casters.capacity())
@@ -1251,6 +1254,7 @@ void Classes::classify(Frame& f, Resources& r) {
         f.given_lights.clear();
     else if (f.given_lights.capacity())
         f.given_lights.reset();
+    f.light_owner_count = 0;
     if (reflections)
         f.reflectors.clear();
     else if (f.reflectors.capacity())
@@ -1830,17 +1834,32 @@ void Classes::classify(Frame& f, Resources& r) {
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
     if (lights) {
-        // The kit's lights of the scene (sl_frame_scene_light).
+        // The kit's lights of the scene (sl_frame_scene_light). The owners whose draws lights light alone
+        // (SL_SCENE_LIGHT_OWNER_ONLY) take a tag each from 1, the first max_light_owners the lights name; the lights
+        // of any other owner are dropped.
+        uint64_t tagged[max_light_owners];
+        uint32_t untagged_lights = 0;
         for (uint32_t n = 0; n < f.scene_light_count; ++n) {
             const SceneLight& l = f.scene_lights[n];
-            const FrameLight light{UINT32_MAX,
-                                   l.xform,
-                                   {l.position[0], l.position[1], l.position[2]},
-                                   l.radius,
-                                   {l.color[0], l.color[1], l.color[2]},
-                                   1.0f,
-                                   (l.flags & SL_SCENE_LIGHT_FIXED) ? LightKind::fixed : LightKind::moving,
-                                   l.view};
+            uint32_t owner = 0;
+            if (l.flags & SL_SCENE_LIGHT_OWNER_ONLY) {
+                owner = static_cast<uint32_t>(std::find(tagged, tagged + f.light_owner_count, l.owner) - tagged) + 1;
+                if (owner > f.light_owner_count && f.light_owner_count == max_light_owners) {
+                    ++untagged_lights;
+                    continue;
+                }
+                if (owner > f.light_owner_count)
+                    tagged[f.light_owner_count++] = l.owner;
+            }
+            FrameLight light{UINT32_MAX,
+                             l.xform,
+                             {l.position[0], l.position[1], l.position[2]},
+                             l.radius,
+                             {l.color[0], l.color[1], l.color[2]},
+                             1.0f,
+                             (l.flags & SL_SCENE_LIGHT_FIXED) ? LightKind::fixed : LightKind::moving,
+                             l.view};
+            light.owner = owner;
             if (!f.given_lights.push_back(light))
                 ++unshaped_lights;
         }
@@ -1906,8 +1925,24 @@ void Classes::classify(Frame& f, Resources& r) {
         const size_t count = f.given_lights.size();
         if (count > max_given_lights)
             (void)f.given_lights.resize(max_given_lights); // shrinks, which cannot fail
+        // Each draw's tag: the innermost tagged owner's it was recorded in. An inner owner's run of draws is kept
+        // before the one around it (OwnerSpan), so the runs taken from the last are outer ones first.
+        if (f.light_owner_count != 0 && f.draw_light_owners.resize(f.draw_count)) {
+            std::fill(f.draw_light_owners.begin(), f.draw_light_owners.end(), uint8_t{0});
+            for (uint32_t k = f.owner_span_count; k-- > 0;) {
+                const OwnerSpan& span = f.owner_spans[k];
+                const uint64_t* t = std::find(tagged, tagged + f.light_owner_count, span.owner);
+                if (t != tagged + f.light_owner_count)
+                    std::fill(f.draw_light_owners.begin() + span.first, f.draw_light_owners.begin() + span.end,
+                              static_cast<uint8_t>(t - tagged + 1));
+            }
+        } else {
+            // None, or no memory for the tags: an owner's lights light nothing (LightsWriter::write).
+            f.draw_light_owners.clear();
+            f.light_owner_count = 0;
+        }
         lights_added_.fetch_add(f.given_lights.size(), std::memory_order_relaxed);
-        lights_dropped_.fetch_add(count - f.given_lights.size(), std::memory_order_relaxed);
+        lights_dropped_.fetch_add(count - f.given_lights.size() + untagged_lights, std::memory_order_relaxed);
         lights_unshaped_.fetch_add(unshaped_lights, std::memory_order_relaxed);
     }
 

@@ -422,7 +422,8 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
                            {light.color[0], light.color[1], light.color[2]},
                            static_cast<float>(light.kind),
                            light.view,
-                           light.coverage};
+                           light.coverage,
+                           light.owner};
         (void)out.push_back(placed);
     }
     return true;
@@ -455,7 +456,7 @@ void merge_lights(Vector<PlacedLight>& lights) {
         uint32_t joined = kept;
         for (uint32_t g = 0; g < kept; ++g) {
             const PlacedLight& first = lights[kept_first[g]];
-            if (first.view != light.view || first.kind != light.kind)
+            if (first.view != light.view || first.kind != light.kind || first.owner != light.owner)
                 continue;
             const Vec3 at = place(groups[g], kept_first[g]);
             const float dx = light.position[0] - at.x, dy = light.position[1] - at.y, dz = light.position[2] - at.z;
@@ -508,13 +509,17 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b) {
            std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0;
 }
 
-size_t empty_lights_words(uint32_t view_count) { return (size_t{(view_count + 3) / 4} + light_header_rows + 1) * 4; }
+size_t empty_lights_words(uint32_t view_count, uint32_t light_owners) {
+    const size_t slots = size_t{view_count} * (light_owners + 1);
+    return ((slots + 3) / 4 + light_header_rows + 1) * 4;
+}
 
-void write_empty_lights(uint32_t* out, uint32_t view_count) {
-    const uint32_t empty = (view_count + 3) / 4;
-    const size_t words = empty_lights_words(view_count);
+void write_empty_lights(uint32_t* out, uint32_t view_count, uint32_t light_owners) {
+    const uint32_t slots = view_count * (light_owners + 1);
+    const uint32_t empty = (slots + 3) / 4;
+    const size_t words = empty_lights_words(view_count, light_owners);
     std::fill(out, out + words, 0u);
-    for (uint32_t v = 0; v < view_count; ++v)
+    for (uint32_t v = 0; v < slots; ++v)
         out[v] = empty;
     uint32_t* e = out + size_t{empty + light_header_rows - 1} * 4;
     e[1] = (empty + light_header_rows) * 4;
@@ -522,18 +527,18 @@ void write_empty_lights(uint32_t* out, uint32_t view_count) {
 }
 
 bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
-                         uint32_t view_count, bool one_cell) {
+                         uint32_t view_count, bool one_cell, uint32_t light_owners) {
     words_.clear();
     const uint32_t gx = one_cell ? 1 : light_grid_x, gy = one_cell ? 1 : light_grid_y;
     const uint32_t gz = one_cell ? 1 : light_grid_z;
     const uint32_t cell_count = gx * gy * gz;
     light_count = std::min(light_count, max_given_lights);
     // The views' words, then the empty header and its one cell.
-    if (!words_.resize(empty_lights_words(view_count))) {
+    if (!words_.resize(empty_lights_words(view_count, light_owners))) {
         words_.clear();
         return false;
     }
-    write_empty_lights(words_.data(), view_count);
+    write_empty_lights(words_.data(), view_count, light_owners);
 
     // Each view's eye from its world, and its lens.
     if (light_count != 0 && !eyes_.resize(view_count)) {
@@ -576,14 +581,11 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         // one's, and the cells each one's box covers.
         const uint32_t header = static_cast<uint32_t>(words_.size() / 4);
         const uint32_t light_words = (header + light_header_rows) * 4;
-        const uint32_t cell_words = light_words + light_count * 8;
         if (!boxes_.resize(light_count) || !cells_.resize(cell_count) ||
-            !words_.resize(size_t{cell_words} + cell_count)) {
+            !words_.resize(size_t{light_words} + light_count * 8)) {
             words_.clear();
             return false;
         }
-        std::fill(cells_.begin(), cells_.end(), 0u);
-        uint32_t total = 0;
         for (uint32_t i = 0; i < light_count; ++i) {
             const PlacedLight& light = lights[i];
             const Eye& eye = eyes_[light.view < view_count && eyes_[light.view].lens == eyes_[v].lens ? light.view : v];
@@ -622,53 +624,74 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             cell_span(lo_x, hi_x, gx, &box.lo[0], &box.hi[0]);
             cell_span(lo_y, hi_y, gy, &box.lo[1], &box.hi[1]);
             cell_span(slice(lo_w), slice(hi_w), gz, &box.lo[2], &box.hi[2]);
-            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
-                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
-                    for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x)
-                        ++cells_[(z * gy + y) * gx + x];
-            total += uint32_t{box.hi[0] - box.lo[0] + 1u} * (box.hi[1] - box.lo[1] + 1u) * (box.hi[2] - box.lo[2] + 1u);
         }
-        // Each cell's first index, then the indices.
-        const uint32_t index_words = cell_words + cell_count;
-        if (!words_.resize(size_t{index_words} + (total + 3) / 4)) {
-            words_.clear();
-            return false;
+        // A header for each owner tag, tag 0's before the lights: it bins the lights of all draws (owner 0), and tag
+        // t's those and the lights of its owner, its draws' alone.
+        for (uint32_t t = 0; t <= light_owners; ++t) {
+            const uint32_t at = t == 0 ? header : static_cast<uint32_t>(words_.size() / 4);
+            const uint32_t cell_words = static_cast<uint32_t>(words_.size()) + (t == 0 ? 0u : light_header_rows * 4);
+            if (!words_.resize(size_t{cell_words} + cell_count)) {
+                words_.clear();
+                return false;
+            }
+            const auto binned = [&](uint32_t i) {
+                return boxes_[i].lo[0] <= boxes_[i].hi[0] && (lights[i].owner == 0 || lights[i].owner == t);
+            };
+            std::fill(cells_.begin(), cells_.end(), 0u);
+            uint32_t total = 0;
+            for (uint32_t i = 0; i < light_count; ++i) {
+                if (!binned(i))
+                    continue;
+                const Box& box = boxes_[i];
+                for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
+                    for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
+                        for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x)
+                            ++cells_[(z * gy + y) * gx + x];
+                total +=
+                    uint32_t{box.hi[0] - box.lo[0] + 1u} * (box.hi[1] - box.lo[1] + 1u) * (box.hi[2] - box.lo[2] + 1u);
+            }
+            // Each cell's first index, then the indices.
+            const uint32_t index_words = cell_words + cell_count;
+            if (!words_.resize(size_t{index_words} + (total + 3) / 4)) {
+                words_.clear();
+                return false;
+            }
+            uint32_t first = 0;
+            for (uint32_t k = 0; k < cell_count; ++k) {
+                const uint32_t count = cells_[k];
+                words_[cell_words + k] = first | count << light_cell_first_bits;
+                cells_[k] = first; // the next index's place
+                first += count;
+            }
+            std::fill(words_.begin() + index_words, words_.end(), 0u);
+            for (uint32_t i = 0; i < light_count; ++i) {
+                if (!binned(i))
+                    continue;
+                const Box& box = boxes_[i];
+                for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
+                    for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
+                        for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x) {
+                            const uint32_t place = cells_[(z * gy + y) * gx + x]++;
+                            words_[index_words + place / 4] |= i << (8 * (place & 3));
+                        }
+            }
+            // The header, now that its words are placed.
+            if (!words_.resize((words_.size() + 3) / 4 * 4)) {
+                words_.clear();
+                return false;
+            }
+            float* h = reinterpret_cast<float*>(&words_[size_t{at} * 4]);
+            std::memcpy(h, m0, sizeof m0);
+            std::memcpy(h + 4, m1, sizeof m1);
+            std::memcpy(h + 8, m3, sizeof m3);
+            h[12] = scale, h[13] = bias, h[14] = 0.0f, h[15] = 0.0f;
+            uint32_t* offsets = &words_[size_t{at + light_header_rows - 1} * 4];
+            offsets[0] = light_words;
+            offsets[1] = cell_words;
+            offsets[2] = index_words;
+            offsets[3] = gx | gy << 8 | gz << 16;
+            words_[t * view_count + v] = at;
         }
-        uint32_t first = 0;
-        for (uint32_t k = 0; k < cell_count; ++k) {
-            const uint32_t count = cells_[k];
-            words_[cell_words + k] = first | count << light_cell_first_bits;
-            cells_[k] = first; // the next index's place
-            first += count;
-        }
-        std::fill(words_.begin() + index_words, words_.end(), 0u);
-        for (uint32_t i = 0; i < light_count; ++i) {
-            const Box& box = boxes_[i];
-            if (box.lo[0] > box.hi[0])
-                continue;
-            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
-                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
-                    for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x) {
-                        const uint32_t at = cells_[(z * gy + y) * gx + x]++;
-                        words_[index_words + at / 4] |= i << (8 * (at & 3));
-                    }
-        }
-        // The header, now that its words are placed.
-        if (!words_.resize((words_.size() + 3) / 4 * 4)) {
-            words_.clear();
-            return false;
-        }
-        float* h = reinterpret_cast<float*>(&words_[size_t{header} * 4]);
-        std::memcpy(h, m0, sizeof m0);
-        std::memcpy(h + 4, m1, sizeof m1);
-        std::memcpy(h + 8, m3, sizeof m3);
-        h[12] = scale, h[13] = bias, h[14] = 0.0f, h[15] = 0.0f;
-        uint32_t* offsets = &words_[size_t{header + light_header_rows - 1} * 4];
-        offsets[0] = light_words;
-        offsets[1] = cell_words;
-        offsets[2] = index_words;
-        offsets[3] = gx | gy << 8 | gz << 16;
-        words_[v] = header;
     }
     return true;
 }

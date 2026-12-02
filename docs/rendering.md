@@ -866,6 +866,12 @@ What gives light is what the game says gives light, never a list of textures, mo
   map places, a spell's or a blast's light, an item's glow, a character's light turned to a spell's color.
   `SL_SCENE_LIGHT_FIXED` marks a map's lamp. A radius of 0 takes the reach the library gives a glow of its kind, 11
   meters for a fixed light and 5 for one that moves, by `world_meter`, so a kit gives the game's data and no rule.
+  `SL_SCENE_LIGHT_OWNER_ONLY` marks an actor's light, a charge or an aura that lights the one who has it and not the
+  floor around: called inside an owner (`sl_owner_begin`), it lights only the draws recorded in that owner in the frame
+  and in the owners nested in it, as pso-rewritten's actor lights light their own actor. A kit gives it in a
+  transform of the actor's (`xform`, `SL_XFORM_LERP`) so that it moves with the actor at any frame rate. Each such
+  owner, up to 15 a frame, takes a copy of the lights' header that bins its own lights with everyone's, and its draws
+  read that copy; the shader is the same.
 - **The console's own lights.** A positional light of the game's (`sl_frame_light`) that a drawn draw binds, one whose
   distance attenuation falls and that is no spot, already lights the draws' lit channels by GX's vertex lighting; it
   lights the prelit surfaces of the world too, out to where its attenuation, k0 + k1 d + k2 d^2, is 32.

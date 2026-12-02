@@ -108,6 +108,15 @@ struct OwnerEntry {
     uint32_t next_mesh;     // and for an id-0 frame mesh
     uint32_t next_instance; // and for an id-0 instance
     uint32_t plain;         // 1 + the depth of the innermost plain owner at or below it, which ids id-0 items; 0: none
+    uint32_t first_draw;    // the frame's draw count at its begin
+};
+
+// The draws recorded between an owner's begin and its end, as indices in draws, kept at its end when there are any:
+// an inner owner's before the one around it.
+struct OwnerSpan {
+    uint64_t owner; // OwnerEntry::owner
+    uint32_t first;
+    uint32_t end;
 };
 
 // The instance that recorded a draw (sl_frame_instance), and which of its model's sections the draw is: all 0 for a
@@ -153,6 +162,10 @@ constexpr uint32_t light_color_set = 1u << 24;
 // sl_frame_scene_light.
 constexpr uint32_t max_given_lights = 256;
 
+// The owners a frame's lights may light alone (SL_SCENE_LIGHT_OWNER_ONLY): each takes a tag from 1, its lights a
+// header in each view (lights.hpp).
+constexpr uint32_t max_light_owners = 15;
+
 // An added light's kind, as the fragment programs read it (lights.hpp, PlacedLight::kind).
 enum class LightKind : uint8_t {
     // A light that moves, an effect's, a spell's, an item's: it adds to every receiver in full.
@@ -179,10 +192,13 @@ struct FrameLight {
     LightKind kind = LightKind::moving;
     uint32_t view = 0;  // its view, as an index in views: its place is in that view's world
     float score = 0.0f; // the classes' sort's: how bright it is at its view's camera
+    // The owner whose draws it lights alone, as its tag (sl_frame::draw_light_owners), 1 to max_light_owners; 0: all.
+    uint32_t owner = 0;
 };
 
 // A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,
-// UINT32_MAX for none, and its view as an index in views.
+// UINT32_MAX for none, its view as an index in views, and, where its flags have SL_SCENE_LIGHT_OWNER_ONLY, the owner
+// whose draws it lights alone (OwnerEntry::owner).
 struct SceneLight {
     uint32_t xform;
     uint32_t view;
@@ -190,6 +206,7 @@ struct SceneLight {
     float radius;
     float color[3];
     uint32_t flags;
+    uint64_t owner;
 };
 
 // The reflective pieces a frame keeps: the nearest planes come from a few draws each, of up to 32 pieces.
@@ -293,6 +310,8 @@ struct sl_frame {
     // Owners while recording.
     sonar::Vector<sonar::render::OwnerEntry> owners;
     uint32_t owner_depth = 0;
+    sonar::Vector<sonar::render::OwnerSpan> owner_spans; // max_draws
+    uint32_t owner_span_count = 0;
     uint32_t owner_underflows = 0; // sl_owner_end without a begin
     uint32_t owner_overflows = 0;  // sl_owner_begin past max_owner_depth
 
@@ -333,6 +352,11 @@ struct sl_frame {
     // While the GPU sink adds lights (SL_LIGHTING_ADDED), after the classes: the lights the frame gives (FrameLight),
     // the 256 brightest at their views' cameras, then by draw; empty otherwise.
     sonar::Vector<sonar::render::FrameLight> given_lights;
+    // With them, per draw where any of those lights its owner's draws alone (FrameLight::owner): the tag of the
+    // innermost such owner it was recorded in, 0 for none; empty when none does. light_owner_count is how many tags
+    // there are.
+    sonar::Vector<uint8_t> draw_light_owners;
+    uint32_t light_owner_count = 0;
     // While the GPU sink draws reflections (sl_render_set_reflections), after the classes: the reflective draws'
     // planes, the first max_reflectors in draw order; empty otherwise.
     sonar::Vector<sonar::render::FrameReflector> reflectors;

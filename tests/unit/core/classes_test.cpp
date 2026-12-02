@@ -1867,8 +1867,132 @@ TEST_CASE("the lights of views of one lens") {
     check_place(2, 1, Vec3(3.0f, 0.0f, -20.0f));
 }
 
+TEST_CASE("an actor's light lights its owner's draws alone") {
+    // A kit's light of the scene with SL_SCENE_LIGHT_OWNER_ONLY takes the innermost owner open around it: the first
+    // owners such lights name take a tag each from 1, and each draw the tag of the innermost tagged owner it was
+    // recorded in, in any of the owner's begins, before the light or after it, the owners nested in it with no light
+    // of their own included.
+    Scene scene("classes_owner_lights");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    sl_scene_light_desc light{};
+    light.radius = 20.0f;
+    light.color = {0.5f, 0.5f, 0.5f};
+    const auto give = [&](float red, uint32_t flags) {
+        light.color.x = red;
+        light.flags = flags;
+        REQUIRE_EQ(sl_frame_scene_light(r.f, w, &light), SL_OK);
+    };
+    const auto draw = [&](uint32_t index, uint32_t n) {
+        const sl_xform xf[1] = {r.place(xid(140, n), static_cast<float>(n))};
+        r.draw_at(index, w, draw_of(cube, opaque, xf, 1));
+    };
+    draw(0, 0); // the floor
+    sl_owner_begin_keyed(r.f, 100);
+    draw(1, 1);
+    sl_owner_begin(r.f, 200); // a part of 100's with no light of its own
+    draw(2, 2);
+    sl_owner_end(r.f);
+    sl_owner_end(r.f);
+    sl_owner_begin_keyed(r.f, 300);
+    draw(3, 3);
+    give(0.1f, SL_SCENE_LIGHT_OWNER_ONLY); // 300's: tag 1
+    sl_owner_end(r.f);
+    sl_owner_begin_keyed(r.f, 100);        // again, as a game's walk for shadows
+    give(0.2f, SL_SCENE_LIGHT_OWNER_ONLY); // 100's: tag 2
+    sl_owner_begin_keyed(r.f, 400);
+    give(0.3f, SL_SCENE_LIGHT_OWNER_ONLY); // 400's: tag 3, its draws its own
+    draw(4, 4);
+    sl_owner_end(r.f);
+    draw(5, 5);
+    sl_owner_end(r.f);
+    give(0.4f, 0); // a light of all
+    draw(6, 6);
+    r.submit();
+
+    CHECK_EQ(r.f->light_owner_count, 3u);
+    REQUIRE_EQ(r.f->draw_light_owners.size(), size_t{7});
+    const uint8_t want_tags[7] = {0, 2, 2, 1, 3, 2, 0};
+    for (uint32_t i = 0; i < 7; ++i)
+        if (r.f->draw_light_owners[i] != want_tags[i])
+            sonar::test::fail(__FILE__, __LINE__, ("draw " + std::to_string(i) + "'s tag").c_str());
+    // Each light's tag, by its red.
+    REQUIRE_EQ(r.f->given_lights.size(), size_t{4});
+    for (const sonar::render::FrameLight& l : r.f->given_lights) {
+        const uint32_t want = l.color[0] == 0.1f ? 1u : l.color[0] == 0.2f ? 2u : l.color[0] == 0.3f ? 3u : 0u;
+        CHECK_EQ(l.owner, want);
+    }
+}
+
+TEST_CASE("a frame with no actor's light tags no draws") {
+    Scene scene("classes_owner_lights_none");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    sl_owner_begin_keyed(r.f, 100);
+    const sl_xform xf[1] = {r.place(xid(141), 0.0f)};
+    r.draw_at(0, w, draw_of(cube, make_material(SL_BLEND_OPAQUE), xf, 1));
+    sl_scene_light_desc light{};
+    light.radius = 20.0f;
+    light.color = {0.5f, 0.5f, 0.5f};
+    REQUIRE_EQ(sl_frame_scene_light(r.f, w, &light), SL_OK);
+    sl_owner_end(r.f);
+    r.submit();
+    CHECK_EQ(r.f->light_owner_count, 0u);
+    CHECK(r.f->draw_light_owners.empty());
+    REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+    CHECK_EQ(r.f->given_lights[0].owner, 0u);
+}
+
+TEST_CASE("each owner tag's header bins the lights of all draws and its owner's") {
+    // Tag 0's header, which the draws of no tagged owner read, bins the lights of all draws alone; tag t's those and
+    // the lights of its owner, at the light rows of tag 0's. Each view's slot is at tag * views + view.
+    using sonar::render::light_cell_first_bits;
+    using sonar::render::light_header_rows;
+    using sonar::render::LightsWriter;
+    using sonar::render::PlacedLight;
+    const sl_view_desc views[2] = {world_view(0.0f), world_view(0.0f, SL_VIEW_2D)};
+    PlacedLight lights[3] = {};
+    lights[0] = PlacedLight{{0.0f, 0.0f, -10.0f}, 2.0f, {1.0f, 0.0f, 0.0f}, 0.0f, 0, 1.0f, 0};
+    lights[1] = PlacedLight{{0.0f, 0.0f, -10.0f}, 2.0f, {0.0f, 1.0f, 0.0f}, 0.0f, 0, 1.0f, 2};
+    lights[2] = PlacedLight{{0.0f, 0.0f, -10.0f}, 2.0f, {0.0f, 0.0f, 1.0f}, 0.0f, 0, 1.0f, 3}; // past the tags
+    LightsWriter writer;
+    REQUIRE(writer.write(lights, 3, views, 2, true, 2));
+    const sonar::Vector<uint32_t>& words = writer.words();
+    // The lights a slot's header bins, as a mask by index, and its light rows' word.
+    const auto binned = [&](uint32_t slot, uint32_t* light_words) {
+        const uint32_t* offsets = &words[size_t{words[slot] + light_header_rows - 1} * 4];
+        *light_words = offsets[0];
+        const uint32_t cell = words[offsets[1]];
+        const uint32_t first = cell & ((1u << light_cell_first_bits) - 1), count = cell >> light_cell_first_bits;
+        uint32_t mask = 0;
+        for (uint32_t k = first; k < first + count; ++k)
+            mask |= 1u << (words[offsets[2] + k / 4] >> (8 * (k & 3)) & 0xFFu);
+        return mask;
+    };
+    uint32_t rows[3] = {};
+    CHECK_EQ(binned(0, &rows[0]), 0x1u);
+    CHECK_EQ(binned(2, &rows[1]), 0x1u);
+    CHECK_EQ(binned(4, &rows[2]), 0x3u);
+    CHECK_EQ(rows[1], rows[0]);
+    CHECK_EQ(rows[2], rows[0]);
+    // The 2D view's slots, at each tag, have the empty header.
+    for (uint32_t t = 0; t < 3; ++t)
+        CHECK_EQ(words[t * 2 + 1], words[1]);
+    CHECK_EQ(binned(1, &rows[0]), 0u);
+    // An empty buffer has a slot for each view at each tag too.
+    std::vector<uint32_t> empty(sonar::render::empty_lights_words(2, 2));
+    sonar::render::write_empty_lights(empty.data(), 2, 2);
+    for (uint32_t slot = 1; slot < 6; ++slot)
+        CHECK_EQ(empty[slot], empty[0]);
+}
+
 TEST_CASE("lights near each other are one") {
-    // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view and kind within half the
+    // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view, kind and owner within half the
     // smaller reach of the first kept before them are one, at their places' mean by power (their brightest part times
     // their coverage), their colors times their coverages over the coverages' sum or 1, reaching as far as the farthest
     // reaching of them; others are kept as they are, in their order.
@@ -1887,8 +2011,12 @@ TEST_CASE("lights near each other are one") {
     add(3.0f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 0);         // past half of the smaller reach from the mean
     add(20.0f, 4.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0, 0.25f); // two sparks, of a quarter and half of a light's coverage
     add(21.0f, 4.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0, 0.5f);
+    // An actor's light at the glow's place, which lights its owner's draws alone: kept apart.
+    REQUIRE(lights.push_back(PlacedLight{{0.0f, 0.0f, 0.0f}, 4.0f, {0.1f, 0.1f, 0.1f}, 0.0f, 0, 1.0f, 1}));
     merge_lights(lights);
-    REQUIRE_EQ(lights.size(), size_t{5});
+    REQUIRE_EQ(lights.size(), size_t{6});
+    CHECK_EQ(lights[5].owner, 1u);
+    CHECK_EQ(lights[5].color[0], 0.1f);
     // The mean by power: (0 * 0.8 + 1.5 * 0.4) / 1.2; the colors' sum over the three lights' coverages.
     CHECK(std::fabs(lights[0].position[0] - 0.5f) < 1e-6f);
     CHECK(std::fabs(lights[0].color[0] - 0.4f) < 1e-6f);

@@ -13,13 +13,14 @@ change is listed with what callers have to do.
   the game's own data says gives light, a lamp a map places, a spell's or a blast's light, an item's glow, as a kit's
   light record (`sl_scene_light_desc`: a position, optionally in a transform of the frame, a radius and a linear color;
   `SL_SCENE_LIGHT_FIXED` for a map's lamp; a radius of 0 takes the reach the library gives a glow of its kind by
-  `world_meter`, refused without it). With added lights on (`sonar.video.added_lights`) it lights the view's
-  world, walls, floors and characters, as the lights the scene's glows give do; with them off it does nothing. Up to 256
-  a frame; past them `SL_ERROR_BUSY`, counted as an overflow. `sl_render_desc` gains `world_meter`, appended: the game's
-  world units in a meter, by which the scene's glows reach (0, as a desc of the size before it takes: by their glows'
-  sizes, as before). With added lights on, the console's positional lights the drawn draws bind (`sl_frame_light` with a
-  distance attenuation, no spot) light the prelit surfaces of the world too, which GX's lighting left unlit, out to
-  where their attenuation leaves a 32nd of their light.
+  `world_meter`, refused without it; `SL_SCENE_LIGHT_OWNER_ONLY` for an actor's light, which lights only the draws of
+  the owner open around the call, up to 15 such owners a frame). With added lights on (`sonar.video.added_lights`) it
+  lights the view's world, walls, floors and characters, as the lights the scene's glows give do; with them off it does
+  nothing. Up to 256 a frame; past them `SL_ERROR_BUSY`, counted as an overflow. `sl_render_desc` gains `world_meter`,
+  appended: the game's world units in a meter, by which the scene's glows reach (0, as a desc of the size before it
+  takes: by their glows' sizes, as before). With added lights on, the console's positional lights the drawn draws bind
+  (`sl_frame_light` with a distance attenuation, no spot) light the prelit surfaces of the world too, which GX's
+  lighting left unlit, out to where their attenuation leaves a 32nd of their light.
 
 - A view of the game's 2D at a UI scale and offset of its own: `sl_view_desc` gains `ui_scale` (0, the display's
   rule, or 50 to 150 percent) and `ui_offset_x` and `ui_offset_y` (whole logical pixels after the scale), and the

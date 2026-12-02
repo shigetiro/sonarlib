@@ -1331,11 +1331,10 @@ TEST_CASE("material lowering: made normals light as the same normals in a stream
 
 // ---- Added lights --------------------------------------------------------------------------------------------------
 
-// Lamps over a lit quad, drawn natively in a library of its own. The quad is lit in
-// channel 0 by an ambient of 20 and a material of 255 from the registers, by none of GX's lights; each lamp is an
-// unseen cube of side 0.5 that gives light by the kit's flag, so its reach is 2, its color its texture's glow; a
-// static one of the world's, baked, reaches 10. The
-// camera stands at the origin, looking down -z, its near plane 0.5 and its far 100, a quarter turn across.
+// Lamps over a lit quad, drawn natively in a library of its own. The quad is lit in channel 0 by an ambient of 20 and a
+// material of 255 from the registers, by none of GX's lights; each lamp is an unseen cube of side 0.5 that gives light
+// by the kit's flag (lamp_light). The camera stands at the origin, looking down -z, its near plane 0.5 and its far
+// 100, a quarter turn across.
 constexpr uint32_t lamp_target = 64;
 
 struct Lamp {
@@ -1343,13 +1342,14 @@ struct Lamp {
     uint32_t color; // which of lamp_texels
 };
 
-// The lamps' textures, two texels each, and their glows: the mean of the colors the texels add, each at its alpha,
-// weighted by its luminance. The first's texels add (200, 100, 0) of luminance 0.2126 * 200 + 0.7152 * 100 = 114.04
-// and (0, 33.3, 66.7) of 28.65, so its red is 200 * 114.04 / 142.69 = 159.8, rounded 160, and so on; the third's add
-// a blue of luminance 18.41 and a green of 182.38, so 255 * 182.38 / 200.79 = 231.6 of green and 23.4 of blue.
+// The lamps' textures, two texels each, and their glows: the mean of the light the texels add, each color at its
+// alpha in linear light (the power 2.2 of it from 0 to 1), weighted by its luminance there, encoded again. The first's
+// texels add (0.586, 0.128, 0) of luminance 0.2126 * 0.586 + 0.7152 * 0.128 = 0.2158 and (0, 0.0114, 0.0523) of
+// 0.0119, so its red is (0.586 * 0.2158 / 0.2277)^(1 / 2.2) of 255, 195, and so on; the third's add a blue of
+// luminance 0.0722 and a green of 0.7152, so 0.0722 / 0.7874 of blue, 86 encoded, and 0.7152 / 0.7874, 244.
 constexpr uint8_t lamp_texels[3][8] = {
     {200, 100, 0, 255, 0, 100, 200, 85}, {255, 255, 255, 255, 255, 255, 255, 255}, {0, 0, 255, 255, 0, 255, 0, 255}};
-constexpr float lamp_glows[3][3] = {{160, 87, 13}, {255, 255, 255}, {0, 232, 23}};
+constexpr float lamp_glows[3][3] = {{195, 98, 17}, {255, 255, 255}, {0, 244, 86}};
 
 struct Quad {
     float corners[4][3];
@@ -1570,9 +1570,28 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
     return out;
 }
 
-// A lamp's reach: four times its cube's side, an effect's or one that moves; twenty times, a static one of the
-// world's, baked.
-constexpr double lamp_reach = 2.0, baked_lamp_reach = 10.0;
+// A lamp's light, as the library makes it with no world's units: in linear light, an effect's (a light that moves)
+// its glow, reaching four times its cube's side, 2; a static one of the world's (a fixed light, a map's lamp) 0.6 of
+// it, reaching twenty times its side, 10, by its brightest part over 0.6, square-rooted, at least 0.4, and its color
+// times its coverage: its cube's faces, 1.5 in all, over a fifth of its reach squared, at most 1.
+struct LampLight {
+    double color[3];
+    double reach;
+};
+
+LampLight lamp_light(uint32_t color, bool fixed) {
+    LampLight out{};
+    double peak = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        out.color[k] = (fixed ? 0.6 : 1.0) * std::pow(lamp_glows[color][k] / 255.0, 2.2);
+        peak = std::max(peak, out.color[k]);
+    }
+    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 0.6), 0.4, 1.0) : 2.0;
+    const double cover = 0.2 * out.reach, coverage = fixed ? std::min(1.5 / (cover * cover), 1.0) : 1.0;
+    for (double& c : out.color)
+        c *= coverage;
+    return out;
+}
 
 // A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 8 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
 double lamp_falloff(double d2, double reach) {
@@ -1581,26 +1600,39 @@ double lamp_falloff(double d2, double reach) {
     return window * window / (1.0 + 8.0 * x);
 }
 
-// The facing quad's pixel in GX's steps, lit by an effect's lamps, worked by hand: each lamp's light lamp_falloff by
-// lamp_reach, times the cosine to it, d from the pixel's point to the lamp; the sum with the ambient truncated to 0
-// to 255, then the material of 255 scaled by it in 256ths, 255 reading as 256.
+// The light the lamps add at the facing quad's pixel (x, y), linear: each lamp's light lamp_falloff by its reach,
+// times the cosine to it, d from the pixel's point to the lamp.
+std::array<double, 3> lamps_at(double x, double y, const std::vector<Lamp>& lamps, bool fixed) {
+    std::array<double, 3> added{};
+    for (const Lamp& lamp : lamps) {
+        const LampLight light = lamp_light(lamp.color, fixed);
+        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
+        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        const double falloff = lamp_falloff(d2, light.reach);
+        const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
+        for (size_t k = 0; k < 3; ++k)
+            added[k] += light.color[k] * falloff * diffuse;
+    }
+    return added;
+}
+
+// Display levels from 0 to 1 and linear light, by the power 2.2.
+double decode(double v) { return std::pow(v, 2.2); }
+double encode(double v) { return std::pow(v, 1.0 / 2.2); }
+
+// The facing quad's pixel in GX's steps, lit by an effect's lamps, worked by hand: the sum of lights, the ambient,
+// truncated to 0 to 255, then the material of 255 scaled by it in 256ths, 255 reading as 256, so 19; the lamps' light
+// then added to that in linear light, times the material's, 1, rounded to at most 255.
 std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<Lamp>& lamps) {
     const double x = (px + 0.5) / 8.0 - 4.0, y = 4.0 - (py + 0.5) / 8.0;
     if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
         return {0, 0, 0, 255};
-    double added[3] = {};
-    for (const Lamp& lamp : lamps) {
-        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
-        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        const double falloff = lamp_falloff(d2, lamp_reach);
-        const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
-        for (int k = 0; k < 3; ++k)
-            added[k] += lamp_glows[lamp.color][k] * falloff * diffuse;
-    }
+    const std::array<double, 3> added = lamps_at(x, y, lamps, false);
     std::array<int, 4> out{0, 0, 0, 255};
-    for (int k = 0; k < 3; ++k) {
-        const int li = static_cast<int>(std::min(255.0, 20.0 + added[k]));
-        out[static_cast<size_t>(k)] = (255 * (li + (li >> 7))) >> 8;
+    for (size_t k = 0; k < 3; ++k) {
+        const int lit = (255 * (20 + (20 >> 7))) >> 8;
+        const double total = 255.0 * encode(decode(lit / 255.0) + added[k]);
+        out[k] = static_cast<int>(std::min(255.0, std::nearbyint(total)));
     }
     return out;
 }
@@ -1638,7 +1670,8 @@ TEST_CASE("material lowering: an added light by numbers") {
         CHECK_EQ(off, 0u);
         CHECK_EQ(lit > 0, f != 2);
     }
-    // At the quad's center, under the lamp: 20 + (150, 100, 50) * 0.75^2 truncated, then scaled.
+    // At the quad's center, under the lamp, 1 from it: 19 of 255 with the lamp's glow of (195, 98, 17) added in
+    // linear light by its falloff there, 0.29.
     const uint8_t* center = &added.pixels[0][(size_t{31} * lamp_target + 31) * 4];
     std::printf("  under the lamp: %u %u %u\n", center[0], center[1], center[2]);
 
@@ -1651,85 +1684,80 @@ TEST_CASE("material lowering: an added light by numbers") {
     CHECK(alone.pixels[0] == added.pixels[2]);
 }
 
-// The facing quad's pixel prelit, lit by lamps of the first color, worked by hand: the lamps' light as
-// facing_by_hand's, by baked_lamp_reach for a baked lamp, truncated to 0 to 255 in GX's steps. A baked lamp's scales
-// the material in 256ths, 255 reading as 256; any other's adds to it; the channel's color that, to at most 255. With a
-// konst color, the stage's color is it times the channel's, scaled by the sum over the clamped color where the sum
-// passed 255, to at most 255. In floats, the same by fractions of 255, rounded.
+// The facing quad's pixel prelit, lit by lamps, worked by hand: the lamps' light as facing_by_hand's, of fixed
+// lamps where baked (a static lamp of the world's), added to the material in linear light, a fixed lamp's times the
+// share of it the material does not hold already, half where the material's luminance in linear light is 0.3 or more
+// and less below; the channel's color that, rounded to at most 255 in GX's steps. With a konst color, the stage's
+// color is it times the channel's, scaled by the sum over the clamped color where the sum passed it, to at most 255.
+// In floats, the same by fractions of 1, rounded.
 std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<Lamp>& lamps, bool baked, bool floats,
                                   const LampOptions& options) {
     const double x = (px + 0.5) / 8.0 - 4.0, y = 4.0 - (py + 0.5) / 8.0;
     if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
         return {0, 0, 0, 255};
-    double added[3] = {};
-    for (const Lamp& lamp : lamps) {
-        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
-        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        const double falloff = lamp_falloff(d2, baked ? baked_lamp_reach : lamp_reach);
-        const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
-        for (int k = 0; k < 3; ++k)
-            added[k] += lamp_glows[lamp.color][k] * falloff * diffuse;
-    }
+    const std::array<double, 3> added = lamps_at(x, y, lamps, baked);
+    const double m = options.level / 255.0;
+    const double seen = baked ? 0.5 * std::clamp(decode(m) / 0.3, 0.0, 1.0) : 1.0;
     std::array<int, 4> out{0, 0, 0, 255};
-    for (int k = 0; k < 3; ++k) {
+    for (size_t k = 0; k < 3; ++k) {
         const int konst = options.konst;
+        const double total = encode(decode(m) + added[k] * seen);
         if (floats) {
-            const double m = options.level / 255.0, a = std::min(1.0, added[k] / 255.0);
-            const double total = baked ? m * (1.0 + a) : m + a;
             const double tev = konst != 0 ? konst / 255.0 * std::min(1.0, total) : std::min(1.0, total);
             const double v = konst != 0 ? std::min(tev * std::max(total, 1.0), std::max(tev, 1.0)) : tev;
-            out[static_cast<size_t>(k)] = static_cast<int>(std::lround(v * 255.0));
+            out[k] = static_cast<int>(std::lround(v * 255.0));
             continue;
         }
-        const int s = static_cast<int>(std::min(255.0, added[k]));
-        const int total = baked ? (options.level * (256 + s + (s >> 7))) >> 8 : options.level + s;
-        const int ras = std::min(255, total);
+        const int ras = static_cast<int>(std::min(255.0, std::nearbyint(255.0 * total)));
         if (konst == 0) {
-            out[static_cast<size_t>(k)] = ras;
+            out[k] = ras;
             continue;
         }
         const int tev = (konst * (ras + (ras >> 7)) + 128) >> 8;
-        const float past = std::max(static_cast<float>(total) / 255.0f, 1.0f);
-        out[static_cast<size_t>(k)] =
-            std::min(static_cast<int>(std::nearbyint(static_cast<float>(tev) * past)), std::max(tev, 255));
+        const double past = std::max(total, 1.0);
+        out[k] = std::min(static_cast<int>(std::nearbyint(tev * past)), std::max(tev, 255));
     }
     return out;
 }
 
 // Checks a prelit quad drawn by draw_lamps against prelit_by_hand: each pixel within 1, and some brighter by hand than
-// the quad's color with no light, the material or the konst color.
+// with no lamp; where past, some brighter than the konst color, past the channel's clamp.
 void check_prelit(const LampFrames& drawn, const std::vector<Lamp>& lamps, bool baked, bool floats,
-                  const LampOptions& options, const char* label) {
+                  const LampOptions& options, const char* label, bool past = false) {
     REQUIRE_EQ(drawn.pixels.size(), size_t{1});
     CHECK_EQ(drawn.stats.lights_added, uint64_t{2});
-    const int unlit = options.konst != 0 ? options.konst : options.level;
-    uint32_t off = 0, brighter = 0;
+    uint32_t off = 0, brighter = 0, past_clamp = 0;
     int worst = 0;
     for (uint32_t py = 0; py < lamp_target; ++py)
         for (uint32_t px = 0; px < lamp_target; ++px) {
             const uint8_t* got = &drawn.pixels[0][(size_t{py} * lamp_target + px) * 4];
             const std::array<int, 4> want = prelit_by_hand(px, py, lamps, baked, floats, options);
+            const std::array<int, 4> unlit = prelit_by_hand(px, py, {}, baked, floats, options);
             int differ = 0;
             for (size_t k = 0; k < 4; ++k)
                 differ = std::max(differ, std::abs(int{got[k]} - want[k]));
-            brighter += want[0] > unlit + 1 ? 1u : 0u;
+            brighter += want[0] > unlit[0] + 1 ? 1u : 0u;
+            past_clamp += options.konst != 0 && want[0] > options.konst + 1 ? 1u : 0u;
             if (differ > 1 && off++ < 4)
                 std::printf("  %s, pixel (%u, %u): %u %u %u %u, by hand %d %d %d %d\n", label, px, py, got[0], got[1],
                             got[2], got[3], want[0], want[1], want[2], want[3]);
             worst = std::max(worst, differ);
         }
     const uint8_t* center = &drawn.pixels[0][(size_t{31} * lamp_target + 31) * 4];
-    std::printf("  %s: %u pixels brighter by hand, the worst %d from the numbers; under the lamp %u %u %u\n", label,
-                brighter, worst, center[0], center[1], center[2]);
+    std::printf("  %s: %u pixels brighter by hand, %u past the clamp, the worst %d from the numbers; under the lamp %u "
+                "%u %u\n",
+                label, brighter, past_clamp, worst, center[0], center[1], center[2]);
     CHECK_EQ(off, 0u);
     CHECK(brighter > 0);
+    if (past)
+        CHECK(past_clamp > 0);
 }
 
 TEST_CASE("material lowering: a prelit surface under a map's glow and an effect's") {
     // The facing quad prelit, one lamp over its center: by made normals, by made normals of triangles wound clockwise
     // (made pointing away from the eye, turned to face it), and by its own with normals not made. A static lamp of the
-    // world's, which its maker may have baked into the quad's colors, scales them; an effect's adds to them in full. In
-    // GX's steps and in floats, each pixel within 1 of the numbers worked by hand.
+    // world's, which its maker may have baked into the quad's colors, adds to them by the share they do not hold; an
+    // effect's adds to them in full. In GX's steps and in floats, each pixel within 1 of the numbers worked by hand.
     const std::vector<std::vector<Lamp>> frames = {{{{0.0f, 0.0f, -3.0f}, 0}}};
     for (const int kind : {0, 1, 2})
         for (const bool floats : {false, true})
@@ -1753,7 +1781,8 @@ TEST_CASE("material lowering: a bright prelit surface lit past its channel's cla
     // The facing quad prelit near white, its stage a konst color times its channel's color, one lamp over its center,
     // by made normals: the channel's color clamped at 255 (1 in floats), the stage's scaled by the sum over it, as a
     // texture times the unclamped color would be. Baked and an effect's, in GX's steps and in floats, each pixel within
-    // 1 of the numbers worked by hand and those under the lamp brighter than the konst color.
+    // 1 of the numbers worked by hand; under an effect's lamp, brighter than the konst color, where a static lamp of
+    // the world's adds to a color this bright half its light, which takes it to near the clamp.
     const std::vector<std::vector<Lamp>> frames = {{{{0.0f, 0.0f, -3.0f}, 0}}};
     for (const bool floats : {false, true})
         for (const bool baked : {true, false}) {
@@ -1763,7 +1792,7 @@ TEST_CASE("material lowering: a bright prelit surface lit past its channel's cla
             char label[64];
             std::snprintf(label, sizeof label, "bright, %s, %s", floats ? "floats" : "GX's steps",
                           baked ? "baked" : "an effect's");
-            check_prelit(drawn, frames[0], baked, floats, options, label);
+            check_prelit(drawn, frames[0], baked, floats, options, label, !baked);
         }
 }
 

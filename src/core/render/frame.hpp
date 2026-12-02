@@ -149,20 +149,47 @@ struct DrawClass {
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.
 constexpr uint32_t light_color_set = 1u << 24;
 
-// The lights a frame's draws give that it keeps: the nearest.
+// The lights a frame's draws give that it keeps: the brightest at the camera. And the most a frame records by
+// sl_frame_scene_light.
 constexpr uint32_t max_given_lights = 256;
 
-// A light a draw gives (SL_DRAW_GIVES_LIGHT, lights.hpp), while the GPU sink adds lights.
+// An added light's kind, as the fragment programs read it (lights.hpp, PlacedLight::kind).
+enum class LightKind : uint8_t {
+    // A light that moves, an effect's, a spell's, an item's: it adds to every receiver in full.
+    moving = 0,
+    // A fixed one, a map's lamp: its maker may have baked its light into the colors of the prelit surfaces around it,
+    // and it adds to those by how lit they are.
+    fixed = 1,
+    // The console's own, a positional light of GX's (sl_frame_light) that the draws' vertex lighting gave their lit
+    // channels already: it adds to the prelit surfaces alone.
+    console = 2,
+};
+
+// A light a frame gives, while the GPU sink adds lights (lights.hpp): a draw's glow (SL_DRAW_GIVES_LIGHT), a kit's
+// light of the scene (sl_frame_scene_light) or the console's positional light a draw binds.
 struct FrameLight {
-    uint32_t draw;   // its draw's index
-    uint32_t xform;  // its draw's first transform, as an index in xforms; UINT32_MAX for none, the identity
-    float center[3]; // its mesh's box's center, in the mesh's units
+    uint32_t draw;   // the draw it comes from, as an index in draws; UINT32_MAX for a kit's light of the scene
+    uint32_t xform;  // the transform it moves with, as an index in xforms; UINT32_MAX for none, the identity
+    float center[3]; // its place in that transform's space
     float reach;     // in the world's units
-    float color[3];  // 0 to 255
-    // A static draw of the world's: a map's maker may have baked its light into the colors of the prelit surfaces
-    // around it (lights.hpp, PlacedLight). Any other light, an effect's or one that moves, adds to them in full.
-    bool baked = false;
-    uint32_t view = 0; // its draw's view, as an index in views: its place is in that view's world
+    float color[3];  // linear light, its intensity in it
+    // How much of a full light it is, 0 to 1, by its glow's area against its reach: lights merged sum theirs
+    // (merge_lights), so many sparks together light as a whole glow would.
+    float coverage = 1.0f;
+    LightKind kind = LightKind::moving;
+    uint32_t view = 0;  // its view, as an index in views: its place is in that view's world
+    float score = 0.0f; // the classes' sort's: how bright it is at its view's camera
+};
+
+// A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,
+// UINT32_MAX for none, and its view as an index in views.
+struct SceneLight {
+    uint32_t xform;
+    uint32_t view;
+    float position[3];
+    float radius;
+    float color[3];
+    uint32_t flags;
 };
 
 // The reflective pieces a frame keeps: the nearest planes come from a few draws each, of up to 32 pieces.
@@ -214,6 +241,7 @@ struct sl_frame {
     uint32_t copy_count = 0;
     uint32_t light_count = 0;
     uint32_t light_ref_count = 0;
+    uint32_t scene_light_count = 0;  // of scene_lights
     uint32_t mesh_count = 0;         // frame meshes
     uint32_t mesh_data_bytes = 0;    // of mesh_data
     uint32_t instance_count = 0;     // sl_frame_instance calls recorded
@@ -244,6 +272,7 @@ struct sl_frame {
     sonar::Vector<sl_copy_desc> copies;
     sonar::Vector<sl_light_desc> lights;
     sonar::Vector<sl_light> light_refs;
+    sonar::Vector<sonar::render::SceneLight> scene_lights; // max_given_lights, from sl_frame_scene_light
     sonar::Vector<float> morph_weights;
     sonar::Vector<uint64_t> snaps;       // ids, as sl_xform_snap gave them
     sonar::Vector<uint64_t> owner_snaps; // owner prefixes (the id >> 24), from sl_owner_snap
@@ -301,8 +330,8 @@ struct sl_frame {
     // Per draw while the scene's classes are wanted, after the sink's checks: their class, flags and reason (the
     // draws of a hidden class then refused in draw_ok); empty, its memory freed, while they are not.
     sonar::Vector<sonar::render::DrawClass> classes;
-    // While the GPU sink adds lights (SL_LIGHTING_ADDED), after the classes: the lights the draws give, the 256
-    // nearest to the camera of the first view of the world, by their distance then draw; empty otherwise.
+    // While the GPU sink adds lights (SL_LIGHTING_ADDED), after the classes: the lights the frame gives (FrameLight),
+    // the 256 brightest at their views' cameras, then by draw; empty otherwise.
     sonar::Vector<sonar::render::FrameLight> given_lights;
     // While the GPU sink draws reflections (sl_render_set_reflections), after the classes: the reflective draws'
     // planes, the first max_reflectors in draw order; empty otherwise.

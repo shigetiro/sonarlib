@@ -150,6 +150,10 @@ typedef struct sl_render_desc {
     /** per frame, to start: the morph weights all draws give together (sl_draw_desc.morph_weights), an instance's
         once; 0: 4096. A desc of the size before this field takes 4096. */
     uint32_t max_morph_weights;
+    /** The game's world units in a meter, 0 or more: the added lights the scene's glows give (SL_LIGHTING_ADDED)
+        reach 11 meters from a map's static glow and 5 from one that moves; 0, unknown, as a desc of the size before
+        this field takes: they reach by their glows' sizes. */
+    float world_meter;
 } sl_render_desc;
 
 /** Starts the render module; NULL desc means every default. SL_ERROR_NOT_INITIALIZED before sl_init,
@@ -157,7 +161,8 @@ typedef struct sl_render_desc {
     snap_distance that is negative or not finite or a render_scale above 16 or only one of aspect_width and
     aspect_height set or a post chain with an unknown antialias, upscale or sharpen or a sharpness that is NaN or
     outside 0 to 1, or samples other than 0, 1, 2, 4 or 8, or max_pipelines or max_samplers above 65536 or
-    max_specializations above 32768 or frames_in_flight above 3, SL_ERROR_OUT_OF_MEMORY when the renderer or its frame
+    max_specializations above 32768 or frames_in_flight above 3 or a world_meter that is negative or not finite,
+    SL_ERROR_OUT_OF_MEMORY when the renderer or its frame
     slots do not fit.
 
     The GPU sink: SL_ERROR_INVALID_ARGUMENT for a width or height above 16384 divided by the render scale, a target

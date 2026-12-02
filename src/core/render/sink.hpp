@@ -83,12 +83,14 @@ struct MeshShape {
 };
 
 // A piece of a range that gives light, a group of its triangles near each other (classes.cpp, find_glow_pieces): its
-// box's center and largest side, in the mesh's units, and the mean of its corners' color 0 as MeshShape's.
+// box's center and largest side, in the mesh's units, the mean of its corners' color 0 as MeshShape's, and its
+// triangles' area, in the mesh's units squared.
 struct GlowPiece {
     float center[3];
     float largest;
     float color[4];
     uint8_t colored;
+    float area;
 };
 
 // A piece of a reflective range's flat part, its triangles across its thin axis (MeshShape::axis) near each other

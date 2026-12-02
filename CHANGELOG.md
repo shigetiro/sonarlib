@@ -9,6 +9,17 @@ change is listed with what callers have to do.
 
 ### Added
 
+- Lights of the scene from a kit, in `sonar/render/frame.h`: `sl_frame_scene_light` adds to a view a point light that
+  the game's own data says gives light, a lamp a map places, a spell's or a blast's light, an item's glow, as a kit's
+  light record (`sl_scene_light_desc`: a position, optionally in a transform of the frame, a radius and a linear color;
+  `SL_SCENE_LIGHT_FIXED` for a map's lamp). With added lights on (`sonar.video.added_lights`) it lights the view's
+  world, walls, floors and characters, as the lights the scene's glows give do; with them off it does nothing. Up to 256
+  a frame; past them `SL_ERROR_BUSY`, counted as an overflow. `sl_render_desc` gains `world_meter`, appended: the game's
+  world units in a meter, by which the scene's glows reach (0, as a desc of the size before it takes: by their glows'
+  sizes, as before). With added lights on, the console's positional lights the drawn draws bind (`sl_frame_light` with a
+  distance attenuation, no spot) light the prelit surfaces of the world too, which GX's lighting left unlit, out to
+  where their attenuation leaves a 32nd of their light.
+
 - Cut-out casters under rays: at `sonar.video.shadows` `rays`, a draw whose material keeps fragments by an alpha test or
   cutoff (a leaf, a fence, a grate) casts through its holes as under the maps, where it cast nothing before. It goes
   into the scene of rays as not opaque, and each receiver's ray reads the alpha the material's test would read at the
@@ -606,6 +617,25 @@ change is listed with what callers have to do.
   and interpolation to their defaults too, and still leave the effects as they are
   ([Video settings](docs/video-settings.md#the-preset)). Settings at their defaults now read `standard`, not
   `original`. The preset's choices gain one: a port that registered it first is read by name, as before.
+- Added lights (`sonar.video.added_lights`) follow pso-rewritten's lights; this entry supersedes what the other entries
+  of this release on added lights say of reaches, merging, the lights kept and how a surface takes them. A map's static
+  glow (a fixed light, a lamp) gives 0.6 of the color it shows, in linear light, out to 11 meters
+  (`sl_render_desc.world_meter`), less for a dim one, down to 0.4 of it, and none below a peak of 0.01; a glow that
+  moves (an effect's, a spark's) gives its full color out to 5 meters, its texture's glow times its tint as the tint is,
+  and none from a glow wider than that. A texture's glow is the mean of the light its texels add in linear light
+  (decoded by the power 2.2), each weighted by its luminance. A light's coverage, its glow's area against a fifth of its
+  reach squared, weights it as lights merge: lights of one view and kind within half the smaller reach of each other are
+  one, at their places weighted by their brightest part times their coverage, its color their colors times their
+  coverages over the coverages' sum or 1, its reach the largest of theirs, so that many small sparks light as one glow
+  of their area does. The 256 lights kept a frame are the brightest at the camera, their brightest part times their
+  coverage over 1 + (d/r)^2, where before they were the nearest. The lights add in linear light: a lit channel's color
+  gains its material's color times their light, as one more of the game's lights would give; a prelit surface's (one
+  whose material lights no channel) gains a moving light's in full and a fixed light's by how lit its colors are, half
+  where their luminance is 0.3 or more, as the lamp's light is in them already, down to none where its maker baked them
+  black. Before, a static glow reached twenty times its largest side and scaled the prelit surfaces' colors by up to
+  twice, which washed whole rooms, and every light's color was added in display levels. With added lights off nothing
+  changes.
+
 - A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
   `max_xform_refs`, `max_texture_refs`, `max_light_refs` and `max_morph_weights` are their starting sizes, doubled in
   the recording call that needs more and kept by the frame slot. Before, a draw past them was refused `SL_ERROR_BUSY`:

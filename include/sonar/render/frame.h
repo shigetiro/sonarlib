@@ -300,8 +300,9 @@ typedef enum sl_draw_class {
     their transforms and anchor together, the GPU sink as instances of one draw. For draws whose result does not depend
     on order, such as opaque ones that test and write depth. */
 #define SL_DRAW_ORDER_INDEPENDENT 0x20u
-/** The draw gives light: with added lights on (sonar.video.added_lights) it adds one light at the center of its mesh's
-    box. A kit may state it; core also sets it on the draws whose material adds its color and lights no channel that it
+/** The draw gives light: with added lights on (sonar.video.added_lights) it adds a light at the center of its mesh's
+    box, or of each group of its triangles apart from the others (sl_frame_scene_light gives one by place). A kit may
+    state it; core also sets it on the draws whose material adds its color and lights no channel that it
     classes as effects, frame meshes and particle sets among them, or as static parts of the world that the material
     fogs, and a rule file's +gives_light sets it. */
 #define SL_DRAW_GIVES_LIGHT 0x40u
@@ -459,6 +460,34 @@ typedef struct sl_light_desc {
     included, for a zero transform or one not of this frame, or for a coefficient that is not finite; and, counted as an
     overflow, when the frame has max_lights lights. Game thread. */
 SL_API sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc);
+
+/** sl_scene_light_desc.flags: a fixed light, a map's lamp, whose light the map's maker may have baked into the colors
+    of the prelit surfaces around it: on those it adds by how lit they are (half where they are lit, none where they
+    are baked black). Without it the light moves (an effect's, a spell's, an item's glow) and adds in full. */
+#define SL_SCENE_LIGHT_FIXED 0x1u
+
+/** A light of the scene that the game's own data says gives light, a light record of a kit's: a lamp the map places,
+    a spell's or a blast's light, an item's glow. While the added lights are on (sonar.video.added_lights,
+    SL_LIGHTING_ADDED) it lights the view's world around it, the walls, floors and characters within its radius, as a
+    point light whose light falls off as (1 - (d/r)^4)^2 / (1 + 8 (d/r)^2); with them off it does nothing. Positions
+    and the radius are in the units of the view's world. */
+typedef struct sl_scene_light_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_scene_light_desc); /**< in C: SL_SIZE(sl_scene_light_desc) */
+    sl_xform xform; /**< a transform of this frame it moves with, its position in that transform's space; zero: the
+                         position is in the view's world */
+    sl_vec3 position;
+    float radius;   /**< where its light ends, above 0 */
+    sl_vec3 color;  /**< its light, linear, its intensity in it: 1 is a full white light at its place; 0 or more */
+    uint32_t flags; /**< SL_SCENE_LIGHT_* */
+} sl_scene_light_desc;
+
+/** Adds a light of the scene to a view of the frame. SL_ERROR_NOT_INITIALIZED when the module is stopped;
+    SL_ERROR_INVALID_ARGUMENT for a NULL desc, a frame that is not the one being recorded, NULL included, a view not of
+    this frame, a transform not of this frame, a position, radius or color that is not finite, a radius not above 0, a
+    color part below 0 or an unknown flag, each refusal but a NULL desc counted as a problem; SL_ERROR_BUSY, counted
+    as an overflow, past the frame's 256. The renderer keeps the 256 brightest at the camera of the lights the scene's
+    glows give and these together, and merges lights that lie within half the smaller of their radii. Game thread. */
+SL_API sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_light_desc* desc);
 
 /** Adds a draw in a view of this frame. SL_ERROR_NOT_INITIALIZED when the module is stopped. SL_ERROR_INVALID_ARGUMENT
     for a NULL desc, a frame that is not the one being recorded, NULL included, a view not of this frame, xform_count

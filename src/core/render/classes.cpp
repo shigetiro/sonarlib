@@ -55,10 +55,19 @@ constexpr uint32_t shape_samples = 4096;     // elements a range's box is sample
 constexpr uint32_t level_bins = 256;         // a flat range's thickness is counted in, for its level
 constexpr uint32_t glow_samples = 4096;      // triangles a range's glow pieces are sampled over
 constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, found again each frame
-constexpr float light_reach_sides = 4.0f;    // a light's reach, in its glow's (or piece's) largest sides
-// A baked light's, a map's static glow's: a lamp's halo lights the walls and the ground around it, as far as a fixed
-// lamp of pso-rewritten's reaches beside a Forest gate's lamp of its size (110 by 5.65).
-constexpr float fixture_reach_sides = 20.0f;
+// The light a glow gives, as pso-rewritten's: a map's static glow (a fixed light, a lamp) at 0.6 of the color it shows,
+// in linear light, out to 11 meters, less for a dim one (its peak's square root against 0.6's, down to 0.4 of it),
+// and none below a peak of 0.01; one that moves (an effect's, a spark's) at its full color out to 5 meters, none from
+// a glow wider than that, a flash across the screen, its texture's glow in linear light times its tint as it is (the
+// color it shows over a white texture), as pso-rewritten's particle lights take it. Its coverage is its glow's area
+// against a fifth of its reach squared, so many small sparks light as much as one glow of their area (merge_lights).
+constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 5.0f;
+constexpr float fixed_intensity = 0.6f, moving_intensity = 1.0f;
+constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
+constexpr float coverage_side = 0.2f;
+// Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
+// a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
+constexpr float light_reach_sides = 4.0f, fixture_reach_sides = 20.0f;
 constexpr uint32_t max_glow_pieces = 32; // pieces of a range that gives light; past them a triangle joins the nearest
 constexpr uint64_t sweep_every = 256;    // classed frames between sweeps of the across-ticks state
 constexpr uint64_t sweep_age = 64;       // entries not seen for this many are dropped
@@ -384,8 +393,8 @@ struct FoundPiece {
 // triangle, or starts one; past max_glow_pieces it joins the nearest. A piece's center and side are its triangles'
 // box's, its color the mean of its corners' color 0. With flat_axis 0 to 2, only the triangles that face along that
 // axis (their area across it at least flat_share of their own) are read, and a piece's area is theirs across the axis,
-// scaled from the sampled to all; with flat_axis 3, every triangle is read and the areas are 0. None when no triangle
-// could be read. corners is scratch.
+// scaled from the sampled to all; with flat_axis 3, every triangle is read and a piece's area is its triangles' own, so
+// scaled. None when no triangle could be read. corners is scratch.
 constexpr float flat_share = 0.7f;
 
 void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat_axis, uint32_t max_samples,
@@ -412,7 +421,7 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
     // many corners had one; and its area across the flat axis.
     constexpr size_t stride = 14;
     Vector<float> areas;
-    if (!corners.reserve(size_t{samples} * stride) || (flat_axis < 3 && !areas.reserve(samples)))
+    if (!corners.reserve(size_t{samples} * stride) || !areas.reserve(samples))
         return;
     double sides = 0.0;
     uint32_t tried = 0;
@@ -445,15 +454,19 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
         if (!ok)
             continue;
         ++tried;
-        if (flat_axis < 3) {
+        {
             const float u[3] = {c[1][0] - c[0][0], c[1][1] - c[0][1], c[1][2] - c[0][2]};
             const float w[3] = {c[2][0] - c[0][0], c[2][1] - c[0][1], c[2][2] - c[0][2]};
             const float cross[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
             const float whole = std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
-            const float across = std::fabs(cross[flat_axis]);
-            if (!(whole > 0.0f) || !(across >= flat_share * whole))
-                continue;
-            (void)areas.push_back(0.5f * across);
+            if (flat_axis < 3) {
+                const float across = std::fabs(cross[flat_axis]);
+                if (!(whole > 0.0f) || !(across >= flat_share * whole))
+                    continue;
+                (void)areas.push_back(0.5f * across);
+            } else {
+                (void)areas.push_back(std::isfinite(whole) ? 0.5f * whole : 0.0f);
+            }
         }
         float longest = 0.0f;
         for (uint32_t j = 0; j < 3; ++j) {
@@ -514,8 +527,7 @@ void find_pieces(const MeshData& m, uint32_t first, uint32_t count, uint8_t flat
                 piece.hi[i] = std::max(piece.hi[i], c[j * 3 + i]);
             }
         }
-        if (flat_axis < 3)
-            piece.area += areas[t];
+        piece.area += areas[t];
         for (int i = 0; i < 4; ++i)
             piece.rgba[i] += c[9 + i];
         piece.colors += c[13];
@@ -557,7 +569,8 @@ void find_glow_pieces(const MeshData& m, uint32_t first, uint32_t count, uint32_
         (void)out.push_back(GlowPiece{{f.center[0], f.center[1], f.center[2]},
                                       f.largest,
                                       {f.color[0], f.color[1], f.color[2], f.color[3]},
-                                      f.colored});
+                                      f.colored,
+                                      f.area});
 }
 
 // The pieces of a reflective range's flat part across its thin axis, into out.
@@ -987,6 +1000,7 @@ struct Classes::State {
     Vector<float> glow_corners;         // find_glow_pieces' scratch
     Vector<FoundPiece> glow_found;      // the same
     Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
+    Vector<uint8_t> console_taken;      // per frame light: its positional light is given
     uint32_t unshaped = 0;              // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
@@ -1627,6 +1641,12 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint32_t bound = means_of(glow, means);
             return shown_light(*material, d, means, bound, ras);
         };
+        // The color it shows over white textures, its tint.
+        const auto tint = [&](const float* ras) {
+            const TextureMean white[SL_DRAW_MAX_TEXTURES];
+            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
+            return material ? shown_light(*material, d, white, bound, ras) : 0u;
+        };
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
         // found once (find_reflect_pieces), else its whole box.
@@ -1726,25 +1746,52 @@ void Classes::classify(Frame& f, Resources& r) {
                 pieces = cached, piece_count = found;
         }
         const float scale = xf ? largest_scale(xf->world) : 1.0f;
-        const bool baked = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
+        const bool fixed = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
+        const float intensity = fixed ? fixed_intensity : moving_intensity;
+        const bool rule_reach = rule && rule->reach > 0.0f;
+        const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
         for (uint32_t p = 0; p < piece_count; ++p) {
-            const float sides = baked ? fixture_reach_sides : light_reach_sides;
-            const float reach =
-                rule && rule->reach > 0.0f ? rule->reach : sides * std::max(pieces[p].largest * scale, shape.quad);
-            const uint32_t piece_color =
-                rule_color || !pieces[p].colored || piece_count == 1 ? color : shown(true, pieces[p].color);
+            const float side = std::max(pieces[p].largest * scale, shape.quad);
+            float reach = rule_reach           ? rule->reach
+                          : meter_reach > 0.0f ? meter_reach
+                                               : (fixed ? fixture_reach_sides : light_reach_sides) * side;
+            const bool own_color = !rule_color && pieces[p].colored && piece_count > 1;
+            const uint32_t piece_color = own_color ? shown(true, pieces[p].color) : color;
             if (!(reach > 0.0f) || !std::isfinite(reach) || piece_color == 0) {
                 ++unshaped_lights;
                 continue;
             }
+            // Its light, linear, at its intensity; a moving one's tint taken as it is.
+            const uint32_t tinted = fixed || rule_color ? 0u : tint(own_color ? pieces[p].color : shape_ras);
+            float light_color[3];
+            float peak = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                const float shown01 = static_cast<float>(piece_color >> (16 - 8 * k) & 255u) / 255.0f;
+                float linear = std::pow(shown01, 2.2f);
+                if (tinted != 0) {
+                    const float tint01 = static_cast<float>(tinted >> (16 - 8 * k) & 255u) / 255.0f;
+                    linear = tint01 > 0.0f ? std::min(linear * tint01 / std::pow(tint01, 2.2f), 1.0f) : 0.0f;
+                }
+                light_color[k] = intensity * linear;
+                peak = std::max(peak, light_color[k]);
+            }
+            if (fixed && !rule_reach) {
+                if (peak < fixed_least_peak)
+                    continue;
+                reach *= std::clamp(std::sqrt(peak / fixed_intensity), fixed_least_reach, 1.0f);
+            } else if (!fixed && !rule_reach && meter_reach > 0.0f && side > reach) {
+                continue;
+            }
+            const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
+            const float cover = coverage_side * reach;
+            const float coverage = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
             const FrameLight light{i,
                                    xf ? d.xforms[0].id - 1 : UINT32_MAX,
                                    {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
                                    reach,
-                                   {static_cast<float>(piece_color >> 16 & 255u),
-                                    static_cast<float>(piece_color >> 8 & 255u),
-                                    static_cast<float>(piece_color & 255u)},
-                                   baked,
+                                   {light_color[0], light_color[1], light_color[2]},
+                                   coverage,
+                                   fixed ? LightKind::fixed : LightKind::moving,
                                    v};
             if (!f.given_lights.push_back(light))
                 ++unshaped_lights;
@@ -1778,22 +1825,79 @@ void Classes::classify(Frame& f, Resources& r) {
     if (blobs_hidden)
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
-    // The lights nearest the camera, each by its distance from its own view's camera, then by draw: a view's camera
-    // sees its world, and an effect a game draws in eye space, by a camera that does not move, is as near as it is to
-    // the eye.
     if (lights) {
-        const auto distance2 = [&](const FrameLight& l) {
+        // The kit's lights of the scene (sl_frame_scene_light).
+        for (uint32_t n = 0; n < f.scene_light_count; ++n) {
+            const SceneLight& l = f.scene_lights[n];
+            const FrameLight light{UINT32_MAX,
+                                   l.xform,
+                                   {l.position[0], l.position[1], l.position[2]},
+                                   l.radius,
+                                   {l.color[0], l.color[1], l.color[2]},
+                                   1.0f,
+                                   (l.flags & SL_SCENE_LIGHT_FIXED) ? LightKind::fixed : LightKind::moving,
+                                   l.view};
+            if (!f.given_lights.push_back(light))
+                ++unshaped_lights;
+        }
+        // The console's positional lights the drawn draws bind, a light whose distance attenuation falls (k1 or k2
+        // above 0) and that is no spot (a0 = 1, a1 = a2 = 0), at its color, once each, in the view of the first draw
+        // that binds it: it reaches where its attenuation, k0 + k1 d + k2 d^2, is 32, a 32nd of its light.
+        if (f.light_count && s.console_taken.resize(f.light_count)) {
+            std::fill(s.console_taken.begin(), s.console_taken.end(), uint8_t{0});
+            for (uint32_t i = 0; i < f.draw_count; ++i) {
+                const sl_resolved_draw& rd = f.draws[i];
+                if (!f.draw_ok[i] || rd.view.id < 1 || rd.view.id > f.view_count || !rd.desc.lights)
+                    continue;
+                for (uint32_t n = 0; n < rd.desc.light_count; ++n) {
+                    const uint32_t id = rd.desc.lights[n].id;
+                    if (id < 1 || id > f.light_count || s.console_taken[id - 1])
+                        continue;
+                    s.console_taken[id - 1] = 1;
+                    const sl_light_desc& l = f.lights[id - 1];
+                    const float* k = l.distance_attenuation;
+                    const float* a = l.angle_attenuation;
+                    if (!(k[1] > 0.0f || k[2] > 0.0f) || a[0] != 1.0f || a[1] != 0.0f || a[2] != 0.0f ||
+                        !(k[0] < 32.0f) || k[1] < 0.0f || k[2] < 0.0f)
+                        continue;
+                    const float reach =
+                        k[2] > 0.0f ? (std::sqrt(k[1] * k[1] + 4.0f * k[2] * (32.0f - k[0])) - k[1]) / (2.0f * k[2])
+                                    : (32.0f - k[0]) / k[1];
+                    if (!(reach > 0.0f) || !std::isfinite(reach) || (l.color[0] | l.color[1] | l.color[2]) == 0)
+                        continue;
+                    FrameLight light{i,
+                                     l.xform.id ? l.xform.id - 1 : UINT32_MAX,
+                                     {0.0f, 0.0f, 0.0f},
+                                     reach,
+                                     {},
+                                     1.0f,
+                                     LightKind::console,
+                                     rd.view.id - 1};
+                    for (int c = 0; c < 3; ++c)
+                        light.color[c] = std::pow(static_cast<float>(l.color[c]) / 255.0f, 2.2f);
+                    if (!f.given_lights.push_back(light))
+                        ++unshaped_lights;
+                }
+            }
+        }
+        // The lights brightest at the camera, each its brightest part times its coverage over 1 + (d/r)^2 by its
+        // distance from its own view's camera, then by draw: a view's camera sees its world, and an effect a game draws
+        // in eye space, by a camera that does not move, is as near as it is to the eye.
+        const auto score = [&](const FrameLight& l) {
             Vec3 at{l.center[0], l.center[1], l.center[2]};
             if (l.xform != UINT32_MAX)
                 at = transform_point(Mat34(f.xforms[l.xform].world), at);
             if (l.view < f.view_count)
                 at = transform_point(Mat34(f.views[l.view].camera.view), at);
             const float d2 = at.x * at.x + at.y * at.y + at.z * at.z;
-            return std::isnan(d2) ? INFINITY : d2;
+            const float bright = std::max({l.color[0], l.color[1], l.color[2]}) * l.coverage;
+            const float s2 = bright / (1.0f + d2 / (l.reach * l.reach));
+            return std::isnan(s2) ? 0.0f : s2;
         };
+        for (FrameLight& l : f.given_lights)
+            l.score = score(l);
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {
-            const float da = distance2(a), db = distance2(b);
-            return da != db ? da < db : a.draw < b.draw;
+            return a.score != b.score ? a.score > b.score : a.draw < b.draw;
         });
         const size_t count = f.given_lights.size();
         if (count > max_given_lights)

@@ -40,8 +40,9 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            mesh_data.resize(caps.frame_mesh_bytes) && mesh_snap_cause.resize(caps.frame_meshes) &&
            mesh_sorted.resize(caps.frame_meshes) && mesh_particles.resize(caps.frame_meshes) &&
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
-           light_refs.resize(caps.light_refs) && normals.resize(caps.xforms) && has_normal.resize(caps.xforms) &&
-           phases.resize(caps.xforms) && labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
+           light_refs.resize(caps.light_refs) && scene_lights.resize(sonar::render::max_given_lights) &&
+           normals.resize(caps.xforms) && has_normal.resize(caps.xforms) && phases.resize(caps.xforms) &&
+           labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -50,7 +51,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     view_count = xform_count = draw_count = ref_count = texture_ref_count = snap_count = forget_count = copy_count = 0;
     owner_snap_count = 0;
     mesh_count = mesh_data_bytes = light_count = light_ref_count = instance_count = instance_draws = normal_count = 0;
-    morph_weight_count = phase_count = 0;
+    morph_weight_count = phase_count = scene_light_count = 0;
     snap_all = false;
     owner_depth = owner_underflows = owner_overflows = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
@@ -669,7 +670,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(*desc.post) ||
         !valid_samples(desc.samples) || desc.max_pipelines > gpu_max_pipelines ||
         desc.max_samplers > gpu_max_samplers || desc.max_specializations > gpu_max_specializations ||
-        desc.frames_in_flight > 3)
+        desc.frames_in_flight > 3 || !(desc.world_meter >= 0.0f) || !std::isfinite(desc.world_meter))
         return SL_ERROR_INVALID_ARGUMENT;
     // A view's, transform's or light's number in its frame must fit a handle's index bits.
     caps_.views = std::min(or_default(desc.max_views, 16), handle_index_mask);
@@ -689,6 +690,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));
     caps_.morph_weights = or_default(desc.max_morph_weights, 4096);
     snap_distance_ = desc.snap_distance;
+    classes_.set_world_meter(desc.world_meter);
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
     resources_.meshes = HandlePool<Mesh, 256>(max_meshes);
@@ -1177,6 +1179,7 @@ void Renderer::count_overflow(Limit limit) {
         {"the owner pairs, sl_render_desc.max_xforms + max_draws + max_frame_meshes", owned},
         {"one owner pair's ordinals, fixed", uint64_t{1} << 24},
         {"the retired owners, sl_render_desc.max_xforms + max_draws + max_frame_meshes", owned},
+        {"the scene lights, fixed", max_given_lights},
     };
     static_assert(std::size(named) == static_cast<size_t>(Limit::count));
     const Named& n = named[static_cast<uint32_t>(limit)];
@@ -1499,6 +1502,31 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
     frame->lights[frame->light_count] = desc;
     frame->lights[frame->light_count].xform.id = xform;
     return {frame_handle(*frame, ++frame->light_count)};
+}
+
+sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene_light_desc& desc) {
+    if (!recording(frame))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint32_t v = frame_number(*frame, view.id, frame->view_count);
+    const uint32_t xform = desc.xform.id ? frame_number(*frame, desc.xform.id, frame->xform_count) : UINT32_MAX;
+    const float values[7] = {desc.position.x, desc.position.y, desc.position.z, desc.radius,
+                             desc.color.x,    desc.color.y,    desc.color.z};
+    bool valid = v != 0 && xform != 0 && desc.radius > 0.0f && (desc.flags & ~SL_SCENE_LIGHT_FIXED) == 0;
+    for (int i = 0; valid && i < 7; ++i)
+        valid = std::isfinite(values[i]) && (i < 4 || values[i] >= 0.0f);
+    if (!valid) {
+        count_problem();
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    if (frame->scene_light_count == frame->scene_lights.size()) {
+        count_overflow(Limit::scene_lights);
+        return SL_ERROR_BUSY;
+    }
+    frame->scene_lights[frame->scene_light_count++] =
+        SceneLight{xform == UINT32_MAX ? UINT32_MAX : xform - 1,        v - 1,
+                   {desc.position.x, desc.position.y, desc.position.z}, desc.radius,
+                   {desc.color.x, desc.color.y, desc.color.z},          desc.flags};
+    return SL_OK;
 }
 
 sl_mesh Renderer::frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc& desc) {

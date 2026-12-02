@@ -267,9 +267,11 @@ the chain the bound window's settings give.
 - `sonar.video.made_normals` gives each shape the game makes without normals ones made from its triangles, for
   per-pixel lighting to light it by. They are made with each shape, on or off, so turning it on lights the shapes
   already made too.
-- `sonar.video.added_lights` makes what glows in the game, a lamp, a window by night or a fire, light what is around
-  it. A world whose shade is painted into its colors
-  and whose shapes have no normals, as many a game's maps, is lit by them only while made normals are on.
+- `sonar.video.added_lights` makes what gives light in the game, a lamp the map places, a fire, a spell or a blast,
+  light the walls, floors and characters around it, in linear light as a real light would, from what the game draws
+  and the lights it sets ([Rendering](rendering.md#lighting-and-shadows)). A map's lamp adds less to the surfaces whose
+  colors hold its light already. A world whose shade is painted into its colors and whose shapes have no normals, as
+  many a game's maps, is lit by them only while made normals are on.
 - `sonar.video.shadows` makes things cast shadows from the key light, the sun or the brightest far light, onto
   themselves and what is under them, in place of the game's round shadows. Each level is sharper and reaches farther:
   low draws 2 cascades of 1024 by 1024 texels, medium 3 of 2048, and high 4 of 4096. Characters always cast. The

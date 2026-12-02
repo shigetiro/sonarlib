@@ -472,6 +472,16 @@ sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc) {
                                                                               : sl_light{0};
 }
 
+sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_light_desc* desc) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_scene_light_desc scratch;
+    return desc && (desc = SL_SIZED_READ(sl_scene_light_desc, desc, &scratch))
+               ? r->frame_scene_light(frame, view, *desc)
+               : SL_ERROR_INVALID_ARGUMENT;
+}
+
 void sl_owner_begin(sl_frame* frame, uint64_t owner) {
     if (Use r; r)
         r->owner_begin(frame, owner);

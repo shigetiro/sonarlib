@@ -23,9 +23,10 @@ constexpr uint32_t light_grid_x = 16, light_grid_y = 9, light_grid_z = 24;
 
 // A texture's mean color, from the level 0 texels sl_texture_create was given, each weighted by its alpha and at most
 // 4096 of them sampled: light_color_set | 0xRRGGBB, black when every alpha is 0, or 0 for none (BC7's, no data). Its
-// mean alpha, 0 to 255, goes to alpha, 0 for none. Its glow goes to glow, in the same form: the mean of the colors its
-// texels add, red, green and blue times alpha, each weighted by its luminance, so that a glow's bright core sets it
-// and not the dark or clear texels around it.
+// mean alpha, 0 to 255, goes to alpha, 0 for none. Its glow goes to glow, in the same form: as pso-rewritten's
+// glowTextureColor, the mean of the light its texels add, red, green and blue times alpha, decoded (gamma 2.2), each
+// weighted by its linear luminance, so that a glow's bright core sets it and not the dark or clear texels around it,
+// encoded again.
 uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32_t* glow);
 
 // A bound texture's means for shown_light, 0 to 255: its mean color, weighted by alpha, and its mean alpha; known
@@ -52,17 +53,19 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
 // shadow above one half stays while shadows are drawn, a glow the classes took for a shadow (classes.cpp).
 float shown_luminance(uint32_t color);
 
-// A light at a present: its place in the world of its view, its reach in the world's units, its color from 0 to 255,
-// and 1 when it may be baked (FrameLight::baked), else 0. A baked light scales a prelit surface's colors, which hold it
-// already, up to twice; any other adds to them in full (material_lowering.cpp, ChannelLighting). Its view is its
-// draw's, as an index in the present's views (FrameLight::view): the views of its lens take it at its place in that
-// view's eye space, and any other at its place in the world by their own camera (LightsWriter::write).
+// A light at a present: its place in the world of its view, its reach in the world's units, its color in linear
+// light, and its kind (FrameLight::kind) as a float, which the fragment programs read (material_lowering.cpp,
+// ChannelLighting): 0 a light that moves, 1 a fixed one, 2 the console's. Its view is its light's, as an index in the
+// present's views (FrameLight::view): the views of its lens take it at its place in that view's eye space, and any
+// other at its place in the world by their own camera (LightsWriter::write). Its coverage is its light's
+// (FrameLight::coverage), which merge_lights takes into its color.
 struct PlacedLight {
     float position[3];
     float reach;
     float color[3];
-    float baked = 0.0f;
+    float kind = 0.0f;
     uint32_t view = 0;
+    float coverage = 1.0f;
 };
 
 // A transform of the current frame, as an index in its xforms, as a present places it: blended from previous as the
@@ -77,12 +80,13 @@ Mat34 presented_world(const sl_resolved_frame& frame, const Frame& current, cons
 bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Frame* previous, const Pairing* pairing,
                   Vector<PlacedLight>& out);
 
-// Merges placed lights in place, as one glow drawn in several layers, a fixture's halos or an effect's sparks give
-// one light and not one for each: in their order, each joins the first light kept before it of its view and baked
-// flag whose place, the mean of its lights' places weighted by their brightness, is within half the smaller of their
-// reaches, the smaller of the kept light's lights' reaches, or is kept. A kept light's color is its lights' mean, its
-// reach the farthest any of them reaches from its place. At most max_given_lights are merged; any past them are
-// kept as they are.
+// Merges placed lights in place, as pso-rewritten's clusters, so that one glow drawn in several layers, a fixture's
+// halos or an effect's sparks give one light and not one for each: in their order, each joins the first light kept
+// before it of its view and kind whose place, the mean of its lights' places weighted by their power (their brightest
+// part times their coverage), is within half the smaller of their reaches, the smaller of the kept light's lights'
+// reaches, or is kept. A kept light's color is its lights' colors times their coverages, summed, over their
+// coverages' sum or 1 where that is less, so that sparks light as much together as their area does; its reach the
+// largest of theirs, and its coverage 1. At most max_given_lights are merged; any past them are dropped.
 void merge_lights(Vector<PlacedLight>& lights);
 
 // The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false

@@ -189,6 +189,8 @@ class Classes {
 
     // The root rule files are read from; tests set another before the first want.
     void set_root(const char* root);
+    // sl_render_desc.world_meter, at sl_render_init.
+    void set_world_meter(float meter) { world_meter_ = meter; }
 
   private:
     struct State;
@@ -211,6 +213,7 @@ class Classes {
     bool loading_ = false;
     char root_[64] = "user:classes";
     char game_id_[16] = {};
+    float world_meter_ = 0.0f;
 
     // sl_render_stats', which any thread reads.
     std::atomic<uint64_t> frames_{0};

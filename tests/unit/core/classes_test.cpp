@@ -20,6 +20,7 @@
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -1381,6 +1382,18 @@ struct WantLight {
     float color[3];
 };
 
+// A light's color part from the one its draw shows, 0 to 255, as the classes make it: a fixed light's, a map's static
+// glow's, 0.6 of it in linear light; a moving one's, its glow's light times its tint as it is (the color it shows over
+// white), so the glow in linear light where its texture's glow sets the color over white, and the color as it is where
+// no texture does.
+float fixed_part(float shown) { return 0.6f * std::pow(shown / 255.0f, 2.2f); }
+float linear_part(float shown) { return std::pow(shown / 255.0f, 2.2f); }
+float tinted_part(float shown) { return shown / 255.0f; }
+// A fixed light's reach from its reach in sides, by its brightest part: that over 0.6, square-rooted, at least 0.4.
+float fixed_reach(float sides_reach, float peak) {
+    return sides_reach * std::clamp(std::sqrt(peak / 0.6f), 0.4f, 1.0f);
+}
+
 void check_lights(const sl_frame* f, const WantLight* want, size_t count, const char* file, int line) {
     char message[512];
     if (f->given_lights.size() != count) {
@@ -1423,9 +1436,10 @@ void check_lights(const sl_frame* f, const WantLight* want, size_t count, const 
 
 TEST_CASE("what gives light") {
     // The model's additive effects, the kit's flag and the rules' +gives_light, each light at its box's center by its
-    // draw's first transform, its color the rule's or the one its draw shows (the next case), its reach the rule's or
-    // four times its box's largest side by its transform's scale, twenty times for a static draw of the world's, a
-    // map's fixture; the nearest max_given_lights to the camera of the first view of the world kept.
+    // draw's first transform, its color the rule's or the one its draw shows (the next case) in linear light, its reach
+    // the rule's or four times its box's largest side by its transform's scale, for a static draw of the world's, a
+    // map's fixture, twenty times by its brightness at 0.6 of its color; the brightest max_given_lights at the camera
+    // of the first view of the world kept.
     Scene scene("classes_lights");
     scene.rules("GAFE01/lights.txt", "tex_lamp world +gives_light\n"
                                      "tex_red world +gives_light light=FF0000 reach=3\n"
@@ -1484,9 +1498,9 @@ TEST_CASE("what gives light") {
         kit.flags = SL_DRAW_GIVES_LIGHT;
         r.draw_at(d_kit, w, kit);
         // The model's additive effects, by SL_BLEND_ADD and by a custom blend that adds its color. A light reads its
-        // texture's glow at full alpha: the lamp's texels add (200, 100, 0) and a third of (0, 100, 200), which by
-        // their luminance give (160, 87, 13), where their mean (150, 100, 50) by their mean alpha 170 gave (100, 67,
-        // 33).
+        // texture's glow at full alpha: the lamp's texels add (200, 100, 0) and a third of (0, 100, 200), which in
+        // linear light by their luminance give (195, 98, 17) encoded again, where their mean (150, 100, 50) by their
+        // mean alpha 170 gave (100, 67, 33).
         const sl_xform add_xf[1] = {r.place(xid(81), 2.0f)};
         sl_draw_desc glowing = textured(draw_of(cube, add, add_xf, 1), glow);
         glowing.cls = SL_DRAW_CLASS_EFFECT;
@@ -1530,18 +1544,29 @@ TEST_CASE("what gives light") {
                 sonar::test::fail(__FILE__, __LINE__, ("draw " + std::to_string(i) + "'s gives_light").c_str());
         }
         CHECK_EQ(uint32_t{r.f->classes[d_hud].cls}, uint32_t{SL_DRAW_CLASS_HUD});
-        // Nearest first: the camera stands at 0. The world's static draws reach twenty times their largest side, the
-        // effects four times.
+        // Brightest at the camera first, which stands at 0: each light's brightest part times its coverage, its
+        // cube's six sides of area against a fifth of its reach squared, at most 1, over 1 + (d/r)^2. The effects of
+        // reach 4 cover theirs whole; the world's static draws, at 0.6 of their colors and reaching twenty times their
+        // largest side less by their brightness, cover 6 / 16 of it (white), 6 / 8.87 (the lamp's glow); the red
+        // rule's light of reach 3, its cube whole, falls off soonest.
+        const float glow_fixed[3] = {fixed_part(195), fixed_part(98), fixed_part(17)};
+        const float glow_reach = fixed_reach(20.0f, glow_fixed[0]);
         const WantLight want[] = {
-            {d_bad, {0.5f, 0.5f, 0.5f}, 20.0f, {160, 87, 13}},    {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {255, 255, 255}},
-            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {160, 87, 13}},     {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {255, 255, 255}},
-            {d_lamp, {5.0f, 1.0f, 1.0f}, 40.0f, {160, 87, 13}},   {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {255, 0, 0}},
-            {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {255, 255, 255}},
+            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, 1.0f, 1.0f}},
+            {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {linear_part(195), linear_part(98), linear_part(17)}},
+            {d_bad, {0.5f, 0.5f, 0.5f}, glow_reach, {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
+            {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+            {d_lamp,
+             {5.0f, 1.0f, 1.0f},
+             fixed_reach(40.0f, glow_fixed[0]),
+             {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
+            {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+            {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {0.6f, 0.0f, 0.0f}},
         };
         CHECK_LIGHTS(r.f, want);
-        CHECK_EQ(r.f->given_lights[0].xform, UINT32_MAX);
-        REQUIRE(r.f->given_lights[1].xform < r.f->xform_count);
-        CHECK_EQ(r.f->xforms[r.f->given_lights[1].xform].id, xid(80));
+        CHECK_EQ(r.f->given_lights[2].xform, UINT32_MAX);
+        REQUIRE(r.f->given_lights[3].xform < r.f->xform_count);
+        CHECK_EQ(r.f->xforms[r.f->given_lights[3].xform].id, xid(80));
         for (int k = 0; k < 3; ++k)
             CHECK_EQ(r.f->given_lights[4].center[k], 0.5f);
     }
@@ -1603,10 +1628,11 @@ sl_material glow_material(uint8_t fog) {
 }
 
 TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
-    // Of effects, a frame mesh's and particles' too, each light colored by its vertex colors' mean as well; a particle
-    // set's reach by its largest quad where that is larger than its box. Of the world, a static additive draw its
-    // material fogs, marked baked, reaching twenty times its largest side; an unfogged one gives none. A range of glows
-    // apart from each other, a map's lamps' halos of one material, gives a light at each.
+    // Of effects, a frame mesh's and particles' too, each light colored by its vertex colors' mean as well, as they
+    // are, its tint; a particle set's reach by its largest quad where that is larger than its box. Of the world, a
+    // static additive draw its material fogs, a fixed light at 0.6 of its color in linear light, reaching twenty times
+    // its largest side by its brightness; an unfogged one gives none. A range of glows apart from each other, a map's
+    // lamps' halos of one material, gives a light at each.
     Scene scene("classes_glows");
     classes_want(classes_want_goldens | classes_want_lights, true);
     struct Vertex {
@@ -1689,26 +1715,32 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
     CHECK_CLASS(r.f, d_sparks, SL_DRAW_CLASS_EFFECT, R::particles, SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_glow, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_beam, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
-    // The particles' color: green and half blue by their alpha, the blend's share of it.
+    // The particles' color: green and half blue by their alpha, the blend's share of it. The fogged glow's, orange of
+    // (100, 50, 0), is dim enough that its reach is the least, 0.4 of twenty sides.
+    const float halo_peak = fixed_part(200);
     const WantLight want[] = {
-        {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},    {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {100, 50, 0}},
-        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0, 128, 64}}, {d_glow, {20.5f, 0.5f, 0.5f}, 20.0f, {100, 50, 0}},
-        {d_halos, {40.5f, 0.5f, 0.0f}, 20.0f, {200, 100, 0}}, {d_halos, {50.5f, 0.5f, 0.0f}, 20.0f, {200, 100, 0}},
+        {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {tinted_part(100), tinted_part(50), 0.0f}},
+        {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {tinted_part(100), tinted_part(50), 0.0f}},
+        {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0.0f, tinted_part(128), tinted_part(64)}},
+        {d_glow, {20.5f, 0.5f, 0.5f}, 8.0f, {fixed_part(100), fixed_part(50), 0.0f}},
+        {d_halos, {40.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
+        {d_halos, {50.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
     };
     CHECK_CLASS(r.f, d_halos, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_object, SL_DRAW_CLASS_WORLD, R::kit, f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_LIGHTS(r.f, want);
     REQUIRE_EQ(r.f->given_lights.size(), size_t{6});
-    CHECK(!r.f->given_lights[0].baked);
-    CHECK(!r.f->given_lights[1].baked);
-    CHECK(!r.f->given_lights[2].baked);
-    CHECK(r.f->given_lights[3].baked);
+    using sonar::render::LightKind;
+    CHECK(r.f->given_lights[0].kind == LightKind::moving);
+    CHECK(r.f->given_lights[1].kind == LightKind::moving);
+    CHECK(r.f->given_lights[2].kind == LightKind::moving);
+    CHECK(r.f->given_lights[3].kind == LightKind::fixed);
 }
 
 TEST_CASE("a frame mesh's glows apart, each by its own colors") {
     // A game's per-frame mesh holds an effect's sparks together: each group of its triangles apart from the others
     // gives a light at its box's center, reaching four times its largest side, its color the one it shows by its own
-    // vertex colors. One group lights as the whole mesh does.
+    // vertex colors, as they are. One group lights as the whole mesh does.
     Scene scene("classes_frame_glows");
     classes_want(classes_want_goldens | classes_want_lights, true);
     struct Vertex {
@@ -1755,9 +1787,9 @@ TEST_CASE("a frame mesh's glows apart, each by its own colors") {
     r.submit();
     // The blue quad's color by its alpha, the blend's share of it.
     const WantLight want[] = {
-        {0, {0.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
-        {0, {10.5f, 0.5f, 0.0f}, 4.0f, {0, 0, 128}},
-        {1, {30.5f, 0.5f, 0.0f}, 4.0f, {200, 100, 0}},
+        {0, {0.5f, 0.5f, 0.0f}, 4.0f, {tinted_part(200), tinted_part(100), 0.0f}},
+        {0, {10.5f, 0.5f, 0.0f}, 4.0f, {0.0f, 0.0f, tinted_part(128)}},
+        {1, {30.5f, 0.5f, 0.0f}, 4.0f, {tinted_part(200), tinted_part(100), 0.0f}},
     };
     CHECK_LIGHTS(r.f, want);
 }
@@ -1836,35 +1868,44 @@ TEST_CASE("the lights of views of one lens") {
 }
 
 TEST_CASE("lights near each other are one") {
-    // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view and baked flag within half the
-    // smaller reach of the first kept before them are one, at their places' mean by brightness, their colors' mean,
-    // reaching as far as any of them; others are kept as they are, in their order.
+    // A glow drawn in layers, a fixture's halos, an effect's sparks: lights of one view and kind within half the
+    // smaller reach of the first kept before them are one, at their places' mean by power (their brightest part times
+    // their coverage), their colors times their coverages over the coverages' sum or 1, reaching as far as the farthest
+    // reaching of them; others are kept as they are, in their order.
     using sonar::render::merge_lights;
     using sonar::render::PlacedLight;
     sonar::Vector<PlacedLight> lights;
-    const auto add = [&](float x, float reach, float r, float g, float b, float baked, uint32_t view) {
-        REQUIRE(lights.push_back(PlacedLight{{x, 0.0f, 0.0f}, reach, {r, g, b}, baked, view}));
+    const auto add = [&](float x, float reach, float r, float g, float b, float kind, uint32_t view,
+                         float coverage = 1.0f) {
+        REQUIRE(lights.push_back(PlacedLight{{x, 0.0f, 0.0f}, reach, {r, g, b}, kind, view, coverage}));
     };
-    add(0.0f, 4.0f, 200.0f, 100.0f, 0.0f, 0.0f, 0); // a glow
-    add(1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);     // a layer of it, black: no weight
-    add(1.5f, 8.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0);   // another, within half the glow's reach
-    add(0.5f, 4.0f, 50.0f, 50.0f, 50.0f, 0.0f, 1);  // another view's
-    add(0.5f, 4.0f, 50.0f, 50.0f, 50.0f, 1.0f, 0);  // baked
-    add(3.0f, 4.0f, 50.0f, 50.0f, 50.0f, 0.0f, 0);  // past half of the smaller reach from the mean
+    add(0.0f, 4.0f, 0.8f, 0.4f, 0.0f, 0.0f, 0);         // a glow
+    add(1.0f, 4.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);         // a layer of it, black: no power
+    add(1.5f, 8.0f, 0.4f, 0.0f, 0.0f, 0.0f, 0);         // another, within half the glow's reach
+    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 1);         // another view's
+    add(0.5f, 4.0f, 0.2f, 0.2f, 0.2f, 1.0f, 0);         // a fixed light
+    add(3.0f, 4.0f, 0.2f, 0.2f, 0.2f, 0.0f, 0);         // past half of the smaller reach from the mean
+    add(20.0f, 4.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0, 0.25f); // two sparks, of a quarter and half of a light's coverage
+    add(21.0f, 4.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0, 0.5f);
     merge_lights(lights);
-    REQUIRE_EQ(lights.size(), size_t{4});
-    // The mean by brightness: (0 * 300 + 1.5 * 100) / 400.
-    const float x = 0.375f;
-    CHECK_EQ(lights[0].position[0], x);
-    CHECK_EQ(lights[0].color[0], 100.0f);
-    CHECK(std::fabs(lights[0].color[1] - 100.0f / 3.0f) < 1e-4f);
+    REQUIRE_EQ(lights.size(), size_t{5});
+    // The mean by power: (0 * 0.8 + 1.5 * 0.4) / 1.2; the colors' sum over the three lights' coverages.
+    CHECK(std::fabs(lights[0].position[0] - 0.5f) < 1e-6f);
+    CHECK(std::fabs(lights[0].color[0] - 0.4f) < 1e-6f);
+    CHECK(std::fabs(lights[0].color[1] - 0.4f / 3.0f) < 1e-6f);
     CHECK_EQ(lights[0].color[2], 0.0f);
-    CHECK_EQ(lights[0].reach, 1.5f - x + 8.0f);
+    CHECK_EQ(lights[0].reach, 8.0f);
+    CHECK_EQ(lights[0].coverage, 1.0f);
     CHECK_EQ(lights[0].view, 0u);
     CHECK_EQ(lights[1].view, 1u);
-    CHECK_EQ(lights[2].baked, 1.0f);
+    CHECK_EQ(lights[2].kind, 1.0f);
     CHECK_EQ(lights[3].position[0], 3.0f);
     CHECK_EQ(lights[3].reach, 4.0f);
+    // The sparks light by their coverages, under 1 together: (0.8 * 0.25, 0.8 * 0.5), at (20 * 0.2 + 21 * 0.4) / 0.6.
+    CHECK(std::fabs(lights[4].position[0] - 62.0f / 3.0f) < 1e-5f);
+    CHECK(std::fabs(lights[4].color[0] - 0.2f) < 1e-6f);
+    CHECK(std::fabs(lights[4].color[1] - 0.4f) < 1e-6f);
+    CHECK_EQ(lights[4].reach, 4.0f);
 }
 
 TEST_CASE("the color a draw shows") {

@@ -25,7 +25,8 @@ struct MeanSum {
     double rgb[3] = {};
     double weight = 0.0;
     uint64_t count = 0;
-    // The colors the texels add, red, green and blue times alpha, each weighted by its luminance.
+    // The light the texels add, linear: red, green and blue times alpha, decoded, each weighted by its linear
+    // luminance, as pso-rewritten's glowTextureColor, so that a glow's core sets it.
     double glow[3] = {};
     double glow_weight = 0.0;
     void add(const uint8_t* c) {
@@ -33,7 +34,7 @@ struct MeanSum {
         double added[3];
         for (int k = 0; k < 3; ++k) {
             rgb[k] += c[k] * a;
-            added[k] = c[k] * a / 255.0;
+            added[k] = std::pow(c[k] * a / (255.0 * 255.0), 2.2);
         }
         weight += a;
         ++count;
@@ -174,9 +175,10 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32
         const double v = std::clamp(std::round(sum.rgb[k] / sum.weight), 0.0, 255.0);
         packed |= static_cast<uint32_t>(v) << (16 - 8 * k);
     }
+    // Encoded again as the colors it is shown with, which multiply it before the light decodes it (classes.cpp).
     *glow = light_color_set;
     for (int k = 0; k < 3 && sum.glow_weight > 0.0; ++k) {
-        const double v = std::clamp(std::round(sum.glow[k] / sum.glow_weight), 0.0, 255.0);
+        const double v = std::clamp(std::round(255.0 * std::pow(sum.glow[k] / sum.glow_weight, 1.0 / 2.2)), 0.0, 255.0);
         *glow |= static_cast<uint32_t>(v) << (16 - 8 * k);
     }
     return packed;
@@ -418,8 +420,9 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
         PlacedLight placed{{at.x, at.y, at.z},
                            light.reach,
                            {light.color[0], light.color[1], light.color[2]},
-                           light.baked ? 1.0f : 0.0f,
-                           light.view};
+                           static_cast<float>(light.kind),
+                           light.view,
+                           light.coverage};
         (void)out.push_back(placed);
     }
     return true;
@@ -427,31 +430,32 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
 
 void merge_lights(Vector<PlacedLight>& lights) {
     struct Group {
-        float sum[3];   // places times weights
-        float weight;   // brightness, r + g + b
-        float color[3]; // summed
+        float sum[3];   // places times powers
+        float power;    // summed
+        float color[3]; // colors times coverages, summed
+        float coverage; // summed
         float least;    // the smallest reach
-        uint32_t count;
+        float most;     // the largest
     };
     Group groups[max_given_lights];
-    uint16_t group_of[max_given_lights];
+    // The kept lights' first light, by group: lights[kept_first[g]] holds the group's view and kind.
+    uint16_t kept_first[max_given_lights];
     const uint32_t count = static_cast<uint32_t>(std::min<size_t>(lights.size(), max_given_lights));
     uint32_t kept = 0;
     const auto place = [&](const Group& g, uint32_t i) {
         const PlacedLight& first = lights[i];
-        if (!(g.weight > 0.0f))
+        if (!(g.power > 0.0f))
             return Vec3{first.position[0], first.position[1], first.position[2]};
-        return Vec3{g.sum[0] / g.weight, g.sum[1] / g.weight, g.sum[2] / g.weight};
+        return Vec3{g.sum[0] / g.power, g.sum[1] / g.power, g.sum[2] / g.power};
     };
-    // The kept lights' first light, by group: lights[kept_first[g]] holds the group's view and baked flag.
-    uint16_t kept_first[max_given_lights];
     for (uint32_t i = 0; i < count; ++i) {
         const PlacedLight& light = lights[i];
-        const float weight = std::max(0.0f, light.color[0] + light.color[1] + light.color[2]);
+        const float coverage = std::clamp(light.coverage, 0.0f, 1.0f);
+        const float power = std::max(0.0f, std::max({light.color[0], light.color[1], light.color[2]})) * coverage;
         uint32_t joined = kept;
         for (uint32_t g = 0; g < kept; ++g) {
             const PlacedLight& first = lights[kept_first[g]];
-            if (first.view != light.view || first.baked != light.baked)
+            if (first.view != light.view || first.kind != light.kind)
                 continue;
             const Vec3 at = place(groups[g], kept_first[g]);
             const float dx = light.position[0] - at.x, dy = light.position[1] - at.y, dz = light.position[2] - at.z;
@@ -462,45 +466,34 @@ void merge_lights(Vector<PlacedLight>& lights) {
             }
         }
         if (joined == kept) {
-            groups[kept] = Group{{0.0f, 0.0f, 0.0f}, 0.0f, {0.0f, 0.0f, 0.0f}, light.reach, 0};
+            groups[kept] = Group{{0.0f, 0.0f, 0.0f}, 0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, light.reach, light.reach};
             kept_first[kept] = static_cast<uint16_t>(i);
             ++kept;
         }
         Group& g = groups[joined];
         for (int k = 0; k < 3; ++k) {
-            g.sum[k] += light.position[k] * weight;
-            g.color[k] += light.color[k];
+            g.sum[k] += light.position[k] * power;
+            g.color[k] += light.color[k] * coverage;
         }
-        g.weight += weight;
+        g.power += power;
+        g.coverage += coverage;
         g.least = std::min(g.least, light.reach);
-        ++g.count;
-        group_of[i] = static_cast<uint16_t>(joined);
+        g.most = std::max(g.most, light.reach);
     }
-    if (kept == count)
-        return;
-    // Each kept light's place, then its reach over its lights, then each in the place of its first: a group's first
-    // light is at or past the group's place in the order, so none is written over before it is read.
-    Vec3 at[max_given_lights];
-    float reach[max_given_lights];
-    for (uint32_t g = 0; g < kept; ++g)
-        at[g] = place(groups[g], kept_first[g]), reach[g] = 0.0f;
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t g = group_of[i];
-        const PlacedLight& light = lights[i];
-        const float dx = light.position[0] - at[g].x, dy = light.position[1] - at[g].y,
-                    dz = light.position[2] - at[g].z;
-        reach[g] = std::max(reach[g], std::sqrt(dx * dx + dy * dy + dz * dz) + light.reach);
-    }
+    // Each kept light in the place of its first: a group's first light is at or past the group's place in the order,
+    // so none is written over before it is read.
     for (uint32_t g = 0; g < kept; ++g) {
         PlacedLight out = lights[kept_first[g]];
-        out.position[0] = at[g].x, out.position[1] = at[g].y, out.position[2] = at[g].z;
+        const Vec3 at = place(groups[g], kept_first[g]);
+        out.position[0] = at.x, out.position[1] = at.y, out.position[2] = at.z;
+        const float over = std::max(1.0f, groups[g].coverage);
         for (int k = 0; k < 3; ++k)
-            out.color[k] = groups[g].color[k] / static_cast<float>(groups[g].count);
-        out.reach = reach[g];
+            out.color[k] = groups[g].color[k] / over;
+        out.reach = groups[g].most;
+        out.coverage = 1.0f;
         lights[g] = out;
     }
-    std::copy(lights.begin() + count, lights.end(), lights.begin() + kept);
-    (void)lights.resize(lights.size() - (count - kept)); // shrinks, which cannot fail
+    (void)lights.resize(kept); // shrinks, which cannot fail
 }
 
 bool lights_view(const sl_view_desc& view) {
@@ -599,7 +592,7 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             const float reach = light.reach * eye.scale;
             float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
             row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
-            row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.baked;
+            row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.kind;
 
             Box& box = boxes_[i];
             box.lo[0] = 1, box.hi[0] = 0; // culled

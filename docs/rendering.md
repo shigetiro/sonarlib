@@ -817,40 +817,57 @@ its vertex buffer has room for. A made normal points to the side its triangles' 
 either winding for the front (GX's is the other of core's); a pixel that shows its triangle's back turns it, so it
 points to the side seen.
 
-What gives light, unless a rule file says otherwise ([Draw classes and rule files](#draw-classes-and-rule-files)), is a
-draw whose material adds its color and lights no channel: every such effect, a game's own per-frame meshes and particle
-sets among them; every such part of the world that moves, an object's glow such as a door's panel or a switch; and every
-such static part of the world that its material fogs, the glows a map's maker set in it, such as a lamp's halo. A static
-unfogged one, a beam or a shaft of light seen from afar, gives none. Each light's color is the color its draw shows at
-its lighting channels' colors and at each texture's glow. A channel's color is its vertex colors' mean, or the
-draw's material color where the channel takes it from the draw (`sl_combiner_params.material`), a lit channel's as
-fully lit; a texture's glow is the mean of the colors its texels add, each weighted by its luminance, at full alpha,
-so that a glow sprite lights with its bright core's color and not one its clear edge dims. A
-light reaches four times the largest side of its draw's box, a particle set's at least four times its largest particle;
-a static glow of the world's, a map's fixture, twenty times, so that a lamp lights the walls and the ground around it as
-far as pso-rewritten's fixed lamps do: a Forest gate's lamp, 5.65 across, reaches 113, theirs 110. A draw of triangles
-that lie in groups apart from each other, the halos of a map's lamps that share one material or the sparks of an effect
-in a game's per-frame mesh, gives a light at each group, up to 32: a triangle joins the group whose center is nearest
-its own within twice the draw's mean longest side of a triangle, each group's light reaches four (a fixture's twenty)
-times the largest side of its box, and a group of vertex colors of its own lights with the color it shows by them. A
-mesh made ahead's groups are found once, a per-frame mesh's each frame.
+What gives light is what the game says gives light, never a list of textures, models or areas. Three sources give it:
 
-A light is placed in the space of its draw's view. A game may draw one scene in several views that share a lens (the
-same target, projection and viewport), the world by the scene's camera and its effects by a camera that does not
-move, their vertices in eye space already; each such view takes the light at its place as the eye sees it, so a
-spell's fire lights the floor it flies over. The 256 nearest the eye are kept a frame. Lights of one view within half
-the smaller reach of each other are one, at their places' mean weighted by brightness, its color their mean and its
-reach as far as any of them reaches: a glow drawn in several layers, or a fixture of several halos, lights as one.
-A light falls off as w^2 / (1 + 8 (d/r)^2), where w = 1 - (d/r)^4 and r its reach: near the inverse square of the
-distance, and 0 at its reach.
+- **The scene's glows.** Unless a rule file says otherwise ([Draw classes and rule
+  files](#draw-classes-and-rule-files)), a draw whose material adds its color and lights no channel: every such effect,
+  a game's own per-frame meshes and particle sets among them; every such part of the world that moves, an object's
+  glow such as a door's panel or a switch; and every such static part of the world that its material fogs, the glows
+  a map's maker set in it, such as a lamp's halo. A static unfogged one, a beam or a shaft of light seen from afar,
+  gives none.
+- **A kit's light records.** `sl_frame_scene_light` adds a point light the game's own data says gives light: a lamp a
+  map places, a spell's or a blast's light, an item's glow. `SL_SCENE_LIGHT_FIXED` marks a map's lamp.
+- **The console's own lights.** A positional light of the game's (`sl_frame_light`) that a drawn draw binds, one whose
+  distance attenuation falls and that is no spot, already lights the draws' lit channels by GX's vertex lighting; it
+  lights the prelit surfaces of the world too, out to where its attenuation, k0 + k1 d + k2 d^2, is 32.
 
-A prelit surface of the world, one whose material lights no channel, receives the added lights by its mesh's own
-normals or, while normals are made, by made ones. Its colors hold the light its maker baked, which the map's own glows
-were part of: such a light scales the surface's color by up to twice. Any other light, an effect's or a moving one's,
-adds its color to the surface's in full, so a fire or a spell lights a dark floor. A bright surface, whose colors are
-near white as a daytime map's are, would lose the light at the color's clamp: where the sum passes it, what the
-surface's stages make of the color is scaled by the sum over the clamped color, as its texture times the unclamped
-color would be, so a spell lights a sunlit floor too.
+The lights follow pso-rewritten's. A glow's light is the color its draw shows at its lighting channels' colors and at
+each texture's glow, in linear light. A channel's color is its vertex colors' mean, or the draw's material color where
+the channel takes it from the draw (`sl_combiner_params.material`), a lit channel's as fully lit; a texture's glow is
+the mean of the light its texels add, red, green and blue times alpha decoded by the power 2.2, each weighted by its
+luminance, so that a glow sprite lights with its bright core's color and not one its clear edge dims. A static glow of
+the world's, a fixed light such as a lamp, gives 0.6 of that light and reaches 11 meters, a dim one less, its peak's
+square root against 0.6's, down to 0.4 of it, and one whose peak is below 0.01 gives none; a glow that moves, an
+effect's or a spark's, gives its texture's glow times its tint as the tint is (the color it shows over a white
+texture) and reaches 5 meters, and one wider than that, a flash across the screen, gives none. A meter is
+`sl_render_desc.world_meter` of the game's units; without it a light reaches four times the largest side of its draw's
+box, a particle set's at least four times its largest particle, a static one's twenty times. A draw of triangles that
+lie in groups apart from each other, the halos of a map's lamps that share one material or the sparks of an effect in
+a game's per-frame mesh, gives a light at each group, up to 32: a triangle joins the group whose center is nearest its
+own within twice the draw's mean longest side of a triangle, and a group of vertex colors of its own lights with the
+color it shows by them. A mesh made ahead's groups are found once, a per-frame mesh's each frame. A light's coverage
+is its glow's area against a fifth of its reach, squared, to at most 1.
+
+A light is placed in the space of its view. A game may draw one scene in several views that share a lens (the same
+target, projection and viewport), the world by the scene's camera and its effects by a camera that does not move,
+their vertices in eye space already; each such view takes the light at its place as the eye sees it, so a spell's fire
+lights the floor it flies over. The 256 brightest at the camera are kept a frame, each its brightest part times its
+coverage over 1 + (d/r)^2 at distance d from its view's camera. Lights of one view and kind within half the smaller
+reach of each other are one, at their places weighted by their brightest part times their coverage, its color their
+colors times their coverages over the coverages' sum or 1, and its reach the largest of theirs: a glow drawn in several
+layers, or a fixture of several halos, lights as one, and many small sparks light as one glow of their area. A light
+falls off as w^2 / (1 + 8 (d/r)^2), where w = 1 - (d/r)^4 and r its reach: near the inverse square of the distance,
+and 0 at its reach.
+
+The lights add in linear light. A lit channel's color gains its material's color times their light, as one more of the
+game's lights would give; the console's own are in its sum already. A prelit surface of the world, one whose material
+lights no channel, receives them by its mesh's own normals or, while normals are made, by made ones. Its colors hold
+the light its maker baked, which the map's lamps were part of: a fixed light adds by how lit they are, half where their
+luminance is 0.3 or more, less below, none where they are black, where the lamp's light did not reach. A light that
+moves, an effect's or a spell's, and the console's add in full, so a fire or a spell lights a dark floor. A bright
+surface, whose colors are near white as a daytime map's are, would lose the light at the color's clamp: where the sum
+passes it, what the surface's stages make of the color is scaled by the sum over the clamped color, as its texture
+times the unclamped color would be, so a spell lights a sunlit floor too.
 
 What casts a shadow and what receives one follows how the game lit each draw:
 

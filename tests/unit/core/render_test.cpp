@@ -222,6 +222,11 @@ TEST_CASE("the render module starts after sl_init and stops with sl_shutdown") {
         bad.frames_in_flight = 4;
         CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
         bad.frames_in_flight = 0;
+        for (const float meter : {-1.0f, INFINITY, NAN}) {
+            bad.world_meter = meter;
+            CHECK_EQ(sl_render_init(&bad), SL_ERROR_INVALID_ARGUMENT);
+        }
+        bad.world_meter = 0.0f;
         uint32_t w = 0, h = 0;
         CHECK_EQ(sl_render_get_target_size(&w, &h), SL_ERROR_NOT_INITIALIZED);
         CHECK_EQ(sl_render_get_samples(&w), SL_ERROR_NOT_INITIALIZED);
@@ -2007,6 +2012,60 @@ TEST_CASE("frames hold lights at their transforms, draws reference them, and a f
         CHECK_EQ(grown.draws[0].desc.light_count, uint32_t{SL_COMBINER_MAX_LIGHTS});
         CHECK(grown.draws[1].desc.lights == grown.draws[0].desc.lights + SL_COMBINER_MAX_LIGHTS);
     }
+    CHECK_EQ(stats().overflows, 1u);
+}
+
+TEST_CASE("a kit's lights of the scene are checked and kept to 256 a frame") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_scene_light_desc d{};
+    d.position = {1.0f, 2.0f, 3.0f};
+    d.radius = 110.0f;
+    d.color = {0.6f, 0.4f, 0.1f};
+    d.flags = SL_SCENE_LIGHT_FIXED;
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    const Mat34 m;
+    const sl_xform x = sl_xform_set(f, 0, &m, 0);
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    d.xform = x;
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+    // A NULL desc is refused uncounted; each other refusal is a problem.
+    CHECK_EQ(sl_frame_scene_light(f, view, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, 0u);
+    const auto refused = [&](void (*change)(sl_scene_light_desc&)) {
+        sl_scene_light_desc bad = d;
+        change(bad);
+        return sl_frame_scene_light(f, view, &bad) == SL_ERROR_INVALID_ARGUMENT;
+    };
+    CHECK(refused([](sl_scene_light_desc& l) { l.xform = sl_xform{l.xform.id + 1}; })); // not set in this frame
+    CHECK(refused([](sl_scene_light_desc& l) { l.position.y = NAN; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.radius = 0.0f; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.radius = -1.0f; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.radius = INFINITY; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.color.z = -0.1f; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.color.x = INFINITY; }));
+    CHECK(refused([](sl_scene_light_desc& l) { l.flags = 0x2u; }));
+    CHECK_EQ(sl_frame_scene_light(f, sl_view{view.id + 1}, &d), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_frame_scene_light(nullptr, view, &d), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(stats().problems, 10u);
+    // Up to 256 a frame; past them an overflow.
+    for (uint32_t i = 2; i < 256; ++i)
+        CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_OK);
+    CHECK_EQ(stats().overflows, 0u);
+    CHECK_EQ(sl_frame_scene_light(f, view, &d), SL_ERROR_BUSY);
+    CHECK_EQ(stats().overflows, 1u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    // A new frame starts with none.
+    f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view again = sl_frame_view(f, &vd);
+    d.xform = sl_xform{0};
+    CHECK_EQ(sl_frame_scene_light(f, again, &d), SL_OK);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
     CHECK_EQ(stats().overflows, 1u);
 }
 

@@ -200,6 +200,7 @@ class Renderer {
     sl_mesh frame_particles(Frame* frame, uint64_t id, const sl_particle* particles, uint32_t count);
     sl_result copy(Frame* frame, const sl_copy_desc& desc);
     sl_light frame_light(Frame* frame, const sl_light_desc& desc);
+    sl_result frame_scene_light(Frame* frame, sl_view view, const sl_scene_light_desc& desc);
     // keyed: sl_owner_begin_keyed, whose owner gives ids by owner_id only.
     void owner_begin(Frame* frame, uint64_t owner, bool keyed = false);
     void owner_end(Frame* frame);
@@ -356,6 +357,7 @@ class Renderer {
         owners,
         ordinals,
         retired,
+        scene_lights,
         count
     };
     void count_overflow(Limit limit);

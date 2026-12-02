@@ -89,9 +89,13 @@ int sl_test_render_c(void) {
             .source = {0, 0, 64, 64}, .texture = target,
             .format = SL_COPY_RA8,    .flags = SL_COPY_FLAG_HALF | SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_FILTER,
             .filter = {16, 32, 16}};
+        sl_scene_light_desc lamp = {SL_SIZE(sl_scene_light_desc), .xform = xform,
+                                    .position = {0, 1, 0},        .radius = 110,
+                                    .color = {0.6f, 0.4f, 0.1f},  .flags = SL_SCENE_LIGHT_FIXED};
         ok = ok && frame && sl_frame_number(view.id) == 1 && sl_frame_number(xform.id) == 1 &&
-             sl_frame_number(joint.id) == 2 && sl_frame_draw(frame, view, &draw) == SL_OK &&
-             sl_frame_copy(frame, &copy) == SL_OK && sl_frame_submit(frame) == SL_OK;
+             sl_frame_number(joint.id) == 2 && sl_frame_scene_light(frame, view, &lamp) == SL_OK &&
+             sl_frame_draw(frame, view, &draw) == SL_OK && sl_frame_copy(frame, &copy) == SL_OK &&
+             sl_frame_submit(frame) == SL_OK;
     }
     ok = ok && sl_owner_retire(43) == SL_OK;
     sl_resolved_frame resolved;

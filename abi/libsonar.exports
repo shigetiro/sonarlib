@@ -164,6 +164,7 @@ sl_frame_label
 sl_frame_light
 sl_frame_mesh
 sl_frame_particles
+sl_frame_scene_light
 sl_frame_snap_all
 sl_frame_submit
 sl_frame_view

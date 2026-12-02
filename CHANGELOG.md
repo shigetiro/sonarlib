@@ -653,7 +653,13 @@ change is listed with what callers have to do.
   added at each pixel, with its material color from the register; where no added light reaches, its pixels are the
   ones it has with them off, to the bit. Before, added lights moved its lighting to each pixel, which darkened a
   character's edges and lit its middle against the console's picture. Per-pixel lighting, shadows, or a lit channel's
-  material color from the vertices still light it at each pixel. With added lights off nothing changes.
+  material color from the vertices still light it at each pixel; such a channel, whose vertex colors hold its paint and
+  shade, gains the lights' light in full. Every draw of triangles of the world, characters or water whose material has a
+  channel receives them, walls and ceilings as floors, by its mesh's normals, made ones, or else its faces' at each
+  pixel, where before a prelit draw without normals got none. Each light but the console's own adds its specular light
+  too, as pso-rewritten's do: GGX at roughness 0.6 from a surface of no metal (0.04), Smith's height-correlated
+  visibility, Schlick's Fresnel, the light a sphere 0.03 of its reach across, after the stages and before the fog, a
+  fixed light's on a prelit surface by how lit its colors are. With added lights off nothing changes.
 
 - A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
   `max_xform_refs`, `max_texture_refs`, `max_light_refs` and `max_morph_weights` are their starting sizes, doubled in

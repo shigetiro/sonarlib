@@ -901,14 +901,25 @@ game's lights would give; the console's own are in its sum already. That sum sta
 vertices, as pso-rewritten keeps the console's vertex lighting and adds its own lights at each pixel: added lights alone
 change no pixel where none of them reaches, and leave the console's balance of light and dark as it was. It moves to
 each pixel only where per-pixel lighting or shadows move it, or where a lit channel takes its material color from the
-vertices, whose color then cannot be told from its light. A prelit surface of the world, one whose material
-lights no channel, receives them by its mesh's own normals or, while normals are made, by made ones. Its colors hold
-the light its maker baked, which the map's lamps were part of: a fixed light adds by how lit they are, half where their
-luminance is 0.3 or more, less below, none where they are black, where the lamp's light did not reach. A light that
+vertices, whose color then cannot be told from its light; such a channel, whose vertices hold its paint and its
+shade together, gains their light in full, as pso-rewritten's surfaces leave their paint out of what they reflect.
+Every triangle of the world, a character or water whose material has a channel receives them, whichever way it faces,
+floors, walls and ceilings alike, by no list of surfaces: by its mesh's own normals, by made ones while normals are
+made, or else by its face's, found at each pixel from how its points move across the pixels. A prelit surface of the
+world, one whose material lights no channel, has colors that hold the light its maker baked, which the map's lamps
+were part of: a fixed light adds by how lit they are, half where their luminance is 0.3 or more, less below, none
+where they are black, where the lamp's light did not reach. A light that
 moves, an effect's or a spell's, and the console's add in full, so a fire or a spell lights a dark floor. A bright
 surface, whose colors are near white as a daytime map's are, would lose the light at the color's clamp: where the sum
 passes it, what the surface's stages make of the color is scaled by the sum over the clamped color, as its texture
 times the unclamped color would be, so a spell lights a sunlit floor too.
+
+Each added light, a glow's or a kit's, shines on a surface too, as pso-rewritten's do: GGX's specular light, with
+Smith's height-correlated visibility and Schlick's Fresnel, of a surface of no metal (a reflectance of 0.04) at a
+roughness of 0.6, the light a sphere 0.03 of its reach across, which widens the highlight as it nears. It adds to the
+pixel's color in linear light, after the surface's stages and before the fog, a fixed light's on a prelit surface by
+how lit its colors are (wholly from a luminance of 0.3), and leaves a pixel no light reaches as it was. The console's
+own lights give none: GX lights with them already, by its own highlights where the game asks for them.
 
 What casts a shadow and what receives one follows how the game lit each draw:
 

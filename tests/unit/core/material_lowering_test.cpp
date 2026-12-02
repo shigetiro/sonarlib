@@ -1142,8 +1142,8 @@ TEST_CASE("lit at each pixel, the fragment reads the light rows from the base in
 TEST_CASE("with added lights, location 12 takes the view's row, and the fragment loops over its cell's lights") {
     // Location 12 is the block's row, the light rows' base and the view's row, flat, in both programs; the fragment
     // reads the lights buffer at storage slot 1, in one loop, where what the lights add is shown: none where the colors
-    // they add to are not read. A record that lights no channel, with no normal made or of its own, and a particle
-    // draw the programs they draw per vertex; one that has a channel and a normal of its own receives them prelit.
+    // they add to are not read. A record that has no channel, and a particle, draw the programs they draw per vertex;
+    // one that has a channel and lights none receives them prelit, by its normals, or its face's where it has none.
     size_t lit = 0, unlit = 0, looped = 0;
     for (const Lowered& c : added_corpus()) {
         const int before = sonar::test::case_failures();
@@ -1185,7 +1185,7 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
     CHECK(lit > 0);
     CHECK(unlit > 0);
     CHECK(looped > 0);
-    size_t same = 0, prelit = 0;
+    size_t same = 0, prelit = 0, by_face = 0;
     for (const Lowered& c : full_corpus()) {
         if (lights_channels(c.special) && !c.variant.particles) {
             continue;
@@ -1195,8 +1195,9 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
         LoweredShaders a, b;
         REQUIRE_EQ(lower_material(c.special, c.variant, &a, nullptr), SL_OK);
         REQUIRE_EQ(lower_material(added.special, added.variant, &b, nullptr), SL_OK);
-        if (!c.variant.particles && c.special.channel_count != 0 && (c.variant.vertex_inputs & 0x400) != 0) {
+        if (!c.variant.particles && c.special.channel_count != 0) {
             ++prelit;
+            by_face += (c.variant.vertex_inputs & 0x400) == 0 ? 1u : 0u;
             CHECK(bytes(a.fragment) != bytes(b.fragment));
             continue;
         }
@@ -1204,10 +1205,10 @@ TEST_CASE("with added lights, location 12 takes the view's row, and the fragment
         CHECK(bytes(a.vertex) == bytes(b.vertex));
         CHECK(bytes(a.fragment) == bytes(b.fragment));
     }
-    std::printf(
-        "  %zu records the same with the lights added, %zu prelit with normals of their own that receive them\n", same,
-        prelit);
+    std::printf("  %zu records the same with the lights added, %zu prelit that receive them, %zu by their faces\n",
+                same, prelit, by_face);
     CHECK(same > 0);
+    CHECK(by_face > 0);
 }
 
 TEST_CASE("made normals light as a normal stream does, and no generator reads them") {

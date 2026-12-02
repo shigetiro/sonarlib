@@ -2179,9 +2179,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                mesh.layout.normal_format == no_vector && mesh.layout.weights != key_terms;
     }
     // Whether frame's draw i receives the added lights, once its classes are made: lighting_ adds them, its view
-    // bins them (lights_view), and it is of the world, a character or water in a material that lights a channel,
-    // or of the world in one that lights none whose stages read a channel, a triangle mesh with a normal of its own
-    // or, while normals are made, given them. Particles never do.
+    // bins them (lights_view), and it is of the world, a character or water, in a material that lights a channel,
+    // or a triangle mesh in one that lights none whose stages read a channel. A mesh without a normal, its own or
+    // made, takes its faces' (material_lowering.cpp, face_normal). Particles never do.
     bool receives_lights(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (!(lighting_ & SL_LIGHTING_ADDED) || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
@@ -2190,11 +2190,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (view >= frame.view_count || !lights_view(frame.views[view]))
             return false;
         const uint32_t cls = frame.classes[i].cls;
-        if (material.lit)
-            return cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER || cls == SL_DRAW_CLASS_WATER;
-        return cls == SL_DRAW_CLASS_WORLD && material.channel_count != 0 &&
-               mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
-               (mesh.layout.normal_format != no_vector || ((lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.normals));
+        if (cls != SL_DRAW_CLASS_WORLD && cls != SL_DRAW_CLASS_CHARACTER && cls != SL_DRAW_CLASS_WATER)
+            return false;
+        return material.lit || (material.channel_count != 0 && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES);
     }
     // Whether a material's color covers what is behind it, wholly or by its alpha, so that a darker color leaves the
     // picture darker there: opaque, alpha, or an equation that adds its color, whole or by its alpha, to the picture's

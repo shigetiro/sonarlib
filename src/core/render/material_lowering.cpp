@@ -959,11 +959,43 @@ bool adds_lights(const ShaderVariant& variant) {
     return variant.lighting == lighting_added || variant.lighting == lighting_vertices_added;
 }
 
-// Whether a variant's draws receive the added lights prelit: their material has a channel and lights none, and they
-// have a normal, made (ShaderVariant::made_normals) or their mesh's own.
+// Whether a variant's draws receive the added lights prelit: their material has a channel and lights none. They are
+// lit by a normal made (ShaderVariant::made_normals), their mesh's own, or else their face's (face_normal).
 bool prelit_receives(const Specialization& special, const ShaderVariant& variant) {
-    return adds_lights(variant) && !variant.particles && special.channel_count != 0 && !lights_channels(special) &&
-           (variant.made_normals || (variant.vertex_inputs & 0x400) != 0);
+    return adds_lights(variant) && !variant.particles && special.channel_count != 0 && !lights_channels(special);
+}
+
+// Whether a variant adding the lights has no normal at its points, made or its mesh's: the added lights light its
+// face's (face_normal).
+bool lit_by_face(const ShaderVariant& variant) {
+    return adds_lights(variant) && !variant.made_normals && (variant.vertex_inputs & 0x400) == 0;
+}
+
+// The unit normal of the face at a fragment's eye point, from how the point changes across pixels, any surface's,
+// lit or not, with normals or not; turned toward the eye, the origin.
+F3 face_normal(Graph& g, const F3& eye) {
+    std::array<Value, 3> dx{}, dy{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        dx[k] = g.ddx(eye[k]);
+        dy[k] = g.ddy(eye[k]);
+    }
+    F3 n{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const uint32_t a = (k + 1) % 3, b = (k + 2) % 3;
+        n[k] = g.sub(g.mul(dx[a], dy[b]), g.mul(dx[b], dy[a]));
+    }
+    Value toward = g.mul(n[0], eye[0]), length = g.mul(n[0], n[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        toward = g.add(toward, g.mul(n[k], eye[k]));
+        length = g.add(length, g.mul(n[k], n[k]));
+    }
+    const Value scale =
+        g.mul(g.rsqrt(g.max(length, g.cf(1e-30f))), g.sel(g.gt(toward, g.cf(0.0f)), g.cf(-1.0f), g.cf(1.0f)));
+    F3 face{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        face[k] = g.mul(n[k], scale);
+    }
+    return face;
 }
 
 // Whether a lighting_vertices_added variant keeps GX's lighting of a record's channels at the vertices and adds the
@@ -1006,6 +1038,11 @@ bool prelit_receiver(const Specialization& special, const ShaderVariant& variant
     return variant.shadows != 0 && !variant.caster && !variant.particles && !lights_channels(special) &&
            ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
 }
+
+// The added lights' specular light (ChannelLighting::add_lights): a roughness for surfaces of any kind, mid-way
+// between pso-rewritten's painted ones (0.3 to 0.65) and its stone and wood (0.7 to 0.95); and the size of a light's
+// source sphere across, a share of its reach.
+constexpr float specular_roughness = 0.6f, specular_source = 0.03f;
 
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
 // pixel, the fragment's at each pixel: the same lights from the same rows of the records, the same operations in the
@@ -1053,11 +1090,16 @@ class ChannelLighting {
     // it, for lit, the color GX gave at the vertices (vertices_keep_lighting()), 0 to 255 or in floats 0 to 1: the
     // material a lit color part's register color, an unlit one's the color itself, which GX gave as it is.
     F4 add_to_lit(uint32_t j, const F4& lit, bool floats);
-    // The added lights at eye_position by eye_normal, from the header of view in the lights buffer at storage slot 1
-    // (lights.hpp): the light of the point's cell's lights, linear, by their kinds (PlacedLight::kind), which
-    // channel_color adds to the color parts of the lit channels and, where scale_unlit, of a channel that lights
-    // nothing.
-    void add_lights(Value view, bool scale_unlit);
+    // The added lights at eye_position by normal, eye_normal or the face's (lit_by_face), from the header of view in
+    // the lights buffer at storage slot 1 (lights.hpp): the light of the point's cell's lights, linear, by their kinds
+    // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
+    // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color.
+    void add_lights(Value view, bool scale_unlit, const F3& normal);
+    // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
+    // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
+    // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
+    // is, to the bit, where none reaches.
+    Value add_specular(Value color, bool floats);
     // The key light's visibility at the point, 0 to 1: a light whose distance row has 1 in its fourth component is the
     // key, and its share of the color parts is scaled by it; and the ambient light's scale there, which the sky's
     // shadow takes from (ShadowUniforms::info).
@@ -1096,24 +1138,37 @@ class ChannelLighting {
     Value encode(Value y) { return g_.exp2(g_.mul(g_.log2(g_.max(y, g_.cf(1e-12f))), g_.cf(1.0f / 2.2f))); }
     // A channel's color part k, from 0 to 1, with the added lights' light on top, 1 and more where it adds past full.
     // A lit channel's color is its material's (from 0 to 1) times GX's sum of lights, and the added lights add the
-    // material times theirs, as a light more of the game's would. A channel that lights nothing (unlit) has its
-    // maker's baked light for colors, which the texture then colors: the lights add to it as they are, the lights that
-    // move in full, the fixed ones by seen (baked_seen), and the console's positional ones, which GX gave the lit
-    // channels alone.
-    Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen) {
-        const Value light = unlit ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
-                                  : g_.mul(decode(material), g_.add(moving_[k], fixed_[k]));
+    // material times theirs, as a light more of the game's would; a material that is the vertex's color (painted) is
+    // the vertex's paint and shade, which pso-rewritten's surfaces leave out of what they reflect, and the lights add
+    // in full. A channel that lights nothing (unlit) has its maker's baked light for colors, which the texture then
+    // colors: the lights add to it as they are, the lights that move in full, the fixed ones by seen (baked_seen),
+    // and the console's positional ones, which GX gave the lit channels alone.
+    Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
+        const Value lit_light = g_.add(moving_[k], fixed_[k]);
+        const Value light = unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
+                            : painted ? lit_light
+                                      : g_.mul(decode(material), lit_light);
         // Where no light reaches, the color as it is, to the bit.
         return g_.sel(g_.gt(light, g_.cf(0.0f)), encode(g_.add(decode(color), light)), color);
     }
-    // How much of a fixed light an unlit channel takes, by its colors' luminance in linear light (material01, 0 to
-    // 1): half where that is 0.3 or more, as the lamp's light is in them already, less below it, none where its maker
-    // baked them black, where the lamp's light does not reach.
-    Value baked_seen(const F4& material01) {
+    // How far a fixed light reaches a point whose channel lights nothing, by its colors' luminance in linear light
+    // (material01, 0 to 1): wholly where that is 0.3 or more, less below it, not where its maker baked them black,
+    // where the lamp's light does not reach.
+    Value baked_visibility(const F4& material01) {
         Value luma = g_.mul(decode(material01[0]), g_.cf(0.2126f));
         luma = g_.add(luma, g_.mul(decode(material01[1]), g_.cf(0.7152f)));
         luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
-        return g_.mul(g_.cf(0.5f), g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f)));
+        return g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f));
+    }
+    // How much of a fixed light's diffuse light an unlit channel takes: half its baked_visibility, as the lamp's light
+    // is in its colors already. Channel 0's visibility is kept for the fixed lights' specular light (add_specular).
+    Value baked_seen(uint32_t j, const F4& material01) {
+        const Value visibility = baked_visibility(material01);
+        if (j == 0) {
+            specular_seen_ = visibility;
+            has_specular_seen_ = true;
+        }
+        return g_.mul(g_.cf(0.5f), visibility);
     }
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
 
@@ -1124,13 +1179,18 @@ class ChannelLighting {
     // The added lights' light at the point, linear, by their kinds: the lights that move, the fixed ones (a map's
     // lamps, whose light its maker may have baked) and the console's positional ones (lights.hpp, PlacedLight::kind).
     F3 moving_{}, fixed_{}, console_{};
+    // Their specular light there: the fixed lights' and the moving ones', the console's giving none, as GX lights
+    // with them already; and how much of the fixed lights' channel 0 takes, where it lights nothing (baked_seen).
+    F3 specular_fixed_{}, specular_moving_{};
+    Value specular_seen_{};
+    bool has_specular_seen_ = false;
     Value visibility_{}, ambient_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
     F3 past_{};
     bool has_past_ = false;
 };
 
-void ChannelLighting::add_lights(Value view, bool scale_unlit) {
+void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
     const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
@@ -1161,6 +1221,10 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value first = g_.band(cell_word, g_.cu((1u << 23) - 1u)), count = g_.shr(cell_word, g_.cu(23));
     const Value light_words = g_.extract(words, 0), index_words = g_.extract(words, 2);
 
+    // The way to the eye, at the origin, for the specular light.
+    F3 to_eye{g_.neg(e[0]), g_.neg(e[1]), g_.neg(e[2])};
+    normalize_nonzero(to_eye);
+
     // Each of its lights: within its reach r, w^2 / (1 + 8 (d/r)^2) where w = 1 - (d/r)^4, near the inverse square
     // of the distance and 0 at r, times max(0, n·l), times its light, summed by its kind.
     // The carries' starts are made before the loop, which the loop_carries follow directly.
@@ -1169,6 +1233,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value moving_sum = g_.loop_carry(none);
     const Value fixed_sum = g_.loop_carry(none);
     const Value console_sum = g_.loop_carry(none);
+    const Value specular_fixed_sum = g_.loop_carry(none);
+    const Value specular_moving_sum = g_.loop_carry(none);
     const Value k = g_.add(first, i);
     const Value index_word = g_.load(1, g_.add(index_words, g_.shr(k, g_.cu(2))));
     const Value light = g_.band(g_.shr(index_word, g_.mul(g_.band(k, g_.cu(3)), g_.cu(8))), g_.cu(255));
@@ -1182,7 +1248,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
     const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
-    const Value diffuse = g_.sel(g_.gt(d2, zero), g_.max(zero, g_.mul(dot3(d, eye_normal), g_.rsqrt(d2))), one);
+    const Value near = g_.gt(d2, zero);
+    const Value diffuse = g_.sel(near, g_.max(zero, g_.mul(dot3(d, normal), g_.rsqrt(d2))), one);
     const Value scale = g_.mul(falloff, diffuse);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
@@ -1192,14 +1259,67 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit) {
     g_.loop_next(moving_sum, g_.add(moving_sum, g_.mul(given, moving)));
     g_.loop_next(fixed_sum, g_.add(fixed_sum, g_.mul(given, fixed)));
     g_.loop_next(console_sum, g_.add(console_sum, g_.mul(given, console)));
+
+    // Its specular light, pso-rewritten's (SceneLightLoop.hlsli, specularLight): GGX with Smith's height-correlated
+    // visibility and Schlick's Fresnel, a sphere light widening the lobe by its angle (Karis 2013), times pi and n·l:
+    // a surface of no metal (f0 0.04) at specular_roughness, the light's source sphere specular_source of its reach
+    // across, as pso-rewritten's particles' (1.5 of 50) and lamps' (3 of 110) nearly are. The console's own give
+    // none: GX lights with them already, by its own highlights where the game asks for them.
+    const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
+    F3 l{}, h{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        l[c] = g_.mul(d[c], inverse);
+        h[c] = g_.add(to_eye[c], l[c]);
+    }
+    normalize_nonzero(h);
+    const auto unit = [&](Value v) { return g_.clamp(v, zero, one); };
+    const Value nl = unit(dot3(normal, l)), nv = g_.max(dot3(normal, to_eye), g_.cf(1e-4f));
+    const Value nh = unit(dot3(normal, h)), vh = unit(dot3(to_eye, h));
+    const float a = specular_roughness * specular_roughness, a2 = a * a;
+    const Value angle = g_.mul(g_.mul(g_.cf(specular_source * 0.5f), reach), g_.min(inverse, g_.cf(1e3f)));
+    const Value sphere = g_.min(g_.add(g_.cf(a), angle), one);
+    const Value sphere2 = g_.mul(sphere, sphere);
+    const Value lobe = g_.add(g_.mul(g_.mul(nh, nh), g_.sub(sphere2, one)), one);
+    // pi D: the distribution times pi.
+    const Value distribution = g_.div(sphere2, g_.mul(lobe, lobe));
+    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), g_.cf(1.0f - a2)), g_.cf(a2))); };
+    const Value visibility =
+        g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith(nv)), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
+    const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
+    const Value fresnel = g_.add(g_.cf(0.04f), g_.mul(g_.cf(0.96f), g_.mul(g_.mul(grazing2, grazing2), grazing)));
+    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), fresnel), nl);
+    const Value shone = g_.mul(rgb, g_.mul(falloff, g_.sel(near, specular, zero)));
+    g_.loop_next(specular_fixed_sum, g_.add(specular_fixed_sum, g_.mul(shone, fixed)));
+    g_.loop_next(specular_moving_sum, g_.add(specular_moving_sum, g_.mul(shone, moving)));
     g_.loop_end();
     for (uint32_t c = 0; c < 3; ++c) {
         moving_[c] = g_.extract(moving_sum, c);
         fixed_[c] = g_.extract(fixed_sum, c);
         console_[c] = g_.extract(console_sum, c);
+        specular_fixed_[c] = g_.extract(specular_fixed_sum, c);
+        specular_moving_[c] = g_.extract(specular_moving_sum, c);
     }
     added_on_ = true;
     scale_unlit_ = scale_unlit;
+}
+
+Value ChannelLighting::add_specular(Value color, bool floats) {
+    if (!added_on_) {
+        return color;
+    }
+    const Value levels = g_.cf(255.0f);
+    std::array<Value, 3> parts{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value part = g_.extract(color, k);
+        const Value fixed = has_specular_seen_ ? g_.mul(specular_fixed_[k], specular_seen_) : specular_fixed_[k];
+        const Value light = g_.add(specular_moving_[k], fixed);
+        const Value unit = floats ? part : g_.div(g_.to(part, f32), levels);
+        const Value total = encode(g_.add(decode(unit), light));
+        const Value shown =
+            floats ? g_.min(total, g_.cf(1.0f)) : g_.to(g_.min(g_.round_even(g_.mul(total, levels)), levels), i32);
+        parts[k] = g_.sel(g_.gt(light, g_.cf(0.0f)), shown, part);
+    }
+    return g_.construct(parts);
 }
 
 Value ChannelLighting::normalize_nonzero(F3& v) {
@@ -1308,9 +1428,10 @@ F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
             material01[k] = g_.mul(material[k], to_unit);
         }
         const bool unlit = (c & 1) == 0;
-        const Value seen = unlit ? baked_seen(material01) : Value{};
+        const Value seen = unlit ? baked_seen(j, material01) : Value{};
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value total = g_.mul(added_color(g_.mul(result[k], to_unit), material01[k], k, unlit, seen), levels);
+            const Value total =
+                g_.mul(added_color(g_.mul(result[k], to_unit), material01[k], k, unlit, seen, (c & 2) != 0), levels);
             result[k] = g_.min(g_.round_even(total), levels);
             if (j == 0) {
                 past_[k] = g_.max(g_.div(total, levels), g_.cf(1.0f));
@@ -1341,9 +1462,9 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
             continue;
         }
         const bool unlit = (c & 1) == 0;
-        const Value seen = unlit ? baked_seen(material) : Value{};
+        const Value seen = unlit ? baked_seen(j, material) : Value{};
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value total = added_color(result[k], material[k], k, unlit, seen);
+            const Value total = added_color(result[k], material[k], k, unlit, seen, (c & 2) != 0);
             result[k] = g_.min(total, g_.cf(1.0f));
             if (j == 0) {
                 past_[k] = g_.max(total, g_.cf(1.0f));
@@ -1367,7 +1488,7 @@ F4 ChannelLighting::add_to_lit(uint32_t j, const F4& lit, bool floats) {
         color01[k] = floats ? lit[k] : g_.mul(lit[k], to_unit);
         material01[k] = unlit ? color01[k] : g_.mul(reg[k], to_unit);
     }
-    const Value seen = unlit ? baked_seen(material01) : Value{};
+    const Value seen = unlit ? baked_seen(j, material01) : Value{};
     F4 result = lit;
     for (uint32_t k = 0; k < 3; ++k) {
         const Value total = added_color(color01[k], material01[k], k, unlit, seen);
@@ -1782,6 +1903,8 @@ class FragmentLowering {
     // where a stage reads that channel's color: as a texture times it would have been unclamped, the light a bright
     // prelit surface takes shown; up to the clamp, and where none is scaled, the color as it is.
     Value past_clamp(Value color);
+    // The color with the added lights' specular light on top (ChannelLighting::add_specular), where it adds them.
+    Value specular(Value color);
     // Notes whether a stage reading channel `channel` (its misc word's) takes its color as one of cu's inputs.
     void note_rasterized(uint32_t channel, uint32_t cu) {
         for (uint32_t shift = 0; channel == 4 && shift < 16; shift += 4) {
@@ -1962,6 +2085,8 @@ Value FragmentLowering::prelit(Value color) {
     return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
 }
 
+Value FragmentLowering::specular(Value color) { return lighting_ ? lighting_->add_specular(color, floats_) : color; }
+
 Value FragmentLowering::past_clamp(Value color) {
     const F3* past = lighting_ ? lighting_->past_clamp() : nullptr;
     if (past == nullptr || !reads_color0_) {
@@ -2036,7 +2161,10 @@ void FragmentLowering::read_row() {
         lighting_->face_eye();
     }
     if (added) {
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_));
+        // Its normal, or its face's where it has none (lit_by_face); GX's lights keep its own.
+        const F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
+                              normal);
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -2505,8 +2633,8 @@ void FragmentLowering::run() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    // A prelit receiver's shadow, under the dither and the fog.
-    Value fogged = prelit(past_clamp(rgb(out_value)));
+    // A prelit receiver's shadow, and the added lights' specular light, under the dither and the fog.
+    Value fogged = specular(prelit(past_clamp(rgb(out_value))));
     if (output == 2) {
         const Value pos = position();
         const Value parity = g_.cast(
@@ -2582,28 +2710,7 @@ void FragmentLowering::run() {
 
 void FragmentLowering::read_reflection() {
     reflect_eye_ = eye_from_clip(reflect_eye_row);
-    // The face's normal from how the eye position changes across pixels, any surface's, lit or not, with normals or
-    // not; turned toward the eye, the origin.
-    std::array<Value, 3> dx{}, dy{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        dx[k] = g_.ddx(reflect_eye_[k]);
-        dy[k] = g_.ddy(reflect_eye_[k]);
-    }
-    F3 n{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        const uint32_t a = (k + 1) % 3, b = (k + 2) % 3;
-        n[k] = g_.sub(g_.mul(dx[a], dy[b]), g_.mul(dx[b], dy[a]));
-    }
-    Value toward = g_.mul(n[0], reflect_eye_[0]), length = g_.mul(n[0], n[0]);
-    for (uint32_t k = 1; k < 3; ++k) {
-        toward = g_.add(toward, g_.mul(n[k], reflect_eye_[k]));
-        length = g_.add(length, g_.mul(n[k], n[k]));
-    }
-    const Value scale =
-        g_.mul(g_.rsqrt(g_.max(length, g_.cf(1e-30f))), g_.sel(g_.gt(toward, g_.cf(0.0f)), g_.cf(-1.0f), g_.cf(1.0f)));
-    for (uint32_t k = 0; k < 3; ++k) {
-        reflect_face_[k] = g_.mul(n[k], scale);
-    }
+    reflect_face_ = face_normal(g_, reflect_eye_);
 }
 
 void FragmentLowering::ripple(Value offset, Value uv, Value size) {
@@ -2962,8 +3069,8 @@ void FragmentLowering::run_floats() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    // A prelit receiver's shadow, under the fog.
-    Value fogged = prelit(past_clamp(rgb(out_value)));
+    // A prelit receiver's shadow, and the added lights' specular light, under the fog.
+    Value fogged = specular(prelit(past_clamp(rgb(out_value))));
     if ((fog & 7) != 0) {
         fogged = float_fog(fogged);
     }

@@ -1638,9 +1638,54 @@ std::array<double, 3> lamps_at(double x, double y, const std::vector<Lamp>& lamp
     return added;
 }
 
+// The specular light the lamps add at the facing quad's pixel (x, y), linear, the eye at the origin: each lamp's light
+// lamp_falloff by its reach, times GGX's distribution (times pi) at roughness 0.6, widened by a sphere 0.03 of its
+// reach across seen from the point, Smith's height-correlated visibility, Schlick's Fresnel from 0.04, and the cosine
+// to it.
+std::array<double, 3> lamps_specular(double x, double y, const std::vector<Lamp>& lamps, bool fixed) {
+    std::array<double, 3> added{};
+    const double eye = std::sqrt(x * x + y * y + 16.0);
+    const double v[3] = {-x / eye, -y / eye, 4.0 / eye};
+    const double a = 0.6 * 0.6, a2 = a * a;
+    const auto smith = [&](double c) { return std::sqrt(c * c * (1.0 - a2) + a2); };
+    for (const Lamp& lamp : lamps) {
+        const LampLight light = lamp_light(lamp.color, fixed);
+        const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
+        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (!(d2 > 0.0))
+            continue;
+        const double length = std::sqrt(d2);
+        double h[3] = {v[0] + d[0] / length, v[1] + d[1] / length, v[2] + d[2] / length};
+        const double hl = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+        for (double& c : h)
+            c /= hl;
+        const double nl = std::clamp(d[2] / length, 0.0, 1.0), nv = std::max(v[2], 1e-4);
+        const double nh = std::clamp(h[2], 0.0, 1.0),
+                     vh = std::clamp(v[0] * h[0] + v[1] * h[1] + v[2] * h[2], 0.0, 1.0);
+        const double sphere = std::min(a + 0.015 * light.reach / length, 1.0), sphere2 = sphere * sphere;
+        const double lobe = nh * nh * (sphere2 - 1.0) + 1.0;
+        const double visibility = 0.5 / std::max(nl * smith(nv) + nv * smith(nl), 1e-5);
+        const double fresnel = 0.04 + 0.96 * std::pow(1.0 - vh, 5.0);
+        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl;
+        for (size_t k = 0; k < 3; ++k)
+            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * specular;
+    }
+    return added;
+}
+
 // Display levels from 0 to 1 and linear light, by the power 2.2.
 double decode(double v) { return std::pow(v, 2.2); }
 double encode(double v) { return std::pow(v, 1.0 / 2.2); }
+
+// A color part of 0 to 255 with specular light added on top in linear light, in GX's steps, rounded to at most 255;
+// in floats from 0 to 1, at most 1.
+int with_specular(int part, double light) {
+    return light > 0.0 ? static_cast<int>(std::min(255.0, std::nearbyint(255.0 * encode(decode(part / 255.0) + light))))
+                       : part;
+}
+double with_specular(double part, double light) {
+    return light > 0.0 ? std::min(1.0, encode(decode(part) + light)) : part;
+}
 
 // The facing quad's pixel in GX's steps, lit by an effect's lamps, worked by hand: the sum of lights, the ambient,
 // truncated to 0 to 255, then the material of 255 scaled by it in 256ths, 255 reading as 256, so 19; the lamps' light
@@ -1650,11 +1695,12 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
     if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
         return {0, 0, 0, 255};
     const std::array<double, 3> added = lamps_at(x, y, lamps, false);
+    const std::array<double, 3> specular = lamps_specular(x, y, lamps, false);
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int lit = (255 * (20 + (20 >> 7))) >> 8;
         const double total = 255.0 * encode(decode(lit / 255.0) + added[k]);
-        out[k] = static_cast<int>(std::min(255.0, std::nearbyint(total)));
+        out[k] = with_specular(static_cast<int>(std::min(255.0, std::nearbyint(total))), specular[k]);
     }
     return out;
 }
@@ -1718,26 +1764,29 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
     if (std::fabs(x) > 3.0 || std::fabs(y) > 3.0)
         return {0, 0, 0, 255};
     const std::array<double, 3> added = lamps_at(x, y, lamps, baked);
+    const std::array<double, 3> specular = lamps_specular(x, y, lamps, baked);
     const double m = options.level / 255.0;
-    const double seen = baked ? 0.5 * std::clamp(decode(m) / 0.3, 0.0, 1.0) : 1.0;
+    const double visibility = baked ? std::clamp(decode(m) / 0.3, 0.0, 1.0) : 1.0;
+    const double seen = baked ? 0.5 * visibility : 1.0;
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int konst = options.konst;
         const double total = encode(decode(m) + added[k] * seen);
+        const double shone = specular[k] * visibility;
         if (floats) {
             const double tev = konst != 0 ? konst / 255.0 * std::min(1.0, total) : std::min(1.0, total);
             const double v = konst != 0 ? std::min(tev * std::max(total, 1.0), std::max(tev, 1.0)) : tev;
-            out[k] = static_cast<int>(std::lround(v * 255.0));
+            out[k] = static_cast<int>(std::lround(std::min(1.0, with_specular(v, shone)) * 255.0));
             continue;
         }
         const int ras = static_cast<int>(std::min(255.0, std::nearbyint(255.0 * total)));
         if (konst == 0) {
-            out[k] = ras;
+            out[k] = with_specular(ras, shone);
             continue;
         }
         const int tev = (konst * (ras + (ras >> 7)) + 128) >> 8;
         const double past = std::max(total, 1.0);
-        out[k] = std::min(static_cast<int>(std::nearbyint(tev * past)), std::max(tev, 255));
+        out[k] = with_specular(std::min(static_cast<int>(std::nearbyint(tev * past)), std::max(tev, 255)), shone);
     }
     return out;
 }

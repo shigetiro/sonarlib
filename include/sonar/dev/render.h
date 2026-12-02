@@ -277,15 +277,18 @@ SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
    eye. Lights of one view and kind within half the smaller reach of each other are one, and the 256 brightest at the
    camera are kept a frame (docs/rendering.md). A light falls off as w^2 / (1 + 8 (d/r)^2), w = 1 - (d/r)^4, and lights
    by GX's diffuse clamp, in linear light: a lit channel of the world's, characters' and water's draws lit at each pixel
-   gains its material's color times the light, the console's own lights excepted, which its sum has already; a world
-   draw whose material lights no channel, by its mesh's normals or with SL_LIGHTING_MADE_NORMALS made ones, gains a
-   moving light's and the console's in full and a fixed light's by how lit its colors are, half from a luminance of
-   0.3 up, none where they are black; where that passes 1, its stages' color is scaled by the sum over 1. A draw that
-   receives them is lit at each pixel even with SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added).
-   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag
-   not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.pixel_lighting sets it
-   (sl_window_settings_bind, window.h), whose sonar.video.made_normals sets SL_LIGHTING_MADE_NORMALS;
-   SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   gains its material's color times the light, the console's own lights excepted, which its sum has already, or the
+   light in full where its material is its vertices' colors; a draw of triangles of those classes whose material lights
+   no channel, by its mesh's normals, with SL_LIGHTING_MADE_NORMALS made ones, or else its faces', gains a moving
+   light's and the console's in full and a fixed light's by how lit its colors are, half from a luminance of 0.3 up,
+   none where they are black; where that passes 1, its stages' color is scaled by the sum over 1. On its stages' color
+   each light but the console's adds its specular light, GGX at roughness 0.6 from a surface of no metal, a fixed
+   light's by how lit the colors are, wholly from 0.3 up. A draw that receives them is lit at each pixel even with
+   SL_LIGHTING_PER_PIXEL off (sl_render_stats.lights_added). Where the device takes no native shader the call succeeds
+   and changes nothing. SL_ERROR_INVALID_ARGUMENT for a flag not defined here; SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.pixel_lighting sets it (sl_window_settings_bind, window.h), whose sonar.video.made_normals
+   sets SL_LIGHTING_MADE_NORMALS; SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Main
+   thread. */
 SL_DEV_API sl_result sl_render_set_lighting(uint32_t flags);
 /* sl_render_set_shadows's levels: the cascades and the side of their maps. */
 typedef enum sl_shadows {

@@ -254,6 +254,7 @@ constexpr const char* times = "\u00d7";
 constexpr const char* preset_names[] = {"original", "standard", "performance", "enhanced", "ultra", "custom"};
 constexpr uint32_t preset_count = std::size(preset_names);
 constexpr uint32_t preset_original = 0;
+constexpr uint32_t preset_standard = 1;
 constexpr uint32_t preset_custom = preset_count - 1;
 // The settings a level sets, and only these. Every level sets the first preset_shared_count: the picture's quality,
 // and the shape and the frames' blending that original takes back to the console's. Original alone sets the rest
@@ -733,7 +734,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
                 "GPU; custom is any other mix. Only original turns the effects off; the others leave them as they are";
     desc.choices = preset_names;
     desc.choice_count = preset_count;
-    desc.default_int = 0;
+    // Standard: every setting at its default, which a reset of the preset, as a settings page's, gives back.
+    desc.default_int = preset_standard;
     desc.gpu_cost = cost_heavy;
     desc.choice_costs = preset_costs;
     sl_setting setting;

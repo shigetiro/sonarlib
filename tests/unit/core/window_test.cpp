@@ -3645,6 +3645,13 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_choice(preset, 3), SL_OK);
     check_preset_values(enhanced);
     check_original_alone(true);
+    // A reset of the preset, as a settings page's "reset to defaults", is standard's, not original's: it leaves the
+    // effects as they are.
+    REQUIRE_EQ(sl_settings_reset(preset), SL_OK);
+    CHECK_EQ(sl_settings_get_choice(preset), 1u);
+    check_preset_values(preset_standard);
+    check_original_alone(true);
+    REQUIRE_EQ(sl_settings_set_choice(preset, 3), SL_OK);
 
     // A change of one of its settings reads custom, and back to a level's values reads that level.
     const sl_setting anisotropy = sl_settings_find("sonar.video.anisotropy");

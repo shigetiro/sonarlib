@@ -860,7 +860,11 @@ falls off as w^2 / (1 + 8 (d/r)^2), where w = 1 - (d/r)^4 and r its reach: near 
 and 0 at its reach.
 
 The lights add in linear light. A lit channel's color gains its material's color times their light, as one more of the
-game's lights would give; the console's own are in its sum already. A prelit surface of the world, one whose material
+game's lights would give; the console's own are in its sum already. That sum stays where the console makes it, at the
+vertices, as pso-rewritten keeps the console's vertex lighting and adds its own lights at each pixel: added lights alone
+change no pixel where none of them reaches, and leave the console's balance of light and dark as it was. It moves to
+each pixel only where per-pixel lighting or shadows move it, or where a lit channel takes its material color from the
+vertices, whose color then cannot be told from its light. A prelit surface of the world, one whose material
 lights no channel, receives them by its mesh's own normals or, while normals are made, by made ones. Its colors hold
 the light its maker baked, which the map's lamps were part of: a fixed light adds by how lit they are, half where their
 luminance is 0.3 or more, less below, none where they are black, where the lamp's light did not reach. A light that

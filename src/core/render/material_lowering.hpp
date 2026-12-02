@@ -88,7 +88,9 @@ struct ShaderVariant {
     // color of (1 - z, the share), which a cover_none variant does not have.
     uint8_t cover;
     // Where a material's channels are lit: 0 at its vertices; lighting_pixels at each pixel, by the game's lights;
-    // lighting_added at each pixel, by the game's lights and the lights core adds. A mesh's, whose material lights a
+    // lighting_added at each pixel, by the game's lights and the lights core adds; lighting_vertices_added at its
+    // vertices by the game's lights, as the console lights them, and the lights core adds then added at each pixel
+    // (vertices_keep_lighting(), or as lighting_added where it does not hold). A mesh's, whose material lights a
     // channel or, with made normals and added lights, has one; a particle's stays 0.
     uint8_t lighting;
     // Location 12 read from the mesh's made normals rather than its own.
@@ -142,7 +144,7 @@ struct ShaderVariant {
     // motion is on (gpu_sink.cpp, PipelineKey::vertex_blend 2). Never skinned, a particle set's or a point list's.
     bool blended_color;
 };
-enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added };
+enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added, lighting_vertices_added };
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
 // color and alpha; or its surface for the march.
 enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended, reflects_surface };

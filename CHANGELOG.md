@@ -633,8 +633,12 @@ change is listed with what callers have to do.
   whose material lights no channel) gains a moving light's in full and a fixed light's by how lit its colors are, half
   where their luminance is 0.3 or more, as the lamp's light is in them already, down to none where its maker baked them
   black. Before, a static glow reached twenty times its largest side and scaled the prelit surfaces' colors by up to
-  twice, which washed whole rooms, and every light's color was added in display levels. With added lights off nothing
-  changes.
+  twice, which washed whole rooms, and every light's color was added in display levels. A draw that lights a channel
+  keeps the console's lighting at its vertices under added lights alone, as pso-rewritten keeps it, the added lights
+  added at each pixel, with its material color from the register; where no added light reaches, its pixels are the
+  ones it has with them off, to the bit. Before, added lights moved its lighting to each pixel, which darkened a
+  character's edges and lit its middle against the console's picture. Per-pixel lighting, shadows, or a lit channel's
+  material color from the vertices still light it at each pixel. With added lights off nothing changes.
 
 - A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
   `max_xform_refs`, `max_texture_refs`, `max_light_refs` and `max_morph_weights` are their starting sizes, doubled in

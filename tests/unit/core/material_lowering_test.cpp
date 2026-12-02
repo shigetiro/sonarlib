@@ -202,18 +202,21 @@ std::vector<Lowered> made_normals_corpus() {
     return out;
 }
 
-// The added lights' variant: lighting_corpus()'s records, every fourth pair of triangles, retained, by made normals;
-// then with made normals the records of triangles, retained, that light no channel but have one, which a world draw
-// receives in, in GX's steps and in floats in turn.
+// The added lights' variant: lighting_corpus()'s records, every fourth pair of triangles, retained, by made normals,
+// lit at each pixel and then alone, the console's lighting kept at the vertices (lighting_vertices_added); then with
+// made normals the records of triangles, retained, that light no channel but have one, which a world draw receives in,
+// in GX's steps and in floats in turn.
 std::vector<Lowered> added_corpus() {
     std::vector<Lowered> out;
-    for (Lowered& c : lighting_corpus()) {
-        c.variant.lighting = lighting_added;
-        if ((out.size() & 4) != 0 && !c.variant.points && !c.variant.blended) {
-            c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
-            c.variant.made_normals = true;
+    for (const Lighting lighting : {lighting_added, lighting_vertices_added}) {
+        for (Lowered& c : lighting_corpus()) {
+            c.variant.lighting = lighting;
+            if ((out.size() & 4) != 0 && !c.variant.points && !c.variant.blended) {
+                c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
+                c.variant.made_normals = true;
+            }
+            out.push_back(std::move(c));
         }
-        out.push_back(std::move(c));
     }
     for (Lowered& c : full_corpus()) {
         if (lights_channels(c.special) || c.special.channel_count == 0 || c.variant.particles || c.variant.points ||
@@ -1993,7 +1996,9 @@ TEST_CASE("a record and variant's text reads back as them") {
     REQUIRE(parse_native((std::string(text) + " 0 2 1").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_added);
     CHECK(variant.made_normals);
-    CHECK(!parse_native((std::string(text) + " 0 3 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 0 3 0").c_str(), &special, &variant));
+    CHECK_EQ(variant.lighting, lighting_vertices_added);
+    CHECK(!parse_native((std::string(text) + " 0 4 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 2").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 6 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 1").c_str(), &special, &variant));

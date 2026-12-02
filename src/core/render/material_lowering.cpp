@@ -954,21 +954,49 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
 using F3 = std::array<Value, 3>;
 using F4 = std::array<Value, 4>;
 
+// Whether a variant adds the lights core adds: lighting_added or lighting_vertices_added.
+bool adds_lights(const ShaderVariant& variant) {
+    return variant.lighting == lighting_added || variant.lighting == lighting_vertices_added;
+}
+
 // Whether a variant's draws receive the added lights prelit: their material has a channel and lights none, and they
 // have a normal, made (ShaderVariant::made_normals) or their mesh's own.
 bool prelit_receives(const Specialization& special, const ShaderVariant& variant) {
-    return variant.lighting == lighting_added && !variant.particles && special.channel_count != 0 &&
-           !lights_channels(special) && (variant.made_normals || (variant.vertex_inputs & 0x400) != 0);
+    return adds_lights(variant) && !variant.particles && special.channel_count != 0 && !lights_channels(special) &&
+           (variant.made_normals || (variant.vertex_inputs & 0x400) != 0);
+}
+
+// Whether a lighting_vertices_added variant keeps GX's lighting of a record's channels at the vertices and adds the
+// added lights to the colors it gives at each pixel: a mesh's, with a channel, unshadowed, whose channels that light
+// their color take their material color from the register, which the fragment reads for the added lights' share. A
+// channel that lights nothing gives its material, the vertex's color or the register's, as it is.
+bool vertices_keep_lighting(const Specialization& special, const ShaderVariant& variant) {
+    if (variant.lighting != lighting_vertices_added || variant.particles || variant.shadows != 0 ||
+        special.channel_count == 0) {
+        return false;
+    }
+    for (uint32_t j = 0; j < std::min(special.channel_count, 2u); ++j) {
+        if ((special.channels[j] & 3) == 3) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Whether a variant lights a record's channels at each pixel: a mesh's, whose material lights one or, receiving the
-// added lights by made normals or prelit, has one.
+// added lights by made normals or prelit, has one; but where its vertices keep the lighting.
 bool lit_per_pixel(const Specialization& special, const ShaderVariant& variant) {
-    if (variant.lighting == lighting_vertices || variant.particles) {
+    if (variant.lighting == lighting_vertices || variant.particles || vertices_keep_lighting(special, variant)) {
         return false;
     }
     return lights_channels(special) || prelit_receives(special, variant) ||
-           (variant.lighting == lighting_added && variant.made_normals && special.channel_count != 0);
+           (adds_lights(variant) && variant.made_normals && special.channel_count != 0);
+}
+
+// Whether a variant's fragment reads the point and normal its vertex lights: lit at each pixel, or adding the lights
+// to the colors its vertices lit.
+bool reads_eye_point(const Specialization& special, const ShaderVariant& variant) {
+    return lit_per_pixel(special, variant) || vertices_keep_lighting(special, variant);
 }
 
 // Whether a variant's draws take the key light's shadow on the color they show: a mesh's receiver whose material
@@ -1021,6 +1049,10 @@ class ChannelLighting {
     // The same in floats from 0 to 1, for a vertex color vtx from 0 to 1: the sum of lights over 255, clamped, times
     // the material.
     F4 channel_color_floats(uint32_t j, const F4& vtx);
+    // Channel j's color and alpha with the added lights' light on top, as channel_color and channel_color_floats add
+    // it, for lit, the color GX gave at the vertices (vertices_keep_lighting()), 0 to 255 or in floats 0 to 1: the
+    // material a lit color part's register color, an unlit one's the color itself, which GX gave as it is.
+    F4 add_to_lit(uint32_t j, const F4& lit, bool floats);
     // The added lights at eye_position by eye_normal, from the header of view in the lights buffer at storage slot 1
     // (lights.hpp): the light of the point's cell's lights, linear, by their kinds (PlacedLight::kind), which
     // channel_color adds to the color parts of the lit channels and, where scale_unlit, of a channel that lights
@@ -1071,7 +1103,8 @@ class ChannelLighting {
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen) {
         const Value light = unlit ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
                                   : g_.mul(decode(material), g_.add(moving_[k], fixed_[k]));
-        return encode(g_.add(decode(color), light));
+        // Where no light reaches, the color as it is, to the bit.
+        return g_.sel(g_.gt(light, g_.cf(0.0f)), encode(g_.add(decode(color), light)), color);
     }
     // How much of a fixed light an unlit channel takes, by its colors' luminance in linear light (material01, 0 to
     // 1): half where that is 0.3 or more, as the lamp's light is in them already, less below it, none where its maker
@@ -1316,6 +1349,36 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
                 past_[k] = g_.max(total, g_.cf(1.0f));
                 has_past_ = true;
             }
+        }
+    }
+    return result;
+}
+
+F4 ChannelLighting::add_to_lit(uint32_t j, const F4& lit, bool floats) {
+    const uint32_t c = special_.channels[j];
+    if (!adds_to(c, 0)) {
+        return lit;
+    }
+    const Value to_unit = g_.cf(1.0f / 255.0f), levels = g_.cf(255.0f), one = g_.cf(1.0f);
+    const bool unlit = (c & 1) == 0;
+    const F4 reg = unpack(light_colors_[2 + j]);
+    F4 color01{}, material01{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        color01[k] = floats ? lit[k] : g_.mul(lit[k], to_unit);
+        material01[k] = unlit ? color01[k] : g_.mul(reg[k], to_unit);
+    }
+    const Value seen = unlit ? baked_seen(material01) : Value{};
+    F4 result = lit;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value total = added_color(color01[k], material01[k], k, unlit, seen);
+        if (floats) {
+            result[k] = g_.min(total, one);
+        } else {
+            result[k] = g_.min(g_.round_even(g_.mul(total, levels)), levels);
+        }
+        if (j == 0) {
+            past_[k] = g_.max(total, one);
+            has_past_ = true;
         }
     }
     return result;
@@ -1725,7 +1788,8 @@ class FragmentLowering {
             reads_color0_ = reads_color0_ || ((cu >> shift) & 15) == 10;
         }
     }
-    // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats.
+    // Lighting channel j at the pixel, from the vertex color the location holds: 0 to 255, or 0 to 1 in floats; or,
+    // where the vertices keep the lighting (vertices_keep_lighting()), the added lights on the color they gave.
     Value pixel_channel(uint32_t j, uint32_t location);
     // The color written, the motion vectors and the depth outputs: z is the depth written and shown.
     void finish(Value color, Value z);
@@ -1949,14 +2013,14 @@ void FragmentLowering::read_row() {
                                   g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
     }
     const bool prelit = prelit_receiver(special_, variant_);
-    if (!lit_per_pixel(special_, variant_)) {
+    if (!reads_eye_point(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
         if (prelit) {
             read_prelit(eye_from_clip(shadow_eye_row));
         }
         return;
     }
-    const bool added = variant_.lighting == lighting_added;
+    const bool added = adds_lights(variant_);
     const Value rows = g_.varying(row_location, of(u32, added ? 3 : 2), Interpolation::flat);
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
     lighting_.emplace(g_, special_);
@@ -1992,7 +2056,9 @@ Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
     for (uint32_t k = 0; k < 4; ++k) {
         vtx[k] = floats_ ? g_.extract(c, k) : g_.round_even(g_.mul(g_.extract(c, k), g_.cf(255.0f)));
     }
-    const F4 lit = floats_ ? lighting_->channel_color_floats(j, vtx) : lighting_->channel_color(j, vtx);
+    const F4 lit = vertices_keep_lighting(special_, variant_) ? lighting_->add_to_lit(j, vtx, floats_)
+                   : floats_                                  ? lighting_->channel_color_floats(j, vtx)
+                                                              : lighting_->channel_color(j, vtx);
     const Value v = g_.construct(lit);
     return floats_ ? v : g_.to(v, i32);
 }
@@ -3330,8 +3396,10 @@ void MeshVertex::run() {
     if (has_lights) {
         lighting_.load(g_.mul(head[1], g_.cu(4)));
     }
-    // Lit at each pixel: the vertex passes its colors before lighting, and the point and normal to light.
+    // Lit at each pixel: the vertex passes its colors before lighting, and the point and normal to light; where the
+    // vertices keep the lighting, the colors they lit and the point and normal the added lights light.
     const bool per_pixel = lit_per_pixel(special_, variant_);
+    const bool kept = vertices_keep_lighting(special_, variant_);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
     F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
@@ -3399,6 +3467,13 @@ void MeshVertex::run() {
             eye_binormal_[k] = dot3(r, binormal_);
         }
         eye_normal_unnormalized = eye_normal;
+        if (kept && variant_.made_normals) {
+            // GX lights the vertices by the mesh's own normals, as the console does, none where it has none; the
+            // added lights the pixels by the made ones.
+            for (uint32_t k = 0; k < 3; ++k) {
+                eye_normal[k] = dot3(row(rec4, e + 3 + k), normal_);
+            }
+        }
         lighting_.normalize_nonzero(eye_normal);
     }
     const F4 unlit0 = colors_[0], unlit1 = colors_[1];
@@ -3496,14 +3571,14 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    if (per_pixel) {
+    if (per_pixel || kept) {
         out(13, eye_position);
         out(14, eye_normal_unnormalized);
         // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
         // index, which its row of the records holds in word 2 (gpu_sink.cpp, write_view).
         const std::array<Value, 3> rows{g_.extract(table, 1), head[1],
                                         g_.load(0, g_.add(g_.mul(head[3], g_.cu(4)), g_.cu(2)))};
-        const uint32_t row_count = variant_.lighting == lighting_added ? 3 : 2;
+        const uint32_t row_count = adds_lights(variant_) ? 3 : 2;
         fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
@@ -3989,10 +4064,8 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     const bool rays = receiver && variant.shadows == shadow_rays;
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
     // that place whether or not it reads it, then the cut-outs' records and words.
-    const bool per_pixel = lit_per_pixel(special, variant);
-    const uint32_t fragment_buffers = rays                                              ? ray_receiver_buffers
-                                      : variant.lighting == lighting_added && per_pixel ? 2
-                                                                                        : 1;
+    const bool eye_point = reads_eye_point(special, variant);
+    const uint32_t fragment_buffers = rays ? ray_receiver_buffers : adds_lights(variant) && eye_point ? 2 : 1;
     const uint32_t shadow_texture = receiver && !rays ? shadow_texture_slot : UINT32_MAX;
     sl_result result =
         fs->finish({fragment_buffers, fragment_rows, shadow_texture, rays}, &lowered.fragment, &varyings, error);
@@ -4145,8 +4218,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     const uint32_t cover = extra[0];
-    if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_added || extra[2] > 1 || extra[3] > 1 ||
-        extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
+    if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_vertices_added || extra[2] > 1 ||
+        extra[3] > 1 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||

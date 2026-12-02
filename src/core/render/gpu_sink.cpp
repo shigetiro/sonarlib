@@ -113,14 +113,15 @@ bool operator==(const sl_blend_equation& a, const sl_blend_equation& b) {
 // combiner, and the material's state.
 // A specialized key's bits beside its CombinerShader: its draw samples every read by its gradients, since a texture's
 // bias passes ±2 (own_pipeline()), its material is drawn in floats, not GX's exact steps (ShaderVariant::floats), and
-// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them, its
-// direct lookups are read by a cubic, as a text draw's are with smooth text on (ShaderVariant::smooth_text), and its
-// vertices at the frame's edges move to the display's, as an edges view's do (ShaderVariant::edges). A general key
-// has none. A specialized key lit at each pixel by made normals has made_normal for its normal_format.
+// its channels are lit at each pixel (ShaderVariant::lighting), with the added lights where it receives them (the
+// added lights alone: lit at the vertices, the added lights at each pixel), its direct lookups are read by a cubic, as
+// a text draw's are with smooth text on (ShaderVariant::smooth_text), and its vertices at the frame's edges move to the
+// display's, as an edges view's do (ShaderVariant::edges). A general key has none. A specialized key lit at each pixel
+// or adding the added lights by made normals has made_normal for its normal_format.
 constexpr uint8_t combiner_gradients = 0x80;
 constexpr uint8_t combiner_floats = 0x40;
 constexpr uint8_t combiner_pixel_lit = 0x20;
-constexpr uint8_t combiner_added_lights = 0x10; // with combiner_pixel_lit
+constexpr uint8_t combiner_added_lights = 0x10; // alone, the console's lighting kept at the vertices
 constexpr uint8_t combiner_smooth_text = 0x08;
 constexpr uint8_t combiner_edges = 0x04;
 constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit |
@@ -382,10 +383,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     const auto vector_fits = [&](uint8_t format, uint16_t offset) {
         return color_fits(format, offset) && (key.combiner || format == no_vector);
     };
-    // Made normals light at each pixel, a retained triangle mesh's.
+    // Made normals light at each pixel, by the game's lights or the added ones, a retained triangle mesh's.
     const bool made = key.normal_format == made_normal && key.normal_offset == 0 &&
-                      (key.combiner & combiner_pixel_lit) && key.primitive == SL_PRIMITIVE_TRIANGLES &&
-                      key.vertex_blend == 0;
+                      (key.combiner & (combiner_pixel_lit | combiner_added_lights)) &&
+                      key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0;
     extras = extras && (made || vector_fits(key.normal_format, key.normal_offset)) &&
              vector_fits(key.binormal_format, key.binormal_offset) &&
              vector_fits(key.tangent_format, key.tangent_offset);
@@ -2124,22 +2125,27 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
     // game's lights are summed at each pixel, where the material lights a channel, and own_made_normals there while
     // normals are made, for a mesh made without a normal that was given them. A draw that receives the added lights
-    // (receives_lights) has own_added_lights and own_pixel_lighting, and own_made_normals where its mesh was given
-    // them. One that receives shadows (receives_shadows) has their level in own_shadows, and where its material
-    // lights a channel it is lit at each pixel as the game's lights are; a prelit one's lighting is as it would be
-    // without them. A text draw (SL_DRAW_TEXT) has own_smooth_text while text is smoothed, but where
-    // a pack's replacement stands in for its first texture, whose page is not the game's grid of glyphs. A draw in an
-    // edges view (edges_view) has own_edges. An opaque cutout's (MaterialMirror::cutout) has own_coverage while
-    // cutouts are smoothed and the main target is multisampled, but for particles; only a key of the main target
-    // takes it (specialized_key()). A reflective surface's first pass has its blend of the mirror in own_reflects
-    // while reflections are on (reflects()), added where its pipeline is looked up.
+    // (receives_lights) has own_added_lights, and own_pixel_lighting where its material lights no channel or the
+    // game's lights are summed at each pixel or it receives shadows (else its vertices keep the console's lighting),
+    // and own_made_normals where its mesh was given them. One that receives shadows (receives_shadows) has their level
+    // in own_shadows, and where its material lights a channel it is lit at each pixel as the game's lights are; a
+    // prelit one's lighting is as it would be without them. A text draw (SL_DRAW_TEXT) has own_smooth_text while text
+    // is smoothed, but where a pack's replacement stands in for its first texture, whose page is not the game's grid of
+    // glyphs. A draw in an edges view (edges_view) has own_edges. An opaque cutout's (MaterialMirror::cutout) has
+    // own_coverage while cutouts are smoothed and the main target is multisampled, but for particles; only a key of the
+    // main target takes it (specialized_key()). A reflective surface's first pass has its blend of the mirror in
+    // own_reflects while reflections are on (reflects()), added where its pipeline is looked up.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
                           bool receives = false, uint32_t shadows = 0, bool edges = false) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
         uint32_t own = material.specialization | (floats_ ? own_floats : 0u) | (edges ? own_edges : 0u);
         if (receives) {
-            own |= own_pixel_lighting | own_added_lights;
+            // A material that lights a channel keeps the console's lighting at its vertices, unless per-pixel lighting
+            // or shadows light it at each pixel: the added lights add to it at each pixel either way.
+            own |= own_added_lights;
+            if (!material.lit || (lighting_ & SL_LIGHTING_PER_PIXEL) || shadows)
+                own |= own_pixel_lighting;
             if (reads_made_normals(mesh) && mesh.normals)
                 own |= own_made_normals;
         } else if (((lighting_ & SL_LIGHTING_PER_PIXEL) || shadows) && material.lit) {
@@ -5453,8 +5459,9 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.combiner = key.combiner & ~combiner_variant_bits;
     v.gradients = (key.combiner & combiner_gradients) != 0;
     v.floats = (key.combiner & combiner_floats) != 0;
-    v.lighting = (key.combiner & combiner_added_lights) != 0 ? lighting_added
-                 : (key.combiner & combiner_pixel_lit) != 0  ? lighting_pixels
+    const bool pixel_lit = (key.combiner & combiner_pixel_lit) != 0;
+    v.lighting = (key.combiner & combiner_added_lights) != 0 ? (pixel_lit ? lighting_added : lighting_vertices_added)
+                 : pixel_lit                                 ? lighting_pixels
                                                              : lighting_vertices;
     v.made_normals = key.normal_format == made_normal;
     v.motion = motion_vectors_ && main;

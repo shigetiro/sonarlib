@@ -1385,6 +1385,7 @@ struct LampOptions {
     bool wound_back = false;      // the quad's triangles wound clockwise, as GX's games wind their fronts
     uint8_t level = prelit_level; // a prelit quad's material
     uint8_t konst = 0;            // not 0: the stage's color konst color 0 of this level times the channel's, not it
+    bool gx_light = false;        // a lit quad's channel also lit by a game's white light one before the quad's center
 };
 
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
@@ -1489,6 +1490,9 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
                             0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
     if (options.prelit)
         combiner.lighting[0] = combiner.lighting[2];
+    else if (options.gx_light)
+        combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_SPOT};
     if (options.konst != 0)
         stage.color = {SL_CC_ZERO, SL_CC_KONST,   SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
                        SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
@@ -1539,6 +1543,24 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
             d.color = {1, 1, 1, 1};
             d.cls = SL_DRAW_CLASS_WORLD;
             d.combiner_params = &params;
+            // The game's light: white, its distance attenuation 1 / (0.25 + 0.75 d^2), full at the quad's center
+            // and a sixtieth of it at its corners, so that the quad's vertices and its pixels light it apart.
+            sl_light gx_light{};
+            if (options.gx_light) {
+                const sl_mat34 light_at = translation(0.0f, 0.0f, quad.corners[0][2] + 1.0f);
+                sl_light_desc ld{};
+                ld.xform = sl_xform_set(frame, 0x8FEu, &light_at, 0);
+                REQUIRE(ld.xform.id != 0);
+                for (uint8_t& c : ld.color)
+                    c = 255;
+                ld.angle_attenuation[0] = 1.0f;
+                ld.distance_attenuation[0] = 0.25f;
+                ld.distance_attenuation[2] = 0.75f;
+                gx_light = sl_frame_light(frame, &ld);
+                REQUIRE(gx_light.id != 0);
+                d.lights = &gx_light;
+                d.light_count = 1;
+            }
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             for (uint32_t n = 0; n < lamps.size(); ++n) {
                 const Lamp& lamp = lamps[n];
@@ -1751,6 +1773,42 @@ void check_prelit(const LampFrames& drawn, const std::vector<Lamp>& lamps, bool 
     CHECK(brighter > 0);
     if (past)
         CHECK(past_clamp > 0);
+}
+
+TEST_CASE("material lowering: the added lights alone keep the console's lighting at the vertices") {
+    // The facing quad lit by a game's light one before its center, which lights its pixels there far more than its
+    // corners: with the added lights alone (no per-pixel lighting, no shadows) its vertices keep the console's
+    // lighting, the same pixels as with no lights added where no lamp reaches, and not those lit at each pixel; under
+    // an effect's lamp, brighter. In GX's steps and in floats.
+    const std::vector<std::vector<Lamp>> frames = {{}, {{{0.0f, 0.0f, -3.0f}, 0}}};
+    LampOptions options{};
+    options.lamp_class = SL_DRAW_CLASS_EFFECT;
+    options.gx_light = true;
+    for (const bool floats : {false, true}) {
+        const LampFrames kept = draw_lamps(facing_quad, SL_LIGHTING_ADDED, floats, false, frames, options);
+        const LampFrames vertices = draw_lamps(facing_quad, 0, floats, false, {{}}, options);
+        const LampFrames pixels = draw_lamps(facing_quad, SL_LIGHTING_PER_PIXEL, floats, false, {{}}, options);
+        REQUIRE_EQ(kept.pixels.size(), size_t{2});
+        REQUIRE_EQ(vertices.pixels.size(), size_t{1});
+        REQUIRE_EQ(pixels.pixels.size(), size_t{1});
+        CHECK(kept.lights_wanted);
+        CHECK(kept.pixels[0] == vertices.pixels[0]);
+        CHECK(vertices.pixels[0] != pixels.pixels[0]);
+        size_t brighter = 0, darker = 0;
+        for (size_t i = 0; i < kept.pixels[1].size(); ++i) {
+            brighter += kept.pixels[1][i] > vertices.pixels[0][i] ? 1u : 0u;
+            darker += kept.pixels[1][i] < vertices.pixels[0][i] ? 1u : 0u;
+        }
+        const uint8_t* center = &kept.pixels[1][(size_t{31} * lamp_target + 31) * 4];
+        const uint8_t* vertex_center = &vertices.pixels[0][(size_t{31} * lamp_target + 31) * 4];
+        const uint8_t* pixel_center = &pixels.pixels[0][(size_t{31} * lamp_target + 31) * 4];
+        std::printf(
+            "  %s: center lit at the vertices %u, at each pixel %u, with the lamp %u %u %u; %zu bytes brighter\n",
+            floats ? "floats" : "GX's steps", vertex_center[0], pixel_center[0], center[0], center[1], center[2],
+            brighter);
+        CHECK(brighter > 0);
+        CHECK_EQ(darker, size_t{0});
+    }
 }
 
 TEST_CASE("material lowering: a prelit surface under a map's glow and an effect's") {

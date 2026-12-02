@@ -591,6 +591,15 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- `sonar.video.preset`'s `original` is the console's picture: it turns off everything the library adds to the game's
+  look, where before it set only the picture's quality and left widescreen, frame interpolation, the effects, the
+  lighting, smooth text, texture packs and the draw distance as they were. It draws at render scale 1, the console's
+  resolution, in 4:3 without blended frames, at the game's UI scale, with bloom, ambient occlusion, per-pixel and added
+  lights, made normals, shadows and reflections off and the game's draw distance. A new level, `standard`, second in
+  the list, is what `original` was: every setting at its default. `performance`, `enhanced` and `ultra` set widescreen
+  and interpolation to their defaults too, and still leave the effects as they are
+  ([Video settings](docs/video-settings.md#the-preset)). Settings at their defaults now read `standard`, not
+  `original`. The preset's choices gain one: a port that registered it first is read by name, as before.
 - A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
   `max_xform_refs`, `max_texture_refs`, `max_light_refs` and `max_morph_weights` are their starting sizes, doubled in
   the recording call that needs more and kept by the frame slot. Before, a draw past them was refused `SL_ERROR_BUSY`:

@@ -301,19 +301,28 @@ How strong the effects are, and which of a game's draws they treat as world, sky
 
 ## The preset
 
-The last setting the bind registers is `sonar.video.preset`, labelled "Preset". It sets the picture's quality
-settings together, and nothing else: never the effects, the lighting or what changes how the game looks.
+The last setting the bind registers is `sonar.video.preset`, labelled "Preset". It sets the picture's settings
+together. `original` turns everything the library adds to the game's look off, so the game looks as the console shows
+it; the other levels set the picture's quality and leave the effects as they are.
 
 | Level | Its settings |
 |---|---|
-| `original` | Each setting at its registered default, so a port's own defaults count. |
-| `performance` | `original` with dynamic resolution on. |
-| `enhanced` | `original` with multisampling 4x, generated mipmaps on and anisotropic filtering 8x. |
-| `ultra` | `original` with supersampling 2, generated mipmaps on and anisotropic filtering 16x. |
+| `original` | The console's picture, by value, so a port's own default for one of its settings does not count: render scale 1 (the console's resolution); dynamic resolution, supersampling, multisampling, antialiasing, sharpening, generated mipmaps and anisotropic filtering off; the bilinear scaling filter and LOD bias 0; widescreen and frame interpolation off; UI scale 100; smooth text and texture packs off; bloom, ambient occlusion, per-pixel lighting, made normals and added lights off; shadows and reflections `off`; draw distance `game`. The sharpness, unused with sharpening off, is at its default. |
+| `standard` | Each of the shared settings at its registered default, so a port's own defaults count: the library's picture at the window's size and shape, with frames blended. |
+| `performance` | `standard` with dynamic resolution on. |
+| `enhanced` | `standard` with multisampling 4x, generated mipmaps on and anisotropic filtering 8x. |
+| `ultra` | `standard` with supersampling 2, generated mipmaps on and anisotropic filtering 16x. |
 | `custom` | Chosen by nothing: any other mix. |
 
-Its settings are `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `antialiasing`, `upscale`, `sharpen`,
-`sharpness`, `mipmaps`, `anisotropy` and `lod_bias`, all under `sonar.video.`.
+Every level sets the shared settings: `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `antialiasing`,
+`upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen` and `interpolation`. `original`
+alone also sets `ui_scale`, `smooth_text`, `texture_packs`, `bloom`, `ambient_occlusion`, `pixel_lighting`,
+`made_normals`, `added_lights`, `shadows`, `reflections` and `draw_distance`; the other levels leave them as they are,
+so effects chosen one by one stay on under `standard`, `enhanced` or `ultra`; after `original` they stay off until
+turned on one by one. All are under `sonar.video.`. The settings that only matter while another one
+is on are not its settings: `smooth_cutouts` (multisampling), `present_delay` and `smooth_motion` (interpolation).
+Timing, the window and the materials' precision (`exact_materials`, `specialized_shaders`) are not the look, and no
+level sets them. A port's own enhancement setting can follow `original` by watching the preset.
 
 The preset applies at once (`SL_SETTING_APPLY_NOW`) and is never written to the settings file
 (`SL_SETTING_TRANSIENT`): it is read from its settings. At its registration, and after any of its settings changes, it

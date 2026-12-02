@@ -30,6 +30,7 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <span>
 
 namespace sonar {
 namespace {
@@ -250,42 +251,93 @@ static_assert(std::size(draw_distance_labels) == draw_distance_count &&
 constexpr const char* times = "\u00d7";
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
-constexpr const char* preset_names[] = {"original", "performance", "enhanced", "ultra", "custom"};
+constexpr const char* preset_names[] = {"original", "standard", "performance", "enhanced", "ultra", "custom"};
 constexpr uint32_t preset_count = std::size(preset_names);
+constexpr uint32_t preset_original = 0;
 constexpr uint32_t preset_custom = preset_count - 1;
-// The settings a level sets, and only these: the picture's quality, never the effects or what changes how the game
-// looks.
+// The settings a level sets, and only these. Every level sets the first preset_shared_count: the picture's quality,
+// and the shape and the frames' blending that original takes back to the console's. Original alone sets the rest
+// too, back to the console's: whatever else the library adds to how the game looks. The other levels leave those as
+// they are.
 constexpr const char* preset_members[] = {
-    video_key::render_scale, video_key::dynamic_resolution, video_key::supersampling,
-    video_key::msaa,         video_key::antialiasing,       video_key::upscale,
-    video_key::sharpen,      video_key::sharpness,          video_key::mipmaps,
-    video_key::anisotropy,   video_key::lod_bias,
+    video_key::render_scale,
+    video_key::dynamic_resolution,
+    video_key::supersampling,
+    video_key::msaa,
+    video_key::antialiasing,
+    video_key::upscale,
+    video_key::sharpen,
+    video_key::sharpness,
+    video_key::mipmaps,
+    video_key::anisotropy,
+    video_key::lod_bias,
+    video_key::widescreen,
+    video_key::interpolation,
+    // original's alone
+    video_key::ui_scale,
+    video_key::smooth_text,
+    video_key::texture_packs,
+    video_key::bloom,
+    video_key::ambient_occlusion,
+    video_key::pixel_lighting,
+    video_key::made_normals,
+    video_key::added_lights,
+    video_key::shadows,
+    video_key::reflections,
+    video_key::draw_distance,
 };
+constexpr uint32_t preset_shared_count = 13;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
+// Whether a level sets its member m.
+constexpr bool preset_sets(uint32_t level, uint32_t m) { return m < preset_shared_count || level == preset_original; }
 // A level's value for one of its settings: a bool's or an int's, or a choice's name, read by name.
 struct PresetChange {
     const char* key;
     int64_t value;
     const char* choice;
 };
-// Each level but custom: its settings at their registered defaults but for these.
-struct PresetLevel {
-    PresetChange changes[3];
+// Original: the console's picture, each thing the library adds off, by value, whatever a port's default; the
+// sharpness, which nothing uses with sharpening off, at its default.
+constexpr PresetChange preset_original_changes[] = {
+    {video_key::render_scale, 1, nullptr},
+    {video_key::dynamic_resolution, 0, nullptr},
+    {video_key::supersampling, 1, nullptr},
+    {video_key::msaa, 0, "off"},
+    {video_key::antialiasing, 0, "off"},
+    {video_key::upscale, 0, "bilinear"},
+    {video_key::sharpen, 0, "off"},
+    {video_key::mipmaps, 0, nullptr},
+    {video_key::anisotropy, 0, "off"},
+    {video_key::lod_bias, 0, nullptr},
+    {video_key::widescreen, 0, nullptr},
+    {video_key::interpolation, 0, nullptr},
+    {video_key::ui_scale, game_ui_scale, nullptr},
+    {video_key::smooth_text, 0, nullptr},
+    {video_key::texture_packs, 0, nullptr},
+    {video_key::bloom, 0, "off"},
+    {video_key::ambient_occlusion, 0, nullptr},
+    {video_key::pixel_lighting, 0, nullptr},
+    {video_key::made_normals, 0, nullptr},
+    {video_key::added_lights, 0, nullptr},
+    {video_key::shadows, 0, "off"},
+    {video_key::reflections, 0, "off"},
+    {video_key::draw_distance, 0, "game"},
 };
-constexpr PresetLevel preset_levels[] = {
-    // original
-    {},
-    // performance
-    {{{video_key::dynamic_resolution, 1, nullptr}}},
-    // enhanced
-    {{{video_key::msaa, 0, "4x"}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "8x"}}},
-    // ultra
-    {{{video_key::supersampling, 2, nullptr}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "16x"}}},
+constexpr PresetChange preset_performance_changes[] = {{video_key::dynamic_resolution, 1, nullptr}};
+constexpr PresetChange preset_enhanced_changes[] = {
+    {video_key::msaa, 0, "4x"}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "8x"}};
+constexpr PresetChange preset_ultra_changes[] = {
+    {video_key::supersampling, 2, nullptr}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "16x"}};
+// Each level but custom: its settings at their registered defaults but for these. Standard is every default: the
+// library's own picture, with nothing added.
+constexpr std::span<const PresetChange> preset_levels[] = {
+    preset_original_changes, {}, preset_performance_changes, preset_enhanced_changes, preset_ultra_changes,
 };
 static_assert(std::size(preset_levels) == preset_custom);
-// Original is the game's picture; performance only turns dynamic resolution on, which only lowers the resolution.
-constexpr sl_setting_cost preset_costs[] = {cost_free, cost_saves, cost_heavy, cost_heavy, cost_unknown};
+// Original draws at the console's resolution; standard is the defaults; performance only turns dynamic resolution
+// on, which only lowers the resolution.
+constexpr sl_setting_cost preset_costs[] = {cost_saves, cost_free, cost_saves, cost_heavy, cost_heavy, cost_unknown};
 static_assert(std::size(preset_costs) == preset_count);
 
 // The fullscreen keys, and the modifier keys' first and last, as HID usages: left Ctrl, Shift, Alt and GUI, then
@@ -675,9 +727,10 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     desc.apply = SL_SETTING_APPLY_NOW;
     desc.flags = SL_SETTING_TRANSIENT;
     desc.label = "Preset";
-    desc.help = "Sets the picture's quality settings together: original as the game draws it, performance lowering "
-                "the resolution while the GPU cannot keep up, enhanced and ultra drawing more for a stronger GPU; "
-                "custom is any other mix";
+    desc.help = "Sets the picture's settings together: original as the console shows the game, at its resolution "
+                "and shape with nothing added; standard the library's own picture at the window's size; performance "
+                "lowering the resolution while the GPU cannot keep up; enhanced and ultra drawing more for a stronger "
+                "GPU; custom is any other mix. Only original turns the effects off; the others leave them as they are";
     desc.choices = preset_names;
     desc.choice_count = preset_count;
     desc.default_int = 0;
@@ -702,8 +755,8 @@ uint32_t preset_level(const char* name) {
 bool preset_value(uint32_t level, const char* key, sl_setting setting, const sl_setting_info& info, int64_t* out) {
     if (!setting.id || !settings_default_int(setting, out))
         return false;
-    for (const PresetChange& change : preset_levels[level].changes) {
-        if (!change.key || std::strcmp(change.key, key))
+    for (const PresetChange& change : preset_levels[level]) {
+        if (std::strcmp(change.key, key))
             continue;
         if (change.choice) {
             for (uint32_t i = 0; info.type == SL_SETTING_CHOICE && i < info.choice_count; ++i)
@@ -718,9 +771,12 @@ bool preset_value(uint32_t level, const char* key, sl_setting setting, const sl_
     return true;
 }
 
-// Whether each of the preset's registered settings has the level's value as its target.
+// Whether each of the level's registered settings has the level's value as its target.
 bool preset_matches(uint32_t level) {
-    for (const char* key : preset_members) {
+    for (uint32_t m = 0; m < preset_member_count; ++m) {
+        if (!preset_sets(level, m))
+            continue;
+        const char* const key = preset_members[m];
         const sl_setting setting = sl_settings_find(key);
         sl_setting_info info{};
         int64_t value;
@@ -1633,6 +1689,8 @@ void WindowSystem::choose_preset() {
     // preset follows them once, at the end.
     preset_writing_ = true;
     for (uint32_t m = 0; m < preset_member_count; ++m) {
+        if (!preset_sets(level, m))
+            continue;
         const char* const key = preset_members[m];
         const sl_setting setting = sl_settings_find(key);
         sl_setting_info member{};

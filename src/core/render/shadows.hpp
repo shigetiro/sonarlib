@@ -137,6 +137,19 @@ struct FirstSplit {
 FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const FrameCaster* casters, uint32_t count,
                        const FirstSplit& previous);
 
+// The radius the shadows' filter and offsets read (key_penumbra, ray_lift_radius) as the first cascade's fit takes
+// another (first_split, as another caster is fitted to): from the one shown then toward the new over
+// first_radius_blend ticks of the frames' clock (a frame's serial less 1, plus its alpha), evenly in its logarithm and
+// eased at both ends, so a filter five times narrower does not come in one present. A change during a blend starts
+// from the radius shown then. At a cut of the view, or with none before, the new radius at once.
+constexpr double first_radius_blend = 8.0;
+struct RadiusBlend {
+    double from = 0.0;  // shown when the fit's radius changed; 0: not blending
+    double to = 0.0;    // the fit's; 0: none yet
+    double start = 0.0; // the frames' clock then
+};
+double blend_radius(RadiusBlend& blend, double radius, double now, bool cut);
+
 // The inverse of a 4x4 by Gauss-Jordan elimination with partial pivoting; false when it is singular.
 bool invert4(const double (&a)[4][4], double (&out)[4][4]);
 

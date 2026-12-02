@@ -420,6 +420,26 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
     return FirstSplit{split, std::exp2(std::round(4.0 * std::log2(best.radius)) / 4.0), best.owner};
 }
 
+double blend_radius(RadiusBlend& blend, double radius, double now, bool cut) {
+    const auto shown = [&] {
+        if (!(blend.from > 0.0))
+            return blend.to;
+        const double t = std::clamp((now - blend.start) / first_radius_blend, 0.0, 1.0);
+        const double eased = t * t * (3.0 - 2.0 * t);
+        return std::exp2(std::log2(blend.from) + (std::log2(blend.to) - std::log2(blend.from)) * eased);
+    };
+    if (cut || !(blend.to > 0.0) || !(radius > 0.0) || !std::isfinite(radius) || !(now >= blend.start)) {
+        blend = RadiusBlend{0.0, radius, now};
+        return radius;
+    }
+    if (radius != blend.to)
+        blend = RadiusBlend{shown(), radius, now};
+    const double r = shown();
+    if (now - blend.start >= first_radius_blend)
+        blend.from = 0.0;
+    return r;
+}
+
 bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]) {
     double a[4][4], inverse[4][4];
     for (int r = 0; r < 4; ++r)

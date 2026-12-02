@@ -880,10 +880,17 @@ That fit holds while a walk goes on, so the shadows do not change their texels o
 character, known by its owner, stays the one fitted to while its center stays in view, even when another comes nearer.
 The split, and with it the size the softness and the offsets follow, changes only when the one wanted is more than two
 quarter powers of 2 from it; another character fitted to within that keeps them. That size is the character's at the
-nearest quarter power of 2, so a pose's few hundredths do not change it from one fit to the next. Where no character is
-in view, the last fit stays. Shadows turned on while the game runs fit from that frame, where a start has held its fit
-since its first frames: the two draw alike unless the start's held split or size is within those quarters of what the
-frame of the change picks but not the same.
+nearest quarter power of 2, so a pose's few hundredths do not change it from one fit to the next. When the fit does take
+another size, as its character leaves the view and a smaller or larger one is fitted to, the softness and the offsets go
+from the old size to the new over eight ticks of the frames' clock, evenly in its logarithm, rather than in one present;
+at a cut of the view, marked or found ([Snapping](time-and-frames.md#snapping)), at once. A cut the frames neither mark
+nor show eases like any other change. Where no character is in view, the last fit stays.
+
+Shadows turned on while the game runs fit from that frame to the nearest character, where a start keeps the one it has
+held since its first frames. The two draw alike when both fit the same character at the same split and size. They differ
+while the start holds a character that is not the nearest at the change, as when one fitted to earlier stays in view
+while another is nearer, until the start's fit lets it go; and while the start's held split or size is within those
+quarters of what the frame of the change picks but not the same.
 
 A game that draws its own shadow, a projected one from a shadow map it renders and copies, marks that view
 `SL_VIEW_SHADOW_MAP` at its seam. While shadows are on, core hides that view's draws, so the copy holds its clear and

@@ -3654,6 +3654,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool sky = false;                // no key, but a far light too level to be one: the sky stands in
         ShadowShade shade;               // the frame's shares, and the present's filter radius
         FirstSplit first;                // the last present's first cascade's fit (first_split)
+        RadiusBlend radius;              // the radius its filter and offsets read, blended (blend_radius)
         uint32_t fitted = UINT32_MAX;    // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
         ShadowUniforms uniforms; // the fitted view's receivers'
@@ -5715,6 +5716,7 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.chosen = UINT32_MAX;
     shadow_.sky = false;
     shadow_.first = {};
+    shadow_.radius = {};
     shadow_.fitted = UINT32_MAX;
     shadow_.marks.clear();
     empty_receiver_uniforms(shadow_.empty);
@@ -6145,7 +6147,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         const FirstSplit first = first_split(view.camera.view, projection, current.shadow_casters.data(),
                                              static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first);
         shadow_.first = first;
-        shadow_.shade.penumbra = first.radius * (sky ? sky_penumbra : key_penumbra);
+        // The radius the filter and the offsets read, taken over a few ticks as another caster is fitted to; at once
+        // at a cut of the view.
+        const double now = static_cast<double>(frame.serial) - 1.0 + static_cast<double>(frame.alpha);
+        const bool cut = presented && frame.view_history && !frame.view_history[fv];
+        const double radius = blend_radius(shadow_.radius, first.radius, now, cut);
+        shadow_.shade.penumbra = radius * (sky ? sky_penumbra : key_penumbra);
         fitted = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {
             // Rays toward the key, spread as wide as it seems, lifted off each receiver by a share of the nearest
@@ -6153,7 +6160,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             fitted = fitted && rays_traced();
             if (fitted)
                 ray_receiver_uniforms(view.camera.view, projection, toward, sky ? ray_spread_sky : ray_spread_key,
-                                      first.radius * ray_lift_radius, reach.far, shadow_.shade, shadow_.rays);
+                                      radius * ray_lift_radius, reach.far, shadow_.shade, shadow_.rays);
         } else
             fitted = fitted && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
                                             device_->caps().depth_clamp, first.split, shadow_.fit);

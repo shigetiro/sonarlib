@@ -561,6 +561,36 @@ TEST_CASE("the first cascade") {
     }
 }
 
+TEST_CASE("the first cascade's radius taken over a few ticks") {
+    using sonar::render::blend_radius;
+    using sonar::render::first_radius_blend;
+    sonar::render::RadiusBlend b;
+    // The first radius at once, and held.
+    CHECK_EQ(blend_radius(b, 16.0, 10.0, false), 16.0);
+    CHECK_EQ(blend_radius(b, 16.0, 11.5, false), 16.0);
+    // Another: the one shown at the change, then halfway in its logarithm at half the ticks, then the new.
+    CHECK_EQ(blend_radius(b, 4.0, 12.0, false), 16.0);
+    const double quarter = blend_radius(b, 4.0, 12.0 + first_radius_blend / 4.0, false);
+    CHECK(quarter < 16.0);
+    CHECK(quarter > 8.0);
+    CHECK_NEAR(blend_radius(b, 4.0, 12.0 + first_radius_blend / 2.0, false), 8.0, 1e-9);
+    CHECK_EQ(blend_radius(b, 4.0, 12.0 + first_radius_blend, false), 4.0);
+    CHECK_EQ(blend_radius(b, 4.0, 40.0, false), 4.0);
+    // A change during a blend starts from the radius shown then; none is lost on a present of the same clock.
+    CHECK_EQ(blend_radius(b, 16.0, 50.0, false), 4.0);
+    const double mid = blend_radius(b, 16.0, 50.0 + first_radius_blend / 2.0, false);
+    CHECK_NEAR(mid, 8.0, 1e-9);
+    CHECK_NEAR(blend_radius(b, 16.0, 50.0 + first_radius_blend / 2.0, false), mid, 1e-12);
+    CHECK_NEAR(blend_radius(b, 2.0, 50.0 + first_radius_blend / 2.0, false), mid, 1e-12);
+    CHECK_NEAR(blend_radius(b, 2.0, 50.0 + first_radius_blend, false), 4.0, 1e-9);
+    CHECK_EQ(blend_radius(b, 2.0, 50.0 + 1.5 * first_radius_blend, false), 2.0);
+    // A cut of the view, or the clock going back (a restart), takes the new radius at once.
+    CHECK_EQ(blend_radius(b, 32.0, 70.0, true), 32.0);
+    CHECK_EQ(blend_radius(b, 32.0, 70.5, false), 32.0);
+    CHECK_EQ(blend_radius(b, 8.0, 3.0, false), 8.0);
+    CHECK_EQ(blend_radius(b, 8.0, 3.5, false), 8.0);
+}
+
 TEST_CASE("the shadows' shares") {
     // A key light of 200 over a mean ambient of 20: 200 / 220 of a prelit receiver's color, none of a lit one's
     // ambient. A half where no lit draw gives an ambient. A tuning above 0 in its place.

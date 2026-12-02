@@ -92,37 +92,40 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
 
 namespace {
 
-// A texture's texels one at a time, a BC texture's by the block that holds them, the last block kept.
+// A texture's texels one at a time, a BC texture's by the block that holds them, the last block kept. The format is
+// fixed for a whole measure, so no texel asks it again.
+template <sl_texture_format Format>
 class Texels {
   public:
     Texels(const Texture& t, const uint8_t* bytes) : t_(t), bytes_(bytes) {}
     void at(uint32_t x, uint32_t y, uint8_t (&c)[4]) {
         const uint64_t i = uint64_t{y} * t_.width + x;
-        switch (t_.format) {
-        case SL_TEXTURE_RGBA8: std::memcpy(c, bytes_ + i * 4, 4); return;
-        case SL_TEXTURE_R8: // its alpha is its value, which says nothing of where it is painted: covered throughout
+        if constexpr (Format == SL_TEXTURE_RGBA8) {
+            std::memcpy(c, bytes_ + i * 4, 4);
+        } else if constexpr (Format == SL_TEXTURE_R8) {
+            // Its alpha is its value, which says nothing of where it is painted: covered throughout.
             c[0] = c[1] = c[2] = bytes_[i];
             c[3] = 255;
-            return;
-        case SL_TEXTURE_RG8:
+        } else if constexpr (Format == SL_TEXTURE_RG8) {
             c[0] = c[1] = c[2] = bytes_[i * 2];
             c[3] = bytes_[i * 2 + 1];
-            return;
-        case SL_TEXTURE_RGB565: rgb565_to_rgba8(bytes_ + i * 2, 1, 1, c); return;
-        default: break;
+        } else if constexpr (Format == SL_TEXTURE_RGB565) {
+            rgb565_to_rgba8(bytes_ + i * 2, 1, 1, c);
+        } else {
+            static_assert(Format == SL_TEXTURE_BC1 || Format == SL_TEXTURE_BC2 || Format == SL_TEXTURE_BC3);
+            const uint64_t block = uint64_t{y / 4} * ((t_.width + 3) / 4) + x / 4;
+            if (block != cached_) {
+                const uint8_t* in = bytes_ + block * (Format == SL_TEXTURE_BC1 ? 8 : 16);
+                if constexpr (Format == SL_TEXTURE_BC1)
+                    bc1_to_rgba8(in, 4, 4, block_);
+                else if constexpr (Format == SL_TEXTURE_BC2)
+                    bc2_to_rgba8(in, 4, 4, block_);
+                else
+                    bc3_to_rgba8(in, 4, 4, block_);
+                cached_ = block;
+            }
+            std::memcpy(c, block_ + ((y % 4) * 4 + x % 4) * 4, 4);
         }
-        const uint64_t block = uint64_t{y / 4} * ((t_.width + 3) / 4) + x / 4;
-        if (block != cached_) {
-            const uint8_t* in = bytes_ + block * (t_.format == SL_TEXTURE_BC1 ? 8 : 16);
-            if (t_.format == SL_TEXTURE_BC1)
-                bc1_to_rgba8(in, 4, 4, block_);
-            else if (t_.format == SL_TEXTURE_BC2)
-                bc2_to_rgba8(in, 4, 4, block_);
-            else
-                bc3_to_rgba8(in, 4, 4, block_);
-            cached_ = block;
-        }
-        std::memcpy(c, block_ + ((y % 4) * 4 + x % 4) * 4, 4);
     }
 
   private:
@@ -136,22 +139,9 @@ constexpr uint32_t detail_grid = 64; // cells each way at most
 constexpr uint32_t detail_box = 4;   // texels each way a cell reads at most
 constexpr double detail_scale = 400.0;
 
-} // namespace
-
-uint8_t paint_detail(const Texture& t, const void* data) {
-    switch (t.format) {
-    case SL_TEXTURE_RGBA8:
-    case SL_TEXTURE_R8:
-    case SL_TEXTURE_RG8:
-    case SL_TEXTURE_RGB565:
-    case SL_TEXTURE_BC1:
-    case SL_TEXTURE_BC2:
-    case SL_TEXTURE_BC3: break;
-    default: return detail_unmeasured;
-    }
-    if (!data || t.width == 0 || t.height == 0)
-        return detail_unmeasured;
-    Texels texels(t, static_cast<const uint8_t*>(data));
+template <sl_texture_format Format>
+uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
+    Texels<Format> texels(t, bytes);
     const uint32_t gw = std::min(detail_grid, t.width), gh = std::min(detail_grid, t.height);
     float luminance[detail_grid * detail_grid];
     bool paint[detail_grid * detail_grid];
@@ -202,6 +192,24 @@ uint8_t paint_detail(const Texture& t, const void* data) {
         }
     const double detail = difference / painted / std::max(total / painted, 0.05);
     return static_cast<uint8_t>(std::clamp(std::round(detail * detail_scale), 0.0, 254.0));
+}
+
+} // namespace
+
+uint8_t paint_detail(const Texture& t, const void* data) {
+    if (!data || t.width == 0 || t.height == 0)
+        return detail_unmeasured;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    switch (t.format) {
+    case SL_TEXTURE_RGBA8: return measure_detail<SL_TEXTURE_RGBA8>(t, bytes);
+    case SL_TEXTURE_R8: return measure_detail<SL_TEXTURE_R8>(t, bytes);
+    case SL_TEXTURE_RG8: return measure_detail<SL_TEXTURE_RG8>(t, bytes);
+    case SL_TEXTURE_RGB565: return measure_detail<SL_TEXTURE_RGB565>(t, bytes);
+    case SL_TEXTURE_BC1: return measure_detail<SL_TEXTURE_BC1>(t, bytes);
+    case SL_TEXTURE_BC2: return measure_detail<SL_TEXTURE_BC2>(t, bytes);
+    case SL_TEXTURE_BC3: return measure_detail<SL_TEXTURE_BC3>(t, bytes);
+    default: return detail_unmeasured;
+    }
 }
 
 float paint_roughness(uint8_t detail) {

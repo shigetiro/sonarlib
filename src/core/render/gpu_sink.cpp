@@ -319,8 +319,9 @@ void encode_key(const PipelineKey& key, uint8_t* out) {
     out[61] = key.weights;
 }
 
-// False for a key no mesh and material could make, which a damaged or foreign list may hold.
-bool decode_key(const uint8_t* in, PipelineKey& key) {
+// False for a key no mesh and material could make, which a damaged or foreign list may hold. `specialized`: the record
+// names a specialization, which key.specialization does not hold yet.
+bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     key.primitive = in[0];
     key.position_format = in[1];
     key.color_format = in[2];
@@ -414,15 +415,15 @@ bool decode_key(const uint8_t* in, PipelineKey& key) {
              (surfaced ? (reflects & 3u) == reflects_surface && (key.shadows & ~key_reflects) == 0
                        : (reflects & 3u) <= reflects_blended) &&
              ((reflects & 3u) != 0 || reflects == 0) && (reflects == 0 || shader != combiner_writes_depth);
-    extras = extras &&
-             (!surfaced || (key.specialization != 0 && key.blend == SL_BLEND_OPAQUE && key.depth == 0 &&
-                            key.writes == 0 && (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0));
+    extras =
+        extras && (!surfaced || (specialized && key.blend == SL_BLEND_OPAQUE && key.depth == 0 && key.writes == 0 &&
+                                 (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0));
     // The mirror draws a specialized combiner mesh, unshadowed, by the vertices' clip in the view, without the edges'
     // moves, the added lights or its own depth.
     const bool mirror = key.target == mirror_target;
     // A combiner's frame mesh that blends its colors reads the previous color 0 where color 1 would be.
     extras = extras && (key.vertex_blend != 2 || (key.combiner != 0 && blends_colors(key)));
-    extras = extras && (!mirror || (key.shadows == 0 && key.combiner != 0 && key.specialization != 0 &&
+    extras = extras && (!mirror || (key.shadows == 0 && key.combiner != 0 && specialized &&
                                     shader != combiner_writes_depth && key.primitive != SL_PRIMITIVE_PARTICLES &&
                                     (key.combiner & (combiner_added_lights | combiner_edges)) == 0));
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
@@ -6289,7 +6290,7 @@ void GpuSink::warm_pipelines() {
         const uint8_t* const record = keys.data() + size_t{r} * key_size;
         const uint16_t named = sl_load_le16(record + key_record_size);
         PipelineKey key;
-        if (!decode_key(record, key)) {
+        if (!decode_key(record, key, named != 0)) {
             ++bad;
             continue;
         }

@@ -18,11 +18,12 @@
 // the buffers they share, and runs of draws drawn by indirect calls. Specialized shaders: the pictures they draw
 // against the general shader's, made in the background, through a change of samples, under a game thread started
 // from a list, and with their table full; made from the pipeline list before a scene asks, kept in it with the
-// switch off, and a list's records naming no valid specialization refused. Draw scales below the render scale: the
-// frame in the target's top-left at a fraction of a pixel a logical pixel, its hashes unchanged, views, scissors and
-// clears on the drawn region's pixels, copies and motion vectors read from it, and dynamic resolution's clock
-// lowering it for a target the presents miss and raising it back. Needs a GPU, and for dynamic resolution one
-// whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as each of SDL 3.4's do.
+// switch off, a list's records naming no valid specialization refused, and its keys of the mirror and the surface
+// pass held. Draw scales below the render scale: the frame in the target's top-left at a fraction of a pixel a logical
+// pixel, its hashes unchanged, views, scissors and clears on the drawn region's pixels, copies and motion vectors read
+// from it, and dynamic resolution's clock lowering it for a target the presents miss and raising it back. Needs a GPU,
+// and for dynamic resolution one whose fence queries take no lock its submits take (gpu::Caps::query_beside_submit), as
+// each of SDL 3.4's do.
 // A frame with HUD hidden is the frame drawn without its HUD draws, and hashes as the frame shown. Smoothed text
 // changes a text draw's pixels alone, and off draws as before.
 #include <sonar/dev/render.h>
@@ -7394,6 +7395,42 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
             std::fprintf(stderr, "  the list altered with %s\n", alteration.what);
     }
     sl_log_set_level("render", SL_LOG_DEFAULT);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("gpu render: a listed key of the mirror or the surface pass is held, and the list kept") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_reflect";
+    const std::string path = (dir / "pipelines.slpc").string(), altered = (dir / "altered.slpc").string();
+    const Listed a = list_scene(path);
+    ListFile list(path);
+    // A key of the opaque plain shader naming a specialization, unlit, its depth and writes a material's defaults.
+    uint32_t plain = 0;
+    while (plain < list.count(1) &&
+           !(list.record(1, plain)[7] == 1 && list.named(plain) != 0 && list.record(1, plain)[4] == SL_BLEND_OPAQUE &&
+             list.record(1, plain)[6] == 0 && list.record(1, plain)[46] == 0 && list.record(1, plain)[47] == 0 &&
+             list.record(1, plain)[60] == 0))
+        ++plain;
+    REQUIRE(plain < list.count(1));
+    // A key the mirror draws (target 0xFF), and one the surface pass draws (0xFE, its reflects 3 at roughness 0), as
+    // the sink writes them with reflections on: each names its specialization, which the key itself holds only once
+    // it is read.
+    for (const auto& [target, shadows] : {std::pair<uint8_t, uint8_t>{0xFF, 0}, {0xFE, 0x30}}) {
+        ListFile changed = list;
+        changed.record(1, plain)[47] = target;
+        changed.set_shadows(plain, shadows);
+        changed.write(altered);
+        const std::vector<uint8_t> bytes = file_bytes(altered);
+        {
+            const SpecialWarnings warnings("records the GPU sink refuses", "could not be written");
+            Library lib(SL_RENDER_SINK_GPU, altered.c_str());
+            const Special init = special();
+            CHECK_EQ(init.making, a.stats.made);
+            CHECK_EQ(init.warmed, a.stats.pipelines);
+            CHECK_EQ(warnings.count(0), 0);
+        }
+        // Nothing refused: the shutdown kept the list.
+        CHECK(file_bytes(altered) == bytes);
+    }
     std::filesystem::remove_all(dir);
 }
 

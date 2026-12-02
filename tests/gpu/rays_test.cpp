@@ -44,6 +44,9 @@ void close(gpu::Device* device) {
     device->destroy();
 }
 
+// The rest serves only the cases a build with the patch runs; one without it has nothing to trace.
+#if SONAR_TEST_RAYS
+
 // A ray as the shaders read it (trace.glsl).
 struct Ray {
     float origin[3];
@@ -394,6 +397,8 @@ struct Traced {
             device->release(b);
     }
 };
+
+#endif
 
 } // namespace
 

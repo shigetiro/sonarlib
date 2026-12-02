@@ -6176,7 +6176,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         projection = view.camera.projection;
         if (view_area(view, map).at.stretched)
             apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-        // The first cascade fitted to a casting character, its filter a share of its size, both held as it moves.
+        // The first cascade fitted to a casting character, its filter a share of its size and of the level's texels,
+        // both held as it moves.
         const FirstSplit first = first_split(view.camera.view, projection, current.shadow_casters.data(),
                                              static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first);
         shadow_.first = first;
@@ -6185,7 +6186,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         const double now = static_cast<double>(frame.serial) - 1.0 + static_cast<double>(frame.alpha);
         const bool cut = presented && frame.view_history && !frame.view_history[fv];
         const double radius = blend_radius(shadow_.radius, first.radius, now, cut);
-        shadow_.shade.penumbra = radius * (sky ? sky_penumbra : key_penumbra);
+        shadow_.shade.penumbra = shadow_penumbra(radius, sky, shadow_.size);
         fitted = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {
             // Rays toward the key, spread as wide as it seems, lifted off each receiver by a share of the nearest

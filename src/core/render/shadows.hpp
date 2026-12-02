@@ -75,9 +75,15 @@ class KeyLight {
 constexpr double sky_share = 0.6;
 
 // The shadows' filter radius in the world, a share of the radius of the caster the first cascade fits to
-// (first_split): a thirtieth under a key light, whose edge stays near hard where a character stands; 0.43 under the
-// sky, whose light comes from all of it above.
+// (first_split): a thirtieth under a key light at low's maps, whose edge stays near hard where a character stands;
+// 0.43 under the sky, whose light comes from all of it above.
 constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
+
+// The filter's radius in the world for a caster's radius (first_split's, as blend_radius takes it) and maps size
+// texels a side: under a key light key_penumbra of it at low's 1,024, and half as much each time the side doubles, so
+// that each level filters a character's shadow across as many of its first cascade's texels and a higher level draws
+// it sharper; under the sky sky_penumbra of it at every level, the spread of the sky's light. 0 for no maps (size 0).
+double shadow_penumbra(double radius, bool sky, uint32_t size);
 
 // The luminance of a color, 0 to 255 a part: 0.2126, 0.7152 and 0.0722 of its red, green and blue.
 double color_luminance(const float (&color)[3]);

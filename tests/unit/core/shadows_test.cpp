@@ -591,6 +591,26 @@ TEST_CASE("the first cascade's radius taken over a few ticks") {
     CHECK_EQ(blend_radius(b, 8.0, 3.5, false), 8.0);
 }
 
+TEST_CASE("a caster's filter at each level") {
+    using sonar::render::key_penumbra;
+    using sonar::render::shadow_map_size;
+    using sonar::render::shadow_penumbra;
+    using sonar::render::sky_penumbra;
+    // Under a key light: the share at low's maps, half of it at medium's and a quarter at high's, so each level
+    // filters across as many of its first cascade's texels; under the sky the same share at every level; none at rays.
+    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(1)), 1.04 * key_penumbra, 1e-12);
+    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(2)), 1.04 * key_penumbra / 2.0, 1e-12);
+    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(3)), 1.04 * key_penumbra / 4.0, 1e-12);
+    for (uint32_t level = 1; level <= 3; ++level) {
+        CHECK_NEAR(shadow_penumbra(1.04, true, shadow_map_size(level)), 1.04 * sky_penumbra, 1e-12);
+        // In step with the radius, as the blend takes it.
+        CHECK_NEAR(shadow_penumbra(8.0, false, shadow_map_size(level)),
+                   8.0 / 1.04 * shadow_penumbra(1.04, false, shadow_map_size(level)), 1e-12);
+    }
+    CHECK_EQ(shadow_penumbra(1.04, false, 0), 0.0);
+    CHECK_EQ(shadow_penumbra(1.04, true, 0), 0.0);
+}
+
 TEST_CASE("the shadows' shares") {
     // A key light of 200 over a mean ambient of 20: 200 / 220 of a prelit receiver's color, none of a lit one's
     // ambient. A half where no lit draw gives an ambient. A tuning above 0 in its place.

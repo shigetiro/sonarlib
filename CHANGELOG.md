@@ -874,6 +874,12 @@ change is listed with what callers have to do.
   or larger one was fitted to, as much as five times narrower in one step. The size the softness and the
   offsets follow now goes from the old one to the new over eight ticks of the frames' clock, and at once only at a cut
   of the view ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)).
+- Under a key light, a character's shadow was as soft at `sonar.video.shadows` `medium` and `high` as at `low`: its
+  filter was a thirtieth of the character's size at every level, more than 1.5 texels of each level's first cascade, so
+  the larger maps drew it no sharper (2.3 times medium's least filter and 6.1 times high's for a character 1.04 across).
+  It is now a thirtieth at `low`'s maps and half as much each time the maps' side doubles, so each level filters across
+  as many of its texels; it still follows the held, blended size. Under the sky it stays the sky's spread at every
+  level ([Lighting and shadows](docs/rendering.md#lighting-and-shadows)).
 - A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the
   next frame. SDL_GPU's Vulkan backend (3.4) defragments its memory in any submit while no window is claimed, as in a
   goldens run: it moves a block's buffers and textures to new memory and re-points them, and a command buffer

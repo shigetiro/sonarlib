@@ -13,7 +13,7 @@ struct Layout {
     uint32_t tile_width, tile_height, tile_bytes;
 };
 
-bool layout(sl_gx_texture_format format, Layout& out) {
+constexpr bool layout(sl_gx_texture_format format, Layout& out) {
     switch (format) {
     case SL_GX_TF_I4:
     case SL_GX_TF_CI4:
@@ -28,6 +28,12 @@ bool layout(sl_gx_texture_format format, Layout& out) {
     case SL_GX_TF_RGBA8: out = {4, 4, 64}; return true;
     }
     return false;
+}
+
+constexpr Layout layout_of(sl_gx_texture_format format) {
+    Layout l{};
+    layout(format, l);
+    return l;
 }
 
 bool size_valid(uint32_t width, uint32_t height) {
@@ -48,7 +54,7 @@ bool decodes_to(sl_gx_texture_format format, sl_gx_target target) {
     return target == sl_gx_native_target(format);
 }
 
-uint32_t texel_bytes(sl_gx_target target) {
+constexpr uint32_t texel_bytes(sl_gx_target target) {
     switch (target) {
     case SL_GX_TARGET_RGBA8: return 4;
     case SL_GX_TARGET_R8:
@@ -103,80 +109,67 @@ void put_le16(uint8_t* out, uint32_t v) {
     out[1] = static_cast<uint8_t>(v >> 8);
 }
 
-// Texel i of a tile, in reading order, as stored: a nibble, a byte, a 16-bit value, or RGBA8's ARGB.
-uint32_t raw_texel(sl_gx_texture_format format, const uint8_t* tile, uint32_t i) {
-    switch (format) {
-    case SL_GX_TF_I4:
-    case SL_GX_TF_CI4: return (i & 1) ? tile[i / 2] & 0xFu : uint32_t{tile[i / 2]} >> 4;
-    case SL_GX_TF_I8:
-    case SL_GX_TF_IA4:
-    case SL_GX_TF_CI8: return tile[i];
-    case SL_GX_TF_RGBA8:
+// Texel i of a tile in format F, in reading order, as stored: a nibble, a byte, a 16-bit value, or RGBA8's ARGB.
+template <sl_gx_texture_format F>
+uint32_t raw_texel(const uint8_t* tile, uint32_t i) {
+    if constexpr (F == SL_GX_TF_I4 || F == SL_GX_TF_CI4)
+        return (i & 1) ? tile[i / 2] & 0xFu : uint32_t{tile[i / 2]} >> 4;
+    else if constexpr (F == SL_GX_TF_I8 || F == SL_GX_TF_IA4 || F == SL_GX_TF_CI8)
+        return tile[i];
+    else if constexpr (F == SL_GX_TF_RGBA8)
         return uint32_t{tile[2 * i]} << 24 | uint32_t{tile[2 * i + 1]} << 16 | uint32_t{tile[32 + 2 * i]} << 8 |
                tile[32 + 2 * i + 1];
-    default: return sl_load_be16(tile + 2 * i);
-    }
+    else
+        return sl_load_be16(tile + 2 * i);
 }
 
-void convert(const sl_gx_texture& t, sl_gx_target target, uint32_t v, uint8_t* out) {
-    if (target == SL_GX_TARGET_RGBA8) {
-        switch (t.format) {
-        case SL_GX_TF_I4: {
+// One texel of format F to target T, a pair decodes_to allows (CMPR's blocks are cmpr_block's).
+template <sl_gx_texture_format F, sl_gx_target T>
+void convert([[maybe_unused]] const sl_gx_texture& t, uint32_t v, uint8_t* out) {
+    if constexpr (T == SL_GX_TARGET_RGBA8) {
+        if constexpr (F == SL_GX_TF_I4) {
             const uint8_t i = expand4(v);
             put(out, i, i, i, i);
-            return;
-        }
-        case SL_GX_TF_I8: {
+        } else if constexpr (F == SL_GX_TF_I8) {
             const auto i = static_cast<uint8_t>(v);
             put(out, i, i, i, i);
-            return;
-        }
-        case SL_GX_TF_IA4: {
+        } else if constexpr (F == SL_GX_TF_IA4) {
             const uint8_t i = expand4(v & 0xF);
             put(out, i, i, i, expand4(v >> 4));
-            return;
-        }
-        case SL_GX_TF_IA8: {
+        } else if constexpr (F == SL_GX_TF_IA8) {
             const auto i = static_cast<uint8_t>(v);
             put(out, i, i, i, static_cast<uint8_t>(v >> 8));
-            return;
-        }
-        case SL_GX_TF_RGB565: put_rgb565(out, v); return;
-        case SL_GX_TF_RGB5A3: put_rgb5a3(out, v); return;
-        case SL_GX_TF_RGBA8:
+        } else if constexpr (F == SL_GX_TF_RGB565) {
+            put_rgb565(out, v);
+        } else if constexpr (F == SL_GX_TF_RGB5A3) {
+            put_rgb5a3(out, v);
+        } else if constexpr (F == SL_GX_TF_RGBA8) {
             put(out, static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v),
                 static_cast<uint8_t>(v >> 24));
-            return;
-        case SL_GX_TF_CI4:
-        case SL_GX_TF_CI8:
-        case SL_GX_TF_CI14X2: {
+        } else { // CI4, CI8 and CI14X2
             const uint32_t index = v & 0x3FFF;
-            if (index >= t.tlut_count) {
+            if (index >= t.tlut_count)
                 put(out, 0, 0, 0, 0);
-            } else {
+            else
                 put_tlut(out, t.tlut_format, sl_load_be16(static_cast<const uint8_t*>(t.tlut) + 2 * index));
-            }
-            return;
         }
-        case SL_GX_TF_CMPR: return;
-        }
-        return;
-    }
-    switch (target) {
-    case SL_GX_TARGET_R8: out[0] = t.format == SL_GX_TF_I4 ? expand4(v) : static_cast<uint8_t>(v); return;
-    case SL_GX_TARGET_RG8:
-        if (t.format == SL_GX_TF_IA4) {
+    } else if constexpr (T == SL_GX_TARGET_R8) {
+        out[0] = F == SL_GX_TF_I4 ? expand4(v) : static_cast<uint8_t>(v);
+    } else if constexpr (T == SL_GX_TARGET_RG8) {
+        if constexpr (F == SL_GX_TF_IA4) {
             out[0] = expand4(v & 0xF);
             out[1] = expand4(v >> 4);
         } else {
             out[0] = static_cast<uint8_t>(v);
             out[1] = static_cast<uint8_t>(v >> 8);
         }
-        return;
-    case SL_GX_TARGET_RGB565: put_le16(out, v); return;
-    case SL_GX_TARGET_INDEX8: out[0] = static_cast<uint8_t>(v); return;
-    case SL_GX_TARGET_INDEX16: put_le16(out, v & 0x3FFF); return;
-    default: return;
+    } else if constexpr (T == SL_GX_TARGET_RGB565) {
+        put_le16(out, v);
+    } else if constexpr (T == SL_GX_TARGET_INDEX8) {
+        out[0] = static_cast<uint8_t>(v);
+    } else {
+        static_assert(T == SL_GX_TARGET_INDEX16);
+        put_le16(out, v & 0x3FFF);
     }
 }
 
@@ -227,6 +220,58 @@ void cmpr_block(const sl_gx_texture& t, sl_gx_target target, const uint8_t* bloc
     }
 }
 
+// A level in format F to target T, tile by tile: each texel inside the image, the tiles' padding skipped. The format
+// and target are template arguments so that each pair's loop holds no switch.
+template <sl_gx_texture_format F, sl_gx_target T>
+void decode_tiles(const sl_gx_texture& t, uint8_t* dst) {
+    constexpr Layout l = layout_of(F);
+    const auto* src = static_cast<const uint8_t*>(t.data);
+    for (uint32_t ty = 0; ty < t.height; ty += l.tile_height) {
+        for (uint32_t tx = 0; tx < t.width; tx += l.tile_width, src += l.tile_bytes) {
+            if constexpr (F == SL_GX_TF_CMPR) {
+                for (uint32_t b = 0; b < 4; ++b)
+                    cmpr_block(t, T, src + 8 * b, tx + 4 * (b & 1), ty + 4 * (b >> 1), dst);
+            } else {
+                constexpr uint32_t pixel = texel_bytes(T);
+                const uint32_t rows = t.height - ty < l.tile_height ? t.height - ty : l.tile_height;
+                const uint32_t columns = t.width - tx < l.tile_width ? t.width - tx : l.tile_width;
+                uint8_t* row = dst + (size_t{ty} * t.width + tx) * pixel;
+                for (uint32_t y = 0; y < rows; ++y, row += size_t{t.width} * pixel)
+                    for (uint32_t x = 0; x < columns; ++x)
+                        convert<F, T>(t, raw_texel<F>(src, y * l.tile_width + x), row + x * pixel);
+            }
+        }
+    }
+}
+
+using Decoder = void (*)(const sl_gx_texture&, uint8_t*);
+
+// Format F's loop to RGBA8 or to Native, its native target.
+template <sl_gx_texture_format F, sl_gx_target Native>
+Decoder decoder_of(sl_gx_target target) {
+    if (target == SL_GX_TARGET_RGBA8)
+        return decode_tiles<F, SL_GX_TARGET_RGBA8>;
+    return decode_tiles<F, Native>;
+}
+
+// The loop of a format and a target decodes_to allows.
+Decoder decoder(sl_gx_texture_format format, sl_gx_target target) {
+    switch (format) {
+    case SL_GX_TF_I4: return decoder_of<SL_GX_TF_I4, SL_GX_TARGET_R8>(target);
+    case SL_GX_TF_I8: return decoder_of<SL_GX_TF_I8, SL_GX_TARGET_R8>(target);
+    case SL_GX_TF_IA4: return decoder_of<SL_GX_TF_IA4, SL_GX_TARGET_RG8>(target);
+    case SL_GX_TF_IA8: return decoder_of<SL_GX_TF_IA8, SL_GX_TARGET_RG8>(target);
+    case SL_GX_TF_RGB565: return decoder_of<SL_GX_TF_RGB565, SL_GX_TARGET_RGB565>(target);
+    case SL_GX_TF_RGB5A3: return decode_tiles<SL_GX_TF_RGB5A3, SL_GX_TARGET_RGBA8>;
+    case SL_GX_TF_RGBA8: return decode_tiles<SL_GX_TF_RGBA8, SL_GX_TARGET_RGBA8>;
+    case SL_GX_TF_CI4: return decoder_of<SL_GX_TF_CI4, SL_GX_TARGET_INDEX8>(target);
+    case SL_GX_TF_CI8: return decoder_of<SL_GX_TF_CI8, SL_GX_TARGET_INDEX8>(target);
+    case SL_GX_TF_CI14X2: return decoder_of<SL_GX_TF_CI14X2, SL_GX_TARGET_INDEX16>(target);
+    case SL_GX_TF_CMPR: return decoder_of<SL_GX_TF_CMPR, SL_GX_TARGET_BC1>(target);
+    }
+    return nullptr;
+}
+
 } // namespace
 
 size_t sl_gx_texture_size(sl_gx_texture_format format, uint32_t width, uint32_t height) {
@@ -273,27 +318,7 @@ size_t sl_gx_texture_decode(const sl_gx_texture* texture, sl_gx_target target, v
     const size_t bytes = sl_gx_texture_decoded_size(texture, target);
     if (bytes == 0 || !out || out_size < bytes)
         return 0;
-    const sl_gx_texture& t = *texture;
-    Layout l{};
-    layout(t.format, l);
-    const auto* src = static_cast<const uint8_t*>(t.data);
-    auto* dst = static_cast<uint8_t*>(out);
-    const uint32_t pixel = texel_bytes(target);
-    for (uint32_t ty = 0; ty < t.height; ty += l.tile_height) {
-        for (uint32_t tx = 0; tx < t.width; tx += l.tile_width, src += l.tile_bytes) {
-            if (t.format == SL_GX_TF_CMPR) {
-                for (uint32_t b = 0; b < 4; ++b)
-                    cmpr_block(t, target, src + 8 * b, tx + 4 * (b & 1), ty + 4 * (b >> 1), dst);
-                continue;
-            }
-            for (uint32_t y = 0; y < l.tile_height && ty + y < t.height; ++y) {
-                for (uint32_t x = 0; x < l.tile_width && tx + x < t.width; ++x) {
-                    const uint32_t v = raw_texel(t.format, src, y * l.tile_width + x);
-                    convert(t, target, v, dst + (size_t{ty + y} * t.width + tx + x) * pixel);
-                }
-            }
-        }
-    }
+    decoder(texture->format, target)(*texture, static_cast<uint8_t*>(out));
     return bytes;
 }
 

@@ -11,6 +11,7 @@ tree, under COPIES by the file's path from the port's root, which begins with a 
 overlay includes the copy in the override's place.
 """
 
+import hashlib
 import os
 import re
 from dataclasses import dataclass, field
@@ -298,6 +299,15 @@ def unit_sets(manifest, decomp):
     return sets
 
 
+def shadows_dir(lock, out):
+    """The empty folder named by the port's set of shadowed headers, out/shadows/<hash>, last in the port's include
+    directories. A header newly shadowed changes no file a unit's depfile names, which lists the decompilation's copy
+    the unit found before; its compile command changes instead, with this folder's name, so the build compiles every
+    unit again."""
+    shadows = sorted(f"{e['file']}\t{e['original']}" for e in lock["headers"])
+    return os.path.join(out, "shadows", hashlib.sha256("\n".join(shadows).encode()).hexdigest()[:16])
+
+
 def cmake_text(manifest, decomp, lock, plan_, sets, out, passes=()):
     prefix = manifest.prefix
     bracket = decomp_units.bracket
@@ -311,6 +321,7 @@ def cmake_text(manifest, decomp, lock, plan_, sets, out, passes=()):
     include_dirs = [os.path.join(manifest.root, "include")]
     for root in manifest.include:
         include_dirs += [os.path.join(out, "tree", root), decomp.path(root)]
+    include_dirs.append(shadows_dir(lock, out))
     depends = [manifest.toml, manifest.lock_path]
     depends += [os.path.join(manifest.root, e["file"]) for e in lock["overrides"]]
     depends += [os.path.join(manifest.root, e["file"]) for e in lock["headers"]]

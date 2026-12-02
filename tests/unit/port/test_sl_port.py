@@ -408,6 +408,10 @@ class Overlay(unittest.TestCase):
                          ["include/game/shape.h", "include/game/value.h", "src/main/calc.c"])
 
         variables = cmake_variables(read(f"{out}/sl_port.cmake").decode())
+        # Last, the empty folder named by the set of shadowed headers.
+        shadows = variables["FX_PORT_INCLUDE_DIRS"].split(";")[-1]
+        self.assertRegex(shadows, f"^{re.escape(out)}/shadows/[0-9a-f]{{16}}$")
+        self.assertEqual(os.listdir(shadows), [])
         self.assertEqual(variables, {
             "FX_DECOMP_ROOT": decomp,
             "FX_OBJDIFF": f"{decomp}/objdiff.json",
@@ -416,7 +420,7 @@ class Overlay(unittest.TestCase):
             "FX_PORT_REPLACED": "fixture/main/boot",
             "FX_PORT_LEFT_OUT": "r_obj/REL/executor;r_two/REL/executor",
             "FX_PORT_MISSING": "fixture/main/legacy",
-            "FX_PORT_INCLUDE_DIRS": f"{port}/include;{tree}/include;{decomp}/include;{tree}/src;{decomp}/src",
+            "FX_PORT_INCLUDE_DIRS": f"{port}/include;{tree}/include;{decomp}/include;{tree}/src;{decomp}/src;{shadows}",
             "FX_PORT_DEPENDS": ";".join(f"{port}/{f}" for f in (
                 "port.toml", "port.lock", "override/calc_value.c", "override/game_Value_value.cpp",
                 "override/helper.c", "include/game/bonus.h")),
@@ -434,12 +438,17 @@ class Overlay(unittest.TestCase):
         os.utime(overlay, (1, 1))
         ws.ok(self, "configure", "--out", out)
         self.assertEqual(os.path.getmtime(overlay), 1)
+        shadows = os.listdir(os.path.join(out, "shadows"))
         os.remove(ws.path("override/game_Value_value.cpp"))
         os.remove(ws.path("include/game/bonus.h"))
         ws.ok(self, "lock")
         ws.ok(self, "configure", "--out", out)
         self.assertFalse(os.path.exists(os.path.join(out, "tree", "include", "game")))
         self.assertTrue(os.path.exists(overlay))
+        # A header no longer shadowed renames the folder in the include directories, so every unit compiles again.
+        self.assertEqual(len(shadows), 1)
+        self.assertNotIn(shadows[0], os.listdir(os.path.join(out, "shadows")))
+        self.assertEqual(len(os.listdir(os.path.join(out, "shadows"))), 1)
 
 
     def test_ctors_entries(self):

@@ -46,6 +46,7 @@ exits 0 whatever fails to compile or link.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -97,6 +98,12 @@ def command_configure(port, args):
     text, include_dirs = overlay.cmake_text(port.manifest, port.decomp, port.lock, plan, sets, out, passes)
     for root in port.manifest.include:
         os.makedirs(os.path.join(out, "tree", root), exist_ok=True)
+    shadows = overlay.shadows_dir(port.lock, out)
+    os.makedirs(shadows, exist_ok=True)
+    for name in os.listdir(os.path.dirname(shadows)):
+        if name != os.path.basename(shadows):
+            with contextlib.suppress(OSError):
+                os.rmdir(os.path.join(os.path.dirname(shadows), name))
     write_if_changed(os.path.join(out, "sl_port.cmake"), text.encode())
 
 

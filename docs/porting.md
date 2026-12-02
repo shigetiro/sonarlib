@@ -45,7 +45,9 @@ Every change to the game's code takes one of three sizes:
   decompilation's, after a tag line. The path is under an include root, or under a stand-in folder (`decomp.stand_ins`)
   for the console's C library header that the host's at that path stands in for, when a unit needs a name only the
   console's has: `include/stdlib.h` shadows a decompilation's `include/clib/stdlib.h`, holding the host's header by
-  `#include_next <stdlib.h>` and declaring the console library's extra names.
+  `#include_next <stdlib.h>` and declaring the console library's extra names. A header newly shadowed, or no longer,
+  compiles every unit of the port again: the port's include directories end with an empty folder named by the set of
+  shadowed headers, so each compile command changes with the set.
 
 A **rewrite pass** changes the code by a rule instead, as the port builds: its edits are written into the build
 directory, never into the port's tree, and the port chooses at configure time whether to run it. Where a pass edits an
@@ -196,8 +198,9 @@ has, and Ninja 1.13.2 has stopped such a build on an assertion over the scans' d
 `sonar_port_read(PREFIX p PORT root [REWRITE pass...])` runs `sl_port.py configure` into the build directory and
 sets, among others, `p_DECOMP_ROOT`, `p_PORT_UNITS` (the units the port compiles from the decompilation),
 `p_PORT_REPLACED`, `p_PORT_LEFT_OUT`, `p_PORT_MISSING` (units with no source that the port neither replaces nor leaves
-out) and `p_PORT_INCLUDE_DIRS` (the port's `include/` first, then the decompilation's roots). CMake configures again
-when the decompilation's HEAD moves or a file is added to `override/` or `include/`.
+out) and `p_PORT_INCLUDE_DIRS` (the port's `include/` first, then the decompilation's roots, then the empty folder
+named by the set of shadowed headers). CMake configures again when the decompilation's HEAD moves or a file is added
+to `override/` or `include/`.
 
 With `REWRITE`, every unit the port compiles compiles from its file in the build directory's overlay tree, which the
 target `p_rewrite` writes before any unit compiles, by running `sl_port.py rewrite` with those passes. The step reads

@@ -590,7 +590,7 @@ a macro and a class template's static member whose type the template's arguments
 such a variable takes a portability edit where its code needs the alignment. The size is the type's before `host64`
 widens it: an array of 32-bit slots that `host64` widens to the size, a table of addresses and not a buffer, keeps the
 host's alignment, where GCC aligns it to 32 as well. `aggregate_alignment = 0` turns the rule off. The pass's edits
-are made at every build, so `--check`, which fails on any edit, is for `host64` alone.
+are made at every build, so `--check`, which fails on any edit, does not take the pass, and says so in a line.
 
 The pass lists each cast, in a function of the decompilation's text, of a variable's address or of an array that
 decays to it to a pointer to a type larger than the variable: `(Pair *)&first_half` or `(Date *)&local`, and through a

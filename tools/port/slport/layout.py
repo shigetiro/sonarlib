@@ -98,6 +98,8 @@ DEFAULTS = {"allocators": [], "aggregate_alignment": 32, "in_bounds": [], "punne
             "byte_counts": [], "bytes": []}
 # The keys only the solve reads, which a parse's facts do not depend on.
 SOLVE_KEYS = ("in_bounds", "punned", "data", "bytes")
+# The pass's edits are made at every build, so the tree a check reads has them: --check does not take it.
+CHECKS = False
 _ALLOCATORS = ("operator new", "operator new[]", "__construct_new_array", "malloc", "calloc", "realloc")
 # The C library's functions that take a count of bytes, by their arguments' roles.
 _BYTE_COUNTS = {"memcpy": "ppn", "memmove": "ppn", "memset": "p-n", "memcmp": "ppn", "bcopy": "ppn", "bzero": "pn"}

@@ -569,6 +569,10 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     check_passes([name for name in passes if name not in ANALYSES])
     if analyses and (not check or len(analyses) != len(passes) or cache_name is None):
         raise Error(f"rewrite: {', '.join(analyses)} runs alone, as a check, with its own cache")
+    unchecked = [name for name in passes if check and not getattr(_module(name), "CHECKS", True)]
+    if unchecked:
+        raise Error(f"rewrite: --check does not take {', '.join(unchecked)}: its edits are made at every build, so "
+                    "the tree a check reads has them")
     ci, clang_version, resource = load()
     manifest, decomp, lock = port.manifest, port.decomp, port.lock
     given = configs or {}

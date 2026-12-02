@@ -1575,6 +1575,10 @@ class Layout(unittest.TestCase):
         ws, out, commands, entries = self.prepared()
         result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
         self.assertIn("sl_port: rewrite layout: 9 edits in 1 file, 8 sites left", result.stdout)
+        # The pass edits at every build, so a check of its tree is refused by a line, not a traceback.
+        result = ws.fails(self, "sl_port: rewrite: --check does not take layout: its edits are made at every build",
+                          "rewrite", "--out", out, "--pass", "layout", "--check", commands)
+        self.assertNotIn("Traceback", result.stderr)
         lay = read(os.path.join(out, "tree", "src/main/lay.cpp")).decode()
         # A base's field through the derived class, a field after the console's vtable pointer, an element of an
         # array, a field of an array's element by an index of the unit's own size, and a field after a vtable pointer

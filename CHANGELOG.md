@@ -670,6 +670,8 @@ change is listed with what callers have to do.
   changed, so they kept the original header. `sl_port.py configure` now ends `<PREFIX>_PORT_INCLUDE_DIRS` with an empty
   folder named by the set of shadowed headers, so a header shadowed or no longer shadowed changes every compile command
   that uses them and compiles them all again ([porting.md](docs/porting.md)). Ports need no change.
+- `sl_port.py rewrite --check` with `--pass layout` ends with a line saying that a check does not take the
+  pass, whose edits are made at every build, where it ended in a traceback.
 - A frame with a copy that no present showed, drawn by the game's next submit, was drawn while a worker prepared the
   next frame. SDL_GPU's Vulkan backend (3.4) defragments its memory in any submit while no window is claimed, as in a
   goldens run: it moves a block's buffers and textures to new memory and re-points them, and a command buffer

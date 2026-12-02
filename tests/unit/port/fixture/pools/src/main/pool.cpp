@@ -43,8 +43,21 @@ u32 pool_run(void)
     PoolObject *first;
     PoolChild *second;
     POOL_PAIR(first, second, PoolChild);
+    PoolObject *apart = POOL_NEW(PoolObject);
+    PoolChild *apart_child = POOL_NEW(PoolChild, 5);
+    PoolChild *spaced = POOL_CHILD(7);
+    PoolRequest *requested = POOL_REQUEST();
+    PoolChild *either = POOL_EITHER(new PoolChild(6), 1);
+    PoolChild *overridden = pool_overridden();
     u32 made = object != 0 && child->hp == 3 && plain != 0 && request != 0 && spelled != 0 && global != 0 &&
                global_object != 0 && array != 0 && pair != 0 && bytes != 0 && values != 0 && first != 0 &&
-               second->hp == 4;
+               second->hp == 4 && apart != 0 && apart_child->hp == 5 && spaced->hp == 7 && requested != 0 &&
+               either->hp == 6 && overridden->hp == 8;
     return made ? pool_heap->used : 0;
+}
+
+/* The port's override of it allocates another. */
+PoolChild *pool_overridden(void)
+{
+    return new PoolChild(9);
 }

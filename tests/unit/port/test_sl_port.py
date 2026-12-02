@@ -1963,6 +1963,7 @@ class Counts(unittest.TestCase):
 POOLS = os.path.join(FIXTURE, "pools")
 POOLS_SPLITS = "\nmain/pool.cpp:\n\t.text       start:0x80003B00 end:0x80003C00\n"
 POOLS_TABLE = '\n[rewrite.layout]\npools = ["PoolHeap::heap_alloc(n)"]\n'
+POOLS_SYMBOLS = "pool_overridden__Fv = .text:0x80003BC0; // type:function size:0x40 scope:global\n"
 POOLS_MEM_H = """#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -2014,9 +2015,9 @@ void *PoolHeap::heap_alloc(size_t size)
 
 int main(void)
 {
-    /* The console's bytes of the three said, and of the one alike; the macros', unsaid, count the host's, and so do
-       the sizes that are not one record's. */
-    u32 expected = 8 + 12 + 8 + 8 + 2 * (u32)sizeof(PoolObject) + (u32)sizeof(PoolChild) +
+    /* The console's bytes of each said, and of the one alike; the macro's whose uses differ, unsaid, count the
+       host's, and so do the sizes that are not one record's. */
+    u32 expected = 8 + 12 + 8 + 8 + 8 + 8 + 12 + 12 + 8 + 12 + 12 + (u32)sizeof(PoolObject) + (u32)sizeof(PoolChild) +
                    2 * (u32)sizeof(PoolRequest) + 0x40 + 3 * (u32)sizeof(PoolArray);
     printf("pools %d\\n", pool_run() == expected);
     return 0;
@@ -2029,7 +2030,7 @@ class Pools(unittest.TestCase):
     record's operator new or by sizeof, the console's size said, which the pool reads and counts."""
 
     def prepared(self, table=POOLS_TABLE):
-        ws = fixture_workspace(self, POOLS, POOLS_SPLITS, table)
+        ws = fixture_workspace(self, POOLS, POOLS_SPLITS, table, POOLS_SYMBOLS)
         out = os.path.join(ws.root, "out")
         ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
         stub = os.path.join(ws.root, "stub")
@@ -2049,15 +2050,36 @@ class Pools(unittest.TestCase):
                     "    PoolObject *object = (sl_mem_console_size_next(sizeof(PoolObject), 0x8), new PoolObject);\n",
                     "    PoolChild *child = (sl_mem_console_size_next(sizeof(PoolChild), 0xc), new PoolChild(3));\n",
                     "    PoolRequest *request = (PoolRequest *)(sl_mem_console_size_next(sizeof(PoolRequest), 0x8), "
-                    "pool_alloc_from(sizeof(PoolRequest)));\n"):
+                    "pool_alloc_from(sizeof(PoolRequest)));\n",
+                    # In a macro's body, once for its uses, by the type as the body spells it, a parameter's too.
+                    "#define POOL_MAKE() (sl_mem_console_size_next(sizeof(PoolObject), 0x8), new PoolObject)\n",
+                    "#define POOL_PAIR(first, second, T) first = (sl_mem_console_size_next(sizeof(PoolObject), 0x8), "
+                    "new PoolObject); second = (sl_mem_console_size_next(sizeof(T), 0xc), new T(4))\n",
+                    # In a use's argument, which ends before the use's next one.
+                    "    PoolChild *either = POOL_EITHER((sl_mem_console_size_next(sizeof(PoolChild), 0xc), "
+                    "new PoolChild(6)), 1);\n"):
                 self.assertIn(text, unit)
-        # A record both size alike, macros' text, the global operator new's, arrays and other sizes stay.
+            header = read(os.path.join(out, "tree", "include/game/pool.h")).decode()
+            for text in ("    (sl_mem_console_size_next(sizeof(PoolChild), 0xc), new PoolChild(/* its hp, (h) */ h))\n",
+                         "#define POOL_REQUEST() (PoolRequest *)(sl_mem_console_size_next(sizeof(PoolRequest), 0x8), "
+                         "pool_alloc_from(sizeof(PoolRequest)))\n"):
+                self.assertIn(text, header)
+            self.assertRegex(header, r"^#include <sonar/mem\.h>\n")
+            # A macro's whose uses allocate records of two console sizes stays.
+            self.assertIn("#define POOL_NEW(T, ...) new T(__VA_ARGS__)\n", header)
+            # An override's, in the copy of it the tree holds; the override stays as its author wrote it.
+            override = ws.path("override/pool_overridden.cpp")
+            self.assertEqual(read(override), read(os.path.join(POOLS, "override", "pool_overridden.cpp")))
+            copied = read(os.path.join(out, "tree", ".port", "override", "pool_overridden.cpp")).decode()
+            self.assertIn("    return (sl_mem_console_size_next(sizeof(PoolChild), 0xc), new PoolChild(8));\n", copied)
+        # A record both size alike, the uses of macros, the global operator new's, arrays and other sizes stay.
         for text in ("    PoolPlain *plain = new PoolPlain;\n", "    PoolObject *spelled = POOL_MAKE();\n",
                      "    PoolGlobal *global = new PoolGlobal;\n", "    PoolObject *global_object = ::new PoolObject;\n",
                      "    PoolObject *array = new PoolObject[2];\n",
                      "    PoolRequest *pair = (PoolRequest *)pool_alloc_from(2 * sizeof(PoolRequest));\n",
                      "    void *bytes = pool_heap->heap_alloc(0x40);\n", "    PoolArray *values = new PoolArray[3];\n",
-                     "    POOL_PAIR(first, second, PoolChild);\n"):
+                     "    POOL_PAIR(first, second, PoolChild);\n", "    PoolChild *spaced = POOL_CHILD(7);\n",
+                     "    PoolChild *apart_child = POOL_NEW(PoolChild, 5);\n"):
             self.assertIn(text, unit)
         report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
         self.assertRegex(report, r"functions that allocate from a pool \[rewrite.layout\] pools names, or give their "
@@ -2075,17 +2097,20 @@ class Pools(unittest.TestCase):
         self.assertIn("  pool allocations of a size not one record's: 3\n", report)
         if struct.calcsize("P") == 8:
             self.assertIn("  pool allocations of a record sized alike: 1\n", report)
-            self.assertIn("  pool allocations of a record the host sizes otherwise: 6\n", report)
-            self.assertIn("  pool sizes said: 3\n", report)
+            self.assertIn("  pool allocations of a record the host sizes otherwise: 12\n", report)
+            self.assertIn("  pool sizes said: 10\n", report)
             self.assertIn("allocations from a pool of a record the host sizes otherwise, before which the pass says "
-                          "the console's size: 3\n", report)
-            # A macro's, each of the two at one use of a macro among them.
-            left = re.search(r"such allocations the pass cannot say the size of: 3\n((?:  .*\n){3})", report)
+                          "the console's size: 10\n", report)
+            self.assertRegex(report, r"  override/pool_overridden\.cpp:5: PoolChild: 0xc bytes on the console, 0x10 "
+                                     r"on the host: by PoolObject::operator new\n")
+            # The two uses of the macro whose uses allocate records of two console sizes.
+            left = re.search(r"such allocations the pass cannot say the size of: 2\n((?:  .*\n){2})", report)
             self.assertIsNotNone(left, report)
             self.assertEqual(sorted(re.sub(r":\d+:", ":", line) for line in left.group(1).splitlines()), [
-                "  src/main/pool.cpp: PoolChild: 0xc bytes on the console, 0x10 on the host: in a macro",
-                "  src/main/pool.cpp: PoolObject: 0x8 bytes on the console, 0x10 on the host: in a macro",
-                "  src/main/pool.cpp: PoolObject: 0x8 bytes on the console, 0x10 on the host: in a macro"])
+                "  src/main/pool.cpp: PoolChild: 0xc bytes on the console, 0x10 on the host: in a macro whose uses "
+                "allocate records of other console sizes",
+                "  src/main/pool.cpp: PoolObject: 0x8 bytes on the console, 0x10 on the host: in a macro whose uses "
+                "allocate records of other console sizes"])
         # Built by the host's compiler and run, the pool counts the console's bytes of each said.
         cc, cxx = host_compiler(False), host_compiler(True)
         if not cxx or sys.platform == "win32":

@@ -35,10 +35,13 @@ A pool of the game's that counts the console's bytes, its allocator one `[rewrit
 new over it does, is told the console's size of each record allocated from it that the host sizes otherwise: a
 new-expression of a class whose operator new, its own or a base's, is a pool's, and a call of one given sizeof of the
 record as the size, become `(sl_mem_console_size_next(sizeof(T), 0x2c), new T(...))`, and their file includes
-sonar/mem.h. The allocator reads it by sl_mem_console_size, so the pool fills where the console's filled. One spelled
-by a macro or in the port's text is listed. Every allocation from a pool is counted, of a record both size alike, of
-one the host sizes otherwise and of a size that is not one record's, which is listed: an array's by a class's
-operator new[] over the pool, and a call of one given any other integer as the size.
+sonar/mem.h. The allocator reads it by sl_mem_console_size, so the pool fills where the console's filled. One in an
+override's text is said in the copy of it the tree holds. One a macro's body spells is said there, read from the
+body's text, by `sizeof` of the type as the body spells it, a parameter's name too: once for all the macro's uses where
+each allocates a record of one console size, and listed where they differ. One in the port's other text is listed.
+Every allocation from a pool is counted, of a record both size alike, of one the host sizes otherwise and of a size
+that is not one record's, which is listed: an array's by a class's operator new[] over the pool, and a call of one
+given any other integer as the size.
 
 Every definition of static storage whose type is an aggregate, an array or a record, of at least
 `aggregate_alignment` bytes on the host as the decompilation declares it, before host64 widens it, and aligned below
@@ -93,7 +96,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 5
+VERSION = 6
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -120,6 +123,9 @@ _POOL = re.compile(r"\s*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\(\s*([n-](?:\s*,\s*
 # The header that declares sl_mem_console_size_next, which a file the pass says a pool's size in includes.
 _POOL_HEADER = "sonar/mem.h"
 _SIZEOF = re.compile(rb"\b(sizeof|offsetof|__builtin_offsetof)\b")
+_WORD = re.compile(rb"[A-Za-z_]\w*\Z")
+_OPENS = (b"(", b"[", b"{")
+_CLOSES = (b")", b"]", b"}")
 CHECKED = ()
 CHECK_FLAGS = []
 SOURCES = ("puns.py", "locate.py")
@@ -200,6 +206,147 @@ def _data_entry(entry):
     return (tuple(key), parts[1].strip()) if len(key) == 3 else None
 
 
+# The text where an expression is spelled, which libclang's tokens do not show where a macro spells it: its extent
+# ends where the macro's use ends.
+
+
+def _directive(data, at):
+    """Whether the logical line that holds at, over its backslashed newlines, is a preprocessing directive's."""
+    begin = data.rfind(b"\n", 0, at) + 1
+    while begin > 0:
+        j = begin - 2
+        if j >= 0 and data[j] == 0x0D:
+            j -= 1
+        if j < 0 or data[j] != 0x5C:
+            break
+        begin = data.rfind(b"\n", 0, j) + 1
+    return data[begin:at].lstrip().startswith(b"#")
+
+
+def _tokens(data, at):
+    """The tokens of C text from at, each (start, stop), over whitespace, comments and backslashed newlines; in a
+    directive, to its logical line's end."""
+    directive = _directive(data, at)
+    i, n = at, len(data)
+    while i < n:
+        c = data[i]
+        if c == 0x5C and data[i + 1:i + 2] in (b"\n", b"\r"):
+            j = data.find(b"\n", i)
+            i = n if j < 0 else j + 1
+        elif c == 0x0A:
+            if directive:
+                return
+            i += 1
+        elif c in b" \t\r\f\v":
+            i += 1
+        elif data.startswith(b"//", i):
+            j = data.find(b"\n", i)
+            i = n if j < 0 else j
+        elif data.startswith(b"/*", i):
+            j = data.find(b"*/", i + 2)
+            if j < 0:
+                return
+            i = j + 2
+        elif c in b"\"'":
+            j = i + 1
+            while j < n and data[j] != c and data[j] != 0x0A:
+                j += 2 if data[j] == 0x5C else 1
+            yield i, min(j + 1, n)
+            i = j + 1
+        elif c == 0x5F or chr(c).isalnum():
+            j = i + 1
+            while j < n and (data[j] == 0x5F or chr(data[j]).isalnum()):
+                j += 1
+            yield i, j
+            i = j
+        elif data[i:i + 2] in (b"::", b"->", b"##"):
+            yield i, i + 2
+            i += 2
+        else:
+            yield i, i + 1
+            i += 1
+
+
+def _group_end(data, tokens):
+    """The stop of the group of brackets whose opening bracket tokens has just given, or None."""
+    depth = 1
+    for start, stop in tokens:
+        text = data[start:stop]
+        if text in _OPENS:
+            depth += 1
+        elif text in _CLOSES:
+            depth -= 1
+            if depth == 0:
+                return stop
+    return None
+
+
+def _spelled_new(data, at):
+    """(the type's start and stop, the end, the token after the type) of the new-expression whose `new` is spelled at
+    at: the type's names over `::`, `##` and template arguments, and the end past its initializer's brackets where it
+    has them; the type's start None where `(` follows `new`, a placement's; None where at is not `new`."""
+    tokens = _tokens(data, at)
+    first = next(tokens, None)
+    if first is None or data[first[0]:first[1]] != b"new":
+        return None
+    start = stop = None
+    angle = 0
+    for token in tokens:
+        text = data[token[0]:token[1]]
+        if angle == 0 and not (text in (b"<", b"::", b"##") or _WORD.match(text)):
+            if start is None:
+                return (None, None, None, text) if text == b"(" else None
+            if text in (b"(", b"{"):
+                end = _group_end(data, tokens)
+                return (start, stop, end, text) if end is not None else None
+            return start, stop, stop, text
+        if text == b"<":
+            angle += 1
+        elif text == b">" and angle:
+            angle -= 1
+        if start is None:
+            start = token[0]
+        stop = token[1]
+    return (start, stop, stop, b"") if start is not None and angle == 0 else None
+
+
+def _spelled_call(data, at):
+    """The end of the call spelled at at, past its arguments' brackets, where its callee is spelled as names over
+    `::`, `->`, `.` and `##`; else None."""
+    tokens = _tokens(data, at)
+    named = False
+    for start, stop in tokens:
+        text = data[start:stop]
+        if text == b"(" and named:
+            return _group_end(data, tokens)
+        if not (_WORD.match(text) or text in (b"::", b"->", b".", b"##")):
+            return None
+        named = True
+    return None
+
+
+def _spelled_sizeof(data, at):
+    """(start, stop) of the operand of the `sizeof(T)` spelled at at, or None."""
+    tokens = _tokens(data, at)
+    head = [data[start:stop] for start, stop in (next(tokens, (0, 0)), next(tokens, (0, 0)))]
+    if head != [b"sizeof", b"("]:
+        return None
+    begin = stop = None
+    depth = 1
+    for token in tokens:
+        text = data[token[0]:token[1]]
+        if text in _OPENS:
+            depth += 1
+        elif text in _CLOSES:
+            depth -= 1
+            if depth == 0:
+                return (begin, stop) if begin is not None else None
+        if begin is None:
+            begin = token[0]
+        stop = token[1]
+    return None
+
+
 class Walk:
     """The facts of the raw offsets a parse holds, into ctx's buckets by each declaration's file."""
 
@@ -248,20 +395,36 @@ class Walk:
         spelled = ctx.spelling_location(location) == (file, offset)
         return ctx.name(file), offset, spelled
 
-    def span(self, cursor):
+    def span(self, cursor, overrides=False):
         """(original, begin, end, text) of a cursor's text where it is spelled in one file and maps to the
-        original; else a reason."""
+        original, or with overrides to an override's text, which the pass edits in a copy the tree holds; else a
+        reason."""
         a_file, a, a_ok = self.at(cursor.extent.start)
         b_file, b, b_ok = self.at(cursor.extent.end)
         if a_file is None or a_file != b_file or not (a_ok and b_ok) or b <= a:
             return "in a macro"
-        first = self.ctx.origin(a_file, a)
-        last = self.ctx.origin(b_file, b)
+        found = self.place(a_file, a, b, overrides)
+        return found if isinstance(found, str) else found + (self.ctx.data(a_file)[a:b],)
+
+    def place(self, path, begin, end, overrides=False):
+        """(original, begin, end) of the text from begin to end of a file the parse read, where it maps to the
+        decompilation's text, or with overrides to an override's; else a reason."""
+        first = self.ctx.origin(path, begin)
+        last = self.ctx.origin(path, end)
         if first is None or last is None:
             return "in an override's text"
-        if first[0] != "decomp":
+        if first[0] != "decomp" and not (overrides and self.ctx.override(first[1])):
             return "in the port's text"
-        return first[1], first[2], last[2], self.ctx.data(a_file)[a:b]
+        return first[1], first[2], last[2]
+
+    def spelled(self, cursor):
+        """(path, its text, offset) of where a cursor's start is spelled, in a macro's body or its use's argument
+        where a macro spells it; None where no file holds it."""
+        file, offset = self.ctx.spelling_location(cursor.extent.start)
+        if file is None:
+            return None
+        path = self.ctx.name(file)
+        return path, self.ctx.data(path), offset
 
     def site(self, cursor):
         file, offset, _ = self.at(cursor.extent.start)
@@ -1550,9 +1713,16 @@ class Walk:
             key = self.emit(rt) if where is not None else None
             if key is None:
                 continue
-            span = self.span(e)
-            begin, end, why = (None, None, span) if isinstance(span, str) else (span[1], span[2], "")
-            self.facts.append(("SIZED", where[0], where[1], begin, end, usr, name, index, key, self.spelling(rt), why))
+            found = self.spelled(e)
+            end = _spelled_call(found[1], found[2]) if found is not None else None
+            operand = self.spelled(a) if end is not None else None
+            if operand is not None and operand[0] == found[0] and found[2] <= operand[2] < end:
+                operand = _spelled_sizeof(found[1], operand[2])
+            else:
+                operand = None
+            place = self.pool_place(e, found, operand, end)
+            self.facts.append(("SIZED", where[0], where[1], *place[1:3], usr, name, index, key, self.spelling(rt),
+                               *place[3:]))
 
     def pool_asked(self, e, size, usr, name, index):
         """ASKED: the call or new-expression e, of the function usr given size as its argument index, and the size's
@@ -1565,10 +1735,12 @@ class Walk:
         self.facts.append(("ASKED", where[0], where[1], usr, name, index, text[:96]))
 
     def sizeof_record(self, e):
-        """The record `sizeof(T)` is the size of, or None."""
-        tokens = list(e.get_tokens())
+        """The record `sizeof(T)` is the size of, or None: read where it is spelled, a macro's body too."""
         kids = list(e.get_children())
-        if not tokens or tokens[0].spelling != "sizeof" or len(kids) != 1 or kids[0].kind != self.K.TYPE_REF:
+        if len(kids) != 1 or kids[0].kind != self.K.TYPE_REF:
+            return None
+        found = self.spelled(e)
+        if found is None or _spelled_sizeof(found[1], found[2]) is None:
             return None
         t = kids[0].type.get_canonical()
         return t if t.kind == self.T.RECORD and t.get_size() > 0 else None
@@ -1584,12 +1756,20 @@ class Walk:
         kids = list(e.get_children())
         if rt is None or rt.get_size() <= 0 or not kids or kids[0].kind != self.K.TYPE_REF:
             return
-        tokens = list(e.get_tokens())
-        if len(tokens) < 2 or tokens[0].spelling != "new" or tokens[1].spelling == "(":
-            return
-        typed = kids[0].extent.end.offset
-        after = [token.spelling for token in tokens if token.extent.start.offset >= typed]
-        if after and after[0] == "[":
+        found = self.spelled(e)
+        parts = _spelled_new(found[1], found[2]) if found is not None else None
+        if parts is not None:
+            if parts[0] is None:
+                return
+            array = parts[3] == b"["
+        else:
+            tokens = list(e.get_tokens())
+            if len(tokens) < 2 or tokens[0].spelling != "new" or tokens[1].spelling == "(":
+                return
+            typed = kids[0].extent.end.offset
+            after = [token.spelling for token in tokens if token.extent.start.offset >= typed]
+            array = bool(after) and after[0] == "["
+        if array:
             op = self.class_new(self.definition(rt), "operator new[]")
             if op is not None and op.get_usr():
                 self.pool_asked(e, e, op.get_usr(), self.qualified(op), 0)
@@ -1599,10 +1779,27 @@ class Walk:
         key = self.emit(rt) if where is not None else None
         if key is None:
             return
-        span = self.span(e)
-        begin, end, why = (None, None, span) if isinstance(span, str) else (span[1], span[2], "")
-        self.facts.append(("NEW", where[0], where[1], begin, end, op.get_usr(), self.qualified(op), key,
-                           self.spelling(rt), why))
+        place = self.pool_place(e, found, parts and parts[:2], parts and parts[2])
+        self.facts.append(("NEW", where[0], where[1], *place[1:3], op.get_usr(), self.qualified(op), key,
+                           self.spelling(rt), *place[3:]))
+
+    def pool_place(self, e, found, typed, end):
+        """(original, begin, end, why or "", the file the edit is in, the type's text where a macro's body spells it
+        or None) of an allocation from a pool, where the pass may say the console's size before it: in the
+        decompilation's text or an override's. found is where e is spelled, end where its text ends read there, and
+        typed the type's start and stop there; read from where it is spelled, the text of one a macro's body spells,
+        or its use's argument, is the text the macro's expansions share. Else (None, None, None, why, None, None)."""
+        if found is None or typed is None or end is None:
+            span = self.span(e, overrides=True)
+            if isinstance(span, str):
+                return None, None, None, span, None, None
+            return span[0], span[1], span[2], "", span[0], None
+        path, data, at = found
+        place = self.place(path, at, end, overrides=True)
+        if isinstance(place, str):
+            return None, None, None, place, None, None
+        text = None if self.at(e.extent.start)[2] else data[typed[0]:typed[1]].decode("latin-1")
+        return place[0], place[1], place[2], "", place[0], text
 
     def class_new(self, decl, operator="operator new", depth=0):
         """The operator new, or the operator new[] where operator is that, of one argument a class declares, else the
@@ -2692,43 +2889,63 @@ def _pools(facts, conf, layouts, records, result, edits):
                 grown = True
     for name, index, file, offset in sorted(pools.values(), key=lambda p: p[0]):
         result.pools.append((file, offset, name, f"its size argument {index + 1}"))
+    # By the place of each edit: a macro's body is one place for all its uses, each of which says the size it says.
+    uses = {}  # (file, begin): the console's sizes of the records its uses allocate, None where not modeled
+    said = {}  # (file, begin): [(end, the type's text, the console's size, the pools_said row)]
     for where in sorted(allocations, key=lambda w: (w[0], w[1], w[2] or 0, w[3], w[4])):
         fact = allocations[where]
         if fact[0] == "NEW":
-            _, file, offset, begin, end, usr, name, key, spelling, why = fact
+            _, file, offset, begin, end, usr, name, key, spelling, why, edited, text = fact
             index = 0
         else:
-            _, file, offset, begin, end, usr, name, index, key, spelling, why = fact
+            _, file, offset, begin, end, usr, name, index, key, spelling, why, edited, text = fact
         found = pools.get(usr)
         if found is None and fact[0] == "SIZED" and named.get(name) == index:
             found = (name, index, None, 0)
         if found is None or found[1] != index:
             continue
         lay = layouts.get(key)
+        place = (edited, begin) if begin is not None else None
         if isinstance(lay, str):
+            uses.setdefault(place, set()).add(None)
             result.pools_left.append((file, offset, spelling or "?", f"by {name}", f"not modeled: {lay}"))
             continue
         console = lay["size"]
         host = records[key][11][0]
         if console <= 0 or console == host:
+            uses.setdefault(place, set()).add(host)
             counts["pool allocations of a record sized alike"] = \
                 counts.get("pool allocations of a record sized alike", 0) + 1
             continue
+        uses.setdefault(place, set()).add(console)
         counts["pool allocations of a record the host sizes otherwise"] = \
             counts.get("pool allocations of a record the host sizes otherwise", 0) + 1
         sizes = f"{console:#x} bytes on the console, {host:#x} on the host"
-        if begin is None or not spelling:
+        if place is None or not (text or spelling):
             result.pools_left.append((file, offset, spelling or lay["name"], sizes,
                                       why or "a record with no name to spell"))
             continue
-        edits.setdefault(file, []).append(
-            (begin, begin, f"(sl_mem_console_size_next(sizeof({spelling}), {console:#x}), ".encode()))
-        edits[file].append((end, end, b")"))
-        names = result.includes.setdefault(file, [])
+        said.setdefault(place, []).append((end, text or spelling, console,
+                                           (file, offset, spelling, sizes, f"by {name}")))
+    for place in sorted(said):
+        rows = said[place]
+        edited, begin = place
+        if len(uses[place]) != 1 or len({row[:3] for row in rows}) != 1:
+            # A macro's uses of records the console sizes apart: one size said before all of them is wrong for some.
+            for row in rows:
+                result.pools_left.append(row[3][:4] + ("in a macro whose uses allocate records of other console "
+                                                       "sizes",))
+            continue
+        end, text, console, _ = rows[0]
+        edits.setdefault(edited, []).append(
+            (begin, begin, f"(sl_mem_console_size_next(sizeof({text}), {console:#x}), ".encode()))
+        edits[edited].append((end, end, b")"))
+        names = result.includes.setdefault(edited, [])
         if _POOL_HEADER not in names:
             names.append(_POOL_HEADER)
-        result.pools_said.append((file, offset, spelling, sizes, f"by {name}"))
-        counts["pool sizes said"] = counts.get("pool sizes said", 0) + 1
+        for row in rows:
+            result.pools_said.append(row[3])
+            counts["pool sizes said"] = counts.get("pool sizes said", 0) + 1
     for where in sorted(asked):
         _, file, offset, usr, name, index, text = asked[where]
         found = pools.get(usr)

@@ -47,7 +47,9 @@ change is listed with what callers have to do.
   that gives its own size to one is one too, as a class's `operator new` over it is. Before each allocation from one of
   a record the host sizes otherwise, a new-expression of a class whose `operator new` is a pool's or a call given
   `sizeof` of the record, the pass says the console's size,
-  `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`, and the allocator, the port's override, reads it by
+  `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`: in an override's text, in the copy of it the tree
+  holds, and in a macro's body, once for all its uses where they allocate records of one console size, by `sizeof` of
+  the type as the body spells it. The allocator, the port's override, reads it by
   `sl_mem_console_size(size, scale)` and counts it, holding the host's record in `scale` times its console size,
   `sizeof(void *) / 4`, which holds any record a host of 64 bits lays out from scalars aligned to their size. A record
   its slot does not hold is counted at the fewest bytes whose slot does, logged as an error and counted by

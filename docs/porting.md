@@ -617,9 +617,15 @@ against its slot: one the slot does not hold is counted at the fewest bytes whos
 nor refused, logged as an error and counted by `sl_mem_console_size_overruns`, which the port's tests expect to be 0.
 The size said is per thread.
 
+An allocation in an override's text is said in the copy of it the tree holds; the override stays as its author wrote
+it. One a macro's body spells is said in the body, read from the body's text, by `sizeof` of the type as the body
+spells it, a parameter's name too, once for all the macro's uses where each allocates a record of one console size:
+`#define MAKE(T) new T(owner)` becomes `#define MAKE(T) (sl_mem_console_size_next(sizeof(T), 0x34), new T(owner))`.
+One a use's argument spells is said in the argument.
+
 The report lists the allocators it found, under "functions that allocate from a pool [rewrite.layout] pools names, or
-give their own size to one", each allocation it said the size before, with both sizes, and those it cannot: an
-allocation a macro spells, one in an override's text or the port's, which its author tells by
+give their own size to one", each allocation it said the size before, with both sizes, and those it cannot: a macro's
+whose uses allocate records of other console sizes, one in the port's other text, which its author tells by
 `sl_mem_console_size_next` itself, and one of a record with no name to spell. A new-expression of a single record by
 the global `operator new`, `::new` or a placement's is not a pool's. Every allocation from a pool is counted, under
 "edits": those of a record both size alike, of one the host sizes otherwise, whose count is the sizes said and the

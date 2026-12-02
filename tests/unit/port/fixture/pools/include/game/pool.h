@@ -52,5 +52,16 @@ struct PoolArray {
 
 void *pool_alloc_from(size_t size);
 u32 pool_run(void);
+PoolChild *pool_overridden(void);
+
+/* A macro's body in a header: its uses allocate records of two console sizes, which no one size said fits. */
+#define POOL_NEW(T, ...) new T(__VA_ARGS__)
+/* One record over a backslashed newline, a comment in its arguments. */
+#define POOL_CHILD(h) \
+    new PoolChild(/* its hp, (h) */ h)
+/* By sizeof, from a function that gives its own size to the pool. */
+#define POOL_REQUEST() (PoolRequest *)pool_alloc_from(sizeof(PoolRequest))
+/* A use's argument, a second one after it. */
+#define POOL_EITHER(p, n) ((n) ? (p) : 0)
 
 #endif

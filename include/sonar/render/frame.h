@@ -184,8 +184,9 @@ typedef struct sl_view_desc {
     SL_ALIGNAS(8) uint32_t ui_scale;
     /** Moves this view of the game's 2D on the display by whole logical pixels, x right and y down, after its anchor
         and UI scale place it: for a kit that lays its game's 2D out anew where the game's own places would overlap at
-        the UI scale. Read as ui_scale is; 0 moves nothing. */
-    int32_t ui_offset_x, ui_offset_y;
+        the UI scale. Read as ui_scale is; 0 moves nothing. This is x, whole logical pixels right. */
+    int32_t ui_offset_x;
+    int32_t ui_offset_y; /**< the same move's y, whole logical pixels down */
 } sl_view_desc;
 
 /** Whether a view spans a logical size `width` pixels wide, as the sinks read a view's columns: 1 when its viewport is
@@ -237,8 +238,11 @@ SL_API sl_result sl_view_tie_to_rect(sl_view_desc* view, float x, float y, float
 typedef struct sl_panel {
     /** Where it rests, x and y its top left corner, in the frame's logical pixels: where an opening or closing window
         slides or grows toward. It is read within the frame. A window of no width or no height gives no place of its
-        own, as one a callback draws where the callback places it. */
-    float x, y, width, height;
+        own, as one a callback draws where the callback places it. This is x. */
+    float x;
+    float y;        /**< its top edge, in the frame's logical pixels */
+    float width;    /**< its width, in the frame's logical pixels */
+    float height;   /**< its height, in the frame's logical pixels */
     uint32_t flags; /**< SL_PANEL_* */
 } sl_panel;
 
@@ -259,8 +263,11 @@ typedef struct sl_panel {
 /** Where sl_panel_layout_run places a window: the marks its draws, and the views tied to it, take. An array element. */
 typedef struct sl_panel_place {
     /** The rectangle of the window's block on the frame, x and y its top left corner: the views the window's draws
-        open are tied to it (sl_view_tie_to_rect). 0 by 0 for a window of no block. */
-    float x, y, width, height;
+        open are tied to it (sl_view_tie_to_rect). 0 by 0 for a window of no block. This is x. */
+    float x;
+    float y;           /**< the block's top edge, in the frame's logical pixels */
+    float width;       /**< the block's width */
+    float height;      /**< the block's height */
     uint32_t anchor;   /**< the block's sl_anchor: its first window's (sl_anchor_of_rect); SL_ANCHOR_CENTER for none */
     uint32_t ui_scale; /**< for sl_view_desc::ui_scale: 0, the display's rule, or the menus' scale */
     int32_t offset_x;  /**< for sl_view_desc::ui_offset_x: whole logical pixels right */
@@ -271,8 +278,9 @@ typedef struct sl_panel_place {
     for sl_panel_layout_run. */
 typedef struct sl_panel_layout_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_panel_layout_desc); /**< in C: SL_SIZE(sl_panel_layout_desc) */
-    /** The logical frame the game lays its windows out in: sl_target_layout's width and height. */
-    uint32_t frame_width, frame_height;
+    /** The logical frame the game lays its windows out in: sl_target_layout's width. */
+    uint32_t frame_width;
+    uint32_t frame_height; /**< the logical frame's height, sl_target_layout's height */
     /** The display's logical columns: the frame's width and the columns the display adds (sl_target_layout's width
         plus added_columns). Less than the frame's width is read as its width. */
     uint32_t columns;

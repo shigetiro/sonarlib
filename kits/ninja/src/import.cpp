@@ -14,6 +14,22 @@ using sonar::ninja::be16;
 using sonar::ninja::be32;
 using sonar::ninja::le32;
 
+// A list's word at p: big-endian, or in the host's order for a list in the host's memory.
+uint16_t r16(const uint8_t* p, bool host) {
+    if (!host)
+        return be16(p);
+    uint16_t v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+uint32_t r32(const uint8_t* p, bool host) {
+    if (!host)
+        return be32(p);
+    uint32_t v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+
 // A vertex chunk type's record, as Ninja's chunk format lays it out (NJD_VERTOFF + 0 to 18): its 32-bit words, and
 // whether its last word is two 16-bit fields. Types 0x23, 0x29, 0x2A and 0x2C are those PSO's
 // dispatch_chunk_vertex_list reads (render/ChunkModelDraw.cpp:666); 0x2C's last word is WeightedChunkVertex's s16
@@ -50,10 +66,10 @@ VertexLayout vertex_layout(uint32_t type) {
 }
 
 // A polygon chunk's bytes from its header at p, with room bytes from p on; 0 for a type Ninja does not define, -1 for
-// a chunk the bytes do not hold, -2 for a negative size. The ranges are dispatch_chunk_polygon_list's
-// (render/ChunkModelDraw.cpp:574); within them, the types Ninja defines.
-long polygon_chunk(const uint8_t* p, size_t room) {
-    const uint16_t header = be16(p);
+// a chunk the bytes do not hold, -2 for a negative size, its words in the host's order with host. The ranges are
+// dispatch_chunk_polygon_list's (render/ChunkModelDraw.cpp:574); within them, the types Ninja defines.
+long polygon_chunk(const uint8_t* p, size_t room, bool host) {
+    const uint16_t header = r16(p, host);
     const uint32_t type = header & 0xFFu;
     if (header == 0x00FFu)
         return 2;
@@ -70,7 +86,7 @@ long polygon_chunk(const uint8_t* p, size_t room) {
             return 0;
         if (room < 4)
             return -1;
-        const int16_t n = static_cast<int16_t>(be16(p + 2));
+        const int16_t n = static_cast<int16_t>(r16(p + 2, host));
         if (n < 0)
             return -2;
         size = 4 + 2L * n;
@@ -79,22 +95,22 @@ long polygon_chunk(const uint8_t* p, size_t room) {
             return 0;
         if (room < 4)
             return -1;
-        size = 4 + 2L * be16(p + 2); // as the draw steps: past the size word, then strip_size - 1 after the info
+        size = 4 + 2L * r16(p + 2, host); // as the draw steps: past the size word, then strip_size - 1 after the info
     }
     return static_cast<size_t>(size) > room ? -1 : size;
 }
 
 // Walks the list: SL_OK with its bytes in *out, or the failure with the failing chunk's offset in *out. With fix, a
 // vertex list's chunks are also put in the host's order as they are passed, which the caller does only after a
-// first walk without it succeeded.
-sl_result walk(uint8_t* list, size_t size, sl_ninja_list kind, size_t* out, bool fix) {
+// first walk without it succeeded. With host, the list's words are in the host's order already, and fix is false.
+sl_result walk(uint8_t* list, size_t size, sl_ninja_list kind, size_t* out, bool fix, bool host = false) {
     size_t at = 0;
     if (kind == SL_NINJA_LIST_VERTEX) {
         for (;;) {
             *out = at;
             if (size - at < 4)
                 return SL_ERROR_INVALID_ARGUMENT;
-            const uint32_t header = be32(list + at);
+            const uint32_t header = r32(list + at, host);
             if ((header & 0xFFu) == 0xFFu) {
                 if (fix)
                     std::memcpy(list + at, &header, 4);
@@ -110,7 +126,7 @@ sl_result walk(uint8_t* list, size_t size, sl_ninja_list kind, size_t* out, bool
                 return SL_ERROR_INVALID_ARGUMENT;
             if (length < 1)
                 return SL_ERROR_INVALID_ARGUMENT;
-            const uint32_t count = be32(list + at + 4) >> 16;
+            const uint32_t count = r32(list + at + 4, host) >> 16;
             if (1 + static_cast<size_t>(count) * layout.words > length)
                 return SL_ERROR_INVALID_ARGUMENT;
             if (fix) {
@@ -134,12 +150,12 @@ sl_result walk(uint8_t* list, size_t size, sl_ninja_list kind, size_t* out, bool
         *out = at;
         if (size - at < 2)
             return SL_ERROR_INVALID_ARGUMENT;
-        const long bytes = polygon_chunk(list + at, size - at);
+        const long bytes = polygon_chunk(list + at, size - at, host);
         if (bytes == 0)
             return SL_ERROR_UNSUPPORTED;
         if (bytes < 0)
             return SL_ERROR_INVALID_ARGUMENT;
-        const bool end = be16(list + at) == 0x00FFu;
+        const bool end = r16(list + at, host) == 0x00FFu;
         at += static_cast<size_t>(bytes);
         if (end) {
             *out = at;
@@ -173,6 +189,16 @@ size_t pof0_entry(uint32_t step, uint8_t* out) {
 }
 
 } // namespace
+
+namespace sonar::ninja {
+
+sl_result host_list_size(const void* list, size_t size, sl_ninja_list kind, size_t* out) {
+    *out = 0;
+    // The walk only reads when fix is false.
+    return walk(static_cast<uint8_t*>(const_cast<void*>(list)), size, kind, out, false, true);
+}
+
+} // namespace sonar::ninja
 
 extern "C" {
 

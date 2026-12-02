@@ -63,4 +63,8 @@ class Reader {
     const sl_ninja_source& source_;
 };
 
+// sl_ninja_chunk_list_size of a list whose words are in the host's order, as a port's host build keeps one in its own
+// memory (import.cpp).
+sl_result host_list_size(const void* list, size_t size, sl_ninja_list kind, size_t* out);
+
 } // namespace sonar::ninja

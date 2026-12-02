@@ -68,6 +68,8 @@ int sl_test_ninja_c(void) {
     sl_ninja_morph_desc morph_desc = {SL_SIZE(sl_ninja_morph_desc), .keys = keys, .key_count = 1,
                                       .flags = SL_NINJA_MORPH_NORMALIZE, .moved_nodes = NULL};
     sl_ninja_morph_counts morph_counts = {SL_SIZE(sl_ninja_morph_counts)};
+    static const sl_ninja_host_chunk_model host_model = {NULL, NULL, {0.0f, 0.0f, 0.0f}, 0.0f};
+    sl_ninja_host_node host_node = {NULL, NULL};
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
         return 1;
     if (sl_ninja_read_object(&source, 0x100, &object) != SL_ERROR_NOT_FOUND)
@@ -158,5 +160,11 @@ int sl_test_ninja_c(void) {
     if (sl_ninja_pof0_write(slots, 1, table, sizeof table, &table_size) != SL_OK || table_size != 12 ||
         sl_ninja_pof0_read(table, table_size, slots, 1, &slot_count) != SL_OK || slot_count != 1 || slots[0] != 8)
         return 10;
+    if (sl_ninja_compile_chunk_host(&host_model, SL_NINJA_COMPILE_MODEL, &model, &host_node, 1) != SL_OK || !model ||
+        host_node.object != NULL || host_node.model != &host_model) {
+        sl_ninja_model_release(model);
+        return 16;
+    }
+    sl_ninja_model_release(model);
     return 0;
 }

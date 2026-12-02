@@ -772,6 +772,164 @@ TEST_CASE("kit ninja: the key is the values read, the same in either byte order"
     CHECK(sl_ninja_model_key(c.model) != keys[0]);
 }
 
+namespace {
+
+// The lists of the host tree's test: the root's writes, of a weighted chunk too, and its child's strip of them.
+void host_test_lists(Image& im, uint32_t& vertices, uint32_t& polygons) {
+    vertices = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}});
+    vertices_2c(im, 0, 3, {{{1, 1, 0}, 256, 0}});
+    vertices_end(im);
+    polygons = im.at();
+    strips(im, 0x40, 0, {{0, 1, 2, 3}});
+    polygons_end(im);
+}
+
+sl_ninja_host_object host_object(uint32_t flags, float x, float y) {
+    sl_ninja_host_object o{};
+    o.flags = flags;
+    o.position[0] = x;
+    o.position[1] = y;
+    o.scale[0] = o.scale[1] = o.scale[2] = 1.0f;
+    o.quaternion_w = 1.0f;
+    return o;
+}
+
+} // namespace
+
+TEST_CASE("kit ninja: a tree in the host's memory compiles as the same tree from the console's bytes") {
+    // The tree from the console's bytes: a root that writes, its child that draws, and the child's sibling.
+    Built b;
+    Image& im = b.image;
+    const uint32_t root = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 5, 0, 0);
+    const uint32_t child = object(im, SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 0, 2, 0);
+    const uint32_t sibling = object(im, 0x7);
+    set_child(im, root, child);
+    set_sibling(im, child, sibling);
+    const uint32_t writes = model(im);
+    const uint32_t draws = model(im);
+    uint32_t v = 0, p = 0;
+    host_test_lists(im, v, p);
+    set_lists(im, writes, v, 0);
+    set_lists(im, draws, 0, p);
+    set_model(im, root, writes);
+    set_model(im, child, draws);
+
+    // The same tree as a host build keeps it: host structures, the lists' words in the host's order.
+    Image lists;
+    lists.host = true;
+    uint32_t hv = 0, hp = 0;
+    host_test_lists(lists, hv, hp);
+    const uint8_t* base = lists.b.data();
+    const sl_ninja_host_chunk_model host_writes{base + (hv - lists.base), nullptr, {0, 0, 0}, 2.0f};
+    const sl_ninja_host_chunk_model host_draws{nullptr, base + (hp - lists.base), {0, 0, 0}, 2.0f};
+    sl_ninja_host_object host_root = host_object(SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 5, 0);
+    sl_ninja_host_object host_child = host_object(SL_NINJA_EVAL_UNIT_ANG | SL_NINJA_EVAL_UNIT_SCL, 0, 2);
+    sl_ninja_host_object host_sibling = host_object(0x7, 0, 0);
+    host_root.model = &host_writes;
+    host_root.child = &host_child;
+    host_child.model = &host_draws;
+    host_child.sibling = &host_sibling;
+
+    for (const uint32_t flags : {0u, SL_NINJA_COMPILE_MOTION, SL_NINJA_COMPILE_ALL_NODES}) {
+        Compiled c(b.src(), root, flags);
+        REQUIRE_EQ(c.result, SL_OK);
+        sl_ninja_model* model = nullptr;
+        sl_ninja_host_node nodes[4] = {};
+        REQUIRE_EQ(sl_ninja_compile_chunk_host(&host_root, flags, &model, nodes, 4), SL_OK);
+        REQUIRE(model != nullptr);
+        CHECK_EQ(sl_ninja_model_key(model), sl_ninja_model_key(c.model));
+        const sl_ninja_model_node* want = nullptr;
+        const sl_ninja_model_node* got = nullptr;
+        REQUIRE_EQ(sl_ninja_model_nodes(c.model, &want), 3u);
+        REQUIRE_EQ(sl_ninja_model_nodes(model, &got), 3u);
+        for (uint32_t i = 0; i < 3; ++i) {
+            CHECK_EQ(got[i].parent, want[i].parent);
+            CHECK_EQ(got[i].flags, want[i].flags);
+            CHECK(std::memcmp(&got[i].node, &want[i].node, sizeof got[i].node) == 0);
+        }
+        CHECK(nodes[0].object == &host_root);
+        CHECK(nodes[0].model == &host_writes);
+        CHECK(nodes[1].object == &host_child);
+        CHECK(nodes[1].model == &host_draws);
+        CHECK(nodes[2].object == &host_sibling);
+        CHECK(nodes[2].model == nullptr);
+        CHECK(nodes[3].object == nullptr); // past the model's nodes: untouched
+        sl_ninja_model_counts got_counts{}, want_counts = c.counts();
+        REQUIRE_EQ(sl_ninja_model_get_counts(model, &got_counts), SL_OK);
+        CHECK_EQ(got_counts.vertices, want_counts.vertices);
+        CHECK_EQ(got_counts.triangles, want_counts.triangles);
+        CHECK(got_counts.triangles > 0u);
+        sl_ninja_model_release(model);
+    }
+
+    // One model alone; a capacity short of the nodes writes the first only, and none writes nothing.
+    {
+        Compiled c(b.src(), draws, SL_NINJA_COMPILE_MODEL);
+        REQUIRE_EQ(c.result, SL_OK);
+        sl_ninja_model* model = nullptr;
+        sl_ninja_host_node node{};
+        REQUIRE_EQ(sl_ninja_compile_chunk_host(&host_draws, SL_NINJA_COMPILE_MODEL, &model, &node, 1), SL_OK);
+        CHECK_EQ(sl_ninja_model_key(model), sl_ninja_model_key(c.model));
+        CHECK(node.object == nullptr);
+        CHECK(node.model == &host_draws);
+        sl_ninja_model_release(model);
+        sl_ninja_host_node short_nodes[2] = {};
+        REQUIRE_EQ(sl_ninja_compile_chunk_host(&host_root, 0, &model, short_nodes, 1), SL_OK);
+        CHECK(short_nodes[0].object == &host_root);
+        CHECK(short_nodes[1].object == nullptr);
+        sl_ninja_model_release(model);
+        REQUIRE_EQ(sl_ninja_compile_chunk_host(&host_root, 0, &model, nullptr, 0), SL_OK);
+        CHECK_EQ(sl_ninja_model_nodes(model, nullptr), 3u);
+        sl_ninja_model_release(model);
+    }
+
+    // A tree that loops is read once, and walked as the console's bytes of it are.
+    {
+        Built loop;
+        const uint32_t la = object(loop.image, 0x7);
+        const uint32_t lc = object(loop.image, 0x7);
+        const uint32_t ld = object(loop.image, 0x7);
+        set_child(loop.image, la, lc);
+        set_child(loop.image, lc, la);
+        set_sibling(loop.image, lc, ld);
+        set_sibling(loop.image, ld, lc);
+        Compiled want(loop.src(), la, 0);
+        REQUIRE_EQ(want.result, SL_OK);
+        sl_ninja_host_object a = host_object(0x7, 0, 0), c = host_object(0x7, 0, 0), d = host_object(0x7, 0, 0);
+        a.child = &c;
+        c.child = &a; // back to an ancestor
+        c.sibling = &d;
+        d.sibling = &c; // a sibling list that loops
+        sl_ninja_model* model = nullptr;
+        REQUIRE_EQ(sl_ninja_compile_chunk_host(&a, 0, &model, nullptr, 0), SL_OK);
+        CHECK_EQ(sl_ninja_model_nodes(model, nullptr), 3u);
+        CHECK_EQ(sl_ninja_model_key(model), sl_ninja_model_key(want.model));
+        sl_ninja_model_counts counts{};
+        REQUIRE_EQ(sl_ninja_model_get_counts(model, &counts), SL_OK);
+        CHECK_EQ(counts.unreadable, want.counts().unreadable);
+        CHECK(counts.unreadable > 0u);
+        sl_ninja_model_release(model);
+    }
+
+    // Bad arguments, and a list with a chunk Ninja does not define.
+    sl_ninja_model* model = reinterpret_cast<sl_ninja_model*>(&host_root);
+    sl_ninja_host_node node{};
+    CHECK_EQ(sl_ninja_compile_chunk_host(nullptr, 0, &model, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(model == nullptr);
+    CHECK_EQ(sl_ninja_compile_chunk_host(&host_root, 0, nullptr, nullptr, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_compile_chunk_host(&host_root, 0, &model, nullptr, 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ninja_compile_chunk_host(&host_root, 0x80000000u, &model, &node, 1), SL_ERROR_INVALID_ARGUMENT);
+    Image bad;
+    bad.host = true;
+    bad.u32(0x33u | 1u << 16);
+    bad.u32(0);
+    bad.u32(0xFFu);
+    const sl_ninja_host_chunk_model unknown{bad.b.data(), nullptr, {0, 0, 0}, 0.0f};
+    CHECK_EQ(sl_ninja_compile_chunk_host(&unknown, SL_NINJA_COMPILE_MODEL, &model, nullptr, 0), SL_ERROR_UNSUPPORTED);
+    CHECK(model == nullptr);
+}
+
 TEST_CASE("kit ninja: a float to an unsigned word as the console converts it") {
     CHECK_EQ(cvt_fp2unsigned(3.75f), 3u);
     CHECK_EQ(cvt_fp2unsigned(-0.0f), 0u);

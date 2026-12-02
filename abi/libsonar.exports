@@ -413,6 +413,7 @@ sl_ninja_chunk_at
 sl_ninja_chunk_list_size
 sl_ninja_chunk_list_to_host
 sl_ninja_compile_chunk
+sl_ninja_compile_chunk_host
 sl_ninja_compile_ginja
 sl_ninja_compile_version
 sl_ninja_draw_advance

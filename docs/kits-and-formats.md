@@ -478,6 +478,10 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   on the CPU at each draw, and counted (`sl_ninja_model_get_counts`). `sl_ninja_model_check_skin` compares a pose's
   GPU vertices with the console's sum, for a port's sweep of its models. A compiled model is data until it is
   released, and owns its core meshes and model only when core's render module was running at the compile.
+  `sl_ninja_compile_chunk_host` compiles a tree a port's host build keeps in its own memory as host structures, with
+  pointers of the host's size (`sl_ninja_host_object`, `sl_ninja_host_chunk_model`), such as a model in a game's own
+  data that no load brought: it reads the objects, models and lists once into the console's layout and compiles that
+  as the same tree from the console's memory, and gives each node's object and model where the host keeps them.
 - **The chunk draw.** An `sl_ninja_draw`, one per thread that records frames, keeps the materials its draws make. The
   port calls `sl_ninja_draw_advance` once a frame, and `sl_ninja_draw_chunk` for each model Ginja draws. It passes
   the nodes' eye-space matrices, the core view's view matrix, the texture list the game bound, the lights and ambient

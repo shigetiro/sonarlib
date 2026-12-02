@@ -579,6 +579,12 @@ change is listed with what callers have to do.
   a desc of the size before them gives none, as before. Where several bound trees hold a node, the first bound of them
   still bound is found.
 
+- `sl_ninja_compile_chunk_host`, with `sl_ninja_host_object`, `sl_ninja_host_chunk_model` and `sl_ninja_host_node`,
+  in `sonar/kit/ninja/ninja.h`: compiles a chunk tree a port's host build keeps in its own memory as host structures,
+  with pointers of the host's size, such as a model in a game's own data that no load brought from the console's
+  bytes, as `sl_ninja_compile_chunk` compiles the same tree from the console's memory, the same key included, and
+  gives each node's object and model where the host keeps them, for a binding by host addresses.
+
 - `sl_ninja_screen_state` gains `tev_mode`, appended: GXSetTevOp's mode of the screen's one stage, `SL_NINJA_TEV_DECAL`
   for the texture over the vertex color by the texture's alpha with the vertex alpha kept (a copy of the frame drawn
   back over it), or `SL_NINJA_TEV_PASSCLR`, which reads no texture. 0 is `GX_MODULATE`, as before.

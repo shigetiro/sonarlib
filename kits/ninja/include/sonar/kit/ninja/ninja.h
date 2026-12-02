@@ -26,7 +26,8 @@
    that a pose is the nodes' matrices and nothing more; what the console's arithmetic sums in ways core's skinning does
    not is left to the CPU, and counted. It has been tested on lists built to the console's layout, and has compiled
    one game's: the chunk trees of 34 of Phantasy Star Online's files, in its port's test, none failing. No compile has
-   been compared with the console's frames.
+   been compared with the console's frames. sl_ninja_compile_chunk_host compiles a tree a port's host build keeps in
+   its own memory, as host structures with pointers of the host's size, as the same tree from the console's bytes.
 
    The chunk draw. sl_ninja_draw_chunk records a compiled model in a core frame as Ginja's chunk draw draws it: the
    nodes' matrices as joints, and each section's lighting, combiner, blend, depth and alpha test as the strips' flags,
@@ -1256,9 +1257,10 @@ SL_API void sl_ninja_bindings_destroy(sl_ninja_bindings* bindings);
 
     SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL table or desc, a desc of a size the kit does not know, a walk other than
     0, SL_NINJA_COMPILE_MOTION or SL_NINJA_COMPILE_MODEL, a root of 0, a NULL model, NULL nodes with a count, a node at
-    address 0 or with an index past the model's nodes, or a reserved field other than 0; SL_ERROR_BUSY when the root is
-    bound under the walk already: unbind it first; SL_ERROR_OUT_OF_MEMORY. On failure nothing is bound and *out is
-    NULL. Allocates. */
+    address 0 or with an index past the model's nodes, NULL inner nodes with a count, an inner node at address 0, inner
+    nodes under SL_NINJA_COMPILE_MODEL, or a reserved field other than 0; SL_ERROR_BUSY when the root is bound under
+    the walk already: unbind it first; SL_ERROR_OUT_OF_MEMORY. On failure nothing is bound and *out is NULL. An inner
+    node given twice counts once. Allocates. */
 SL_API sl_result sl_ninja_bindings_bind(sl_ninja_bindings* bindings, const sl_ninja_binding_desc* desc,
                                         const sl_ninja_binding** out);
 
@@ -1323,6 +1325,54 @@ typedef struct sl_ninja_skin_check {
     SL_ERROR_OUT_OF_MEMORY. Allocates. Pure. */
 SL_API sl_result sl_ninja_model_check_skin(const sl_ninja_model* model, const sl_mat34* matrices, uint32_t matrix_count,
                                            const sl_mat34* view, float tolerance, sl_ninja_skin_check* out);
+
+/* ---- Trees in the host's memory ------------------------------------------------------------------------------- */
+
+/** An NJS_OBJECT as a port's host build lays one out in its own memory: the console's fields in their order, words in
+    the host's order, and pointers of the host's size, as a decomp's struct compiled for a 64-bit host makes it. A
+    port that keeps such trees checks its struct against this one with static asserts. */
+typedef struct sl_ninja_host_object {
+    uint32_t flags;    /**< SL_NINJA_EVAL_* */
+    const void* model; /**< its sl_ninja_host_chunk_model; NULL for none */
+    float position[3]; /**< as sl_ninja_node's */
+    int32_t angles[3]; /**< or the quaternion's x, y and z as floats, with SL_NINJA_EVAL_QUATERNION */
+    float scale[3];    /**< as sl_ninja_node's */
+    const struct sl_ninja_host_object* child;   /**< the first child; NULL for none */
+    const struct sl_ninja_host_object* sibling; /**< the next sibling; NULL for none */
+    float quaternion_w;                         /**< the quaternion's w, with SL_NINJA_EVAL_QUATERNION */
+} sl_ninja_host_object;
+
+/** An NJS_CNK_MODEL as a port's host build lays one out, as sl_ninja_host_object: its lists' words in the host's
+    order, as sl_ninja_chunk_list_to_host leaves them. */
+typedef struct sl_ninja_host_chunk_model {
+    const void* vertices; /**< its vertex list; NULL for none */
+    const void* polygons; /**< its polygon list; NULL for none */
+    float center[3];      /**< its bounding sphere's center */
+    float radius;         /**< and radius */
+} sl_ninja_host_chunk_model;
+
+/** A node of a model compiled from a tree in the host's memory, where the host keeps it. */
+typedef struct sl_ninja_host_node {
+    const sl_ninja_host_object* object; /**< its NJS_OBJECT; NULL for SL_NINJA_COMPILE_MODEL's node */
+    const void* model;                  /**< its chunk model; NULL for none */
+} sl_ninja_host_node;
+
+/** Compiles a tree a port's host build keeps in its own memory as host structures, such as a model in a game's own
+    data that no load brought from the console's bytes, as sl_ninja_compile_chunk compiles the same tree from the
+    console's memory: root is the tree's root sl_ninja_host_object, or with SL_NINJA_COMPILE_MODEL one
+    sl_ninja_host_chunk_model. The kit reads every object the root reaches by its children and siblings, each once,
+    their models and their lists, up to each list's end, into the console's layout, and compiles that; the model's
+    key is the same tree's from the console's bytes. nodes, when not NULL, gets for each of the model's nodes
+    (sl_ninja_model_nodes), up to node_capacity of them, where the host keeps its object and its model, for a port that
+    binds the model (sl_ninja_bindings_bind) by its host addresses; a tree with more nodes than node_capacity gives
+    the first only.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for NULL out or root, NULL nodes with a capacity, flags other than
+    SL_NINJA_COMPILE_*, or a list that ends in a chunk cut short; SL_ERROR_UNSUPPORTED for a list with a chunk Ninja
+    does not define, a list of more than 16 MB, more than 65536 objects, or more than 4 GB in all;
+    SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
+SL_API sl_result sl_ninja_compile_chunk_host(const void* root, uint32_t flags, sl_ninja_model** out,
+                                             sl_ninja_host_node* nodes, uint32_t node_capacity);
 
 SL_EXTERN_C_END
 

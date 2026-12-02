@@ -6,40 +6,63 @@
 
 #include <sonar/render.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 namespace sonar::render {
 
 // Where a present's effects are drawn among its views: before view `before`, or after the last when it is the
-// views' count; from the scene view, or not at all with none (sl_render_stats::effects_unplaced).
+// views' count; from the scene view, or not at all with none (sl_render_stats::effects_unplaced). The views marked
+// SL_VIEW_OVER_SCENE from view `over_from` up to the point are drawn at it, after the effects, in their order.
 struct EffectPoint {
     static constexpr uint32_t no_scene = UINT32_MAX;
     uint32_t before = 0;
     uint32_t scene = no_scene;
+    uint32_t over_from = 0;
 };
 
-// The effect point of a present's count views, drawn(v) true for each view the sink draws into the main target:
-// before the first of them marked SL_VIEW_2D that comes after one not marked, else after the last. The scene view
-// is the last of them before the point that is not marked SL_VIEW_2D and is in perspective, its projection's w
-// depending on the depth. A view of the game's own shadow map (SL_VIEW_SHADOW_MAP) is neither.
-template <class Drawn>
-EffectPoint effect_point(const sl_view_desc* views, uint32_t count, Drawn&& drawn) {
-    EffectPoint at{count, EffectPoint::no_scene};
-    bool scene = false; // a drawn view not marked SL_VIEW_2D came before
+// The effect point of a present's count views, drawn(v) true for each view the sink draws into the main target and
+// held(v) for each that one of its copies follows: before the first of them marked SL_VIEW_2D that comes after one
+// marked neither SL_VIEW_2D nor SL_VIEW_OVER_SCENE, else after the last. The scene view is the last of them before the
+// point that is marked neither and is in perspective, its projection's w depending on the depth. The views over the
+// scene drawn at the point are those after the first marked neither, after the last that clears or is held and after
+// the last marked neither that is not in perspective, so that nothing a copy holds, a clear covers or a fade across the
+// scene covers moves. A view of the game's own shadow map (SL_VIEW_SHADOW_MAP) is none of these.
+template <class Drawn, class Held>
+EffectPoint effect_point(const sl_view_desc* views, uint32_t count, Drawn&& drawn, Held&& held) {
+    EffectPoint at{count, EffectPoint::no_scene, count};
+    bool scene = false;     // a drawn view marked neither came before
+    uint32_t first = count; // past the first of them
+    uint32_t bar = 0;       // past the last view that clears or is held
     for (uint32_t v = 0; v < count; ++v) {
-        if (!drawn(v) || (views[v].flags & SL_VIEW_SHADOW_MAP))
+        if (!drawn(v))
             continue;
-        if ((views[v].flags & SL_VIEW_2D) == 0) {
+        const uint32_t flags = views[v].flags;
+        if (flags & SL_VIEW_2D) {
+            if (scene) {
+                at.before = v;
+                break;
+            }
+        } else if (!(flags & (SL_VIEW_OVER_SCENE | SL_VIEW_SHADOW_MAP))) {
+            if (!scene)
+                first = v + 1;
             scene = true;
             if (views[v].camera.projection.m[3][2] != 0.0f)
                 at.scene = v;
-        } else if (scene) {
-            at.before = v;
-            break;
+            else
+                bar = v + 1; // a fade or a bar across the scene, which what is over the scene before it stays under
         }
+        if ((flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)) || held(v))
+            bar = v + 1;
     }
+    at.over_from = std::min(std::max(first, bar), at.before);
     return at;
+}
+
+// Whether view v, among those before the effect point, is drawn at it.
+inline bool drawn_at_point(const EffectPoint& at, const sl_view_desc& view, uint32_t v) {
+    return v >= at.over_from && v < at.before && (view.flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D)) == SL_VIEW_OVER_SCENE;
 }
 
 // How a depth a projection drew into a viewport's depth range turns into its w, the distance along the view:

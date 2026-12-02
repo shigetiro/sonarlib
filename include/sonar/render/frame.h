@@ -154,6 +154,17 @@ typedef enum sl_anchor {
     the copy holds the clear, which the game's receivers, blending by its alpha, then leave unseen: the scene has one
     set of shadows, not both. With the shadows off it draws as the game drew it. For a view of the main target. */
 #define SL_VIEW_SHADOW_MAP 0x10u
+/** The view draws over the finished scene, not into it: what the game puts on the screen at the places its projection
+    gives, a lens flare, a glare or a particle's sprite. A kit sets it on such views of its middleware's 2D. Such a
+    view is never the scene view the present's effects read (bloom and ambient occlusion, render.h), and one after the
+    first view of the scene and before the effect point is drawn at the point, after the effects, in its order among
+    the others marked so: the occlusion does not darken it nor the bloom spread it, while the scene's views after it
+    keep their places before the effects. One that a copy, a clear or a view marked neither this nor SL_VIEW_2D and not
+    in perspective (a fade or a bar across the scene) follows before the point stays in its place, so what the copy
+    holds and what the others cover do not change. Otherwise the view is the scene's: placed by its anchor, its draws
+    classed, lit and paired as without the flag. With SL_VIEW_2D the flag does nothing; the null sink reports both. For
+    a view of the main target. */
+#define SL_VIEW_OVER_SCENE 0x20u
 /** @} */
 
 /** A view, for sl_frame_view: its target, camera, area and clears. */

@@ -801,10 +801,17 @@ without it. None changes the frames or their hashes.
 ### Bloom and ambient occlusion
 
 Bloom and ambient occlusion are drawn into the main target once a present, at the effect point: before the first view
-marked `SL_VIEW_2D` that follows a view not marked, or after the last view where there is none. They read the scene
-view, the last view before that point that is not 2D and has a perspective projection, and apply within its pixels; a
-present with no scene view draws neither (`effects_unplaced` in `sl_render_get_stats`). A port whose kit marks its 2D
-views therefore keeps the HUD out of the bloom and the occlusion.
+marked `SL_VIEW_2D` that follows a view marked neither that nor `SL_VIEW_OVER_SCENE`, or after the last view where
+there is none. They read the scene view, the last view before that point that is marked neither and has a perspective
+projection, and apply within its pixels; a present with no scene view draws neither (`effects_unplaced` in
+`sl_render_get_stats`). A port whose kit marks its 2D views therefore keeps the HUD out of the bloom and the occlusion.
+The views marked `SL_VIEW_OVER_SCENE` that come after the first view of the scene and before the point, what a kit
+draws over the finished scene (a flare, a glare, a particle's sprite the game projects itself, a fade), are drawn at
+the point after the effects, in their order, while the scene's views between them keep their places before it: the
+occlusion would otherwise darken a fireball's sprites in the middle where the floor under them is occluded, and the
+characters drawn after a sprite would lose theirs if the point moved before it. One that a copy, a clear or a view
+that is neither marked nor in perspective (a fade or a bar across the scene) follows before the point stays where it
+is.
 
 Bloom takes only what a pixel has over a threshold, 0.8 of white by default. A pixel whose largest channel is `e`
 over the threshold gives `e * e / (e + knee)` of its color's light, and a pixel at the threshold or under it gives

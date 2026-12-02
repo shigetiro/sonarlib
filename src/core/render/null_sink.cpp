@@ -376,6 +376,8 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             SL_WARN("render", "frame %llu: view %u has unknown anchor %u", serial, i + 1, raw(v.anchor));
         if ((v.flags & SL_VIEW_EDGES) && !(v.flags & SL_VIEW_2D) && p.add())
             SL_WARN("render", "frame %llu: view %u is SL_VIEW_EDGES without SL_VIEW_2D", serial, i + 1);
+        if ((v.flags & (SL_VIEW_2D | SL_VIEW_OVER_SCENE)) == (SL_VIEW_2D | SL_VIEW_OVER_SCENE) && p.add())
+            SL_WARN("render", "frame %llu: view %u is both SL_VIEW_2D and SL_VIEW_OVER_SCENE", serial, i + 1);
         if (!view_ui_scale_valid(v.ui_scale) && p.add())
             SL_WARN("render", "frame %llu: view %u has an unknown UI scale %u", serial, i + 1, v.ui_scale);
         const bool scaled = (v.flags & SL_VIEW_2D) && anchor_column(raw(v.anchor)) != SL_ANCHOR_STRETCH;

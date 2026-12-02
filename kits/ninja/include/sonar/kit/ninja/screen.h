@@ -53,8 +53,9 @@
      view is stretched and not SL_VIEW_2D, its draws anchored SL_ANCHOR_STRETCH: a bar the console's width wide spans
      a wider display, as a fill does.
    - SL_NINJA_SCREEN_OVER_SCENE, drawn over the 3D at the places the scene's projection gives, such as a lens flare:
-     a view stretched and not SL_VIEW_2D, so its projection widens as the scene's does, its draws anchored by anchor:
-     at 0 where the widened projection puts them, left or right against that edge.
+     a view stretched and SL_VIEW_OVER_SCENE, not SL_VIEW_2D, so its projection widens as the scene's does and the
+     scene's effects (frame.h) are drawn before it, its draws anchored by anchor: at 0 where the widened projection
+     puts them, left or right against that edge.
    - SL_NINJA_SCREEN_EDGES, the game's 2D whose content reaches the frame's left or right edge, a rule or a bar with
      no artwork: as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well (frame.h), so on a wider display what
      reaches the frame's edge reaches the display's, and the rest is placed as the automatic kind's. With

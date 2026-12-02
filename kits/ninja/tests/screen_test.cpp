@@ -723,7 +723,7 @@ TEST_CASE("kit ninja screen: over the scene is a stretched view, its draws ancho
     sl_resolved_frame r;
     f.present(r);
     REQUIRE_EQ(r.view_count, 1u);
-    CHECK_EQ(r.views[0].flags, 0u);
+    CHECK_EQ(r.views[0].flags, SL_VIEW_OVER_SCENE);
     CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
     REQUIRE_EQ(r.draw_count, 2u);
     CHECK_EQ(r.draws[0].view.id, r.draws[1].view.id);

@@ -9291,11 +9291,17 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     // across the split, as it does at a copy.
     Effects effects = presented && effects_chain_ ? effects_ : Effects{};
     effects.history = presented && effects_chain_ && reflections_ != 0;
-    EffectPoint effects_at{views, EffectPoint::no_scene};
+    EffectPoint effects_at{views, EffectPoint::no_scene, views};
     if (effects.on())
-        effects_at = effect_point(frame.views, views, [&](uint32_t v) {
-            return frame.views[v].target == SL_TARGET_MAIN && drawable(frame.views[v]);
-        });
+        effects_at = effect_point(
+            frame.views, views,
+            [&](uint32_t v) { return frame.views[v].target == SL_TARGET_MAIN && drawable(frame.views[v]); },
+            [&](uint32_t v) {
+                for (uint32_t c = 0; c < frame.copy_count; ++c)
+                    if (frame.copies[c].view.id == v + 1 && current.copy_ok[c])
+                        return true;
+                return false;
+            });
     const bool keep = frame.copy_count != 0 || effects_at.scene != EffectPoint::no_scene;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
@@ -9548,12 +9554,25 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     const bool placed = m.effects.on() && m.effects_at.scene != EffectPoint::no_scene;
     if (m.effects.on() && !placed)
         effects_unplaced_.fetch_add(1, std::memory_order_relaxed);
+    // The effects, then the views over the scene drawn at their point, over the finished scene.
+    const auto effects_and_over = [&] {
+        pass = draw_effects(cmd, pass);
+        for (uint32_t v = m.effects_at.over_from; pass && m.recorded && v < m.effects_at.before; ++v) {
+            const sl_view_desc& view = frame.views[v];
+            if (view.target == SL_TARGET_MAIN && drawable(view) && drawn_at_point(m.effects_at, view, v) &&
+                r.views[v].written)
+                draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
+        }
+        return pass != nullptr;
+    };
     for (uint32_t v = 0; v < m.views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue;
-        if (placed && v == m.effects_at.before && !(pass = draw_effects(cmd, pass)))
+        if (placed && v == m.effects_at.before && !effects_and_over())
             break;
+        if (placed && drawn_at_point(m.effects_at, view, v))
+            continue; // no copy follows it (effect_point)
         if (m.recorded && r.views[v].written)
             draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
 
@@ -9587,7 +9606,7 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
             break;
     }
     if (pass && placed && m.effects_at.before == m.views)
-        pass = draw_effects(cmd, pass);
+        effects_and_over();
     load_view_ = 0;
     if (pass)
         device_->end_render_pass(pass);

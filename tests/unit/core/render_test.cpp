@@ -542,6 +542,11 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     own.ui_scale = 0;
     own.flags &= ~SL_VIEW_2D;
     (void)sl_frame_view(f, &own); // 11: an offset on a view that is not of the game's 2D
+    sl_view_desc over = view_desc();
+    over.flags = SL_VIEW_OVER_SCENE;
+    (void)sl_frame_view(f, &over); // fine: a view over the scene
+    over.flags |= SL_VIEW_2D;
+    (void)sl_frame_view(f, &over); // 12: over the scene and the game's 2D both
     CHECK_EQ(sl_frame_submit(f), SL_OK);
     // The repeated id counts once the frame is prepared, which the present waits for.
     CHECK_EQ(sl_render_present(1.0f), SL_OK);
@@ -549,7 +554,7 @@ TEST_CASE("the null sink reports stale handles, bad ranges, repeated ids and unb
     const sl_render_stats s = stats();
     CHECK_EQ(s.frames_submitted, 2u);
     CHECK_EQ(s.frames_invalid, 1u);
-    CHECK_EQ(s.problems, 11u);
+    CHECK_EQ(s.problems, 12u);
 }
 
 TEST_CASE("textures are checked when they are created and released as meshes are") {
@@ -2523,13 +2528,14 @@ TEST_CASE("the effect calls") {
 
 namespace effect {
 
-constexpr uint32_t scene = 0, flat = 1, ortho = 2; // a perspective view, a 2D one, an orthographic one not 2D
+// A perspective view, a 2D one, an orthographic one not 2D, and an orthographic one over the scene.
+constexpr uint32_t scene = 0, flat = 1, ortho = 2, over = 3;
 
 sl_view_desc view(uint32_t kind, uint32_t target = SL_TARGET_MAIN, sl_anchor anchor = SL_ANCHOR_CENTER) {
     sl_view_desc v{};
     v.target = target;
     v.anchor = anchor;
-    v.flags = kind == flat ? SL_VIEW_2D : 0u;
+    v.flags = kind == flat ? SL_VIEW_2D : kind == over ? SL_VIEW_OVER_SCENE : 0u;
     v.camera.projection.m[0][0] = v.camera.projection.m[1][1] = 1.0f;
     if (kind == scene) {
         v.camera.projection.m[2][2] = -1.0f;
@@ -2542,11 +2548,14 @@ sl_view_desc view(uint32_t kind, uint32_t target = SL_TARGET_MAIN, sl_anchor anc
     return v;
 }
 
-sonar::render::EffectPoint point(std::initializer_list<sl_view_desc> views, const std::vector<bool>& drawn = {}) {
+// The effect point of views, each drawn unless drawn says otherwise and held where held says so.
+sonar::render::EffectPoint point(std::initializer_list<sl_view_desc> views, const std::vector<bool>& drawn = {},
+                                 const std::vector<bool>& held = {}) {
     const std::vector<sl_view_desc> v(views);
-    return sonar::render::effect_point(v.data(), static_cast<uint32_t>(v.size()), [&](uint32_t i) {
-        return v[i].target == SL_TARGET_MAIN && (drawn.empty() || drawn[i]);
-    });
+    return sonar::render::effect_point(
+        v.data(), static_cast<uint32_t>(v.size()),
+        [&](uint32_t i) { return v[i].target == SL_TARGET_MAIN && (drawn.empty() || drawn[i]); },
+        [&](uint32_t i) { return !held.empty() && held[i]; });
 }
 
 } // namespace effect
@@ -2554,6 +2563,7 @@ sonar::render::EffectPoint point(std::initializer_list<sl_view_desc> views, cons
 TEST_CASE("the effect point and the scene view") {
     using effect::flat;
     using effect::ortho;
+    using effect::over;
     using effect::point;
     using effect::scene;
     using effect::view;
@@ -2599,6 +2609,73 @@ TEST_CASE("the effect point and the scene view") {
         CHECK_EQ(layer.before, 2u);
         CHECK_EQ(layer.scene, none);
     }
+    { // no view over the scene: none drawn at the point
+        const EffectPoint at = point({view(scene), view(ortho), view(flat)});
+        CHECK_EQ(at.over_from, 2u);
+        const sl_view_desc both[] = {view(scene), view(scene)};
+        const EffectPoint end = point({both[0], both[1]});
+        CHECK_EQ(end.before, 2u);
+        CHECK(!sonar::render::drawn_at_point(end, both[0], 0));
+        CHECK(!sonar::render::drawn_at_point(end, both[1], 1));
+    }
+    { // views over the scene before its 2D are drawn at the point, after the effects, and are never the scene view
+        const EffectPoint at = point({view(scene), view(over), view(ortho, SL_TARGET_LAYER), view(over), view(flat)});
+        CHECK_EQ(at.before, 4u);
+        CHECK_EQ(at.scene, 0u);
+        CHECK_EQ(at.over_from, 1u);
+        const sl_view_desc v[] = {view(scene), view(over), view(flat)};
+        CHECK(!sonar::render::drawn_at_point(at, v[0], 0));
+        CHECK(sonar::render::drawn_at_point(at, v[1], 1));
+        CHECK(sonar::render::drawn_at_point(at, v[1], 3));
+        CHECK(!sonar::render::drawn_at_point(at, v[1], 4));
+        CHECK(!sonar::render::drawn_at_point(at, v[2], 2));
+        const EffectPoint end = point({view(flat), view(scene), view(over), view(over)});
+        CHECK_EQ(end.before, 4u);
+        CHECK_EQ(end.scene, 1u);
+        CHECK_EQ(end.over_from, 2u);
+        sl_view_desc perspective = view(scene);
+        perspective.flags = SL_VIEW_OVER_SCENE;
+        const EffectPoint flagged = point({view(scene), perspective, view(flat)});
+        CHECK_EQ(flagged.before, 2u);
+        CHECK_EQ(flagged.scene, 0u);
+        CHECK_EQ(flagged.over_from, 1u);
+    }
+    { // a view of the scene after them keeps its place before the effects, and they still come after
+        const EffectPoint at = point({view(scene), view(over), view(scene), view(over), view(flat)});
+        CHECK_EQ(at.before, 4u);
+        CHECK_EQ(at.scene, 2u);
+        CHECK_EQ(at.over_from, 1u);
+    }
+    { // one before a view a copy follows, one that clears or one marked neither and not in perspective, a fade across
+      // the scene, stays where it is
+        const EffectPoint unmarked = point({view(scene), view(over), view(ortho), view(over), view(flat)});
+        CHECK_EQ(unmarked.before, 4u);
+        CHECK_EQ(unmarked.scene, 0u);
+        CHECK_EQ(unmarked.over_from, 3u);
+        const EffectPoint held = point({view(scene), view(over), view(scene), view(over), view(flat)}, {},
+                                       {false, false, true, false, false});
+        CHECK_EQ(held.before, 4u);
+        CHECK_EQ(held.over_from, 3u);
+        const EffectPoint own = point({view(scene), view(over), view(flat)}, {}, {false, true, false});
+        CHECK_EQ(own.over_from, 2u);
+        sl_view_desc clears = view(scene);
+        clears.flags |= SL_VIEW_CLEAR_DEPTH;
+        const EffectPoint cleared = point({view(scene), view(over), clears, view(over), view(flat)});
+        CHECK_EQ(cleared.over_from, 3u);
+        const EffectPoint undrawn = point({view(scene), view(over), view(scene), view(over), view(flat)},
+                                          {true, true, false, true, true}, {false, false, true, false, false});
+        CHECK_EQ(undrawn.over_from, 1u);
+    }
+    { // before any view of the scene they are passed over, as 2D views are, and stay where they are
+        const EffectPoint at = point({view(over), view(flat)});
+        CHECK_EQ(at.before, 2u);
+        CHECK_EQ(at.scene, none);
+        CHECK_EQ(at.over_from, 2u);
+        const EffectPoint backdrop = point({view(over), view(scene), view(flat)});
+        CHECK_EQ(backdrop.before, 2u);
+        CHECK_EQ(backdrop.scene, 1u);
+        CHECK_EQ(backdrop.over_from, 2u);
+    }
     { // a stretched scene with a 2D view anchored left
         const EffectPoint at =
             point({view(scene, SL_TARGET_MAIN, SL_ANCHOR_STRETCH), view(flat, SL_TARGET_MAIN, SL_ANCHOR_LEFT)});
@@ -2606,9 +2683,11 @@ TEST_CASE("the effect point and the scene view") {
         CHECK_EQ(at.scene, 0u);
     }
     { // no views
-        const EffectPoint at = sonar::render::effect_point(nullptr, 0, [](uint32_t) { return true; });
+        const EffectPoint at =
+            sonar::render::effect_point(nullptr, 0, [](uint32_t) { return true; }, [](uint32_t) { return false; });
         CHECK_EQ(at.before, 0u);
         CHECK_EQ(at.scene, none);
+        CHECK_EQ(at.over_from, 0u);
     }
 }
 

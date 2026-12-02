@@ -201,6 +201,14 @@ change is listed with what callers have to do.
   whose material lights no channel, 0 to 1; 0, the default, takes the key light's share of the light of the lit draws
   it lights, its luminance against the mean of their ambient's, or a half where none are. A tuning of the size before
   it is read as before, with the default.
+- `SL_VIEW_OVER_SCENE`, in `sonar/render/frame.h`: a kit marks a view it draws over the finished scene at places the
+  game projects from it, a lens flare, a glare or a particle's sprite the game projects itself. The GPU sink draws
+  such views that come after the first view of the scene and before the effect point at the point, after the bloom and
+  the ambient occlusion, so the occlusion no longer darkens a fireball's sprites where the floor under them is
+  occluded, while the scene's views after them keep their effects; one that a copy, a clear or a fade across the scene
+  follows stays in its place. The view is otherwise the scene's, placed, classed, lit and paired as without the flag.
+  The ninja kit marks its `SL_NINJA_SCREEN_OVER_SCENE` views so, which changes their frames' null sink hashes
+  ([Rendering](docs/rendering.md#bloom-and-ambient-occlusion)).
 - `SL_VIEW_SHADOW_MAP`, in `sonar/render/frame.h`: a kit or port marks the view in which a game renders its own shadow
   map, the casters from its light, for a copy its receivers project onto the scene. Its draws are classed blob shadows,
   cast, receive and give no light, and lend no camera to the lights, the effects or the shadows. While

@@ -230,7 +230,7 @@ Place place_of(const sl_ninja_screen_state& s, bool fills) {
 }
 
 // The view's anchor and flags, and its draws' anchor: the game's 2D SL_VIEW_2D, and SL_VIEW_EDGES as well for the
-// edges' kind, unless stretched.
+// edges' kind, unless stretched; a draw over the scene SL_VIEW_OVER_SCENE, drawn over the finished scene.
 struct Placed {
     sl_anchor view;
     uint32_t flags;
@@ -241,7 +241,7 @@ Placed placed(const sl_ninja_screen_state& s, Place place) {
     const sl_anchor mark = static_cast<sl_anchor>(s.anchor);
     switch (place) {
     case Place::fill: return {SL_ANCHOR_STRETCH, 0u, SL_ANCHOR_STRETCH};
-    case Place::over_scene: return {SL_ANCHOR_STRETCH, 0u, mark};
+    case Place::over_scene: return {SL_ANCHOR_STRETCH, SL_VIEW_OVER_SCENE, mark};
     case Place::game_2d: break;
     }
     if ((s.anchor & 0xFu) == SL_ANCHOR_STRETCH)

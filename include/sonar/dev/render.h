@@ -213,9 +213,10 @@ SL_DEV_API sl_result sl_render_set_anisotropy(uint32_t samples);
 SL_DEV_API sl_result sl_render_set_lod_bias(float levels);
 /* The effects, of the Liberty tier: each off at sl_render_init, and with both off nothing a frame draws changes. They
    are drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
-   comes after one not marked, among the frame's views of the main target the sink draws, or after the last view with no
-   such one. They read the scene view, the last view before the point that is not marked SL_VIEW_2D and whose
-   projection's w depends on the depth, and apply within its pixels; a main pass with none draws neither
+   comes after one marked neither that nor SL_VIEW_OVER_SCENE, among the frame's views of the main target the sink
+   draws, or after the last view with no such one; the views marked SL_VIEW_OVER_SCENE before it are drawn after them
+   (frame.h). They read the scene view, the last view before the point that is marked neither and whose projection's w
+   depends on the depth, and apply within its pixels; a main pass with none draws neither
    (sl_render_stats::effects_unplaced). While one is on, the main target, sl_render_read_pixels and copies after the
    point hold it; frames and their hashes do not change, nor does what is simulated. Goldens hold both off while they
    run but for a display's settings (goldens.h). Each applies from the next sl_render_present; SL_ERROR_BUSY while the

@@ -21,7 +21,8 @@ int sl_test_ninja_screen_c(void) {
     const sl_ninja_screen_desc desc = {SL_SIZE(sl_ninja_screen_desc), .frame_width = 640, .frame_height = 480};
     if (sl_ninja_screen_create(&desc) != NULL) /* the render module is not running */
         return 1;
-    sl_ninja_screen_state state = {SL_SIZE(sl_ninja_screen_state), .depth_test = 1, .depth_compare = 3};
+    sl_ninja_screen_state state = {SL_SIZE(sl_ninja_screen_state), .depth_test = 1, .depth_compare = 3,
+                                   .tev_mode = SL_NINJA_TEV_DECAL};
     sl_ninja_screen_vertex corners[4] = {{{0.0f, 0.0f, -1.0f}, {255, 255, 255, 255}, {0.0f, 0.0f}}};
     if (sl_ninja_screen_draw(NULL, NULL, &state, SL_NINJA_SCREEN_QUADS, corners, 4) != SL_ERROR_INVALID_ARGUMENT)
         return 2;

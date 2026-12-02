@@ -573,6 +573,10 @@ change is listed with what callers have to do.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
 
+- `sl_ninja_screen_state` gains `tev_mode`, appended: GXSetTevOp's mode of the screen's one stage, `SL_NINJA_TEV_DECAL`
+  for the texture over the vertex color by the texture's alpha with the vertex alpha kept (a copy of the frame drawn
+  back over it), or `SL_NINJA_TEV_PASSCLR`, which reads no texture. 0 is `GX_MODULATE`, as before.
+
 ### Changed
 
 - A frame's transform, texture and light references and its morph weights grow as a frame needs them: `sl_render_desc`'s
@@ -851,6 +855,8 @@ change is listed with what callers have to do.
 - `shader_cross` writes ESSL 310 for a shader that gathers texels, which ESSL 300 cannot, and SPIRV-Cross's GLSL 330
   asks for `GL_ARB_texture_gather` for it. The ambient occlusion's depth pass is the first built-in shader that does;
   a backend that cannot make it has the occlusion read one pixel a texel, as before, and logs a warning.
+- `sl_ninja_screen_draw` and its world draw take a strip or fan of fewer than three vertices, or a line strip of fewer
+  than two, and draw nothing for it, as GX does, where they refused it as an invalid argument.
 
 ## [0.3.1] - 2026-11-25
 

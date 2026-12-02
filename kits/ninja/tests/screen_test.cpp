@@ -310,6 +310,65 @@ TEST_CASE("kit ninja screen: no texture is GX_PASSCLR of the vertex color, unlit
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: the state's TEV mode: GX_DECAL keeps the vertex alpha, GX_PASSCLR reads no texture") {
+    // As draw_screen_quad draws the frame's copy back over it: GX_DECAL of an RGB565 copy, whose alpha is 1, is the
+    // copy's color at the vertex alpha. Another mode is another material, which closes the run.
+    Fixture f;
+    Texture t;
+    sl_ninja_screen_state s = base_state();
+    s.texture = t.texture;
+    s.tev_mode = SL_NINJA_TEV_DECAL;
+    draw_quad(f, s, quad(0, 0, 10, 10));
+    s.tev_mode = SL_NINJA_TEV_PASSCLR;
+    draw_quad(f, s, quad(0, 0, 10, 10));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 2u);
+    CHECK_EQ(r.draws[0].desc.texture_count, 1u);
+    CHECK_EQ(r.draws[1].desc.texture_count, 0u);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 2u);
+    const sl_combiner_desc& decal = capture->draws[0].combiner;
+    REQUIRE_EQ(decal.stage_count, 1u);
+    CHECK_EQ(decal.stages[0].texture, 0u);
+    CHECK_EQ(decal.stages[0].color.a, SL_CC_RASC);
+    CHECK_EQ(decal.stages[0].color.b, SL_CC_TEXC);
+    CHECK_EQ(decal.stages[0].color.c, SL_CC_TEXA);
+    CHECK_EQ(decal.stages[0].color.d, SL_CC_ZERO);
+    CHECK_EQ(decal.stages[0].alpha.b, SL_CA_ZERO);
+    CHECK_EQ(decal.stages[0].alpha.d, SL_CA_RASA);
+    const sl_combiner_desc& passclr = capture->draws[1].combiner;
+    REQUIRE_EQ(passclr.stage_count, 1u);
+    CHECK_EQ(passclr.stages[0].texture, SL_COMBINER_NO_TEXTURE);
+    CHECK_EQ(passclr.stages[0].color.d, SL_CC_RASC);
+    CHECK_EQ(passclr.stages[0].alpha.d, SL_CA_RASA);
+    sl_capture_destroy(capture);
+    CHECK_EQ(f.stats().runs, 2u);
+    CHECK_EQ(problems(), 0u);
+}
+
+TEST_CASE("kit ninja screen: a state sized before the TEV mode is GX_MODULATE, whatever follows it") {
+    Fixture f;
+    Texture t;
+    sl_ninja_screen_state s = base_state();
+    s.texture = t.texture;
+    s.struct_size = offsetof(sl_ninja_screen_state, tev_mode);
+    s.tev_mode = SL_NINJA_TEV_PASSCLR + 1; // past the struct the caller knows: not read
+    draw_quad(f, s, quad(0, 0, 10, 10));
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.draw_count, 1u);
+    CHECK_EQ(r.draws[0].desc.texture_count, 1u);
+    sl_capture* capture = sl_capture_take();
+    REQUIRE(capture != nullptr);
+    REQUIRE_EQ(capture->draw_count, 1u);
+    CHECK_EQ(capture->draws[0].combiner.stages[0].color.b, SL_CC_TEXC);
+    CHECK_EQ(capture->draws[0].combiner.stages[0].color.c, SL_CC_RASC);
+    sl_capture_destroy(capture);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: GX's swap reads stage 0's colors through their tables, in a material of its own") {
     // As set_tev_swap_channels(3, 3, 3, 3) sets it: both the rasterized color and the sample read alpha in every
     // channel. Unswapped, the same state draws as before; the swap is a material of its own, which closes the run.
@@ -928,13 +987,17 @@ TEST_CASE("kit ninja screen: what draws nothing records nothing and closes no ru
     s.blend_mode = SL_GX_BM_LOGIC;
     s.logic_op = SL_GX_LO_NOOP;
     draw_quad(f, s, q);
+    // A strip or fan of fewer than three vertices and a line strip of one make no primitive on GX.
+    CHECK_EQ(sl_ninja_screen_draw(f.screen, f.frame, &base, SL_NINJA_SCREEN_TRIANGLE_STRIP, q.v, 2), SL_OK);
+    CHECK_EQ(sl_ninja_screen_draw(f.screen, f.frame, &base, SL_NINJA_SCREEN_TRIANGLE_FAN, q.v, 1), SL_OK);
+    CHECK_EQ(sl_ninja_screen_draw(f.screen, f.frame, &base, SL_NINJA_SCREEN_LINE_STRIP, q.v, 1), SL_OK);
     draw_quad(f, base, q); // joins the open run
     sl_resolved_frame r;
     f.present(r);
     CHECK_EQ(r.view_count, 1u);
     CHECK_EQ(r.draw_count, 1u);
     const sl_ninja_screen_stats st = f.stats();
-    CHECK_EQ(st.empty, 6u);
+    CHECK_EQ(st.empty, 9u);
     CHECK_EQ(st.draws, 2u);
     CHECK_EQ(st.runs, 1u);
     CHECK_EQ(st.vertices, 12u);
@@ -1002,6 +1065,8 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.texture_swap[3] = 4; }),
              SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.tev_mode = SL_NINJA_TEV_PASSCLR + 1; }),
+             SL_ERROR_INVALID_ARGUMENT);
     sl_result unknown[2] = {SL_OK, SL_OK};
     sl_test_ninja_screen_unknown_primitive(f.screen, f.frame, &base, many, unknown);
     CHECK_EQ(unknown[0], SL_ERROR_INVALID_ARGUMENT);
@@ -1009,10 +1074,7 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
     CHECK_EQ(draw(&base, SL_NINJA_SCREEN_QUADS, many, 0), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(draw(&base, SL_NINJA_SCREEN_QUADS, many, 6), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(draw(&base, SL_NINJA_SCREEN_TRIANGLES, many, 4), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(draw(&base, SL_NINJA_SCREEN_TRIANGLE_STRIP, many, 2), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(draw(&base, SL_NINJA_SCREEN_TRIANGLE_FAN, many, 2), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(draw(&base, SL_NINJA_SCREEN_LINES, many, 3), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(draw(&base, SL_NINJA_SCREEN_LINE_STRIP, many, 1), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(draw(&base, SL_NINJA_SCREEN_LINES, many, 65536), SL_ERROR_INVALID_ARGUMENT);
     sl_resolved_frame r;
     f.present(r);
@@ -1336,8 +1398,10 @@ TEST_CASE("kit ninja screen: the game's 3D's arguments, what draws nothing and w
     s = base;
     s.depth_compare = SL_GX_NEVER;
     CHECK_EQ(world(&w, scene, &s), SL_OK);
+    CHECK_EQ(sl_ninja_screen_draw_world(f.screen, f.frame, scene, &w, &base, SL_NINJA_SCREEN_TRIANGLE_STRIP, q.v, 2),
+             SL_OK);
     sl_ninja_screen_stats st = f.stats();
-    CHECK_EQ(st.empty, 2u);
+    CHECK_EQ(st.empty, 3u);
     CHECK_EQ(st.runs, 0u);
     // A view not of this frame: core refuses the draw, counted; the open run is recorded first.
     CHECK_EQ(world(&w, sl_view{scene.id + 100}, &base), SL_ERROR_BUSY);

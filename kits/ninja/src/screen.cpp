@@ -57,8 +57,11 @@ bool valid(const sl_ninja_screen_state& s) {
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
            s.kind <= SL_NINJA_SCREEN_EDGES && s.text <= 1 &&
-           sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap);
+           sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR;
 }
+
+// Whether the state's stage reads its texture: it has one and its mode is not GX_PASSCLR.
+bool reads_texture(const sl_ninja_screen_state& s) { return s.texture.id != 0 && s.tev_mode != SL_NINJA_TEV_PASSCLR; }
 
 // The primitive by its bits: C can pass any value, and a C++ load of one past the enum's six is undefined.
 uint32_t primitive_of(const sl_ninja_screen_primitive& p) {
@@ -68,16 +71,27 @@ uint32_t primitive_of(const sl_ninja_screen_primitive& p) {
     return value;
 }
 
-// Whether count vertices make whole primitives.
+// Whether the primitive takes count vertices: a list whole primitives of them, a strip or fan any count.
 bool takes(uint32_t primitive, uint32_t count) {
     switch (primitive) {
     case SL_NINJA_SCREEN_QUADS: return count != 0 && count % 4 == 0;
     case SL_NINJA_SCREEN_TRIANGLES: return count != 0 && count % 3 == 0;
     case SL_NINJA_SCREEN_TRIANGLE_STRIP:
-    case SL_NINJA_SCREEN_TRIANGLE_FAN: return count >= 3;
+    case SL_NINJA_SCREEN_TRIANGLE_FAN:
+    case SL_NINJA_SCREEN_LINE_STRIP: return true;
     case SL_NINJA_SCREEN_LINES: return count != 0 && count % 2 == 0;
-    case SL_NINJA_SCREEN_LINE_STRIP: return count >= 2;
     default: return false;
+    }
+}
+
+// Whether count vertices the primitive takes make a primitive: a strip or fan of fewer than three, or a line strip of
+// fewer than two, makes none on GX, which draws nothing for it.
+bool makes_one(uint32_t primitive, uint32_t count) {
+    switch (primitive) {
+    case SL_NINJA_SCREEN_TRIANGLE_STRIP:
+    case SL_NINJA_SCREEN_TRIANGLE_FAN: return count >= 3;
+    case SL_NINJA_SCREEN_LINE_STRIP: return count >= 2;
+    default: return true;
     }
 }
 
@@ -316,9 +330,9 @@ void transform(const sl_mat34& m, const float v[3], float out[3]) {
         out[r] = m.m[r][0] * v[0] + m.m[r][1] * v[1] + m.m[r][2] * v[2] + m.m[r][3];
 }
 
-// The state's material as a Ginja key: one stage, MODULATE of texture 0 at coordinates 0 or PASSCLR, the colour
-// channel unlit from the vertex, through the state's swaps; GX's blend, depth, alpha test and cull. Outcome::draws
-// unless it draws nothing.
+// The state's material as a Ginja key: one stage, the state's mode of texture 0 at coordinates 0 or PASSCLR, the
+// colour channel unlit from the vertex, through the state's swaps; GX's blend, depth, alpha test and cull.
+// Outcome::draws unless it draws nothing.
 sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool lines, GinjaKey& k) {
     k = GinjaKey{};
     k.stage_count = 1;
@@ -326,7 +340,7 @@ sonar::ninja::Outcome key_of(const sl_ninja_screen_state& s, bool textured, bool
     stage[0] = textured ? 0 : SL_COMBINER_NO_TEXTURE;
     stage[1] = 0;
     stage[2] = SL_COLOR0A0;
-    stage[3] = textured ? 1 : 0;
+    stage[3] = textured ? sonar::ninja::mode_key[s.tev_mode] : sonar::ninja::key_passclr;
     if (textured) { // GX_TG_MTX2x4 of GX_TG_TEX0, GX_IDENTITY
         k.texgen_count = 1;
         k.texgens[0][0] = SL_TEXGEN_MATRIX;
@@ -675,7 +689,7 @@ struct sl_ninja_screen {
             }
             d.texture_xforms = xform_count ? xforms : nullptr;
             d.texture_xform_count = xform_count;
-        } else if (s.texture.id != 0) {
+        } else if (reads_texture(s)) {
             binding.texture = s.texture;
             binding.sampler = s.sampler;
             d.textures = &binding;
@@ -832,9 +846,10 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
 
     // What draws nothing records nothing.
     GinjaKey key;
-    const bool textured = s.texture.id != 0;
-    if (!(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 || s.scissor.height == 0 ||
-        (!lines && s.cull == SL_GX_CULL_ALL) || key_of(s, textured, lines, key) != sonar::ninja::Outcome::draws) {
+    const bool textured = reads_texture(s);
+    if (!makes_one(p, count) || !(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 ||
+        s.scissor.height == 0 || (!lines && s.cull == SL_GX_CULL_ALL) ||
+        key_of(s, textured, lines, key) != sonar::ninja::Outcome::draws) {
         ++screen->stats.empty;
         return SL_OK;
     }
@@ -926,9 +941,9 @@ sl_result sl_ninja_screen_draw_world(sl_ninja_screen* screen, sl_frame* frame, s
     // texture.
     GinjaKey key;
     WorldTev* drawn = nullptr;
-    if (!(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 || s.scissor.height == 0 ||
-        (!lines && s.cull == SL_GX_CULL_ALL) ||
-        key_of(s, s.texture.id != 0, lines, key) != sonar::ninja::Outcome::draws ||
+    if (!makes_one(p, count) || !(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 ||
+        s.scissor.height == 0 || (!lines && s.cull == SL_GX_CULL_ALL) ||
+        key_of(s, reads_texture(s), lines, key) != sonar::ninja::Outcome::draws ||
         (tev && !tev_of(*tev, given, s, key, *(drawn = &screen->tev)))) {
         ++screen->stats.empty;
         return SL_OK;

@@ -12,11 +12,12 @@
    adds it to row 2, for core's depth from 0 near to w far (rendering.md, Views and targets). The viewport and the
    scissor move by the scissor box offset, which GX keeps even.
 
-   The materials are GX's state as core's: one stage, the texture times the vertex color (GX_MODULATE) when the state
-   has a texture and the vertex color alone (GX_PASSCLR) when not, the color channel unlit from the vertex; GX's blend
-   mode, logic ops as the Ginja draw draws them; GX's depth test, compare and write, and its early depth; GX's alpha
-   test, off where it keeps every fragment; and GX's cull, front faces clockwise. The kit owns a material cache for
-   them. The draws are unfogged. A blend reads the target's alpha as core keeps it.
+   The materials are GX's state as core's: one stage, GXSetTevOp's mode of the texture and the vertex color when the
+   state has a texture, the texture times it (GX_MODULATE) unless the state says another, and the vertex color alone
+   (GX_PASSCLR) when not, the color channel unlit from the vertex; GX's blend mode, logic ops as the Ginja draw draws
+   them; GX's depth test, compare and write, and its early depth; GX's alpha test, off where it keeps every fragment;
+   and GX's cull, front faces clockwise. The kit owns a material cache for them. The draws are unfogged. A blend reads
+   the target's alpha as core keeps it.
 
    Draws are batched. Runs are recorded when they close: a draw whose view, material, texture, sampler and kind of
    primitive, triangles or lines, are the open run's joins it, and a draw whose view alone is the last recorded view's
@@ -158,13 +159,19 @@ typedef struct sl_ninja_screen_state {
     /** The rasterized colour's swap: the channel each of red, green, blue and alpha reads, 0 red to 3 alpha. */
     uint8_t ras_swap[4];
     uint8_t texture_swap[4]; /**< the texture sample's swap, as ras_swap */
+    /** GXSetTevOp's mode of the stage, an sl_ninja_tev_mode, read when the state has a texture: 0 GX_MODULATE, as for
+        a caller that does not give it; GX_DECAL the texture over the vertex color by the texture's alpha, the vertex
+        alpha kept, as a copy of the frame drawn back over it at an alpha; GX_PASSCLR the vertex color alone, which
+        reads no texture. */
+    uint32_t tev_mode;
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */
 typedef struct sl_ninja_screen_stats {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_screen_stats); /**< in C: SL_SIZE(sl_ninja_screen_stats) */
     uint64_t draws;                                           /**< draws taken into runs */
-    /** draws that draw nothing, recorded as nothing: a viewport or scissor of no area, triangles under GX_CULL_ALL, a
+    /** draws that draw nothing, recorded as nothing: a strip or fan of fewer than three vertices or a line strip of
+        fewer than two, which make no primitive on GX, a viewport or scissor of no area, triangles under GX_CULL_ALL, a
         depth test that passes nothing, a blend that changes nothing and writes no depth, or a world's tev that samples
         a map without a texture */
     uint64_t empty;
@@ -194,11 +201,11 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
     SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_EDGES, a text mark
-    past 1, an unknown primitive, more than 65535 vertices, or
-    a count the primitive does not take: quads in fours, triangles in threes, lines in twos, a strip or fan of fewer
-    than three or a line strip of fewer than two. SL_ERROR_BUSY, counted in refused, when core refuses the open run
-    this draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY, nothing taken, when the kit cannot hold
-    the run's vertices. Game thread. */
+    past 1, an unknown primitive, more than 65535 vertices, or a count the primitive does not take: quads in fours,
+    triangles in threes and lines in twos, none of them 0. A strip or fan of fewer than three vertices or a line strip
+    of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in refused, when core refuses the open run this
+    draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY, nothing taken, when the kit cannot hold the
+    run's vertices. Game thread. */
 SL_API sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const sl_ninja_screen_state* state,
                                       sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
                                       uint32_t count);

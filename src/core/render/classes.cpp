@@ -1525,6 +1525,11 @@ void Classes::classify(Frame& f, Resources& r) {
         // Water by what its stages read, opaque or blended (water_material): a ripple's warp of a scrolled texture or
         // of the frame, standing still, not adding.
         const bool warped = material && !moved && !additive && water_material(*material, scrolled_coords, copied);
+        // A material whose kit states the game's indirect lookups (SL_MATERIAL_INDIRECT_STATED) is water by them
+        // alone: a texture the game scrolls under it is a layer of the map, not water by itself. Without the
+        // statement, a scroll is all a draw shows of its water.
+        const bool scroll_water =
+            !(material && material->has_combiner && (material->flags & SL_MATERIAL_INDIRECT_STATED));
 
         // 4. The hardware model and analysis across ticks.
         if (cls == SL_DRAW_CLASS_UNKNOWN) {
@@ -1537,7 +1542,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 (color_src == SL_BLEND_FACTOR_DST_ALPHA || color_src == SL_BLEND_FACTOR_INV_DST_ALPHA ||
                  color_dst == SL_BLEND_FACTOR_DST_ALPHA || color_dst == SL_BLEND_FACTOR_INV_DST_ALPHA);
             const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
-            if (blended && scrolled && !moved)
+            if (scroll_water && blended && scrolled && !moved)
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
             else if (warped && !own)
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;
@@ -1562,11 +1567,12 @@ void Classes::classify(Frame& f, Resources& r) {
             else
                 cls = SL_DRAW_CLASS_WORLD, reason = ClassReason::world;
         }
-        // A kit's world that the game scrolls under a blend that does not add, standing still, is water, and so is one
-        // its stages warp as water (warped): a kit that draws a map from its format knows the draw is the map's, not
-        // that its maker meant water, and what the game does with it each tick says so. A scrolling glow, which adds,
-        // stays world.
-        if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && blended && !additive && scrolled && !moved)
+        // A kit's world that the game scrolls under a blend that does not add, standing still, is water where its kit
+        // states no indirect lookups (scroll_water), and so is one its stages warp as water (warped): a kit that draws
+        // a map from its format knows the draw is the map's, not that its maker meant water, and what the game does
+        // with it each tick says so. A scrolling glow, which adds, stays world.
+        if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && scroll_water && blended && !additive &&
+            scrolled && !moved)
             cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
         else if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && warped)
             cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;

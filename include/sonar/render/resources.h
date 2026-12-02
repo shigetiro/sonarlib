@@ -232,6 +232,11 @@ typedef enum sl_depth_compare {
 #define SL_MATERIAL_UNLIT 0x4u           /**< accepted and ignored: no sink reads it */
 #define SL_MATERIAL_NO_COLOR_WRITE 0x8u  /**< leaves the target's red, green and blue */
 #define SL_MATERIAL_NO_ALPHA_WRITE 0x10u /**< leaves its alpha; with NO_COLOR_WRITE, a draw writes depth alone */
+/** Its combiner states the game's indirect lookups as its format gives them, none where the game has none: set by a
+    kit whose format has GX's indirect stages. The library then tells water from its stages alone (an indirect read
+    that warps scrolled coordinates or a copy of the frame), not from a texture the game scrolls; without it, a
+    blended draw whose texture the game scrolls, standing still, is water too. It changes nothing drawn. */
+#define SL_MATERIAL_INDIRECT_STATED 0x20u
 /** @} */
 
 /** A material: blend, cull and depth state, and where the fragment's color comes from: the fixed function described at

@@ -561,7 +561,10 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   coordinates are scaled as GX scales them, by the size of the map the last stage reading them reads, else the last
   indirect stage's: a texture parameter's by its texture, a given map's by `map_sizes`. An indirect stage's map holds
   what a record's stage reads there, else the given stage's or indirect stage's texture of it; one with no texture
-  leaves the record undrawn (`missing_textures`). A desc with no indirect stage draws as before.
+  leaves the record undrawn (`missing_textures`). A desc with no indirect stage draws as before. Every material the
+  kit makes, a chunk draw's or a Ginja draw's, states its indirect stages, none where none are given
+  (`SL_MATERIAL_INDIRECT_STATED`): core tells the kit's water from those stages alone, not from a texture the game
+  scrolls ([Draw classes](rendering.md#draw-classes-and-rule-files)).
 - **Every node.** Both compiles leave out a hidden node's lists (`SL_NINJA_EVAL_HIDE`), as the console's walks do.
   With `SL_NINJA_COMPILE_ALL_NODES` they compile every node's, in the walk's order as if none were hidden, so that a
   draw can leave out the nodes a game hides frame by frame. A static walk still leaves out a broken-off node's

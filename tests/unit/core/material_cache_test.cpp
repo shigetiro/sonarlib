@@ -164,12 +164,16 @@ TEST_CASE("material cache: the parts a description's draws ignore are left out")
     b.flags = 0;
     const sl_material depth = sl_material_cache_get(cache, &b);
     CHECK(depth.id != first.id);
+    // SL_MATERIAL_INDIRECT_STATED, which the draw classes read.
+    b.flags = SL_MATERIAL_INDIRECT_STATED;
+    CHECK(sl_material_cache_get(cache, &b).id != depth.id);
+    b.flags = 0;
     b.blend = SL_BLEND_CUSTOM;
     const sl_material custom = sl_material_cache_get(cache, &b);
     CHECK(custom.id != depth.id);
     b.blend_equation.color_dst = SL_BLEND_FACTOR_ZERO;
     CHECK(sl_material_cache_get(cache, &b).id != custom.id);
-    CHECK_EQ(kept(), 13u);
+    CHECK_EQ(kept(), 14u);
     sl_material_cache_destroy(cache);
 }
 

@@ -138,7 +138,8 @@ void describe(const Key& k, sl_combiner_desc& c, sl_material_desc& m) {
     m = sl_material_desc{};
     m.struct_size = sizeof m;
     m.cull = static_cast<sl_cull>(k.cull);
-    m.flags = k.write ? 0u : SL_MATERIAL_NO_DEPTH_WRITE;
+    // The indirect stages are GXInit's, none, as Ginja sets none for a chunk draw.
+    m.flags = (k.write ? 0u : SL_MATERIAL_NO_DEPTH_WRITE) | SL_MATERIAL_INDIRECT_STATED;
     m.debug_name = "ninja chunk";
     m.combiner = &c;
     m.depth_compare = SL_DEPTH_LEQUAL;

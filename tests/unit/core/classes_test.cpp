@@ -2580,9 +2580,9 @@ namespace {
 
 // A material whose stage 0 shows texture 0 and whose stage 1 adds texture 1: read at coordinates made from the normals,
 // an environment map (env), or at the mesh's own (overlay); or (ripple) whose one stage reads texture 0 offset by an
-// indirect lookup of texture 1.
+// indirect lookup of texture 1. Opaque, with no flags, unless given.
 enum class Reads { env, overlay, ripple };
-sl_material two_texture_material(Reads reads) {
+sl_material two_texture_material(Reads reads, sl_blend blend = SL_BLEND_OPAQUE, uint32_t flags = 0) {
     const bool ripple = reads == Reads::ripple;
     sl_combiner_desc c{};
     for (uint8_t t = 0; t < 4; ++t)
@@ -2616,8 +2616,9 @@ sl_material two_texture_material(Reads reads) {
         c.stages[0].indirect.matrix = SL_ITM_0;
     }
     sl_material_desc desc{};
-    desc.blend = SL_BLEND_OPAQUE;
+    desc.blend = blend;
     desc.cull = SL_CULL_NONE;
+    desc.flags = flags;
     desc.combiner = &c;
     const sl_material material = sl_material_create(&desc);
     REQUIRE(material.id != 0);
@@ -2702,6 +2703,50 @@ TEST_CASE("a surface's strength from its own data, and none where it reads the f
     REQUIRE_EQ(r.f->reflectors.size(), size_t{2});
     CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_seventh});
     CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shadowed});
+}
+
+TEST_CASE("a kit that states its indirect lookups has water by them, not by a scroll") {
+    // A blended surface the game scrolls, standing still, is water when its material does not state its indirect
+    // lookups, classed by the frame or a kit's world. One whose kit states them (SL_MATERIAL_INDIRECT_STATED) and
+    // gives none is a layer of the map, not water; one whose stated lookup warps its scrolled coordinates is.
+    Scene scene("classes_indirect_stated");
+    classes_want(classes_want_goldens, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_material unstated = two_texture_material(Reads::overlay, SL_BLEND_ALPHA),
+                      stated = two_texture_material(Reads::overlay, SL_BLEND_ALPHA, SL_MATERIAL_INDIRECT_STATED),
+                      ripple = two_texture_material(Reads::ripple, SL_BLEND_ALPHA, SL_MATERIAL_INDIRECT_STATED);
+    const uint8_t paint[4] = {192, 192, 192, 255}, map[4] = {32, 32, 32, 255};
+    const sl_texture t_paint = make_texels(paint, 1), t_map = make_texels(map, 1);
+    const sl_texture_binding textures[2] = {binding(t_paint), binding(t_map)};
+
+    enum : uint32_t { d_unstated, d_stated, d_kit_unstated, d_kit_stated, d_ripple, d_count };
+    const sl_material materials[d_count] = {unstated, stated, unstated, stated, ripple};
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        for (uint32_t k = 0; k < d_count; ++k) {
+            const sl_xform xf[1] = {r.place(xid(500 + k), 10.0f * static_cast<float>(k))};
+            const sl_xform scroll[1] = {
+                r.place(xid(510 + k), 0.25f * static_cast<float>(tick), 0.0f, 0.0f, SL_XFORM_LERP)};
+            sl_draw_desc d = draw_of(flat, materials[k], xf, 1);
+            d.textures = textures;
+            d.texture_count = 2;
+            d.texture_xforms = scroll;
+            d.texture_xform_count = 1;
+            if (k == d_kit_unstated || k == d_kit_stated)
+                d.cls = SL_DRAW_CLASS_WORLD;
+            r.draw_at(k, w, d);
+        }
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= d_count);
+        CHECK_CLASS(r.f, d_unstated, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static);
+        CHECK_CLASS(r.f, d_stated, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS(r.f, d_kit_unstated, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static);
+        CHECK_CLASS(r.f, d_kit_stated, SL_DRAW_CLASS_WORLD, R::kit, f_receives | f_static);
+        CHECK_CLASS(r.f, d_ripple, SL_DRAW_CLASS_WATER, R::warped, f_receives | f_reflective | f_static);
+    }
 }
 
 TEST_CASE("a floor's plane is at its floor, not midway up its rim") {

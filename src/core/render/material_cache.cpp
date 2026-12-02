@@ -57,9 +57,10 @@ void make_key(const sl_material_desc& d, Key& key) {
     std::memcpy(&cutoff_bits, &cutoff, sizeof cutoff_bits);
     std::memcpy(&offset_bits, &offset, sizeof offset_bits);
     const bool custom = d.blend == SL_BLEND_CUSTOM;
-    // The flags a sink reads: not SL_MATERIAL_UNLIT, nor bits that name no flag.
-    const uint32_t flags = d.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE |
-                                      SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE);
+    // The flags a sink reads, the draw classes' among them: not SL_MATERIAL_UNLIT, nor bits that name no flag.
+    const uint32_t flags =
+        d.flags & (SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_NO_COLOR_WRITE |
+                   SL_MATERIAL_NO_ALPHA_WRITE | SL_MATERIAL_INDIRECT_STATED);
     // The offset counts without a depth test too: the depth written moves.
     const uint32_t words[6] = {static_cast<uint32_t>(d.blend),
                                static_cast<uint32_t>(d.cull),

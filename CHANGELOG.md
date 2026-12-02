@@ -671,6 +671,10 @@ change is listed with what callers have to do.
   with the same materials.
 - `complete` and `tick_count`, appended to `sl_input_replay_info`: whether a recording's run ended it, and the ticks
   it holds. An info of the size before them is written as before.
+- `SL_MATERIAL_INDIRECT_STATED`, a material flag: its combiner states the game's indirect lookups as its format gives
+  them, none where the game has none. A kit whose format has GX's indirect stages sets it, and the library then tells
+  that material's water from its stages alone, not from a texture the game scrolls ([Rendering](docs/rendering.md)).
+  It changes nothing drawn, and captures leave it out.
 
 - `sl_ninja_bindings_find_inner`, in `sonar/kit/ninja/ninja.h`: finds a bound tree by one of its NJS_OBJECTs other
   than its root, under its walk, for a game whose walk begins at a node inside a tree it loaded whole (a draw of one
@@ -753,6 +757,11 @@ change is listed with what callers have to do.
   frame finds water in a draw no kit classes, where before the kit's class stood. A kit that draws a map from its
   format, as the Ninja kit does, so has its map's water receive shadows as water and marked reflective when flat and
   level. A rule file's class still comes first.
+- A draw whose material states the game's indirect lookups (`SL_MATERIAL_INDIRECT_STATED`, which the Ninja kit now
+  sets on every material) is water only by its stages: an indirect read that warps scrolled coordinates or a copy of
+  the frame. A texture the game scrolls under a blend, standing still, no longer makes it water: in pre:burst's walks
+  that rule found only layers of the map, Forest 2's mist among them, rated water and reflective. Draws of kits that
+  do not state them (Emu64, J3D) are found by the scroll as before.
 
 - Shadows fall on a prelit world. A world, character or water draw whose material lights no channel, with its shade
   in its colors, now receives the key light's shadow: its color is darkened where the maps shadow it and its surface

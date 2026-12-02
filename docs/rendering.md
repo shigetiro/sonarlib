@@ -396,7 +396,10 @@ distinct description. The texture detail settings act on these samplers
 - **Color writes.** `SL_MATERIAL_NO_COLOR_WRITE` and `NO_ALPHA_WRITE`.
 - **Alpha cutoff.** Fragments below it are discarded; on a multisampled target the edge it cuts is smoothed, for a
   classic material while `sonar.video.smooth_cutouts` is on.
-- **The combiner.** NULL for the fixed function described at [Draws](#draws), or a classic material's combiner.
+- **The combiner.** NULL for the fixed function described at [Draws](#draws), or a classic material's combiner. A
+  kit whose format has GX's indirect stages sets `SL_MATERIAL_INDIRECT_STATED` on the materials whose combiner states
+  them, none where the game has none: it changes nothing drawn, and tells water from its stages alone
+  ([Draw classes](#draw-classes-and-rule-files)).
 
 A kit whose middleware builds materials while it runs uses an `sl_material_cache`: `sl_material_cache_get` makes one
 material for each distinct description, and `sl_material_cache_advance`, once a frame, releases those not found for 30
@@ -1180,11 +1183,14 @@ library finds each draw's class while something reads them, in this order:
    surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
 
 Water is what the game draws as water, from its material and what the game does with it each tick, data any GameCube
-game's draws have: a surface the game scrolls under a blend that does not add, standing still; or one, standing still
-and not adding, a stage of whose material offsets its coordinates by an indirect read (a matrix that moves them) where
-those coordinates, or the read's, are ones the game scrolls, or where the texture it reads is a copy of the frame: a
-ripple, or the frame warped. A copy read straight, at coordinates projected from the position, is not water by itself:
-it is the game's own mirror or a screen effect.
+game's draws have: a surface, standing still and not adding, a stage of whose material offsets its coordinates by an
+indirect read (a matrix that moves them) where those coordinates, or the read's, are ones the game scrolls, or where
+the texture it reads is a copy of the frame: a ripple, or the frame warped. A copy read straight, at coordinates
+projected from the position, is not water by itself: it is the game's own mirror or a screen effect. Where the kit
+does not state its materials' indirect stages (`SL_MATERIAL_INDIRECT_STATED`, which a kit whose format has GX's
+indirect stages sets), a surface the game scrolls under a blend that does not add, standing still, is water too: a
+scroll is all such a draw shows of its water. Where the kit states them, a scrolled texture alone is a layer of the
+map (a shade or mist that follows the ground), not water.
 
 A port that finds a draw classed wrongly writes a rule file rather than code. Rule files are `.txt` files, at any depth,
 in `user:classes/` under a folder named by the game's ID (`sl_init_desc.game_id`), or by its first three characters

@@ -660,9 +660,10 @@ uint32_t element_vertex(const Source& s, uint64_t e) {
     return v;
 }
 
-// The draw by description, normalized so that what is evaluated into the vertices is not compared twice, and what no
-// sink reads is not compared at all: SL_MATERIAL_UNLIT, the alpha reference of a comparison always or never true, the
-// fog's parameters with fog off and the depth bias without a depth texture. The depth offset is in the positions.
+// The draw by description, normalized so that what is evaluated into the vertices is not compared twice, and what
+// changes nothing drawn is not compared at all: SL_MATERIAL_UNLIT and SL_MATERIAL_INDIRECT_STATED, the alpha reference
+// of a comparison always or never true, the fog's parameters with fog off and the depth bias without a depth texture.
+// The depth offset is in the positions.
 void describe(const Frame& f, const Resources& resources, uint32_t i, const DrawEval& e, uint32_t primitive,
               sl_capture_draw& out) {
     const sl_draw_desc& d = *e.d;
@@ -674,7 +675,7 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
     out.normals = e.normal.present ? 1u : 0u;
     out.material.blend = m.blend;
     out.material.cull = m.cull;
-    out.material.flags = m.flags & ~uint32_t{SL_MATERIAL_UNLIT};
+    out.material.flags = m.flags & ~uint32_t{SL_MATERIAL_UNLIT | SL_MATERIAL_INDIRECT_STATED};
     out.material.alpha_cutoff = m.alpha_cutoff;
     out.material.debug_name = nullptr;
     out.material.combiner = m.has_combiner ? &out.combiner : nullptr;

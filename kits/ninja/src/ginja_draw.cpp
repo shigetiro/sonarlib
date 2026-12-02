@@ -496,7 +496,8 @@ void describe(const GinjaKey& k, sl_combiner_desc& c, sl_material_desc& m) {
     m = sl_material_desc{};
     m.struct_size = sizeof m;
     m.cull = static_cast<sl_cull>(k.cull);
-    m.flags = k.flags;
+    // The indirect stages: none here, an indirect key's where the game gives them (describe(IndirectKey)).
+    m.flags = k.flags | SL_MATERIAL_INDIRECT_STATED;
     m.debug_name = "ninja ginja";
     m.combiner = &c;
     m.depth_compare = static_cast<sl_depth_compare>(k.depth_compare);

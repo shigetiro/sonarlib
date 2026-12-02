@@ -139,6 +139,21 @@ constexpr uint32_t detail_grid = 64; // cells each way at most
 constexpr uint32_t detail_box = 4;   // texels each way a cell reads at most
 constexpr double detail_scale = 400.0;
 
+// Each channel's share of a texel's luminance for every value it can hold: 0.2126 * red, 0.7152 * green and
+// 0.0722 * blue, the same doubles the products give one texel at a time (the build contracts no multiply-add).
+struct LuminanceShares {
+    double red[256], green[256], blue[256];
+};
+constexpr LuminanceShares luminance_shares = [] {
+    LuminanceShares s{};
+    for (int c = 0; c < 256; ++c) {
+        s.red[c] = 0.2126 * c;
+        s.green[c] = 0.7152 * c;
+        s.blue[c] = 0.0722 * c;
+    }
+    return s;
+}();
+
 template <sl_texture_format Format>
 uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
     Texels<Format> texels(t, bytes);
@@ -162,7 +177,8 @@ uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
                     texels.at(x, y, c);
                     if (c[3] < 128)
                         continue;
-                    sum += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255.0;
+                    sum += (luminance_shares.red[c[0]] + luminance_shares.green[c[1]] + luminance_shares.blue[c[2]]) /
+                           255.0;
                     ++covered;
                 }
             const uint32_t cell = cy * gw + cx;

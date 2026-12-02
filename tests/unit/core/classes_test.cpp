@@ -955,10 +955,15 @@ TEST_CASE("classes across ticks") {
         r.submit();
         for (uint32_t k = 0; k < 3; ++k) {
             const bool scrolled = tick == 1 || (tick == 4 && k < 2);
-            if (scrolled)
+            if (scrolled) {
                 CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_WATER, R::scrolling, f_receives | f_reflective | f_static);
-            else
+                // Water reflects sharp, at all of water's Fresnel share.
+                CHECK_EQ(r.f->classes[k].strength, 1.0f);
+                CHECK_EQ(r.f->classes[k].f0, sonar::render::reflect_f0);
+            } else {
                 CHECK_CLASS_AT(tick, r.f, k, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+                CHECK_EQ(r.f->classes[k].strength, 0.0f);
+            }
         }
     }
 
@@ -2332,12 +2337,148 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_EQ(r.f->classes[d_wall].rough, rougher(r.f->classes[d_smooth].rough));
     CHECK_EQ(r.f->classes[d_shiny].rough, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{2});
+    // Each at the strength its data gives, a dielectric's f0: the smoothest paint and a surface all environment map
+    // take all of it; busy paint none.
+    for (const uint32_t k : {d_smooth, d_shiny, d_wall, d_early, d_shiny_wall}) {
+        CHECK_NEAR(r.f->classes[k].strength, 1.0, 1e-6);
+        CHECK_EQ(r.f->classes[k].f0, sonar::render::polished_f0);
+    }
+    CHECK_EQ(r.f->classes[d_busy].strength, 0.0f);
+    CHECK_EQ(r.f->classes[d_busy].f0, 0.0f);
     REQUIRE_EQ(r.f->reflectors.size(), size_t{3});
     CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_smooth});
     CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shiny});
     CHECK_EQ(r.f->reflectors[2].draw, uint32_t{d_early});
     for (const auto& reflector : r.f->reflectors)
         CHECK_EQ(reflector.f0, sonar::render::polished_f0);
+}
+
+namespace {
+
+// A material whose stage 0 shows texture 0 and whose stage 1 adds texture 1: read at coordinates made from the normals,
+// an environment map (env), or at the mesh's own (overlay); or (ripple) whose one stage reads texture 0 offset by an
+// indirect lookup of texture 1.
+enum class Reads { env, overlay, ripple };
+sl_material two_texture_material(Reads reads) {
+    const bool ripple = reads == Reads::ripple;
+    sl_combiner_desc c{};
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            c.swap[t][ch] = ch;
+    c.texgen_count = 2;
+    c.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 0, 0, 0, 0};
+    c.texgens[1] = c.texgens[0];
+    if (reads == Reads::env)
+        c.texgens[1].source = SL_TEXGEN_FROM_NORMAL;
+    c.stage_count = ripple ? 1 : 2;
+    for (uint8_t k = 0; k < c.stage_count; ++k) {
+        sl_combiner_stage& s = c.stages[k];
+        if (k == 0)
+            s.color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                       SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        else
+            s.color = {SL_CC_TEXC, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_CPREV, SL_TEV_ADD,
+                       SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        s.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_KONST, SL_TEV_ADD,
+                   SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        s.konst_alpha = SL_KCSEL_1;
+        s.texture = k;
+        s.texcoord = k;
+        s.channel = SL_COLOR_ZERO;
+    }
+    if (ripple) {
+        c.indirect_count = 1;
+        c.indirects[0] = {1, 1, 0, 0};
+        c.stages[0].indirect.lookup = 0;
+        c.stages[0].indirect.matrix = SL_ITM_0;
+    }
+    sl_material_desc desc{};
+    desc.blend = SL_BLEND_OPAQUE;
+    desc.cull = SL_CULL_NONE;
+    desc.combiner = &c;
+    const sl_material material = sl_material_create(&desc);
+    REQUIRE(material.id != 0);
+    return material;
+}
+
+sl_texture copy_target_64() {
+    sl_texture_desc desc{};
+    desc.width = 64;
+    desc.height = 64;
+    desc.format = SL_TEXTURE_RGBA8;
+    desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture texture = sl_texture_create(&desc);
+    REQUIRE(texture.id != 0);
+    return texture;
+}
+
+} // namespace
+
+TEST_CASE("a surface's strength from its own data, and none where it reads the frame") {
+    // A floor whose environment map gives a seventh of what it shows reflects that seventh at a grazing angle, its
+    // most: a strength of that share over a polished surface's most. One whose map gives under a 32nd reflects
+    // nothing. A smooth floor that reads a copy of the frame shows the game's own reflection there, and one that reads
+    // it offset by a ripple is water that the game draws itself: neither takes the enhancement's. A smooth floor that
+    // reads a copy of the game's shadow map, its shadows projected on it, reflects as one that does not.
+    using sonar::render::grazing_share;
+    using sonar::render::polished_f0;
+    Scene scene("classes_strength");
+    classes_want(classes_want_goldens | classes_want_reflections, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_material env = two_texture_material(Reads::env), overlay = two_texture_material(Reads::overlay),
+                      ripple = two_texture_material(Reads::ripple);
+    const uint8_t paint_192[4] = {192, 192, 192, 255}, paint_240[4] = {240, 240, 240, 255},
+                  map_32[4] = {32, 32, 32, 255}, map_4[4] = {4, 4, 4, 255};
+    const sl_texture p192 = make_texels(paint_192, 1), p240 = make_texels(paint_240, 1), m32 = make_texels(map_32, 1),
+                     m4 = make_texels(map_4, 1), smooth = make_paint(8, false);
+    const sl_texture picture = copy_target_64(), shadow_map = copy_target_64();
+    const sl_texture_binding seventh[2] = {binding(p192), binding(m32)}, faint[2] = {binding(p240), binding(m4)},
+                             mirror[2] = {binding(smooth), binding(picture)},
+                             warp[2] = {binding(picture), binding(m32)},
+                             shadowed[2] = {binding(smooth), binding(shadow_map)};
+
+    enum : uint32_t { d_seventh, d_faint, d_mirror, d_warp, d_shadowed, d_count };
+    Recorder r;
+    const sl_view caster = r.view(world_view(0.0f, SL_VIEW_SHADOW_MAP));
+    const sl_view w = r.view(world_view(0.0f));
+    const auto copy_into = [&](sl_view v, sl_texture texture) {
+        sl_copy_desc c{};
+        c.view = v;
+        c.source = {0, 0, 64, 64};
+        c.texture = texture;
+        c.format = SL_COPY_RGBA8;
+        REQUIRE_EQ(sl_frame_copy(r.f, &c), SL_OK);
+    };
+    copy_into(caster, shadow_map);
+    copy_into(w, picture);
+    const auto place = [&](uint32_t index, sl_material material, const sl_texture_binding* tex, float x) {
+        const sl_xform xf[1] = {r.place(xid(300 + index), x)};
+        sl_draw_desc d = draw_of(flat, material, xf, 1);
+        d.textures = tex;
+        d.texture_count = 2;
+        r.draw_at(index, w, d);
+    };
+    place(d_seventh, env, seventh, 10.0f);
+    place(d_faint, env, faint, 20.0f);
+    place(d_mirror, overlay, mirror, 30.0f);
+    place(d_warp, ripple, warp, 40.0f);
+    place(d_shadowed, overlay, shadowed, 50.0f);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= d_count);
+    CHECK_CLASS(r.f, d_seventh, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_EQ(r.f->classes[d_seventh].rough, uint8_t{1});
+    CHECK_EQ(r.f->classes[d_seventh].f0, polished_f0);
+    CHECK_NEAR(r.f->classes[d_seventh].strength, (1.0f - 192.0f / 224.0f) / grazing_share(polished_f0, 1), 1e-3);
+    CHECK_CLASS(r.f, d_faint, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_EQ(r.f->classes[d_faint].strength, 0.0f);
+    CHECK_CLASS(r.f, d_mirror, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_CLASS(r.f, d_warp, SL_DRAW_CLASS_WATER, R::warped, f_static | f_receives);
+    CHECK_CLASS(r.f, d_shadowed, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_NEAR(r.f->classes[d_shadowed].strength, 1.0, 1e-6);
+    REQUIRE_EQ(r.f->reflectors.size(), size_t{2});
+    CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_seventh});
+    CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shadowed});
 }
 
 TEST_CASE("a floor's plane is at its floor, not midway up its rim") {

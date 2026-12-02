@@ -48,6 +48,7 @@ enum class ClassReason : uint8_t {
     follows_camera, // sky: kept its place from the camera for 8 moving ticks, no depth write
     world,          // world: the rest
     shadow_map,     // blob shadow: a draw of the game's own shadow map (SL_VIEW_SHADOW_MAP)
+    warped,         // water: an indirect read offsets a scrolled texture's coordinates or a frame copy, its own still
     count
 };
 
@@ -72,6 +73,9 @@ constexpr uint32_t classes_want_lights = 8;   // the GPU sink adds lights (SL_LI
 constexpr uint32_t classes_want_shadows = 16; // the GPU sink draws shadows (sl_render_set_shadows); blob shadows hide
 constexpr uint32_t classes_want_reflections = 32; // the GPU sink draws reflections (sl_render_set_reflections)
 constexpr uint32_t classes_want_rays = 64;        // the GPU sink keeps the scene's ray structures (ray_scene.hpp)
+// The player chose reflections, which the GPU sink takes at its next present (window_reflections_chosen): the frames
+// recorded before it list their planes too, so the present that turns them on draws the mirror, as a start's does.
+constexpr uint32_t classes_want_reflections_chosen = 128;
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

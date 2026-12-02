@@ -221,13 +221,94 @@ uint8_t roughness_step(uint8_t detail) {
     return r < 0.375f ? 1 : r < 0.525f ? 2 : 3;
 }
 
-bool env_mapped(const Material& material) {
+float paint_gloss(uint8_t detail) {
+    if (detail == detail_unmeasured)
+        return 0.0f;
+    return std::clamp((0.75f - paint_roughness(detail)) / 0.3f, 0.0f, 1.0f);
+}
+
+uint32_t env_textures(const Material& material) {
+    if (!material.has_combiner)
+        return 0;
+    const sl_combiner_desc& c = material.combiner;
+    uint32_t textures = 0;
+    for (uint32_t i = 0; i < c.stage_count && i < SL_COMBINER_MAX_STAGES; ++i) {
+        const sl_combiner_stage& s = c.stages[i];
+        if (s.texture < SL_DRAW_MAX_TEXTURES && s.texcoord < c.texgen_count && s.texcoord < SL_COMBINER_MAX_TEXGENS &&
+            c.texgens[s.texcoord].type == SL_TEXGEN_MATRIX && c.texgens[s.texcoord].source == SL_TEXGEN_FROM_NORMAL)
+            textures |= 1u << s.texture;
+    }
+    return textures;
+}
+
+uint32_t specular_channels(const Material& material) {
+    if (!material.has_combiner)
+        return 0;
+    const sl_combiner_desc& c = material.combiner;
+    uint32_t channels = 0;
+    for (uint32_t j = 0; j < 2 && j < c.channel_count; ++j) {
+        const sl_combiner_lighting& l = c.lighting[j];
+        if (l.lit && l.lights && l.attenuation == SL_ATTENUATION_SPECULAR &&
+            l.material_source == SL_CHANNEL_FROM_REGISTER)
+            channels |= 1u << j;
+    }
+    return channels;
+}
+
+float maker_gloss(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count,
+                  const float* ras) {
+    const uint32_t env = env_textures(material), specular = specular_channels(material);
+    if (env == 0 && (specular == 0 || !d.combiner_params))
+        return 0.0f;
+    const float shown = shown_luminance(shown_light(material, d, means, count, ras));
+    if (!(shown > 0.0f))
+        return 0.0f;
+    TextureMean dark[SL_DRAW_MAX_TEXTURES];
+    count = std::min<uint32_t>(count, SL_DRAW_MAX_TEXTURES);
+    for (uint32_t t = 0; t < count; ++t) {
+        dark[t] = means[t];
+        if (env >> t & 1u)
+            dark[t].rgb[0] = dark[t].rgb[1] = dark[t].rgb[2] = 0.0f;
+    }
+    sl_draw_desc without = d;
+    sl_combiner_params params{};
+    if (specular && d.combiner_params) {
+        params = *d.combiner_params;
+        for (uint32_t j = 0; j < 2; ++j)
+            if (specular >> j & 1u)
+                params.material[j][0] = params.material[j][1] = params.material[j][2] = 0;
+        without.combiner_params = &params;
+    }
+    const float left = shown_luminance(shown_light(material, without, dark, count, ras));
+    return std::clamp(1.0f - left / shown, 0.0f, 1.0f);
+}
+
+float grazing_share(float f0, uint8_t rough) {
+    const float r = reflect_roughness[rough < reflect_rough_steps ? rough : 0];
+    // reflected()'s terms at a cosine of 0, where 2^(-9.28 n.v) is 1.
+    const float x = 1.0f - r;
+    const float a004 = std::min(x * x, 1.0f) * x + 0.0425f - 0.0275f * r;
+    const float scale = 1.04f - 0.572f * r - 1.04f * a004, bias = 1.04f * a004 + 0.022f * r - 0.04f;
+    const float fresnel = std::clamp(f0 * scale + bias, 0.0f, 1.0f);
+    return r > 0.0f ? fresnel * (1.0f - r) : fresnel;
+}
+
+bool water_material(const Material& material, uint32_t scrolled, uint32_t copied) {
     if (!material.has_combiner)
         return false;
     const sl_combiner_desc& c = material.combiner;
-    for (uint32_t k = 0; k < c.texgen_count && k < SL_COMBINER_MAX_TEXGENS; ++k)
-        if (c.texgens[k].source == SL_TEXGEN_FROM_NORMAL)
+    for (uint32_t i = 0; i < c.stage_count && i < SL_COMBINER_MAX_STAGES; ++i) {
+        const sl_combiner_stage& s = c.stages[i];
+        const sl_combiner_stage_indirect& ind = s.indirect;
+        const bool offset = ind.lookup < c.indirect_count && ind.lookup < SL_COMBINER_MAX_INDIRECTS &&
+                            (ind.matrix & 3u) != 0 && (ind.matrix >> 2) != 3;
+        if (!offset)
+            continue;
+        if (scrolled >> (s.texcoord & 7u) & 1u || scrolled >> (c.indirects[ind.lookup].texcoord & 7u) & 1u)
             return true;
+        if (s.texture < SL_DRAW_MAX_TEXTURES && copied >> s.texture & 1u)
+            return true;
+    }
     return false;
 }
 

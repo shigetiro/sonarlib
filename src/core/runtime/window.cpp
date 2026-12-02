@@ -648,8 +648,9 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     if (!sl_settings_find(video_key::reflections).id) {
         const sl_result result = register_choice(
             video_key::reflections, "Reflections", reflections_names, reflections_count, 0,
-            "Water and other flat reflective surfaces mirror what stands over them; planar draws the scene again, "
-            "mirrored about the largest one in view, for more GPU; screen reflects what the screen shows, for less",
+            "Water and glossy floors and walls reflect the scene, each as strongly as its own material gives; planar "
+            "draws the scene again, mirrored about the largest flat one in view, for more GPU; screen reflects what "
+            "the screen shows, for less",
             {.cost = cost_heavy, .costs = reflections_costs});
         if (result != SL_OK)
             return result;
@@ -837,6 +838,13 @@ void clear_display() {
 float window_draw_distance() { return g_draw_distance.load(std::memory_order_acquire); }
 
 bool window_shadows_rays_chosen() { return settings_chosen(video_key::shadows, shadows_names[shadows_count - 1]); }
+
+uint32_t window_reflections_chosen() {
+    for (uint32_t i = 1; i < reflections_count; ++i)
+        if (settings_chosen(video_key::reflections, reflections_names[i]))
+            return reflections_modes[i];
+    return SL_REFLECTIONS_OFF;
+}
 
 bool window_display(WindowDisplay* out) {
     const uint64_t display = g_display.load(std::memory_order_acquire);

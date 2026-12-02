@@ -140,6 +140,10 @@ struct DrawClass {
     uint8_t plane;  // 1: a reflective one with a plane to mirror (classes.cpp); 0: any other, which reads the screen
     uint32_t flags; // SL_DRAW_*: STATIC to REFLECTIVE found, ORDER_INDEPENDENT the draw's
     uint32_t rule;  // the rule's index + 1 in the rules loaded; 0: none
+    // A reflective one's strength, 0 to 1, the share of its Fresnel's reflection it takes (classes.cpp, the gloss its
+    // own data gives), and its Fresnel reflectance; 0 for any other.
+    float strength;
+    float f0;
 };
 
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.

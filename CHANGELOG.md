@@ -76,10 +76,19 @@ change is listed with what callers have to do.
   1.5 times larger. `reflection_strength`, appended to `sl_effects_tuning`, scales the share, 1 by default, 0 to 2; a
   tuning of the size before it is read as before, with 1. `sl_render_stats` gains `reflect_presents`,
   `reflect_planeless`, `reflect_batches` and `reflect_unmade`. With reflections off nothing changes.
-  A glossy surface reflects too, at any angle, a floor or a wall alike: an opaque part of the world whose material makes
-  texture coordinates from the normals, or whose paint is smooth (measured once per texture as it is made), at a
-  dielectric's Fresnel share. Only a reflective draw that is flat and level, or flat and sharp, has a plane to mirror; a
-  glossy wall reads the screen in both modes, a step rougher than a floor of its paint, and is drawn in the mirror.
+  A glossy surface reflects too, at any angle, a floor or a wall alike: an opaque part of the world, at a dielectric's
+  Fresnel share times a strength its own data gives. Where its material reads environment maps (texture coordinates from
+  the normals) or lights a specular channel, that strength makes what it reflects at a grazing angle the share of what
+  it shows that those give; otherwise its paint's gloss, all of it on the smoothest paint, none on paint as busy as a
+  rough floor's (measured once per texture as it is made). One whose most is under a 32nd reflects nothing. Water is
+  what the game draws as water: a still draw it scrolls under a blend, or one whose stage reads a scrolled texture or a
+  copy of the frame offset by an indirect lookup, opaque or blended; it reflects sharp, at all of water's share, its
+  ripple warping what it reflects. No draw that reads a copy of the frame reflects: the game's own mirror or refraction
+  is there. A copy of a view marked `SL_VIEW_SHADOW_MAP` is not one: a floor its shadows fall on reflects. Only a
+  reflective draw that is flat and level, or flat and sharp, has a plane to mirror; a glossy wall reads the screen in
+  both modes, a step rougher than a floor of its paint, and is drawn in the mirror. Planar reflections turned on while
+  the game runs draw the mirror at the present that takes them, as a start's first present does: the frames recorded
+  from the choice on list their planes and have their pipelines made.
   `SL_REFLECTIONS_SCREEN`, the choice screen: every reflective draw reflects the previous present's scene, its color and
   depth kept at the effect point at bloom's first level's size, which a pass of its own marches at half the main
   target's size for the reflective draws' surfaces, drawn once more there, stopping at the first step that lands, fewer

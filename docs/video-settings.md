@@ -273,9 +273,10 @@ the chain the bound window's settings give.
   traces each shadow toward the light, sharp where a caster meets the ground and softer the farther it falls, at any
   distance, on a GPU with ray queries and a library built with `SONAR_SDL3_RAYS`; on a GPU without them, shadows
   are medium.
-- `sonar.video.reflections` makes water and polished floors reflect the scene. `screen` reflects what is on the
-  screen, the cheaper; `planar` also mirrors the whole world in the largest such surface in view, so it shows what is
-  off the screen too, at the cost of drawing the world twice ([Rendering](rendering.md#reflections)).
+- `sonar.video.reflections` makes water and glossy floors and walls reflect the scene, each as strongly as its own
+  material and paint give. `screen` reflects what is on the screen, the cheaper; `planar` also mirrors the whole world
+  in the largest such surface in view, so it shows what is off the screen too, at the cost of drawing the world twice
+  ([Rendering](rendering.md#reflections)).
 
 How strong the effects are, and which of a game's draws they treat as world, sky or effect, is the port's to tune; see
 [Rendering](rendering.md).

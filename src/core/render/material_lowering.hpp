@@ -152,6 +152,9 @@ constexpr uint32_t reflect_texture_slot = 9;
 constexpr uint32_t march_result_slot = 10;
 // The rows of vertex uniform slot 0 a mirrored variant reads.
 constexpr uint32_t mirror_vertex_rows = 5;
+// The words of a reflects variant's combiner block that hold the draw's strength and its Fresnel reflectance off the
+// mirror's plane (DrawClass::strength and f0), after its fog's range table; 0 in any other draw's block.
+constexpr uint32_t reflect_strength_word = 66, reflect_f0_word = 67;
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);

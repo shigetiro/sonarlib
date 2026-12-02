@@ -894,7 +894,10 @@ struct CombinerUniforms {
     // The material's sl_combiner_depth_texture in 2 bits and its sl_combiner_depth_format in 2 from bit 2, and the
     // draw's depth bias in 24 bits.
     uint32_t depth_texture, depth_bias;
-    float fog_range_k[12];
+    float fog_range_k[10];
+    // A reflective draw's strength and its Fresnel reflectance off the mirror's plane (DrawClass::strength and f0),
+    // where it takes the mirror (reflect_blend()); 0 in any other's.
+    float reflect_strength, reflect_f0;
     // Each indirect lookup: its texture in 3 bits, its coordinates in 3 from bit 4 and its scales in 4 each from
     // bits 8 and 12.
     uint32_t indirects[SL_COMBINER_MAX_INDIRECTS];
@@ -915,6 +918,8 @@ static_assert(offsetof(CombinerUniforms, lod_bias) == 2 * sizeof(Row) &&
               offsetof(CombinerUniforms, fog_a) == 12 * sizeof(Row) &&
               offsetof(CombinerUniforms, fog_range_center) == 13 * sizeof(Row) &&
               offsetof(CombinerUniforms, fog_range_k) == 14 * sizeof(Row) &&
+              offsetof(CombinerUniforms, reflect_strength) == reflect_strength_word * 4 &&
+              offsetof(CombinerUniforms, reflect_f0) == reflect_f0_word * 4 &&
               offsetof(CombinerUniforms, indirects) == 17 * sizeof(Row) &&
               offsetof(CombinerUniforms, ind_matrix) == 18 * sizeof(Row) &&
               offsetof(CombinerUniforms, coord_size) == 24 * sizeof(Row) &&
@@ -2231,12 +2236,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
                 anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
     }
-    // Whether frame's draw i is drawn in the mirror while reflections are on, once its classes are made: its view is
-    // of the world, and its specialized combiner material draws no particles and does not write its own depth; a
-    // reflective draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane. A glossy wall,
-    // reflective with none, is.
+    // Whether frame's draw i is drawn in the mirror while reflections are on (its callers' check), once its classes
+    // are made: its view is of the world, and its specialized combiner material draws no particles and does not write
+    // its own depth; a reflective draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane.
+    // A glossy wall, reflective with none, is.
     bool mirrored(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
-        if (!reflections_ || i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
+        if (i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.combiner_shader == combiner_writes_depth ||
             frame.classes[i].plane)
             return false;
@@ -2249,14 +2254,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return own_pipeline(d, mesh, material) &
                ~(own_coverage | own_shadows | own_added_lights | own_edges | own_reflects);
     }
-    // The reflect mode of frame's draw i while reflections are on (reflect_mode()): the blend of the mirror it takes
-    // (ShaderVariant::reflects), by its first pass's key, once its classes are made, and its step of roughness
-    // (DrawClass::rough): reflective (SL_DRAW_REFLECTIVE) in a view of the world, a specialized combiner material's
-    // that writes its color, opaque, or blending its color by its alpha; reflects_none for any other, which draws as
-    // it would without.
+    // The reflect mode of frame's draw i while reflections are on, its callers' check (reflect_mode()): the blend of
+    // the mirror it takes (ShaderVariant::reflects), by its first pass's key, once its classes are made, and its step
+    // of roughness (DrawClass::rough): reflective (SL_DRAW_REFLECTIVE) in a view of the world, a specialized combiner
+    // material's that writes its color, opaque, or blending its color by its alpha; reflects_none for any other, which
+    // draws as it would without.
     uint32_t reflect_blend(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
                            const PipelineKey& key) const {
-        if (!reflections_ || i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
+        if (i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.combiner_shader == combiner_writes_depth ||
             !(frame.classes[i].flags & SL_DRAW_REFLECTIVE) || (key.writes & SL_MATERIAL_NO_COLOR_WRITE))
             return reflects_none;
@@ -3637,6 +3642,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // way at the first present that draws them, again when that size changes, and released as reflections turn off.
     uint32_t reflections_ = 0;
     uint32_t reflections_asked_ = 0;
+    // Game thread: the reflections the player chose as the submit ran (window_reflections_chosen), which the next
+    // present takes; classified claims their pipelines for the frame, so that present draws them as a start's does.
+    uint32_t reflections_chosen_ = 0;
     struct Mirror {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
@@ -3738,6 +3746,8 @@ GpuSink::~GpuSink() {
     classes_want(classes_want_lights, false);
     classes_want(classes_want_shadows, false);
     classes_want(classes_want_rays, false);
+    classes_want(classes_want_reflections, false);
+    classes_want(classes_want_reflections_chosen, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
@@ -7012,6 +7022,11 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 // ---- Frames ---------------------------------------------------------------------------------------------------
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
+    // Reflections the player chose, which the next present takes: this frame lists its planes as it is classed, and
+    // claims their pipelines, so the present that turns them on mirrors it as a start's first present does, not a frame
+    // with none.
+    reflections_chosen_ = special_ready_ ? window_reflections_chosen() : 0u;
+    classes_want(classes_want_reflections_chosen, reflections_chosen_ != 0);
     feed_rays(resources);
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
@@ -7132,7 +7147,9 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
 
 void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
-    if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_ || reflections_) || !specialized_ ||
+    // Reflections on, or chosen for the next present to turn on: its frame's pipelines are made before it draws it.
+    const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
+    if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_ || reflecting) || !specialized_ ||
         frame.classes.size() < frame.draw_count)
         return;
     // The specialized pipelines of the draws that receive the added lights or shadows, the casters', those drawn in
@@ -7153,8 +7170,8 @@ void GpuSink::classified(const Frame& frame) {
         const bool lights = receives_lights(frame, i, mesh, material);
         const uint32_t shadows = receives_shadows(frame, i, mesh, material);
         const bool caster = casts(frame, i, mesh, material);
-        const bool mirror = mirrored(frame, i, mesh, material);
-        const bool reflective = reflections_ && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
+        const bool mirror = reflecting && mirrored(frame, i, mesh, material);
+        const bool reflective = reflecting && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
         if (!lights && !shadows && !caster && !mirror && !reflective)
             continue;
         const uint32_t own =
@@ -7803,6 +7820,10 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             if (d.combiner_params) {
                 set_params(fs, *d.combiner_params);
                 ranged = true;
+            }
+            if (reflects != reflects_none) {
+                fs.reflect_strength = frame.classes[order[head]].strength;
+                fs.reflect_f0 = frame.classes[order[head]].f0;
             }
             std::memcpy(fs.stages, material.stages, sizeof fs.stages);
             if (!add(out.combiner, fs, uniforms))

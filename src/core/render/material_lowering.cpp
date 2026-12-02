@@ -1589,6 +1589,12 @@ class FragmentLowering {
     F3 reflect_eye_{}, reflect_face_{};
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
+    // A reflects variant's ripple: a stage's indirect offset, in 128ths of the texels its coordinates span, taken to
+    // the target's pixels through the coordinates' differences across the pixel, so that reflected() reads the mirror
+    // and the march where the surface's own texture moved to. The last stage's that its lookup offsets is kept.
+    void ripple(Value offset, Value uv, Value size);
+    Value ripple_{};
+    bool has_ripple_ = false;
     // A surface variant's outputs for the march (reflects_surface): whether it is on the plane, from the block's.
     void surface();
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
@@ -2172,6 +2178,9 @@ void FragmentLowering::run() {
                 }
                 const Value w = g_.extract(row0, 3);
                 offset = g_.sel(g_.ge(w, g_.ci(0)), g_.shr(offset, w), g_.shl(offset, g_.neg(w)));
+                if (variant_.reflects == reflects_opaque || variant_.reflects == reflects_blended) {
+                    ripple(offset, uv, size);
+                }
             }
         }
         const Value base = g_.construct(
@@ -2381,6 +2390,19 @@ void FragmentLowering::read_reflection() {
     }
 }
 
+void FragmentLowering::ripple(Value offset, Value uv, Value size) {
+    const Value shift = g_.div(g_.to(offset, f32), g_.mul(size, g_.cf(128.0f)));
+    const Value dx = g_.ddx(uv), dy = g_.ddy(uv);
+    const Value a = g_.extract(dx, 0), b = g_.extract(dy, 0), c = g_.extract(dx, 1), d = g_.extract(dy, 1);
+    const Value s = g_.extract(shift, 0), t = g_.extract(shift, 1);
+    // The coordinates' differences' inverse; none where they do not change across the pixel.
+    const Value det = g_.sub(g_.mul(a, d), g_.mul(b, c));
+    const Value inverse = g_.sel(g_.gt(g_.abs(det), g_.cf(1e-20f)), g_.div(g_.cf(1.0f), det), g_.cf(0.0f));
+    ripple_ = g_.construct(
+        {g_.mul(g_.sub(g_.mul(d, s), g_.mul(b, t)), inverse), g_.mul(g_.sub(g_.mul(a, t), g_.mul(c, s)), inverse)});
+    has_ripple_ = true;
+}
+
 Value FragmentLowering::reflected(Value color) {
     const auto row = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
     const auto dot3 = [this](const F3& a, const F3& b) {
@@ -2398,15 +2420,14 @@ Value FragmentLowering::reflected(Value color) {
     const Value on = g_.land(g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f))),
                              g_.ge(dot3(plane_normal, reflect_face_), g_.cf(0.9f)));
     // Karis's analytic environment BRDF at the surface's roughness (ShaderVariant::reflect_rough), of f0 at the angle
-    // to the normal: the plane's on it, the face's off it, whose f0 is a dielectric's where it is opaque and water's
-    // where it is blended. Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04),
-    // folded here; at 0, the sharp surface's, as they always were.
+    // to the normal: the plane's on it, the draw's own off it (DrawClass::f0, water's or a dielectric's). Its terms at
+    // roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04), folded here; at 0, the sharp
+    // surface's, as they always were.
     const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
     const float roughness = reflect_roughness[rough_step];
     const Value facing = g_.sel(on, g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
-    const Value f0 =
-        g_.sel(on, g_.extract(mirror, 3), g_.cf(variant_.reflects == reflects_blended ? reflect_f0 : polished_f0));
+    const Value f0 = g_.sel(on, g_.extract(mirror, 3), fword(reflect_f0_word));
     Value scale, bias;
     if (rough_step == 0) {
         const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
@@ -2419,15 +2440,26 @@ Value FragmentLowering::reflected(Value color) {
         scale = g_.sub(g_.cf(1.04f - 0.572f * roughness), g_.mul(a004, g_.cf(1.04f)));
         bias = g_.add(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.022f * roughness - 0.04f));
     }
-    // A polished surface gives its gloss, 1 less its roughness, of that share: polish over paint, not glass.
+    // A polished surface gives its gloss, 1 less its roughness, of that share: polish over paint, not glass. And
+    // each draw its strength, the share of it its own data gives it (DrawClass::strength).
     Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
     if (rough_step != 0)
         fresnel = g_.mul(fresnel, g_.cf(1.0f - roughness));
+    fresnel = g_.mul(fresnel, fword(reflect_strength_word));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
     // the mirror's levels (pso-rewritten's planarSample).
+    // Moved by its ripple (ripple()), by at most a 64th of the target each way.
     const Value frag = g_.frag_coord();
-    const Value at = g_.construct(
-        {g_.mul(g_.extract(frag, 0), g_.extract(mirror, 0)), g_.mul(g_.extract(frag, 1), g_.extract(mirror, 1))});
+    std::array<Value, 2> place{};
+    for (uint32_t k = 0; k < 2; ++k) {
+        const Value per_pixel = g_.extract(mirror, k);
+        place[k] = g_.mul(g_.extract(frag, k), per_pixel);
+        if (has_ripple_) {
+            const Value moved = g_.mul(g_.extract(ripple_, k), per_pixel);
+            place[k] = g_.add(place[k], g_.clamp(moved, g_.cf(-1.0f / 64.0f), g_.cf(1.0f / 64.0f)));
+        }
+    }
+    const Value at = g_.construct({place[0], place[1]});
     const Value mirror_level =
         rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 3));
     const Value mirrored = g_.sample_level(reflect_texture_slot, at, mirror_level);

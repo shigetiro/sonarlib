@@ -17,6 +17,8 @@
 
 namespace sonar::render {
 
+struct TextureMean; // lights.hpp
+
 // A piece of a reflective draw's plane in the world at a present (sl_frame::reflectors).
 struct PlacedReflector {
     double normal[3]; // unit, as its transform turns its box's thinnest axis; either way
@@ -99,9 +101,36 @@ constexpr uint8_t polished_detail = 39;
 float polished_roughness(uint8_t detail);
 // Its step (reflect_roughness): the nearest of 0.3, 0.45 and 0.6, 1 to 3.
 uint8_t roughness_step(uint8_t detail);
+// A paint's gloss, the share of a polished surface's reflection a surface of it takes: all of it at the glossiest
+// paint's roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured.
+float paint_gloss(uint8_t detail);
 
-// Whether a material makes its texture coordinates from the normals: an environment map, a shine its maker gave it.
-bool env_mapped(const Material& material);
+// The textures a material's stages read at coordinates made from the normals, its environment maps: bit t for the
+// draw's texture t.
+uint32_t env_textures(const Material& material);
+// Its specular channels: bit j for color j, 0 or 1, that it lights by the normal's angle to the light's direction
+// (SL_ATTENUATION_SPECULAR), its material color the draw's (SL_CHANNEL_FROM_REGISTER).
+uint32_t specular_channels(const Material& material);
+// Its maker's gloss on a draw (17k.2): the share of the light it shows (shown_light) that its environment maps and
+// specular channels give, 1 less what it shows with those textures and those channels' material colors black over
+// what it shows, 0 to 1; 0 where it has neither, or shows nothing.
+float maker_gloss(const Material& material, const sl_draw_desc& d, const TextureMean* means, uint32_t count,
+                  const float* ras);
+// A sharp or polished surface's share of what it reflects at a grazing angle, its most, at f0 and roughness step
+// `rough` (reflect_roughness), as material_lowering.cpp's reflected() takes it before a draw's strength: Karis's
+// analytic environment BRDF at a cosine of 0, times 1 less the roughness where it is not 0.
+float grazing_share(float f0, uint8_t rough);
+// A share of the reflection under this, at its most, is not drawn: under 8 of 255 steps against the most contrast.
+constexpr float visible_share = 1.0f / 32.0f;
+
+// Whether a material draws water by what its stages read, data any GameCube game's material has (17k.2): a stage whose
+// indirect lookup offsets its coordinates (a matrix that moves them), the lookup's coordinates or its own being ones
+// the game scrolls (scrolled: bit n for coordinates n, whose generator's texture or post matrix moved this tick); or a
+// copy of the frame, not of a shadow map (copied: bit t for the draw's texture t), that a stage reads offset so. A
+// ripple of a scrolled texture or the frame warped. A copy read straight, at coordinates projected from the position,
+// is not water by itself: it is the game's own mirror or a screen effect (classes.cpp keeps planar and screen
+// reflections off every draw that reads a copy).
+bool water_material(const Material& material, uint32_t scrolled, uint32_t copied);
 
 // The scene a present kept at the effects' point for the next present's reflective draws (17k.3): the GPU sink's
 // effect chain draws its color and w at half its size (effect_chain.hpp, History), and the sink keeps this with them.

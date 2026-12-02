@@ -339,21 +339,22 @@ typedef enum sl_reflections {
     SL_REFLECTIONS_SCREEN = 2  /* from the screen alone */
 } sl_reflections;
 /* Dynamic reflections; off at sl_render_init. The Liberty tier. A reflective draw (SL_DRAW_REFLECTIVE: water that is
-   flat and level, a glossy surface of the world at any angle, or a draw a rule file marks) in a view of the world
-   reflects. With SL_REFLECTIONS_PLANAR, the planes of the reflective draws that are flat and level, or flat and marked
-   sharp by a rule file, are placed in the world each present, coplanar ones merged, and the largest whose side the
-   camera is on, by its draws' size over their distance from the first view of the world's camera, is chosen, kept
-   until another is 1.5 times larger. The GPU sink draws the frame's views of the world again,
-   mirrored about it and clipped at it, into a target of half the main target's size, by the material's own programs,
-   unshadowed and without added lights; reflective draws with a plane, particles and materials without native shaders
+   flat and level, a glossy surface of the world at any angle, or a draw a rule file marks; none that reads a copy of
+   the frame) in a view of the world reflects, at the strength its own data gives it (docs/rendering.md,
+   Reflections). With SL_REFLECTIONS_PLANAR, the planes of the reflective draws that are flat and level, or flat and
+   marked sharp by a rule file, are placed in the world each present, coplanar ones merged, and the largest whose side
+   the camera is on, by its draws' size over their distance from the first view of the world's camera, is chosen, kept
+   until another is 1.5 times larger. The GPU sink draws the frame's views of the world again, mirrored about it and
+   clipped at it, into a target of half the main target's size, by the material's own programs, unshadowed and
+   without added lights; reflective draws with a plane, particles and materials without native shaders
    are not drawn there, and a glossy wall is. A reflective draw's pixel on the plane, facing as it does, then blends the
-   mirror in by Fresnel's share at its angle to the view and its roughness, times
+   mirror in by Fresnel's share at its angle to the view and its roughness, times its strength and
    sl_effects_tuning.reflection_strength. Any other reflective pixel, and every one with SL_REFLECTIONS_SCREEN, which
    draws no mirror, blends in what the previous present's scene shows along its reflected
    view instead: the GPU sink keeps that scene's color and depth at half its size at the effects' point, draws the
    reflective draws' surfaces again at half the main target's size, and marches each of their pixels' reflected ray
-   through what was kept in a pass of its own, whose result the draw reads, its share Fresnel's of a dielectric where it
-   is opaque and of water where blended, faded where the ray leaves what was kept, times the strength
+   through what was kept in a pass of its own, whose result the draw reads, its share Fresnel's of water for water and
+   of a dielectric for any other, faded where the ray leaves what was kept, times the strengths
    (sl_render_stats.reflect_screen_presents). The first present after a change, or after the scene's size changes, has
    nothing kept, and draws as before. The scene's classes are wanted while reflections are on. Frames and their hashes
    do not change. A change draws reflective draws as before, and leaves draws out of the mirror, until their pipelines

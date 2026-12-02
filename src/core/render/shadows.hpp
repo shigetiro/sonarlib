@@ -223,8 +223,8 @@ struct ReflectUniforms {
 };
 static_assert(sizeof(ReflectUniforms) == 6 * 16);
 
-// The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): the plane's in
-// ReflectUniforms::mirror, and the one a reflective fragment off the plane takes.
+// The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): a reflective
+// draw's (DrawClass::f0), the plane's in ReflectUniforms::mirror and, off the plane, the draw's in its block.
 constexpr float reflect_f0 = 0.02f;
 constexpr float polished_f0 = 0.04f;
 // A reflective surface's roughness by its step (DrawClass::rough, ShaderVariant::reflect_rough): 0 sharp, water's and

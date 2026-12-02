@@ -915,32 +915,45 @@ be chosen at any time; on a device without them, shadows draw at medium.
 Reflections need native shaders, like lighting and shadows. What reflects is found from what the frames already
 state, with no list of a game's assets:
 
-- **Water** that is flat and level.
+- **Water** that is flat and level ([Draw classes and rule files](#draw-classes-and-rule-files)), sharp, at all of
+  Fresnel's share.
 - **A glossy surface**: an opaque part of the world that writes depth, at any angle, a floor, a wall, a pillar or a
-  machine's panel alike, whose maker gave it a shine (its material makes texture coordinates from the normals, an
-  environment map), or whose paint is smooth enough. A texture's paint is measured once, when it is made: its
-  luminance on a grid of at most 64 cells each way, and the mean difference between each cell and its neighbours over
-  the mean luminance. Polished stone and panels read low, grass, soil and rock high. The busyness gives the paint a
-  roughness: 0.45 at or under 0.03, rising on a smoothstep to 0.95 at 0.15. A surface whose paint is under 0.75 is
-  glossy and reflects, at a polished surface's roughness: 0.3 to 0.6 as the paint's goes from 0.45 to 0.75, taken to
-  the nearest of 0.3, 0.45 and 0.6. A surface with a shine takes 0.3, and one with no plane to mirror (below), a wall
-  or a pillar, a step more, to 0.6. Polish and wet, not mirrors: rougher than
-  pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass. A character, an effect or a blended draw
-  does not reflect.
-- **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)).
+  machine's panel alike, at the gloss its own data gives it. Where its maker gave it a shine, that shine is its gloss:
+  its environment maps (textures at coordinates its material makes from the normals) and its specular channels (a lit
+  channel whose lights attenuate as specular light does, at a material color the game sets) give a share of the color
+  the draw shows, found from its textures' means as an added light's color is
+  ([Lighting and shadows](#lighting-and-shadows)); the surface reflects at 0.3 roughness, taking at a grazing angle,
+  its most, that share, or all of Fresnel's where that is less.
+  Any other takes its paint's. A texture's paint is measured once, when it is made: its luminance on a grid of at most
+  64 cells each way, and the mean difference between each cell and its neighbours over the mean luminance. Polished
+  stone and panels read low, grass, soil and rock high. The busyness gives the paint a roughness: 0.45 at or under
+  0.03, rising on a smoothstep to 0.95 at 0.15. A surface whose paint is under 0.75 reflects, at a polished surface's
+  roughness, 0.3 to 0.6 as the paint's goes from 0.45 to 0.75, taken to the nearest of 0.3, 0.45 and 0.6, and at its
+  paint's gloss, all of Fresnel's share at 0.45 falling evenly to none at 0.75: busier paint shows less, and blurred.
+  One with no plane to mirror (below), a wall or a pillar, takes a step more roughness, to 0.6. Polish and wet, not
+  mirrors: rougher than pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass. A surface whose most,
+  its gloss times Fresnel's share at a grazing angle at its roughness, is under a 32nd does not reflect: it would cost
+  the reflections' draws and show nothing. A character, an effect or a blended draw does not reflect.
+- **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)), sharp, at
+  all of Fresnel's share.
 
-A reflective draw takes Fresnel's share of what it reflects at its angle to the view and its roughness (Karis's
-analytic environment term): water's (f0 0.02) where it is blended, a dielectric's (f0 0.04) where it is opaque, times
+No draw that reads a copy of the frame reflects, water or not: the game draws its own reflection or refraction there,
+from its own copy, and the enhancement would draw a second one over it. A copy whose latest source was a view marked
+`SL_VIEW_SHADOW_MAP` holds the game's shadow map, not the frame: a floor its shadows fall on reflects as before.
+
+A reflective draw takes its share of Fresnel's of what it reflects at its angle to the view and its roughness (Karis's
+analytic environment term): water's (f0 0.02) for water, a dielectric's (f0 0.04) for any other, times
 `sl_effects_tuning.reflection_strength`. Seen from above, a floor shows its own paint with a faint reflection; at a low
 angle the reflection grows, and a rougher floor's grows less. Water and a draw a rule file marks are sharp, true
-mirrors. A glossy surface takes its gloss, 1 less its roughness, of that share, polish over paint rather than glass,
-and reads what it reflects blurred, at its roughness squared times the levels of a full chain of what it reads, the
-mirror's or the march's; only the levels the roughest reads are made. A glossy wall seen face on shows its own paint
-with a faint, blurred trace of the room; seen along it, more.
+mirrors. A glossy surface also takes 1 less its roughness, polish over paint rather than glass, and reads what it
+reflects blurred, at its roughness squared times the levels of a full chain of what it reads, the mirror's or the
+march's; only the levels the roughest reads are made. A glossy wall seen face on shows its own paint with a faint,
+blurred trace of the room; seen along it, more. Water's ripple moves what it reflects: where a stage's indirect read
+offsets the coordinates of what it samples, the mirror and the march are read as far off on the screen as that offset
+moves the texture there, at most a 64th of the target each way.
 
-Flat and level are read from a mesh's shape, which a mesh keeps only when it is made while reflections, added lights or
-shadows are on: like made normals and added lights, reflections act when a mesh is made. A mesh made while all three
-were off reflects nothing, and turning all three off drops the shapes kept.
+Flat and level are read from a mesh's shape, found from the data each mesh keeps while it lives, so reflections turned
+on later find the meshes made before as those made after.
 
 A reflective draw has a plane when it is flat and level, or flat and sharp (a mirror a rule file marks, at any angle).
 Only those are mirrored; any other, a glossy wall, a pillar, a ramp, reads the screen in both modes, a step rougher
@@ -976,7 +989,10 @@ Screen reflections show only what the screen showed: a floor cannot reflect what
 behind something else, and a wall facing the camera, whose reflected view points back toward the camera, finds little
 to reflect; a wall seen along it finds the most. Planar reflections show all of the world above the plane, at the cost
 of drawing the world again. The first present after reflections turn on, or after the target's size changes, has
-nothing kept and draws as before.
+nothing kept and draws as before. Chosen while the game runs, reflections are taken at the next present, as every video
+setting is; the frames the game records from the choice on list their planes and have their pipelines made already, so
+that present draws the mirror of its frame, as a start's first present does, and the next one's march reads a scene kept
+with it.
 
 Both cost GPU time while they are on: the screen march draws the reflective draws once more at half size, reads the
 kept depth up to 29 times at each of their pixels there, fewer where a step lands early, and keeps the scene once a
@@ -993,11 +1009,17 @@ library finds each draw's class while something reads them, in this order:
 2. **HUD**, from the hardware's view of the draw: a view flagged `SL_VIEW_2D`, an orthographic projection, or a draw
    anchored left or right in a stretched view.
 3. **A rule file's rule** for the draw's first texture.
-4. **The kit's** `cls`, where it states one. A kit's `world` that the game scrolls under a blend that does not add,
-   standing still, is water, as the frame would find it: a kit that draws a map from its format knows the draw is the
-   map's, not that its maker meant water.
+4. **The kit's** `cls`, where it states one. A kit's `world` that the game draws as water is water, as the frame would
+   find it: a kit that draws a map from its format knows the draw is the map's, not that its maker meant water.
 5. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
    surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
+
+Water is what the game draws as water, from its material and what the game does with it each tick, data any GameCube
+game's draws have: a surface the game scrolls under a blend that does not add, standing still; or one, standing still
+and not adding, a stage of whose material offsets its coordinates by an indirect read (a matrix that moves them) where
+those coordinates, or the read's, are ones the game scrolls, or where the texture it reads is a copy of the frame: a
+ripple, or the frame warped. A copy read straight, at coordinates projected from the position, is not water by itself:
+it is the game's own mirror or a screen effect.
 
 A port that finds a draw classed wrongly writes a rule file rather than code. Rule files are `.txt` files, at any depth,
 in `user:classes/` under a folder named by the game's ID (`sl_init_desc.game_id`), or by its first three characters

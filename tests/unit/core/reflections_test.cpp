@@ -2,6 +2,7 @@
 // Planar reflections on the CPU (render/reflections.hpp): the planes merged and chosen, held by a margin, and the
 // mirror's matrix that draws the frame again about the chosen one.
 #include "render/reflections.hpp"
+#include "render/lights.hpp"
 #include "render/shadows.hpp"
 
 #include <sonar/render.h>
@@ -496,4 +497,151 @@ TEST_CASE("the levels a reflection makes") {
         CHECK(made <= levels);
         CHECK((made == levels || static_cast<float>(made - 1) > last * last * static_cast<float>(levels)));
     }
+}
+
+TEST_CASE("a surface's own shine") {
+    using sonar::render::detail_unmeasured;
+    using sonar::render::env_textures;
+    using sonar::render::grazing_share;
+    using sonar::render::maker_gloss;
+    using sonar::render::Material;
+    using sonar::render::paint_gloss;
+    using sonar::render::polished_detail;
+    using sonar::render::reflect_rough_steps;
+    using sonar::render::specular_channels;
+    using sonar::render::TextureMean;
+    using sonar::render::visible_share;
+
+    // A paint's gloss: all of a polished surface's reflection at the glossiest paint, none at polished_detail's
+    // roughness and past it, falling between; none unmeasured.
+    CHECK_NEAR(paint_gloss(0), 1.0, 1e-6);
+    CHECK_NEAR(paint_gloss(12), 1.0, 1e-6);
+    CHECK(paint_gloss(polished_detail + 1) == 0.0f);
+    CHECK(paint_gloss(60) == 0.0f);
+    CHECK(paint_gloss(detail_unmeasured) == 0.0f);
+    for (uint8_t d = 12; d < polished_detail; ++d)
+        CHECK(paint_gloss(d) > paint_gloss(static_cast<uint8_t>(d + 1)));
+
+    // The most a surface reflects, at a grazing angle: all of it sharp, water's or a dielectric's; less as it
+    // roughens, a polished dielectric's at its glossiest 0.38 of Karis's terms times 0.7; still over what is drawn at
+    // the roughest step.
+    CHECK(grazing_share(0.02f, 0) == 1.0f);
+    CHECK(grazing_share(0.04f, 0) == 1.0f);
+    CHECK_NEAR(grazing_share(0.04f, 1), 0.2646, 1e-3);
+    for (uint8_t r = 1; r + 1 < reflect_rough_steps; ++r)
+        CHECK(grazing_share(0.04f, r) > grazing_share(0.04f, static_cast<uint8_t>(r + 1)));
+    CHECK(grazing_share(0.04f, reflect_rough_steps - 1) > visible_share);
+    CHECK(grazing_share(0.02f, 1) < grazing_share(0.04f, 1));
+
+    // A floor's paint, grey 96, and an environment map, grey 32, read at coordinates made from the normals and added:
+    // a quarter of what it shows is the map's.
+    Material floor;
+    floor.has_combiner = true;
+    sl_combiner_desc& c = floor.combiner;
+    for (int t = 0; t < 4; ++t)
+        for (int k = 0; k < 4; ++k)
+            c.swap[t][k] = static_cast<uint8_t>(k);
+    c.texgen_count = 2;
+    c.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 0, 0, 0, 0};
+    c.texgens[1] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_NORMAL, 0, 0, 0, 0};
+    c.stage_count = 2;
+    c.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                         SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    c.stages[0].texture = 0;
+    c.stages[0].texcoord = 0;
+    c.stages[0].channel = SL_COLOR_ZERO;
+    c.stages[1].color = {SL_CC_TEXC, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_CPREV, SL_TEV_ADD,
+                         SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    c.stages[1].texture = 1;
+    c.stages[1].texcoord = 1;
+    c.stages[1].channel = SL_COLOR_ZERO;
+    CHECK(env_textures(floor) == 2u);
+    CHECK(specular_channels(floor) == 0u);
+    TextureMean means[2];
+    means[0].rgb[0] = means[0].rgb[1] = means[0].rgb[2] = 96.0f;
+    means[1].rgb[0] = means[1].rgb[1] = means[1].rgb[2] = 32.0f;
+    sl_draw_desc d{};
+    CHECK_NEAR(maker_gloss(floor, d, means, 2, nullptr), 0.25, 1e-3);
+    // A map at coordinates from the position is no environment map: no maker's gloss.
+    c.texgens[1].source = SL_TEXGEN_FROM_POSITION;
+    CHECK(env_textures(floor) == 0u);
+    CHECK(maker_gloss(floor, d, means, 2, nullptr) == 0.0f);
+
+    // A specular channel, grey 32, lit by a light and added to paint 96: a quarter again. Its material color is the
+    // draw's; without the draw's colors, or from the mesh's colors, or lit by the diffuse angle alone, none.
+    Material shiny;
+    shiny.has_combiner = true;
+    sl_combiner_desc& sc = shiny.combiner;
+    std::memcpy(sc.swap, c.swap, sizeof sc.swap);
+    sc.stage_count = 1;
+    sc.stages[0].color = {SL_CC_RASC, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD,
+                          SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    sc.stages[0].texture = 0;
+    sc.stages[0].channel = SL_COLOR0A0;
+    sc.channel_count = 1;
+    sc.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                      1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_SPECULAR};
+    sc.lighting[2] = sc.lighting[0];
+    CHECK(specular_channels(shiny) == 1u);
+    CHECK(env_textures(shiny) == 0u);
+    CHECK(maker_gloss(shiny, d, means, 1, nullptr) == 0.0f);
+    sl_combiner_params p{};
+    const uint8_t grey[4] = {32, 32, 32, 255};
+    std::memcpy(p.material[0], grey, sizeof grey);
+    d.combiner_params = &p;
+    CHECK_NEAR(maker_gloss(shiny, d, means, 1, nullptr), 0.25, 1e-3);
+    sc.lighting[0].material_source = SL_CHANNEL_FROM_VERTEX;
+    CHECK(specular_channels(shiny) == 0u);
+    sc.lighting[0].material_source = SL_CHANNEL_FROM_REGISTER;
+    sc.lighting[0].attenuation = SL_ATTENUATION_SPOT;
+    CHECK(specular_channels(shiny) == 0u);
+    CHECK(maker_gloss(shiny, d, means, 1, nullptr) == 0.0f);
+}
+
+TEST_CASE("water by its material") {
+    using sonar::render::Material;
+    using sonar::render::water_material;
+
+    // A surface whose stage reads its texture 0 at coordinates 0 offset by an indirect lookup of texture 1 at
+    // coordinates 1, through matrix 0.
+    Material sea;
+    sea.has_combiner = true;
+    sl_combiner_desc& c = sea.combiner;
+    c.stage_count = 1;
+    c.stages[0].texture = 0;
+    c.stages[0].texcoord = 0;
+    c.stages[0].indirect.lookup = 0;
+    c.stages[0].indirect.matrix = SL_ITM_0;
+    c.indirect_count = 1;
+    c.indirects[0] = {1, 1, 0, 0};
+    // Still: not water. Either coordinates scrolled: water. The frame copied into the texture it offsets: water; into
+    // the lookup's texture alone: not.
+    CHECK(!water_material(sea, 0, 0));
+    CHECK(water_material(sea, 1u << 0, 0));
+    CHECK(water_material(sea, 1u << 1, 0));
+    CHECK(water_material(sea, 0, 1u << 0));
+    CHECK(!water_material(sea, 0, 1u << 1));
+    // An indirect read that offsets nothing: no matrix, a matrix of kind 3, or a lookup past the count.
+    c.stages[0].indirect.matrix = SL_ITM_OFF;
+    CHECK(!water_material(sea, 3u, 1u));
+    c.stages[0].indirect.matrix = static_cast<uint8_t>(3u << 2 | 1u);
+    CHECK(!water_material(sea, 3u, 1u));
+    c.stages[0].indirect.matrix = SL_ITM_S0;
+    CHECK(water_material(sea, 3u, 1u));
+    c.indirect_count = 0;
+    CHECK(!water_material(sea, 3u, 1u));
+
+    // A copy of the frame read straight, at coordinates projected from the position: the game's own mirror, not
+    // water by itself.
+    Material mirror;
+    mirror.has_combiner = true;
+    sl_combiner_desc& m = mirror.combiner;
+    m.stage_count = 1;
+    m.stages[0].texture = 0;
+    m.stages[0].texcoord = 0;
+    m.texgen_count = 1;
+    m.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_POSITION, 1, 1, 0, 0};
+    CHECK(!water_material(mirror, 1u, 1u));
+    // No combiner: none.
+    CHECK(!water_material(Material{}, 0xFFu, 0xFFu));
 }

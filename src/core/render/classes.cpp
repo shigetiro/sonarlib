@@ -27,7 +27,7 @@ constexpr const char* class_names[class_count] = {"unknown", "world",  "characte
 constexpr const char* reason_names[static_cast<uint32_t>(ClassReason::count)] = {
     "none",       "refused", "view_2d",        "orthographic", "anchored",    "rule",   "kit",
     "scrolling",  "decal",   "mask",           "reads_alpha",  "moving_quad", "moving", "particles",
-    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map"};
+    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map",  "warped"};
 
 struct FlagName {
     const char* name;
@@ -983,6 +983,7 @@ struct Classes::State {
     Vector<uint8_t> view_moved;         // per view
     Vector<uint8_t> view_cut;           // per view
     Vector<float> view_camera;          // per view, 3 floats
+    Vector<uint32_t> shadow_copies;     // copy targets whose latest copy was of a shadow map (SL_VIEW_SHADOW_MAP)
     Vector<float> glow_corners;         // find_glow_pieces' scratch
     Vector<FoundPiece> glow_found;      // the same
     Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
@@ -1226,7 +1227,8 @@ void Classes::classify(Frame& f, Resources& r) {
     const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
     const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
     uint64_t blobs_hidden = 0;
-    const bool reflections = (g_wanted.load(std::memory_order_relaxed) & classes_want_reflections) != 0;
+    const bool reflections =
+        (g_wanted.load(std::memory_order_relaxed) & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
     if (lights)
         f.given_lights.clear();
     else if (f.given_lights.capacity())
@@ -1261,6 +1263,19 @@ void Classes::classify(Frame& f, Resources& r) {
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
+    }
+    // What each copy target holds: the game's own shadow map, or a picture of the scene, by the view its latest copy
+    // read. A copy target never seen copied counts as a picture.
+    for (uint32_t c = 0; c < f.copy_count; ++c) {
+        const uint32_t v = f.copies[c].view.id, id = f.copies[c].texture.id;
+        if (v < 1 || v > f.view_count)
+            continue;
+        const bool shadow = (f.views[v - 1].flags & SL_VIEW_SHADOW_MAP) != 0;
+        uint32_t* const at = std::find(s.shadow_copies.begin(), s.shadow_copies.end(), id);
+        if (shadow && at == s.shadow_copies.end() && s.shadow_copies.size() < 64)
+            (void)s.shadow_copies.push_back(id);
+        else if (!shadow && at != s.shadow_copies.end())
+            s.shadow_copies.swap_remove(static_cast<size_t>(at - s.shadow_copies.begin()));
     }
 
     const auto first_xform = [&](const sl_draw_desc& d) -> const XformRecord* {
@@ -1353,8 +1368,8 @@ void Classes::classify(Frame& f, Resources& r) {
             }
         }
 
-        // Its texture matrices' moves.
-        bool scrolled = false;
+        // Its texture matrices' moves: bit n for generator n's coordinates, whose texture or post matrix moved.
+        uint32_t scrolled_coords = 0;
         for (uint32_t k = 0; k < d.texture_xform_count && d.texture_xforms; ++k) {
             const uint32_t id = d.texture_xforms[k].id;
             if (id < 1 || id > f.xform_count)
@@ -1371,8 +1386,10 @@ void Classes::classify(Frame& f, Resources& r) {
                 std::memcpy(m.m, now, sizeof m.m);
                 m.seen = frame;
             }
-            scrolled = scrolled || m.moved;
+            if (m.moved)
+                scrolled_coords |= 1u << (k % SL_COMBINER_MAX_TEXGENS);
         }
+        const bool scrolled = scrolled_coords != 0;
 
         uint32_t cls = SL_DRAW_CLASS_UNKNOWN;
         ClassReason reason = ClassReason::none;
@@ -1427,6 +1444,30 @@ void Classes::classify(Frame& f, Resources& r) {
         const bool flat = shape.ok && shape.flat < flat_ratio;
         const bool level = shape.ok && level_of(xf, shape.axis) > level_cosine;
         const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
+        const bool additive = material && (material->blend == SL_BLEND_ADD ||
+                                           (material->blend == SL_BLEND_CUSTOM &&
+                                            material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+                                            material->blend_equation.color_op == SL_BLEND_OP_ADD));
+        // The pictures of the scene its stages read, copies (SL_TEXTURE_COPY_TARGET) not of a shadow map: bit t for
+        // texture t.
+        uint32_t copied = 0;
+        if (cls != SL_DRAW_CLASS_HUD && material && material->has_combiner && d.textures) {
+            const sl_combiner_desc& c = material->combiner;
+            uint32_t read = 0;
+            for (uint32_t k = 0; k < c.stage_count && k < SL_COMBINER_MAX_STAGES; ++k)
+                if (c.stages[k].texture < d.texture_count && c.stages[k].texture < SL_DRAW_MAX_TEXTURES)
+                    read |= 1u << c.stages[k].texture;
+            for (uint32_t t = 0; read >> t; ++t) {
+                const Texture* texture = read >> t & 1u ? r.texture(d.textures[t].texture.id, f.serial) : nullptr;
+                if (texture && (texture->flags & SL_TEXTURE_COPY_TARGET) &&
+                    std::find(s.shadow_copies.begin(), s.shadow_copies.end(), d.textures[t].texture.id) ==
+                        s.shadow_copies.end())
+                    copied |= 1u << t;
+            }
+        }
+        // Water by what its stages read, opaque or blended (water_material): a ripple's warp of a scrolled texture or
+        // of the frame, standing still, not adding.
+        const bool warped = material && !moved && !additive && water_material(*material, scrolled_coords, copied);
 
         // 4. The hardware model and analysis across ticks.
         if (cls == SL_DRAW_CLASS_UNKNOWN) {
@@ -1441,6 +1482,8 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
             if (blended && scrolled && !moved)
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
+            else if (warped && !own)
+                cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;
             else if (ground && material->depth_offset != 0.0f)
                 cls = SL_DRAW_CLASS_BLOB_SHADOW, reason = ClassReason::decal;
             else if (ground && (material->flags & SL_MATERIAL_NO_COLOR_WRITE))
@@ -1462,15 +1505,14 @@ void Classes::classify(Frame& f, Resources& r) {
             else
                 cls = SL_DRAW_CLASS_WORLD, reason = ClassReason::world;
         }
-        // A kit's world that the game scrolls under a blend that does not add, standing still, is water: a kit that
-        // draws a map from its format knows the draw is the map's, not that its maker meant water, and what the game
-        // does with it each tick says so. A scrolling glow, which adds, stays world.
-        const bool additive = material && (material->blend == SL_BLEND_ADD ||
-                                           (material->blend == SL_BLEND_CUSTOM &&
-                                            material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
-                                            material->blend_equation.color_op == SL_BLEND_OP_ADD));
+        // A kit's world that the game scrolls under a blend that does not add, standing still, is water, and so is one
+        // its stages warp as water (warped): a kit that draws a map from its format knows the draw is the map's, not
+        // that its maker meant water, and what the game does with it each tick says so. A scrolling glow, which adds,
+        // stays world.
         if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && blended && !additive && scrolled && !moved)
             cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
+        else if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && warped)
+            cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;
 
         // The flags.
         uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
@@ -1485,22 +1527,50 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_CASTS_SHADOWS;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
-        // What reflects: flat, level water, and an opaque part of the world that is glossy, at any angle, its maker
-        // having given it a shine (an environment map) or a paint smooth enough (17k.2, reflections.hpp): a floor, a
-        // wall, a pillar or a machine's panel alike. Water is sharp; a glossy surface is polish, not a mirror: a shine
-        // at the glossiest step, a paint as rough as it is busy (roughness_step). Like water, only a mesh with a shape,
-        // which every retained mesh has from its kept data (Mesh::data), whenever it was made.
-        bool glossy = false;
+        // Its textures' means (lights.hpp, TextureMean), the colors they show or, as a light, their glows': each
+        // texture reads the color its bright texels add, at full alpha, so that a glow sprite lights with its core's
+        // color and not one its clear edge dims. A texture with none is not known. The count bound.
+        const auto means_of = [&](bool glow, TextureMean(&means)[SL_DRAW_MAX_TEXTURES]) {
+            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
+            for (uint32_t t = 0; t < bound; ++t) {
+                const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
+                const uint32_t color = texture ? (glow ? texture->glow_color : texture->mean_color) : 0;
+                means[t].known = color != 0;
+                if (means[t].known) {
+                    for (int k = 0; k < 3; ++k)
+                        means[t].rgb[k] = static_cast<float>(color >> (16 - 8 * k) & 255u);
+                    means[t].alpha = glow ? 255.0f : texture->mean_alpha;
+                }
+            }
+            return bound;
+        };
+        const float* const shape_ras = shape.colored ? shape.color : nullptr;
+
+        // What reflects (17k.2, reflections.hpp), each at the gloss its own data gives, the share of Fresnel's it
+        // takes: flat, level water, sharp at all of it; and an opaque part of the world, at any angle, a floor, a
+        // wall, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the share of
+        // what it shows that its environment maps and specular channels give (maker_gloss), else by how smooth its
+        // paint is (paint_gloss), polish rather than a mirror: a maker's gloss at the glossiest step, a paint as rough
+        // as it is busy (roughness_step). Not one that reads a copy of the frame, which shows the game's own
+        // reflection or refraction there. Like water, only a mesh with a shape, which every retained mesh has from its
+        // kept data (Mesh::data), whenever it was made.
+        float maker = 0.0f, gloss = 0.0f;
         uint8_t rough = 0;
-        if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && !blended && !no_depth_write) {
-            const Texture* paint =
-                d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr;
-            const bool shine = env_mapped(*material);
-            glossy = shine || (paint && paint->paint_detail <= polished_detail);
-            if (glossy)
-                rough = shine ? 1 : roughness_step(paint->paint_detail);
+        if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {
+            gloss = 1.0f;
+        } else if (copied == 0 && cls == SL_DRAW_CLASS_WORLD && shape.ok && material && !blended && !no_depth_write) {
+            if (env_textures(*material) || specular_channels(*material)) {
+                TextureMean means[SL_DRAW_MAX_TEXTURES];
+                const uint32_t bound = means_of(false, means);
+                maker = maker_gloss(*material, d, means, bound, shape_ras);
+                rough = 1;
+            } else if (const Texture* paint =
+                           d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr) {
+                gloss = paint_gloss(paint->paint_detail);
+                rough = gloss > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
+            }
         }
-        if ((cls == SL_DRAW_CLASS_WATER && flat && level) || glossy)
+        if (gloss > 0.0f || maker > 0.0f)
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
@@ -1530,31 +1600,33 @@ void Classes::classify(Frame& f, Resources& r) {
         // march as a trace, blurred and weaker, where a floor shows its mirror.
         if (!out.plane && out.rough != 0 && out.rough + 1 < reflect_rough_steps)
             ++out.rough;
+        // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
+        // takes all of the share, as water does; a glossy one its paint's gloss, or the share that makes its maker's
+        // gloss what it reflects at a grazing angle, its most (grazing_share), at most all of it. One whose most is
+        // under what shows (visible_share) reflects nothing: it would cost the reflections' draws and show none.
+        if (flags & SL_DRAW_REFLECTIVE) {
+            const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
+            out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
+            const float most = grazing_share(out.f0, out.rough);
+            out.strength = marked ? 1.0f : gloss > 0.0f ? gloss : std::min(1.0f, maker / most);
+            if (!marked && out.strength * most < visible_share) {
+                flags &= ~uint32_t{SL_DRAW_REFLECTIVE};
+                out.rough = out.plane = 0;
+                out.strength = out.f0 = 0.0f;
+            }
+        }
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
         out.flags = flags;
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
-        // texture it binds has none. As a light, its glow's: each texture reads the color its bright texels add, at
-        // full alpha, so that a glow sprite lights with its core's color and not one its clear edge dims.
+        // texture it binds has none.
         const auto shown = [&](bool glow, const float* ras) {
             if (!material)
                 return 0u;
             TextureMean means[SL_DRAW_MAX_TEXTURES];
-            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
-            for (uint32_t t = 0; t < bound; ++t) {
-                const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
-                const uint32_t color = texture ? (glow ? texture->glow_color : texture->mean_color) : 0;
-                means[t].known = color != 0;
-                if (means[t].known) {
-                    for (int k = 0; k < 3; ++k)
-                        means[t].rgb[k] = static_cast<float>(color >> (16 - 8 * k) & 255u);
-                    means[t].alpha = glow ? 255.0f : texture->mean_alpha;
-                }
-            }
+            const uint32_t bound = means_of(glow, means);
             return shown_light(*material, d, means, bound, ras);
         };
-        const float* const shape_ras = shape.colored ? shape.color : nullptr;
-
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
         // found once (find_reflect_pieces), else its whole box.
@@ -1574,14 +1646,19 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (cached)
                     pieces = cached, piece_count = found;
             }
-            const float f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
             const uint32_t xform = xf ? d.xforms[0].id - 1 : UINT32_MAX;
             for (uint32_t p = 0; p < piece_count && f.reflectors.size() < max_reflectors; ++p) {
                 float at[3] = {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]};
                 at[shape.axis] = shape.level;
                 if (largest > 0.0f && std::isfinite(largest) && pieces[p].area > 0.0f)
-                    (void)f.reflectors.push_back(FrameReflector{
-                        i, xform, {at[0], at[1], at[2]}, largest, shape.axis, f0, pieces[p].area, pieces[p].largest});
+                    (void)f.reflectors.push_back(FrameReflector{i,
+                                                                xform,
+                                                                {at[0], at[1], at[2]},
+                                                                largest,
+                                                                shape.axis,
+                                                                out.f0,
+                                                                pieces[p].area,
+                                                                pieces[p].largest});
             }
         }
 

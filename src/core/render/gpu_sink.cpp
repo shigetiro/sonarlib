@@ -3457,6 +3457,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<HitCopy> copies;
         bool on = false;
         bool reset = false; // turned off since the main thread last recorded: the layers ready go
+        bool backlog = false; // turned on with textures made before: the next command buffer copies them all
         gpu::Texture* array = nullptr;
         uint32_t array_layers = 0;
         bool failed = false; // the array could not be made: logged once, none is made again until hits turn off
@@ -5002,6 +5003,7 @@ void GpuSink::feed_hits() {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     if (wanted) {
         hits_.on = true;
+        hits_.backlog = true;
         for (TextureMirror& t : textures_)
             if (t.id && t.texture)
                 queue_hit_copy(t);
@@ -5009,6 +5011,7 @@ void GpuSink::feed_hits() {
         // The copies recorded go with their command buffer, which holds what they read.
         hits_.on = false;
         hits_.reset = true;
+        hits_.backlog = false;
         hits_.copies.clear();
         hits_.layers = HitLayers{};
         for (TextureMirror& t : textures_)
@@ -5302,12 +5305,15 @@ void GpuSink::record_hit_copies(gpu::CommandBuffer* cmd) {
         return;
     // Each copy's first level from the texture's level nearest the copy's side, and each next from the texture's
     // next where it has one, else from the copy's level before. At most hit_copies_frame a command buffer, so a
-    // load's many textures spread over its frames.
+    // load's many textures spread over its frames; but every texture made before rays were chosen at once, so the
+    // frame after the choice is shaded as a start's.
+    const uint32_t most = hits_.backlog ? UINT32_MAX : hit_copies_frame;
+    hits_.backlog = false;
     uint32_t count = 0;
     for (HitCopy& c : hits_.copies) {
         if (c.recorded || c.layer >= hits_.array_layers)
             continue;
-        if (count++ == hit_copies_frame)
+        if (count++ == most)
             break;
         const uint32_t from = hit_copy_level(c.width, c.height, c.mips);
         bool ok = true;

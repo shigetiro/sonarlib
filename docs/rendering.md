@@ -975,10 +975,11 @@ What casts a shadow and what receives one follows how the game lit each draw:
   `sl_effects_tuning.shadow_prelit` sets it. So a character's shadow falls on a prelit floor as it does on a lit one,
   as dark as the scene's own lighting makes it.
 
-The key light is a distant one that rises at least about 12 degrees over the camera's level. A scene lit only from the
-side or below, such as a cave, has the sky stand in for it: a light straight down, whose shadow takes 0.6 of a lit
-draw's ambient light and 0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on
-the ground they stand on.
+The key light is a distant one that rises at least about 12 degrees over the camera's level. It stays the key from frame
+to frame until another is 1.25 times brighter, also across a frame drawn only up to a copy that no present shows, so a
+light a little brighter does not take its place when a frame is dropped. A scene lit only from the side or below, such
+as a cave, has the sky stand in for it: a light straight down, whose shadow takes 0.6 of a lit draw's ambient light and
+0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on the ground they stand on.
 
 The first cascade fits the casting character nearest the camera whose center is in view, so that a character the camera
 stands in or passes beside does not shrink it around the camera (only where none is centered, the nearest whose bounds

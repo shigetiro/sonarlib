@@ -6140,11 +6140,15 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     // Once a frame, so the records of a pair's template and of each of its presents mark the same lights.
     if (shadow_.serial == current.serial)
         return;
-    shadow_.serial = current.serial;
     shadow_.chosen = UINT32_MAX;
     shadow_.sky = false;
     shadow_.marks.clear();
     const uint32_t v = first_world_view(current.views.data(), std::min(views, current.view_count));
+    // A frame drawn only up to a copy before its view of the world (one no present shows) lights nothing, and the
+    // key stays: dropped there, the next frame would choose again among lights it holds against, and flip.
+    if (v == UINT32_MAX && first_world_view(current.views.data(), current.view_count) != UINT32_MAX)
+        return;
+    shadow_.serial = current.serial;
     KeyReach reach{};
     if (v == UINT32_MAX || !key_reach(current.views[v], reach) || !shadow_.candidates.resize(current.light_count)) {
         shadow_.key.reset();

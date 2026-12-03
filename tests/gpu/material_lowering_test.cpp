@@ -2122,6 +2122,10 @@ struct ShadowScene {
     // The key light 45° from overhead behind the box, over -z, and the box lit by it with normals straight up: its
     // face toward the camera is turned from the light, its normals are not. Slanted then means nothing.
     bool turned = false;
+    // A rival far light 45° from overhead over -x that no draw takes, its color below the key's in the first frame
+    // and a tenth above it after; and the middle frame copies an orthographic view of the main target before its
+    // view of the world and is replaced unpresented, so it is drawn only up to the copy. The key stays the first's.
+    bool rival = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2335,6 +2339,13 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     ld.data = lamp_texels[0];
     const sl_texture lamp_texture = sl_texture_create(&ld);
     REQUIRE(lamp_texture.id != 0);
+    // The rival's middle frame's copy.
+    sl_texture_desc copy_desc{};
+    copy_desc.width = copy_desc.height = shadow_target;
+    copy_desc.format = SL_TEXTURE_RGBA8;
+    copy_desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture copied = sl_texture_create(&copy_desc);
+    REQUIRE(copied.id != 0);
 
     sl_combiner_desc combiner{};
     combiner.stage_count = 1;
@@ -2436,6 +2447,20 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
         for (uint32_t pass = 0; pass < 3; ++pass) {
             sl_frame* frame = sl_frame_begin();
             REQUIRE(frame != nullptr);
+            const bool unpresented = s.rival && pass == 1;
+            if (unpresented) {
+                sl_view_desc flat{};
+                flat.camera.view = sl_mat34_identity();
+                flat.camera.projection = sl_mat44_identity();
+                flat.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+                flat.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+                flat.clear_depth = 1.0f;
+                sl_copy_desc copy{};
+                copy.view = sl_frame_view(frame, &flat);
+                copy.texture = copied;
+                copy.format = SL_COPY_RGBA8;
+                REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+            }
             const sl_view view = sl_frame_view(frame, &vd);
             REQUIRE(view.id != 0);
             const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
@@ -2465,7 +2490,10 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                          slab_hi[3] = {0.5 * s.w, slab_y, -h + 0.5 * s.w};
             const sl_mat34 slab_at = span(slab_lo, slab_hi);
             const sl_xform slab_xf = sl_xform_set(frame, 0xA05u, &slab_at, 0);
-            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id && lamp_xf.id && slab_xf.id));
+            const sl_mat34 rival_at = translation(static_cast<float>(-tip * 1e5), static_cast<float>(tip * 1e5), 0.0f);
+            const sl_xform rival_xf = sl_xform_set(frame, 0xA06u, &rival_at, 0);
+            REQUIRE(
+                (floor_xf.id && caster_xf.id && key_xf.id && second_xf.id && lamp_xf.id && slab_xf.id && rival_xf.id));
             const uint8_t k = s.key ? key_color : 0;
             const sl_light_desc key_desc = {.xform = key_xf,
                                             .color = {k, k, k, 255},
@@ -2478,6 +2506,14 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                                                .distance_attenuation = {1, 0, 1.0f / (reach * reach)}};
             const sl_light lights[2] = {sl_frame_light(frame, &key_desc), sl_frame_light(frame, &second_desc)};
             REQUIRE((lights[0].id && lights[1].id));
+            if (s.rival) {
+                const uint8_t r = pass == 0 ? key_color - 20 : key_color + 20;
+                const sl_light_desc rival_desc = {.xform = rival_xf,
+                                                  .color = {r, r, r, 255},
+                                                  .angle_attenuation = {1, 0, 0},
+                                                  .distance_attenuation = {1, 0, 0}};
+                REQUIRE(sl_frame_light(frame, &rival_desc).id != 0);
+            }
 
             sl_draw_desc d{};
             d.mesh = s.prelit ? plain_floor : floor;
@@ -2537,7 +2573,8 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                 REQUIRE_EQ(sl_frame_draw(frame, view, &ldraw), SL_OK);
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
-            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+            if (!unpresented)
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
         }
         std::vector<uint8_t> pixels(frame_bytes);
         REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
@@ -3020,6 +3057,28 @@ TEST_CASE("material lowering: a lit face turned from the key light takes no shad
         CHECK(r.deep >= 8);
         CHECK(front >= 16);
     }
+}
+
+TEST_CASE("material lowering: the key light stays across a frame drawn only up to a copy before its world") {
+    // The box over the lit floor, the key light slanted over +x, at medium in its second cascade; and the same with a
+    // rival (ShadowScene::rival), whose middle frame is drawn unpresented, only up to its copy, so it lights nothing.
+    // The rival's last frame is a tenth brighter than the key, short of the 1.25 times it takes to take the key's
+    // place: the key stays, and the picture is the one without the rival, bit for bit, with its shadow.
+    const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
+    const ShadowScene plain{SL_SHADOWS_MEDIUM, w, true, false, true, false, false, 0.0f, slab_none};
+    ShadowScene rival = plain;
+    rival.rival = true;
+    ShadowScene off = plain;
+    off.level = SL_SHADOWS_OFF;
+    const ShadowFrames frames = draw_shadows({plain, rival, off});
+    REQUIRE_EQ(frames.pixels.size(), size_t{3});
+    std::printf("  %llu drawn unpresented, %llu presents with shadows, %llu without a key\n",
+                static_cast<unsigned long long>(frames.stats.frames_drawn_unpresented),
+                static_cast<unsigned long long>(frames.stats.shadow_presents),
+                static_cast<unsigned long long>(frames.stats.shadow_keyless));
+    CHECK_EQ(frames.stats.frames_drawn_unpresented, uint64_t{1});
+    CHECK(frames.pixels[0] != frames.pixels[2]);
+    CHECK(frames.pixels[1] == frames.pixels[0]);
 }
 
 // The reflections' scene (17k): the shadows' camera over a floor of water the kit states, prelit a dark grey, and a

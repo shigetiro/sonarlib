@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/reflections.hpp"
 
+#include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/shadows.hpp"
 #include "render/texture_convert.hpp"
@@ -561,6 +562,30 @@ bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUni
     out.trace[0] = march_steps;
     out.trace[1] = march_length;
     out.trace[2] = march_thickness;
+    return true;
+}
+
+bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, const sl_mat44& projection, double far,
+                          uint32_t height, RayReflectUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    double world[4][4];
+    if (!march_uniforms(history, view, out.march) || !world_from_eye(view, world) || height == 0) {
+        std::memset(&out, 0, sizeof out);
+        return false;
+    }
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            out.world[r][k] = static_cast<float>(world[r][k]);
+    // A texel's angle across the view's height: its tangent's span, 2 / p11, over the texels; 0 for a projection
+    // without perspective.
+    const double p11 = projection.m[1][1];
+    const bool perspective = projection.m[3][2] != 0.0f;
+    const double angle = perspective && p11 != 0.0 ? 2.0 / (std::fabs(p11) * height) : 0.0;
+    out.cone[0] = std::isfinite(angle) ? static_cast<float>(angle) : 0.0f;
+    const double reach = ray_reach * far;
+    out.cone[1] = std::isfinite(reach) && reach > 0.0 ? static_cast<float>(reach) : 0.0f;
+    out.cone[2] = static_cast<float>(hit_copy_size);
+    out.cone[3] = static_cast<float>(hit_copy_levels);
     return true;
 }
 

@@ -193,6 +193,31 @@ static_assert(sizeof(MarchUniforms) == 6 * 16);
 // kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made.
 bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out);
 
+// The rays' block (effect_chain.cpp, effects_reflect_rays.frag, M6 step 17m.1): the march's, for the misses, then
+// what a pass of the same texels reads to trace each one's reflected ray through the scene of rays and shade its hit.
+struct RayReflectUniforms {
+    MarchUniforms march;
+    // The rows of the world from the surfaces' eye space, each times (x, y, z, 1).
+    float world[3][4];
+    // The key light (shadows.hpp): its world position, w 1; the direction toward it, w 2; or none, w 0. Then its
+    // color, 0 to 1.
+    float key[4];
+    float key_color[4];
+    // A half-size texel's angle in radians, the rays' reach (ray_reach times the view's far), the copies' side and
+    // their levels (hit_textures.hpp).
+    float cone[4];
+};
+static_assert(sizeof(RayReflectUniforms) == 12 * 16);
+
+// How far a reflected ray reaches, times the view's far plane.
+constexpr double ray_reach = 100.0;
+
+// The rays' block for surfaces drawn in the eye space of view, by projection as the view's draws have it, at
+// half-size height texels high, whose far plane is far; the key light none. False, the block zeroed, where
+// march_uniforms is, or the view cannot be inverted.
+bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, const sl_mat44& projection, double far,
+                          uint32_t height, RayReflectUniforms& out);
+
 // The plane of a block with none: a normal of 0 and a d no point's eye distance is a hundred times.
 constexpr float no_plane_d = 3.0e38f;
 

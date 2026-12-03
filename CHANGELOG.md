@@ -29,6 +29,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   (`sl_frame_scene_light`).
 - Shadows by ray queries (`sonar.video.shadows` `rays`, `SL_RENDER_FEATURE_RAYS`) where the GPU has them, on SDL_GPU
   built with sonarlib's own patches (`SONAR_SDL3_RAYS`, off by default).
+- Reflections by ray queries (`sonar.video.reflections` `rays`, `SL_REFLECTIONS_RAYS`), each hit shaded by its draw's
+  own material from a small copy of its texture; `sl_render_stats` gains `reflect_ray_presents`,
+  `hit_texture_layers` and `hit_textures_missed`.
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
 - Porting tools: the `layout` rewrite pass (fields at the console's raw offsets, records at their console size, byte
   counts by `sizeof`) and the `convert` pass (float-to-integer conversions as the console's); pools that count the

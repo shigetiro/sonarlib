@@ -66,7 +66,7 @@ struct HitRecord {
     uint32_t material;   // the rasterized channel's material color, where it is not the vertex's
     uint32_t ambient;    // its ambient color, the same way
     uint32_t flags;      // hit_record_flags
-    uint32_t unused;
+    uint32_t sampling;   // how the copy is sampled: hit_sampling's
 };
 static_assert(sizeof(HitRecord) == 64);
 
@@ -90,10 +90,19 @@ uint32_t hit_rgba8(float r, float g, float b, float a);
 // The recipe's constant from the draw's values: params (null: all 0) or the draw's color; white for none.
 uint32_t hit_constant(const HitRecipe& recipe, const sl_combiner_params* params, const sl_vec4& color);
 
-// A draw's record by its recipe, its place, its values (null: all 0), its matrix and its texture's layer (hit_none:
-// none, or none sampled). The rasterized channel's material and ambient colors are params' for its channel.
+// HitRecord.sampling: the draw's wraps of s and t (sl_wrap) in bits 0 to 1 and 2 to 3, and its texture's channels as
+// the copy holds them in bits 4 to 5: 0 RGBA, 1 red as all four (a one-channel texture), 2 red as color and green as
+// alpha (a two-channel one), as the draws sample them.
+inline constexpr uint32_t hit_swizzle_rgba = 0, hit_swizzle_rrrr = 1, hit_swizzle_rrrg = 2;
+constexpr uint32_t hit_sampling(uint32_t wrap_s, uint32_t wrap_t, uint32_t swizzle) {
+    return (wrap_s & 3u) | (wrap_t & 3u) << 2 | (swizzle & 3u) << 4;
+}
+
+// A draw's record by its recipe, its place, its values (null: all 0), its matrix, its texture's layer (hit_none:
+// none, or none sampled) and how the layer is sampled (hit_sampling). The rasterized channel's material and ambient
+// colors are params' for its channel.
 HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_combiner_params* params,
-                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer);
+                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer, uint32_t sampling = 0);
 
 // A traceable mesh's attributes (ray_kind not none) as the trace reads them: vertex_count vertices of 24 bytes, its
 // position in the mesh's space as three floats (0 for a skinned mesh, whose positions are skinned each present), its

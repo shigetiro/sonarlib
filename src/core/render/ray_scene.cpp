@@ -291,6 +291,8 @@ RayScene::~RayScene() {
     device_.release(records_buffer_);
     device_.release(words_buffer_);
     device_.release(records_transfer_);
+    device_.release(hits_buffer_);
+    device_.release(hits_transfer_);
     if (trace_)
         device_.release(trace_);
     if (skin_)
@@ -562,6 +564,46 @@ bool RayScene::upload_cutouts(gpu::CommandBuffer* cmd) {
     return true;
 }
 
+bool RayScene::upload_hits(gpu::CommandBuffer* cmd) {
+    const uint64_t bytes = uint64_t{hits_.size()} * sizeof(HitRecord);
+    if (bytes > (1u << 30))
+        return false;
+    // Made at the first build that wants them, so the pass always has one to read.
+    if (!hits_buffer_ || bytes > hits_capacity_) {
+        device_.release(hits_buffer_);
+        hits_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(bytes), 4u << 10));
+        hits_buffer_ = device_.create_buffer({gpu::buffer_graphics_storage, hits_capacity_, "ray hit records"});
+        if (!hits_buffer_) {
+            hits_capacity_ = 0;
+            return false;
+        }
+    }
+    if (!bytes)
+        return true;
+    if (bytes > hits_transfer_capacity_) {
+        device_.release(hits_transfer_);
+        hits_transfer_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(bytes), 16u << 10));
+        hits_transfer_ =
+            device_.create_transfer_buffer({gpu::TransferUsage::upload, hits_transfer_capacity_, "ray hit records"});
+        if (!hits_transfer_) {
+            hits_transfer_capacity_ = 0;
+            return false;
+        }
+    }
+    void* to = device_.map(hits_transfer_, true);
+    if (!to)
+        return false;
+    std::memcpy(to, hits_.data(), static_cast<size_t>(bytes));
+    device_.unmap(hits_transfer_);
+    gpu::CopyPass* copy = device_.begin_copy_pass(cmd);
+    if (!copy)
+        return false;
+    const bool uploaded =
+        device_.upload(copy, hits_transfer_, 0, {hits_buffer_, 0, static_cast<uint32_t>(bytes)}, true);
+    device_.end_copy_pass(copy);
+    return uploaded;
+}
+
 void RayScene::missed(const Mesh& mesh) {
     if (missed_logged_)
         return;
@@ -689,8 +731,9 @@ bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t t
     if (out_bytes > skin_out_capacity_) {
         device_.release(skin_out_);
         skin_out_capacity_ = std::bit_ceil(std::max<uint32_t>(static_cast<uint32_t>(out_bytes), 64u << 10));
-        skin_out_ = device_.create_buffer(
-            {gpu::buffer_compute_write | gpu::buffer_ray_input, skin_out_capacity_, "ray skinned positions"});
+        skin_out_ =
+            device_.create_buffer({gpu::buffer_compute_write | gpu::buffer_ray_input | gpu::buffer_graphics_storage,
+                                   skin_out_capacity_, "ray skinned positions"});
         if (!skin_out_) {
             skin_out_capacity_ = 0;
             return false;
@@ -812,6 +855,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     skin_draws_.clear();
     top_pending_ = false;
     empty_pending_ = false;
+    hits_built_ = false;
     if (!cmd || draws_.size() > max_instances)
         return false;
 
@@ -958,6 +1002,17 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     const bool empty = !empty_ready_.load(std::memory_order_relaxed);
     if (empty && !builds_.push_back({empty_, false, nullptr, 0, nullptr, 0}))
         return undo();
+    // The hit records, by the draws' places, with the skinned draws' positions as skinned above.
+    if (hits_wanted_ && hits_.size() == draws_.size()) {
+        for (const SkinDraw& s : skin_draws_)
+            hits_[s.draw].positions = outputs_[s.output].out_at;
+        hits_built_ = upload_hits(cmd);
+        if (!hits_built_ && !hits_logged_) {
+            hits_logged_ = true;
+            SL_WARN("render", "the GPU sink could not copy the draws' hit records: reflections by rays are drawn from "
+                              "the screen (logged once)");
+        }
+    }
     // The cut-outs' records and words, which this top level's instances name. Where they could not be copied, no
     // tested cut-out casts: its record would be another draw's.
     if (!upload_cutouts(cmd)) {
@@ -973,6 +1028,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size()))) {
         // The records copied are this build's, which the top level traced until now does not match.
         top_valid_.store(false, std::memory_order_relaxed);
+        hits_built_ = false;
         return undo();
     }
     top_pending_ = true;

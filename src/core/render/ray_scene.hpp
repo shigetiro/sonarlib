@@ -10,6 +10,7 @@
 // the cut-outs (render/ray_cutouts.hpp): each traced mesh's attributes and each texture's alpha mask in one buffer of
 // words, and the present's cut-out draws' records in another.
 
+#include "render/hit_records.hpp"
 #include "render/ray_cutouts.hpp"
 #include "render/ray_place.hpp"
 #include "render/sink.hpp"
@@ -121,6 +122,18 @@ class RayScene {
     // For the proof: the words the cut-outs' attributes and masks hold.
     uint32_t cutout_words() const { return cutout_words_.load(std::memory_order_relaxed); }
 
+    // The reflections' hit records (render/hit_records.hpp, M6 step 17m.1), while hits are wanted (want_hits): one for
+    // each draw of the next build, by its place, which its instance's custom index names, filled by the sink after
+    // order_cutouts. Build sets each skinned draw's positions, its place in skin_buffer(), and uploads them before the
+    // structures' build; hits_built() then says whether it did. Not wanted, none are, and none is uploaded.
+    void want_hits(bool on) { hits_wanted_ = on; }
+    Vector<HitRecord>& hit_records() { return hits_; }
+    bool hits_built() const { return hits_built_; }
+    // The records' buffer the latest build uploaded, null before; the skinned positions' buffer, null before a skinned
+    // draw is built. A pass recorded after build reads them, and the words' buffer.
+    gpu::Buffer* hits_buffer() const { return hits_buffer_; }
+    gpu::Buffer* skin_buffer() const { return skin_out_; }
+
     // The draws of the next build, placed at a present (place_ray_draws), and their transforms' handles.
     Vector<RayDraw>& draws() { return draws_; }
     Vector<uint32_t>& handles() { return handles_; }
@@ -218,6 +231,9 @@ class RayScene {
     void put_attributes(Traced& t, const Mesh& mesh, const void* vertices, const void* indices);
     // The cut-outs' records and the words written since the last upload, copied in cmd; false when they could not be.
     bool upload_cutouts(gpu::CommandBuffer* cmd);
+    // The hit records, by the cycled transfer buffer kept for them; false, with nothing uploaded, when they could not
+    // be.
+    bool upload_hits(gpu::CommandBuffer* cmd);
     // Each draw of RayCover::cutout made unseen, without SL_RAY_MASK_CASTS_SHADOWS and SL_RAY_MASK_OCCLUDES, as none
     // of them is tested.
     void unsee_cutouts();
@@ -283,6 +299,14 @@ class RayScene {
     bool words_whole_ = false; // the words buffer was made anew: every word is uploaded
     bool cutout_logged_ = false;
     std::atomic<uint32_t> cutout_words_{0};
+    // The hit records, and their buffers, grown to them; main thread.
+    Vector<HitRecord> hits_;
+    gpu::Buffer* hits_buffer_ = nullptr;
+    gpu::TransferBuffer* hits_transfer_ = nullptr;
+    uint32_t hits_capacity_ = 0, hits_transfer_capacity_ = 0; // in bytes
+    bool hits_wanted_ = false;
+    bool hits_built_ = false;
+    bool hits_logged_ = false;
     bool missed_logged_ = false;
     bool bottom_logged_ = false;
     std::atomic<uint32_t> bottom_count_{0};

@@ -495,6 +495,11 @@ roughness, times `sl_effects_tuning.reflection_strength`.
 
 `screen` reflects only what the screen showed. `planar` also mirrors the world about the largest reflective plane in
 view, drawing it again at half size.
+`rays` casts a ray in place of the screen's march, from each reflective pixel at half size through the scene of
+rays, so a floor, a wall or a pillar shows what is off the screen or hidden. A hit is shaded by its draw's own
+material: its texture from a small copy made once a texture, its colors, and its lit channels by the key light and,
+with added lights on, the frame's brightest added lights. A ray that meets nothing reads the screen. It needs ray
+queries and is `screen` without them.
 
 ### Draw classes and rule files
 
@@ -554,7 +559,7 @@ Replacements load off the game thread, so a texture shows the game's own texels 
 All three backends run through SDL_GPU, and only Vulkan is tested, on 64-bit Linux. The native shaders are SPIR-V the
 library writes itself, with no writer for DXIL or MSL yet, so on Direct3D 12 and Metal a slower general shader draws
 every material for now. Per-pixel lighting, added lights, shadows and reflections need native shaders, and ray-traced
-shadows need Vulkan. Windows, macOS and 32-bit hosts are build targets but untested.
+shadows and reflections need Vulkan. Windows, macOS and 32-bit hosts are build targets but untested.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests. It is outside the
 version promise; [Testing a port](testing.md) describes it.

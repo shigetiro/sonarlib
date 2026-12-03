@@ -30,6 +30,9 @@ using sonar::render::hit_rasterized;
 using sonar::render::hit_recipe;
 using sonar::render::hit_record;
 using sonar::render::hit_rgba8;
+using sonar::render::hit_sampling;
+using sonar::render::hit_swizzle_rrrg;
+using sonar::render::hit_swizzle_rrrr;
 using sonar::render::hit_vertex_ambient;
 using sonar::render::hit_vertex_material;
 using sonar::render::HitArena;
@@ -218,16 +221,21 @@ TEST_CASE("hit records: a rigid draw's words") {
     CHECK(r.material == rgba(10, 20, 30, 40));
     CHECK(r.ambient == rgba(50, 60, 70, 80));
     CHECK(r.flags == (hit_rasterized | hit_lit));
-    CHECK(r.unused == 0);
+    CHECK(r.sampling == 0);
+    const HitRecord wrapped = hit_record(lit_recipe(), HitPlace{600, 1200, 30, hit_none}, &params, sl_vec4{}, identity,
+                                         7, hit_sampling(SL_WRAP_MIRROR, SL_WRAP_CLAMP, hit_swizzle_rrrg));
+    CHECK(wrapped.sampling == (2u | 1u << 2 | 2u << 4));
 }
 
 TEST_CASE("hit records: a skinned draw without indices, and a recipe without a texture") {
     HitRecipe flat = lit_recipe();
     flat.texture = HitRecipe::none;
-    const HitRecord r = hit_record(flat, HitPlace{0, hit_none, 0, 4096}, nullptr, sl_vec4{}, identity, 7);
+    const HitRecord r = hit_record(flat, HitPlace{0, hit_none, 0, 4096}, nullptr, sl_vec4{}, identity, 7,
+                                   hit_sampling(SL_WRAP_CLAMP, SL_WRAP_CLAMP, hit_swizzle_rrrr));
     CHECK(r.indices == hit_none);
     CHECK(r.positions == 4096);
     CHECK(r.layer == hit_none);
+    CHECK(r.sampling == 0); // no layer, nothing sampled
     CHECK(r.material == 0);
 }
 

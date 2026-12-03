@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The GPU sink's reflections by rays (M6 step 17m.1, SL_REFLECTIONS_RAYS): drawn as effects_reflect.frag is, with
+// fullscreen.vert over the surface pass's targets at half the main target's size, against its depth with the test
+// GREATER at a depth of 1, so only the texels a reflective surface covers run, writing the same: the color seen times
+// its share, then the share. Each texel's surface reflects one ray, from its eye position lifted off its face by 0.004
+// of its eye distance as the march starts, taken to the world, through the scene of rays' top level to the closest
+// draw of the world or a character, out to its reach.
+//
+// A hit is shaded by its draw's record (render/hit_records.hpp, HitRecord, by the instance's custom index): its
+// triangle's vertices from the attributes (by the record's indices, or three by three), their first coordinates and
+// color 0 at the hit's barycentrics (a mesh whose attributes are not held faces the ray, white and untextured); the
+// texture's small copy at those coordinates through the record's matrix and wraps, at the level of the ray's cone
+// (Akenine-Möller et al. 2019, "Improved Shader and Texture Level of Detail Using Ray Cones"): its width at the hit,
+// from a half-size pixel's angle, widened by the surface's roughness, over the eye distance and the hit's, times the
+// copy's texels across a unit of the triangle; times the rasterized color, lit by the channel's ambient and the key
+// light by the triangle's normal turned toward the ray where the channel is lit; times the constant. A miss reads the
+// kept scene where the ray's direction lies at infinity, through the kept clip, clamped into the part drawn; a
+// direction behind the kept eye turned to its front first. The share is 1 at both.
+//
+// Set 2: textures 0 the surfaces' eye positions, w 0 where none was drawn, and 1 their faces' unit normals toward the
+// eye, w their roughness, both by their texels; 2 the kept color, read linearly; 3 the small copies, an array read
+// trilinearly with repeat. Storage buffers 4 the records, 5 the attributes (the cut-outs' words, render/ray_scene.hpp)
+// and 6 the skinned positions in the world, three floats a vertex. 7 the scene. Set 3: the block below
+// (reflections.hpp, RayReflectUniforms).
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(set = 2, binding = 0) uniform sampler2D eye_texture;
+layout(set = 2, binding = 1) uniform sampler2D face_texture;
+layout(set = 2, binding = 2) uniform sampler2D kept_color;
+layout(set = 2, binding = 3) uniform sampler2DArray copies;
+layout(set = 2, binding = 4, std430) readonly buffer Records {
+    uint records[];
+};
+layout(set = 2, binding = 5, std430) readonly buffer Words {
+    uint words[];
+};
+layout(set = 2, binding = 6, std430) readonly buffer Skinned {
+    float skinned[];
+};
+layout(set = 2, binding = 7) uniform accelerationStructureEXT scene;
+
+layout(set = 3, binding = 0, std140) uniform Rays {
+    vec4 march_x;   // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
+    vec4 march_y;   // and its y
+    vec4 march_w;   // and its w
+    vec4 screen;    // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
+    vec4 limit;     // u and v low, then high, of the kept part drawn
+    vec4 trace;     // the march's; unread
+    vec4 world_x;   // the world's x for a point in the surfaces' eye space, times (x, y, z, 1)
+    vec4 world_y;   // and its y
+    vec4 world_z;   // and its z
+    vec4 key;       // the key light: its world position, w 1; the direction toward it, w 2; none, w 0
+    vec4 key_color; // its color, 0 to 1
+    vec4 cone;      // a half-size texel's angle, the rays' reach, the copies' side and their levels
+};
+
+layout(location = 0) out vec4 result;
+
+const uint none = 0xFFFFFFFFu;
+const uint record_words = 16u, vertex_words = 6u;
+// HitRecord.flags (hit_records.hpp).
+const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u;
+// The scene's classes a reflected ray meets: SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER.
+const uint reflect_mask = 0x3u;
+
+// A coordinate by a wrap (sl_wrap), as the draws sample it: repeated by the sampler, clamped short of the edge's
+// filter, or mirrored.
+float wrapped(float x, uint wrap, float side) {
+    if (wrap == 1u)
+        return clamp(x, 0.5 / side, 1.0 - 0.5 / side);
+    if (wrap == 2u) {
+        const float twice = x - 2.0 * floor(x * 0.5);
+        return twice > 1.0 ? 2.0 - twice : twice;
+    }
+    return x;
+}
+
+// A vertex's position in the world: a rigid mesh's from the attributes through the instance's place, a skinned one's
+// from the skinned positions, which are the world's.
+vec3 world_position(uint at, uint positions, uint vertex, mat4x3 to_world) {
+    if (positions != none) {
+        const uint p = positions + vertex * 3u;
+        return vec3(skinned[p], skinned[p + 1u], skinned[p + 2u]);
+    }
+    const uint a = at + vertex * vertex_words;
+    return to_world * vec4(uintBitsToFloat(words[a]), uintBitsToFloat(words[a + 1u]), uintBitsToFloat(words[a + 2u]),
+                           1.0);
+}
+
+void main() {
+    const ivec2 texel = ivec2(gl_FragCoord.xy);
+    const vec4 eye = texelFetch(eye_texture, texel, 0);
+    const float distance = length(eye.xyz);
+    if (!(eye.w > 0.0) || !(distance > 0.0)) {
+        result = vec4(0.0);
+        return;
+    }
+    const vec4 faced = texelFetch(face_texture, texel, 0);
+    const vec3 face = faced.xyz;
+    const vec3 view_dir = eye.xyz / distance;
+    const vec3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
+    const vec4 start = vec4(eye.xyz + face * (distance * 0.004), 1.0);
+    const vec3 origin = vec3(dot(world_x, start), dot(world_y, start), dot(world_z, start));
+    const vec3 direction = normalize(vec3(dot(world_x.xyz, ray), dot(world_y.xyz, ray), dot(world_z.xyz, ray)));
+
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, reflect_mask, origin, 0.0, direction, cone.y);
+    while (rayQueryProceedEXT(q)) {
+    }
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        // Where the direction lies at infinity in the kept clip, in front of the kept eye.
+        vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
+        const float w = max(abs(c.z), 1e-6);
+        const vec2 at = clamp(vec2(c.x / w * screen.x + screen.y, c.y / w * screen.z + screen.w), limit.xy, limit.zw);
+        result = vec4(textureLod(kept_color, at, 0.0).rgb, 1.0);
+        return;
+    }
+
+    const float t = rayQueryGetIntersectionTEXT(q, true);
+    const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) * record_words;
+    const uint triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+    const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+    const mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+    const uint attributes = records[record], indices = records[record + 1u], first = records[record + 2u];
+    const uint positions = records[record + 3u], layer = records[record + 4u];
+    const vec3 row_s = vec3(uintBitsToFloat(records[record + 5u]), uintBitsToFloat(records[record + 6u]),
+                            uintBitsToFloat(records[record + 7u]));
+    const vec3 row_t = vec3(uintBitsToFloat(records[record + 8u]), uintBitsToFloat(records[record + 9u]),
+                            uintBitsToFloat(records[record + 10u]));
+    const uint flags = records[record + 14u], sampling = records[record + 15u];
+
+    // The triangle's corners: their places in the world, coordinates through the matrix, and color 0. A mesh whose
+    // attributes are not held (none) faces the ray, white, its texture none.
+    const bool held = attributes != none;
+    const float weights[3] = float[3](1.0 - bary.x - bary.y, bary.x, bary.y);
+    vec3 p[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
+    vec2 uv[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
+    vec4 color = held ? vec4(0.0) : vec4(1.0);
+    for (uint k = 0u; held && k < 3u; ++k) {
+        const uint element = first + triangle * 3u + k;
+        const uint vertex = indices != none ? words[indices + element] : element;
+        p[k] = world_position(attributes, positions, vertex, to_world);
+        const uint a = attributes + vertex * vertex_words;
+        const vec3 st = vec3(uintBitsToFloat(words[a + 3u]), uintBitsToFloat(words[a + 4u]), 1.0);
+        uv[k] = vec2(dot(row_s, st), dot(row_t, st));
+        color += weights[k] * unpackUnorm4x8(words[a + 5u]);
+    }
+    const vec3 across = cross(p[1] - p[0], p[2] - p[0]);
+    const float twice_area = length(across);
+    vec3 normal = twice_area > 0.0 ? across / twice_area : -direction;
+    if (dot(normal, direction) > 0.0)
+        normal = -normal;
+
+    // The copy, at the level of the ray's cone.
+    vec4 texture_color = vec4(1.0);
+    if (held && layer != none) {
+        const vec2 at = weights[0] * uv[0] + weights[1] * uv[1] + weights[2] * uv[2];
+        const vec2 d1 = uv[1] - uv[0], d2 = uv[2] - uv[0];
+        const float texels = abs(d1.x * d2.y - d1.y * d2.x) * cone.z * cone.z;
+        const float angle = cone.x + 0.5 * faced.w * faced.w;
+        const float width = angle * (distance + t) / max(abs(dot(normal, direction)), 0.1);
+        const float level = 0.5 * log2(max(texels, 1e-20) / max(twice_area, 1e-20)) + log2(max(width, 1e-20));
+        const vec2 wrapped_at = vec2(wrapped(at.x, sampling & 3u, cone.z), wrapped(at.y, (sampling >> 2) & 3u, cone.z));
+        texture_color = textureLod(copies, vec3(wrapped_at, float(layer)), clamp(level, 0.0, cone.w - 1.0));
+        const uint swizzle = (sampling >> 4) & 3u;
+        if (swizzle == 1u)
+            texture_color = texture_color.rrrr;
+        else if (swizzle == 2u)
+            texture_color = texture_color.rrrg;
+    }
+
+    // The rasterized color: the channel's material, lit by its ambient and the key light where it is lit.
+    vec3 rasterized = vec3(1.0);
+    if ((flags & hit_rasterized) != 0u) {
+        rasterized = (flags & hit_vertex_material) != 0u ? color.rgb : unpackUnorm4x8(records[record + 12u]).rgb;
+        if ((flags & hit_lit) != 0u) {
+            const vec3 ambient =
+                (flags & hit_vertex_ambient) != 0u ? color.rgb : unpackUnorm4x8(records[record + 13u]).rgb;
+            vec3 light = ambient;
+            if (key.w > 0.0) {
+                const vec3 hit = origin + direction * t;
+                const vec3 toward = key.w == 1.0 ? key.xyz - hit : key.xyz;
+                const float along = length(toward);
+                if (along > 0.0)
+                    light += key_color.rgb * max(dot(normal, toward / along), 0.0);
+            }
+            rasterized *= clamp(light, 0.0, 1.0);
+        }
+    }
+    const vec3 constant = unpackUnorm4x8(records[record + 11u]).rgb;
+    result = vec4(texture_color.rgb * rasterized * constant, 1.0);
+}

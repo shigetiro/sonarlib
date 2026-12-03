@@ -29,6 +29,7 @@
 #include "render/sink.hpp"
 
 #include <gpu/types.hpp>
+#include <sonar/base/shader_blob.h>
 #include <sonar/render.h>
 
 #include <cstddef>
@@ -108,6 +109,22 @@ class EffectChain {
     // drawn: nothing kept, or its shader, pipeline or pass cannot be made, `into` then not drawn.
     bool march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Texture* depth, gpu::Format depth_format,
                gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height, const MarchUniforms& uniforms);
+    // What the rays' reflections read besides the march's textures (M6 step 17m.1): the scene of rays' top level, the
+    // draws' hit records, the traced meshes' attributes and the skinned positions (render/ray_scene.hpp; null: none,
+    // a buffer of none bound in its place), and the textures' small copies (render/hit_textures.hpp).
+    struct ReflectRays {
+        gpu::AccelerationStructure* scene = nullptr;
+        gpu::Buffer* records = nullptr;
+        gpu::Buffer* attributes = nullptr;
+        gpu::Buffer* skinned = nullptr;
+        gpu::Texture* copies = nullptr;
+    };
+    // As march(), each texel's reflected ray traced through the scene of rays instead (effects_reflect_rays.frag,
+    // ray_shader the ray shaders' set of it), its hit shaded by its draw's record and its miss read from the kept
+    // scene, with a share of 1. False, logged once, when it cannot be drawn, `into` then not drawn.
+    bool march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader, gpu::Texture* into,
+                    gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
+                    uint32_t width, uint32_t height, const ReflectRays& rays, const RayReflectUniforms& uniforms);
 
   private:
     enum Stage : uint32_t { stage_bright, stage_tent, stage_kept_w, stage_composite, stage_count };
@@ -166,6 +183,14 @@ class EffectChain {
     gpu::GraphicsPipeline* march_ = nullptr;
     gpu::Format march_depth_ = gpu::Format::invalid;
     bool march_failed_ = false; // for march_depth_
+    // The rays' shader, pipeline (for rays_depth_'s depth), the copies' sampler, linear and repeated, and the buffer of
+    // none.
+    gpu::Shader* rays_shader_ = nullptr;
+    gpu::GraphicsPipeline* rays_ = nullptr;
+    gpu::Format rays_depth_ = gpu::Format::invalid;
+    bool rays_failed_ = false; // for rays_depth_
+    gpu::Sampler* repeat_ = nullptr;
+    gpu::Buffer* none_ = nullptr;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

@@ -77,9 +77,12 @@ uint32_t next_side(uint32_t side) { return std::max(1u, (side + 1) / 2); }
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, composite_, march_})
+    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, composite_, march_, rays_})
         device_.release(p);
     device_.release(march_shader_);
+    device_.release(rays_shader_);
+    device_.release(repeat_);
+    device_.release(none_);
     device_.release(linear_);
     device_.release(point_);
     for (gpu::Shader* s : fragment_shaders_)
@@ -238,6 +241,90 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
     const gpu::TextureSamplerBinding textures[4] = {
         {eye, point_}, {face, point_}, {history_.color, linear_}, {history_.w, point_}};
     device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 4);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    return true;
+}
+
+bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader, gpu::Texture* into,
+                             gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
+                             uint32_t width, uint32_t height, const ReflectRays& rays,
+                             const RayReflectUniforms& uniforms) {
+    if (!ready_ || !history_.color || !into || !depth || !eye || !face || !rays.scene || !rays.records ||
+        !rays.copies || width == 0 || height == 0)
+        return false;
+    if (rays_depth_ != depth_format) {
+        device_.release(rays_);
+        rays_ = nullptr;
+        rays_depth_ = depth_format;
+        rays_failed_ = false;
+    }
+    if (!rays_ && !rays_failed_) {
+        if (!rays_shader_ && ray_shader)
+            rays_shader_ = gpu::create_shader(device_, *ray_shader);
+        if (!repeat_) {
+            gpu::SamplerDesc sampler{};
+            sampler.min_filter = sampler.mag_filter = gpu::Filter::linear;
+            sampler.mipmap_mode = gpu::MipmapMode::linear;
+            sampler.address_u = sampler.address_v = sampler.address_w = gpu::AddressMode::repeat;
+            sampler.debug_name = "effects repeat";
+            repeat_ = device_.create_sampler(sampler);
+        }
+        if (!none_)
+            none_ = device_.create_buffer({gpu::buffer_graphics_storage, 16, "effects none"});
+        // As the march's: only where the surface pass drew.
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = rays_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.depth_stencil.depth_test = true;
+        d.depth_stencil.depth_compare = gpu::CompareOp::greater;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.depth_format = depth_format;
+        d.debug_name = "effects reflect rays";
+        rays_ = rays_shader_ && repeat_ && none_ ? device_.create_pipeline(d) : nullptr;
+        rays_failed_ = rays_ == nullptr;
+    }
+    if (!rays_) {
+        fail("the GPU sink's effects cannot make the rays' shader or pipeline: reflections by rays are drawn from the "
+             "screen",
+             logged_);
+        return false;
+    }
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = into;
+    desc.color[0].load = gpu::LoadOp::clear;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
+    desc.color_count = 1;
+    desc.depth = {depth,
+                  gpu::LoadOp::load,
+                  gpu::StoreOp::dont_care,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  false,
+                  0};
+    gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+    if (!pass) {
+        fail("the GPU sink's effects cannot begin a pass: they are not drawn", logged_);
+        return false;
+    }
+    const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    device_.bind_pipeline(pass, rays_);
+    device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
+    device_.set_scissor(pass, rect);
+    const gpu::TextureSamplerBinding textures[4] = {
+        {eye, point_}, {face, point_}, {history_.color, linear_}, {rays.copies, repeat_}};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 4);
+    gpu::Buffer* const buffers[3] = {rays.records, rays.attributes ? rays.attributes : none_,
+                                     rays.skinned ? rays.skinned : none_};
+    device_.bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, buffers, 3);
+    gpu::AccelerationStructure* const scene = rays.scene;
+    device_.bind_acceleration_structures(pass, 0, &scene, 1);
     device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
     device_.draw(pass, 3, 1, 0, 0);
     device_.end_render_pass(pass);

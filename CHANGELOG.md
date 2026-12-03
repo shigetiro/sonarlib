@@ -9,6 +9,11 @@ change is listed with what callers have to do.
 
 ### Added
 
+- Shape motions in the Ninja kit: `sl_ninja_shape_create` makes a morph of a chunk compile from a shape motion's rows
+  of vertex and normal keys (`sl_ninja_shape_desc`, `sl_ninja_shape_row`, `sl_ninja_shape_key`), once, and
+  `sl_ninja_shape_weights` gives a frame's weights as Ninja's shape draw picks its two keys, which a chunk desc draws
+  the morph (`sl_ninja_shape_morph`) at on the GPU, in place of the game's blend of every record on the CPU each draw.
+
 - `sonar_port_tree_lock(test...)` in `SonarPort.cmake`: the tests given take one ctest lock named by the build's tree,
   for tests that build a target or run `sl_port.py` on the build's `sl_port` folder while ctest runs. The tests of
   `sonar_port_declarations` and `sonar_port_puns` take it, so a port's tests can run in parallel (`ctest -j`).

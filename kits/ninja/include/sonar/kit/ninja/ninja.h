@@ -554,6 +554,71 @@ SL_API void sl_ninja_morph_destroy(sl_ninja_morph* morph);
     the kit does not know. */
 SL_API sl_result sl_ninja_morph_get_counts(const sl_ninja_morph* morph, sl_ninja_morph_counts* out);
 
+/* ---- Shape motions ---------------------------------------------------------------------------------------------- */
+
+/** A shape motion (Ninja's NJS_MOTION of vertex and normal keys) as a morph: what a game's shape draw
+    (njDrawShapeMotion's chunk walk) writes into each node's vertex list each draw, a blend of the two keys around the
+    frame, drawn by the GPU from targets made once. */
+typedef struct sl_ninja_shape sl_ninja_shape;
+
+/** One key of a channel: its frame, and its records' values, 3 floats a record, as an NJS_MKEY_P points to. */
+typedef struct sl_ninja_shape_key {
+    uint32_t frame;      /**< the key's frame, the keys of a channel in ascending order */
+    const float* values; /**< a position channel: x, y and z of each record of the node's vertex list, in order; a
+                              normal channel: of each record with a normal (all but colour-only records), in order */
+} sl_ninja_shape_key;
+
+/** One row of a shape motion: a node's keys, its vertex channel's and its normal channel's (the motion's type's
+    vertex and normal bits, in that order among the row's channels). A channel of no keys leaves the node's positions,
+    or normals, as compiled. */
+typedef struct sl_ninja_shape_row {
+    const sl_ninja_shape_key* positions; /**< the vertex channel's keys, frames ascending */
+    uint32_t position_count;             /**< keys in positions; 0 for none */
+    const sl_ninja_shape_key* normals;   /**< the normal channel's keys, frames ascending */
+    uint32_t normal_count;               /**< keys in normals; 0 for none */
+} sl_ninja_shape_row;
+
+/** What a shape is made of. */
+typedef struct sl_ninja_shape_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ninja_shape_desc); /**< in C: SL_SIZE(sl_ninja_shape_desc) */
+    /** A chunk compile of the tree for the motion walks (SL_NINJA_COMPILE_MOTION), which the shape draws in place
+        of: it outlives the shape. */
+    const sl_ninja_model* base;
+    /** The motion's rows: row r is the base's r-th node, in the walk's order, without SL_NINJA_EVAL_SHAPE_SKIP, as the
+        shape draw takes a row for each such node, drawn or not. Rows past those nodes are not read; nodes past the
+        rows keep their records. Read only by the create. */
+    const sl_ninja_shape_row* rows;
+    uint32_t row_count; /**< rows in rows */
+    uint32_t flags;     /**< SL_NINJA_MORPH_NORMALIZE, or 0 for normals drawn as the blend leaves them, as Ninja does */
+} sl_ninja_shape_desc;
+
+/** Makes a shape of desc's base and rows into *out: a morph of the base (sl_ninja_shape_morph) whose targets are the
+    keys, each moving its row's node's writes from the base's records to the key's. Channels whose keys have the same
+    frames share targets, one per key; the shape's weights at a frame (sl_ninja_shape_weights) are the two keys around
+    it, so a draw of the morph at them draws each moved record at the blend Ninja's shape draw writes, the base's
+    records weighing nothing. Writes of nodes with SL_NINJA_EVAL_SHAPE_SKIP and past the rows do not move. The shape
+    reads nothing of the rows after the create.
+
+    SL_OK; SL_ERROR_INVALID_ARGUMENT for a NULL desc or out, a desc of a size the kit does not know, a NULL or Ginja
+    base, a base compiled for another walk than the motion walks, NULL rows with a row_count, NULL keys with a count or
+    a key with NULL values, or flags other than SL_NINJA_MORPH_*; SL_ERROR_UNSUPPORTED for rows with no key, or with
+    more targets than SL_MESH_MAX_MORPH_TARGETS, or a base with vertex chunks the compile skips
+    (sl_ninja_model_counts.ignored_vertex_chunks), whose records the keys count too; SL_ERROR_NOT_INITIALIZED when the
+    render module is stopped or the base has no core model; SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure.
+    Allocates. Game thread: it creates core resources. */
+SL_API sl_result sl_ninja_shape_create(const sl_ninja_shape_desc* desc, sl_ninja_shape** out);
+/** Releases a shape and its morph. NULL is ignored. Game thread. */
+SL_API void sl_ninja_shape_destroy(sl_ninja_shape* shape);
+/** The shape's morph, to draw (sl_ninja_chunk_desc.morph) and count (sl_ninja_morph_get_counts); it lives as long as
+    the shape. NULL for a NULL shape. */
+SL_API const sl_ninja_morph* sl_ninja_shape_morph(const sl_ninja_shape* shape);
+/** Writes the shape's weights at frame into weights, up to capacity of them, as Ninja's shape draw finds the keys:
+    of each channel's keys, the last at or before the frame's whole part, found by Ninja's halving search, at 1 less the
+    rate, and the next, or the first after the last, at the rate, which is the frame's way from the one key to the
+    next, or past the last key the frames past it, as Ninja's does. A frame below 0 or not finite is taken as 0. Every
+    other target weighs 0. Returns the shape's targets, the weights a draw takes; 0 for a NULL shape. */
+SL_API uint32_t sl_ninja_shape_weights(const sl_ninja_shape* shape, float frame, float* weights, uint32_t capacity);
+
 /* ---- The chunk draw --------------------------------------------------------------------------------------------- */
 
 /** What draws compiled chunk and Ginja models into core's frames: a material cache, and what a draw reuses. One per

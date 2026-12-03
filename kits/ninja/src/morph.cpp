@@ -186,6 +186,94 @@ bool vertex_parts(const sl_ninja_model& m, const Vertex& v, bool normal, bool no
 
 } // namespace
 
+namespace sonar::ninja {
+
+sl_result make_morph_core(sl_ninja_morph& morph, Vector<float>& deltas, Vector<uint8_t>& moved,
+                          const Vector<uint8_t>& turns) {
+    const sl_ninja_model* base = morph.base;
+    const auto terms = static_cast<uint32_t>(base->terms.size());
+    sl_ninja_morph_counts& counts = morph.counts;
+    // Each part of the base's moves by each key, from its writes' moves, and each GPU vertex counted where a key
+    // moves it.
+    const bool normalize = (morph.flags & SL_NINJA_MORPH_NORMALIZE) != 0;
+    const size_t part_count = base->parts.size();
+    Vector<float> positions, normals;
+    Vector<uint32_t> chain;
+    Vector<Recipe> recipes;
+    Vector<Share> shares;
+    if (!positions.resize(static_cast<size_t>(morph.key_count) * part_count * 3, 0.0f) ||
+        !normals.resize(static_cast<size_t>(morph.key_count) * part_count * 3, 0.0f))
+        return SL_ERROR_OUT_OF_MEMORY;
+    bool any_cpu = false;
+    for (const Section& s : base->sections) {
+        if (s.bits & strip_cpu) {
+            any_cpu = true;
+            counts.cpu_vertices += s.vertex_count;
+            continue;
+        }
+        const bool with_normals = needs_normal(s.path, s.bits);
+        for (uint32_t i = 0; i < s.vertex_count; ++i) {
+            const Vertex& v = base->vertices[s.first_vertex + i];
+            bool inexact = false;
+            if (!vertex_parts(*base, v, with_normals, normalize, moved.data(), turns.data(), chain, recipes, shares,
+                              inexact))
+                return SL_ERROR_OUT_OF_MEMORY;
+            // Parts that are not the vertex's, which a store of another kit could hold, do not move.
+            bool paired = recipes.size() == v.part_count;
+            for (uint32_t r = 0; paired && r < v.part_count; ++r)
+                paired = recipes[r].joint == base->parts[v.first_part + r].joint;
+            bool any = false;
+            for (uint32_t r = 0; paired && r < v.part_count; ++r) {
+                const Recipe& recipe = recipes[r];
+                for (uint32_t k = 0; k < morph.key_count; ++k) {
+                    const float* d = deltas.data() + static_cast<size_t>(k) * terms * 6;
+                    const size_t at = (static_cast<size_t>(k) * part_count + v.first_part + r) * 3;
+                    float* p = positions.data() + at;
+                    float* q = normals.data() + at;
+                    for (uint32_t x = 0; x < recipe.count; ++x) {
+                        const Share& share = shares[recipe.first + x];
+                        const float* move = d + static_cast<size_t>(share.term) * 6;
+                        for (int c = 0; c < 3; ++c) {
+                            p[c] += share.coefficient * move[c];
+                            q[c] += with_normals ? share.coefficient * move[3 + c] : 0.0f;
+                        }
+                    }
+                    for (int c = 0; c < 3; ++c) {
+                        if (!std::isfinite(p[c]) || !std::isfinite(q[c]))
+                            p[c] = q[c] = 0.0f;
+                        any = any || p[c] != 0.0f || q[c] != 0.0f;
+                    }
+                }
+            }
+            if (!paired)
+                for (uint32_t r = 0; r < recipes.size() && !inexact; ++r)
+                    for (uint32_t x = 0; x < recipes[r].count && !inexact; ++x)
+                        inexact = moved[shares[recipes[r].first + x].term] != 0;
+            counts.vertices += any ? 1u : 0u;
+            counts.spread_vertices += inexact ? 1u : 0u;
+        }
+    }
+    if (any_cpu) {
+        morph.term_deltas.swap(deltas);
+        morph.moved.swap(moved);
+    }
+
+    if (!base->sections.empty()) {
+        MeshMorph targets;
+        targets.positions = positions.data();
+        targets.normals = normals.data();
+        targets.targets = morph.key_count;
+        targets.flags = normalize ? SL_MESH_MORPH_NORMALIZE : 0u;
+        if (!make_chunk_core(*base, &targets, morph.meshes, morph.mesh_count, morph.model, nullptr))
+            return SL_ERROR_OUT_OF_MEMORY;
+        if (morph.model.id == 0)
+            return sl_render_is_initialized() ? SL_ERROR_OUT_OF_MEMORY : SL_ERROR_NOT_INITIALIZED;
+    }
+    return SL_OK;
+}
+
+} // namespace sonar::ninja
+
 sl_ninja_morph::~sl_ninja_morph() {
     sl_model_release(model);
     for (uint32_t i = 0; i < mesh_count; ++i)
@@ -280,82 +368,9 @@ sl_result sl_ninja_morph_create(const sl_ninja_morph_desc* desc, sl_ninja_morph*
         }
     }
 
-    // Each part of the base's moves by each key, from its writes' moves, and each GPU vertex counted where a key
-    // moves it.
-    const bool normalize = (desc->flags & SL_NINJA_MORPH_NORMALIZE) != 0;
-    const size_t part_count = base->parts.size();
-    Vector<float> positions, normals;
-    Vector<uint32_t> chain;
-    Vector<Recipe> recipes;
-    Vector<Share> shares;
-    if (!positions.resize(static_cast<size_t>(desc->key_count) * part_count * 3, 0.0f) ||
-        !normals.resize(static_cast<size_t>(desc->key_count) * part_count * 3, 0.0f))
-        return fail(SL_ERROR_OUT_OF_MEMORY);
-    bool any_cpu = false;
-    for (const Section& s : base->sections) {
-        if (s.bits & strip_cpu) {
-            any_cpu = true;
-            counts.cpu_vertices += s.vertex_count;
-            continue;
-        }
-        const bool with_normals = needs_normal(s.path, s.bits);
-        for (uint32_t i = 0; i < s.vertex_count; ++i) {
-            const Vertex& v = base->vertices[s.first_vertex + i];
-            bool inexact = false;
-            if (!vertex_parts(*base, v, with_normals, normalize, moved.data(), turns.data(), chain, recipes, shares,
-                              inexact))
-                return fail(SL_ERROR_OUT_OF_MEMORY);
-            // Parts that are not the vertex's, which a store of another kit could hold, do not move.
-            bool paired = recipes.size() == v.part_count;
-            for (uint32_t r = 0; paired && r < v.part_count; ++r)
-                paired = recipes[r].joint == base->parts[v.first_part + r].joint;
-            bool any = false;
-            for (uint32_t r = 0; paired && r < v.part_count; ++r) {
-                const Recipe& recipe = recipes[r];
-                for (uint32_t k = 0; k < desc->key_count; ++k) {
-                    const float* d = deltas.data() + static_cast<size_t>(k) * terms * 6;
-                    const size_t at = (static_cast<size_t>(k) * part_count + v.first_part + r) * 3;
-                    float* p = positions.data() + at;
-                    float* q = normals.data() + at;
-                    for (uint32_t x = 0; x < recipe.count; ++x) {
-                        const Share& share = shares[recipe.first + x];
-                        const float* move = d + static_cast<size_t>(share.term) * 6;
-                        for (int c = 0; c < 3; ++c) {
-                            p[c] += share.coefficient * move[c];
-                            q[c] += with_normals ? share.coefficient * move[3 + c] : 0.0f;
-                        }
-                    }
-                    for (int c = 0; c < 3; ++c) {
-                        if (!std::isfinite(p[c]) || !std::isfinite(q[c]))
-                            p[c] = q[c] = 0.0f;
-                        any = any || p[c] != 0.0f || q[c] != 0.0f;
-                    }
-                }
-            }
-            if (!paired)
-                for (uint32_t r = 0; r < recipes.size() && !inexact; ++r)
-                    for (uint32_t x = 0; x < recipes[r].count && !inexact; ++x)
-                        inexact = moved[shares[recipes[r].first + x].term] != 0;
-            counts.vertices += any ? 1u : 0u;
-            counts.spread_vertices += inexact ? 1u : 0u;
-        }
-    }
-    if (any_cpu) {
-        morph->term_deltas.swap(deltas);
-        morph->moved.swap(moved);
-    }
-
-    if (!base->sections.empty()) {
-        MeshMorph targets;
-        targets.positions = positions.data();
-        targets.normals = normals.data();
-        targets.targets = desc->key_count;
-        targets.flags = normalize ? SL_MESH_MORPH_NORMALIZE : 0u;
-        if (!make_chunk_core(*base, &targets, morph->meshes, morph->mesh_count, morph->model, nullptr))
-            return fail(SL_ERROR_OUT_OF_MEMORY);
-        if (morph->model.id == 0)
-            return fail(sl_render_is_initialized() ? SL_ERROR_OUT_OF_MEMORY : SL_ERROR_NOT_INITIALIZED);
-    }
+    const sl_result r = make_morph_core(*morph, deltas, moved, turns);
+    if (r != SL_OK)
+        return fail(r);
     *out = morph;
     return SL_OK;
 }

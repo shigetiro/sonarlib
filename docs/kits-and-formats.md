@@ -590,6 +590,19 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   whose weights add up to 0, which the compile leaves out, or several writes in one part whose normals a key turns under
   `SL_NINJA_MORPH_NORMALIZE`, made unit length as their sum rather than each (`spread_vertices`); and weighted writes
   whose weight a key changes, drawn at the base's (`weight_changes`).
+- **Shape motions.** Ninja's shape draw (`njDrawShapeMotion`'s chunk walk) writes each draw, into each node's vertex
+  list, every record's position, and normal, blended from the two keys of the node's row around the frame: a pass over
+  the vertices on the CPU, and a vertex list the draw reads anew. `sl_ninja_shape_create` makes the shape motion a
+  morph once: the base, a chunk compile for the motion walks, and the motion's rows, row r the r-th node in the walk's
+  order without `SL_NINJA_EVAL_SHAPE_SKIP`, as the shape draw takes them. Each key is a target that moves its row's
+  node's writes from the base's records to the key's: the compile keeps a node's writes in its list's order, one a
+  record, so write i is the key's floats 3i to 3i + 2, and its normal the normal channel's record among those with
+  normals. Channels with the same frames share targets, one per key. `sl_ninja_shape_weights` gives a frame's weights
+  as Ninja's key search finds them, by its halving search: the last key at or before the frame's whole part at 1 less
+  the rate, and the next at the rate, past the last key the first, at the frames past the last, as Ninja extrapolates.
+  They add up to 1, so the base's records weigh nothing, and a chunk desc draws the morph (`sl_ninja_shape_morph`) at
+  them through core's morph targets. A base with vertex chunks the compile skips is refused, as the keys count their
+  records too, and so are rows of more keys than core's morph targets (`SL_MESH_MAX_MORPH_TARGETS`).
 - **The textures a model reads.** `sl_ninja_model_textures` gives the indices into the texture list that a compiled
   model's strips, or its Ginja records' texture parameters, bind, each once. A draw reads the list's entries at those
   indices, and at its start state's texture where a strip or record binds none, and no others, so a port can fill

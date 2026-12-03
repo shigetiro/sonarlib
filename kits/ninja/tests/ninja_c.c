@@ -68,6 +68,12 @@ int sl_test_ninja_c(void) {
     sl_ninja_morph_desc morph_desc = {SL_SIZE(sl_ninja_morph_desc), .keys = keys, .key_count = 1,
                                       .flags = SL_NINJA_MORPH_NORMALIZE, .moved_nodes = NULL};
     sl_ninja_morph_counts morph_counts = {SL_SIZE(sl_ninja_morph_counts)};
+    static const float shape_values[3] = {0.0f, 0.0f, 0.0f};
+    const sl_ninja_shape_key shape_keys[1] = {{0, shape_values}};
+    const sl_ninja_shape_row shape_row = {shape_keys, 1, NULL, 0};
+    sl_ninja_shape* shape = NULL;
+    sl_ninja_shape_desc shape_desc = {SL_SIZE(sl_ninja_shape_desc), .rows = &shape_row, .row_count = 1, .flags = 0};
+    float shape_weights[1] = {0.0f};
     static const sl_ninja_host_chunk_model host_model = {NULL, NULL, {0.0f, 0.0f, 0.0f}, 0.0f};
     sl_ninja_host_node host_node = {NULL, NULL};
     if (!sl_ninja_find_chunk(data, sizeof data, "NJCM", &chunk) || chunk.size != 4 || chunk.next != 12)
@@ -109,6 +115,18 @@ int sl_test_ninja_c(void) {
         return 15;
     }
     sl_ninja_morph_destroy(NULL);
+    /* A shape: none of a NULL base, nor of a model compiled for one model's draw rather than the motion walks. */
+    if (sl_ninja_shape_create(&shape_desc, &shape) != SL_ERROR_INVALID_ARGUMENT || shape ||
+        sl_ninja_shape_morph(NULL) != NULL || sl_ninja_shape_weights(NULL, 1.0f, shape_weights, 1) != 0) {
+        sl_ninja_model_release(model);
+        return 18;
+    }
+    shape_desc.base = model;
+    if (sl_ninja_shape_create(&shape_desc, &shape) != SL_ERROR_INVALID_ARGUMENT || shape) {
+        sl_ninja_model_release(model);
+        return 19;
+    }
+    sl_ninja_shape_destroy(NULL);
     sl_ninja_ginja_state_default(&ginja.start);
     if (ginja.start.texture != -1 || ginja.start.depth_compare != SL_GX_LEQUAL || ginja.start.material[0] != 255 ||
         sl_ninja_draw_ginja(NULL, NULL, view, model, &ginja, &ginja_result) != SL_ERROR_INVALID_ARGUMENT ||

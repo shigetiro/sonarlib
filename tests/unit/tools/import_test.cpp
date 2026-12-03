@@ -367,7 +367,8 @@ TEST_CASE("a finished import removes the cache files no add of its used, and onl
     write_host_file(tmp / "cache/0123456789abcdef0123456789abcdef01234567.x", "kept");
 
     // An abort removes nothing; its adds' files stay with the earlier ones.
-    const sl_import_desc desc = desc_for(sources.image, tmp / "b.slpack", cache);
+    const std::string output = tmp / "b.slpack"; // the desc keeps its characters, so it lives as long
+    const sl_import_desc desc = desc_for(sources.image, output, cache);
     sl_import* imp = nullptr;
     REQUIRE_EQ(sl_import_begin(&desc, &imp), SL_OK);
     for (const sl_import_entry& entry : standard_entries(2))

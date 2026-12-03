@@ -3471,6 +3471,7 @@ TEST_CASE("material lowering: a view from another eye neither takes the mirror n
     CHECK(both.stats[0].reflect_presents >= 2u);
 }
 
+#if SONAR_TEST_RAYS // a build without ray queries has no case that draws by rays
 // Reflections by rays (17m.1): the camera 30° over a floor of black water, prelit, and two boxes over it, each in no
 // combiner, so drawn in its texture times its vertex color times the draw's: the near box ahead where its reflection
 // lies under it in view, the far one off to the side and above the view's top edge, where only a reflected ray meets
@@ -3712,6 +3713,7 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
     }
     return out;
 }
+#endif
 
 TEST_CASE("material lowering: a reflection by rays by numbers") {
     // Off, then at rays colored and white, at rays without the far box, and at screen with and without it. The floor

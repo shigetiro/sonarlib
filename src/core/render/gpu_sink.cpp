@@ -3456,7 +3456,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         HitLayers layers;
         Vector<HitCopy> copies;
         bool on = false;
-        bool reset = false; // turned off since the main thread last recorded: the layers ready go
+        bool reset = false;   // turned off since the main thread last recorded: the layers ready go
         bool backlog = false; // turned on with textures made before: the next command buffer copies them all
         gpu::Texture* array = nullptr;
         uint32_t array_layers = 0;

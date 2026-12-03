@@ -2,6 +2,7 @@
 // Planar reflections on the CPU (render/reflections.hpp): the planes merged and chosen, held by a margin, and the
 // mirror's matrix that draws the frame again about the chosen one.
 #include "render/reflections.hpp"
+#include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/shadows.hpp"
 
@@ -475,6 +476,88 @@ TEST_CASE("the march's rows") {
     sonar::render::reflect_uniforms(&plane, true, view, projection, 1920, 1080, 1.0f, u);
     CHECK_NEAR(u.plane[3], 10.0, 1e-4);
     CHECK(u.trace[0] == 1.0f);
+}
+
+TEST_CASE("the rays' block and the added lights a hit takes") {
+    using sonar::render::PlacedLight;
+    using sonar::render::RayReflectUniforms;
+    using sonar::render::ScreenHistory;
+    const double at[3] = {0.0, 10.0, 20.0};
+    const sl_mat34 view = camera(at, 0.5235987755982988);
+    const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    ScreenHistory history;
+    history.kept = true;
+    sonar::render::clip_from_world(projection, view, history.clip_from_world);
+    RayReflectUniforms u;
+    REQUIRE(sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+    // The world rows undo the view: the eye's origin is the camera's place.
+    for (int r = 0; r < 3; ++r)
+        CHECK_NEAR(u.world[r][3], at[r], 1e-4);
+    CHECK_NEAR(u.cone[0], 2.0 / (360.0 * (1.0 / std::tan(0.5))), 1e-7);
+    CHECK_NEAR(u.cone[1], sonar::render::ray_reach * 1000.0, 1.0);
+    CHECK(u.cone[2] == static_cast<float>(sonar::render::hit_copy_size));
+    CHECK(u.cone[3] == static_cast<float>(sonar::render::hit_copy_levels));
+    CHECK(u.light_count[0] == 0.0f);
+    history.kept = false;
+    CHECK(!sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+    history.kept = true;
+    REQUIRE(sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+
+    // The surfaces' view, one of its lens whose camera stands 5 to the side (a layer drawn apart), and one of another
+    // lens.
+    sl_view_desc views[3]{};
+    for (sl_view_desc& v : views) {
+        v.target = SL_TARGET_MAIN;
+        v.camera.view = view;
+        v.camera.projection = projection;
+    }
+    views[1].camera.view.m[0][3] -= 5.0f;
+    views[2].camera.view.m[0][3] -= 5.0f;
+    views[2].camera.projection = perspective(0.8f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    const auto light = [](float x, float y, float z, float reach, uint32_t seen_in, uint32_t owner, float kind) {
+        PlacedLight l{};
+        l.position[0] = x, l.position[1] = y, l.position[2] = z;
+        l.reach = reach;
+        l.color[0] = 0.5f, l.color[1] = 0.25f, l.color[2] = x;
+        l.kind = kind;
+        l.view = seen_in;
+        l.owner = owner;
+        return l;
+    };
+    std::vector<PlacedLight> lights = {
+        light(1.0f, 2.0f, 3.0f, 10.0f, 0, 2, 0.0f),       // an owner's alone: not taken
+        light(1.0f, 2.0f, 3.0f, 10.0f, 1, 0, 1.0f),       // by its own view's camera, of the same lens: 5 over
+        light(1.0f, 2.0f, 3.0f, 10.0f, 2, 0, 2.0f),       // another lens's: by the surfaces' camera, where it is
+        light(0.0f, 10.0f, -1500.0f, 400.0f, 0, 0, 0.0f), // 1520 from the eye, reach 400: past the far plane
+        light(0.0f, 10.0f, -1100.0f, 400.0f, 0, 0, 0.0f), // 1120 from it: taken
+        light(1.0f, 2.0f, 3.0f, 0.0f, 0, 0, 0.0f),        // no reach
+    };
+    for (uint32_t k = 0; k < 10; ++k)
+        lights.push_back(light(static_cast<float>(k), 0.0f, 0.0f, 5.0f, 0, 0, 0.0f));
+    const uint32_t n =
+        sonar::render::place_hit_lights(lights.data(), static_cast<uint32_t>(lights.size()), views, 3, 0, 1000.0, u);
+    CHECK_EQ(n, sonar::render::ray_hit_lights);
+    CHECK(u.light_count[0] == static_cast<float>(sonar::render::ray_hit_lights));
+    const auto place = [&](uint32_t i, double x, double y, double z, double reach) {
+        CHECK_NEAR(u.lights[i][0][0], x, 1e-3);
+        CHECK_NEAR(u.lights[i][0][1], y, 1e-3);
+        CHECK_NEAR(u.lights[i][0][2], z, 1e-3);
+        CHECK_NEAR(u.lights[i][0][3], reach, 1e-4);
+    };
+    place(0, -4.0, 2.0, 3.0, 10.0);
+    CHECK(u.lights[0][1][0] == 0.5f);
+    CHECK(u.lights[0][1][1] == 0.25f);
+    CHECK(u.lights[0][1][3] == 1.0f);
+    place(1, 1.0, 2.0, 3.0, 10.0);
+    CHECK(u.lights[1][1][3] == 2.0f);
+    place(2, 0.0, 10.0, -1100.0, 400.0);
+    for (uint32_t i = 3; i < sonar::render::ray_hit_lights; ++i)
+        place(i, i - 3.0, 0.0, 0.0, 5.0);
+    // None, or a view past the views: none, and the rows zeroed.
+    CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 0, views, 3, 0, 1000.0, u), 0u);
+    CHECK(u.light_count[0] == 0.0f);
+    CHECK(u.lights[0][0][3] == 0.0f);
+    CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 5, views, 3, 3, 1000.0, u), 0u);
 }
 
 TEST_CASE("the paint's busyness") {

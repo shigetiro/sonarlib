@@ -17,6 +17,7 @@
 
 namespace sonar::render {
 
+struct PlacedLight; // lights.hpp
 struct TextureMean; // lights.hpp
 
 // A piece of a reflective draw's plane in the world at a present (sl_frame::reflectors).
@@ -193,6 +194,9 @@ static_assert(sizeof(MarchUniforms) == 6 * 16);
 // kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made.
 bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out);
 
+// The most of the frame's added lights a reflected ray's hit takes (place_hit_lights).
+constexpr uint32_t ray_hit_lights = 8;
+
 // The rays' block (effect_chain.cpp, effects_reflect_rays.frag, M6 step 17m.1): the march's, for the misses, then
 // what a pass of the same texels reads to trace each one's reflected ray through the scene of rays and shade its hit.
 struct RayReflectUniforms {
@@ -206,8 +210,12 @@ struct RayReflectUniforms {
     // A half-size texel's angle in radians, the rays' reach (ray_reach times the view's far), the copies' side and
     // their levels (hit_textures.hpp).
     float cone[4];
+    // The frame's added lights a hit takes (place_hit_lights): how many in the first, then 0; and each one's place in
+    // the world and its reach there, then its color in linear light and its kind (PlacedLight::kind).
+    float light_count[4];
+    float lights[ray_hit_lights][2][4];
 };
-static_assert(sizeof(RayReflectUniforms) == 12 * 16);
+static_assert(sizeof(RayReflectUniforms) == (13 + 2 * ray_hit_lights) * 16);
 
 // How far a reflected ray reaches, times the view's far plane.
 constexpr double ray_reach = 100.0;
@@ -217,6 +225,15 @@ constexpr double ray_reach = 100.0;
 // march_uniforms is, or the view cannot be inverted.
 bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, const sl_mat44& projection, double far,
                           uint32_t height, RayReflectUniforms& out);
+
+// Puts into out, whose world rows ray_reflect_uniforms made for surfaces drawn by views[surfaces] (of view_count), the
+// frame's added lights a reflected ray's hit takes: the first ray_hit_lights of lights (light_count of them), in their
+// order, the brightest at the eye first (place_lights, merge_lights), that light every draw (owner 0) and whose reach
+// comes within the view's far plane far of the eye, past which the game draws nothing to hit. Each is in the surfaces'
+// eye space as LightsWriter::write places it, by its own view's camera where that view is of the surfaces' lens, else
+// by theirs, then in the world by out's rows, its reach scaled with both. The rest of out's lights zeroed; how many.
+uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
+                          uint32_t view_count, uint32_t surfaces, double far, RayReflectUniforms& out);
 
 // The plane of a block with none: a normal of 0 and a d no point's eye distance is a hundred times.
 constexpr float no_plane_d = 3.0e38f;

@@ -3475,8 +3475,11 @@ TEST_CASE("material lowering: a view from another eye neither takes the mirror n
 // combiner, so drawn in its texture times its vertex color times the draw's: the near box ahead where its reflection
 // lies under it in view, the far one off to the side and above the view's top edge, where only a reflected ray meets
 // it. Each step sets a mode and presents that many frames, the boxes colored (the texture red over blue, the vertex
-// color ray_vertex) or white (a white texture and vertex color), the far box drawn or not; the last one's pixels and
-// stats are kept. The scene of rays is asked for at the start.
+// color ray_vertex) or white (a white texture and vertex color), the far box drawn or not, and its lamp: 0 none, the
+// boxes in no combiner; 1 the boxes in a lighting channel that lights nothing, its material the vertex color, times
+// the texture, with the added lights on; 2 that and a light by the near box's face toward the camera; 3 the light with
+// the added lights off. The last frame's pixels and stats are kept. The scene of rays is asked for at the start, and
+// the added lights where a step has a lamp.
 constexpr uint8_t ray_vertex[4] = {204, 255, 153, 255};
 constexpr double ray_tilt = 0.5, ray_tilt_cos = 0.86602540378443865; // the sine and cosine of 30°
 constexpr double ray_floor = -5.0;                                   // the floor's height, the eye at 0
@@ -3485,6 +3488,7 @@ struct RayStep {
     uint32_t presents;
     bool colored;
     bool far_box;
+    uint8_t lamp;
 };
 struct RayFrames {
     std::vector<std::vector<uint8_t>> pixels;
@@ -3514,6 +3518,10 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
     REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
     REQUIRE(!steps.empty());
     REQUIRE_EQ(sl_render_set_reflections(steps.front().mode), SL_OK);
+    // Before the meshes, so that their shapes are taken.
+    const bool lamps = std::any_of(steps.begin(), steps.end(), [](const RayStep& s) { return s.lamp != 0; });
+    if (lamps)
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_ADDED), SL_OK);
 
     // The floor at ray_floor, wider than the view reaches.
     const float fy = static_cast<float>(ray_floor);
@@ -3615,6 +3623,24 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
     plain.cull = SL_CULL_NONE;
     const sl_material box_material = sl_material_create(&plain);
     REQUIRE(box_material.id != 0);
+    // The boxes in a lighting channel: the texture times the channel, which lights nothing, its material the vertex's.
+    sl_combiner_desc channel_combiner = combiner;
+    sl_combiner_stage& channel_stage = channel_combiner.stages[0];
+    channel_stage.color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                           SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    channel_stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                           SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    channel_stage.texture = 0;
+    channel_stage.texcoord = 0;
+    channel_stage.channel = SL_COLOR0A0;
+    channel_combiner.channel_count = 1;
+    channel_combiner.lighting[0] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER,
+                                    0, SL_DIFFUSE_NONE,        SL_ATTENUATION_NONE};
+    channel_combiner.lighting[2] = channel_combiner.lighting[0];
+    sl_material_desc channel_desc = plain;
+    channel_desc.combiner = &channel_combiner;
+    const sl_material channel_material = sl_material_create(&channel_desc);
+    REQUIRE(channel_material.id != 0);
     sl_combiner_params floor_params{};
     floor_params.registers[1][3] = 255;
 
@@ -3631,6 +3657,8 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
     const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
     for (const RayStep& step : steps) {
         REQUIRE_EQ(sl_render_set_reflections(step.mode), SL_OK);
+        if (lamps)
+            REQUIRE_EQ(sl_render_set_lighting(step.lamp == 3 ? 0u : SL_LIGHTING_ADDED), SL_OK);
         for (uint32_t pass = 0; pass < step.presents; ++pass) {
             sl_frame* frame = sl_frame_begin();
             REQUIRE(frame != nullptr);
@@ -3652,7 +3680,7 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
             d.combiner_params = &floor_params;
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             d.mesh = step.colored ? colored_box : white_box;
-            d.material = box_material;
+            d.material = step.lamp != 0 ? channel_material : box_material;
             d.combiner_params = nullptr;
             d.textures = step.colored ? &colored_binding : &white_binding;
             d.texture_count = 1;
@@ -3662,6 +3690,15 @@ RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
             if (step.far_box) {
                 d.xforms = &far_xf;
                 REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            }
+            if (step.lamp >= 2) {
+                // A light 1.5 before the near box's face toward the camera, at its middle, reaching 4.
+                sl_scene_light_desc light{};
+                light.struct_size = sizeof light;
+                light.position = {0.0f, -2.75f, -12.5f};
+                light.radius = 4.0f;
+                light.color = {4.0f, 4.0f, 4.0f};
+                REQUIRE_EQ(sl_frame_scene_light(frame, view, &light), SL_OK);
             }
             REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
             REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
@@ -3686,12 +3723,12 @@ TEST_CASE("material lowering: a reflection by rays by numbers") {
 #if !SONAR_TEST_RAYS
     // A build without ray queries draws nothing by rays: nothing to check.
 #else
-    const RayFrames r = draw_ray_reflections({{SL_REFLECTIONS_OFF, 2, true, true},
-                                              {SL_REFLECTIONS_RAYS, 4, true, true},
-                                              {SL_REFLECTIONS_RAYS, 4, false, true},
-                                              {SL_REFLECTIONS_RAYS, 4, true, false},
-                                              {SL_REFLECTIONS_SCREEN, 4, true, true},
-                                              {SL_REFLECTIONS_SCREEN, 4, true, false}});
+    const RayFrames r = draw_ray_reflections({{SL_REFLECTIONS_OFF, 2, true, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, true, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, false, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 0},
+                                              {SL_REFLECTIONS_SCREEN, 4, true, true, 0},
+                                              {SL_REFLECTIONS_SCREEN, 4, true, false, 0}});
     REQUIRE_EQ(r.pixels.size(), size_t{6});
     const std::vector<uint8_t>&off = r.pixels[0], &colored = r.pixels[1], &white = r.pixels[2],
           &near_only = r.pixels[3], &screen = r.pixels[4], &screen_near = r.pixels[5];
@@ -3736,6 +3773,45 @@ TEST_CASE("material lowering: a reflection by rays by numbers") {
     CHECK(far_seen >= 8u);
     CHECK_EQ(far_off_floor, 0u);
     CHECK_EQ(screen_moved, 0u);
+#endif
+}
+
+TEST_CASE("material lowering: the added lights at a reflected ray's hit") {
+    // The boxes in a lighting channel, at rays: with the added lights on and none given, with a light by the near box's
+    // face, and with that light and the added lights off. Where the floor reflects the near box, the light makes it
+    // brighter and nowhere darker; with the added lights off the floor is as with none given, byte for byte.
+#if !SONAR_TEST_RAYS
+    // A build without ray queries draws nothing by rays: nothing to check.
+#else
+    const RayFrames r = draw_ray_reflections({{SL_REFLECTIONS_OFF, 2, true, false, 1},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 1},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 2},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 3}});
+    REQUIRE_EQ(r.pixels.size(), size_t{4});
+    const std::vector<uint8_t>&off = r.pixels[0], &unlit = r.pixels[1], &lamp = r.pixels[2], &lights_off = r.pixels[3];
+    uint32_t reflecting = 0, brighter = 0, darker = 0, off_moved = 0;
+    for (size_t p = 0; p + 4 <= off.size(); p += 4) {
+        const bool on_floor = off[p] == 0 && off[p + 1] == 0 && off[p + 2] == 0;
+        if (!on_floor)
+            continue;
+        off_moved += !std::equal(&unlit[p], &unlit[p] + 4, &lights_off[p]);
+        if (unlit[p] + unlit[p + 2] < 8)
+            continue;
+        ++reflecting;
+        bool up = false, down = false;
+        for (size_t k = 0; k < 3; ++k) {
+            up |= lamp[p + k] > unlit[p + k] + 2;
+            down |= lamp[p + k] + 1 < unlit[p + k];
+        }
+        brighter += up;
+        darker += down;
+    }
+    std::printf("  added lights at a hit: %u floor pixels reflect, %u brighter, %u darker; added lights off moves %u\n",
+                reflecting, brighter, darker, off_moved);
+    CHECK(reflecting >= 64u);
+    CHECK(brighter >= reflecting / 4);
+    CHECK_EQ(darker, 0u);
+    CHECK_EQ(off_moved, 0u);
 #endif
 }
 

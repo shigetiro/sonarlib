@@ -589,6 +589,53 @@ bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, co
     return true;
 }
 
+uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
+                          uint32_t view_count, uint32_t surfaces, double far, RayReflectUniforms& out) {
+    std::memset(out.light_count, 0, sizeof out.light_count);
+    std::memset(out.lights, 0, sizeof out.lights);
+    if (!lights || !views || surfaces >= view_count)
+        return 0;
+    // A matrix's scale, its longest column's length, as LightsWriter::write takes an eye's.
+    const auto scale_of = [](const auto& m) {
+        double s = 0.0;
+        for (int c = 0; c < 3; ++c)
+            s = std::max(s, double{m[0][c]} * m[0][c] + double{m[1][c]} * m[1][c] + double{m[2][c]} * m[2][c]);
+        return std::sqrt(s);
+    };
+    const double world_scale = scale_of(out.world);
+    const double eye[3] = {out.world[0][3], out.world[1][3], out.world[2][3]};
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < light_count && n < ray_hit_lights; ++i) {
+        const PlacedLight& light = lights[i];
+        if (light.owner != 0 || !(light.reach > 0.0f) || !std::isfinite(light.reach))
+            continue;
+        const sl_mat34& camera =
+            (light.view < view_count && same_lens(views[light.view], views[surfaces]) ? views[light.view]
+                                                                                      : views[surfaces])
+                .camera.view;
+        double e[3], w[3];
+        for (int r = 0; r < 3; ++r)
+            e[r] = camera.m[r][0] * double{light.position[0]} + camera.m[r][1] * double{light.position[1]} +
+                   camera.m[r][2] * double{light.position[2]} + camera.m[r][3];
+        for (int r = 0; r < 3; ++r)
+            w[r] = out.world[r][0] * e[0] + out.world[r][1] * e[1] + out.world[r][2] * e[2] + out.world[r][3];
+        const double reach = light.reach * scale_of(camera.m) * world_scale;
+        const double away = std::sqrt((w[0] - eye[0]) * (w[0] - eye[0]) + (w[1] - eye[1]) * (w[1] - eye[1]) +
+                                      (w[2] - eye[2]) * (w[2] - eye[2]));
+        if (!std::isfinite(away) || !(reach > 0.0) || !std::isfinite(reach) || !(away - reach < far * world_scale))
+            continue;
+        for (int k = 0; k < 3; ++k) {
+            out.lights[n][0][k] = static_cast<float>(w[k]);
+            out.lights[n][1][k] = light.color[k];
+        }
+        out.lights[n][0][3] = static_cast<float>(reach);
+        out.lights[n][1][3] = light.kind;
+        ++n;
+    }
+    out.light_count[0] = static_cast<float>(n);
+    return n;
+}
+
 void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,
                       uint32_t width, uint32_t height, float strength, ReflectUniforms& out) {
     std::memset(&out, 0, sizeof out);

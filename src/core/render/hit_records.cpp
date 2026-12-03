@@ -127,7 +127,7 @@ HitRecipe hit_recipe(const Material& material) {
             r.flags |= hit_rasterized | hit_vertex_material | channel;
         } else if (n < c.channel_count) {
             const sl_combiner_lighting& l = c.lighting[n];
-            r.flags |= hit_rasterized | channel | (l.lit ? hit_lit : 0u) |
+            r.flags |= hit_rasterized | hit_channel | channel | (l.lit ? hit_lit : 0u) |
                        (l.material_source == SL_CHANNEL_FROM_VERTEX ? hit_vertex_material : 0u) |
                        (l.lit && l.ambient_source == SL_CHANNEL_FROM_VERTEX ? hit_vertex_ambient : 0u);
         }

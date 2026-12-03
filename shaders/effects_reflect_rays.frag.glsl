@@ -13,9 +13,11 @@
 // (Akenine-Möller et al. 2019, "Improved Shader and Texture Level of Detail Using Ray Cones"): its width at the hit,
 // from a half-size pixel's angle, widened by the surface's roughness, over the eye distance and the hit's, times the
 // copy's texels across a unit of the triangle; times the rasterized color, lit by the channel's ambient and the key
-// light by the triangle's normal turned toward the ray where the channel is lit; times the constant. A miss reads the
-// kept scene where the ray's direction lies at infinity, through the kept clip, clamped into the part drawn; a
-// direction behind the kept eye turned to its front first. The share is 1 at both.
+// light by the triangle's normal turned toward the ray where the channel is lit, and where a lighting channel gives it,
+// the frame's brightest added lights added in linear light as the draws add them (material_lowering.cpp,
+// ChannelLighting::added_color); times the constant. A miss reads the kept scene where the ray's direction lies at
+// infinity, through the kept clip, clamped into the part drawn; a direction behind the kept eye turned to its front
+// first. The share is 1 at both.
 //
 // Set 2: textures 0 the surfaces' eye positions, w 0 where none was drawn, and 1 their faces' unit normals toward the
 // eye, w their roughness, both by their texels; 2 the kept color, read linearly; 3 the small copies, an array read
@@ -53,6 +55,8 @@ layout(set = 3, binding = 0, std140) uniform Rays {
     vec4 key;       // the key light: its world position, w 1; the direction toward it, w 2; none, w 0
     vec4 key_color; // its color, 0 to 1
     vec4 cone;      // a half-size texel's angle, the rays' reach, the copies' side and their levels
+    vec4 light_count; // how many of the added lights below a hit takes, in x
+    vec4 lights[16];  // each one's place in the world and reach, then its color in linear light and its kind
 };
 
 layout(location = 0) out vec4 result;
@@ -60,7 +64,7 @@ layout(location = 0) out vec4 result;
 const uint none = 0xFFFFFFFFu;
 const uint record_words = 16u, vertex_words = 6u;
 // HitRecord.flags (hit_records.hpp).
-const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u;
+const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u, hit_channel = 64u;
 // The scene's classes a reflected ray meets: SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER.
 const uint reflect_mask = 0x3u;
 
@@ -74,6 +78,14 @@ float wrapped(float x, uint wrap, float side) {
         return twice > 1.0 ? 2.0 - twice : twice;
     }
     return x;
+}
+
+// Display levels and light: a color part from 0 to 1 decoded to linear light by the power 2.2, and back.
+vec3 decode(vec3 x) {
+    return exp2(log2(max(x, vec3(1e-6))) * 2.2);
+}
+vec3 encode(vec3 y) {
+    return exp2(log2(max(y, vec3(1e-12))) * (1.0 / 2.2));
 }
 
 // A vertex's position in the world: a rigid mesh's from the attributes through the instance's place, a skinned one's
@@ -172,20 +184,56 @@ void main() {
 
     // The rasterized color: the channel's material, lit by its ambient and the key light where it is lit.
     vec3 rasterized = vec3(1.0);
+    const vec3 hit = origin + direction * t;
     if ((flags & hit_rasterized) != 0u) {
-        rasterized = (flags & hit_vertex_material) != 0u ? color.rgb : unpackUnorm4x8(records[record + 12u]).rgb;
+        const vec3 material =
+            (flags & hit_vertex_material) != 0u ? color.rgb : unpackUnorm4x8(records[record + 12u]).rgb;
+        rasterized = material;
         if ((flags & hit_lit) != 0u) {
             const vec3 ambient =
                 (flags & hit_vertex_ambient) != 0u ? color.rgb : unpackUnorm4x8(records[record + 13u]).rgb;
             vec3 light = ambient;
             if (key.w > 0.0) {
-                const vec3 hit = origin + direction * t;
                 const vec3 toward = key.w == 1.0 ? key.xyz - hit : key.xyz;
                 const float along = length(toward);
                 if (along > 0.0)
                     light += key_color.rgb * max(dot(normal, toward / along), 0.0);
             }
             rasterized *= clamp(light, 0.0, 1.0);
+        }
+        // The added lights, where a channel gives the color: each within its reach r, w^2 / (1 + 8 (d/r)^2) where
+        // w = 1 - (d/r)^4, times max(0, n·l), times its light, summed by its kind (0 moving, 1 fixed, 2 the
+        // console's). A lit channel adds its material times the moving and fixed ones', a painted one (its material
+        // the vertex's) adds those as they are, and one that lights nothing adds the moving and the console's and
+        // the fixed ones' by half its colors' luminance over 0.3, at most 1, as its maker baked the lamps' in.
+        const uint count = min(uint(light_count.x), 8u);
+        if ((flags & hit_channel) != 0u && count != 0u) {
+            vec3 moving = vec3(0.0), steady = vec3(0.0), console = vec3(0.0);
+            for (uint i = 0u; i < count; ++i) {
+                const vec4 place = lights[2u * i], given = lights[2u * i + 1u];
+                const vec3 d = place.xyz - hit;
+                const float d2 = dot(d, d);
+                const float x2 = d2 / (place.w * place.w);
+                const float window = max(0.0, 1.0 - x2 * x2);
+                const float falloff = window * window / (1.0 + 8.0 * x2);
+                const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
+                const vec3 light = given.rgb * (falloff * diffuse);
+                if (given.w == 1.0)
+                    steady += light;
+                else if (given.w == 2.0)
+                    console += light;
+                else
+                    moving += light;
+            }
+            vec3 added;
+            if ((flags & hit_lit) == 0u) {
+                const float luma = dot(decode(material), vec3(0.2126, 0.7152, 0.0722));
+                added = moving + console + steady * (0.5 * clamp(luma / 0.3, 0.0, 1.0));
+            } else {
+                added = (flags & hit_vertex_material) != 0u ? moving + steady : decode(material) * (moving + steady);
+            }
+            const vec3 brighter = encode(decode(rasterized) + added);
+            rasterized = mix(rasterized, brighter, greaterThan(added, vec3(0.0)));
         }
     }
     const vec3 constant = unpackUnorm4x8(records[record + 11u]).rgb;

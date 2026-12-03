@@ -6508,6 +6508,10 @@ bool GpuSink::reflect_rays(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         for (int k = 0; k < 3; ++k)
             u.key_color[k] = key.color[k] / 255.0f;
     }
+    // The frame's added lights a hit takes, the brightest few.
+    if (lighting_ & SL_LIGHTING_ADDED)
+        place_hit_lights(added_.placed.data(), static_cast<uint32_t>(added_.placed.size()), frame.views, views, fv,
+                         reach.far, u);
     EffectChain::ReflectRays rays;
     rays.scene = rays_->shader_top();
     rays.records = rays_->hits_buffer();

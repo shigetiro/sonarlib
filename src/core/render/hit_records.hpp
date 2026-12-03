@@ -27,11 +27,13 @@ inline constexpr uint32_t hit_rasterized = 1u;      // times the rasterized colo
 inline constexpr uint32_t hit_lit = 2u;             // the rasterized color is lit: its material times its light
 inline constexpr uint32_t hit_vertex_material = 4u; // its material color is the vertex's, not the record's
 inline constexpr uint32_t hit_vertex_ambient = 8u;  // its ambient color is the vertex's, not the record's
+inline constexpr uint32_t hit_channel = 64u;        // a lighting channel gives it, which the added lights reach
 // The recipe's alone: the constant is the draw's color (a material without a combiner), and the rasterized color is
 // color channel 1's.
 inline constexpr uint32_t hit_draw_color = 16u;
 inline constexpr uint32_t hit_channel1 = 32u;
-inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient;
+inline constexpr uint32_t hit_record_flags =
+    hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient | hit_channel;
 
 // What a material's hits are, from its combiner, at its make:
 // - texture: the draw's texture slot the first stage samples whose color unit takes its texture's color or alpha, kept
@@ -39,8 +41,8 @@ inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vert
 //   nor normalized, with no indirect lookup on the stage; generator the generator, or none for the mesh's coordinates
 //   as they are. Else none.
 // - hit_rasterized: a stage's color unit up to and including the last that writes PREV takes the rasterized color,
-//   of color 0 or 1 (hit_channel1); with lighting channels, that channel's lit flag and sources. A channel that gives
-//   zero is not taken.
+//   of color 0 or 1 (hit_channel1); with lighting channels, hit_channel and that channel's lit flag and sources. A
+//   channel that gives zero is not taken.
 // - the constant: what the textured stage's color unit takes of KONST (konst, its selection) or a register's starting
 //   value (reg, REG0 to REG2 as 1 to 3), or else the first stage's up to the last that writes PREV; none otherwise.
 // Without a combiner: slot 0 at the first coordinates as they are, the vertex color and the draw's color.

@@ -11,7 +11,9 @@
 // buffer 1, which the present's blend in records row 0 blends toward the current one; its table is vertex buffer 2.
 // MESH_BLEND_COLOR, with MESH_BLEND and MESH_COMBINER for a 2D frame mesh with color 0 and no color 1
 // (SL_DRAW_SMOOTH_2D), puts the previous frame's color 0 at attribute 3, from vertex buffer 1, and blends color 0 as
-// the position; color 1 is 0.
+// the position; color 1 is 0. MESH_BLEND_UV, with MESH_BLEND_COLOR for such a mesh with texture coordinates 0 and
+// none 1, puts the previous frame's coordinates 0 at attribute 4, from vertex buffer 1, and blends them the same;
+// coordinates 1 read the position, as a set the mesh lacks does.
 // MESH_SKIN, for a mesh with joints, adds attribute 15, the vertex's joints, moves the table entry to attribute 11, and
 // adds the vertex storage buffers of the frame's transforms, the draws' handles to them and, with MESH_MOTION, the last
 // present's transforms: the transform x of its joints names takes the vertex to world space, its normal matrix takes
@@ -214,6 +216,20 @@ float4 blend_color(float4 previous, float4 current, float a) {
 #define MESH_INPUT_COLOR1 input.color1
 #endif
 
+#ifdef MESH_BLEND_UV
+// Texture coordinates 0 between the previous frame's and the current ones, as blend_position.
+float2 blend_uv(float2 previous, float2 current, float a) {
+    precise const float2 blended =
+        a < 0.5 ? previous + a * (current - previous) : current + (1.0 - a) * (previous - current);
+    return blended;
+}
+#define MESH_INPUT_UV blended_uv
+#define MESH_INPUT_UV1 input.position.xy
+#else
+#define MESH_INPUT_UV input.uv
+#define MESH_INPUT_UV1 input.uv1
+#endif
+
 #ifdef MESH_COMBINER
 // The material's coordinate generators and the draw's matrices for them, packed as the GPU sink packs them
 // (gpu_sink.cpp, GenerateUniforms), from the record's generate row: texgen_count, vertex_inputs, channel_count and
@@ -257,8 +273,12 @@ struct Input {
 #elif defined(MESH_COMBINER)
     [[vk::location(3)]] float4 color1 : TEXCOORD3;
 #endif
-#ifdef MESH_COMBINER
+#ifdef MESH_BLEND_UV
+    [[vk::location(4)]] float2 previous_uv : TEXCOORD4;
+#elif defined(MESH_COMBINER)
     [[vk::location(4)]] float2 uv1 : TEXCOORD4;
+#endif
+#ifdef MESH_COMBINER
     [[vk::location(5)]] float2 uv2 : TEXCOORD5;
     [[vk::location(6)]] float2 uv3 : TEXCOORD6;
     [[vk::location(7)]] float2 uv4 : TEXCOORD7;
@@ -471,6 +491,9 @@ Output main(Input input) {
 #ifdef MESH_BLEND_COLOR
     precise const float4 blended_color = blend_color(input.previous_color, input.color, record_float4(0u).x);
 #endif
+#ifdef MESH_BLEND_UV
+    precise const float2 blended_uv = blend_uv(input.previous_uv, input.uv, record_float4(0u).x);
+#endif
     precise const float4 clip = record_times(record + 1u, float4(position, 1.0));
     output.position = clip;
     output.fragment = input.table.y;
@@ -492,7 +515,8 @@ Output main(Input input) {
         light_colors = record_uint4(light_row + 1u);
     }
     output.color1 = MESH_INPUT_COLOR1;
-    precise float2 uvs[8] = {input.uv, input.uv1, input.uv2, input.uv3, input.uv4, input.uv5, input.uv6, input.uv7};
+    precise float2 uvs[8] = {MESH_INPUT_UV, MESH_INPUT_UV1, input.uv2, input.uv3,
+                             input.uv4,     input.uv5,      input.uv6, input.uv7};
     precise float3 stq[8];
     // Colors as the combiner reads them, 0 to 1.
     precise float4 colors[2] = {

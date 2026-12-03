@@ -126,9 +126,9 @@ TEST_CASE("every float operation of the mesh, particle, combiner and blend shade
         marked += c.marked;
         ++shaders;
     }
-    // 72 mesh and 4 particle vertex shaders, 12 combiner fragments and the blend's four, with motion vectors and
+    // 74 mesh and 4 particle vertex shaders, 12 combiner fragments and the blend's four, with motion vectors and
     // without, so a renamed one is not missed.
     std::printf("shaders %u, marked operations %u\n", shaders, marked);
-    CHECK_EQ(shaders, 92u);
+    CHECK_EQ(shaders, 94u);
     CHECK(marked > 0u);
 }

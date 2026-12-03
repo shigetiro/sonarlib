@@ -3604,9 +3604,24 @@ void MeshVertex::run() {
         }
         input_color1 = F4{zero, zero, zero, zero};
     }
+    const bool blended_uv = blended && variant_.blended_color && variant_.blended_uv;
     for (uint32_t n = 0; n < 8; ++n) {
+        if (blended_uv && n == 1) {
+            // Coordinates 1's place holds the previous frame's 0: they read the position, as a set the mesh lacks.
+            uvs_[n] = {input_position[0], input_position[1]};
+            continue;
+        }
         const Value uv = g_.attribute(n == 0 ? 2 : n + 3, of(f32, 2));
         uvs_[n] = {g_.extract(uv, 0), g_.extract(uv, 1)};
+    }
+    if (blended_uv) {
+        // A marked 2D frame mesh's coordinates 0 blended as its position is, the previous frame's in coordinates 1's
+        // place.
+        const Value previous = g_.attribute(4, of(f32, 2));
+        const Value a = fload(0, g_.cu(0));
+        for (uint32_t k = 0; k < 2; ++k) {
+            uvs_[0][k] = blend(g_.extract(previous, k), uvs_[0][k], a);
+        }
     }
     // Colors as the combiner reads them, 0 to 1.
     const auto saturated = [this, zero, one](const F4& c, bool has) {
@@ -4341,8 +4356,11 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                          : variant.weighted ? 2u
                                                             : 1u)
                                       : 0u,
-                      variant.blended ? (variant.blended_color ? 2u : 1u) : 0u, unsigned{variant.points},
-                      unsigned{variant.gradients}, unsigned{variant.floats}));
+                      variant.blended ? (variant.blended_uv      ? 3u
+                                         : variant.blended_color ? 2u
+                                                                 : 1u)
+                                      : 0u,
+                      unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
     // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects; reflect_rough.
     const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
@@ -4427,11 +4445,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         ++text;
     }
     if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0) ||
-        (fields[7] == 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0))) {
+        (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > (f == 6 ? 3u : f == 7 ? 2u : 1u)) { // skinned 0 to 3, blended 0 to 2
+        if (fields[f] > (f == 6 || f == 7 ? 3u : 1u)) { // skinned and blended 0 to 3
             return false;
         }
     }
@@ -4446,7 +4464,8 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->weighted = fields[6] == 2;
     variant->terms = fields[6] == 3;
     variant->blended = fields[7] != 0;
-    variant->blended_color = fields[7] == 2;
+    variant->blended_color = fields[7] >= 2;
+    variant->blended_uv = fields[7] == 3;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;

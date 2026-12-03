@@ -650,9 +650,11 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   so it pairs with the last frame's of its kind. Each run's frame mesh has an id made from what it draws, its view's
   id, its material, its texture, its kind, its vertex count and texture coordinates, and its order among the frame's
   runs alike, and is marked `SL_DRAW_SMOOTH_2D`: with `sonar.video.smooth_motion` on, it pairs with the last frame's
-  run that drew the same and blends its positions and colors, so menus slide and fade between the ticks; a run whose
-  drawing changed, as text being typed, pairs with none ([2D](time-and-frames.md#2d)), and so do the runs of draws
-  the seam marks `unordered`, a list the game rebuilds each tick in an order of its own, as its particles' sprites.
+  run that drew the same and blends its positions, colors and texture coordinates, so menus slide and fade between
+  the ticks; a run whose drawing changed pairs by its place, so a window that opens, its corners cropped anew each
+  tick, opens smoothly and text that types out keeps its glyphs, and a glyph turned another pairs with none
+  ([2D](time-and-frames.md#2d)). The runs of draws the seam marks `unordered`, a list the game rebuilds each tick in an
+  order of its own, as its particles' sprites, are not marked and pair with none.
   The port calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a
   frame. Draws that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 - **The game's 3D drawn through GX** (`sl_ninja_screen_draw_world`, the same header). The 3D a game writes with

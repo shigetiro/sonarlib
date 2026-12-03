@@ -1705,6 +1705,94 @@ TEST_CASE("gpu render: with smooth motion on, a frame mesh a draw marks as 2D bl
     CHECK(near(shown(true, SL_DRAW_SMOOTH_2D, false), {0, 0, 255, 255}));
 }
 
+TEST_CASE("gpu render: with smooth motion on, a 2D frame mesh paired by place blends its texture coordinates") {
+    // A full-target frame mesh that shows a texture red on its left half and blue on its right, nearest: at one tick
+    // the left half across the whole target, at the next the whole texture, as a window that opens shows more of its
+    // picture. Its id changes with its coordinates, as a kit's does; marked SL_DRAW_SMOOTH_2D it pairs by place.
+    // Halfway, its coordinates run from 0 to 0.75 across, so pixel 38 (0.6 across) is still red where they blend;
+    // blue, the current frame's, where smooth motion is off or the draw is not marked. Pixels 8 and 56 are red and
+    // blue either way.
+    struct Vertex {
+        float x, y, z;
+        uint8_t rgba[4];
+        float s, t;
+    };
+    const sl_vertex_attribute attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                              {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12},
+                                              {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 16}};
+    sl_combiner_desc combiner = one_stage();
+    sl_combiner_stage& s = combiner.stages[0];
+    s.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_TEXC, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    s.texture = 0;
+    s.texcoord = 0;
+    s.channel = SL_COLOR_ZERO;
+    const auto shown = [&](bool smooth, uint32_t flags) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_smooth_motion(smooth ? 1 : 0), SL_OK);
+        std::vector<uint8_t> texels;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                texels.insert(texels.end(),
+                              {static_cast<uint8_t>(x < 2 ? 255 : 0), 0, static_cast<uint8_t>(x < 2 ? 0 : 255), 255});
+        sl_texture_desc texture_desc{};
+        texture_desc.width = texture_desc.height = 4;
+        texture_desc.format = SL_TEXTURE_RGBA8;
+        texture_desc.data = texels.data();
+        sl_texture_binding halves{};
+        halves.texture = sl_texture_create(&texture_desc);
+        REQUIRE(halves.texture.id != 0);
+        halves.sampler.wrap_u = halves.sampler.wrap_v = SL_WRAP_CLAMP;
+        halves.sampler.min_filter = halves.sampler.mag_filter = halves.sampler.mip_filter = SL_FILTER_NEAREST;
+        sl_material_desc md{};
+        md.combiner = &combiner;
+        const sl_material m = sl_material_create(&md);
+        REQUIRE(m.id != 0);
+        const auto submit = [&](uint64_t id, float right) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view_desc full = view();
+            const sl_view v = sl_frame_view(frame, &full);
+            std::vector<Vertex> vertices;
+            for (const auto& c : {std::array<float, 2>{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}})
+                vertices.push_back(
+                    {c[0], c[1], 0.5f, {255, 255, 255, 255}, c[0] > 0 ? right : 0.0f, c[1] > 0 ? 0.0f : 1.0f});
+            sl_mesh_desc desc{};
+            desc.vertex_count = static_cast<uint32_t>(vertices.size());
+            desc.vertex_stride = sizeof(Vertex);
+            desc.attributes = attributes;
+            desc.attribute_count = 3;
+            desc.vertices = vertices.data();
+            sl_draw_desc d{};
+            d.mesh = sl_frame_mesh(frame, id, &desc);
+            REQUIRE(d.mesh.id != 0);
+            d.material = m;
+            d.color = {1, 1, 1, 1};
+            d.textures = &halves;
+            d.texture_count = 1;
+            d.flags = flags;
+            REQUIRE_EQ(sl_frame_draw(frame, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        };
+        submit(7, 0.5f);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        submit(8, 1.0f);
+        REQUIRE_EQ(sl_render_present(0.5f), SL_OK);
+        const Pixels half;
+        CHECK_PIXEL(half, 8, 32, 255, 0, 0, 255);
+        CHECK_PIXEL(half, 56, 32, 0, 0, 255, 255);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        CHECK_PIXEL(Pixels(), 38, 32, 0, 0, 255, 255);
+        sl_render_stats st;
+        sl_render_get_stats(&st);
+        CHECK_EQ(st.problems, 0u);
+        return half.at(38, 32);
+    };
+    CHECK(near(shown(true, SL_DRAW_SMOOTH_2D), {255, 0, 0, 255}));
+    CHECK(near(shown(false, SL_DRAW_SMOOTH_2D), {0, 0, 255, 255}));
+    CHECK(near(shown(true, 0), {0, 0, 255, 255}));
+}
+
 TEST_CASE("gpu render: a mesh with joints draws each vertex by its joint's transform, as rigid draws by each, at "
           "alpha and with motion vectors") {
     // A square by joint 0 and a wider quad by joint 1, as one mesh with joints and as two rigid meshes drawn by the

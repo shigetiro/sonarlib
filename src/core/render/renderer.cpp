@@ -722,8 +722,11 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) || !draw_blends_.resize(caps_.draws) ||
         !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
-        !previous_meshes_.resize(caps_.frame_meshes) || !previous_particles_.resize(caps_.frame_mesh_bytes) ||
-        !out_normals_.resize(caps_.xforms) || !xform_cross_.resize(caps_.xforms) || !xform_same_.resize(caps_.xforms) ||
+        !previous_meshes_.resize(caps_.frame_meshes) || !previous_made_.resize(caps_.frame_mesh_bytes) ||
+        !place_draws_.resize(caps_.frame_meshes) || !prev_place_draws_.resize(caps_.frame_meshes) ||
+        !placed_.resize(caps_.frame_meshes) || !prev_placed_.resize(caps_.frame_meshes) ||
+        !prev_taken_.resize(caps_.frame_meshes) || !out_normals_.resize(caps_.xforms) ||
+        !xform_cross_.resize(caps_.xforms) || !xform_same_.resize(caps_.xforms) ||
         !alone_xforms_.resize(caps_.xforms) || !alone_normals_.resize(caps_.xforms) ||
         !alone_cameras_.resize(caps_.views) ||
         !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})) ||

@@ -1009,9 +1009,12 @@ TEST_CASE("kit ninja screen: unordered draws are a run that pairs with none, whi
         // The mark closes the run: the sprites' run, then the quad's.
         REQUIRE_EQ(r.frame_mesh_count, 2u);
         CHECK_EQ(r.frame_meshes[0].vertex_count, 12u);
-        CHECK_EQ(r.draws[0].desc.flags, SL_DRAW_SMOOTH_2D);
+        // The sprites' run is not marked SL_DRAW_SMOOTH_2D, so core pairs it by no place either.
+        CHECK_EQ(r.draws[0].desc.flags, 0u);
+        CHECK_EQ(r.draws[1].desc.flags, SL_DRAW_SMOOTH_2D);
         if (frame_no == 1) {
-            // The sprites show as recorded, blended with none; the unmarked quad pairs by its signature.
+            // The sprites show as recorded, blended with none, though they lie where the last frame's did; the
+            // unmarked quad pairs by its signature.
             CHECK_EQ(static_cast<int>(r.frame_mesh_snaps[0]), SL_SNAP_UNMATCHED);
             CHECK_EQ(r.previous_frame_meshes[0].vertex_count, 0u);
             CHECK_EQ(mesh_vertices(r, 0)[0].position[0], 400.0f);

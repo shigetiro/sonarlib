@@ -189,6 +189,267 @@ bool same_vertices(const sl_mesh_desc& a, const sl_mesh_desc& b) {
            std::memcmp(a.attributes, b.attributes, sizeof(sl_vertex_attribute) * a.attribute_count) == 0;
 }
 
+// The x and y of a frame mesh's attribute, its positions or its texture coordinates 0, in a format read so: floats, or
+// snorm16 as the GPU reads them.
+struct Planar {
+    const uint8_t* first = nullptr; // the first vertex's
+    uint32_t stride = 0;
+    uint32_t size = 0; // bytes of a vertex's
+    bool snorm = false;
+
+    void read(uint32_t i, float xy[2]) const {
+        const uint8_t* v = first + size_t{i} * stride;
+        if (snorm) {
+            int16_t s[2];
+            std::memcpy(s, v, sizeof s);
+            xy[0] = std::max(static_cast<float>(s[0]) / 32767.0f, -1.0f);
+            xy[1] = std::max(static_cast<float>(s[1]) / 32767.0f, -1.0f);
+        } else {
+            std::memcpy(xy, v, sizeof(float) * 2);
+        }
+    }
+    // The box vertices first_vertex to first_vertex + count - 1 span: least x, least y, greatest x, greatest y.
+    void box(uint32_t first_vertex, uint32_t count, float out[4]) const {
+        out[0] = out[1] = std::numeric_limits<float>::infinity();
+        out[2] = out[3] = -std::numeric_limits<float>::infinity();
+        for (uint32_t i = first_vertex; i < first_vertex + count; ++i) {
+            float xy[2];
+            read(i, xy);
+            out[0] = std::min(out[0], xy[0]);
+            out[1] = std::min(out[1], xy[1]);
+            out[2] = std::max(out[2], xy[0]);
+            out[3] = std::max(out[3], xy[1]);
+        }
+    }
+};
+
+// A frame mesh's attribute of one meaning, read as Planar: false where it has none or one in no format Planar reads.
+bool planar(const sl_mesh_desc& m, uint32_t semantic, Planar& out) {
+    const sl_vertex_attribute* attribute = nullptr;
+    for (uint32_t a = 0; a < m.attribute_count && !attribute; ++a)
+        if (raw(m.attributes[a].semantic) == semantic)
+            attribute = &m.attributes[a];
+    if (!attribute || !m.vertices)
+        return false;
+    const uint32_t format = raw(attribute->format);
+    out.snorm = format == SL_VERTEX_SNORM16X2 || format == SL_VERTEX_SNORM16X4;
+    if (!out.snorm && format != SL_VERTEX_FLOAT2 && format != SL_VERTEX_FLOAT3 && format != SL_VERTEX_FLOAT4)
+        return false;
+    out.first = static_cast<const uint8_t*>(m.vertices) + attribute->offset;
+    out.stride = m.vertex_stride;
+    out.size = vertex_format_size(format);
+    return true;
+}
+
+// Whether two boxes of 2D positions lie near enough for one to blend into the other: on each axis, their centers
+// closer than the larger of their sizes, so that they overlap once the smaller is grown about its center to the
+// larger's size. For boxes of one size that is their overlapping: boxes that only touch edge to edge, as a list's
+// rows do, are not near, and a box that grows out of a smaller one, as a window opening, stays near it.
+bool near_boxes(const float a[4], const float b[4]) {
+    for (int k = 0; k < 2; ++k) {
+        const float apart = std::fabs(a[k] + a[k + 2] - b[k] - b[k + 2]) * 0.5f;
+        const float size = std::max(a[k + 2] - a[k], b[k + 2] - b[k]);
+        if (!(apart < size) && apart != 0.0f)
+            return false;
+    }
+    return true;
+}
+
+// The vertices of each primitive of a frame mesh that draws triangles or lines without indices; 0 for any other.
+uint32_t primitive_vertices(const sl_mesh_desc& m) {
+    if (m.index_count || m.vertex_count == 0)
+        return 0;
+    const uint32_t n = raw(m.primitive) == SL_PRIMITIVE_TRIANGLES ? 3 : raw(m.primitive) == SL_PRIMITIVE_LINES ? 2 : 0;
+    return n && m.vertex_count % n == 0 ? n : 0;
+}
+
+// The side of its box a coordinate lies at on one axis: 0 its least, 1 its greatest, 2 between them; 3 where the box
+// has no size on the axis, which any side matches.
+uint32_t box_side(float x, float least, float greatest) {
+    return least == greatest ? 3u : x == least ? 0u : x == greatest ? 1u : 2u;
+}
+
+// Whether a primitive of n vertices, from coordinates a at vertex ia and b at ib, shows one part of a texture at two
+// crops: on each axis the boxes of its texture coordinates nest, one inside the other, and each vertex lies at the
+// same side of both (box_side()). A window's corner that shows more or less of its picture as the window grows is
+// so, and coordinates that are the same; coordinates moved to another part of the texture, a glyph turned another or
+// a flipbook's next frame, are not.
+bool cropped(const Planar& a, uint32_t ia, const Planar& b, uint32_t ib, uint32_t n) {
+    float x[4], y[4];
+    a.box(ia, n, x);
+    b.box(ib, n, y);
+    for (int k = 0; k < 2; ++k)
+        if (!(x[k] <= y[k] && y[k + 2] <= x[k + 2]) && !(y[k] <= x[k] && x[k + 2] <= y[k + 2]))
+            return false;
+    for (uint32_t v = 0; v < n; ++v) {
+        float s[2], t[2];
+        a.read(ia + v, s);
+        b.read(ib + v, t);
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t u = box_side(s[k], x[k], x[k + 2]), w = box_side(t[k], y[k], y[k + 2]);
+            if (u != w && u != 3 && w != 3)
+                return false;
+        }
+    }
+    return true;
+}
+
+// The most primitives a pair of marked 2D frame meshes whose vertex counts differ pairs one by one (regroup()), and the
+// most such pairs a pair of frames tries (Renderer::pair_by_place()).
+constexpr uint32_t max_regroup = 128;
+constexpr uint32_t max_regroups = 32;
+
+// Writes to `out` the previous vertices of a marked 2D frame mesh paired by place with one of another vertex count,
+// as a window's that grows a slice: each of its primitives the previous mesh's primitive near it (near_boxes()) at a
+// crop of its texture (cropped()) whose corners lie closest to its own, where no other of its primitives lies closer
+// to that one. A primitive that pairs with none and has each vertex where a paired one has one, as the slice a window
+// opens between two it drew edge to edge, takes those vertices' previous places, so grows out of the seam rather than
+// show at its full size beside them; its texture coordinates are its own, as are the vertices of any other. Returns
+// how many paired; 0 where either mesh draws other than triangles or lines without indices, or more than max_regroup
+// of them.
+uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out) {
+    std::memcpy(out, cur.vertices, size_t{cur.vertex_stride} * cur.vertex_count);
+    const uint32_t n = primitive_vertices(cur);
+    Planar p, c, pu, cu;
+    if (!n || primitive_vertices(prev) != n || prev.vertex_count / n > max_regroup ||
+        cur.vertex_count / n > max_regroup || !planar(prev, SL_VERTEX_POSITION, p) ||
+        !planar(cur, SL_VERTEX_POSITION, c))
+        return 0;
+    const bool textured = planar(prev, SL_VERTEX_TEXCOORD, pu) && planar(cur, SL_VERTEX_TEXCOORD, cu);
+    const uint32_t prev_count = prev.vertex_count / n, cur_count = cur.vertex_count / n;
+    float prev_boxes[max_regroup][4], cur_boxes[max_regroup][4];
+    float prev_distance[max_regroup], cur_distance[max_regroup];
+    uint32_t prev_best[max_regroup], cur_best[max_regroup];
+    for (uint32_t j = 0; j < prev_count; ++j) {
+        p.box(j * n, n, prev_boxes[j]);
+        prev_distance[j] = std::numeric_limits<float>::infinity();
+        prev_best[j] = UINT32_MAX;
+    }
+    for (uint32_t k = 0; k < cur_count; ++k) {
+        c.box(k * n, n, cur_boxes[k]);
+        cur_distance[k] = std::numeric_limits<float>::infinity();
+        cur_best[k] = UINT32_MAX;
+    }
+    for (uint32_t k = 0; k < cur_count; ++k)
+        for (uint32_t j = 0; j < prev_count; ++j) {
+            if (!near_boxes(prev_boxes[j], cur_boxes[k]) || (textured && !cropped(pu, j * n, cu, k * n, n)))
+                continue;
+            float distance = 0.0f;
+            for (uint32_t v = 0; v < n; ++v) {
+                float a[2], b[2];
+                p.read(j * n + v, a);
+                c.read(k * n + v, b);
+                distance += (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
+            }
+            if (distance < cur_distance[k]) {
+                cur_distance[k] = distance;
+                cur_best[k] = j;
+            }
+            if (distance < prev_distance[j]) {
+                prev_distance[j] = distance;
+                prev_best[j] = k;
+            }
+        }
+    uint32_t paired = 0;
+    uint32_t from[max_regroup]; // each current primitive's paired previous one, or UINT32_MAX
+    for (uint32_t k = 0; k < cur_count; ++k) {
+        const uint32_t j = cur_best[k];
+        from[k] = j != UINT32_MAX && prev_best[j] == k ? j : UINT32_MAX;
+        if (from[k] == UINT32_MAX)
+            continue;
+        std::memcpy(out + size_t{k} * n * cur.vertex_stride,
+                    static_cast<const uint8_t*>(prev.vertices) + size_t{j} * n * prev.vertex_stride,
+                    size_t{n} * cur.vertex_stride);
+        ++paired;
+    }
+    if (!paired || paired == cur_count)
+        return paired;
+    // The unpaired that lie at a seam: each vertex within a 4096th of the mesh's larger side of a paired one's.
+    float whole[4];
+    c.box(0, cur.vertex_count, whole);
+    const float near = std::max(whole[2] - whole[0], whole[3] - whole[1]) / 4096.0f;
+    const size_t at = static_cast<size_t>(c.first - static_cast<const uint8_t*>(cur.vertices));
+    for (uint32_t k = 0; k < cur_count; ++k) {
+        if (from[k] != UINT32_MAX)
+            continue;
+        uint32_t seam[3]; // the previous vertex each of its vertices takes its place from
+        uint32_t v = 0;
+        for (; v < n; ++v) {
+            float a[2];
+            c.read(k * n + v, a);
+            seam[v] = UINT32_MAX;
+            for (uint32_t q = 0; q < cur_count && seam[v] == UINT32_MAX; ++q)
+                for (uint32_t w = 0; w < n && from[q] != UINT32_MAX; ++w) {
+                    float b[2];
+                    c.read(q * n + w, b);
+                    if (std::fabs(a[0] - b[0]) <= near && std::fabs(a[1] - b[1]) <= near) {
+                        seam[v] = from[q] * n + w;
+                        break;
+                    }
+                }
+            if (seam[v] == UINT32_MAX)
+                break;
+        }
+        for (uint32_t w = 0; v == n && w < n; ++w)
+            std::memcpy(out + size_t{k * n + w} * cur.vertex_stride + at,
+                        static_cast<const uint8_t*>(prev.vertices) + size_t{seam[w]} * prev.vertex_stride + at, c.size);
+    }
+    return paired;
+}
+
+// Whether a marked 2D frame mesh of the previous frame blends into one of the current frame of the same vertex
+// count: their boxes near (near_boxes()) and each of their primitives at a crop of its texture (cropped()).
+bool blends_in_place(const sl_mesh_desc& prev, const sl_mesh_desc& cur) {
+    const uint32_t n = primitive_vertices(cur);
+    Planar p, c;
+    if (!n || !planar(prev, SL_VERTEX_POSITION, p) || !planar(cur, SL_VERTEX_POSITION, c))
+        return false;
+    float a[4], b[4];
+    p.box(0, prev.vertex_count, a);
+    c.box(0, cur.vertex_count, b);
+    if (!near_boxes(a, b))
+        return false;
+    Planar pu, cu;
+    if (!planar(prev, SL_VERTEX_TEXCOORD, pu) || !planar(cur, SL_VERTEX_TEXCOORD, cu))
+        return true;
+    for (uint32_t i = 0; i < cur.vertex_count; i += n)
+        if (!cropped(pu, i, cu, i, n))
+            return false;
+    return true;
+}
+
+// Whether two marked 2D frame meshes' boxes lie near (near_boxes()).
+bool near_meshes(const sl_mesh_desc& prev, const sl_mesh_desc& cur) {
+    Planar p, c;
+    if (!planar(prev, SL_VERTEX_POSITION, p) || !planar(cur, SL_VERTEX_POSITION, c))
+        return false;
+    float a[4], b[4];
+    p.box(0, prev.vertex_count, a);
+    c.box(0, cur.vertex_count, b);
+    return near_boxes(a, b);
+}
+
+// What a marked 2D frame mesh is drawn as, for pairing by place (Renderer::pair_by_place()): its draw's view, by
+// the previous frame's index of it, material, textures and how they are sampled, flags, class and anchor, and its own
+// primitive and vertex layout.
+uint64_t place_family(const sl_draw_desc& d, const sl_mesh_desc& m, uint32_t view) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    const auto mix = [&h](const void* data, size_t size) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < size; ++i)
+            h = (h ^ bytes[i]) * 0x100000001b3ull;
+    };
+    const uint32_t words[] = {view,          d.material.id,    d.texture_count, d.flags,          raw(d.cls),
+                              raw(d.anchor), raw(m.primitive), m.vertex_stride, m.attribute_count};
+    mix(words, sizeof words);
+    for (uint32_t t = 0; t < d.texture_count; ++t) {
+        mix(&d.textures[t].texture.id, sizeof d.textures[t].texture.id);
+        mix(&d.textures[t].sampler, sizeof d.textures[t].sampler);
+    }
+    mix(m.attributes, sizeof(sl_vertex_attribute) * m.attribute_count);
+    return h;
+}
+
 // Whether the particle at k of a set's sorted particles has an id no other particle of the set has.
 bool unique_particle(const IdIndex* sorted, uint32_t count, uint32_t k) {
     return sorted[k].id != 0 && (k == 0 || sorted[k - 1].id != sorted[k].id) &&
@@ -304,6 +565,95 @@ TexgenUse texgen_use(const Material& material) {
             use.matrix_last |= static_cast<uint8_t>(1u << n);
     }
     return use;
+}
+
+// Pairs the current frame's marked 2D frame meshes (SL_DRAW_SMOOTH_2D) that the id join left unmatched with the
+// previous frame's that no current mesh matched, by place. A kit makes such a mesh's id from what it shows, its
+// texture coordinates and vertex count among it, so a mesh cropped anew each tick, as a window's corners while it
+// opens, or one that gains a slice, takes a new id each tick. Each has an id and is drawn by one draw without
+// transforms, in a view that matched; a pair is drawn alike, in the same view, material, textures, flags, class and
+// anchor, with the same primitive and vertex layout (place_family()), and pairs in the order the frames recorded
+// them: each current mesh with the first previous one after the last paired that blends into it. Of one vertex
+// count, it does where their boxes lie near and each primitive shows its texture at a crop of the other's
+// (blends_in_place()); of two, where some of its primitives pair one by one (regroup()), at most max_regroups tried
+// a pair of frames. The rest stay unmatched.
+void Renderer::pair_by_place(const Frame& prev, const Frame& cur) {
+    std::fill_n(prev_taken_.data(), prev.mesh_count, uint8_t{0});
+    for (uint32_t i = 0; i < cur.mesh_count; ++i)
+        if (mesh_match_[i] != none)
+            prev_taken_[mesh_match_[i]] = 1;
+    uint32_t cur_count = 0, prev_count = 0;
+    for (uint32_t i = 0; i < cur.mesh_count; ++i)
+        if (cur.mesh_ids[i] && cur.mesh_smooth[i] && mesh_cause_[i] == SL_SNAP_NONE && mesh_match_[i] == none)
+            placed_[cur_count++] = {0, i};
+    for (uint32_t j = 0; cur_count && j < prev.mesh_count; ++j)
+        if (prev.mesh_ids[j] && prev.mesh_smooth[j] && !prev_taken_[j])
+            prev_placed_[prev_count++] = {0, j};
+    if (cur_count == 0 || prev_count == 0)
+        return;
+    // Each frame mesh's draw: none where no draw draws it, many where more than one does.
+    constexpr uint32_t many = none - 1;
+    const auto only_draws = [](const Frame& f, Vector<uint32_t>& out) {
+        std::fill_n(out.data(), f.mesh_count, none);
+        for (uint32_t d = 0; d < f.draw_count; ++d) {
+            const uint32_t id = f.draws[d].desc.mesh.id;
+            if (is_frame_mesh(id) && id <= f.mesh_count)
+                out[id - 1] = out[id - 1] == none ? d : many;
+        }
+    };
+    only_draws(cur, place_draws_);
+    only_draws(prev, prev_place_draws_);
+    // Each candidate's family, those without one dropped, then the candidates by family in recorded order. A current
+    // mesh's view is named by the previous frame's index of it.
+    const auto families = [](const Frame& f, const Vector<uint32_t>& draws, Placed* placed, uint32_t count,
+                             const auto& view_of) {
+        uint32_t kept = 0;
+        for (uint32_t k = 0; k < count; ++k) {
+            const uint32_t d = draws[placed[k].mesh];
+            if (d >= many || f.draws[d].desc.xform_count != 0)
+                continue;
+            const uint32_t view = view_of(f.draws[d].view.id - 1);
+            if (view == none)
+                continue;
+            placed[kept++] = {place_family(f.draws[d].desc, f.mesh_descs[placed[k].mesh], view), placed[k].mesh};
+        }
+        std::sort(placed, placed + kept, [](const Placed& a, const Placed& b) {
+            return a.family != b.family ? a.family < b.family : a.mesh < b.mesh;
+        });
+        return kept;
+    };
+    cur_count = families(cur, place_draws_, placed_.data(), cur_count, [this](uint32_t v) { return view_match_[v]; });
+    prev_count = families(prev, prev_place_draws_, prev_placed_.data(), prev_count, [](uint32_t u) { return u; });
+    uint32_t regroups = 0;
+    for (uint32_t k = 0, q = 0; k < cur_count;) {
+        const uint64_t family = placed_[k].family;
+        while (q < prev_count && prev_placed_[q].family < family)
+            ++q;
+        uint32_t end = q;
+        while (end < prev_count && prev_placed_[end].family == family)
+            ++end;
+        for (uint32_t from = q; k < cur_count && placed_[k].family == family; ++k) {
+            const uint32_t c = placed_[k].mesh;
+            const sl_mesh_desc& m = cur.mesh_descs[c];
+            uint8_t* out = previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
+            for (uint32_t r = from; r < end; ++r) {
+                const sl_mesh_desc& a = prev.mesh_descs[prev_placed_[r].mesh];
+                bool pairs = false;
+                if (a.vertex_count == m.vertex_count) {
+                    pairs = blends_in_place(a, m);
+                } else if (regroups < max_regroups && near_meshes(a, m)) {
+                    ++regroups;
+                    pairs = regroup(a, m, out) != 0;
+                }
+                if (pairs) {
+                    mesh_match_[c] = prev_placed_[r].mesh;
+                    from = r + 1;
+                    break;
+                }
+            }
+        }
+        q = end;
+    }
 }
 
 void Renderer::match(const Frame* prev, const Frame& cur) {
@@ -440,6 +790,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             else if (same_vertices(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index]))
                 mesh_match_[c.index] = prev->mesh_sorted[j].index;
         }
+        if (smooth_motion_)
+            pair_by_place(*prev, cur);
         for (uint32_t d = 0; d < cur.draw_count; ++d) {
             const uint32_t id = cur.draws[d].desc.mesh.id;
             if (is_frame_mesh(id) && id <= cur.mesh_count && mesh_match_[id - 1] != none &&
@@ -449,18 +801,21 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             }
         }
     }
+    // A particle set's previous records, and a 2D mesh's previous vertices where its pair's count differs, are made:
+    // each at the place its mesh's data has in the current frame's mesh_data. pair_by_place() made the latter.
     for (uint32_t i = 0; i < cur.mesh_count; ++i) {
         if (mesh_cause_[i] == SL_SNAP_NONE && mesh_match_[i] == none)
             mesh_cause_[i] = SL_SNAP_UNMATCHED;
         previous_meshes_[i] = mesh_match_[i] == none ? sl_mesh_desc{} : prev->mesh_descs[mesh_match_[i]];
         const sl_mesh_desc& m = cur.mesh_descs[i];
-        if (mesh_match_[i] != none && raw(m.primitive) == SL_PRIMITIVE_PARTICLES) {
-            uint8_t* out =
-                previous_particles_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
+        if (mesh_match_[i] == none ||
+            (raw(m.primitive) != SL_PRIMITIVE_PARTICLES && previous_meshes_[i].vertex_count == m.vertex_count))
+            continue;
+        uint8_t* out = previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
+        if (raw(m.primitive) == SL_PRIMITIVE_PARTICLES)
             gather_particles(*prev, mesh_match_[i], cur, i, out);
-            previous_meshes_[i] = m;
-            previous_meshes_[i].vertices = out;
-        }
+        previous_meshes_[i] = m;
+        previous_meshes_[i].vertices = out;
     }
 
     // A draw matches through its first transform, when that blends: the nth draw of a transform with the nth of

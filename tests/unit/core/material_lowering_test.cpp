@@ -56,16 +56,17 @@ using sonar::test::TempDir;
 using sonar::test::write_host_file;
 
 std::string describe(const ShaderVariant& v) {
-    char text[352];
+    char text[384];
     std::snprintf(
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-        "caster %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d",
+        "caster %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
+        "blended_uv %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
         unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges,
-        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color);
+        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv);
     return text;
 }
 
@@ -149,7 +150,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
            a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage &&
            a.mirrored == b.mirrored && a.reflects == b.reflects && a.reflect_rough == b.reflect_rough &&
-           a.blended_color == b.blended_color;
+           a.blended_color == b.blended_color && a.blended_uv == b.blended_uv;
 }
 
 // The unit's corpus drawn in floats.
@@ -411,6 +412,19 @@ std::vector<Lowered> blended_color_corpus() {
     return out;
 }
 
+// The blended coordinates' variant (such a 2D frame mesh's that has texture coordinates 0 and none 1): the blended
+// colors' corpus's records on such a layout.
+std::vector<Lowered> blended_uv_corpus() {
+    std::vector<Lowered> out;
+    for (Lowered& c : blended_color_corpus()) {
+        if ((c.variant.vertex_inputs & 0x3) == 0x1) {
+            c.variant.blended_uv = true;
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
 // The coverage's variant: the unit's corpus's records whose cutouts are smoothed but the casters' and the early depth
 // draws', then one stage under each kind of edge with and without the cutoff; their sample counts 2, 4, 8 and 16 in
 // turn, every other one in floats and every third with its edges.
@@ -492,6 +506,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> blended = blended_color_corpus();
     REQUIRE(blended.size() >= 2); // the two 2D meshes
     cases.insert(cases.end(), std::make_move_iterator(blended.begin()), std::make_move_iterator(blended.end()));
+    std::vector<Lowered> blended_uvs = blended_uv_corpus();
+    REQUIRE(blended_uvs.size() >= 2); // the two 2D meshes
+    cases.insert(cases.end(), std::make_move_iterator(blended_uvs.begin()), std::make_move_iterator(blended_uvs.end()));
     // Many variants write the same module: each is checked once, named by its first record.
     std::map<std::string, std::string> modules;
     for (const Lowered& c : cases) {
@@ -625,6 +642,51 @@ TEST_CASE("the blended colors' variant writes another vertex program and the sam
         REQUIRE_EQ(lower_material(c.special, plain.variant, &uncolored, nullptr), SL_OK);
         CHECK((bytes(colored.vertex) != bytes(uncolored.vertex)) == reads);
         CHECK(bytes(colored.fragment) == bytes(uncolored.fragment));
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            break;
+        }
+        ++cases;
+        reading += reads ? 1 : 0;
+    }
+    CHECK(cases > 0);
+    CHECK(reading >= 2);
+}
+
+TEST_CASE("the blended coordinates' variant writes another vertex program and the same fragment program") {
+    // Against the blended colors' program: where that reads coordinates 0 (location 2), this one reads the previous
+    // ones too (location 4); where that reads coordinates 1 the mesh lacks (location 4, bound to the position), this
+    // one reads the position itself. Either is another program; where neither is read, it is the same program.
+    uint32_t cases = 0, reading = 0;
+    const auto attributes = [](const ir::Program& p) {
+        std::set<uint32_t> out;
+        for (const ir::Instruction& in : p.instructions()) {
+            if (in.op == Op::attribute) {
+                out.insert(in.literals[0]);
+            }
+        }
+        return out;
+    };
+    for (const Lowered& c : blended_uv_corpus()) {
+        const int before = sonar::test::case_failures();
+        const Lowered plain{c.name, c.special, [&] {
+                                ShaderVariant v = c.variant;
+                                v.blended_uv = false;
+                                return v;
+                            }()};
+        LoweredPrograms uv_programs, plain_programs;
+        if (!lower(c, &uv_programs) || !lower(plain, &plain_programs)) {
+            print_case(c, before);
+            break;
+        }
+        const std::set<uint32_t> read = attributes(plain_programs.vertex);
+        const bool reads = read.count(2) != 0;
+        CHECK((attributes(uv_programs.vertex).count(4) != 0) == reads);
+        LoweredShaders blended, unblended;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &blended, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(c.special, plain.variant, &unblended, nullptr), SL_OK);
+        CHECK((bytes(blended.vertex) != bytes(unblended.vertex)) == (reads || read.count(4) != 0));
+        CHECK(bytes(blended.fragment) == bytes(unblended.fragment));
         print_case(c, before);
         if (sonar::test::case_failures() != before) {
             break;
@@ -915,6 +977,8 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(reflecting.begin()), std::make_move_iterator(reflecting.end()));
     std::vector<Lowered> blended = blended_color_corpus();
     cases.insert(cases.end(), std::make_move_iterator(blended.begin()), std::make_move_iterator(blended.end()));
+    std::vector<Lowered> blended_uvs = blended_uv_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(blended_uvs.begin()), std::make_move_iterator(blended_uvs.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -1958,6 +2022,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(reflecting.begin()), std::make_move_iterator(reflecting.end()));
     std::vector<Lowered> blended = blended_color_corpus();
     cases.insert(cases.end(), std::make_move_iterator(blended.begin()), std::make_move_iterator(blended.end()));
+    std::vector<Lowered> blended_uvs = blended_uv_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(blended_uvs.begin()), std::make_move_iterator(blended_uvs.end()));
     for (const Lowered& c : cases) {
         char text[native_text_size];
         format_native(c.special, c.variant, text);
@@ -1993,6 +2059,12 @@ TEST_CASE("a record and variant's text reads back as them") {
     REQUIRE(parse_native(colored_text, &special, &variant));
     CHECK(variant.blended);
     CHECK(variant.blended_color);
+    // Blended 3 the blended coordinates' variant too.
+    colored.blended_uv = true;
+    format_native(flat, colored, colored_text);
+    REQUIRE(parse_native(colored_text, &special, &variant));
+    CHECK(variant.blended_color);
+    CHECK(variant.blended_uv);
     colored.points = true;
     format_native(flat, colored, colored_text);
     CHECK(!parse_native(colored_text, &special, &variant));

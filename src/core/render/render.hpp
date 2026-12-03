@@ -401,6 +401,9 @@ class Renderer {
     uint64_t oldest_in_use(); // the oldest serial in a slot or latched; UINT64_MAX when none
     // Presenter: matches the pair's transforms, views and draws. prev may be null.
     void match(const Frame* prev, const Frame& cur);
+    // While matching, with smooth motion on: pairs the marked 2D frame meshes (SL_DRAW_SMOOTH_2D) the id join left
+    // unmatched, by place (resolve.cpp).
+    void pair_by_place(const Frame& prev, const Frame& cur);
     // While matching, for a transform with a motion phase: its step, and whether its loop restarted at this pair.
     void judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b);
     // For a restart judge_phase found, played forward at its step before's rate: its parts in restarts_[i] and true,
@@ -531,9 +534,19 @@ class Renderer {
     Vector<uint32_t> mesh_match_;
     Vector<uint8_t> mesh_cause_;
     Vector<sl_mesh_desc> previous_meshes_;
-    // Each matched particle set's previous records, one a particle at the place its set's data has in the current
-    // frame's mesh_data: the previous frame's record of the particle, or its own when it does not blend.
-    Vector<uint8_t> previous_particles_;
+    // The previous vertices match() makes, each mesh's at the place its data has in the current frame's mesh_data:
+    // a matched particle set's records, each the previous frame's record of the particle or its own when it does not
+    // blend, and a regrouped 2D mesh's vertices (resolve.cpp, regroup()).
+    Vector<uint8_t> previous_made_;
+    // pair_by_place()'s work: each frame mesh's only draw, by frame; its candidates in both frames with their
+    // families; and which previous frame meshes a current one matched.
+    struct Placed {
+        uint64_t family; // resolve.cpp, place_family()
+        uint32_t mesh;
+    };
+    Vector<uint32_t> place_draws_, prev_place_draws_;
+    Vector<Placed> placed_, prev_placed_;
+    Vector<uint8_t> prev_taken_;
     // What the last present showed, for motion vectors: transforms with a unique id, sorted by id, and the views.
     struct ShownXform {
         uint64_t id;

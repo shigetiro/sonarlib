@@ -120,6 +120,19 @@ change is listed with what callers have to do.
   draws mark their runs with it and give each an id made from its view, material, texture, kind, vertex count and
   texture coordinates ([time-and-frames.md](docs/time-and-frames.md#2d)).
 
+- Marked 2D (`SL_DRAW_SMOOTH_2D`) that changed what it draws pairs by its place: with `sonar.video.smooth_motion` on, a
+  marked frame mesh whose id matched none pairs with a marked one of the previous frame that matched none, drawn alike,
+  where their boxes lie near and each triangle or line shows its texture at a crop of the other's; of two vertex counts,
+  triangle by triangle, where one that pairs with none but has each vertex at a paired one's grows out of that seam and
+  any other shows as recorded. So a window or chat balloon whose corners a game crops anew each tick while it opens,
+  which changed its kit's id each tick and stepped at the tick rate, opens smoothly, and text that types out keeps its
+  glyphs. Such a mesh, and one paired by id, blends its texture coordinates 0 too where it has no coordinates 1, in two
+  new vertex programs, `mesh_combiner_blend_uv` and `mesh_combiner_blend_uv_motion`, and in the native shaders'
+  blended-coordinates variant (its text's blended field 3); programs already built are byte-identical, and with smooth
+  motion off nothing changes. `sl_resolved_frame.previous_frame_meshes` (`sonar/dev/render.h`) gives a mesh paired with
+  one of another count previous vertices made for it. The Ninja kit's runs of draws marked `unordered` are no longer
+  marked `SL_DRAW_SMOOTH_2D`, so they pair neither by id nor by place.
+
 - `unordered`, appended to `sl_ninja_screen_state` (`sonar/kit/ninja/screen.h`): a seam's mark for draws of a list the
   game rebuilds each tick in an order of its own, such as its particles' sprites. Their run takes a frame mesh id of
   its frame alone, pairs with no run of the last frame and shows as recorded, where with smooth motion on its sprites

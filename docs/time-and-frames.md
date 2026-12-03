@@ -303,7 +303,7 @@ previous and current frames by identity and blends each matched pair at alpha:
 | Draw parameters | The draw's color, the combiner's registers and konst colors, the fog values, the indirect matrices, and the lighting channels' ambient and material colors. Integers are lerped and rounded to the nearest. A value that cannot be blended, such as a fog coefficient that is not finite, is the current frame's. |
 | Texture matrices (`sl_draw_desc.texture_xforms`) | As transforms. A scroll that wraps blends the short way across the wrap, so a scrolling texture never runs backward. |
 | Lights (`sl_frame_light`) | Their position and direction with their transform; their color and coefficients are the current frame's |
-| Frame meshes (`sl_frame_mesh`) | Vertex positions, when the id matches and the vertex count, stride and attributes agree; other attributes are the current frame's. A kit's 2D, marked `SL_DRAW_SMOOTH_2D`, blends its vertex colors too, and matches only while `sonar.video.smooth_motion` is on ([2D](#2d)) |
+| Frame meshes (`sl_frame_mesh`) | Vertex positions, when the id matches and the vertex count, stride and attributes agree; other attributes are the current frame's. A kit's 2D, marked `SL_DRAW_SMOOTH_2D`, blends its vertex colors and texture coordinates too, matches only while `sonar.video.smooth_motion` is on, and pairs by place where its id matched none ([2D](#2d)) |
 | Particles (`sl_frame_particles`) | Each particle by its own id within the set: position, size, color, and rotation the short way. A particle without a match appears unblended. |
 
 The rotation blend uses no math library calls, so it gives the same result on every host. At alpha 1 every transform
@@ -323,15 +323,26 @@ balloon steps at the tick rate while the scene around it glides, and is a tick a
 before the tick's end. A kit that records such 2D gives each run its own id, made from what it draws (its view, its
 material, its texture, its kind, its vertex count and texture coordinates) and its order among the frame's runs alike,
 and marks its draws `SL_DRAW_SMOOTH_2D`. With `sonar.video.smooth_motion` on, the presenter matches the runs by those
-ids and blends their positions and their vertex colors, so a window slides, a fade fades and a window that scales
-grows between the ticks, and a balloon placed from a head that blends follows it with no tick of lead. A run whose
-drawing changed, text being typed, a texture that scrolled or a slice whose texture coordinates follow its size (a
-balloon whose rounded ends are cropped to its height while it opens), pairs with nothing and shows as recorded, as
-does every run with the switch off. So does a run the kit is told is a list the game rebuilds each tick in an order of
-its own, as its particles' sprites: its quad k need not be the last tick's quad k, and blending them would draw each
-sprite between two unrelated places. The GPU sink blends the colors in the general and native shaders of a mesh with
-one color set that draws triangles or lines; other marked meshes blend their positions alone. The Ninja kit's screen
-draws are such a kit ([Kits and formats](kits-and-formats.md)).
+ids and blends their positions, their vertex colors and their texture coordinates, so a window slides, a fade fades
+and a window that scales grows between the ticks, and a balloon placed from a head that blends follows it with no tick
+of lead.
+
+A run whose drawing changed takes another id. One that matched none pairs by its place instead, with a marked run of the
+last frame that matched none either and is drawn alike: by one draw without transforms, in the same view, material,
+textures, flags, class and anchor, with the same kind and vertex layout, the runs taken in the order the frames recorded
+them. Of one vertex count, two runs pair where their boxes lie near and each triangle shows its texture at a crop of the
+other's: a balloon whose rounded ends and middle are cropped to its size while it opens blends its corners' positions
+and texture coordinates, and so opens smoothly instead of a step a tick. Of two counts, each triangle that lies near one
+of the other's at such a crop pairs with it. Of the rest, one whose every corner lies at a paired one's grows out of
+that seam from its corners' last places, as the middle a balloon opens between its ends, so no gap opens between them;
+any other shows as recorded, as text that types out keeps its glyphs while the new one appears. A triangle whose texture
+coordinates moved to another part of the texture, as a glyph turned another, a scroll or a flipbook's next frame, pairs
+with none and shows as recorded, as does every run with the switch off. So does a run the kit is told is a list the game
+rebuilds each tick in an order of its own, as its particles' sprites, which the kit does not mark: its quad k need not
+be the last tick's quad k, and blending them would draw each sprite between two unrelated places. The GPU sink blends
+the colors in the general and native shaders of a mesh with one color set that draws triangles or lines, and the texture
+coordinates 0 as well where it has no coordinates 1; other marked meshes blend their positions alone. The Ninja kit's
+screen draws are such a kit ([Kits and formats](kits-and-formats.md)).
 
 ### Identity
 

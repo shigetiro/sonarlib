@@ -128,8 +128,8 @@ the overlay shows no cost for it.
   pose is held for the whole pair, a small hitch at each loop. On, the motion goes on at the rate of the frame before
   up to its loop's last pose, then comes in from its start. A motion at a steady rate moves as the game would draw it
   at the presents' times. A port marks the motions with `sl_xform_set_phase`. On, too, the 2D a kit pairs from tick to
-  tick, a menu's windows, the HUD, a chat balloon, moves and fades between the ticks and follows the 3D it is placed
-  on; off, it steps at each tick as the game drew it ([2D](time-and-frames.md#2d)).
+  tick, a menu's windows, the HUD, a chat balloon, moves, fades and opens between the ticks and follows the 3D it is
+  placed on; off, it steps at each tick as the game drew it ([2D](time-and-frames.md#2d)).
   `sl_render_set_smooth_motion` sets it for a renderer that follows no window.
 
 ## Picture size and shape

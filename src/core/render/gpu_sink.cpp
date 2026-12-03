@@ -166,7 +166,8 @@ struct PipelineKey {
     // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
     // particle set's, whose shader blends each particle with its previous record from instance buffer 1. 2: a frame
     // mesh's that a kit marks SL_DRAW_SMOOTH_2D while smooth motion is on (Frame::smooth_2d), whose shader blends color
-    // 0 the same, a combiner's with no color 1 drawing triangles or lines (blends_colors()).
+    // 0 the same, a combiner's with no color 1 drawing triangles or lines (blends_colors()). 3: the same that blends
+    // texture coordinates 0 too, one with them and without coordinates 1 (blends_uvs()).
     uint8_t vertex_blend = 0;
     // The normal, binormal and tangent, for a combiner draw with coordinate generators alone; the normal made_normal
     // for one lit by made normals.
@@ -208,6 +209,11 @@ constexpr uint8_t key_terms = 2;
 constexpr bool blends_colors(const PipelineKey& key) {
     return key.color_format != no_color && key.color1_format == no_color &&
            (key.primitive == SL_PRIMITIVE_TRIANGLES || key.primitive == SL_PRIMITIVE_LINES);
+}
+// Whether a frame mesh's key that blends its colors may blend its texture coordinates 0 as well
+// (PipelineKey::vertex_blend 3): it has them and no coordinates 1, whose place, location 4, the previous ones take.
+constexpr bool blends_uvs(const PipelineKey& key) {
+    return blends_colors(key) && key.uv_format != no_uv && key.uv_formats[0] == no_uv;
 }
 // A key whose shader takes the vertex to world space by the draw's transforms: a mesh with joints or terms.
 constexpr bool skinned_key(const PipelineKey& key) {
@@ -423,8 +429,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     // The mirror draws a specialized combiner mesh, unshadowed, by the vertices' clip in the view, without the edges'
     // moves, the added lights or its own depth.
     const bool mirror = key.target == mirror_target;
-    // A combiner's frame mesh that blends its colors reads the previous color 0 where color 1 would be.
-    extras = extras && (key.vertex_blend != 2 || (key.combiner != 0 && blends_colors(key)));
+    // A combiner's frame mesh that blends its colors reads the previous color 0 where color 1 would be, and one that
+    // blends its texture coordinates too their previous 0 where 1 would be.
+    extras = extras && (key.vertex_blend < 2 || (key.combiner != 0 && blends_colors(key))) &&
+             (key.vertex_blend != 3 || blends_uvs(key));
     extras = extras && (!mirror || (key.shadows == 0 && key.combiner != 0 && specialized &&
                                     shader != combiner_writes_depth && key.primitive != SL_PRIMITIVE_PARTICLES &&
                                     (key.combiner & (combiner_added_lights | combiner_edges)) == 0));
@@ -432,7 +440,7 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || key.target == shadow_target || mirror || surfaced || layer_format(key.target)) &&
-           key.vertex_blend <= 2 && key.cull <= SL_CULL_NONE &&
+           key.vertex_blend <= 3 && key.cull <= SL_CULL_NONE &&
            (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
@@ -1340,6 +1348,9 @@ enum ShaderId : uint32_t {
     // motion vectors, then with them.
     vs_mesh_combiner_blend_color,
     vs_mesh_combiner_blend_color_motion,
+    // The same that blends texture coordinates 0 too (PipelineKey::vertex_blend 3, MESH_BLEND_UV).
+    vs_mesh_combiner_blend_uv,
+    vs_mesh_combiner_blend_uv_motion,
     vs_clear,
     vs_fullscreen,
     fs_mesh,
@@ -1461,6 +1472,8 @@ constexpr const char* shader_names[shader_count] = {"mesh.vert",
                                                     "particles_combiner_motion.vert",
                                                     "mesh_combiner_blend_color.vert",
                                                     "mesh_combiner_blend_color_motion.vert",
+                                                    "mesh_combiner_blend_uv.vert",
+                                                    "mesh_combiner_blend_uv_motion.vert",
                                                     "clear.vert",
                                                     "fullscreen.vert",
                                                     "mesh.frag",
@@ -2584,7 +2597,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::CopyPass* worker_pass(WorkerCopy& copy);
     bool upload_frame_meshes(const Frame& frame, WorkerCopy& copy);
     void frame_meshes_lost(const Frame& frame);
-    void copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
+    void copy_previous_made(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
     bool upload_refs(const Frame& frame, WorkerCopy& copy);
     void refs_lost(const Frame& frame, const char* problem);
     // The frame's transforms up, when it has a skinned draw or, with rays, the scene of rays skins one.
@@ -2593,7 +2606,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool finish_presents();
     // A present's drawing, and a frame's drawn unpresented, into the main target, in cmd, null when it cannot be
     // drawn: the staged copies, the views up to `views` and their copies, then the fenced submit, numbered with
-    // the presents. Only a presented frame copies its pair's previous particles. A present held for the bound
+    // the presents. Only a presented frame copies its pair's made previous vertices. A present held for the bound
     // window's present (hold) is not submitted: it is held_, its main pass still to be recorded. Holding
     // draw_mutex_.
     void draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
@@ -2624,9 +2637,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Draws the present's pass again into the main target, which a pass drawn straight into a window's image left
     // unwritten, in a command buffer of its own (main_stale_). Holding draw_mutex_.
     void replay_main();
+    // Whether a matched frame mesh's previous vertices are ones the presenter made, a particle set's records or a
+    // regrouped 2D mesh's vertices, rather than the previous frame's own (sl_resolved_frame.previous_frame_meshes):
+    // those are copied for the pair (copy_previous_made()). Main thread, with layer_previous_.
+    bool made_previous(const sl_resolved_frame& r, uint32_t i) const {
+        const auto at = reinterpret_cast<uintptr_t>(r.previous_frame_meshes[i].vertices);
+        const auto base = reinterpret_cast<uintptr_t>(layer_previous_->mesh_data.data());
+        return at < base || at - base >= layer_previous_->mesh_data.size();
+    }
     // Main thread: what a mesh of the frame presented last blends from, as vertex buffer 1. A frame mesh that matched
     // blends from the previous frame's, in that frame's slot; one that did not, and a pooled mesh, from its own.
-    // A matched particle set blends from the previous records copied for the pair.
+    // One whose previous vertices the presenter made, as a matched particle set's, blends from those copied for the
+    // pair.
     gpu::BufferBinding previous_vertices(const MeshMirror& mesh) const {
         const gpu::BufferBinding own{mesh.vertices, mesh.vertex_offset};
         const sl_resolved_frame& r = layer_frame_;
@@ -2634,8 +2656,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (!mesh.layout.vertex_blend || !layer_previous_ || i >= r.frame_mesh_count ||
             r.frame_mesh_snaps[i] != SL_SNAP_NONE || !r.previous_frame_meshes[i].vertices)
             return own;
-        if (mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
-            return previous_particles_.ready ? gpu::BufferBinding{previous_particles_.data, mesh.vertex_offset} : own;
+        if (made_previous(r, i))
+            return previous_made_.ready ? gpu::BufferBinding{previous_made_.data, mesh.vertex_offset} : own;
         const FrameMeshes& s = frame_meshes_[layer_previous_->slot];
         if (s.count == 0)
             return own;
@@ -3429,16 +3451,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     MorphSlot morph_slots_[frame_slots];
     gpu::ComputePipeline* morph_pipeline_ = nullptr; // morph.comp; null where the sink does not morph
     std::atomic<bool> morph_logged_{false};
-    // The previous records of the particles of the pair presented last (sl_resolved_frame.previous_frame_meshes), at
-    // the places their sets have in the current frame's slot buffer: copied at the pair's first present. Main thread.
-    struct PreviousParticles {
+    // The previous vertices the presenter made for the pair presented last (made_previous()), at the places their
+    // meshes have in the current frame's slot buffer: copied at the pair's first present. Main thread.
+    struct PreviousMade {
         gpu::Buffer* data = nullptr;
         gpu::TransferBuffer* transfer = nullptr;
         uint32_t capacity = 0;    // bytes of both
         uint64_t serials[2] = {}; // the pair copied, as (previous, current)
         bool ready = false;       // its records are in data
     };
-    PreviousParticles previous_particles_;
+    PreviousMade previous_made_;
     MeshMirror no_mesh_;
     std::atomic<bool> frame_mesh_logged_{false};
     // The handle ids of each skinned draw's transforms, by the frame's slot, draw d's from starts[d]: copied by
@@ -3840,8 +3862,8 @@ GpuSink::~GpuSink() {
         device_->release(s.data);
         device_->release(s.transfer);
     }
-    device_->release(previous_particles_.data);
-    device_->release(previous_particles_.transfer);
+    device_->release(previous_made_.data);
+    device_->release(previous_made_.transfer);
     for (SkinRefs& s : skin_refs_) {
         device_->release(s.data);
         device_->release(s.transfer);
@@ -5497,7 +5519,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.weighted = key.weights == 1;
     v.terms = key.weights == key_terms;
     v.blended = key.vertex_blend != 0;
-    v.blended_color = key.vertex_blend == 2;
+    v.blended_color = key.vertex_blend >= 2;
+    v.blended_uv = key.vertex_blend == 3;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
     v.caster = key.target == shadow_target;
     v.mirrored = key.target == mirror_target;
@@ -6828,7 +6851,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     } else if (key.combiner) {
         // The combiner's shaders read every set, at locations 1 to 10: color 0, coordinates 0, color 1, then
         // coordinates 1 to 7. A set the mesh lacks reads the position, which the shaders ignore (inputs).
-        d.vertex = key.vertex_blend == 2
+        d.vertex = key.vertex_blend == 3
+                       ? shaders_[motion ? vs_mesh_combiner_blend_uv_motion : vs_mesh_combiner_blend_uv]
+                   : key.vertex_blend == 2
                        ? shaders_[motion ? vs_mesh_combiner_blend_color_motion : vs_mesh_combiner_blend_color]
                        : shaders_[(skinned  ? vs_mesh_combiner_skin
                                    : points ? vs_mesh_combiner_points
@@ -6842,12 +6867,15 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         };
         add(1, key.color_format, key.color_offset, !colored);
         add(2, key.uv_format, key.uv_offset, !textured);
-        if (key.vertex_blend == 2) // the previous frame's color 0, from vertex buffer 1, in color 1's place
+        if (key.vertex_blend >= 2) // the previous frame's color 0, from vertex buffer 1, in color 1's place
             d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {3, 1, vertex_format(key.color_format),
                                                                              key.color_offset};
         else
             add(3, key.color1_format, key.color1_offset, key.color1_format == no_color);
-        for (uint32_t i = 0; i < extra_uvs; ++i)
+        if (key.vertex_blend == 3) // its coordinates 0, the same, in coordinates 1's place
+            d.vertex_layout.attributes[d.vertex_layout.attribute_count++] = {4, 1, vertex_format(key.uv_format),
+                                                                             key.uv_offset};
+        for (uint32_t i = key.vertex_blend == 3 ? 1 : 0; i < extra_uvs; ++i)
             add(4 + i, key.uv_formats[i], key.uv_offsets[i], key.uv_formats[i] == no_uv);
         // The normal, binormal and tangent at 12 to 14, for the generators; or the made normals at 12, from vertex
         // buffer 1, for the lighting alone.
@@ -7487,8 +7515,10 @@ void GpuSink::mirror_frame_meshes(const Frame& frame) {
         }
         const uint8_t* base = frame.mesh_data.data();
         m.id = i + 1;
-        // A marked 2D mesh blends its colors too while smooth motion is on, where the shaders can.
-        m.layout.vertex_blend = frame.smooth_2d && frame.mesh_smooth[i] && blends_colors(m.layout) ? 2 : 1;
+        // A marked 2D mesh blends its colors, and its texture coordinates 0, too while smooth motion is on, where
+        // the shaders can.
+        const bool smooth = frame.smooth_2d && frame.mesh_smooth[i];
+        m.layout.vertex_blend = smooth && blends_uvs(m.layout) ? 3 : smooth && blends_colors(m.layout) ? 2 : 1;
         m.vertices = s.data;
         m.vertex_offset = static_cast<uint32_t>(static_cast<const uint8_t*>(desc.vertices) - base);
         if (desc.index_format != SL_INDEX_NONE) {
@@ -7713,27 +7743,33 @@ void GpuSink::frame_meshes_lost(const Frame& frame) {
         SL_WARN("render", "the GPU sink could not copy a frame's meshes: they are not drawn");
 }
 
-// The pair's matched particle sets' previous records, to the buffer they blend from, ahead of the frame's draws.
-// Once a pair: its later presents keep them.
-void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame) {
-    PreviousParticles& p = previous_particles_;
+// The previous vertices the presenter made for the pair's matched frame meshes, a particle set's records or a
+// regrouped 2D mesh's vertices, to the buffer they blend from, ahead of the frame's draws. Once a pair: its later
+// presents keep them.
+void GpuSink::copy_previous_made(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame) {
+    PreviousMade& p = previous_made_;
     if (p.serials[0] == frame.previous_serial && p.serials[1] == frame.serial)
         return;
     p.serials[0] = frame.previous_serial;
     p.serials[1] = frame.serial;
     p.ready = false;
-    // The span of the current frame's data the matched sets cover.
+    if (!layer_previous_)
+        return;
+    // The span of the current frame's data the made vertices cover, in whole words: copies work in multiples of 4.
     const uint8_t* base = layer_current_->mesh_data.data();
     uint32_t first = UINT32_MAX, end = 0;
-    const auto blends = [&frame](uint32_t i) {
-        return raw(frame.frame_meshes[i].primitive) == SL_PRIMITIVE_PARTICLES &&
-               frame.frame_mesh_snaps[i] == SL_SNAP_NONE && frame.previous_frame_meshes[i].vertices;
+    const auto blends = [this, &frame](uint32_t i) {
+        return frame.frame_mesh_snaps[i] == SL_SNAP_NONE && frame.previous_frame_meshes[i].vertices &&
+               made_previous(frame, i);
+    };
+    const auto bytes = [&frame](uint32_t i) {
+        return frame.frame_meshes[i].vertex_count * frame.frame_meshes[i].vertex_stride;
     };
     for (uint32_t i = 0; i < frame.frame_mesh_count; ++i)
         if (blends(i)) {
             const auto at = static_cast<uint32_t>(static_cast<const uint8_t*>(frame.frame_meshes[i].vertices) - base);
-            first = std::min(first, at);
-            end = std::max(end, at + frame.frame_meshes[i].vertex_count * uint32_t{sizeof(sl_particle)});
+            first = std::min(first, at & ~3u);
+            end = std::max(end, (at + bytes(i) + 3u) & ~3u);
         }
     if (end == 0)
         return;
@@ -7741,14 +7777,16 @@ void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved
         device_->release(p.data);
         device_->release(p.transfer);
         p.capacity = std::bit_ceil(std::max(end, 64u << 10));
-        p.data = device_->create_buffer({gpu::buffer_vertex, p.capacity, "previous particles"});
-        p.transfer = device_->create_transfer_buffer({gpu::TransferUsage::upload, p.capacity, "previous particles"});
+        p.data = device_->create_buffer({gpu::buffer_vertex, p.capacity, "made previous vertices"});
+        p.transfer =
+            device_->create_transfer_buffer({gpu::TransferUsage::upload, p.capacity, "made previous vertices"});
         if (!p.data || !p.transfer) {
             device_->release(p.data);
             device_->release(p.transfer);
             p = {};
             if (!frame_mesh_logged_.exchange(true, std::memory_order_relaxed))
-                SL_WARN("render", "the GPU sink could not have a buffer for particles: they are drawn unblended");
+                SL_WARN("render", "the GPU sink could not have a buffer for made previous vertices: their meshes "
+                                  "are drawn unblended");
             return;
         }
     }
@@ -7758,11 +7796,9 @@ void GpuSink::copy_previous_particles(gpu::CommandBuffer* cmd, const sl_resolved
     for (uint32_t i = 0; i < frame.frame_mesh_count; ++i)
         if (blends(i))
             std::memcpy(mapped + (static_cast<const uint8_t*>(frame.frame_meshes[i].vertices) - base),
-                        frame.previous_frame_meshes[i].vertices,
-                        sizeof(sl_particle) * frame.frame_meshes[i].vertex_count);
+                        frame.previous_frame_meshes[i].vertices, bytes(i));
     device_->unmap(p.transfer);
     if (gpu::CopyPass* pass = device_->begin_copy_pass(cmd)) {
-        // Records are 48 bytes and sets start at multiples of 16: copies work in multiples of 4.
         p.ready = device_->upload(pass, p.transfer, first, {p.data, first, end - first}, true);
         device_->end_copy_pass(pass);
     }
@@ -9137,7 +9173,7 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     main_stale_ = false; // drawn into the target itself
     const bool finished = finish_presents();
     // Drawn as itself, nothing blending, then the last present's again: each window's 2D layer, the next present's
-    // vertex blend and its previous particles read them. The target is the last fit_target()'s: at a present, the
+    // vertex blend and its made previous vertices read them. The target is the last fit_target()'s: at a present, the
     // one that present draws into.
     const sl_resolved_frame layer_frame = layer_frame_;
     const Frame* const layer_current = layer_current_;
@@ -9396,7 +9432,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (rescaled_.load(std::memory_order_relaxed))
             rescale_copy_targets(cmd, frame, current);
         if (presented)
-            copy_previous_particles(cmd, frame);
+            copy_previous_made(cmd, frame);
         run_morphs(cmd, current);
         // The scene of rays skins its skinned draws by the transforms too, a morphed draw without joints among them,
         // which the frame's other draws may not need.

@@ -23,16 +23,21 @@
    primitive, triangles or lines, are the open run's joins it, and a draw whose view alone is the last recorded view's
    records into that view. Every draw keeps its place in the order. The view is the main target, an identity view
    matrix, the game's projection, viewport and scissor and no clear; its frame mesh of position, color and texture
-   coordinate is drawn white, as triangles or lines, marked SL_DRAW_SMOOTH_2D (frame.h).
+   coordinate is drawn white, as triangles or lines, marked SL_DRAW_SMOOTH_2D (frame.h) unless its draws are marked
+   unordered.
 
    A run's frame mesh id is its signature, of its view's id, its material, its texture, its kind of primitive and its
    vertices' count and texture coordinates, with its order among the frame's runs of that signature. So a run pairs
    with the last frame's that drew the same, wherever the game moved it or however it faded it, and the presenter
    blends its positions and colors while smooth motion is on (sonar.video.smooth_motion). A run that changes what it
-   draws, a glyph more of text that types out or coordinates that scroll, pairs with none and shows as recorded. A run
-   in a view of id 0 has the id 0. A run of draws marked unordered, of a list the game rebuilds each tick in an order of
-   its own, such as its particles' sprites, whose quad k need not be the last frame's quad k, takes an id of its frame
-   alone, so it pairs with no run of the last frame, inside an owner or not, and shows as recorded.
+   draws pairs by its place instead (frame.h, SL_DRAW_SMOOTH_2D): a window that opens, its corners cropped anew each
+   tick or a slice gained, blends its positions, colors and texture coordinates from the last frame's at its place, and
+   text that types out a glyph more keeps its other glyphs, the new one shown as recorded; coordinates moved to another
+   part of the texture, a glyph turned another, pair with none and show as recorded. A run in a view of id 0 has the id
+   0. A run of draws marked unordered, of a list the game rebuilds each tick in an order of its own, such as its
+   particles' sprites, whose quad k need not be the last frame's quad k, takes an id of its frame alone and is not
+   marked SL_DRAW_SMOOTH_2D, so it pairs with no run of the last frame, by id or by place, inside an owner or not, and
+   shows as recorded.
 
    A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
    orthographic (not its UI scale or offset), under the kit's owner, with its order among the frame's views of that

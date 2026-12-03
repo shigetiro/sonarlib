@@ -4499,6 +4499,133 @@ TEST_CASE("a frame mesh drawn in a view detected as cut snaps with it") {
     CHECK(!r.previous_frame_meshes[0].vertices);
 }
 
+// A 2D frame mesh's vertices: x, y, s and t, as floats.
+const sl_vertex_attribute flat_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT2, 0},
+                                               {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 8}};
+
+// Appends the two triangles of a rectangle from x0, y0 to x1, y1 that shows coordinates s0, t0 to s1, t1.
+void flat_rect(std::vector<float>& out, float x0, float y0, float x1, float y1, float s0, float t0, float s1,
+               float t1) {
+    const float corners[6][4] = {{x0, y0, s0, t0}, {x1, y0, s1, t0}, {x1, y1, s1, t1},
+                                 {x0, y0, s0, t0}, {x1, y1, s1, t1}, {x0, y1, s0, t1}};
+    for (const auto& c : corners)
+        out.insert(out.end(), c, c + 4);
+}
+
+TEST_CASE("with smooth motion, a marked 2D frame mesh whose id changed pairs by place where it shows a crop") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    const sl_material material = make_material(), other_material = make_material();
+    // A tick's frame meshes, each drawn marked 2D, without transforms, by the first material or the other. A kit's id
+    // hashes a mesh's coordinates and vertex count, as here, so each of these changes its id.
+    struct Flat {
+        uint64_t id;
+        std::vector<float> vertices;
+        bool other = false;
+    };
+    const auto record = [&](const std::vector<Flat>& meshes) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        for (const Flat& m : meshes) {
+            sl_mesh_desc desc{};
+            desc.vertex_count = static_cast<uint32_t>(m.vertices.size() / 4);
+            desc.vertex_stride = 16;
+            desc.attributes = flat_attributes;
+            desc.attribute_count = 2;
+            desc.vertices = m.vertices.data();
+            sl_draw_desc d = draw_desc(sl_frame_mesh(f, m.id, &desc), m.other ? other_material : material, nullptr, 0);
+            d.flags = SL_DRAW_SMOOTH_2D;
+            CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        }
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+    const auto rect = [](float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1) {
+        std::vector<float> v;
+        flat_rect(v, x0, y0, x1, y1, s0, t0, s1, t1);
+        return v;
+    };
+    sl_resolved_frame r;
+
+    // A window that opens shows more of its picture at a larger place: it pairs, its previous mesh the last frame's.
+    // A glyph turned another in place, and a mesh moved apart from where it was, do not.
+    record({{SL_ID(70, 0), rect(0, 0, 10, 10, 0, 0, 0.5f, 0.5f)},
+            {SL_ID(70, 1), rect(30, 0, 40, 10, 0, 0, 0.25f, 0.25f)},
+            {SL_ID(70, 2), rect(100, 100, 110, 110, 0, 0, 1, 1)}});
+    record({{SL_ID(71, 0), rect(0, 0, 20, 20, 0, 0, 1, 1)},
+            {SL_ID(71, 1), rect(30, 0, 40, 10, 0.5f, 0, 0.75f, 0.25f)},
+            {SL_ID(71, 2), rect(200, 200, 210, 210, 0, 0, 1, 1)}});
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.frame_mesh_count, 3u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK_EQ(r.previous_frame_meshes[0].vertex_count, 6u);
+    REQUIRE(r.previous_frame_meshes[0].vertices);
+    const auto* was = static_cast<const float*>(r.previous_frame_meshes[0].vertices);
+    CHECK_EQ(was[2 * 4], 10.0f); // the last frame's second corner
+    CHECK_EQ(was[2 * 4 + 2], 0.5f);
+    CHECK_EQ(r.frame_mesh_snaps[1], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_EQ(r.frame_mesh_snaps[2], uint8_t{SL_SNAP_UNMATCHED});
+    for (uint32_t i = 1; i < 3; ++i)
+        CHECK(!r.previous_frame_meshes[i].vertices);
+
+    // Drawn by another material it is another thing, and does not pair.
+    record({{SL_ID(72, 0), rect(0, 0, 10, 10, 0, 0, 0.5f, 0.5f)}});
+    record({{SL_ID(72, 1), rect(0, 0, 20, 20, 0, 0, 1, 1), true}});
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+
+    // A window that grows a slice: of another vertex count, its previous vertices are made, each triangle that pairs
+    // with one of the last frame's that one's, the new slice's its own.
+    const std::vector<float> one = rect(0, 0, 10, 10, 0, 0, 0.5f, 0.5f);
+    std::vector<float> two = rect(0, 0, 20, 10, 0, 0, 1, 0.5f);
+    flat_rect(two, 0, 10, 20, 20, 0, 0.5f, 1, 1);
+    record({{SL_ID(73, 0), one}});
+    record({{SL_ID(73, 1), two}});
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    REQUIRE_EQ(r.previous_frame_meshes[0].vertex_count, 12u);
+    REQUIRE(r.previous_frame_meshes[0].vertices);
+    CHECK(r.previous_frame_meshes[0].vertices != r.frame_meshes[0].vertices);
+    was = static_cast<const float*>(r.previous_frame_meshes[0].vertices);
+    CHECK(std::equal(one.begin(), one.end(), was));
+    CHECK(std::equal(two.begin() + 24, two.end(), was + 24));
+
+    // A window that opens a slice between its ends, drawn edge to edge the tick before: each end pairs with its last
+    // place, and the slice, each of whose corners lies at an end's, grows out of the seam between them, from no width,
+    // so that no gap opens between the ends while they blend. It shows its own part of the picture.
+    std::vector<float> ends = rect(0, 0, 10, 10, 0, 0, 0.25f, 1);
+    flat_rect(ends, 10, 0, 20, 10, 0.75f, 0, 1, 1);
+    std::vector<float> opened = rect(0, 0, 12, 10, 0, 0, 0.25f, 1);
+    flat_rect(opened, 18, 0, 30, 10, 0.75f, 0, 1, 1);
+    flat_rect(opened, 12, 0, 18, 10, 0.25f, 0, 0.75f, 1);
+    record({{SL_ID(76, 0), ends}});
+    record({{SL_ID(76, 1), opened}});
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    REQUIRE_EQ(r.previous_frame_meshes[0].vertex_count, 18u);
+    REQUIRE(r.previous_frame_meshes[0].vertices);
+    was = static_cast<const float*>(r.previous_frame_meshes[0].vertices);
+    CHECK(std::equal(ends.begin(), ends.end(), was));
+    for (uint32_t i = 12; i < 18; ++i) {
+        CHECK_EQ(was[i * 4], 10.0f);
+        CHECK_EQ(was[i * 4 + 1], opened[i * 4 + 1]);
+        CHECK_EQ(was[i * 4 + 2], opened[i * 4 + 2]);
+        CHECK_EQ(was[i * 4 + 3], opened[i * 4 + 3]);
+    }
+
+    // With smooth motion off, nothing marked pairs, by place or by id.
+    REQUIRE_EQ(sl_render_set_smooth_motion(0), SL_OK);
+    record({{SL_ID(74, 0), rect(0, 0, 10, 10, 0, 0, 0.5f, 0.5f)}, {SL_ID(74, 1), one}});
+    record({{SL_ID(75, 0), rect(0, 0, 20, 20, 0, 0, 1, 1)}, {SL_ID(74, 1), one}});
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    for (uint32_t i = 0; i < 2; ++i) {
+        CHECK_EQ(r.frame_mesh_snaps[i], uint8_t{SL_SNAP_UNMATCHED});
+        CHECK(!r.previous_frame_meshes[i].vertices);
+    }
+}
+
 // A particle at x, with its id.
 sl_particle particle(uint64_t id, float x) {
     sl_particle p{};

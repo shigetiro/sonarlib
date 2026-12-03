@@ -88,6 +88,8 @@ STORAGE_SOURCES
     mesh_combiner_blend_color.vert.hlsl
     mesh_combiner_blend_color_motion.vert.hlsl
     mesh_combiner_blend_motion.vert.hlsl
+    mesh_combiner_blend_uv.vert.hlsl
+    mesh_combiner_blend_uv_motion.vert.hlsl
     mesh_combiner_depth.frag.hlsl
     mesh_combiner_depth_motion.frag.hlsl
     mesh_combiner_depth_motion_ms.frag.hlsl

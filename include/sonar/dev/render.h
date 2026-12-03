@@ -86,7 +86,9 @@ typedef struct sl_resolved_frame {
     const sl_mesh_desc* frame_meshes;
     /* Per frame mesh: the previous frame's mesh its vertices blend from, of the same vertex count, stride and
        attributes; one of no vertices when it shows this frame's. A particle set's has, for each particle, the
-       previous frame's record of it, or the particle itself when it does not blend. */
+       previous frame's record of it, or the particle itself when it does not blend. A 2D mesh paired by place with one
+       of another vertex count (SL_DRAW_SMOOTH_2D) has, for each triangle or line, the previous mesh's it paired with,
+       or its own. */
     const sl_mesh_desc* previous_frame_meshes;
     const uint8_t* frame_mesh_snaps; /* sl_snap_cause per frame mesh */
     uint32_t xform_count;
@@ -504,9 +506,10 @@ SL_DEV_API sl_result sl_render_set_smooth_text(int on);
    reach the current frame. A joint's parts are under its blended root, and its normal matrix is the current frame's.
    A motion played backward, or whose step before covered none of its frames or over half its period, holds the
    current pose as it does off. Off, a restart holds its current pose between the ticks. On, too, the 2D a kit marks
-   SL_DRAW_SMOOTH_2D (frame.h) is matched by its frame meshes' ids and blends, vertex colors with positions, where the
-   GPU sink's general and native shaders can, on a mesh with one color set that draws triangles or lines; off, each
-   frame's shows as recorded. Frames and their hashes do not change, nor does a present at alpha 0 or 1. Each pair
+   SL_DRAW_SMOOTH_2D (frame.h) is matched by its frame meshes' ids, or else by their place, and blends, vertex colors
+   and texture coordinates 0 with positions, where the GPU sink's general and native shaders can, on a mesh with one
+   color set that draws triangles or lines, and for the coordinates one with no coordinates 1; off, each frame's shows
+   as recorded. Frames and their hashes do not change, nor does a present at alpha 0 or 1. Each pair
    takes the choice when it is matched. SL_ERROR_BUSY while the target follows a window, whose
    sonar.video.smooth_motion sets it (sl_window_settings_bind, window.h); SL_ERROR_NOT_INITIALIZED while stopped. Main
    thread. */

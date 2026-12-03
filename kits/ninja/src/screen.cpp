@@ -888,7 +888,8 @@ struct sl_ninja_screen {
         d.cls = (run.place == Place::game_2d || run.place == Place::in_scene) && (run.view.flags & SL_VIEW_2D)
                     ? SL_DRAW_CLASS_HUD
                     : SL_DRAW_CLASS_UNKNOWN;
-        d.flags = SL_DRAW_SMOOTH_2D | (run.text ? SL_DRAW_TEXT : 0u);
+        // An unordered run is not marked: its place says nothing of what it draws, so core pairs it by none.
+        d.flags = (run.unordered ? 0u : SL_DRAW_SMOOTH_2D) | (run.text ? SL_DRAW_TEXT : 0u);
         d.anchor = run.anchor;
         if (run.binding.texture.id != 0) {
             d.textures = &run.binding;

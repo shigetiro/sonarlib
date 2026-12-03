@@ -887,8 +887,9 @@ TEST_CASE("classes across ticks") {
     const sl_material add = make_material(SL_BLEND_ADD);
     const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
 
-    // A transform that moves once: blended, an effect while it moves; neither static after.
-    for (uint32_t tick = 0; tick <= 4; ++tick) {
+    // A transform that moves once: blended, an effect while it moves and for 30 classed frames after, so a tick on
+    // which an animation holds its place does not flip it; neither static after.
+    for (uint32_t tick = 0; tick <= 32; ++tick) {
         Recorder r;
         const sl_view w = r.view(world_view(0.0f));
         const float x = tick == 0 ? 0.0f : 1.0f;
@@ -900,7 +901,7 @@ TEST_CASE("classes across ticks") {
         if (tick == 0) {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
             CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
-        } else if (tick == 1) {
+        } else if (tick <= 30) {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_EFFECT, R::moving, 0);
             CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives);
         } else {

@@ -53,6 +53,7 @@ constexpr float moved_distance = 1e-3f;      // a translation that changed by mo
 constexpr float matrix_change = 1e-5f;       // a texture matrix element that changed by more moved
 constexpr float sky_tolerance = 0.01f;       // a sky's place from the camera holds within 1 %
 constexpr uint16_t sky_ticks = 8;            // for this many ticks in which the camera moved
+constexpr uint8_t moving_frames = 30;        // a transform that moved this many classed frames ago still moves
 constexpr uint32_t shape_samples = 4096;     // elements a range's box is sampled over
 constexpr uint32_t level_bins = 256;         // a flat range's thickness is counted in, for its level
 constexpr uint32_t glow_samples = 4096;      // triangles a range's glow pieces are sampled over
@@ -961,6 +962,7 @@ struct Motion {
     uint16_t still; // ticks the camera moved while rel held
     uint8_t moved;  // since the previous classed frame
     uint8_t ever;   // since it was first seen
+    uint8_t since;  // classed frames since it last moved, held at moving_frames
 };
 
 struct TextureMotion {
@@ -1407,6 +1409,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     const bool previous = !entry.inserted && m.seen + 1 == frame;
                     m.moved = previous && differs(t, m.t, 3, moved_distance);
                     m.ever = !entry.inserted && (m.ever || m.moved);
+                    m.since = m.moved ? 0 : m.since < moving_frames ? uint8_t(m.since + 1) : moving_frames;
                     // A sky follows the camera: its place from the camera holds from where the count began, not
                     // from the last tick, through ticks in which the camera and it both moved. A still draw holds
                     // from tick to tick under a slow camera, and never moves.
@@ -1419,7 +1422,9 @@ void Classes::classify(Frame& f, Resources& r) {
                     std::memcpy(m.t, t, sizeof m.t);
                     m.seen = frame;
                 }
-                moved = m.moved;
+                // An animation holds its place for a tick where its loop turns, and a piece the game moves in steps
+                // stands between them: either still moves, so what it is does not flip for that tick.
+                moved = m.moved || (m.ever && m.since < moving_frames);
                 ever = m.ever;
                 still = m.still >= sky_ticks;
             }

@@ -1180,7 +1180,9 @@ library finds each draw's class while something reads them, in this order:
 4. **The kit's** `cls`, where it states one. A kit's `world` that the game draws as water is water, as the frame would
    find it: a kit that draws a map from its format knows the draw is the map's, not that its maker meant water.
 5. **The frame itself:** what a draw does across ticks, such as a skinned owner for a character, a scrolling blended
-   surface for water, a flat blended decal for a blob shadow, or a camera-following sky.
+   surface for water, a flat blended decal for a blob shadow, or a camera-following sky. A transform that moved in the
+   last 30 classed frames still moves, so an animation that holds its place for a tick where its loop turns keeps its
+   class.
 
 Water is what the game draws as water, from its material and what the game does with it each tick, data any GameCube
 game's draws have: a surface, standing still and not adding, a stage of whose material offsets its coordinates by an

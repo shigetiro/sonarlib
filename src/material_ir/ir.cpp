@@ -79,7 +79,8 @@ Stages stages(Op op) {
     case Op::ray_blocked:
     case Op::ray_candidates:
     case Op::ray_candidate_barycentrics:
-    case Op::ray_candidates_end: return Stages::fragment;
+    case Op::ray_candidates_end:
+    case Op::ray_nearest_end: return Stages::fragment;
     case Op::attribute:
     case Op::vertex_index:
     case Op::position_out:
@@ -144,7 +145,7 @@ Counts counts(Op op, Type result) {
     case Op::loop_begin:
     case Op::loop_carry: return {1, 1, 0, 0};
     case Op::loop_end: return {0, 0, 0, 0};
-    default: return {2, 2, 0, 0}; // the binary operations, loop_next and ray_candidates_end
+    default: return {2, 2, 0, 0}; // the binary operations, loop_next, ray_candidates_end and ray_nearest_end
     }
 }
 
@@ -339,6 +340,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::ray_candidates: return exactly(in, t, {f4, f4, u1}, u2);
     case Op::ray_candidate_barycentrics: return exactly(in, t, {u2}, f2);
     case Op::ray_candidates_end: return exactly(in, t, {u2, b1}, b1);
+    case Op::ray_nearest_end: return exactly(in, t, {u2, b1}, f1);
     case Op::discard_if: return t[0] == b1 ? pass : fail(Code::operand_type, 0);
     case Op::color_out:
     case Op::varying_out: return fiu(t[0]) ? pass : fail(Code::operand_type, 0);
@@ -422,7 +424,7 @@ struct Seen {
     uint32_t loops = 0;             // ended, each by its loop_begin and loop_end
     std::array<std::array<uint32_t, 2>, max_loops> ended{};
     uint32_t body = no_instruction; // the open body's ray_candidates
-    uint32_t bodies = 0;            // ended, each by its ray_candidates and ray_candidates_end
+    uint32_t bodies = 0;            // ended, each by its ray_candidates and its end
     std::array<std::array<uint32_t, 2>, max_ray_bodies> ended_bodies{};
 };
 
@@ -469,6 +471,7 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
         break;
     case Op::ray_candidate_barycentrics:
     case Op::ray_candidates_end:
+    case Op::ray_nearest_end:
         if (!in_body || in.operands[0] != seen.body) {
             return fail(Code::loop_structure, 0);
         }
@@ -539,7 +542,7 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
             }
         }
     }
-    if (in.op == Op::ray_candidates_end) {
+    if (in.op == Op::ray_candidates_end || in.op == Op::ray_nearest_end) {
         seen.ended_bodies[seen.bodies++] = {seen.body, index};
         seen.body = no_instruction;
         return pass;

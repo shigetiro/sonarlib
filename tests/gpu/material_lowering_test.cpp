@@ -2961,11 +2961,11 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
 }
 
 TEST_CASE("material lowering: a prelit slab between the caster and the floor keeps the caster's shadow off it") {
-    // The box over the lit floor and over the prelit floor in the first and the last cascade of each level, overhead
-    // and slanted, with a prelit slab of the world, unseen from above, a whole w across: under the caster, the slab
-    // keeps the key light from the floor already, so the caster's shadow is not drawn past it and the floor is as it
-    // is without shadows; over the caster, the slab is in front of it toward the light and the frame is as it is with
-    // no slab.
+    // The box over the lit floor and over the prelit floor in the first and the last cascade of each level and at
+    // SL_SHADOWS_RAYS, overhead and slanted, with a prelit slab of the world, unseen from above, a whole w across:
+    // under the caster, the slab keeps the key light from the floor already, so the caster's shadow is not drawn past
+    // it and the floor is as it is without shadows; over the caster, the slab is in front of it toward the light and
+    // the frame is as it is with no slab.
     struct Case {
         ShadowScene scene;
         uint32_t cascade;
@@ -2977,6 +2977,11 @@ TEST_CASE("material lowering: a prelit slab between the caster and the floor kee
                 for (const uint32_t c : {0u, render::shadow_cascades(level) - 1})
                     cases.push_back(
                         {{level, cascade_w(level, c), slanted, false, true, false, prelit, 0.0f, slab_none}, c});
+    for (const bool prelit : {false, true})
+        for (const bool slanted : {false, true})
+            cases.push_back({{SL_SHADOWS_RAYS, cascade_w(SL_SHADOWS_MEDIUM, 1), slanted, false, true, false, prelit,
+                              0.0f, slab_none},
+                             0});
     // Each case under, over, with none, and without shadows.
     std::vector<ShadowScene> scenes;
     for (const Case& c : cases) {

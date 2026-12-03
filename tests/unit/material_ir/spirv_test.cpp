@@ -49,7 +49,8 @@ constexpr uint32_t VectorShuffle = 79, CompositeExtract = 81;
 constexpr uint32_t TypeRayQuery = 4472, RayQueryInitialize = 4473, RayQueryProceed = 4477,
                    RayQueryGetIntersectionType = 4479, TypeAccelerationStructure = 5341;
 constexpr uint32_t RayQueryConfirmIntersection = 4476, RayQueryGetIntersectionInstanceCustomIndex = 6019,
-                   RayQueryGetIntersectionPrimitiveIndex = 6023, RayQueryGetIntersectionBarycentrics = 6024;
+                   RayQueryGetIntersectionPrimitiveIndex = 6023, RayQueryGetIntersectionBarycentrics = 6024,
+                   RayQueryGetIntersectionT = 6018;
 constexpr uint32_t DPdx = 207, DPdy = 208;
 constexpr uint32_t Phi = 245, LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250,
                    Kill = 252, Return = 253;
@@ -548,6 +549,35 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
             REQUIRE(candidate != nullptr);
             CHECK_EQ((*candidate)[3], 0u);
         }
+        break;
+    }
+    case Op::ray_nearest_end: {
+        // The committed intersection's length where its type is not none, else -1, after a loop that proceeds a query
+        // initialized with no flags, so that every candidate nearer than the one committed runs the body.
+        CHECK_EQ(value->opcode, spec::Select);
+        const Inst* hit = m.def((*value)[3]);
+        REQUIRE(hit != nullptr);
+        CHECK_EQ(hit->opcode, spec::INotEqual);
+        const Inst* kind = m.def((*hit)[3]);
+        REQUIRE(kind != nullptr);
+        REQUIRE_EQ(kind->opcode, spec::RayQueryGetIntersectionType);
+        const Inst* length = m.def((*value)[4]);
+        REQUIRE(length != nullptr);
+        REQUIRE_EQ(length->opcode, spec::RayQueryGetIntersectionT);
+        const Inst* committed = m.def((*length)[4]);
+        REQUIRE(committed != nullptr);
+        CHECK_EQ((*committed)[3], 1u);
+        const Inst* none = m.def((*value)[5]);
+        REQUIRE(none != nullptr);
+        CHECK_EQ((*none)[3], 0xBF800000u);
+        const std::vector<const Inst*> inits = m.body(spec::RayQueryInitialize);
+        REQUIRE_EQ(inits.size(), size_t{1});
+        const Inst* flags = m.def((*inits[0])[3]);
+        REQUIRE(flags != nullptr);
+        CHECK_EQ((*flags)[3], 0u);
+        CHECK_EQ(m.count(spec::LoopMerge), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryConfirmIntersection).size(), size_t{1});
         break;
     }
     case Op::discard_if: {

@@ -404,6 +404,7 @@ constexpr Extra extras[] = {
     {"ray_candidates", Op::ray_candidates, Stage::fragment, Scalar::u32, 0},
     {"ray_candidate_barycentrics", Op::ray_candidate_barycentrics, Stage::fragment, Scalar::f32, 0},
     {"ray_candidates_end", Op::ray_candidates_end, Stage::fragment, Scalar::boolean, 0},
+    {"ray_nearest_end", Op::ray_nearest_end, Stage::fragment, Scalar::f32, 0},
     {"discard_if", Op::discard_if, Stage::fragment, Scalar::boolean, 0},
     {"color_out_f", Op::color_out, Stage::fragment, Scalar::f32, 0},
     {"color_out_i", Op::color_out, Stage::fragment, Scalar::i32, 0},
@@ -557,6 +558,19 @@ void extra_row(Builder& b, uint32_t n) {
         const Value blocked = emit(b, Op::ray_candidates_end, B1, {candidate, commit});
         const Value lit = emit(b, Op::select, U1, {blocked, u32(b, 0), u32(b, 1)});
         emit(b, Op::color_out, no_type, {lit}, {0});
+        break;
+    }
+    case Op::ray_nearest_end: {
+        // The same body kept to the nearest committed hit: its length along the ray, -1 for none, is written out.
+        b.declare_storage_buffer();
+        const uint32_t scene = b.declare_ray_scene();
+        const Value from = emit(b, Op::varying, F4, {}, {0, smooth});
+        const Value toward = emit(b, Op::constant, F4, {}, {0, 0, fm1, f2});
+        const Value candidate = emit(b, Op::ray_candidates, U2, {from, toward, u32(b, 0xFF)}, {scene});
+        const Value word = emit(b, Op::storage_load, U1, {emit(b, Op::extract, U1, {candidate}, {0})}, {0, 1});
+        const Value commit = emit(b, Op::ne, B1, {word, u32(b, 0)});
+        const Value nearest = emit(b, Op::ray_nearest_end, F1, {candidate, commit});
+        emit(b, Op::color_out, no_type, {nearest}, {0});
         break;
     }
     case Op::discard_if: {

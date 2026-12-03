@@ -1028,12 +1028,16 @@ the maps' side. With shadows off, nothing of them is drawn or read.
 
 At `rays` (`SL_SHADOWS_RAYS`), on a device with ray queries, no maps are drawn. Each pixel that receives traces rays
 from its surface toward the key light through the scene of rays, against the draws that cast, and loses the light by
-the share of them that meet one: the same receivers, casters and darkening as the maps', the same blob shadows hidden.
+the share of them that meet one: the same receivers, casters and darkening as the maps', the same blob shadows hidden,
+and the same stop at the prelit world: a ray that meets a caster is traced again for the nearest thing that occludes,
+casting or not, and the caster counts only where it is no farther than that, by a thousandth of its distance, so a
+prelit wall, floor or ceiling met first keeps the caster's light from the surface as the maps' prelit map does.
 The rays spread over a disc turned at each pixel as the maps' taps are, 0.02 of their length to the side under a key
 light and 0.15 under the sky, so that a shadow is sharp where its caster meets the ground and softens the farther it
 falls, as a real one does, and as sharp at the far plane as at the camera. Each starts off its surface along its
 normal by 0.002 of its distance from the camera, at least a sixtieth of the nearest casting character's size, so that
-a surface does not shadow itself. 4 rays a pixel, and 12 more where those 4 disagree, at a shadow's edge. Only what
+a surface does not shadow itself. 4 rays a pixel, and 12 more where those 4 disagree, at a shadow's edge; a ray that
+meets a caster costs two more queries, the nearest occluder and a caster up to it. Only what
 the game drew in views from the main camera that frame casts: a caster it culled, behind the camera, casts nothing.
 The scene of rays is made when the render module starts while rays are chosen, by the settings file or the command
 line, or while `SL_RENDER_RAY_SCENE` asks for it. Chosen later, it is made at the next frame from every live shape,

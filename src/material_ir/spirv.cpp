@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <initializer_list>
 #include <span>
 #include <utility>
@@ -622,8 +623,9 @@ uint32_t Writer::instruction(uint32_t index) {
         return id;
     }
     case Op::ray_candidates: {
-        // The query initialized as ray_blocked's but for Opaque, then a loop that proceeds it while it gives
-        // candidates; its body reads the candidate's custom index and triangle.
+        // The query initialized as ray_blocked's but for Opaque, and for TerminateOnFirstHit unless ray_nearest_end
+        // ends the body, then a loop that proceeds it while it gives candidates; its body reads the candidate's custom
+        // index and triangle.
         const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32);
         std::array<uint32_t, 4> ray{};
         for (uint32_t k = 0; k < 2; ++k) {
@@ -634,7 +636,16 @@ uint32_t Writer::instruction(uint32_t index) {
         }
         const uint32_t scene = new_id();
         put(function_, spv::Op::OpLoad, {ray_scene_type_, scene, ray_scenes_[in.literals[0]]});
-        const uint32_t flags = constant(Scalar::u32, word(spv::RayFlagsMask::TerminateOnFirstHitKHR));
+        bool nearest = false;
+        for (uint32_t k = index + 1; k < instructions_.size(); ++k) {
+            const Instruction& end = instructions_[k];
+            if ((end.op == Op::ray_candidates_end || end.op == Op::ray_nearest_end) && end.operands[0] == index) {
+                nearest = end.op == Op::ray_nearest_end;
+                break;
+            }
+        }
+        const uint32_t flags = constant(Scalar::u32, nearest ? word(spv::RayFlagsMask::MaskNone)
+                                                             : word(spv::RayFlagsMask::TerminateOnFirstHitKHR));
         put(function_, spv::Op::OpRayQueryInitializeKHR,
             {ray_query_, scene, flags, arg(in, 2), ray[0], ray[1], ray[2], ray[3]});
         ray_.header = new_id();
@@ -665,9 +676,10 @@ uint32_t Writer::instruction(uint32_t index) {
             {type(in.type), id, ray_query_, constant(Scalar::u32, 0)});
         return id;
     }
-    case Op::ray_candidates_end: {
+    case Op::ray_candidates_end:
+    case Op::ray_nearest_end: {
         // The candidate confirmed where commit is, the continue block back to the header, then the merge, where the
-        // committed intersection's type tells whether there is one.
+        // committed intersection's type tells whether there is one, and ray_nearest_end's its length or -1.
         const uint32_t confirm = new_id(), after = new_id();
         put(function_, spv::Op::OpSelectionMerge, {after, word(spv::SelectionControlMask::MaskNone)});
         put(function_, spv::Op::OpBranchConditional, {arg(in, 1), confirm, after});
@@ -683,9 +695,15 @@ uint32_t Writer::instruction(uint32_t index) {
         const uint32_t kind = new_id();
         put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR,
             {scalar_type(Scalar::u32), kind, ray_query_, constant(Scalar::u32, 1)});
-        const uint32_t id = new_id();
+        const uint32_t hit = new_id();
         put(function_, spv::Op::OpINotEqual,
-            {scalar_type(Scalar::boolean), id, kind, constant(Scalar::u32, 0)}); // 0: none committed
+            {scalar_type(Scalar::boolean), hit, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        if (in.op == Op::ray_candidates_end) {
+            return hit;
+        }
+        const uint32_t f1 = scalar_type(Scalar::f32), length = new_id(), id = new_id();
+        put(function_, spv::Op::OpRayQueryGetIntersectionTKHR, {f1, length, ray_query_, constant(Scalar::u32, 1)});
+        put(function_, spv::Op::OpSelect, {f1, id, hit, length, constant(Scalar::f32, std::bit_cast<uint32_t>(-1.0f))});
         return id;
     }
     case Op::discard_if: {

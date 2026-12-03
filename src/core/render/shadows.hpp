@@ -94,6 +94,11 @@ double shadow_penumbra(double radius, bool sky, uint32_t size);
 // them, and a character's shadow on the floor stays.
 constexpr uint32_t blocker_scale = 2;
 constexpr double blocker_margin = 3.0;
+// The blocker map's rule at SL_SHADOWS_RAYS (ray_visibility): a ray from a receiver toward the key light that meets a
+// caster is darkened by it only where the caster is no farther along it than the nearest occluder, caster or not, by
+// this share of that occluder's distance: a prelit floor, wall or ceiling met first keeps the caster's light from the
+// receiver, and a caster's face flush with the world's still meets it.
+constexpr double ray_blocker_margin = 1.0 / 1024.0;
 
 // The luminance of a color, 0 to 255 a part: 0.2126, 0.7152 and 0.0722 of its red, green and blue.
 double color_luminance(const float (&color)[3]);

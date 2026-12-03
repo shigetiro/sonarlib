@@ -1204,6 +1204,21 @@ TEST_CASE("ray_candidates: a body for each candidate, its barycentrics and its e
         },
         Code::loop_structure, 8, 0);
     expect(
+        "ray_nearest_end of a U×2 not its body's", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            body(b);
+            emit(b, Op::ray_nearest_end, F1, {emit(b, Op::constant, U2, {}, {0, 0}), Value{5}});
+        },
+        Code::loop_structure, 8, 0);
+    expect(
+        "ray_nearest_end to B", fragment,
+        [&](Builder& b) {
+            inputs(b);
+            emit(b, Op::ray_nearest_end, B1, {body(b), Value{5}});
+        },
+        Code::result_type, 7, no_operand);
+    expect(
         "ray_candidate_barycentrics outside a body", fragment,
         [&](Builder& b) {
             inputs(b);
@@ -1533,7 +1548,7 @@ TEST_CASE("edges: location 15, target 3, the resource limits, 65,536 instruction
 // ---- Every program --------------------------------------------------------------------------------------------------
 
 TEST_CASE("every test program finishes, and each case's data is whole rows") {
-    CHECK_EQ(program_count(), 307u);
+    CHECK_EQ(program_count(), 308u);
     for (uint32_t n = 0; n < program_count(); ++n) {
         const Listed listed = program(n);
         const int before = ::sonar::test::case_failures();

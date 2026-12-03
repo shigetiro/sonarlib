@@ -59,7 +59,8 @@ bool is_loop(Op op) {
     return op == Op::loop_begin || op == Op::loop_carry || op == Op::loop_next || op == Op::loop_end;
 }
 bool is_ray_body(Op op) {
-    return op == Op::ray_candidates || op == Op::ray_candidate_barycentrics || op == Op::ray_candidates_end;
+    return op == Op::ray_candidates || op == Op::ray_candidate_barycentrics || op == Op::ray_candidates_end ||
+           op == Op::ray_nearest_end;
 }
 bool is_sample(Op op) {
     return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
@@ -268,6 +269,11 @@ class Graph {
     Value ray_candidates_end(Value candidate, Value commit) {
         return make(Op::ray_candidates_end, of(boolean), {candidate, commit});
     }
+    // The end of a body that keeps the nearest hit committed, opaque or a candidate, not the first: its length along
+    // the ray, -1 for none.
+    Value ray_nearest_end(Value candidate, Value commit) {
+        return make(Op::ray_nearest_end, of(f32), {candidate, commit});
+    }
 
     // Inputs and fetches.
     Value load(uint32_t slot, Value index, uint32_t count = 1) {
@@ -383,7 +389,7 @@ class Graph {
     uint32_t loops_ = 0;                 // ended, each by its loop_begin and loop_end
     std::array<std::array<uint32_t, 2>, ir::max_loops> ended_{};
     uint32_t body_ = ir::no_instruction; // the open ray body's ray_candidates
-    uint32_t bodies_ = 0;                // ended, each by its ray_candidates and ray_candidates_end
+    uint32_t bodies_ = 0;                // ended, each by its ray_candidates and its end
     std::array<std::array<uint32_t, 2>, ir::max_ray_bodies> ended_bodies_{};
     Stage stage_;
     bool early_ = false;
@@ -540,7 +546,7 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
         const Value v = append(in);
         if (op == Op::ray_candidates) {
             body_ = v.id;
-        } else if (op == Op::ray_candidates_end && body_ != ir::no_instruction) {
+        } else if ((op == Op::ray_candidates_end || op == Op::ray_nearest_end) && body_ != ir::no_instruction) {
             if (bodies_ < ir::max_ray_bodies) {
                 ended_bodies_[bodies_++] = {body_, v.id};
             }
@@ -1687,19 +1693,22 @@ Value ray_start(Graph& g, const F3& eye, const F3& normal) {
 }
 
 // A ray receiver's visibility of the key light at a pixel, 0 to 1 (SL_SHADOWS_RAYS): rays from its start (ray_start)
-// toward the light turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast. 4
-// rays, and 12 more in a loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block
-// traces none.
+// toward the light turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast, each
+// met only where no occluder that casts nothing comes first (ray_blocker_margin). 4 rays in a loop, and 12 more in a
+// loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block traces none.
 Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
-    const Value zero = g.cf(0.0f), one = g.cf(1.0f);
+    const Value zero = g.cf(0.0f), one = g.cf(1.0f), none = g.cu(0);
     const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
     const Value from = ray_start(g, eye, normal);
     const Value lift = row(ray_lift_row);
     const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
     const Value reach = g.extract(lift, 2);
-    const Value mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS);
+    const Value casts = g.cu(SL_RAY_MASK_CASTS_SHADOWS), occludes = g.cu(SL_RAY_MASK_OCCLUDES);
     const auto [cs, sn] = disc_turn(g, frag);
-    // Ray k of the disc's taps, 1 where it meets a caster.
+    // Ray k of the disc's taps, 1 where it meets a caster no farther than the nearest occluder, by the margin: a ray
+    // that meets a caster is traced again for the nearest occluder, caster or not, then for a caster up to it; past a
+    // ray that meets none, those two are of no length and no mask. Cut-outs are candidates, met where their alpha
+    // passes.
     const auto blocked = [&](Value k) {
         const Value r = g.cast(g.uniform_load(0, g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1)))), f32);
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
@@ -1711,14 +1720,20 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
             d[c] = g.add(g.add(g.extract(toward, c), g.mul(g.extract(across, c), du)), g.mul(g.extract(up, c), dv));
         }
         d[3] = reach;
-        // Cut-outs are candidates, met where their alpha passes.
-        const Value candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), mask);
+        Value candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), casts);
+        const Value met = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
+        d[3] = g.sel(met, reach, zero);
+        candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(met, occludes, none));
+        const Value nearest = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
+        const Value up_to = g.min(g.mul(nearest, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
+        d[3] = g.sel(met, g.sel(g.lt(nearest, zero), reach, up_to), zero);
+        candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(met, casts, none));
         return g.sel(g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate)), one, zero);
     };
-    Value hits = blocked(g.cu(0));
-    for (uint32_t k = 1; k < 4; ++k) {
-        hits = g.add(hits, blocked(g.cu(k)));
-    }
+    const Value first = g.loop_begin(g.cu(4));
+    const Value hits = g.loop_carry(zero);
+    g.loop_next(hits, g.add(hits, blocked(first)));
+    g.loop_end();
     const Value agree = g.lor(g.le(hits, zero), g.ge(hits, g.cf(4.0f)));
     const Value i = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps - 4)));
     const Value inner = g.loop_carry(zero);
@@ -4072,7 +4087,8 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
         in_loop = (in_loop || in.op == Op::loop_begin) && in.op != Op::loop_end;
-        in_body = (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end;
+        in_body =
+            (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end && in.op != Op::ray_nearest_end;
         if (live[i] == 0 || in_loop || in_body) {
             continue;
         }

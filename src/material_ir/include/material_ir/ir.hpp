@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The material IR: a typed program in SSA form, of 72 operations, without branches but for a counted loop and a ray's
+// The material IR: a typed program in SSA form, of 73 operations, without branches but for a counted loop and a ray's
 // candidates' body, with its resources declared by kind and slot. Core lowers classic materials into it, and the SPIR-V
 // writer (material_ir/spirv.hpp) writes it. Nothing of GX, the GPU layer or SDL is named here.
 //
@@ -143,8 +143,9 @@ enum class Op : uint8_t {
                  // shares no bit of the mask's low 8 is not met. Literals: the ray scene's slot
     // A ray's candidates, by a ray query: a body, as a loop's, run for each hit between the ray's lengths on a triangle
     // of an instance that is not opaque, in no set order, until a hit is committed. A hit on an opaque instance is
-    // committed at once, and the first committed hit ends the query. A body may stand in a loop; no loop, body or
-    // ray_blocked stands in it, and what it makes is read in it alone.
+    // committed at once, and the first committed hit ends the query; a body ray_nearest_end ends runs instead for each
+    // such hit nearer than the one committed so far, and the nearest committed is kept. A body may stand in a loop; no
+    // loop, body or ray_blocked stands in it, and what it makes is read in it alone.
     ray_candidates, // origin and least length F×4, direction and greatest length F×4, mask U → U×2: the candidate's
                     // instance's custom index (24 bits) and its triangle's index in its geometry. The mask as
                     // ray_blocked's. Literals: the ray scene's slot
@@ -152,8 +153,10 @@ enum class Op : uint8_t {
                                 // second and third vertices
     ray_candidates_end, // the open body's ray_candidates, commit B → B: the body's end, the candidate committed where
                         // commit is true; once every candidate has run, whether a hit was committed
+    ray_nearest_end,    // the open body's ray_candidates, commit B → F: as ray_candidates_end, of a body that keeps the
+                        // nearest committed hit; once every candidate has run, its length along the ray, -1 for none
 };
-inline constexpr uint32_t op_count = 72;
+inline constexpr uint32_t op_count = 73;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -205,9 +208,9 @@ enum class Code : uint8_t {
     loop_structure, // a loop_begin in a loop or past max_loops; a loop_carry, loop_next or loop_end outside one; a
                     // loop_carry not directly after loop_begin or a carry; a loop_next not of its loop's carry, or a
                     // second one; a loop_end before every carry's loop_next; a program that ends in a loop. A
-                    // ray_candidates in a body or past max_ray_bodies; a ray_candidate_barycentrics or
-                    // ray_candidates_end not of the open body; a loop_begin, loop_next, loop_end or ray_blocked in a
-                    // body; a program that ends in a body
+                    // ray_candidates in a body or past max_ray_bodies; a ray_candidate_barycentrics,
+                    // ray_candidates_end or ray_nearest_end not of the open body; a loop_begin, loop_next, loop_end or
+                    // ray_blocked in a body; a program that ends in a body
     loop_scope,     // an operand made in a loop that has ended, but its carries, or in a body that has ended; a
                     // loop_carry's made in its loop
     not_in_loop,    // an output, discard_if, ddx, ddy, sample or sample_bias in a loop or a body

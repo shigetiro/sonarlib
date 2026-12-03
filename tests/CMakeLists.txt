@@ -64,9 +64,11 @@ sl_add_test(core_fs TIER unit SOURCES unit/core/fs_test.cpp unit/core/fs_c.c LIB
 sl_add_test(core_save TIER unit SOURCES unit/core/save_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_log TIER unit SOURCES unit/core/log_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_pipeline_list TIER unit SOURCES unit/core/pipeline_list_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_pipeline_cache TIER unit SOURCES unit/core/pipeline_cache_test.cpp
+            LIBRARIES sonar_core_internal sonar_gpu)
 sl_add_test(core_buffer_ranges TIER unit SOURCES unit/core/buffer_ranges_test.cpp LIBRARIES sonar_core_internal)
-# The file system, save, settings, log and pipeline list tests write only below the build directory.
-foreach(test core_fs core_save core_settings core_log core_pipeline_list)
+# The file system, save, settings, log, pipeline list and pipeline cache tests write only below the build directory.
+foreach(test core_fs core_save core_settings core_log core_pipeline_list core_pipeline_cache)
     if(TARGET ${test})
         target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
     endif()
@@ -280,9 +282,11 @@ sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
-    # Its case for SDL's defragmentation runs only on an SDL that carries sonarlib's fixes (cmake/SonarSdl3.cmake).
+    # Its case for SDL's defragmentation runs only on an SDL that carries sonarlib's fixes, and its pipeline cache case
+    # checks the cache there and its absence elsewhere (cmake/SonarSdl3.cmake).
     if(TARGET gpu_device)
-        target_compile_definitions(gpu_device PRIVATE SONAR_TEST_SDL3_FIXES=$<BOOL:${SONAR_SDL3_FIXES}>)
+        target_compile_definitions(gpu_device PRIVATE SONAR_TEST_SDL3_FIXES=$<BOOL:${SONAR_SDL3_FIXES}>
+                                                      SONAR_TEST_PIPELINE_CACHE=$<BOOL:${SONAR_SDL3_PIPELINE_CACHE}>)
     endif()
     # Ray queries (D51): structures traced by a compute and a fragment shader, hit by hit against a CPU tracer; in a
     # build without SONAR_SDL3_RAYS, that no device has them. On Linux it runs again on lavapipe, which must be the

@@ -124,8 +124,10 @@ typedef struct sl_render_desc {
     /** the GPU sink's post chain, until a bound window's first frame; read during the call; NULL: the defaults, as a
         zeroed one */
     const sl_post_desc* post;
-    const char* pipeline_cache; /**< the GPU sink's pipeline list, a host path, of the pipelines it made; NULL:
-                                     "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
+    const char* pipeline_cache; /**< the GPU sink's pipeline list, a host path, of the pipelines it made, with the
+                                     driver's compiled pipelines beside it in the same name with ".slpd"
+                                     (sl_render_save_pipelines); NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after
+                                     sl_fs_init, else none; "": none */
     /** The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
         finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
         pipeline finds the pipelines three quarters full, falls back to the general shader, an interpreter that goes
@@ -247,6 +249,17 @@ typedef struct sl_effects_tuning {
     that is not finite or is outside its range; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
     stopped. Main thread. */
 SL_API sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning);
+
+/** Writes the GPU sink's pipeline list (sl_render_desc::pipeline_cache) now, and its pipeline cache beside it, each
+    where it changed since it was read or last written. The sink writes both itself, once a scene's pipelines are made
+    and at sl_render_shutdown: this call is for a program that ends without that, as one ending with _Exit, and for a
+    point the game knows is quiet. The pipeline cache holds the driver's compiled pipelines, so that the next start on
+    the same GPU and driver compiles none of them again: a file beside the list, named as it is with the extension
+    ".slpd" (docs/file-formats.md), kept where the build and backend have one (SDL built with sonarlib's patches, on
+    Vulkan). It blocks while it writes, and holds off the making of pipelines meanwhile. SL_OK when both are written
+    or unchanged, on the null sink and with no list; SL_ERROR_IO when a write failed, logged once a run;
+    SL_ERROR_NOT_INITIALIZED while stopped. Any thread, outside the renderer's other calls on it. */
+SL_API sl_result sl_render_save_pipelines(void);
 
 SL_EXTERN_C_END
 

@@ -687,6 +687,9 @@ change is listed with what callers have to do.
 - `sl_ninja_screen_state` gains `tev_mode`, appended: GXSetTevOp's mode of the screen's one stage, `SL_NINJA_TEV_DECAL`
   for the texture over the vertex color by the texture's alpha with the vertex alpha kept (a copy of the frame drawn
   back over it), or `SL_NINJA_TEV_PASSCLR`, which reads no texture. 0 is `GX_MODULATE`, as before.
+- `sl_render_save_pipelines` in `sonar/render/device.h` writes the GPU sink's pipeline list and pipeline cache now,
+  where they changed, for a program that ends without `sl_render_shutdown`, as one that ends with `_Exit`, or at a
+  point the game knows is quiet ([Rendering](docs/rendering.md)).
 
 ### Changed
 
@@ -879,11 +882,16 @@ change is listed with what callers have to do.
   estimator's pattern turns only while the camera moves. A cut (a view with no previous), the first present with the
   occlusion on or a new scene size draws its present's own, as before. No setting: the occlusion's switch covers it
   ([Bloom and ambient occlusion](docs/rendering.md#bloom-and-ambient-occlusion)).
-- A game compiled its pipelines' shaders again at every start on NVIDIA's driver outside Windows once the driver's
-  shader cache, one folder for every program on the host, was full: at its limit (1 GB by default) it keeps what it
-  holds and stores no new shader. The GPU sink now points the driver at a folder of the game's own, `driver` beside the
-  pipeline list, before the device is made, unless the user set `__GL_SHADER_DISK_CACHE_PATH`; with no list, the
-  driver's default as before ([Rendering](docs/rendering.md)). A first start after the change compiles once more.
+- A game compiled its pipelines again at every start whenever the driver's own cache did not hold them: NVIDIA's, one
+  folder for every program on the host, stores no new shader once full (1 GB by default), and other drivers keep
+  their own caches by their own rules, or none. The GPU sink now keeps the driver's compiled pipelines itself, on any
+  GPU: a pipeline cache that every pipeline the device makes goes through, saved beside the pipeline list
+  (`pipelines.slpd`, [Pipeline cache](docs/file-formats.md#pipeline-cache)) and given back at the next start on the
+  same GPU and driver; a file of another one, or a damaged one, is left out and written anew. It needs SDL built from
+  source with sonarlib's patches (`0004-gpu-sonar-pipeline-cache.patch`) and the Vulkan backend; Direct3D 12, Metal
+  and an installed SDL keep none yet, as before. A first start after the change compiles once more. The `driver`
+  folder beside the list, which an earlier build of this change pointed NVIDIA's cache at through
+  `__GL_SHADER_DISK_CACHE_PATH`, is neither used nor set any more and may be deleted.
 - Shadows changed their pattern every few steps of a walk. The first cascade's split was held within two quarter powers
   of 2, but the size its softness and its offsets follow was the nearest character's each frame, so it jumped as
   characters came into and left the view's sides, and the character fitted to changed with whichever was nearest. The

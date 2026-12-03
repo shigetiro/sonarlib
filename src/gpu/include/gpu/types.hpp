@@ -49,6 +49,22 @@ enum class Backend : uint8_t {
     gl      // OpenGL 3.3 and GLES 3.0: not built, so creating a device on it fails
 };
 
+// What a pipeline cache's data belongs to (Device::pipeline_cache_id): data saved from one device is given only to a
+// device of the same identity.
+struct PipelineCacheId {
+    uint32_t format; // pipeline_cache_* below: the backend whose driver wrote the data
+    uint32_t vendor; // the GPU's vendor (a PCI vendor ID on Vulkan)
+    uint32_t device; // the GPU's device ID
+    uint32_t driver_version;
+    uint8_t cache_uuid[16]; // the driver's identity for its cache data (pipelineCacheUUID on Vulkan)
+};
+
+// PipelineCacheId::format.
+inline constexpr uint32_t pipeline_cache_none = 0;
+inline constexpr uint32_t pipeline_cache_vulkan = 1;
+inline constexpr uint32_t pipeline_cache_direct3d12 = 2;
+inline constexpr uint32_t pipeline_cache_metal = 3;
+
 // Shader bytecode formats, as bits.
 inline constexpr uint32_t shader_spirv = 1;
 inline constexpr uint32_t shader_dxil = 2;
@@ -66,10 +82,17 @@ struct DeviceDesc {
     // Ray queries (Caps::ray_queries), where the build (SONAR_SDL3_RAYS) and the GPU have them. Never fails the
     // device: one without them reports none. False: the device is made as without the option.
     bool rays;
-    // A folder of the caller's own for the driver's cache of compiled shaders, where the backend can name one: NVIDIA's
-    // outside Windows, Apple and Android, unless __GL_SHADER_DISK_CACHE_PATH is set. Null or empty: the driver's
-    // default.
-    const char* driver_cache;
+    // A pipeline cache (Caps::pipeline_cache): the driver's compiled pipelines, which the caller saves
+    // (Device::pipeline_cache_data) and gives back on a later run, so a pipeline made then is not compiled again.
+    // Never fails the device: one without a cache reports none. False: the device is made as without the option.
+    bool pipeline_cache;
+    // Data the cache starts from, saved on an earlier run, read only while the device is made; null: an empty cache.
+    // The backend checks it against the device before the driver sees it, and leaves out data of another device.
+    const void* pipeline_cache_data;
+    size_t pipeline_cache_size;
+    // The identity the data was saved with; with it, data of another driver version is left out too. Null: the
+    // backend's own checks only.
+    const PipelineCacheId* pipeline_cache_id;
 };
 
 // The renderer's features a backend declares in Caps::render_features: SL_RENDER_FEATURE_* (sonar/render/device.h),
@@ -119,6 +142,10 @@ struct Caps {
     // The backend was built with ray queries (SONAR_SDL3_RAYS), so a device asked for them has them where its GPU
     // does: whether ray_queries can be true, whatever DeviceDesc::rays was.
     bool ray_queries_built;
+    // A pipeline cache whose data the caller saves and gives back on a later run (Device::pipeline_cache_data): asked
+    // for by DeviceDesc::pipeline_cache, on SDL built from source with sonarlib's patches (SONAR_SDL3_FIXES), on
+    // Vulkan. Direct3D 12 and Metal have none yet, nor an installed SDL.
+    bool pipeline_cache;
 };
 
 // ---- Formats --------------------------------------------------------------------------------------------------------

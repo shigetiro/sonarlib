@@ -495,11 +495,14 @@ The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slp
 background, so later runs draw with native shaders from their first frames. The list fills at most half the sink's
 table of pipelines (`max_pipelines`), so the draws of a run always find room for a specialized pipeline the list did
 not name; a list that names more is rewritten with the pipelines that run drew first, then the others while under the
-half, so pipelines no run draws any more leave it. Beside the list, in a folder `driver`,
-it keeps the driver's own cache of the shaders it compiled, where a driver lets a program choose one: NVIDIA's,
-outside Windows, Apple and Android, by `__GL_SHADER_DISK_CACHE_PATH`, which a user who sets it keeps. The driver's
-default cache is shared by every program on the host and, once full (1 GB by default), stores no new shader, so the
-listed pipelines would be compiled again at every start. With no list, the driver keeps its default.
+half, so pipelines no run draws any more leave it. Beside the list, in `pipelines.slpd`, it keeps the driver's
+compiled pipelines, from a pipeline cache of its own that every pipeline the device makes goes through, so a listed
+pipeline is not compiled again at the next start on the same GPU and driver, whatever the driver's own caches hold or
+whether they keep any ([Pipeline cache](file-formats.md#pipeline-cache)). It is written with the list, once a scene's
+pipelines are made and at shutdown, and at `sl_render_save_pipelines` for a program that ends without
+`sl_render_shutdown`. Today SDL_GPU's Vulkan backend keeps one, through sonarlib's patch on SDL built from source;
+Direct3D 12, Metal and an installed SDL keep none yet, and there the driver's own cache, if any, is all there is.
+With no list, there is no pipeline cache either.
 
 ### Lighting
 

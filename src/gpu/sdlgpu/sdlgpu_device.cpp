@@ -21,6 +21,9 @@
 #if SONAR_SDL3_RAYS
 #include <SDL3/SDL_gpu_rays.h>
 #endif
+#if SONAR_SDL3_PIPELINE_CACHE
+#include <SDL3/SDL_gpu_pipeline_cache.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -334,22 +337,6 @@ void release_video() {
         SDL_Quit();
 }
 
-// Points the driver's cache of compiled shaders at the caller's folder, before the driver is loaded, where a driver
-// takes one: NVIDIA's, by __GL_SHADER_DISK_CACHE_PATH. Its default folder is shared by every program on the host and,
-// once full (1 GB by default), keeps what it holds and stores no new shader, so a program whose shaders it does not
-// hold yet compiles them at every start. A variable the user set is kept.
-void use_driver_cache(const char* folder) {
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
-    static const char* const variable = "__GL_SHADER_DISK_CACHE_PATH";
-    if (!folder || !*folder || SDL_getenv_unsafe(variable))
-        return;
-    if (!SDL_CreateDirectory(folder) || SDL_setenv_unsafe(variable, folder, 0) != 0)
-        SL_WARN(log_module, "the driver's shaders stay in its default cache, not %s: %s", folder, SDL_GetError());
-#else
-    (void)folder;
-#endif
-}
-
 // ---- The device -----------------------------------------------------------------------------------------------------
 
 class SdlDevice final : public Device {
@@ -403,6 +390,11 @@ class SdlDevice final : public Device {
 #else
         caps_.ray_queries = false;
         caps_.ray_queries_built = false;
+#endif
+#if SONAR_SDL3_PIPELINE_CACHE
+        caps_.pipeline_cache = SDL_SonarGPUSupportsPipelineCache(gpu_);
+#else
+        caps_.pipeline_cache = false;
 #endif
     }
 
@@ -620,6 +612,41 @@ class SdlDevice final : public Device {
                                       uint32_t count) override {
         SDL_SonarBindGPUFragmentAccelerationStructures(
             sdl(pass), first_slot, reinterpret_cast<SDL_SonarGPUAccelerationStructure* const*>(structures), count);
+    }
+#endif
+
+#if SONAR_SDL3_PIPELINE_CACHE
+    // ---- Pipeline cache ----
+
+    bool pipeline_cache_id(PipelineCacheId& out, bool& data_used) const override {
+        out = {};
+        data_used = false;
+        SDL_SonarGPUPipelineCacheInfo info;
+        if (!caps_.pipeline_cache || !SDL_SonarGetGPUPipelineCacheInfo(gpu_, &info))
+            return false;
+        // Only SDL's Vulkan backend has a cache (sonarlib's patch).
+        out.format = std::strcmp(caps_.driver, "vulkan") == 0 ? pipeline_cache_vulkan : pipeline_cache_none;
+        out.vendor = info.vendor_id;
+        out.device = info.device_id;
+        out.driver_version = info.driver_version;
+        static_assert(sizeof out.cache_uuid == sizeof info.cache_id);
+        std::memcpy(out.cache_uuid, info.cache_id, sizeof out.cache_uuid);
+        data_used = info.data_used;
+        return out.format != pipeline_cache_none;
+    }
+    bool pipeline_cache_data(ByteBuffer& out) override {
+        out.clear();
+        if (!caps_.pipeline_cache)
+            return false;
+        size_t size = 0;
+        void* data = SDL_SonarGetGPUPipelineCacheData(gpu_, &size);
+        if (!data)
+            return false;
+        const bool copied = out.assign(data, size);
+        SDL_free(data);
+        if (!copied)
+            out.clear();
+        return copied;
     }
 #endif
 
@@ -1228,7 +1255,6 @@ class SdlDevice final : public Device {
 sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
     *out = nullptr;
     const uint32_t formats = desc.shader_formats ? desc.shader_formats : shader_all;
-    use_driver_cache(desc.driver_cache);
     if (!acquire_video())
         return SL_ERROR_UNSUPPORTED;
     const SDL_PropertiesID props = SDL_CreateProperties();
@@ -1248,6 +1274,21 @@ sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
     // Only when asked: a device without rays is SDL's own, untouched.
     if (desc.rays)
         SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_RAYS_BOOLEAN, true);
+#endif
+#if SONAR_SDL3_PIPELINE_CACHE
+    // Only when asked, as the rays. The data is read while the device is made, and checked against it by SDL.
+    if (desc.pipeline_cache) {
+        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_BOOLEAN, true);
+        if (desc.pipeline_cache_data && desc.pipeline_cache_size) {
+            SDL_SetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DATA_POINTER,
+                                   const_cast<void*>(desc.pipeline_cache_data));
+            SDL_SetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_SIZE_NUMBER,
+                                  static_cast<Sint64>(desc.pipeline_cache_size));
+            if (desc.pipeline_cache_id)
+                SDL_SetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DRIVER_VERSION_NUMBER,
+                                      desc.pipeline_cache_id->driver_version);
+        }
+    }
 #endif
     SDL_GPUDevice* gpu = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);

@@ -578,6 +578,8 @@ class RenderSink {
         (void)on;
         return SL_ERROR_UNSUPPORTED;
     }
+    // Any thread: sl_render_save_pipelines. A sink that keeps no pipelines has nothing to write.
+    virtual sl_result save_pipelines_now() { return SL_OK; }
     // Main thread: sl_render_set_draw_scale, applied at the next present.
     virtual sl_result set_draw_scale(uint32_t sixteenths) {
         (void)sixteenths;

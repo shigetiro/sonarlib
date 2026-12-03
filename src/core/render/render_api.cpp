@@ -815,6 +815,11 @@ sl_result sl_render_set_shader_wait(int on) {
     return r ? r->set_shader_wait(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_save_pipelines(void) {
+    Use r;
+    return r ? r->save_pipelines() : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_render_get_stats(sl_render_stats* out) {
     if (!out || !SL_SIZED_CHECK(sl_render_stats, out))
         return SL_ERROR_INVALID_ARGUMENT;

@@ -23,6 +23,7 @@
 
 #include "gpu/types.hpp"
 
+#include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/shader_blob.h>
 #include <sonar/result.h>
 
@@ -48,6 +49,9 @@ class Device {
     // Objects created and not yet released: buffers, transfer buffers, textures, samplers, shaders, pipelines,
     // fences, acceleration structures.
     uint32_t live_objects() const { return live_.load(std::memory_order_relaxed); }
+    // Graphics and compute pipelines created so far, those released since included: a caller saves the pipeline
+    // cache's data when the count has moved.
+    uint32_t pipelines_created() const { return pipelines_.load(std::memory_order_relaxed); }
 
     // ---- Resources --------------------------------------------------------------------------------------------------
 
@@ -183,6 +187,24 @@ class Device {
     virtual void bind_acceleration_structures(ComputePass*, uint32_t, AccelerationStructure* const*, uint32_t) {}
     virtual void bind_acceleration_structures(RenderPass*, uint32_t, AccelerationStructure* const*, uint32_t) {}
 
+    // ---- Pipeline cache (Caps::pipeline_cache) ----------------------------------------------------------------------
+    //
+    // Without a cache, both calls return false. Any thread, also while others create pipelines.
+
+    // The identity data saved from this device carries (DeviceDesc::pipeline_cache_id on a later run), and whether
+    // the device took the data it was made with (DeviceDesc::pipeline_cache_data).
+    virtual bool pipeline_cache_id(PipelineCacheId& out, bool& data_used) const {
+        out = {};
+        data_used = false;
+        return false;
+    }
+    // Copies the cache's data into out: every pipeline the device made, and those of the data it was made with.
+    // False, out cleared, on failure; nothing is logged.
+    virtual bool pipeline_cache_data(ByteBuffer& out) {
+        out.clear();
+        return false;
+    }
+
     // ---- Windows ----------------------------------------------------------------------------------------------------
     //
     // A window is the platform's native window (platform::native_window). Main thread.
@@ -268,8 +290,15 @@ class Device {
         return object;
     }
     void count_released() { live_.fetch_sub(1, std::memory_order_relaxed); }
+    template <class T>
+    T* counted_pipeline(T* pipeline) {
+        if (pipeline)
+            pipelines_.fetch_add(1, std::memory_order_relaxed);
+        return counted(pipeline);
+    }
 
     std::atomic<uint32_t> live_{0};
+    std::atomic<uint32_t> pipelines_{0};
 };
 
 // Creates a device on the chosen backend. SL_ERROR_UNSUPPORTED when the backend is not built or no GPU it can use

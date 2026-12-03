@@ -1,0 +1,492 @@
+diff --git a/include/SDL3/SDL_gpu_pipeline_cache.h b/include/SDL3/SDL_gpu_pipeline_cache.h
+new file mode 100644
+index 0000000..3499910
+--- /dev/null
++++ b/include/SDL3/SDL_gpu_pipeline_cache.h
+@@ -0,0 +1,131 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ * # CategoryGPUPipelineCache
++ *
++ * A pipeline cache for SDL_GPU: the driver's compiled pipelines, kept by the
++ * application between runs so a pipeline made on an earlier run is not
++ * compiled again.
++ *
++ * This header is not part of SDL. It is sonarlib's own patch on SDL's GPU
++ * API (altered source, as the license above requires it to be marked), and
++ * every name in it carries "Sonar" so it can never clash with SDL's own.
++ *
++ * A cache is asked for at device creation with
++ * SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_BOOLEAN, and may start from
++ * data an earlier run saved. A device that lacks one is still created;
++ * SDL_SonarGPUSupportsPipelineCache() then returns false and the other
++ * functions here fail. Only the Vulkan backend has one so far (one
++ * VkPipelineCache per device, used by every pipeline the device makes).
++ *
++ * Saved data is checked before the driver sees it: its Vulkan header
++ * (vendor, device and pipelineCacheUUID) must match the device, and its
++ * driver version too when given. Data that does not match, or that the
++ * driver refuses, is left out and the cache starts empty. The data carries
++ * no checksum of its own: an application that stores it should check its
++ * integrity before passing it back.
++ */
++
++#ifndef SDL_gpu_pipeline_cache_h_
++#define SDL_gpu_pipeline_cache_h_
++
++#include <SDL3/SDL_stdinc.h>
++#include <SDL3/SDL_gpu.h>
++
++#include <SDL3/SDL_begin_code.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Asks for a pipeline cache on a new device (default false). Never rejects a device. */
++#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_BOOLEAN "SDL.gpu.device.create.sonar.pipeline_cache"
++
++/** Data the cache starts from, as SDL_SonarGetGPUPipelineCacheData() returned it on an earlier run (default NULL). Read only during SDL_CreateGPUDeviceWithProperties(). */
++#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DATA_POINTER "SDL.gpu.device.create.sonar.pipeline_cache.data"
++
++/** The size of that data in bytes (default 0). */
++#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_SIZE_NUMBER "SDL.gpu.device.create.sonar.pipeline_cache.size"
++
++/** The driver version the data was saved with, as SDL_SonarGetGPUPipelineCacheInfo() gave it (default: not checked). Data from another driver version is left out. */
++#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DRIVER_VERSION_NUMBER "SDL.gpu.device.create.sonar.pipeline_cache.driver_version"
++
++/**
++ * What a device's pipeline cache belongs to: data saved from one device is
++ * only taken by a device with the same identity.
++ */
++typedef struct SDL_SonarGPUPipelineCacheInfo
++{
++    Uint32 vendor_id;      /**< The GPU's vendor (a PCI vendor ID on Vulkan). */
++    Uint32 device_id;      /**< The GPU's device ID. */
++    Uint32 driver_version; /**< The driver's version, in its vendor's encoding. */
++    Uint8 cache_id[16];    /**< The driver's identity for cache data (pipelineCacheUUID on Vulkan). */
++    bool data_used;        /**< True when the device took the data it was created with. */
++    Uint8 padding1;
++    Uint8 padding2;
++    Uint8 padding3;
++} SDL_SonarGPUPipelineCacheInfo;
++
++/**
++ * Whether a device has a pipeline cache: it was asked for one, and its
++ * backend has one.
++ *
++ * \param device a GPU context.
++ * \returns true if the device has a pipeline cache.
++ *
++ * \threadsafety It is safe to call this function from any thread.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_SonarGPUSupportsPipelineCache(SDL_GPUDevice *device);
++
++/**
++ * Gets the identity of a device's pipeline cache, and whether the device took
++ * the data it was created with.
++ *
++ * \param device a GPU context with a pipeline cache.
++ * \param info filled with the identity.
++ * \returns true on success or false on failure (no pipeline cache); call
++ *          SDL_GetError() for more information.
++ *
++ * \threadsafety It is safe to call this function from any thread.
++ */
++extern SDL_DECLSPEC bool SDLCALL SDL_SonarGetGPUPipelineCacheInfo(SDL_GPUDevice *device, SDL_SonarGPUPipelineCacheInfo *info);
++
++/**
++ * Copies out a device's pipeline cache: the data to create a device with on a
++ * later run. It holds every pipeline the device has made, and those of the
++ * data it was created with.
++ *
++ * \param device a GPU context with a pipeline cache.
++ * \param size filled with the data's size in bytes, 0 on failure.
++ * \returns the data, to free with SDL_free(), or NULL on failure; call
++ *          SDL_GetError() for more information.
++ *
++ * \threadsafety It is safe to call this function from any thread, also while
++ *               other threads create pipelines.
++ */
++extern SDL_DECLSPEC void * SDLCALL SDL_SonarGetGPUPipelineCacheData(SDL_GPUDevice *device, size_t *size);
++
++#ifdef __cplusplus
++}
++#endif
++#include <SDL3/SDL_close_code.h>
++
++#endif // SDL_gpu_pipeline_cache_h_
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index c51f7f0..6a5d263 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -796,6 +796,51 @@ SDL_PropertiesID SDL_GetGPUDeviceProperties(SDL_GPUDevice *device)
+     return device->GetDeviceProperties(device);
+ }
+ 
++// sonarlib's pipeline cache patch (SDL_gpu_pipeline_cache.h)
++
++bool SDL_SonarGPUSupportsPipelineCache(SDL_GPUDevice *device)
++{
++    CHECK_DEVICE_MAGIC(device, false);
++    return device->sonar_pipeline_cache != NULL;
++}
++
++bool SDL_SonarGetGPUPipelineCacheInfo(SDL_GPUDevice *device, SDL_SonarGPUPipelineCacheInfo *info)
++{
++    CHECK_DEVICE_MAGIC(device, false);
++
++    CHECK_PARAM(info == NULL) {
++        SDL_InvalidParamError("info");
++        return false;
++    }
++    if (device->sonar_pipeline_cache == NULL) {
++        SDL_SetError("The GPU device has no pipeline cache");
++        return false;
++    }
++
++    SDL_zerop(info);
++    device->sonar_pipeline_cache->GetInfo(device->driverData, info);
++    return true;
++}
++
++void *SDL_SonarGetGPUPipelineCacheData(SDL_GPUDevice *device, size_t *size)
++{
++    if (size != NULL) {
++        *size = 0;
++    }
++    CHECK_DEVICE_MAGIC(device, NULL);
++
++    CHECK_PARAM(size == NULL) {
++        SDL_InvalidParamError("size");
++        return NULL;
++    }
++    if (device->sonar_pipeline_cache == NULL) {
++        SDL_SetError("The GPU device has no pipeline cache");
++        return NULL;
++    }
++
++    return device->sonar_pipeline_cache->GetData(device->driverData, size);
++}
++
+ Uint32 SDL_GPUTextureFormatTexelBlockSize(
+     SDL_GPUTextureFormat format)
+ {
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+index e77d4a8..4dac4fd 100644
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -663,6 +663,21 @@ void SDL_GPU_BlitCommon(
+ 
+ typedef struct SDL_GPURenderer SDL_GPURenderer;
+ 
++// sonarlib's pipeline cache patch (SDL_gpu_pipeline_cache.h): a backend that has a pipeline cache fills this table.
++#include "SDL3/SDL_gpu_pipeline_cache.h"
++
++typedef struct SonarGPUPipelineCacheDriver
++{
++    void (*GetInfo)(
++        SDL_GPURenderer *driverData,
++        SDL_SonarGPUPipelineCacheInfo *info);
++
++    // The cache's data, to free with SDL_free(); NULL with the error set on failure.
++    void *(*GetData)(
++        SDL_GPURenderer *driverData,
++        size_t *size);
++} SonarGPUPipelineCacheDriver;
++
+ struct SDL_GPUDevice
+ {
+     // Device
+@@ -1091,6 +1106,9 @@ struct SDL_GPUDevice
+     // Store this for SDL_GetGPUDeviceDriver()
+     const char *backend;
+ 
++    // sonarlib's pipeline cache patch: NULL unless the device was asked for a pipeline cache and has one
++    const SonarGPUPipelineCacheDriver *sonar_pipeline_cache;
++
+     // Store this for SDL_GetGPUShaderFormats()
+     SDL_GPUShaderFormat shader_formats;
+ 
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+index f7a76c3..7ed2c6a 100644
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -1121,6 +1121,8 @@ struct VulkanRenderer
+     VkPhysicalDeviceProperties2KHR physicalDeviceProperties;
+     VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
+     VkDevice logicalDevice;
++    VkPipelineCache sonarPipelineCache; // sonarlib pipeline cache patch: VK_NULL_HANDLE unless asked for
++    bool sonarPipelineCacheDataUsed;
+     Uint8 integratedMemoryNotification;
+     Uint8 outOfDeviceLocalMemoryWarning;
+     Uint8 outofBARMemoryWarning;
+@@ -1308,6 +1310,8 @@ static inline const char *VkErrorMessages(VkResult code)
+         }                                                                               \
+     } while (0)
+ 
++#include "SDL_gpu_vulkan_pipeline_cache_impl.h" // sonarlib pipeline cache patch
++
+ // Utility
+ 
+ static inline VkPolygonMode SDLToVK_PolygonMode(
+@@ -5077,6 +5081,7 @@ static void VULKAN_DestroyDevice(
+     SDL_DestroyMutex(renderer->descriptorSetLayoutFetchLock);
+     SDL_DestroyMutex(renderer->windowLock);
+ 
++    SONAR_VULKAN_PIPELINE_CACHE_Destroy(renderer); // sonarlib pipeline cache patch
+     renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+     renderer->vkDestroyInstance(renderer->instance, NULL);
+ 
+@@ -6625,10 +6630,9 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
+     vkPipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;
+     vkPipelineCreateInfo.basePipelineIndex = 0;
+ 
+-    // TODO: enable pipeline caching
+     vulkanResult = renderer->vkCreateGraphicsPipelines(
+         renderer->logicalDevice,
+-        VK_NULL_HANDLE,
++        renderer->sonarPipelineCache, // sonarlib pipeline cache patch
+         1,
+         &vkPipelineCreateInfo,
+         NULL,
+@@ -6763,7 +6767,7 @@ static SDL_GPUComputePipeline *VULKAN_CreateComputePipeline(
+ 
+     vulkanResult = renderer->vkCreateComputePipelines(
+         renderer->logicalDevice,
+-        (VkPipelineCache)VK_NULL_HANDLE,
++        renderer->sonarPipelineCache, // sonarlib pipeline cache patch
+         1,
+         &vkShaderCreateInfo,
+         NULL,
+@@ -13013,6 +13017,8 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
+ 
+     renderer->minUBOAlignment = (Uint32)renderer->physicalDeviceProperties.properties.limits.minUniformBufferOffsetAlignment;
+ 
++    SONAR_VULKAN_PIPELINE_CACHE_Create(result, renderer, props); // sonarlib pipeline cache patch
++
+     // Initialize caches
+ 
+     renderer->commandPoolHashTable = SDL_CreateHashTable(
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan_pipeline_cache_impl.h b/src/gpu/vulkan/SDL_gpu_vulkan_pipeline_cache_impl.h
+new file mode 100644
+index 0000000..7a5fae7
+--- /dev/null
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_pipeline_cache_impl.h
+@@ -0,0 +1,197 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/* Included once by SDL_gpu_vulkan.c, after VulkanRenderer and before
++ * VULKAN_CreateDevice: sonarlib's pipeline cache patch (altered source, see
++ * SDL_gpu_pipeline_cache.h). One VkPipelineCache per device, internally
++ * synchronized, so pipelines may be made on any thread while its data is read
++ * on another. Nothing here runs unless the device was created with
++ * SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_BOOLEAN: pipelines are made
++ * with no cache otherwise, as in SDL itself.
++ */
++
++#ifndef SDL_gpu_vulkan_pipeline_cache_impl_h_
++#define SDL_gpu_vulkan_pipeline_cache_impl_h_
++
++// The size of VkPipelineCacheHeaderVersionOne, which all cache data starts with, little-endian
++#define SONAR_PIPELINE_CACHE_HEADER_SIZE 32
++
++static Uint32 SONAR_VULKAN_PIPELINE_CACHE_Read32(const Uint8 *data)
++{
++    return (Uint32)data[0] | ((Uint32)data[1] << 8) | ((Uint32)data[2] << 16) | ((Uint32)data[3] << 24);
++}
++
++// Whether saved data belongs to this device and driver, checked before the driver sees it.
++static bool SONAR_VULKAN_PIPELINE_CACHE_Matches(
++    VulkanRenderer *renderer,
++    const Uint8 *data,
++    size_t size,
++    SDL_PropertiesID props)
++{
++    const VkPhysicalDeviceProperties *properties = &renderer->physicalDeviceProperties.properties;
++    Uint32 headerSize;
++
++    if (data == NULL || size < SONAR_PIPELINE_CACHE_HEADER_SIZE) {
++        return false;
++    }
++    headerSize = SONAR_VULKAN_PIPELINE_CACHE_Read32(data);
++    if (headerSize < SONAR_PIPELINE_CACHE_HEADER_SIZE || headerSize > size) {
++        return false;
++    }
++    if (SONAR_VULKAN_PIPELINE_CACHE_Read32(data + 4) != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
++        SONAR_VULKAN_PIPELINE_CACHE_Read32(data + 8) != properties->vendorID ||
++        SONAR_VULKAN_PIPELINE_CACHE_Read32(data + 12) != properties->deviceID ||
++        SDL_memcmp(data + 16, properties->pipelineCacheUUID, VK_UUID_SIZE) != 0) {
++        return false;
++    }
++    if (SDL_HasProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DRIVER_VERSION_NUMBER) &&
++        (Uint32)SDL_GetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DRIVER_VERSION_NUMBER, 0) != properties->driverVersion) {
++        return false;
++    }
++    return true;
++}
++
++static void SONAR_VULKAN_PIPELINE_CACHE_GetInfo(
++    SDL_GPURenderer *driverData,
++    SDL_SonarGPUPipelineCacheInfo *info)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    const VkPhysicalDeviceProperties *properties = &renderer->physicalDeviceProperties.properties;
++
++    info->vendor_id = properties->vendorID;
++    info->device_id = properties->deviceID;
++    info->driver_version = properties->driverVersion;
++    SDL_memcpy(info->cache_id, properties->pipelineCacheUUID, VK_UUID_SIZE);
++    info->data_used = renderer->sonarPipelineCacheDataUsed;
++}
++
++static void *SONAR_VULKAN_PIPELINE_CACHE_GetData(
++    SDL_GPURenderer *driverData,
++    size_t *size)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++
++    // The cache may grow between asking its size and copying it out: ask again then.
++    for (int attempt = 0; attempt < 4; attempt += 1) {
++        size_t capacity = 0;
++        size_t written;
++        void *data;
++        VkResult result = renderer->vkGetPipelineCacheData(
++            renderer->logicalDevice,
++            renderer->sonarPipelineCache,
++            &capacity,
++            NULL);
++        CHECK_VULKAN_ERROR_AND_RETURN(result, vkGetPipelineCacheData, NULL);
++        if (capacity < SONAR_PIPELINE_CACHE_HEADER_SIZE) {
++            SET_STRING_ERROR_AND_RETURN("The pipeline cache has no data", NULL);
++        }
++
++        data = SDL_malloc(capacity);
++        if (data == NULL) {
++            return NULL;
++        }
++        written = capacity;
++        result = renderer->vkGetPipelineCacheData(
++            renderer->logicalDevice,
++            renderer->sonarPipelineCache,
++            &written,
++            data);
++        if (result == VK_SUCCESS) {
++            *size = written;
++            return data;
++        }
++        SDL_free(data);
++        if (result != VK_INCOMPLETE) {
++            CHECK_VULKAN_ERROR_AND_RETURN(result, vkGetPipelineCacheData, NULL);
++        }
++    }
++    SET_STRING_ERROR_AND_RETURN("The pipeline cache kept growing while it was copied out", NULL);
++}
++
++static const SonarGPUPipelineCacheDriver SONAR_VULKAN_PIPELINE_CACHE_DRIVER = {
++    SONAR_VULKAN_PIPELINE_CACHE_GetInfo,
++    SONAR_VULKAN_PIPELINE_CACHE_GetData
++};
++
++/* Makes the device's cache, from the saved data when it matches, else empty.
++ * A device whose cache cannot be made makes its pipelines with none. */
++static void SONAR_VULKAN_PIPELINE_CACHE_Create(
++    SDL_GPUDevice *device,
++    VulkanRenderer *renderer,
++    SDL_PropertiesID props)
++{
++    VkPipelineCacheCreateInfo createInfo;
++    const void *data;
++    size_t size;
++    VkResult result;
++
++    renderer->sonarPipelineCache = VK_NULL_HANDLE;
++    renderer->sonarPipelineCacheDataUsed = false;
++    if (!SDL_GetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_BOOLEAN, false)) {
++        return;
++    }
++
++    data = SDL_GetPointerProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DATA_POINTER, NULL);
++    size = (size_t)SDL_GetNumberProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_SIZE_NUMBER, 0);
++
++    createInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
++    createInfo.pNext = NULL;
++    createInfo.flags = 0;
++    createInfo.initialDataSize = 0;
++    createInfo.pInitialData = NULL;
++    if (SONAR_VULKAN_PIPELINE_CACHE_Matches(renderer, (const Uint8 *)data, size, props)) {
++        createInfo.initialDataSize = size;
++        createInfo.pInitialData = data;
++    }
++
++    result = renderer->vkCreatePipelineCache(
++        renderer->logicalDevice,
++        &createInfo,
++        NULL,
++        &renderer->sonarPipelineCache);
++    if (result != VK_SUCCESS && createInfo.initialDataSize != 0) {
++        // The driver refused the data: start empty.
++        createInfo.initialDataSize = 0;
++        createInfo.pInitialData = NULL;
++        result = renderer->vkCreatePipelineCache(
++            renderer->logicalDevice,
++            &createInfo,
++            NULL,
++            &renderer->sonarPipelineCache);
++    }
++    if (result != VK_SUCCESS) {
++        renderer->sonarPipelineCache = VK_NULL_HANDLE;
++        return;
++    }
++
++    renderer->sonarPipelineCacheDataUsed = createInfo.initialDataSize != 0;
++    device->sonar_pipeline_cache = &SONAR_VULKAN_PIPELINE_CACHE_DRIVER;
++}
++
++static void SONAR_VULKAN_PIPELINE_CACHE_Destroy(VulkanRenderer *renderer)
++{
++    if (renderer->sonarPipelineCache != VK_NULL_HANDLE) {
++        renderer->vkDestroyPipelineCache(renderer->logicalDevice, renderer->sonarPipelineCache, NULL);
++        renderer->sonarPipelineCache = VK_NULL_HANDLE;
++    }
++}
++
++#endif // SDL_gpu_vulkan_pipeline_cache_impl_h_

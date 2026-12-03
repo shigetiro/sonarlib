@@ -11,6 +11,7 @@
 #include "render/material_lowering.hpp"
 #include "render/normals.hpp"
 #include "render/null_sink.hpp"
+#include "render/pipeline_cache_file.hpp"
 #include "render/pipeline_list.hpp"
 #include "render/render.hpp"
 #include "render/place.hpp"
@@ -1936,6 +1937,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         shader_wait_.store(on, std::memory_order_relaxed);
         return SL_OK;
     }
+    sl_result save_pipelines_now() override;
     sl_result set_draw_scale(uint32_t sixteenths) override;
     sl_result set_dynamic_resolution(uint64_t target_ns) override;
     void hold_whole_scale(bool hold) override { hold_whole_scale_.store(hold, std::memory_order_relaxed); }
@@ -2571,6 +2573,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Writes the keys of every pipeline made, and of every specialized one not failed, to list_path_, when they
     // differ from what warm_pipelines() read or the last write wrote. At shutdown, the writer stopped.
     void save_pipelines();
+    // After the device is made from the cache file read (`read`, `file`): keeps cache_path_ while the device has a
+    // pipeline cache, and logs a file it left out, which the next save writes anew.
+    void take_pipeline_cache(sl_result read, const PipelineCacheFile& file);
+    // Copies the device's pipeline cache out and writes it to cache_path_, when the device made a pipeline since the
+    // last save and the data differs from the file's, warning of the run's first failure. The writer's worker during
+    // the run, sl_render_save_pipelines' thread and the destroying thread at shutdown, one at a time.
+    sl_result save_cache();
+    static void save_cache_job(void* sink);
     // The records of a list write: table 0's and table 1's counts.
     struct ListCounts {
         uint32_t specializations = 0;
@@ -2583,7 +2593,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     ListCounts copy_list();
     // Writes the records of list_specials_ and list_records_ to list_path_, counting the write or warning of the
     // run's first that fails. The writer's worker during the run, the destroying thread at shutdown.
-    void write_list(const ListCounts& counts);
+    sl_result write_list(const ListCounts& counts);
     static void write_list_job(void* sink);
     // A clear of `kind`, into a color target of `format`, with the main target's depth or none.
     gpu::GraphicsPipeline* create_clear_pipeline(ClearKind kind, gpu::Format format, bool depth);
@@ -3821,6 +3831,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint32_t> warmed_{0};
     std::atomic<uint32_t> lists_written_{0};
     std::atomic<bool> list_warned_{false}; // a write failed this run, and was logged
+    // The driver's compiled pipelines, kept beside the list (pipeline_cache_file.hpp) where the device has a pipeline
+    // cache; empty: none. Written by list_writer_ too, once the device has made no pipeline for list_quiet_frames.
+    fs::PathBuf cache_path_;
+    gpu::PipelineCacheId cache_id_{}; // the device's, which the file carries
+    JobGroup cache_write_;            // the save list_writer_ runs; the inserting thread polls it, never waits
+    uint32_t cache_seen_ = 0;         // the inserting thread's: the device's pipelines_created() at its last frame
+    uint32_t cache_quiet_ = 0; // the inserting thread's: frames since that count moved, at most list_quiet_frames
+    std::atomic<uint32_t> cache_saved_{0};  // pipelines_created() when the last save copied the cache out
+    std::mutex cache_mutex_;                // one save at a time; guards cache_hash_ and cache_on_disk_
+    uint64_t cache_hash_ = 0;               // the file's data, while cache_on_disk_
+    bool cache_on_disk_ = false;            // the file holds data the device took or a save wrote
+    std::atomic<bool> cache_warned_{false}; // a save failed this run, and was logged
     // What draw_view() encoded for the frames' draws (sl_render_stats), each view's added at its end.
     std::atomic<uint64_t> draws_{0};
     std::atomic<uint64_t> draw_calls_{0};
@@ -3864,6 +3886,7 @@ GpuSink::~GpuSink() {
     clock_ = nullptr;
     render_set_gpu_frame_ns(0);
     save_pipelines();
+    (void)save_cache();
 #if SONAR_WITH_UI
     // The overlay forgets the renderer, destroying its textures there, before the renderer goes.
     if (ui_)
@@ -4028,18 +4051,21 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
     device_desc.shader_formats = library_formats();
-    // The driver's compiled shaders in "driver" beside the list, so that the pipelines the list makes again at the
-    // next start find theirs, whatever other programs filled the driver's default cache with.
-    fs::PathBuf driver_cache;
-    if (!list_path_.empty()) {
-        size_t folder = 0;
-        for (size_t i = 0; i < list_path_.size(); ++i)
-            if (list_path_.c_str()[i] == '/' || list_path_.c_str()[i] == '\\')
-                folder = i + 1;
-        if (!(driver_cache.assign(list_path_.c_str(), folder) && driver_cache.append_raw("driver", 6)))
-            driver_cache.truncate(0);
+    // The driver's compiled pipelines beside the list, so that the pipelines the list makes again at the next start
+    // are not compiled again: the file's data goes to the device only when the file is whole, and from the device to
+    // the driver only when it is of this GPU and driver. Read before the device is made, which takes its data then.
+    ByteBuffer cache_file;
+    PipelineCacheFile cache{};
+    sl_result cache_read = SL_ERROR_NOT_FOUND;
+    if (!list_path_.empty() && pipeline_cache_path(list_path_.c_str(), cache_path_)) {
+        device_desc.pipeline_cache = true;
+        cache_read = read_pipeline_cache(cache_path_.c_str(), cache_file, cache);
+        if (cache_read == SL_OK) {
+            device_desc.pipeline_cache_data = cache.data;
+            device_desc.pipeline_cache_size = cache.size;
+            device_desc.pipeline_cache_id = &cache.id;
+        }
     }
-    device_desc.driver_cache = driver_cache.c_str();
     // Ray queries wherever the build and the GPU have them, so that the scene of rays can be made whenever it is
     // wanted: asked for, or shadows are rays, at the start (window_shadows_rays_chosen) or later.
     rays_asked_ = (desc.flags & SL_RENDER_RAY_SCENE) != 0;
@@ -4052,6 +4078,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     const sl_result result = gpu::create_device(device_desc, &device_);
     if (result != SL_OK)
         return result;
+    take_pipeline_cache(cache_read, cache);
+    cache_file.reset();
     if (desc.frames_in_flight && !device_->set_frames_in_flight(desc.frames_in_flight))
         SL_WARN("render", "the GPU backend keeps its own frames in flight, not %u", desc.frames_in_flight);
 
@@ -4185,9 +4213,9 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         (void)special_jobs_.start(std::clamp(threads, 1u, max_special_workers), pipeline_slots_);
     }
     warm_pipelines();
-    // Its queue holds the one write that runs at a time.
+    // Its queue holds the list's write and the cache's, each one at a time, so a submit never runs one inline.
     if (!list_path_.empty())
-        (void)list_writer_.start(1, 1);
+        (void)list_writer_.start(1, 2);
 
     // Dynamic resolution's, started while presents are timed; without it they are not.
     clock_ = mem_new<GpuClock>(*device_);
@@ -6907,8 +6935,77 @@ void GpuSink::warm_pipelines() {
 void GpuSink::save_pipelines() {
     if (list_path_.empty() || !list_stale_)
         return;
-    write_list(copy_list());
+    (void)write_list(copy_list());
 }
+
+sl_result GpuSink::save_pipelines_now() {
+    sl_result result = SL_OK;
+    if (!list_path_.empty()) {
+        // Alone, as a change of the samples: no thread claims, makes or lists a pipeline meanwhile, and a write
+        // running finishes first, since copy_list() refills the records it writes.
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        list_writer_.wait(list_write_);
+        if (list_stale_)
+            result = write_list(copy_list());
+    }
+    if (const sl_result cache = save_cache(); result == SL_OK)
+        result = cache;
+    return result;
+}
+
+void GpuSink::take_pipeline_cache(sl_result read, const PipelineCacheFile& file) {
+    if (cache_path_.empty())
+        return;
+    bool used = false;
+    if (!device_->caps().pipeline_cache || !device_->pipeline_cache_id(cache_id_, used)) {
+        // A build or backend without one: a file another left is kept as it is.
+        cache_path_.truncate(0);
+        return;
+    }
+    if (read == SL_OK && used) {
+        cache_hash_ = sl_hash_xxh3(file.data, file.size, 0);
+        cache_on_disk_ = true;
+        SL_INFO("render", "the pipeline cache %s gave the driver %zu bytes of compiled pipelines", cache_path_.c_str(),
+                file.size);
+    } else if (read == SL_OK) {
+        SL_INFO("render", "the pipeline cache %s is of another GPU or driver: it is written anew", cache_path_.c_str());
+    } else if (read != SL_ERROR_NOT_FOUND) {
+        SL_INFO("render", "the pipeline cache %s was left out (%s): it is written anew", cache_path_.c_str(),
+                sl_result_string(read));
+    }
+}
+
+sl_result GpuSink::save_cache() {
+    if (cache_path_.empty())
+        return SL_OK;
+    const std::lock_guard<std::mutex> lock(cache_mutex_);
+    // A pipeline made after the count is read is in the data copied after it, or in the next save's.
+    const uint32_t created = device_->pipelines_created();
+    if (cache_on_disk_ && created == cache_saved_.load(std::memory_order_relaxed))
+        return SL_OK;
+    cache_saved_.store(created, std::memory_order_relaxed);
+    ByteBuffer data;
+    sl_result result = SL_ERROR_IO;
+    if (device_->pipeline_cache_data(data)) {
+        const uint64_t hash = sl_hash_xxh3(data.data(), data.size(), 0);
+        if (cache_on_disk_ && hash == cache_hash_)
+            return SL_OK;
+        result = write_pipeline_cache(cache_path_.c_str(), cache_id_, data.data(), data.size());
+        if (result == SL_OK) {
+            cache_hash_ = hash;
+            cache_on_disk_ = true;
+            return SL_OK;
+        }
+    }
+    if (!cache_warned_.exchange(true, std::memory_order_relaxed))
+        SL_WARN("render",
+                "the pipeline cache %s could not be written (%s, %zu bytes): the next start compiles the pipelines "
+                "it lacks",
+                cache_path_.c_str(), sl_result_string(result), data.size());
+    return SL_ERROR_IO;
+}
+
+void GpuSink::save_cache_job(void* sink) { (void)static_cast<GpuSink*>(sink)->save_cache(); }
 
 GpuSink::ListCounts GpuSink::copy_list() {
     const uint32_t special_size = list_header.tables[list_specializations].record_size;
@@ -6944,7 +7041,7 @@ GpuSink::ListCounts GpuSink::copy_list() {
     return counts;
 }
 
-void GpuSink::write_list(const ListCounts& counts) {
+sl_result GpuSink::write_list(const ListCounts& counts) {
     const PipelineListRecords tables[2] = {{list_specials_.data(), counts.specializations},
                                            {list_records_.data(), counts.keys}};
     const sl_result result = write_pipeline_list(list_path_.c_str(), list_header, tables);
@@ -6955,11 +7052,12 @@ void GpuSink::write_list(const ListCounts& counts) {
                 "the pipeline list %s could not be written (%s): the next start makes pipelines as they "
                 "are needed",
                 list_path_.c_str(), sl_result_string(result));
+    return result == SL_OK ? SL_OK : SL_ERROR_IO;
 }
 
 void GpuSink::write_list_job(void* sink) {
     auto* self = static_cast<GpuSink*>(sink);
-    self->write_list(self->list_count_);
+    (void)self->write_list(self->list_count_);
 }
 
 gpu::Shader* GpuSink::create_native_shader(const material_ir::Spirv& module, gpu::ShaderStage stage) const {
@@ -7562,6 +7660,20 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         list_writer_.submit(list_write_, &write_list_job, this);
     }
     lock.unlock();
+    // The pipeline cache likewise, once the device has made no pipeline, the specialized ones made in the background
+    // included, for as many frames.
+    if (!cache_path_.empty()) {
+        const uint32_t created = device_->pipelines_created();
+        if (created != cache_seen_) {
+            cache_seen_ = created;
+            cache_quiet_ = 0;
+        } else if (cache_quiet_ < list_quiet_frames) {
+            ++cache_quiet_;
+        }
+        if (cache_quiet_ == list_quiet_frames && created != cache_saved_.load(std::memory_order_relaxed) &&
+            list_writer_.running() && cache_write_.done())
+            list_writer_.submit(cache_write_, &save_cache_job, this);
+    }
     if (special_ready_)
         queue_specialized(special_claimed_);
 }

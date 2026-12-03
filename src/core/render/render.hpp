@@ -290,6 +290,7 @@ class Renderer {
     void take_display_effects(); // render_take_display_effects
     void follow_display();       // render_follow_display
     sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
+    sl_result save_pipelines() { return sink_->save_pipelines_now(); }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
     sl_result set_dynamic_resolution(uint64_t target_ns) { return sink_->set_dynamic_resolution(target_ns); }

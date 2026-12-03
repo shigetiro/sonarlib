@@ -575,6 +575,7 @@ sl_render_init
 sl_render_is_initialized
 sl_render_present
 sl_render_read_pixels
+sl_render_save_pipelines
 sl_render_set_effects_tuning
 sl_render_shutdown
 sl_result_string

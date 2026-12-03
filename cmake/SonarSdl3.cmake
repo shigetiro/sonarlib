@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SDL3 for the platform and GPU backends: an installed SDL 3.4 or later, else a pinned release built from source as
-# a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link, and
-# SONAR_SDL3_FIXES to whether that SDL carries sonarlib's fixes.
+# a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link,
+# SONAR_SDL3_FIXES to whether that SDL carries sonarlib's fixes, and SONAR_SDL3_PIPELINE_CACHE to whether it carries
+# sonarlib's pipeline cache.
 #
 # SDL built from source carries sonarlib's own patches (third_party/sdl3/patches), applied in name order: its fixes to
-# SDL always (0003: Vulkan defragments its memory only while no other command buffer is being recorded), and with
-# SONAR_SDL3_RAYS, which always builds the pinned release, ray queries on SDL_GPU too (the patches named *-rays-*,
-# step 17l.1). An installed SDL carries none of them.
+# SDL always (0003: Vulkan defragments its memory only while no other command buffer is being recorded; 0004: a
+# Vulkan pipeline cache an application keeps between runs), and with SONAR_SDL3_RAYS, which always builds the pinned
+# release, ray queries on SDL_GPU too (the patches named *-rays-*, step 17l.1). An installed SDL carries none of them.
 
 set(SONAR_SDL3_VERSION 3.4.18)
 set(SONAR_SDL3_SHA256 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3)
 set(SONAR_SDL3_FIXES OFF)
+set(SONAR_SDL3_PIPELINE_CACHE OFF)
 
 if(SONAR_SDL3_RAYS)
     if(NOT SONAR_FETCH_SDL3)
@@ -108,4 +110,7 @@ FetchContent_MakeAvailable(SDL3)
 set(SONAR_SDL3_TARGET SDL3::SDL3-static)
 if(_sl_sdl3_fixes)
     set(SONAR_SDL3_FIXES ON)
+endif()
+if(_sl_sdl3_fixes MATCHES "-pipeline-cache\\.patch")
+    set(SONAR_SDL3_PIPELINE_CACHE ON)
 endif()

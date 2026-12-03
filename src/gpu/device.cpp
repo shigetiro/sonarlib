@@ -234,7 +234,7 @@ GraphicsPipeline* Device::create_pipeline(const GraphicsPipelineDesc& desc) {
         return refuse(call, name, "depth or stencil test without a depth target");
     if (ds.stencil_test && !format_info(desc.depth_format).stencil)
         return refuse(call, name, "stencil test without a stencil format");
-    return counted(do_create_pipeline(desc));
+    return counted_pipeline(do_create_pipeline(desc));
 }
 
 ComputePipeline* Device::create_compute_pipeline(const ComputePipelineDesc& desc) {
@@ -254,7 +254,7 @@ ComputePipeline* Device::create_compute_pipeline(const ComputePipelineDesc& desc
         return refuse(call, name, "the device has no ray queries");
     if (desc.threads_x == 0 || desc.threads_y == 0 || desc.threads_z == 0)
         return refuse(call, name, "no threads");
-    return counted(do_create_compute_pipeline(desc));
+    return counted_pipeline(do_create_compute_pipeline(desc));
 }
 
 void Device::release(Buffer* buffer) {

@@ -1,11 +1,11 @@
 # File formats
 
-This page describes the files sonarlib and its tools write and read: save containers, packages, the pipeline list,
-input recordings, the two script formats, and the schema files that describe a game's structures. Read it to write a
+This page describes the files sonarlib and its tools write and read: save containers, packages, the pipeline list
+and its cache, input recordings, the two script formats, and the schema files that describe a game's structures. Read it to write a
 program that reads or makes one of these files, such as a save manager or a tool that inspects a package.
 
 The functions that read and write these files are in `sonar/save.h` (save containers), `sonar/fs.h` and
-`sonar/import.h` (packages), `sonar/render/device.h` (the pipeline list) and `sonar/input.h` (recordings). The
+`sonar/import.h` (packages), `sonar/render/device.h` (the pipeline list and cache) and `sonar/input.h` (recordings). The
 headers give each function's full contract.
 
 ## Conventions
@@ -15,6 +15,7 @@ headers give each function's full contract.
 | [Save container](#save-container) | `SLSAVE` | 1 | `NAME.slsave` in a save store's directory |
 | [Package](#package-format) | `SLPACK` | 1 | where the port's importer writes it |
 | [Pipeline list](#pipeline-list) | `SLPL` | 2 | `pipelines.slpc` in the user cache directory |
+| [Pipeline cache](#pipeline-cache) | `SLPD` | 1 | beside the pipeline list: `pipelines.slpd` |
 | [Input recording](#input-recordings) | `SLIR` | 2 | wherever the port's `write` callback puts it |
 | [Replay script](#replay-scripts) | none | none | a text file for `sl-replay` |
 | [Device script](#device-scripts) | none | none | text given to `sl_input_script_load` |
@@ -247,6 +248,40 @@ same key version.
 A missing file is `SL_ERROR_NOT_FOUND`. A short file, a bad magic or hash, or a table with more records than the sink
 takes is `SL_ERROR_IO`. Another format version, key version, table count or record size is
 `SL_ERROR_VERSION_MISMATCH`. In every case the sink starts from an empty list.
+
+## Pipeline cache
+
+The pipeline cache holds the driver's compiled pipelines, so a pipeline the list makes again at the next start is not
+compiled again ([Rendering](rendering.md)). Unlike the list, its data is the driver's own and valid only for the GPU
+and driver that wrote it, so the file carries their identity. It is a cache too: a file that cannot be read, or that
+another GPU or driver wrote, is left out, and the sink writes it anew as the game runs.
+
+The file lives beside the pipeline list, named as the list is with its extension replaced by `.slpd`, or `.slpd` added
+to a name without one: `pipelines.slpd` beside the default list. There is none without a list, nor where the device
+keeps no pipeline cache: today only SDL_GPU's Vulkan backend in SDL built from source with sonarlib's patches
+([Dependencies](building.md#dependencies)). Direct3D 12 and Metal keep none yet, nor does an installed SDL, and a file
+left there is kept as it is. The sink replaces the file atomically when the device has made pipelines since it was
+read or written and its data has changed: after 120 frames that made no new pipeline, at `sl_render_save_pipelines`
+and at shutdown.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | `u8[4]` | magic: `SLPD` |
+| 4 | `u32` | format version: 1 |
+| 8 | `u32` | the data's format: 1 Vulkan; 2 Direct3D 12 and 3 Metal are reserved |
+| 12 | `u32` | the GPU's vendor ID (a PCI vendor ID on Vulkan) |
+| 16 | `u32` | the GPU's device ID |
+| 20 | `u32` | the driver's version, in its vendor's encoding |
+| 24 | `u8[16]` | the driver's identity for its cache data (`pipelineCacheUUID` on Vulkan) |
+| 40 | `u64` | the data's size: 1 byte to 256 MiB |
+| 48 | bytes | the data, as the driver gave it (on Vulkan, `vkGetPipelineCacheData`'s, with its own header) |
+| end minus 8 | `u64` | XXH3-64, seed `0x534C5044`, of every byte before it |
+
+A missing file is `SL_ERROR_NOT_FOUND`. A file larger than its fields allow, a bad magic or hash, a size that does not
+match the file's, or no data is `SL_ERROR_IO`, checked before the version; another format version is
+`SL_ERROR_VERSION_MISMATCH`. A whole file goes to the device, which gives its data to the driver only when the data's
+own header names the same GPU and driver cache, and the file the same driver version; otherwise the cache starts
+empty. In every case the run goes on, compiling the pipelines it lacks.
 
 ## Input recordings
 

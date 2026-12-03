@@ -62,6 +62,7 @@ add_library(sonar_core STATIC
     render/material_cache.cpp
     render/normals.cpp
     render/null_sink.cpp
+    render/pipeline_cache_file.cpp
     render/pipeline_list.cpp
     render/ray_cutouts.cpp
     render/ray_scene.cpp

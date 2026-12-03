@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's pipeline list: the keys of the pipelines a game has used, kept in a host file so that the next start
 // makes them before the first frame needs them. Only keys are stored, never driver binaries, so a list stays valid
-// across drivers and GPUs; the drivers keep their own caches of compiled code.
+// across drivers and GPUs; the driver's compiled pipelines go in the pipeline cache beside it
+// (pipeline_cache_file.hpp).
 //
 // Format 2, little-endian: "SLPL", the format version, the caller's key version and the table count, then each
 // table's record size and record count (u32 each), then each table's records in order, then sl_hash_xxh3 of everything

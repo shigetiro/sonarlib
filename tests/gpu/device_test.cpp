@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU device, headless on the host's GPU: clears, uploads, copies and readbacks checked to the byte, a triangle
 // drawn with the built-in shaders, indirect draws, fences, the descriptors the device refuses, and, on an SDL that
-// carries sonarlib's fixes, a command buffer's writes kept while other submits defragment memory. Needs a GPU the
-// sdlgpu backend can use; without one every case fails rather than skips.
+// carries sonarlib's fixes, a command buffer's writes kept while other submits defragment memory and a pipeline cache
+// kept from one device for the next. Needs a GPU the sdlgpu backend can use; without one every case fails rather than
+// skips.
 #include <gpu/device.hpp>
+#include <sonar/endian.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"
@@ -889,3 +891,128 @@ TEST_CASE("gpu: a command buffer being recorded keeps its writes through other s
     close(device);
 }
 #endif
+
+// sonarlib's SDL patch 0004 (third_party/sdl3/patches) gives a Vulkan device asked for one a pipeline cache: every
+// pipeline it makes goes through it, its data is copied out, and a later device made with that data and its identity
+// takes it, while one given another GPU's or driver's leaves it out. Without the patch, as on an installed SDL, a
+// device asked for one is made as before and reports none.
+namespace {
+
+// Makes and releases the triangle's pipeline, from the built-in shaders.
+bool make_triangle_pipeline(gpu::Device& device) {
+    const sl_shader_blob_set* vertex_set = sl_shader_blob_library_find(&sonar::builtin_shaders, "transform.vert");
+    const sl_shader_blob_set* fragment_set = sl_shader_blob_library_find(&sonar::builtin_shaders, "vertex_color.frag");
+    REQUIRE(vertex_set != nullptr);
+    REQUIRE(fragment_set != nullptr);
+    gpu::Shader* vertex = gpu::create_shader(device, *vertex_set);
+    gpu::Shader* fragment = gpu::create_shader(device, *fragment_set);
+    REQUIRE(vertex != nullptr);
+    REQUIRE(fragment != nullptr);
+    gpu::GraphicsPipelineDesc desc{};
+    desc.vertex = vertex;
+    desc.fragment = fragment;
+    desc.vertex_layout.buffers[0] = {sizeof(Vertex), false};
+    desc.vertex_layout.buffer_count = 1;
+    desc.vertex_layout.attributes[0] = {0, 0, gpu::VertexFormat::float3, 0};
+    desc.vertex_layout.attributes[1] = {1, 0, gpu::VertexFormat::float4, sizeof(float) * 3};
+    desc.vertex_layout.attribute_count = 2;
+    desc.color_targets[0].format = gpu::Format::rgba8_unorm;
+    desc.color_target_count = 1;
+    desc.debug_name = "cached triangle";
+    gpu::GraphicsPipeline* pipeline = device.create_pipeline(desc);
+    const bool made = pipeline != nullptr;
+    if (pipeline)
+        device.release(pipeline);
+    device.release(fragment);
+    device.release(vertex);
+    return made;
+}
+
+gpu::Device* open_cached(const sonar::ByteBuffer* data, const gpu::PipelineCacheId* id) {
+    gpu::DeviceDesc desc{};
+    desc.backend = gpu::Backend::sdlgpu;
+    desc.debug = true;
+    desc.pipeline_cache = true;
+    if (data) {
+        desc.pipeline_cache_data = data->data();
+        desc.pipeline_cache_size = data->size();
+        desc.pipeline_cache_id = id;
+    }
+    gpu::Device* device = nullptr;
+    REQUIRE_EQ(gpu::create_device(desc, &device), SL_OK);
+    REQUIRE(device != nullptr);
+    return device;
+}
+
+} // namespace
+
+TEST_CASE("gpu: a pipeline cache keeps a device's pipelines for the next device") {
+    gpu::Device* device = open_cached(nullptr, nullptr);
+    gpu::PipelineCacheId id{};
+    bool used = true;
+    sonar::ByteBuffer data;
+#if SONAR_TEST_PIPELINE_CACHE
+    const bool vulkan = std::strcmp(device->caps().driver, "vulkan") == 0;
+    CHECK_EQ(device->caps().pipeline_cache, vulkan);
+    if (!vulkan) {
+        // Only the Vulkan backend has one so far.
+        CHECK(!device->pipeline_cache_id(id, used));
+        close(device);
+        return;
+    }
+    REQUIRE(device->pipeline_cache_id(id, used));
+    CHECK_EQ(id.format, gpu::pipeline_cache_vulkan);
+    CHECK(!used);
+    const uint32_t before = device->pipelines_created();
+    REQUIRE(make_triangle_pipeline(*device));
+    CHECK_EQ(device->pipelines_created(), before + 1);
+    REQUIRE(device->pipeline_cache_data(data));
+    // Vulkan's own header, 32 bytes, names the device that wrote it, and the pipeline follows it.
+    REQUIRE(data.size() > 32);
+    CHECK_EQ(sl_load_le32(data.data() + 8), id.vendor);
+    CHECK_EQ(sl_load_le32(data.data() + 12), id.device);
+    CHECK(std::memcmp(data.data() + 16, id.cache_uuid, 16) == 0);
+    close(device);
+
+    // The next device takes the data, and its cache holds the pipeline made again.
+    device = open_cached(&data, &id);
+    gpu::PipelineCacheId again{};
+    REQUIRE(device->pipeline_cache_id(again, used));
+    CHECK(used);
+    CHECK(std::memcmp(&again, &id, sizeof id) == 0);
+    REQUIRE(make_triangle_pipeline(*device));
+    sonar::ByteBuffer kept;
+    REQUIRE(device->pipeline_cache_data(kept));
+    CHECK(kept.size() > 32);
+    close(device);
+
+    // Data of another driver version, or with another GPU's header, is left out: the device starts empty.
+    gpu::PipelineCacheId other = id;
+    other.driver_version += 1;
+    device = open_cached(&data, &other);
+    REQUIRE(device->pipeline_cache_id(again, used));
+    CHECK(!used);
+    REQUIRE(make_triangle_pipeline(*device));
+    close(device);
+    sonar::ByteBuffer foreign;
+    REQUIRE(foreign.assign(data.data(), data.size()));
+    sl_store_le32(foreign.data() + 12, id.device ^ 1u);
+    device = open_cached(&foreign, &id);
+    REQUIRE(device->pipeline_cache_id(again, used));
+    CHECK(!used);
+    REQUIRE(make_triangle_pipeline(*device));
+    close(device);
+#else
+    CHECK(!device->caps().pipeline_cache);
+    CHECK(!device->pipeline_cache_id(id, used));
+    CHECK(!used);
+    REQUIRE(data.assign("x", 1));
+    CHECK(!device->pipeline_cache_data(data));
+    CHECK(data.empty());
+    // Pipelines are made as without the option.
+    const uint32_t before = device->pipelines_created();
+    REQUIRE(make_triangle_pipeline(*device));
+    CHECK_EQ(device->pipelines_created(), before + 1);
+    close(device);
+#endif
+}

@@ -236,14 +236,7 @@ float paint_roughness(uint8_t detail) {
     return 0.45f + 0.5f * t * t * (3.0f - 2.0f * t);
 }
 
-float polished_roughness(uint8_t detail) {
-    return 0.3f + 0.3f * std::clamp((paint_roughness(detail) - 0.45f) / 0.3f, 0.0f, 1.0f);
-}
-
-uint8_t roughness_step(uint8_t detail) {
-    const float r = polished_roughness(detail);
-    return r < 0.375f ? 1 : r < 0.525f ? 2 : 3;
-}
+uint8_t roughness_step(uint8_t detail) { return paint_roughness(detail) < 0.525f ? 2 : 3; }
 
 float paint_gloss(uint8_t detail) {
     if (detail == detail_unmeasured)

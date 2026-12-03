@@ -1620,10 +1620,10 @@ void Classes::classify(Frame& f, Resources& r) {
         // takes: flat, level water, sharp at all of it; and an opaque part of the world, at any angle, a floor, a
         // wall, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the share of
         // what it shows that its environment maps and specular channels give (maker_gloss), else by how smooth its
-        // paint is (paint_gloss), polish rather than a mirror: a maker's gloss at the glossiest step, a paint as rough
-        // as it is busy (roughness_step). Not one that reads a copy of the frame, which shows the game's own
-        // reflection or refraction there. Like water, only a mesh with a shape, which every retained mesh has from its
-        // kept data (Mesh::data), whenever it was made.
+        // paint is (paint_gloss), polish rather than a mirror: a maker's gloss at the glossiest step, a paint at its
+        // own roughness (roughness_step), never as glossy as a shine its maker gave. Not one that reads a copy of the
+        // frame, which shows the game's own reflection or refraction there. Like water, only a mesh with a shape,
+        // which every retained mesh has from its kept data (Mesh::data), whenever it was made.
         float maker = 0.0f, gloss = 0.0f;
         uint8_t rough = 0;
         if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {

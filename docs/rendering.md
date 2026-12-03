@@ -1096,11 +1096,12 @@ state, with no list of a game's assets:
   Any other takes its paint's. A texture's paint is measured once, when it is made: its luminance on a grid of at most
   64 cells each way, and the mean difference between each cell and its neighbours over the mean luminance. Polished
   stone and panels read low, grass, soil and rock high. The busyness gives the paint a roughness: 0.45 at or under
-  0.03, rising on a smoothstep to 0.95 at 0.15. A surface whose paint is under 0.75 reflects, at a polished surface's
-  roughness, 0.3 to 0.6 as the paint's goes from 0.45 to 0.75, taken to the nearest of 0.3, 0.45 and 0.6, and at its
-  paint's gloss, all of Fresnel's share at 0.45 falling evenly to none at 0.75: busier paint shows less, and blurred.
-  One with no plane to mirror (below), a wall or a pillar, takes a step more roughness, to 0.6. Polish and wet, not
-  mirrors: rougher than pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass. A surface whose most,
+  0.03, rising on a smoothstep to 0.95 at 0.15. A surface whose paint is under 0.75 reflects at its paint's roughness,
+  taken to the nearest of 0.45 and 0.6, as pso-rewritten reflects a surface it has not reviewed, and at its paint's
+  gloss, all of Fresnel's share at 0.45 falling evenly to none at 0.75: busier paint shows less, and blurred. Smooth
+  paint says only that no grain was painted, not that the surface is polished: paint alone is never as glossy as a
+  shine its maker gave (0.3), nor as pso-rewritten's polished class (0.08 to 0.3), whose floors read as glass.
+  One with no plane to mirror (below), a wall or a pillar, takes a step more roughness, to 0.6. A surface whose most,
   its gloss times Fresnel's share at a grazing angle at its roughness, is under a 32nd does not reflect: it would cost
   the reflections' draws and show nothing. A character, an effect or a blended draw does not reflect.
 - **A draw a rule file marks** `+reflective` ([Draw classes and rule files](#draw-classes-and-rule-files)), sharp, at

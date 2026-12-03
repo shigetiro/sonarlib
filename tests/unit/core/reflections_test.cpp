@@ -438,7 +438,6 @@ TEST_CASE("the paint's roughness") {
     using sonar::render::detail_unmeasured;
     using sonar::render::paint_roughness;
     using sonar::render::polished_detail;
-    using sonar::render::polished_roughness;
     using sonar::render::reflect_rough_steps;
     using sonar::render::reflect_roughness;
     using sonar::render::roughness_step;
@@ -453,30 +452,25 @@ TEST_CASE("the paint's roughness") {
     CHECK(paint_roughness(detail_unmeasured) == 0.6f);
     for (uint8_t d = 12; d < 60; ++d)
         CHECK(paint_roughness(d) < paint_roughness(static_cast<uint8_t>(d + 1)));
-    // Polished: under 0.75, where pso-rewritten stops reflecting the screen.
+    // Smooth enough to reflect: under 0.75, where pso-rewritten stops reflecting the screen.
     CHECK(paint_roughness(polished_detail) < 0.75f);
     CHECK(paint_roughness(polished_detail + 1) >= 0.75f);
-    // A polished floor's: polish, not glass, 0.3 to 0.6 over paint 0.45 to 0.75, rising up to polished_detail.
-    CHECK(polished_roughness(0) == 0.3f);
-    CHECK(polished_roughness(254) == 0.6f);
-    CHECK_NEAR(polished_roughness(detail_unmeasured), 0.45, 1e-6);
-    for (uint8_t d = 12; d < polished_detail; ++d)
-        CHECK(polished_roughness(d) < polished_roughness(static_cast<uint8_t>(d + 1)));
-    // Its step, the nearest of the table's polished three, which rise, all under pso-rewritten's end of a march
-    // through the screen at 0.75.
+    // Its step, the nearest of the table's three glossy ones to its paint's roughness, which rise, all under
+    // pso-rewritten's end of a march through the screen at 0.75: paint alone is never as glossy as a maker's shine
+    // (step 1), whatever its smoothness.
     CHECK(reflect_roughness[0] == 0.0f);
     for (uint8_t s = 1; s < reflect_rough_steps; ++s)
         CHECK(reflect_roughness[s] > reflect_roughness[s - 1]);
     CHECK(reflect_roughness[reflect_rough_steps - 1] < 0.75f);
     for (uint8_t d = 0; d <= polished_detail; ++d) {
         const uint8_t s = roughness_step(d);
-        REQUIRE(s >= 1);
+        REQUIRE(s >= 2);
         REQUIRE(s < reflect_rough_steps);
         for (uint8_t o = 1; o < reflect_rough_steps; ++o)
-            CHECK(std::fabs(reflect_roughness[s] - polished_roughness(d)) <=
-                  std::fabs(reflect_roughness[o] - polished_roughness(d)) + 1e-6f);
+            CHECK(std::fabs(reflect_roughness[s] - paint_roughness(d)) <=
+                  std::fabs(reflect_roughness[o] - paint_roughness(d)) + 1e-6f);
     }
-    CHECK(roughness_step(0) == 1);
+    CHECK(roughness_step(0) == 2);
     CHECK(roughness_step(polished_detail) == 3);
 }
 

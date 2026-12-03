@@ -91,18 +91,16 @@ uint8_t paint_detail(const Texture& t, const void* data);
 // A surface's roughness from its paint's busyness, pso-rewritten's paintedRoughness: 0.45, its glossiest, at or under
 // 0.03 (12 here), 0.95 at or over 0.15 (60), a smoothstep between; 0.6 unmeasured.
 float paint_roughness(uint8_t detail);
-// Paint at or under this busyness is smooth enough to be polished: its roughness under 0.75, past which pso-rewritten
+// Paint at or under this busyness is smooth enough to reflect: its roughness under 0.75, past which pso-rewritten
 // marches no reflection through the screen (0.098).
 constexpr uint8_t polished_detail = 39;
-// A polished surface's roughness from its paint: 0.3 at the glossiest paint's 0.45, rising with its paint's roughness
-// to 0.6 at 0.75, polished_detail's. Rougher than pso-rewritten's polished class (0.08 to 0.3, SceneShading.hlsli),
-// whose floors read as glass; polish and wet blur what they reflect. The paint that passes polished_detail is that
-// class here, read from the paint, not a reviewed table.
-float polished_roughness(uint8_t detail);
-// Its step (reflect_roughness): the nearest of 0.3, 0.45 and 0.6, 1 to 3.
+// A surface whose only sign of gloss is its paint reflects at its paint's roughness, as pso-rewritten reflects a
+// surface it has not reviewed: smooth paint says no grain was painted, not that the surface is polished, so it is
+// never as glossy as a maker's shine (step 1) or pso-rewritten's polished class (0.08 to 0.3), whose floors read as
+// glass. Its step (reflect_roughness): the nearest of 0.45 and 0.6 to paint_roughness, 2 or 3.
 uint8_t roughness_step(uint8_t detail);
-// A paint's gloss, the share of a polished surface's reflection a surface of it takes: all of it at the glossiest
-// paint's roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured.
+// A paint's gloss, the share of Fresnel's at its step a surface of it takes: all of it at the glossiest paint's
+// roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured.
 float paint_gloss(uint8_t detail);
 
 // The textures a material's stages read at coordinates made from the normals, its environment maps: bit t for the

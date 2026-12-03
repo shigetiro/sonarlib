@@ -178,6 +178,74 @@ TEST_CASE("fused single results round once, as the hardware does") {
     CHECK(compared > 190000);
 }
 
+TEST_CASE("the inline forms give the library's functions' results, bit for bit") {
+#if SONAR_LEGACY_FP_INLINE
+    // Register values of every kind: singles, doubles of full precision (an estimate, a double result), the
+    // specials (zeros, denormals of both widths, infinities, NaNs with payloads), a single's significand at any
+    // exponent, and operands whose fused result lands on a single's rounding tie, which the inline forms hand to the
+    // library's functions.
+    Singles singles;
+    Doubles doubles;
+    uint64_t state = 0x6a09e667f3bcc909u;
+    auto next_bits = [&state] {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    };
+    auto value = [&](int kind) -> double {
+        switch (kind % 7) {
+        case 0:
+        case 1: return singles.next();
+        case 2: return doubles.next();
+        case 3: { // a double denormal, zero or infinity, or a NaN with a payload
+            const uint64_t bits = next_bits();
+            const uint64_t pick = bits % 4;
+            if (pick == 0)
+                return std::bit_cast<double>(bits & 0x800fffffffffffffu);
+            if (pick == 1)
+                return std::bit_cast<double>(bits & 0x8000000000000000u);
+            if (pick == 2)
+                return std::bit_cast<double>((bits & 0x8000000000000000u) | 0x7ff0000000000000u);
+            return std::bit_cast<double>(bits | 0x7ff0000000000001u);
+        }
+        case 4: // a single halfway between two singles
+            return std::bit_cast<double>((std::bit_cast<uint64_t>(static_cast<double>(singles.next())) & ~0x1fffffffu) |
+                                         0x10000000u);
+        case 5: // a multiplier whose 25-bit rounding carries
+            return std::bit_cast<double>(next_bits() | 0x000000000fffffffu);
+        default: // a single's significand at any double exponent, across the edges of the exact products
+            return std::bit_cast<double>((next_bits() & 0xffffffffe0000000u));
+        }
+    };
+    int ties = 0;
+    for (int i = 0; i < 1000000; ++i) {
+        const uint64_t kinds = next_bits();
+        const double a = value(static_cast<int>(kinds & 0xff)), c = value(static_cast<int>(kinds >> 8 & 0xff));
+        double b = value(static_cast<int>(kinds >> 16 & 0xff));
+        if ((kinds >> 24) % 8 == 0) // a tie by construction: b on one, a * c far below its last bit
+            b = std::bit_cast<double>(0x3ff0000010000000u | (kinds >> 32 & 0x8000000000000000u)) *
+                std::ldexp(1.0, static_cast<int>(kinds >> 40 & 0x3f) - 32);
+        ties += (std::bit_cast<uint64_t>(std::fma(a, c, b)) & 0x1fffffffu) == 0x10000000u;
+        REQUIRE_EQ(bits_of(sl_fp_adds(a, b)), bits_of((sl_fp_adds)(a, b)));
+        REQUIRE_EQ(bits_of(sl_fp_subs(a, b)), bits_of((sl_fp_subs)(a, b)));
+        REQUIRE_EQ(bits_of(sl_fp_muls(a, c)), bits_of((sl_fp_muls)(a, c)));
+        REQUIRE_EQ(bits_of(sl_fp_divs(a, b)), bits_of((sl_fp_divs)(a, b)));
+        REQUIRE_EQ(bits_of(sl_fp_madds(a, c, b)), bits_of((sl_fp_madds)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_msubs(a, c, b)), bits_of((sl_fp_msubs)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_nmadds(a, c, b)), bits_of((sl_fp_nmadds)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_nmsubs(a, c, b)), bits_of((sl_fp_nmsubs)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_madd(a, c, b)), bits_of((sl_fp_madd)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_msub(a, c, b)), bits_of((sl_fp_msub)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_nmadd(a, c, b)), bits_of((sl_fp_nmadd)(a, c, b)));
+        REQUIRE_EQ(bits_of(sl_fp_nmsub(a, c, b)), bits_of((sl_fp_nmsub)(a, c, b)));
+    }
+    CHECK(ties > 10000);
+#elif defined(__GNUC__) && (defined(__x86_64__) || defined(__aarch64__))
+    CHECK(false); // GCC and Clang on these hosts take the inline forms
+#endif
+}
+
 TEST_CASE("a multiply rounds its second operand to 25 bits first") {
     // 1 + 2^-24 + 2^-27 as a register value: unrounded, the product would round up to 1 + 2^-23; rounded to 25 bits
     // it is 1 + 2^-24, a tie that rounds to even.

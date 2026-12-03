@@ -697,6 +697,15 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- `sonar/legacy/fp.h`'s single-precision arithmetic (`sl_fp_adds` to `sl_fp_nmsubs`) and double fused forms
+  (`sl_fp_madd` to `sl_fp_nmsub`) are inline under GCC and Clang without fast-math or x87 math: the common case in a
+  few instructions, and a NaN result, a denormal multiplier or a fused result on a single's rounding tie through the
+  library's functions, so every result is the same, bit for bit. The names are macros there; `(sl_fp_madds)(a, c, b)`
+  or `&sl_fp_madds` still reaches the exported function, which stays, and `SONAR_LEGACY_FP_NO_INLINE` turns the
+  inline forms off. A port's line-for-line translations of assembly (pre:burst's MusyX reverb and resamplers, vector
+  routines) need no edit: pre:burst's forest replay took 9.9% fewer instructions and 7 to 9% fewer cycles for its game
+  and audio, with the same state at every tick.
+
 - The draws a frame classes as the HUD's (`SL_DRAW_CLASS_HUD`) never take the scene's bloom or ambient occlusion,
   wherever their view is: the GPU sink draws those in the views of the scene before the effect point at the point,
   after the effects, in their views' order with the views marked `SL_VIEW_OVER_SCENE`, and the views' other draws

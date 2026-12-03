@@ -68,6 +68,131 @@ SL_API double sl_fp_nmadd(double a, double c, double b);
 SL_API double sl_fp_nmsub(double a, double c, double b);
 /** @} */
 
+/** @name Inline forms */
+/** @{ */
+/** The single-precision and double fused arithmetic above, inline where the compiler is GCC or Clang and does a
+    double's arithmetic in double without fast-math (`__FLT_EVAL_METHOD__` 0, so not x87): the common case in a few
+    instructions and the rare ones through the library's functions, so every result is theirs, bit for bit. The rare
+    ones are a NaN result, a denormal multiplier and a fused result that lands on a single's rounding tie. The names
+    are macros there: a name in parentheses, `(sl_fp_madds)(a, c, b)` or `&sl_fp_madds`, reaches the library's
+    function, and defining `SONAR_LEGACY_FP_NO_INLINE` before the header turns the inline forms off. A fused form is
+    one `fma`, a single instruction on a host built with fused multiply-add (x86-64-v3, ARM64) and a call into the C
+    library's `fma` on others, which costs fewer cycles there than testing for an exact product and adding. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__) && defined(__FLT_EVAL_METHOD__) &&            \
+    __FLT_EVAL_METHOD__ == 0 && !defined(SONAR_LEGACY_FP_NO_INLINE)
+#define SONAR_LEGACY_FP_INLINE 1
+
+static inline uint64_t sl_fp_detail_bits(double x) {
+    uint64_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    return bits;
+}
+
+static inline double sl_fp_detail_double(uint64_t bits) {
+    double x;
+    memcpy(&x, &bits, sizeof x);
+    return x;
+}
+
+/* c rounded to a 25-bit significand, half up, into *out; 0 for a denormal c, which the library's functions round. */
+static inline int sl_fp_detail_round_25(double c, double* out) {
+    const uint64_t bits = sl_fp_detail_bits(c);
+    if ((bits & 0x7fffffffffffffffull) - 1u < 0x000fffffffffffffull)
+        return 0;
+    *out = sl_fp_detail_double((bits & 0xfffffffff8000000ull) + (bits & 0x0000000008000000ull));
+    return 1;
+}
+
+/* a * c + b in one double fma, with c rounded to 25 bits, into *r; 0 when the library's function decides: a denormal
+   c, a NaN result, or a result whose bits below a single's significand are a tie. */
+static inline int sl_fp_detail_fused_single(double a, double c, double b, double* r) {
+    double c_round;
+    if (!sl_fp_detail_round_25(c, &c_round))
+        return 0;
+    *r = __builtin_fma(a, c_round, b);
+    return (sl_fp_detail_bits(*r) & 0x1fffffffull) != 0x10000000ull && *r == *r;
+}
+
+static inline float sl_fp_detail_adds(double a, double b) {
+    const double r = a + b;
+    return __builtin_expect(r == r, 1) ? (float)r : (sl_fp_adds)(a, b);
+}
+
+static inline float sl_fp_detail_subs(double a, double b) {
+    const double r = a - b;
+    return __builtin_expect(r == r, 1) ? (float)r : (sl_fp_subs)(a, b);
+}
+
+static inline float sl_fp_detail_muls(double a, double c) {
+    double c_round;
+    if (__builtin_expect(sl_fp_detail_round_25(c, &c_round), 1)) {
+        const double r = a * c_round;
+        if (__builtin_expect(r == r, 1))
+            return (float)r;
+    }
+    return (sl_fp_muls)(a, c);
+}
+
+static inline float sl_fp_detail_divs(double a, double b) {
+    const double r = a / b;
+    return __builtin_expect(r == r, 1) ? (float)r : (sl_fp_divs)(a, b);
+}
+
+static inline float sl_fp_detail_madds(double a, double c, double b) {
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single(a, c, b, &r), 1) ? (float)r : (sl_fp_madds)(a, c, b);
+}
+
+static inline float sl_fp_detail_msubs(double a, double c, double b) {
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single(a, c, -b, &r), 1) ? (float)r : (sl_fp_msubs)(a, c, b);
+}
+
+static inline float sl_fp_detail_nmadds(double a, double c, double b) {
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single(a, c, b, &r), 1) ? -(float)r : (sl_fp_nmadds)(a, c, b);
+}
+
+static inline float sl_fp_detail_nmsubs(double a, double c, double b) {
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single(a, c, -b, &r), 1) ? -(float)r : (sl_fp_nmsubs)(a, c, b);
+}
+
+static inline double sl_fp_detail_madd(double a, double c, double b) {
+    const double r = __builtin_fma(a, c, b);
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_madd)(a, c, b);
+}
+
+static inline double sl_fp_detail_msub(double a, double c, double b) {
+    const double r = __builtin_fma(a, c, -b);
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_msub)(a, c, b);
+}
+
+static inline double sl_fp_detail_nmadd(double a, double c, double b) {
+    const double r = __builtin_fma(a, c, b);
+    return __builtin_expect(r == r, 1) ? -r : (sl_fp_nmadd)(a, c, b);
+}
+
+static inline double sl_fp_detail_nmsub(double a, double c, double b) {
+    const double r = __builtin_fma(a, c, -b);
+    return __builtin_expect(r == r, 1) ? -r : (sl_fp_nmsub)(a, c, b);
+}
+
+#define sl_fp_adds(a, b) sl_fp_detail_adds(a, b)
+#define sl_fp_subs(a, b) sl_fp_detail_subs(a, b)
+#define sl_fp_muls(a, c) sl_fp_detail_muls(a, c)
+#define sl_fp_divs(a, b) sl_fp_detail_divs(a, b)
+#define sl_fp_madds(a, c, b) sl_fp_detail_madds(a, c, b)
+#define sl_fp_msubs(a, c, b) sl_fp_detail_msubs(a, c, b)
+#define sl_fp_nmadds(a, c, b) sl_fp_detail_nmadds(a, c, b)
+#define sl_fp_nmsubs(a, c, b) sl_fp_detail_nmsubs(a, c, b)
+#define sl_fp_madd(a, c, b) sl_fp_detail_madd(a, c, b)
+#define sl_fp_msub(a, c, b) sl_fp_detail_msub(a, c, b)
+#define sl_fp_nmadd(a, c, b) sl_fp_detail_nmadd(a, c, b)
+#define sl_fp_nmsub(a, c, b) sl_fp_detail_nmsub(a, c, b)
+#endif
+/** @} */
+
 /** A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
 static inline double sl_fp_load_single(uint32_t bits) {
     const uint64_t x = bits;

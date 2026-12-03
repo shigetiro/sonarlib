@@ -30,6 +30,10 @@ int sl_test_legacy_compiler_c(void) {
         return 4;
     if (__frsqrte(4.0) != sl_fp_frsqrte(4.0) || __fres(3.0) != (float)sl_fp_fres(3.0))
         return 5;
+    const float one_ulp = 1.0f + 0x1p-23f;
+    if (__fmadds(one_ulp, one_ulp, -(1.0f + 0x1p-22f)) != 0x1p-46f || __fnmsubs(2.0f, 3.0f, 7.0f) != 1.0f ||
+        __fmadd(1.0 + 0x1p-52, 1.0 + 0x1p-52, -(1.0 + 0x1p-51)) != 0x1p-104 || __fnmsub(2.0, 3.0, 7.0) != 1.0)
+        return 8;
     char copy[4];
     __memcpy(copy, "abc", 4);
     int touched = 0;

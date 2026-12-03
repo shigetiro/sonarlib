@@ -116,6 +116,34 @@ TEST_CASE("__frsqrte and __fres give sonar/legacy/fp.h's estimates, __fres as a 
     static_assert(std::is_same_v<decltype(__frsqrte(2.0)), double>);
 }
 
+TEST_CASE("the fused intrinsics round once, through sonar/legacy/fp.h, on floats and doubles") {
+    // 1 + 2^-23 squared is 1 + 2^-22 + 2^-46: rounded once it keeps the 2^-46 against -(1 + 2^-22), and rounded
+    // twice it is gone.
+    const float a = 1.0f + 0x1p-23f;
+    const float b = -(1.0f + 0x1p-22f);
+    CHECK_EQ(__fmadds(a, a, b), 0x1p-46f);
+    CHECK_EQ(__fmsubs(a, a, -b), 0x1p-46f);
+    CHECK_EQ(__fnmadds(a, a, b), -0x1p-46f);
+    CHECK_EQ(__fnmsubs(a, a, -b), -0x1p-46f);
+    const double d = 1.0 + 0x1p-52;
+    const double e = -(1.0 + 0x1p-51);
+    CHECK_EQ(__fmadd(d, d, e), 0x1p-104);
+    CHECK_EQ(__fmsub(d, d, -e), 0x1p-104);
+    CHECK_EQ(__fnmadd(d, d, e), -0x1p-104);
+    CHECK_EQ(__fnmsub(d, d, -e), -0x1p-104);
+    // A double operand is taken as a float, as CodeWarrior's prototype takes it.
+    CHECK_EQ(std::bit_cast<uint32_t>(__fmadds(0.1, 3.0, 0.0)), std::bit_cast<uint32_t>(sl_fp_madds(0.1f, 3.0f, 0.0f)));
+    static_assert(std::is_same_v<decltype(__fmadds(1.0f, 2.0f, 3.0f)), float>);
+    static_assert(std::is_same_v<decltype(__fmadd(1.0, 2.0, 3.0)), double>);
+    for (uint32_t i = 0; i < 4096; ++i) {
+        const float x = std::bit_cast<float>(0x3f800000u + i * 0x9e37u);
+        const float y = std::bit_cast<float>(0xbf000000u + i * 0x7f4au);
+        const float z = std::bit_cast<float>(0x3e000000u + i * 0x3c6du);
+        CHECK_EQ(std::bit_cast<uint32_t>(__fmadds(x, y, z)), std::bit_cast<uint32_t>(sl_fp_madds(x, y, z)));
+        CHECK_EQ(std::bit_cast<uint32_t>(__fnmsubs(x, y, z)), std::bit_cast<uint32_t>(sl_fp_nmsubs(x, y, z)));
+    }
+}
+
 TEST_CASE("__abs is two's complement, so INT_MIN stays INT_MIN") {
     CHECK_EQ(__abs(-5), 5);
     CHECK_EQ(__abs(0), 0);

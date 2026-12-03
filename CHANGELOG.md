@@ -9,6 +9,12 @@ change is listed with what callers have to do.
 
 ### Added
 
+- CodeWarrior's fused multiply-add intrinsics in `sonar/legacy/compiler.h`: `__fmadds`, `__fmsubs`, `__fnmadds` and
+  `__fnmsubs` on floats and `__fmadd`, `__fmsub`, `__fnmadd` and `__fnmsub` on doubles, each through `sonar/legacy/fp.h`,
+  rounded once as the console's instruction rounds it. A decompilation that spells each of the console's fused
+  multiply-adds as the intrinsic builds as a port with no edit and gets the console's bits, where `fmaf` would call the
+  C library on a host without fused multiply-add.
+
 - Shape motions in the Ninja kit: `sl_ninja_shape_create` makes a morph of a chunk compile from a shape motion's rows
   of vertex and normal keys (`sl_ninja_shape_desc`, `sl_ninja_shape_row`, `sl_ninja_shape_key`), once, and
   `sl_ninja_shape_weights` gives a frame's weights as Ninja's shape draw picks its two keys, which a chunk desc draws

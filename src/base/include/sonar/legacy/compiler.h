@@ -7,7 +7,11 @@
    - __declspec(section "...") is dropped, since the host places the data; __declspec(weak) is the host's weak; any
      other __declspec is a compile error that names it. A port's overlay takes the section off each `.ctors` entry
      and adds SL_CW_CTOR, so the static initializers still run.
-   - __fabs, __frsqrte and __fres give the console's bits through sonar/legacy/fp.h.
+   - __fabs, __frsqrte and __fres give the console's bits through sonar/legacy/fp.h, and so do the fused
+     multiply-adds, __fmadds, __fmsubs, __fnmadds and __fnmsubs on floats and __fmadd, __fmsub, __fnmadd and __fnmsub
+     on doubles, each rounded once, as the console's instruction rounds it. Game units build with
+     -ffp-contract=off, so a multiply and an add the source does not spell as one of these round twice, as the
+     console's did.
    - The integer intrinsics give the console's results: __abs(INT_MIN) is INT_MIN and __cntlzw(0) is 32.
    - __lhbrx keeps what the code that uses it means, a swap of a value's bytes. Code that uses it to read data in the
      console's byte order needs a portability edit to the game's code instead.
@@ -83,6 +87,23 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 #define __frsqrte(x) sl_fp_frsqrte(x)
 /** The console's estimate of 1 / x through sl_fp_fres, as a float. */
 #define __fres(x) ((float)sl_fp_fres(x))
+/** a * c + b rounded once to a float, through sl_fp_madds, the operands taken as floats as CodeWarrior's prototype
+    takes them; the fmadds instruction. */
+#define __fmadds(a, c, b) sl_fp_madds((float)(a), (float)(c), (float)(b))
+/** a * c - b rounded once to a float, through sl_fp_msubs; the fmsubs instruction. */
+#define __fmsubs(a, c, b) sl_fp_msubs((float)(a), (float)(c), (float)(b))
+/** -(a * c + b) rounded once to a float, through sl_fp_nmadds; the fnmadds instruction. */
+#define __fnmadds(a, c, b) sl_fp_nmadds((float)(a), (float)(c), (float)(b))
+/** b - a * c rounded once to a float, through sl_fp_nmsubs; the fnmsubs instruction. */
+#define __fnmsubs(a, c, b) sl_fp_nmsubs((float)(a), (float)(c), (float)(b))
+/** a * c + b rounded once, a double, through sl_fp_madd; the fmadd instruction. */
+#define __fmadd(a, c, b) sl_fp_madd((double)(a), (double)(c), (double)(b))
+/** a * c - b rounded once, a double, through sl_fp_msub; the fmsub instruction. */
+#define __fmsub(a, c, b) sl_fp_msub((double)(a), (double)(c), (double)(b))
+/** -(a * c + b) rounded once, a double, through sl_fp_nmadd; the fnmadd instruction. */
+#define __fnmadd(a, c, b) sl_fp_nmadd((double)(a), (double)(c), (double)(b))
+/** b - a * c rounded once, a double, through sl_fp_nmsub; the fnmsub instruction. */
+#define __fnmsub(a, c, b) sl_fp_nmsub((double)(a), (double)(c), (double)(b))
 /** The leading zero bits of a 32-bit value through sl_cw_cntlzw: `__cntlzw(0)` is 32. */
 #define __cntlzw(x) sl_cw_cntlzw(x)
 /** The 16 bits at `base` + `offset`, any alignment, their bytes reversed, through sl_cw_lhbrx. */

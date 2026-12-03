@@ -1303,6 +1303,24 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
                                    ? prev->views[u].camera
                                    : blend_camera(camera_pairs_[v], prev->views[u].camera, cur.views[v].camera, t);
     }
+    // A view over the scene (SL_VIEW_OVER_SCENE) recorded with the camera of the scene view before it, its draws in
+    // that view's world, shows through the camera that view shows, paired, cut or new as it is, so its draws stay
+    // where the world shows them between the ticks; its projection too where the two are the same.
+    for (uint32_t v = 0, scene = none; t < 1.0f && v < cur.view_count; ++v) {
+        const sl_view_desc& d = cur.views[v];
+        if (!(d.flags & (SL_VIEW_2D | SL_VIEW_OVER_SCENE | SL_VIEW_SHADOW_MAP)) && !orthographic(d.camera.projection)) {
+            scene = v;
+            continue;
+        }
+        if ((d.flags & (SL_VIEW_2D | SL_VIEW_OVER_SCENE)) != SL_VIEW_OVER_SCENE || scene == none)
+            continue;
+        const sl_view_desc& s = cur.views[scene];
+        if (d.target != s.target || std::memcmp(&d.camera.view, &s.camera.view, sizeof d.camera.view) != 0)
+            continue;
+        out_views_[v].camera.view = out_views_[scene].camera.view;
+        if (std::memcmp(&d.camera.projection, &s.camera.projection, sizeof d.camera.projection) == 0)
+            out_views_[v].camera.projection = out_views_[scene].camera.projection;
+    }
     // At 1 every draw is the current frame's as recorded.
     const bool blends = blended_count_ && t < 1.0f;
     for (uint32_t k = 0; blends && k < blended_count_; ++k) {

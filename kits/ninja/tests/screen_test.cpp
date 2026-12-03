@@ -1476,6 +1476,72 @@ TEST_CASE("kit ninja screen: the game's 3D under its view's own matrix is as han
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: a draw over the scene in its eye space is in the scene's world, shown by its camera") {
+    Fixture f;
+    REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    // The scene's camera turned a quarter about y, R (x, y, z) = (-z, y, x), and moved by (5, -2, 3); a tick later
+    // moved by 2 more along x.
+    const sl_mat34 v1 = {{{0, 0, -1, 5}, {0, 1, 0, -2}, {1, 0, 0, 3}}};
+    const sl_mat34 v2 = {{{0, 0, -1, 7}, {0, 1, 0, -2}, {1, 0, 0, 3}}};
+    sl_ninja_screen_state sprite = perspective_state(), glare = perspective_state();
+    sprite.kind = glare.kind = SL_NINJA_SCREEN_OVER_SCENE;
+    sprite.unordered = 1;
+    // The sprite's corners in the eye's space, as the game projected them from the world with the tick's camera.
+    sprite.position = glare.position = sl_mat34{{{1, 0, 0, 10}, {0, 1, 0, 20}, {0, 0, 1, -30}}};
+    // Tick 1: the scene and a glare at its place on the screen. Tick 2: the scene, the sprite placed by the tick's
+    // camera, new, and the glare.
+    (void)scene_view(f.frame, v1);
+    draw_quad(f, glare, quad(1, 2, 3, 4));
+    sl_resolved_frame r1;
+    f.present(r1);
+    REQUIRE_EQ(r1.view_count, 2u);
+    const uint64_t glare_id = r1.views[1].id; // the resolved frame's views are the presenter's, until the next present
+    f.frame = sl_frame_begin();
+    REQUIRE(f.frame != nullptr);
+    (void)scene_view(f.frame, v2);
+    sprite.scene_view = &v2;
+    draw_quad(f, sprite, quad(1, 2, 3, 4));
+    draw_quad(f, glare, quad(1, 2, 3, 4));
+    // A scene view matrix with no inverse is refused.
+    const sl_mat34 flat = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 0}}};
+    sl_ninja_screen_state refused = sprite;
+    refused.scene_view = &flat;
+    const Quad q = quad(1, 2, 3, 4);
+    CHECK_EQ(sl_ninja_screen_draw(f.screen, f.frame, &refused, SL_NINJA_SCREEN_QUADS, q.v, 4),
+             SL_ERROR_INVALID_ARGUMENT);
+    sl_ninja_screen_end_frame(f.screen);
+    REQUIRE_EQ(sl_frame_submit(f.frame), SL_OK);
+    f.frame = nullptr;
+    sl_resolved_frame r;
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+
+    REQUIRE_EQ(r.view_count, 3u);
+    CHECK_EQ(r.views[1].flags, SL_VIEW_OVER_SCENE);
+    CHECK_EQ(r.views[2].flags, SL_VIEW_OVER_SCENE);
+    // The sprite's view is of another kind than the glare's, whose id pairs with tick 1's.
+    CHECK(r.views[1].id != r.views[2].id);
+    CHECK_EQ(r.views[2].id, glare_id);
+    // Its corners in the scene's world: the camera's inverse times the position matrix times each, so the tick's
+    // camera puts them where the game did. (1, 2, -1) is (11, 22, -31) in the eye, (-34, 24, -4) in the world.
+    REQUIRE_EQ(r.frame_mesh_count, 2u);
+    CHECK_NEAR(mesh_vertices(r, 0)[0].position[0], -34.0f, 1e-4f);
+    CHECK_NEAR(mesh_vertices(r, 0)[0].position[1], 24.0f, 1e-4f);
+    CHECK_NEAR(mesh_vertices(r, 0)[0].position[2], -4.0f, 1e-4f);
+    for (uint32_t i = 0; i < r.frame_meshes[0].vertex_count; ++i) {
+        const float* w = mesh_vertices(r, 0)[i].position;
+        const float* e = mesh_vertices(r, 1)[i].position; // the glare's, the same corners in the eye
+        for (int k = 0; k < 3; ++k)
+            CHECK_NEAR(v2.m[k][0] * w[0] + v2.m[k][1] * w[1] + v2.m[k][2] * w[2] + v2.m[k][3], e[k], 1e-4f);
+    }
+    // Halfway between the ticks the scene shows its camera blended, and the sprite's view, new, shows the same: the
+    // sprite stays where the world shows it. The glare's view keeps the identity.
+    CHECK_NEAR(r.views[0].camera.view.m[0][3], 6.0f, 1e-4f);
+    CHECK(std::memcmp(&r.views[1].camera.view, &r.views[0].camera.view, sizeof(sl_mat34)) == 0);
+    const sl_mat34 identity = sl_mat34_identity();
+    CHECK(std::memcmp(&r.views[2].camera.view, &identity, sizeof identity) == 0);
+    CHECK_EQ(problems(), 0u);
+}
+
 TEST_CASE("kit ninja screen: a wide line is two triangles across its longer axis, half its width on each side") {
     Fixture f;
     const sl_view scene = scene_view(f.frame, sl_mat34_identity());

@@ -670,7 +670,12 @@ draw, and the port's seam files hand the kit what Ginja handed GX.
   the ticks; a run whose drawing changed pairs by its place, so a window that opens, its corners cropped anew each
   tick, opens smoothly and text that types out keeps its glyphs, and a glyph turned another pairs with none
   ([2D](time-and-frames.md#2d)). The runs of draws the seam marks `unordered`, a list the game rebuilds each tick in an
-  order of its own, as its particles' sprites, are not marked and pair with none.
+  order of its own, as its particles' sprites, are not marked and pair with none. A draw over the scene the game
+  placed in the scene's eye space, a particle's sprite it projected from the world through the tick's camera, takes
+  that camera in `scene_view`: the kit records its vertices in that view's world, the matrix's inverse times the
+  position matrix times each, under that camera, so at a present between two ticks core shows it through the scene's
+  blended camera as it shows the world ([Interpolation](time-and-frames.md#what-blends)), and a sprite that pairs
+  with none stays where the world shows it, not a part of a tick ahead. A matrix that cannot be inverted is refused.
   The port calls `sl_ninja_screen_flush` before it records by other means and `sl_ninja_screen_end_frame` once a
   frame. Draws that draw nothing are counted and recorded as nothing (`sl_ninja_screen_get_stats`).
 - **The game's 3D drawn through GX** (`sl_ninja_screen_draw_world`, the same header). The 3D a game writes with

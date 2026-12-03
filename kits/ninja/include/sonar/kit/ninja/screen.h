@@ -22,9 +22,9 @@
    Draws are batched. Runs are recorded when they close: a draw whose view, material, texture, sampler and kind of
    primitive, triangles or lines, are the open run's joins it, and a draw whose view alone is the last recorded view's
    records into that view. Every draw keeps its place in the order. The view is the main target, an identity view
-   matrix, the game's projection, viewport and scissor and no clear; its frame mesh of position, color and texture
-   coordinate is drawn white, as triangles or lines, marked SL_DRAW_SMOOTH_2D (frame.h) unless its draws are marked
-   unordered.
+   matrix (the scene's for a draw over the scene that gives it, below), the game's projection, viewport and scissor and
+   no clear; its frame mesh of position, color and texture coordinate is drawn white, as triangles or lines, marked
+   SL_DRAW_SMOOTH_2D (frame.h) unless its draws are marked unordered.
 
    A run's frame mesh id is its signature, of its view's id, its material, its texture, its kind of primitive and its
    vertices' count and texture coordinates, with its order among the frame's runs of that signature. So a run pairs
@@ -39,10 +39,10 @@
    marked SL_DRAW_SMOOTH_2D, so it pairs with no run of the last frame, by id or by place, inside an owner or not, and
    shows as recorded.
 
-   A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor and whether its projection is
-   orthographic (not its UI scale or offset), under the kit's owner, with its order among the frame's views of that
-   kind. So a view pairs with the last frame's of its kind, as the game adds or drops others. Past 16 kinds in a frame a
-   view has the id 0, and core pairs it by its place, counted in views_over.
+   A view's id is its kind's: SL_VIEW_2D or not, SL_VIEW_EDGES or not, its anchor, whether its projection is
+   orthographic and whether its view matrix is the scene's (not its UI scale or offset), under the kit's owner, with its
+   order among the frame's views of that kind. So a view pairs with the last frame's of its kind, as the game adds or
+   drops others. Past 16 kinds in a frame a view has the id 0, and core pairs it by its place, counted in views_over.
 
    The fill rule is the JSystem kit's (jsys/j2d.h): a draw of four vertices of quads, a fan or a strip, in a view that
    spans the frame's width (sl_view_spans_width), whose corners, through the position matrix, the projection and the
@@ -60,7 +60,9 @@
    - SL_NINJA_SCREEN_OVER_SCENE, drawn over the 3D at the places the scene's projection gives, such as a lens flare:
      a view stretched and SL_VIEW_OVER_SCENE, not SL_VIEW_2D, so its projection widens as the scene's does and the
      scene's effects (frame.h) are drawn before it, its draws anchored by anchor: at 0 where the widened projection
-     puts them, left or right against that edge.
+     puts them, left or right against that edge. A draw the game placed in the scene's eye space, with the scene's
+     view matrix given in scene_view, is recorded in that view's world under that camera, so at a present between two
+     ticks it moves with the scene's blended camera, as the world does, and stays where the world shows it.
    - SL_NINJA_SCREEN_EDGES, the game's 2D whose content reaches the frame's left or right edge, a rule or a bar with
      no artwork: as SL_NINJA_SCREEN_AUTOMATIC, its view SL_VIEW_EDGES as well (frame.h), so on a wider display what
      reaches the frame's edge reaches the display's, and the rest is placed as the automatic kind's. With
@@ -201,6 +203,14 @@ typedef struct sl_ninja_screen_state {
         (GXProject), x and y in the frame's pixels of the state's viewport. A coordinate that is not finite is read as
         the viewport's middle. */
     float point[2];
+    /** A mark read for SL_NINJA_SCREEN_OVER_SCENE: the scene's view matrix the game placed the draw by, when its
+        position matrix maps the vertices into that camera's eye space, as for a particle's sprite the game projected
+        from the world with the tick's camera. The kit records the vertices in that view's world, the matrix's inverse
+        times the position matrix times each, and gives the view this camera, so at a present between two ticks core
+        shows them through the scene's blended camera (frame.h, SL_VIEW_OVER_SCENE) and they stay in the world while
+        the camera moves. The kit reads the matrix in the call. NULL, as for a caller that does not give it: the
+        identity, the draw where the tick's camera put it; a matrix that cannot be inverted is refused. */
+    const sl_mat34* scene_view;
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */

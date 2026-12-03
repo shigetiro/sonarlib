@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The screen's draws (ninja/screen.h): a game's 2D, as it hands GX its vertices, recorded as core's views and frame
-// meshes. Each draw's vertices are transformed by the state's position matrix and expanded to triangles or lines into
+// meshes. Each draw's vertices are transformed by the state's position matrix, and a draw over the scene in the scene's
+// eye space by the scene view matrix's inverse as well, under that camera, and expanded to triangles or lines into
 // the open run; a run is recorded when a draw of another view, material, texture, sampler, kind or marks closes it,
 // under the last recorded view when it is the run's. A view's id is its kind's, with its order among the frame's views
 // of that kind. Materials are the GX state as a Ginja key of one stage, through the
@@ -258,12 +259,19 @@ Placed placed(const sl_ninja_screen_state& s, Place place) {
     return {mark, s.kind == SL_NINJA_SCREEN_EDGES ? SL_VIEW_2D | SL_VIEW_EDGES : SL_VIEW_2D, SL_ANCHOR_CENTER};
 }
 
-// The state's view, placed. The scissor box offset moves both the viewport and the scissor; GX keeps it even.
+// Whether the draw is placed in the scene's eye space (screen.h, scene_view): a draw over the scene that gives the
+// scene's view matrix.
+bool in_scene_space(const sl_ninja_screen_state& s, const Placed& placed) {
+    return (placed.flags & SL_VIEW_OVER_SCENE) && s.scene_view;
+}
+
+// The state's view, placed. The scissor box offset moves both the viewport and the scissor; GX keeps it even. A draw
+// in the scene's eye space takes the scene's camera.
 sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed) {
     const float ox = static_cast<float>(s.scissor_offset_x & ~1), oy = static_cast<float>(s.scissor_offset_y & ~1);
     sl_view_desc d{};
     d.target = SL_TARGET_MAIN;
-    d.camera.view = sl_mat34_identity();
+    d.camera.view = in_scene_space(s, placed) ? *s.scene_view : sl_mat34_identity();
     d.camera.projection = core_projection(s);
     d.viewport = s.viewport;
     d.viewport.x -= ox;
@@ -630,6 +638,12 @@ struct sl_ninja_screen {
     sl_view view{};
     uint64_t view_id = 0; // its id (add_view), which its runs' ids are made from
 
+    // The last scene view matrix a draw over the scene gave (screen.h, scene_view) and its inverse, which the next
+    // draws of the same matrix take without inverting it again.
+    bool scene_read = false;
+    sl_mat34 scene_view{};
+    sl_mat34 scene_inverse{};
+
     sl_ninja_screen() = default;
     sl_ninja_screen(const sl_ninja_screen&) = delete;
     sl_ninja_screen& operator=(const sl_ninja_screen&) = delete;
@@ -791,14 +805,31 @@ struct sl_ninja_screen {
         return closed;
     }
 
+    // Reads the inverse of the scene view matrix a draw over the scene gives, kept while the matrix repeats: false
+    // when the matrix cannot be inverted.
+    bool scene_inverse_of(const sl_mat34& matrix) {
+        if (scene_read && std::memcmp(&matrix, &scene_view, sizeof matrix) == 0)
+            return true;
+        sl_mat34 inverse;
+        if (!sonar::ninja::invert(matrix, inverse))
+            return false;
+        scene_read = true;
+        scene_view = matrix;
+        scene_inverse = inverse;
+        return true;
+    }
+
   private:
     // Adds the run's view with its kind's id (screen.h). Past max_view_kinds kinds it has the id 0, counted in
     // views_over; a view core refuses takes no place in its kind's order.
     sl_view add_view(sl_frame* frame, sl_view_desc d) {
         const sl_mat44& p = d.camera.projection;
         const bool orthographic = p.m[3][0] == 0.0f && p.m[3][1] == 0.0f && p.m[3][2] == 0.0f;
+        const sl_mat34 identity = sl_mat34_identity();
+        const bool scene = std::memcmp(&d.camera.view, &identity, sizeof identity) != 0;
         const uint32_t key = (orthographic ? 1u : 0u) | ((d.flags & SL_VIEW_2D) ? 2u : 0u) |
-                             ((d.flags & SL_VIEW_EDGES) ? 4u : 0u) | (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8;
+                             ((d.flags & SL_VIEW_EDGES) ? 4u : 0u) | (scene ? 8u : 0u) |
+                             (static_cast<uint32_t>(d.anchor) & 0xFFu) << 8;
         uint32_t k = 0;
         while (k < view_kind_count && view_kinds[k].key != key)
             ++k;
@@ -931,7 +962,9 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     sl_ninja_screen_state scratch;
     const uint32_t p = primitive_of(primitive);
     if (!screen || !frame || !state || !vertices || count > max_vertices || !takes(p, count) ||
-        !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) || !valid(*state))
+        !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) || !valid(*state) ||
+        (state->kind == SL_NINJA_SCREEN_OVER_SCENE && state->scene_view &&
+         !screen->scene_inverse_of(*state->scene_view)))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_screen_state& s = *state;
     const bool lines = is_lines(p);
@@ -992,14 +1025,15 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
             run.open = false;
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // GX's transform of each position by the position matrix, scaled about the point of the scene the draw is at; the
-    // color and coordinate as handed.
+    // GX's transform of each position by the position matrix, into the scene's world for a draw in its eye space, or
+    // scaled about the point of the scene the draw is at; the color and coordinate as handed.
     About about;
     if (place == Place::in_scene) {
         screen->display();
         about = about_of(s, s.ui_scale ? s.ui_scale : screen->display_ui, screen->display_reach);
     }
-    const sl_mat34& m = s.position;
+    const sl_mat34 m =
+        in_scene_space(s, where) ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
     sl_ninja_screen_vertex* out = run.vertices.data() + at;
     for (uint32_t i = 0; i < n; ++i) {
         const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];

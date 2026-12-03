@@ -298,7 +298,7 @@ previous and current frames by identity and blends each matched pair at alpha:
 | Item | Blend |
 |---|---|
 | Transforms (`sl_xform_set`) | Decomposed: rotation slerped, scale and translation lerped, which avoids the flattening a component-wise matrix lerp gives under large rotations. One with a single axis, the other two scaled to nothing as in a direction alone, turns that axis along the shortest arc. `SL_XFORM_LERP` asks for an element-by-element blend instead, for shear and projections. |
-| Cameras (`sl_view_desc.camera`) | The eye decomposed as a transform is; the projection element by element |
+| Cameras (`sl_view_desc.camera`) | The eye decomposed as a transform is; the projection element by element. A view over the scene (`SL_VIEW_OVER_SCENE`) with the view matrix and target of the scene view before it shows that view's blended camera, and its projection when the two are the same, so draws recorded in the scene's world stay in it |
 | Normal matrices (`sl_xform_set_normal`) | Element by element, when the transform blends and both frames set one |
 | Draw parameters | The draw's color, the combiner's registers and konst colors, the fog values, the indirect matrices, and the lighting channels' ambient and material colors. Integers are lerped and rounded to the nearest. A value that cannot be blended, such as a fog coefficient that is not finite, is the current frame's. |
 | Texture matrices (`sl_draw_desc.texture_xforms`) | As transforms. A scroll that wraps blends the short way across the wrap, so a scrolling texture never runs backward. |

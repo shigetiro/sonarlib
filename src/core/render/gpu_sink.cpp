@@ -2286,16 +2286,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                 anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
     }
     // Whether frame's draw i is drawn in the mirror while reflections are on (its callers' check), once its classes
-    // are made: its view is of the world, and its specialized combiner material draws no particles and does not write
-    // its own depth; a reflective draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane.
-    // A glossy wall, reflective with none, is.
+    // are made: its view is of the world, not drawn over it (SL_VIEW_OVER_SCENE, as a particle's sprite in the scene's
+    // camera), and its specialized combiner material draws no particles and does not write its own depth; a reflective
+    // draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane. A glossy wall, reflective
+    // with none, is.
     bool mirrored(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
         if (i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.combiner_shader == combiner_writes_depth ||
             frame.classes[i].plane)
             return false;
         const uint32_t view = frame.draws[i].view.id - 1;
-        return view < frame.view_count && lights_view(frame.views[view]);
+        return view < frame.view_count && lights_view(frame.views[view]) &&
+               !(frame.views[view].flags & SL_VIEW_OVER_SCENE);
     }
     // A draw's own pipeline in the mirror: unshadowed, without the added lights or the edges' moves, and without
     // coverage, as the mirror has one sample.

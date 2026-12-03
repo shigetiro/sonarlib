@@ -18,6 +18,12 @@ _Static_assert(SL_NINJA_SCREEN_AUTOMATIC == 0 && SL_NINJA_SCREEN_OVER_SCENE == 1
                "the kinds");
 /* The point is appended after ui_offset_y, so a caller that gives the shorter size reads it as 0. */
 _Static_assert(offsetof(sl_ninja_screen_state, point) == offsetof(sl_ninja_screen_state, ui_offset_y) + 4, "point");
+/* The scene's view matrix is appended after point, so a caller that gives the shorter size reads it as NULL. */
+_Static_assert(offsetof(sl_ninja_screen_state, scene_view) >=
+                       offsetof(sl_ninja_screen_state, point) + 2 * sizeof(float) &&
+                   sizeof(sl_ninja_screen_state) ==
+                       offsetof(sl_ninja_screen_state, scene_view) + sizeof(const sl_mat34*),
+               "scene_view");
 
 int sl_test_ninja_screen_c(void);
 void sl_test_ninja_screen_unknown_primitive(sl_ninja_screen* screen, sl_frame* frame,

@@ -15,6 +15,14 @@ change is listed with what callers have to do.
   multiply-adds as the intrinsic builds as a port with no edit and gets the console's bits, where `fmaf` would call the
   C library on a host without fused multiply-add.
 
+- Draws over the scene that stay in the world between ticks: the Ninja kit's `sl_ninja_screen_state` gains
+  `scene_view`, appended, the scene's view matrix by which a draw of the kind `SL_NINJA_SCREEN_OVER_SCENE` was placed
+  in that camera's eye space, as a particle's sprite the game projects from the world. The kit records such a draw in
+  that view's world under that camera (a matrix that cannot be inverted is refused), and core shows a view marked
+  `SL_VIEW_OVER_SCENE` with the view matrix of the scene view before it through the camera that view shows at a
+  present between two ticks ([frame.h](include/sonar/render/frame.h), `SL_VIEW_OVER_SCENE`). A caller built before
+  has NULL in it: the draw where the tick's camera put it, as before.
+
 - Shape motions in the Ninja kit: `sl_ninja_shape_create` makes a morph of a chunk compile from a shape motion's rows
   of vertex and normal keys (`sl_ninja_shape_desc`, `sl_ninja_shape_row`, `sl_ninja_shape_key`), once, and
   `sl_ninja_shape_weights` gives a frame's weights as Ninja's shape draw picks its two keys, which a chunk desc draws
@@ -886,6 +894,11 @@ change is listed with what callers have to do.
   `units.leave_out` and the other tables that name the decompilation's units and files, and a moved file its new path,
   as a shadowed header already followed its header. It failed before with "fix port.toml first", which a port could
   not do: its check at the old pin needs the old names.
+- With smooth motion on, at a present between two ticks the sprites a game draws over the scene, particles, sparks
+  and glows, stood where the tick's camera had put them while the world moved with the blended camera: they ran a
+  part of a tick ahead of the world and jumped back at each tick, left and right as the player strafed. Such a
+  sprite, given its scene camera (`scene_view` above), now moves with the world
+  ([Kits and formats](docs/kits-and-formats.md)).
 - Huge wedges and boxes of shadow fell over floors and walls of caves, mines and ruins: a lit model the game parks inside the
   prelit world, a door shut into a wall or a gate's leaf in its frame, cast its shadow through the wall onto the floor
   beside it, where the console shows only the wall's baked light. The prelit world, which casts no shadow, now stops

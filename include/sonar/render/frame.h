@@ -162,8 +162,12 @@ typedef enum sl_anchor {
     keep their places before the effects. One that a copy, a clear or a view marked neither this nor SL_VIEW_2D and not
     in perspective (a fade or a bar across the scene) follows before the point stays in its place, so what the copy
     holds and what the others cover do not change. Otherwise the view is the scene's: placed by its anchor, its draws
-    classed, lit and paired as without the flag. With SL_VIEW_2D the flag does nothing; the null sink reports both. For
-    a view of the main target. */
+    classed, lit and paired as without the flag. One with the view matrix and the target of the scene view before
+    it, the last view marked neither this, SL_VIEW_2D nor SL_VIEW_SHADOW_MAP and in perspective, so its draws in that
+    view's world, shows at a present between two ticks through the camera that view shows
+    (sonar.video.smooth_motion), paired, cut or new as that view is, and through its projection when the two
+    projections are the same: a particle's sprite recorded so stays where the world shows it while the camera moves.
+    With SL_VIEW_2D the flag does nothing; the null sink reports both. For a view of the main target. */
 #define SL_VIEW_OVER_SCENE 0x20u
 /** @} */
 

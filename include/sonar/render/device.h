@@ -132,7 +132,8 @@ typedef struct sl_render_desc {
         against the library's design: a temporary fallback, planned for removal together with its switch, call and
         counts (max_specializations). Each is logged once. */
     uint32_t max_pipelines; /**< each mix of a mesh's layout, a material's blend, depth and shader, and a target's
-                                 format the game draws with; at most 65536; 0: 1024 */
+                                 format the game draws with; at most 65536; 0: 4096. The pipeline list fills at most
+                                 half of it at start, the pipelines the last run drew first */
     uint32_t max_samplers;  /**< each mix of filters, wrap modes, level range and anisotropy; at most 65536; 0: 256 */
     /** The GPU sink's specialized shaders, one for each distinct classic material: at most 32768; 0: 1024. By the
         library's design each classic material is compiled into shaders of its own, made in the background. The

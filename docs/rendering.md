@@ -116,7 +116,7 @@ than it has. The descriptor sets the limits and the references' starting sizes:
 | `max_frame_meshes`, `max_frame_mesh_bytes` | 256, 1 MiB | Meshes a frame owns, and their data |
 | `max_snaps` | 256 | Snap and forget calls a frame |
 | `max_owner_depth` | 16 | Nested owners |
-| `max_pipelines`, `max_samplers`, `max_specializations` | 1024, 256, 1024 | The GPU sink's tables |
+| `max_pipelines`, `max_samplers`, `max_specializations` | 4096, 256, 1024 | The GPU sink's tables |
 
 How many transforms, textures, lights and morph weights a draw names is the content's: a port cannot know it ahead.
 So those four lists grow, at twice, when a frame needs more, in the recording call that needs it, and each frame slot
@@ -492,7 +492,10 @@ test. Off, or at one sample a pixel, no key, pipeline or module changes.
 
 The GPU sink keeps a list of the pipelines a run made, by default `pipelines.slpc` in the user cache folder
 (`sl_render_desc.pipeline_cache`), and makes the listed ones again at the next start, the native ones in the
-background, so later runs draw with native shaders from their first frames. Beside the list, in a folder `driver`,
+background, so later runs draw with native shaders from their first frames. The list fills at most half the sink's
+table of pipelines (`max_pipelines`), so the draws of a run always find room for a specialized pipeline the list did
+not name; a list that names more is rewritten with the pipelines that run drew first, then the others while under the
+half, so pipelines no run draws any more leave it. Beside the list, in a folder `driver`,
 it keeps the driver's own cache of the shaders it compiled, where a driver lets a program choose one: NVIDIA's,
 outside Windows, Apple and Android, by `__GL_SHADER_DISK_CACHE_PATH`, which a user who sets it keeps. The driver's
 default cache is shared by every program on the host and, once full (1 GB by default), stores no new shader, so the

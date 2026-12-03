@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -6384,9 +6385,9 @@ class SpecialScene {
         REQUIRE_EQ(n, draws);
     }
 
-    // The frame: every quad in one view. With `extra` and `another`, one more draw by each, off the target. It
-    // checks nothing itself, so a game thread can call it.
-    sl_result submit(sl_material extra = {0}, sl_material another = {0}) const {
+    // The frame: every quad in one view, or none without `quads`. With `extra` and `another`, one more draw by
+    // each, off the target. It checks nothing itself, so a game thread can call it.
+    sl_result submit(sl_material extra = {0}, sl_material another = {0}, bool quads = true) const {
         sl_frame* frame = sl_frame_begin();
         if (!frame)
             return SL_ERROR_BUSY;
@@ -6398,7 +6399,7 @@ class SpecialScene {
         d.texture_count = 2;
         d.combiner_params = &params_;
         sl_result result = SL_OK;
-        for (uint32_t i = 0; i < draws; ++i) {
+        for (uint32_t i = 0; quads && i < draws; ++i) {
             d.mesh = meshes_[i];
             d.material = materials_[i];
             const sl_result drawn = sl_frame_draw(frame, v, &d);
@@ -6819,8 +6820,8 @@ class SpecialWarnings {
 
 TEST_CASE("gpu render: a full specialization table") {
     // 1100 materials of one stage, each with other konst selections or another operand, each drawing a quad of one
-    // pixel by two: more than the sink's 1024 specializations, and more specialized pipelines than it makes room
-    // for beside the others.
+    // pixel by two: more than the sink's 1024 specializations, and more specialized pipelines than a table of 1024
+    // pipelines makes room for beside the others.
     static constexpr uint32_t count = 1100;
     struct Shown {
         std::vector<uint8_t> pixels;
@@ -6828,7 +6829,10 @@ TEST_CASE("gpu render: a full specialization table") {
         Special stats;
     };
     const auto run = [](bool on) {
-        Library lib;
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.max_pipelines = 1024;
+        Library lib(desc);
         sl_log_set_level("render", SL_LOG_WARN);
         const SpecialWarnings warnings("specialized shaders: materials needing another",
                                        "draws needing another specialized one");
@@ -7158,6 +7162,100 @@ TEST_CASE("gpu render: specialized pipelines are made from the list before a sce
     }
     // The list was current: the shutdown left A's.
     CHECK(file_bytes(path) == file);
+    std::filesystem::remove_all(dir);
+}
+
+namespace {
+
+// A list's keys without the specialization each names, whose number is the list's own: bytes 0 to 61, and whether it
+// names one.
+std::vector<std::vector<uint8_t>> list_keys(ListFile& list, uint32_t first, uint32_t count) {
+    std::vector<std::vector<uint8_t>> keys;
+    for (uint32_t n = first; n < first + count; ++n) {
+        std::vector<uint8_t> key(list.record(1, n), list.record(1, n) + 62);
+        key.push_back(list.named(n) != 0);
+        keys.push_back(std::move(key));
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+// A run from `path`'s list in a sink of `max_pipelines`, drawing only the extra draws, by the specialized shaders, each
+// waited for: a plain material's and the generating material's, the one classic. Its counts at start and after its
+// frame, and the warnings that draws found no room.
+struct ExtrasRun {
+    Special init, drawn;
+    int refused;
+};
+ExtrasRun draw_extras(const std::string& path, uint32_t max_pipelines) {
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.pipeline_cache = path.c_str();
+    desc.max_pipelines = max_pipelines;
+    Library lib(desc);
+    sl_log_set_level("render", SL_LOG_WARN);
+    const SpecialWarnings warnings("draws needing another specialized one", "sl_render_desc.max_pipelines");
+    ExtrasRun run{special(), {}, 0};
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    const auto start = std::chrono::steady_clock::now();
+    while (special().making != 0) {
+        REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(60));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const SpecialScene scene;
+    REQUIRE_EQ(scene.submit(material(), generating(), false), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    run.drawn = special();
+    run.refused = warnings.count(0) + warnings.count(1);
+    return run;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: a list past half the pipeline table leaves room for the run's draws, and keeps them first") {
+    const std::filesystem::path dir = std::filesystem::path(SONAR_TEST_TMP_DIR) / "special_list_budget";
+    const std::string path = (dir / "pipelines.slpc").string();
+    const std::string only = (dir.parent_path() / "special_list_budget_extras" / "pipelines.slpc").string();
+    const Listed a = list_scene(path);
+    const uint32_t listed = a.stats.pipelines + a.stats.made;
+
+    // D: the extra draws alone, from no list: the keys they draw by.
+    std::filesystem::remove_all(std::filesystem::path(only).parent_path());
+    draw_extras(only, 0);
+    ListFile d(only);
+    const uint32_t needed = d.count(1);
+    const std::vector<std::vector<uint8_t>> needed_keys = list_keys(d, 0, needed);
+    std::filesystem::remove_all(std::filesystem::path(only).parent_path());
+
+    // A table whose half holds fewer than A's list and at least the draws' keys.
+    const uint32_t table = std::bit_floor(listed);
+    const uint32_t half = table / 2;
+    REQUIRE(half < listed);
+    REQUIRE(half >= needed);
+
+    // B: the list fills at most half the table, so the draws find room: the generating material's by a specialized
+    // pipeline, no warning.
+    const ExtrasRun b = draw_extras(path, table);
+    CHECK(b.init.warmed + b.init.making <= half);
+    CHECK_EQ(b.drawn.drawn, 1u);
+    CHECK_EQ(b.drawn.unspecialized, 0u);
+    CHECK_EQ(b.refused, 0);
+    // Its shutdown rewrote the list: the keys it drew first, then others while under the half.
+    {
+        ListFile rewritten(path);
+        CHECK(rewritten.count(1) <= std::max(needed, half));
+        CHECK(rewritten.count(1) >= needed);
+        CHECK(list_keys(rewritten, 0, needed) == needed_keys);
+    }
+
+    // C: from B's list, every pipeline it draws is made from the list, none at its submit.
+    const ExtrasRun c = draw_extras(path, table);
+    CHECK_EQ(c.drawn.drawn, 1u);
+    CHECK_EQ(c.drawn.unspecialized, 0u);
+    CHECK_EQ(c.refused, 0);
+    CHECK_EQ(c.drawn.made, c.drawn.listed);
+    CHECK_EQ(c.drawn.pipelines, c.init.warmed);
     std::filesystem::remove_all(dir);
 }
 

@@ -468,6 +468,7 @@ struct PipelineSlot {
     bool claimed = false; // the inserting thread's alone
     bool counted = false; // a specialized slot's, its job's alone: it is in the sink's count of those made
     bool listed = false;  // a specialized slot's, set at init alone: the pipeline list named it
+    bool drawn = false;   // the inserting thread's alone: a draw of this run claimed it, so a list write puts it first
     // A specialized slot's: 1 + its entry in the native pipeline table, 0 for none; written by the job that
     // fills the slot, under the table's lock, and by a change of samples.
     uint32_t native = 0;
@@ -2385,13 +2386,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // is not made yet. The main thread, and the preparation's under change_lock_.
     gpu::GraphicsPipeline* find_pipeline(const PipelineKey& key) const;
     // Game thread: claims a slot for the key unless the table has it; make_claimed() makes what was claimed, on the
-    // workers when there is more than one, and returns how many it made.
-    void claim_pipeline(const PipelineKey& key);
+    // workers when there is more than one, and returns how many it made. A draw's claim (`drawn`, all but the list's
+    // at init) marks the slot drawn.
+    void claim_pipeline(const PipelineKey& key, bool drawn = true);
     uint32_t make_claimed();
     // Game thread, in a submit or at init: claims a slot for a specialized key unless the table has it, used at once
     // with no pipeline, and notes it in special_claimed_ for the job the submit queues, or for init to hold. Refused
-    // while fewer than a quarter of the table's slots are free: the general pipelines keep that room.
-    void claim_specialized(const PipelineKey& key);
+    // while fewer than a quarter of the table's slots are free: the general pipelines keep that room. `drawn` as
+    // claim_pipeline's.
+    void claim_specialized(const PipelineKey& key, bool drawn = true);
+    // The most keys a start takes from the pipeline list, and a write keeps of those no draw of the run claimed: half
+    // the table, so a run always has room for pipelines its list lacks, and keys no run draws any more leave the list.
+    uint32_t list_budget() const { return pipeline_slots_ / 2; }
     // A job of special_jobs_ makes a specialized slot's pipeline from its record's native shaders, holding
     // change_lock_ shared. A slot whose state and modules an entry being made has waits on it: its maker fills it.
     struct SpecialJob {
@@ -2528,8 +2534,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t specializations = 0;
         uint32_t keys = 0;
     };
-    // The inserting thread: copies the keys of every general pipeline made and every specialized one not failed,
-    // in slot order, into list_records_, and the specializations those name, in the order first named, into
+    // The inserting thread: copies the keys of every general pipeline made and every specialized one not failed
+    // into list_records_, first those a draw of the run claimed, then the others while the list holds fewer than
+    // list_budget(), each group in slot order, and the specializations those name, in the order first named, into
     // list_specials_, and counts the list current.
     ListCounts copy_list();
     // Writes the records of list_specials_ and list_records_ to list_path_, counting the write or warning of the
@@ -5288,7 +5295,7 @@ gpu::GraphicsPipeline* GpuSink::find_pipeline(const PipelineKey& key) const {
     return nullptr;
 }
 
-void GpuSink::claim_pipeline(const PipelineKey& key) {
+void GpuSink::claim_pipeline(const PipelineKey& key, bool drawn) {
     uint32_t i = hash_key(key);
     for (uint32_t probe = 0; probe < pipeline_slots_; ++probe, ++i) {
         const uint32_t index = i & (pipeline_slots_ - 1);
@@ -5296,12 +5303,16 @@ void GpuSink::claim_pipeline(const PipelineKey& key) {
         if (!slot.claimed) {
             slot.key = key;
             slot.claimed = true;
+            slot.drawn = drawn;
             ++slots_claimed_;
             (void)claimed_.push_back(index); // reserved for every slot
             return;
         }
-        if (slot.key == key)
+        if (slot.key == key) {
+            if (drawn && !slot.drawn)
+                slot.drawn = true;
             return;
+        }
     }
     if (!table_full_logged_) {
         table_full_logged_ = true;
@@ -5312,20 +5323,24 @@ void GpuSink::claim_pipeline(const PipelineKey& key) {
     }
 }
 
-void GpuSink::claim_specialized(const PipelineKey& key) {
+void GpuSink::claim_specialized(const PipelineKey& key, bool drawn) {
     uint32_t i = hash_key(key);
     for (uint32_t probe = 0; probe < pipeline_slots_; ++probe, ++i) {
         const uint32_t index = i & (pipeline_slots_ - 1);
         PipelineSlot& slot = pipelines_[index];
         if (slot.claimed) {
-            if (slot.key == key)
+            if (slot.key == key) {
+                if (drawn && !slot.drawn)
+                    slot.drawn = true;
                 return;
+            }
             continue;
         }
         if (pipeline_slots_ - slots_claimed_ < pipeline_slots_ / 4)
             break;
         slot.key = key;
         slot.claimed = true;
+        slot.drawn = drawn;
         ++slots_claimed_;
         slot.pending.store(true, std::memory_order_relaxed);
         specializing_.fetch_add(1, std::memory_order_relaxed);
@@ -6605,8 +6620,14 @@ void GpuSink::warm_pipelines() {
         return lights_channels(special) ? (key.combiner & combiner_pixel_lit) != 0
                                         : ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
     };
-    uint32_t general = 0, specialized = 0, bad = 0;
+    uint32_t general = 0, specialized = 0, bad = 0, aged = 0;
     for (uint32_t r = 0; r < key_count; ++r) {
+        // Past list_budget(), from a larger table's list or one a run that drew more wrote, the keys left are those the
+        // last run drew least or not at all: draws claim them as they need them, and the list keeps those drawn.
+        if (slots_claimed_ >= list_budget()) {
+            aged = key_count - r;
+            break;
+        }
         const uint8_t* const record = keys.data() + size_t{r} * key_size;
         const uint16_t named = sl_load_le16(record + key_record_size);
         PipelineKey key;
@@ -6621,7 +6642,7 @@ void GpuSink::warm_pipelines() {
                 continue;
             }
             ++general;
-            claim_pipeline(key);
+            claim_pipeline(key, false);
             continue;
         }
         // A device without specialized shaders passes them over, and is not missing them.
@@ -6648,7 +6669,7 @@ void GpuSink::warm_pipelines() {
         }
         key.specialization = entry;
         ++specialized;
-        claim_specialized(key);
+        claim_specialized(key, false);
     }
     const uint32_t made = make_claimed();
     warmed_.store(made, std::memory_order_relaxed);
@@ -6659,11 +6680,16 @@ void GpuSink::warm_pipelines() {
         (void)special_listed_.push_back(index); // reserved for every slot
     }
     special_claimed_.clear();
-    for (uint32_t s = 0; special_ready_ && s < special_count; ++s)
+    for (uint32_t s = 0; special_ready_ && !aged && s < special_count; ++s)
         bad += entries[s] == 0; // named by no key
     // Rewritten when it held what the sink did not take as it is: a record refused, a key twice, a claim refused,
-    // or a general pipeline that could not be made.
-    list_stale_ = bad != 0 || made != general || held != specialized;
+    // keys past the budget, or a general pipeline that could not be made.
+    list_stale_ = bad != 0 || aged != 0 || made != general || held != specialized;
+    if (aged)
+        SL_INFO("render",
+                "the pipeline list %s names %u pipelines past half the GPU sink's table of %u, which draws make as "
+                "they need them: it is rewritten with the pipelines drawn first",
+                list_path_.c_str(), aged, pipeline_slots_);
     if (bad)
         SL_WARN("render", "the pipeline list %s holds %u records the GPU sink refuses: it is rewritten",
                 list_path_.c_str(), bad);
@@ -6684,28 +6710,31 @@ GpuSink::ListCounts GpuSink::copy_list() {
     const uint32_t key_size = list_header.tables[list_keys].record_size;
     ListCounts counts;
     std::memset(list_numbers_.data(), 0, list_numbers_.size() * sizeof(uint16_t));
-    for (const PipelineSlot& slot : pipelines_) {
-        if (!slot.claimed)
-            continue;
-        // A general pipeline made; a specialized one made, being made or held, not one that failed.
-        uint16_t named = 0;
-        if (slot.key.specialization) {
-            if (slot.failed.load(std::memory_order_relaxed))
+    // The keys a draw of the run claimed, then the others, those the list named that no draw claimed, while the list
+    // is within the budget: so a start takes those drawn last first, and keys no run draws leave the list.
+    for (const bool drawn : {true, false})
+        for (const PipelineSlot& slot : pipelines_) {
+            if (!slot.claimed || slot.drawn != drawn || (!drawn && counts.keys >= list_budget()))
                 continue;
-            uint16_t& number = list_numbers_[slot.key.specialization - 1u];
-            if (!number) {
-                number = static_cast<uint16_t>(++counts.specializations);
-                encode_specialization(specializations_[slot.key.specialization - 1u],
-                                      list_specials_.data() + size_t{number - 1u} * special_size);
+            // A general pipeline made; a specialized one made, being made or held, not one that failed.
+            uint16_t named = 0;
+            if (slot.key.specialization) {
+                if (slot.failed.load(std::memory_order_relaxed))
+                    continue;
+                uint16_t& number = list_numbers_[slot.key.specialization - 1u];
+                if (!number) {
+                    number = static_cast<uint16_t>(++counts.specializations);
+                    encode_specialization(specializations_[slot.key.specialization - 1u],
+                                          list_specials_.data() + size_t{number - 1u} * special_size);
+                }
+                named = number;
+            } else if (!slot.pipeline.load(std::memory_order_relaxed)) {
+                continue;
             }
-            named = number;
-        } else if (!slot.pipeline.load(std::memory_order_relaxed)) {
-            continue;
+            uint8_t* const record = list_records_.data() + size_t{counts.keys++} * key_size;
+            encode_key(slot.key, record);
+            sl_store_le16(record + key_record_size, named);
         }
-        uint8_t* const record = list_records_.data() + size_t{counts.keys++} * key_size;
-        encode_key(slot.key, record);
-        sl_store_le16(record + key_record_size, named);
-    }
     list_stale_ = false;
     return counts;
 }

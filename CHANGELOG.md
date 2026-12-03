@@ -835,6 +835,12 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A game whose pipeline list had grown over many runs kept drawing new materials with the general shader, with no
+  shadows, lights or reflections: the GPU sink made every listed pipeline at start and wrote every pipeline it held
+  back, so the list never lost one, and once it filled three quarters of the sink's table, no specialized pipeline
+  found room. The list now fills at most half the table at start, a list that names more is rewritten with the
+  pipelines the run drew first, then the others while under the half, and `max_pipelines` defaults to 4096 (was
+  1024), so a run's own draws always find room ([Rendering](docs/rendering.md)).
 - Ambient occlusion shook and flickered as the camera moved: each present drew it anew from a few taps turned by a
   pattern fixed to the screen, so foliage and its ground took another estimate every present and a crease's
   half-size texels flipped between its sides. A scene view that continues from the last present now keeps 85% of the

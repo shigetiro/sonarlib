@@ -225,7 +225,9 @@ rebuilds it as the game runs.
 The list lives at `sl_render_desc.pipeline_cache`, a host path. NULL means `pipelines.slpc` in the user cache
 directory ([User directories](files-and-saves.md#user-directories)), or no list when the file system is not started;
 an empty string means no list. The sink replaces the file atomically when the list has changed: after 120 frames that
-made no new pipeline, and at shutdown.
+made no new pipeline, and at shutdown. It writes the pipelines the run drew first, then the ones it only made from the
+list while the list stays under half the sink's table (`max_pipelines`); at start it makes at most that half, in the
+list's order.
 
 | Offset | Type | Field |
 |---|---|---|

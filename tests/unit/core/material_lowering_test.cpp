@@ -61,11 +61,11 @@ std::string describe(const ShaderVariant& v) {
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-        "caster %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
+        "caster %d blocker %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
         "blended_uv %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-        unsigned{v.lighting}, v.made_normals, v.caster, unsigned{v.shadows}, v.smooth_text, v.edges,
+        unsigned{v.lighting}, v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
         unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv);
     return text;
 }
@@ -148,9 +148,9 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
            a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
-           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage &&
-           a.mirrored == b.mirrored && a.reflects == b.reflects && a.reflect_rough == b.reflect_rough &&
-           a.blended_color == b.blended_color && a.blended_uv == b.blended_uv;
+           a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges &&
+           a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
+           a.reflect_rough == b.reflect_rough && a.blended_color == b.blended_color && a.blended_uv == b.blended_uv;
 }
 
 // The unit's corpus drawn in floats.
@@ -1385,6 +1385,13 @@ size_t key_mark_loads(const ir::Program& p) {
 }
 
 TEST_CASE("a caster writes no color, and a receiver reads its maps after the material's textures") {
+    const auto count_of = [](const ir::Program& p, Op op) {
+        size_t n = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            n += in.op == op ? 1u : 0u;
+        }
+        return n;
+    };
     // A caster's fragment program has no output, its alpha test's discards alone (GX's and the material's cutoff), and
     // none without one; its vertex program reads the light's clip from the four rows of uniform slot 0.
     size_t tested = 0, empty = 0;
@@ -1435,6 +1442,51 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
     }
 
+    // A blocker's (the prelit world drawn into the blocker map) is a caster's with one discard more: it keeps a
+    // fragment only beyond the nearest caster in the last map, which it reads at slot 8 through one uniform row.
+    size_t blockers = 0;
+    for (const Lowered& c : caster_corpus()) {
+        const int before = sonar::test::case_failures();
+        Lowered b = c;
+        b.variant.blocker = true;
+        LoweredPrograms programs, caster;
+        if (!lower(b, &programs) || !lower(c, &caster)) {
+            print_case(b, before);
+            return;
+        }
+        const ir::Program& f = programs.fragment;
+        for (const ir::Instruction& in : f.instructions()) {
+            CHECK(in.op != Op::color_out);
+            CHECK(in.op != Op::depth_out);
+            if (in.op == Op::sample_compare) {
+                CHECK_EQ(in.literals[0], 8u);
+            }
+        }
+        CHECK_EQ(count_of(f, Op::sample_compare), size_t{1});
+        CHECK_EQ(count_of(f, Op::discard_if), count_of(caster.fragment, Op::discard_if) + 1);
+        CHECK_EQ(f.textures(), 9u);
+        CHECK_EQ(f.shadow_textures(), 1u << 8);
+        REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
+        CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>(sizeof(sonar::render::BlockerRow) / 16));
+        REQUIRE_EQ(programs.vertex.uniform_rows().size(), size_t{1});
+        CHECK_EQ(programs.vertex.uniform_rows()[0], 4u);
+        ++blockers;
+        print_case(b, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    CHECK(blockers > 0);
+    // A blocker that is not a caster is refused.
+    {
+        const Lowered c = caster_corpus().front();
+        ShaderVariant v = c.variant;
+        v.caster = false;
+        v.blocker = true;
+        LoweredPrograms programs;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    }
+
     // A receiver's fragment program declares the material's 8 textures, read or not, and the shadow texture after
     // them, which each comparison samples, and one uniform buffer of the block's rows. One that lights a channel
     // reads the key's mark where it compares, which the same record without shadows does not read. A prelit one
@@ -1475,13 +1527,6 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
         }
         return false;
     };
-    const auto count_of = [](const ir::Program& p, Op op) {
-        size_t n = 0;
-        for (const ir::Instruction& in : p.instructions()) {
-            n += in.op == op ? 1u : 0u;
-        }
-        return n;
-    };
     // The locations a fragment program reads that are not flat.
     const auto unflat = [](const ir::Program& p) {
         std::set<uint32_t> out;
@@ -1511,24 +1556,27 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             return;
         }
         const ir::Program& f = programs.fragment;
-        // The maps at 8, the textures before them declared; or at rays the scene of rays and no shadow texture. Either
-        // reads the same block. A shadowed one compares with the maps, or traces rays (compares, for what follows).
+        // The maps at 8 and the blocker map at 9, the textures before them declared; or at rays the scene of rays and
+        // no shadow texture. Either reads the same block. A shadowed one compares with the maps, and with the blocker
+        // map at its point and the last filter's four corners, or traces rays (compares, for what follows).
         const bool rays = c.variant.shadows == sonar::render::shadow_rays;
         if (rays) {
             CHECK_EQ(f.shadow_textures(), 0u);
             CHECK_EQ(f.ray_scenes(), 1u);
             CHECK_EQ(count_of(f, Op::sample_compare), 0u);
         } else {
-            CHECK_EQ(f.textures(), 9u);
-            CHECK_EQ(f.shadow_textures(), 1u << 8);
+            CHECK_EQ(f.textures(), 10u);
+            CHECK_EQ(f.shadow_textures(), 1u << 8 | 1u << 9);
             CHECK_EQ(f.ray_scenes(), 0u);
         }
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0], static_cast<uint32_t>(sizeof(sonar::render::ShadowUniforms) / 16));
         bool compares = false;
+        size_t blocker_reads = 0;
         for (const ir::Instruction& in : f.instructions()) {
             if (in.op == Op::sample_compare) {
-                CHECK_EQ(in.literals[0], 8u);
+                CHECK((in.literals[0] == 8u || in.literals[0] == 9u));
+                blocker_reads += in.literals[0] == 9u ? 1u : 0u;
                 compares = true;
             }
             // A ray's candidates: its casters, cut-outs met where their alpha passes.
@@ -1538,6 +1586,9 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
                 compares = true;
             }
         }
+        // The visibility the maps give reads the blocker map five times, after them.
+        CHECK(rays || !compares || blocker_reads == 5);
+        CHECK(blocker_reads < count_of(f, Op::sample_compare) || blocker_reads == 0);
         // Other blocks' words may sit at the same offsets from their bases: the loads the plain record makes there.
         const size_t marks = key_mark_loads(programs.vertex) + key_mark_loads(f);
         const size_t others = key_mark_loads(plain.vertex) + key_mark_loads(plain.fragment);
@@ -1640,9 +1691,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         }
         ++mirrors;
     }
-    // A reflective surface's: the material's 8 textures, the maps' slot, the mirror at 9 and the march's result at
-    // 10, which one level-0 sample each reads; one fragment block of the shadows' rows and the mirror's after them,
-    // whether it receives or not.
+    // A reflective surface's: the material's 8 textures, the maps' and the blocker map's slots, the mirror at 10 and
+    // the march's result at 11, which one level-0 sample each reads; one fragment block of the shadows' rows and the
+    // mirror's after them, whether it receives or not.
     size_t surfaces = 0;
     for (const Lowered& c : reflects_corpus()) {
         const int before = sonar::test::case_failures();
@@ -1652,9 +1703,9 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
             return;
         }
         const ir::Program& f = programs.fragment;
-        CHECK_EQ(f.textures(), 11u);
+        CHECK_EQ(f.textures(), 12u);
         const bool maps = c.variant.shadows != 0 && c.variant.shadows != sonar::render::shadow_rays;
-        CHECK_EQ(f.shadow_textures(), maps ? 1u << 8 : 0u);
+        CHECK_EQ(f.shadow_textures(), maps ? 1u << 8 | 1u << 9 : 0u);
         CHECK_EQ(f.ray_scenes(), c.variant.shadows == sonar::render::shadow_rays ? 1u : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0],
@@ -2042,6 +2093,17 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(parse_native((std::string("  ") + text + " \r\n").c_str(), &special, &variant));
     CHECK(!parse_native("", &special, &variant));
     CHECK(!parse_native(std::string(text).substr(0, 8 * record_words - 1).c_str(), &special, &variant));
+    // A caster's field is 2 for a blocker, and no more.
+    {
+        ShaderVariant blocker = c.variant;
+        blocker.caster = true;
+        blocker.blocker = true;
+        char blocker_text[native_text_size];
+        format_native(c.special, blocker, blocker_text);
+        REQUIRE(parse_native(blocker_text, &special, &variant));
+        CHECK(variant.caster);
+        CHECK(variant.blocker);
+    }
     // A twelfth field is the cover, which is never cover_none there; a thirteenth is refused.
     CHECK(!parse_native((std::string(text) + " 1 1").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0").c_str(), &special, &variant));
@@ -2103,7 +2165,11 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK_EQ(variant.shadows, 3u);
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
+    // A caster of 2 is a blocker, and one of 3 is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
+    CHECK(variant.caster);
+    CHECK(variant.blocker);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 3 0").c_str(), &special, &variant));
     REQUIRE(parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
     CHECK_EQ(variant.shadows, sonar::render::shadow_rays);
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 5").c_str(), &special, &variant));

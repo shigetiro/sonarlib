@@ -961,7 +961,11 @@ What casts a shadow and what receives one follows how the game lit each draw:
 - **A character** always casts.
 - **A part of the world the game lights**, one whose material lights a channel, casts.
 - **A prelit part of the world**, one whose material lights no channel because its shade is painted into its colors
-  and textures, casts nothing: it would shadow a world its maker shaded already.
+  and textures, casts nothing: it would shadow a world its maker shaded already. It still stops a shadow that would
+  fall past it: where it lies between a caster and a surface, back from the caster toward that surface by more than a
+  few of the cascade's texels, the light the caster would keep from the surface is kept by the world already, and the
+  shadow is not drawn there. A lit door the game parks inside a prelit wall so throws no shadow through the wall onto
+  the floor beside it, while a character under a prelit roof keeps its own.
 - **Every world, character and water draw receives.** A lit one loses the key light's share of its lighting. A prelit
   one loses a share of its color where its surface faces the key light: the key light's share of the light of the lit
   draws it lights, its luminance against their mean ambient's, or a half where none are, unless
@@ -1008,8 +1012,9 @@ rule file's `+casts_shadows` makes a prelit draw cast, and `-receives_shadows` k
 ([Draw classes and rule files](#draw-classes-and-rule-files)).
 
 Shadows cost GPU time while they are on: each pixel that receives reads the shadow maps 4 times at low, at medium and
-high 12 times more at a shadow's edge, and 4 times more where one cascade blends into the next. With shadows off,
-nothing of them is drawn or read.
+high 12 times more at a shadow's edge, and 4 times more where one cascade blends into the next; and where a shadow
+falls, a map of the prelit world 5 times more, which the prelit world is drawn into once more for each cascade, at half
+the maps' side. With shadows off, nothing of them is drawn or read.
 
 At `rays` (`SL_SHADOWS_RAYS`), on a device with ray queries, no maps are drawn. Each pixel that receives traces rays
 from its surface toward the key light through the scene of rays, against the draws that cast, and loses the light by

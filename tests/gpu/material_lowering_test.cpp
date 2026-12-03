@@ -2118,7 +2118,9 @@ struct ShadowScene {
     bool second;  // a second light in the floor's draw, near it
     bool prelit;  // the floor prelit, with no light in its draw; or lit
     float share;  // a prelit floor's sl_effects_tuning::shadow_prelit; 0 for the default
+    uint8_t slab; // a prelit slab of the world facing down, unseen from above: none, under the caster or over it
 };
+enum : uint8_t { slab_none, slab_under, slab_over };
 
 // The share of its color the shadow takes from a scene's prelit floor.
 float prelit_share(const ShadowScene& s) { return s.share != 0.0f ? s.share : prelit_default; }
@@ -2278,6 +2280,12 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     pd.vertices = plain_vertices;
     const sl_mesh plain_floor = sl_mesh_create(&pd);
     REQUIRE(plain_floor.id != 0);
+    // The slab: the unit square at y = 0 with no normal, wound to face down.
+    const float slab_vertices[4][3] = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}};
+    sl_mesh_desc sd = pd;
+    sd.vertices = slab_vertices;
+    const sl_mesh slab = sl_mesh_create(&sd);
+    REQUIRE(slab.id != 0);
     // The cut-out quad: the unit square at y = 0, its coordinates across it, wound to face up.
     const float cut_vertices[4][5] = {{0, 0, 0, 0, 0}, {0, 0, 1, 0, 1}, {1, 0, 1, 1, 1}, {1, 0, 0, 1, 0}};
     const sl_vertex_attribute cut_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
@@ -2344,6 +2352,11 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                             0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
     const sl_material prelit = sl_material_create(&material);
     REQUIRE(prelit.id != 0);
+    // The slab's: the prelit floor's one-sided, its back culled, so the camera above never sees it.
+    material.cull = SL_CULL_BACK;
+    const sl_material prelit_one_sided = sl_material_create(&material);
+    REQUIRE(prelit_one_sided.id != 0);
+    material.cull = SL_CULL_NONE;
     // The box: register 0's color, unlit and with no channel. A character's, so it casts, and it receives as a prelit
     // draw does: its sides in the key light's view must stay their color bit for bit.
     stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
@@ -2431,7 +2444,14 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             const sl_mat34 lamp_at =
                 translation(static_cast<float>(0.3 * s.w), static_cast<float>(-h + 0.05 * s.w), static_cast<float>(-h));
             const sl_xform lamp_xf = sl_xform_set(frame, 0xA04u, &lamp_at, 0);
-            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id && lamp_xf.id));
+            // The slab, a whole w across about the caster's middle: a tenth of w over the floor, under the caster, or
+            // a tenth of w over the caster's top.
+            const double slab_y = s.slab == slab_over ? c.hi[1] + 0.1 * s.w : -h + 0.1 * s.w;
+            const double slab_lo[3] = {-0.5 * s.w, slab_y, -h - 0.5 * s.w},
+                         slab_hi[3] = {0.5 * s.w, slab_y, -h + 0.5 * s.w};
+            const sl_mat34 slab_at = span(slab_lo, slab_hi);
+            const sl_xform slab_xf = sl_xform_set(frame, 0xA05u, &slab_at, 0);
+            REQUIRE((floor_xf.id && caster_xf.id && key_xf.id && second_xf.id && lamp_xf.id && slab_xf.id));
             const uint8_t k = s.key ? key_color : 0;
             const sl_light_desc key_desc = {.xform = key_xf,
                                             .color = {k, k, k, 255},
@@ -2472,6 +2492,17 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                 cdraw.texture_count = 1;
             }
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
+            if (s.slab != slab_none) {
+                sl_draw_desc sdraw{};
+                sdraw.mesh = slab;
+                sdraw.material = prelit_one_sided;
+                sdraw.xforms = &slab_xf;
+                sdraw.xform_count = 1;
+                sdraw.color = {1, 1, 1, 1};
+                sdraw.cls = SL_DRAW_CLASS_WORLD;
+                sdraw.combiner_params = &floor_params;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &sdraw), SL_OK);
+            }
             if (lamp) {
                 sl_draw_desc ldraw{};
                 ldraw.mesh = box;
@@ -2675,11 +2706,11 @@ TEST_CASE("material lowering: a shadow by numbers") {
     for (const bool slanted : {false, true})
         for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH})
             for (uint32_t c = 0; c < render::shadow_cascades(level); ++c)
-                cases.push_back({{level, cascade_w(level, c), slanted, false, true, false, false, 0.0f}, c});
+                cases.push_back({{level, cascade_w(level, c), slanted, false, true, false, false, 0.0f, slab_none}, c});
     {
         const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, false, 0.0f}, 1});
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true, false, 0.0f}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, false, 0.0f, slab_none}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true, false, 0.0f, slab_none}, 1});
     }
     std::vector<ShadowScene> scenes;
     for (const Case& c : cases) {
@@ -2738,13 +2769,13 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
     std::vector<ShadowScene> cases;
     for (const bool slanted : {false, true})
         for (const double w : {cascade_w(SL_SHADOWS_HIGH, 0), cascade_w(SL_SHADOWS_HIGH, 2)})
-            cases.push_back({SL_SHADOWS_RAYS, w, slanted, false, true, false, false, 0.0f});
+            cases.push_back({SL_SHADOWS_RAYS, w, slanted, false, true, false, false, 0.0f, slab_none});
     const double mid_w = cascade_w(SL_SHADOWS_MEDIUM, 1);
-    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, false, 0.0f});
-    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, false, true, true, false, 0.0f});
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, false, 0.0f, slab_none});
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, false, true, true, false, 0.0f, slab_none});
     for (const bool slanted : {false, true})
-        cases.push_back({SL_SHADOWS_RAYS, mid_w, slanted, false, true, false, true, 0.0f});
-    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, true, 0.0f});
+        cases.push_back({SL_SHADOWS_RAYS, mid_w, slanted, false, true, false, true, 0.0f, slab_none});
+    cases.push_back({SL_SHADOWS_RAYS, mid_w, true, true, true, false, true, 0.0f, slab_none});
     std::vector<ShadowScene> scenes;
     for (const ShadowScene& c : cases) {
         ShadowScene off = c;
@@ -2801,16 +2832,19 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
     };
     std::vector<Case> cases;
     for (const bool slanted : {false, true}) {
-        cases.push_back({{SL_SHADOWS_LOW, cascade_w(SL_SHADOWS_LOW, 0), slanted, false, true, false, true, 0.0f}, 0});
         cases.push_back(
-            {{SL_SHADOWS_MEDIUM, cascade_w(SL_SHADOWS_MEDIUM, 1), slanted, false, true, false, true, 0.0f}, 1});
-        cases.push_back({{SL_SHADOWS_HIGH, cascade_w(SL_SHADOWS_HIGH, 3), slanted, false, true, false, true, 0.0f}, 3});
+            {{SL_SHADOWS_LOW, cascade_w(SL_SHADOWS_LOW, 0), slanted, false, true, false, true, 0.0f, slab_none}, 0});
+        cases.push_back(
+            {{SL_SHADOWS_MEDIUM, cascade_w(SL_SHADOWS_MEDIUM, 1), slanted, false, true, false, true, 0.0f, slab_none},
+             1});
+        cases.push_back(
+            {{SL_SHADOWS_HIGH, cascade_w(SL_SHADOWS_HIGH, 3), slanted, false, true, false, true, 0.0f, slab_none}, 3});
     }
     {
         const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, true, 0.0f}, 1});
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, false, false, true, false, true, 0.25f}, 1});
-        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, false, true, 1.0f}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, true, 0.0f, slab_none}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, false, false, true, false, true, 0.25f, slab_none}, 1});
+        cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, false, true, 1.0f, slab_none}, 1});
     }
     std::vector<ShadowScene> scenes;
     for (const Case& c : cases) {
@@ -2866,6 +2900,55 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
                 CHECK(std::abs(r.brightest_deep - red) <= run.slack);
             CHECK(frames.pixels[i * 2] != frames.pixels[i * 2 + 1]);
         }
+    }
+}
+
+TEST_CASE("material lowering: a prelit slab between the caster and the floor keeps the caster's shadow off it") {
+    // The box over the lit floor and over the prelit floor in the first and the last cascade of each level, overhead
+    // and slanted, with a prelit slab of the world, unseen from above, a whole w across: under the caster, the slab
+    // keeps the key light from the floor already, so the caster's shadow is not drawn past it and the floor is as it
+    // is without shadows; over the caster, the slab is in front of it toward the light and the frame is as it is with
+    // no slab.
+    struct Case {
+        ShadowScene scene;
+        uint32_t cascade;
+    };
+    std::vector<Case> cases;
+    for (const bool prelit : {false, true})
+        for (const bool slanted : {false, true})
+            for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH})
+                for (const uint32_t c : {0u, render::shadow_cascades(level) - 1})
+                    cases.push_back(
+                        {{level, cascade_w(level, c), slanted, false, true, false, prelit, 0.0f, slab_none}, c});
+    // Each case under, over, with none, and without shadows.
+    std::vector<ShadowScene> scenes;
+    for (const Case& c : cases) {
+        ShadowScene under = c.scene, over = c.scene, off = c.scene;
+        under.slab = slab_under;
+        over.slab = slab_over;
+        off.level = SL_SHADOWS_OFF;
+        scenes.insert(scenes.end(), {under, over, c.scene, off});
+    }
+    const ShadowFrames frames = draw_shadows(scenes);
+    REQUIRE_EQ(frames.pixels.size(), scenes.size());
+    const auto differing = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+        uint32_t n = 0;
+        for (size_t i = 0; i + 3 < a.size(); i += 4)
+            n += std::memcmp(&a[i], &b[i], 4) != 0 ? 1u : 0u;
+        return n;
+    };
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const ShadowScene& s = cases[i].scene;
+        const std::vector<uint8_t>&under = frames.pixels[i * 4], &over = frames.pixels[i * 4 + 1],
+              &none = frames.pixels[i * 4 + 2], &off = frames.pixels[i * 4 + 3];
+        const uint32_t shadowed = differing(none, off), left = differing(under, off), changed = differing(over, none);
+        std::printf("  %s, %s, level %u, cascade %u, w %.2f: %u pixels shadowed, %u left under the slab, %u changed by "
+                    "the slab over\n",
+                    s.prelit ? "prelit" : "lit", s.slanted ? "slanted" : "overhead", unsigned{s.level},
+                    cases[i].cascade, s.w, shadowed, left, changed);
+        CHECK(shadowed >= 64);
+        CHECK_EQ(left, 0u);
+        CHECK_EQ(changed, 0u);
     }
 }
 

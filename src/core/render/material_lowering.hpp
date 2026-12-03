@@ -99,11 +99,16 @@ struct ShaderVariant {
     // times the draw's own clip; and no fragment output, the alpha test's discards alone. A mesh's whose material does
     // not write its depth.
     bool caster;
-    // A mesh receiver's level of shadows, 1 to 3: the maps at texture slot 8, after the material's 8, and its cascades
-    // in fragment uniform slot 0 (shadows.hpp, ShadowUniforms). Where its channels are lit per pixel, the key light's
-    // share is darkened where the maps shadow it. Where its material lights no channel, a prelit one, the color it
-    // shows is, by the block's prelit share where its surface faces the light, under its fog; without eye rows in
-    // its record, its eye position is made from its clip x, y and w at location 13. 0: none.
+    // A caster variant's into the blocker map (shadows.hpp, blocker_scale): both of its programs a caster's, and its
+    // fragment discarded where it is not beyond the nearest caster: the last cascade's map at texture slot 8, read at
+    // the fragment's position and depth by the row of fragment uniform slot 0 (BlockerRow).
+    bool blocker;
+    // A mesh receiver's level of shadows, 1 to 3: the maps at texture slot 8, after the material's 8, the blocker map
+    // at slot 9 (blocker_texture_slot), and its cascades in fragment uniform slot 0 (shadows.hpp, ShadowUniforms).
+    // Where its channels are lit per pixel, the key light's share is darkened where the maps shadow it. Where its
+    // material lights no channel, a prelit one, the color it shows is, by the block's prelit share where its surface
+    // faces the light, under its fog; without eye rows in its record, its eye position is made from its clip x, y and w
+    // at location 13. 0: none.
     uint8_t shadows;
     // A text draw's (SL_DRAW_TEXT, sonar.video.smooth_text): each direct lookup sampled by a Catmull-Rom cubic over
     // the 4 by 4 texels around it, sixteen reads at level 0 at the texels' centers clamped to the texture, in place of
@@ -128,8 +133,8 @@ struct ShaderVariant {
     bool mirrored;
     // A reflective mesh's share of the mirror (reflects_opaque or reflects_blended): its color mixed with the mirror's
     // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (shadows.hpp, ReflectUniforms), the
-    // mirror at texture slot 9 (reflect_texture_slot); off the mirror's plane, with what its reflected ray met in the
-    // scene the previous present kept, the march's result at slot 10 (march_result_slot), read at the same place as
+    // mirror at texture slot 10 (reflect_texture_slot); off the mirror's plane, with what its reflected ray met in the
+    // scene the previous present kept, the march's result at slot 11 (march_result_slot), read at the same place as
     // the mirror. reflects_surface: the same mesh in the surface pass, which writes for the march its eye position,
     // with w 1 off the plane and 0 on it, to color 0, and its face's normal toward the eye and roughness to color 1,
     // and nothing else; no motion, depth color, cover or coverage. 0: none. Never a caster's, a particle's or a
@@ -152,10 +157,20 @@ enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added, li
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
 // color and alpha; or its surface for the march.
 enum Reflects : uint8_t { reflects_none, reflects_opaque, reflects_blended, reflects_surface };
-// The mirror's texture slot, after the shadow maps' 8, read or not.
-constexpr uint32_t reflect_texture_slot = 9;
+// The blocker map's texture slot, after the shadow maps' 8 (ShaderVariant::shadows).
+constexpr uint32_t blocker_texture_slot = 9;
+// The mirror's texture slot, after the blocker map's, read or not.
+constexpr uint32_t reflect_texture_slot = 10;
 // The march's result (17k.3), sampled linearly: the reflected color times its share, then the share.
-constexpr uint32_t march_result_slot = 10;
+constexpr uint32_t march_result_slot = 11;
+// A blocker variant's row in fragment uniform slot 0: the last cascade's layer in the maps, and 1 over the blocker
+// map's width and height, so a fragment's position reads the maps where it is drawn; then 0.
+struct BlockerRow {
+    float layer;
+    float texel[2];
+    float unused;
+};
+static_assert(sizeof(BlockerRow) == 16);
 // The rows of vertex uniform slot 0 a mirrored variant reads.
 constexpr uint32_t mirror_vertex_rows = 5;
 // The words of a reflects variant's combiner block that hold the draw's strength and its Fresnel reflectance off the

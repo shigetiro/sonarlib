@@ -160,8 +160,9 @@ struct PipelineKey {
     sl_blend_equation equation = {};
     uint8_t writes = 0; // SL_MATERIAL_NO_COLOR_WRITE and SL_MATERIAL_NO_ALPHA_WRITE
     // 0: the main target. shadow_target: a shadow caster's, into a layer of the shadow maps, D16 without color.
-    // mirror_target: the mirror's. surface_target: the surface pass's, for the march. Otherwise the 2D layer's, in a
-    // window's image of this gpu::Format, without depth.
+    // blocker_target: a prelit occluder's into the blocker map, the same. mirror_target: the mirror's. surface_target:
+    // the surface pass's, for the march. Otherwise the 2D layer's, in a window's image of this gpu::Format, without
+    // depth.
     uint8_t target = 0;
     // 1: a frame mesh's, whose shader blends each position with the previous frame's from vertex buffer 1; a
     // particle set's, whose shader blends each particle with its previous record from instance buffer 1. 2: a frame
@@ -234,6 +235,9 @@ constexpr uint8_t mirror_target = 0xFF;
 // format. The eye positions' format, whose w marks the surfaces off the mirror's plane, and the faces'.
 constexpr uint8_t surface_target = 0xFE;
 constexpr gpu::Format surface_eye_format = gpu::Format::rgba32_float, surface_face_format = gpu::Format::rgba16_float;
+// The blocker map's PipelineKey::target (shadows.hpp, blocker_scale): a prelit occluder's caster pipeline drawing both
+// faces into the blocker map, each fragment kept only beyond the nearest caster (ShaderVariant::blocker). Not a format.
+constexpr uint8_t blocker_target = 0xFD;
 constexpr float caster_bias_constant = 1.0f, caster_bias_slope = 2.0f;
 
 // The pipeline list's two tables (render/pipeline_list.hpp). Table 0, specializations: each one's words in order,
@@ -401,8 +405,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                         (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
                          uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     // A caster draws a combiner's triangles, lines or points opaquely into the maps, unlit, without a constant depth;
-    // a receiver is a combiner's mesh in the main target.
-    const bool caster = key.target == shadow_target;
+    // a blocker the same into the blocker map, both faces; a receiver is a combiner's mesh in the main target.
+    const bool caster = key.target == shadow_target || key.target == blocker_target;
+    extras = extras && (key.target != blocker_target || key.cull == SL_CULL_NONE);
     extras = extras && (!caster || (key.shadows == 0 && key.combiner != 0 && shader != combiner_writes_depth &&
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
@@ -439,9 +444,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     return key.primitive <= SL_PRIMITIVE_PARTICLES &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
-           (key.target == 0 || key.target == shadow_target || mirror || surfaced || layer_format(key.target)) &&
-           key.vertex_blend <= 3 && key.cull <= SL_CULL_NONE &&
-           (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           (key.target == 0 || caster || mirror || surfaced || layer_format(key.target)) && key.vertex_blend <= 3 &&
+           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
@@ -992,6 +996,9 @@ struct PreparedBatch {
     bool casts = false;
     bool receives = false;
     gpu::GraphicsPipeline* caster = nullptr;
+    // It is drawn into the blocker map (GpuSink::blocks) by blocker once that is made.
+    bool blocks = false;
+    gpu::GraphicsPipeline* blocker = nullptr;
     // Reflections: it is drawn in the mirror (mirrors) by its first pass's mirrored pipeline once that is made, which
     // reads the mesh's made normals from vertex buffer 1 with mirror_normals; and its first pass's pipeline is its
     // reflects one, of this reflect mode (reflect_mode()), or 0 for none, drawn in the surface pass by surface
@@ -2261,6 +2268,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
                 anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
     }
+    // Whether frame's draw i is drawn into the blocker map, once its classes are made: as a caster would be, but a draw
+    // of the world that occludes and casts nothing, prelit (DrawClass::occludes, shadows.hpp blocker_scale).
+    bool blocks(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
+        if (!shadow_level_ || shadow_level_ == shadow_rays || i >= frame.classes.size() ||
+            material.specialization == 0 || mesh.layout.primitive == SL_PRIMITIVE_PARTICLES ||
+            material.depth_offset != 0.0f || material.combiner_shader == combiner_writes_depth ||
+            !frame.classes[i].occludes || frame.classes[i].cls != SL_DRAW_CLASS_WORLD ||
+            (frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
+            return false;
+        const sl_resolved_draw& d = frame.draws[i];
+        const uint32_t view = d.view.id - 1;
+        return view < frame.view_count && lights_view(frame.views[view]) &&
+               (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
+                anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER);
+    }
     // Whether frame's draw i is drawn in the mirror while reflections are on (its callers' check), once its classes
     // are made: its view is of the world, and its specialized combiner material draws no particles and does not write
     // its own depth; a reflective draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane.
@@ -2312,6 +2334,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         key.depth = 0;
         return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
                                             own_smooth_text | own_edges | own_coverage));
+    }
+    // A blocker's key: a caster's into the blocker map, both of its faces drawn.
+    static PipelineKey blocker_key(PipelineKey key, uint32_t own) {
+        key = caster_key(key, own);
+        key.target = blocker_target;
+        key.cull = SL_CULL_NONE;
+        return key;
     }
     // A batch's key in the mirror: its first pass's general key and its own pipeline without the added lights,
     // shadows, edges, coverage or reflection (mirror_own()).
@@ -3686,6 +3715,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t shadows_asked_ = 0;
     struct Shadows {
         gpu::Texture* maps = nullptr;
+        gpu::Texture* blocker = nullptr; // the blocker map, made and released with the maps
         gpu::Sampler* sampler = nullptr;
         uint32_t size = 0, cascades = 0;
         KeyLight key;
@@ -3874,6 +3904,7 @@ GpuSink::~GpuSink() {
     device_->release(added_.data);
     device_->release(added_.transfer);
     device_->release(shadow_.maps);
+    device_->release(shadow_.blocker);
     device_->release(shadow_.sampler);
     release_surfaces();
     device_->release(reflect_sampler_);
@@ -5522,7 +5553,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.blended_color = key.vertex_blend >= 2;
     v.blended_uv = key.vertex_blend == 3;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
-    v.caster = key.target == shadow_target;
+    v.caster = key.target == shadow_target || key.target == blocker_target;
+    v.blocker = key.target == blocker_target;
     v.mirrored = key.target == mirror_target;
     v.shadows = static_cast<uint8_t>(key.shadows & key_shadow_levels);
     const uint32_t reflects =
@@ -5717,7 +5749,9 @@ void GpuSink::use_shadows(uint32_t level) {
     // The maps are made again for the level, and the sampler stays once made; rays have none. SDL_GPU frees a texture
     // the GPU still reads once it is done with it.
     device_->release(shadow_.maps);
+    device_->release(shadow_.blocker);
     shadow_.maps = nullptr;
+    shadow_.blocker = nullptr;
     shadow_.size = 0;
     shadow_.cascades = 0;
     if (shadow_cascades(level)) {
@@ -5730,6 +5764,11 @@ void GpuSink::use_shadows(uint32_t level) {
         desc.mip_levels = 1;
         desc.debug_name = "shadow maps";
         shadow_.maps = device_->create_texture(desc);
+        // The blocker map: a layer a cascade, a blocker_scale-th of the maps' side (shadows.hpp).
+        gpu::TextureDesc blocker = desc;
+        blocker.width = blocker.height = std::max(desc.width / blocker_scale, 1u);
+        blocker.debug_name = "shadow blocker";
+        shadow_.blocker = device_->create_texture(blocker);
         if (shadow_.maps && !shadow_.sampler) {
             gpu::SamplerDesc s{};
             s.min_filter = gpu::Filter::linear;
@@ -5743,10 +5782,12 @@ void GpuSink::use_shadows(uint32_t level) {
             s.debug_name = "shadow";
             shadow_.sampler = device_->create_sampler(s);
         }
-        if (!shadow_.maps || !shadow_.sampler) {
+        if (!shadow_.maps || !shadow_.blocker || !shadow_.sampler) {
             SL_WARN("render", "the GPU sink draws no shadows: could not make their maps");
             device_->release(shadow_.maps);
+            device_->release(shadow_.blocker);
             shadow_.maps = nullptr;
+            shadow_.blocker = nullptr;
             level = 0;
         } else {
             shadow_.size = desc.width;
@@ -6367,6 +6408,142 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         device_->end_render_pass(pass);
     }
+    // The blocker map (shadows.hpp, blocker_scale): a pass a cascade, in which each view of the world's prelit
+    // occluders is drawn once more by the cascade's matrix into its layer, both faces, at a blocker_scale-th of its
+    // side, each fragment kept only beyond the nearest caster, which the cascade's map holds. Receivers read their
+    // cascade's layer where it was drawn.
+    uint64_t blockers = 0;
+    for (uint32_t c = 0; shadow_.blocker && c < shadow_.fit.count; ++c) {
+        gpu::RenderPassDesc desc{};
+        desc.depth = {shadow_.blocker,
+                      gpu::LoadOp::clear,
+                      gpu::StoreOp::store,
+                      gpu::LoadOp::dont_care,
+                      gpu::StoreOp::dont_care,
+                      1.0f,
+                      0,
+                      false,
+                      c};
+        gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
+        if (pass) {
+            const float blocker_side = static_cast<float>(std::max(shadow_.size / blocker_scale, 1u));
+            device_->set_viewport(pass, {0.0f, 0.0f, blocker_side, blocker_side, 0.0f, 1.0f});
+            const BlockerRow row{static_cast<float>(c), {1.0f / blocker_side, 1.0f / blocker_side}, 0.0f};
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &row, sizeof row);
+            ++uniform_pushes;
+            gpu::GraphicsPipeline* bound = nullptr;
+            gpu::BufferBinding bound_vertices[3] = {};
+            uint32_t bound_vertex_count = 0;
+            gpu::BufferBinding bound_indices = {};
+            gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
+            // The set last bound with the maps after it: UINT32_MAX - 1 for none, white to the maps' slot.
+            uint32_t bound_set = UINT32_MAX;
+            bool storage = false;
+            gpu::Buffer* bound_weights = nullptr;
+            for (uint32_t w = 0; w < views; ++w) {
+                const sl_view_desc& view = frame.views[w];
+                const ViewRecords& records = r.views[w];
+                if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
+                    records.first == records.end)
+                    continue;
+                float matrix[4][4];
+                if (!caster_matrix(shadow_.fit.cascades[c], world_clip(view, map), matrix))
+                    continue;
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, matrix, sizeof matrix);
+                ++uniform_pushes;
+                for (uint32_t k = records.first; k < records.end; ++k) {
+                    const RecordCall& call = r.calls[k];
+                    const PreparedBatch& entry = prepared.batches[call.batch];
+                    const uint32_t run = std::max(call.run, 1u);
+                    if (call.pass != 0 || !entry.blocks || !entry.blocker) {
+                        k += run - 1;
+                        continue;
+                    }
+                    const MeshMirror& mesh = *entry.mesh;
+                    if (entry.blocker != bound) {
+                        device_->bind_pipeline(pass, entry.blocker);
+                        bound = entry.blocker;
+                        ++pipeline_binds;
+                    }
+                    if (!storage) {
+                        gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3 : 1);
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, &r.data, 1);
+                        storage_binds += 2;
+                        storage = true;
+                    }
+                    if (mesh.weights && mesh.weights != bound_weights && skins) {
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
+                        bound_weights = mesh.weights;
+                        ++storage_binds;
+                    }
+                    gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
+                    uint32_t vertex_count = 2;
+                    if (mesh.layout.vertex_blend) {
+                        bindings[1] = previous_vertices(mesh);
+                        vertex_count = 3;
+                    }
+                    bool differs = vertex_count != bound_vertex_count;
+                    for (uint32_t i = 0; !differs && i < vertex_count; ++i)
+                        differs = !same(bindings[i], bound_vertices[i]);
+                    if (differs) {
+                        device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+                        ++buffer_binds;
+                        std::memcpy(bound_vertices, bindings, sizeof bindings);
+                        bound_vertex_count = vertex_count;
+                    }
+                    const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
+                    if (mesh.indices && (!same(indices, bound_indices) || mesh.index_size != bound_index_size)) {
+                        device_->bind_index_buffer(pass, indices, mesh.index_size);
+                        ++buffer_binds;
+                        bound_indices = indices;
+                        bound_index_size = mesh.index_size;
+                    }
+                    // Its textures, which its alpha test may read, white to the maps' slot, and the maps.
+                    const uint32_t set_index = entry.has_samplers ? entry.samplers : UINT32_MAX - 1;
+                    if (set_index != bound_set) {
+                        gpu::TextureSamplerBinding textures[SL_DRAW_MAX_TEXTURES + 1];
+                        uint32_t t = 0;
+                        if (entry.has_samplers) {
+                            const SamplerSet& set = prepared.sampler_sets[entry.samplers];
+                            for (; t < set.count; ++t)
+                                textures[t] = {set.textures[t]
+                                                   ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0,
+                                                                    (set.levels >> t & 1u) != 0)
+                                                   : white_,
+                                               set.samplers[t]};
+                        }
+                        for (; t < SL_DRAW_MAX_TEXTURES; ++t)
+                            textures[t] = {white_, white_sampler_};
+                        textures[SL_DRAW_MAX_TEXTURES] = {shadow_.maps, shadow_.sampler};
+                        device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, SL_DRAW_MAX_TEXTURES + 1);
+                        ++texture_binds;
+                        bound_set = set_index;
+                    }
+                    if (run > 1) {
+                        if (mesh.indices)
+                            device_->draw_indexed_indirect(pass, r.data, r.command_offset + call.command, run);
+                        else
+                            device_->draw_indirect(pass, r.data, r.command_offset + call.command, run);
+                        k += run - 1;
+                    } else if (mesh.indices) {
+                        device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
+                                              static_cast<int32_t>(mesh.base_vertex), call.first);
+                    } else {
+                        device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
+                    }
+                    blockers += run;
+                    ++draw_calls;
+                }
+            }
+            device_->end_render_pass(pass);
+        } else {
+            blockers = 0; // unread rather than read a layer no pass drew
+            break;
+        }
+    }
+    // Receivers read the blocker map only where its occluders were drawn.
+    shadow_.uniforms.info[3] = blockers != 0 ? 1.0f : 0.0f;
     shadow_casters_.fetch_add(casters, std::memory_order_relaxed);
     shadow_casters_unmade_.fetch_add(unmade, std::memory_order_relaxed);
     draw_calls_.fetch_add(draw_calls, std::memory_order_relaxed);
@@ -6807,8 +6984,8 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     // faces and its own depth, at one sample. On the main
     // target every draw takes the motion shaders where it has motion, its write masked where the draw writes none, so a
     // depth color is always the next target.
-    const bool caster = key.target == shadow_target, mirror = key.target == mirror_target,
-               surface = key.target == surface_target;
+    const bool caster = key.target == shadow_target || key.target == blocker_target,
+               mirror = key.target == mirror_target, surface = key.target == surface_target;
     if ((caster || mirror || surface) && !native)
         return nullptr;
     const bool main = key.target == 0, layer = !main && !caster && !mirror && !surface;
@@ -6951,7 +7128,12 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.color_targets[d.color_target_count++] = cover_target(native ? cover_kind(key) : cover_none);
     d.depth_format = caster ? gpu::Format::d16_unorm : layer ? gpu::Format::invalid : depth_format_;
     d.samples = main ? samples_ : 1;
-    d.debug_name = caster ? "caster" : mirror ? "mirror" : surface ? "surface" : layer ? "layer" : "mesh";
+    d.debug_name = key.target == blocker_target ? "blocker"
+                   : caster                     ? "caster"
+                   : mirror                     ? "mirror"
+                   : surface                    ? "surface"
+                   : layer                      ? "layer"
+                                                : "mesh";
     if (!native) {
         gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
         if (!pipeline)
@@ -7393,7 +7575,7 @@ void GpuSink::classified(const Frame& frame) {
     uint32_t last_own = 0;
     bool have_last = false;
     // Before any, keys no caster, mirror, reflects or surface pipeline has.
-    PipelineKey last_caster, last_mirror, last_reflect, last_surface;
+    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
         if (!frame.draw_ok[i])
             continue;
@@ -7405,9 +7587,10 @@ void GpuSink::classified(const Frame& frame) {
         const bool lights = receives_lights(frame, i, mesh, material);
         const uint32_t shadows = receives_shadows(frame, i, mesh, material);
         const bool caster = casts(frame, i, mesh, material);
+        const bool blocker = !caster && blocks(frame, i, mesh, material);
         const bool mirror = reflecting && mirrored(frame, i, mesh, material);
         const bool reflective = reflecting && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
-        if (!lights && !shadows && !caster && !mirror && !reflective)
+        if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
             continue;
         const uint32_t own =
             own_pipeline(d, mesh, material, lights, shadows, edges_view(frame.views[frame.draws[i].view.id - 1]));
@@ -7426,6 +7609,13 @@ void GpuSink::classified(const Frame& frame) {
             const PipelineKey key = caster_key(passes[0].key, own);
             if (!(key == last_caster)) {
                 last_caster = key;
+                claim_specialized(key);
+            }
+        }
+        if (blocker && own && pass_count == 1) {
+            const PipelineKey key = blocker_key(passes[0].key, own);
+            if (!(key == last_blocker)) {
+                last_blocker = key;
                 claim_specialized(key);
             }
         }
@@ -7973,8 +8163,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     uint32_t last_pass_count = 0;
     // And the caster's pipeline last looked up; before any, a key no caster has, its target 0. And the same for the
     // mirrored, the reflects and the surface pass's pipelines.
-    PipelineKey last_caster_key, last_mirror_key, last_reflect_key, last_surface_key;
+    PipelineKey last_caster_key, last_blocker_key, last_mirror_key, last_reflect_key, last_surface_key;
     gpu::GraphicsPipeline* last_caster = nullptr;
+    gpu::GraphicsPipeline* last_blocker = nullptr;
     gpu::GraphicsPipeline* last_mirror = nullptr;
     gpu::GraphicsPipeline* last_reflect = nullptr;
     gpu::GraphicsPipeline* last_surface = nullptr;
@@ -8134,6 +8325,14 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             batch->casts = true;
             batch->caster = last_caster;
+        } else if (shadowed && own && pass_count == 1 && blocks(frame, order[head], mesh, material)) {
+            const PipelineKey key = blocker_key(passes[0].key, own);
+            if (!(key == last_blocker_key)) {
+                last_blocker_key = key;
+                last_blocker = find_pipeline(key);
+            }
+            batch->blocks = true;
+            batch->blocker = last_blocker;
         }
         batch->reflects = static_cast<uint8_t>(reflects);
         if (reflects != reflects_none) {
@@ -10393,9 +10592,9 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const MeshMirror& n = *y.mesh;
         if (m.layout.primitive == SL_PRIMITIVE_PARTICLES || n.layout.primitive == SL_PRIMITIVE_PARTICLES)
             return false;
-        if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.mirrored != y.mirrored ||
-            x.surface != y.surface || x.mirrors != y.mirrors || x.mirror_normals != y.mirror_normals ||
-            x.reflects != y.reflects || x.hud != y.hud)
+        if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.blocker != y.blocker ||
+            x.mirrored != y.mirrored || x.surface != y.surface || x.mirrors != y.mirrors ||
+            x.mirror_normals != y.mirror_normals || x.reflects != y.reflects || x.hud != y.hud)
             return false;
         if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||
             m.layout.vertex_blend != n.layout.vertex_blend || (m.layout.vertex_blend && &m != &n))
@@ -10619,10 +10818,12 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     gpu::Buffer* bound_weights = nullptr; // the weights buffer last bound, after the skin buffers
     // The samplers last bound, which pipeline binds keep: a call that would bind the same again skips it. Every real
     // binding is non-null, so zeroes mean nothing yet. A receiver's slots past its set's hold white, and the maps
-    // follow at shadow_slot; a reflective draw's the same, the maps' slot white where it does not receive, and the
-    // mirror after them, or white where none was drawn.
-    constexpr uint32_t shadow_slot = SL_DRAW_MAX_TEXTURES, mirror_slot = shadow_slot + 1;
-    static_assert(mirror_slot == reflect_texture_slot && march_result_slot == mirror_slot + 1);
+    // follow at shadow_slot, the blocker map after them; a reflective draw's the same, the maps' slots white where it
+    // does not receive, and the mirror after them, or white where none was drawn.
+    constexpr uint32_t shadow_slot = SL_DRAW_MAX_TEXTURES, blocker_slot = shadow_slot + 1,
+                       mirror_slot = shadow_slot + 2;
+    static_assert(blocker_slot == blocker_texture_slot && mirror_slot == reflect_texture_slot &&
+                  march_result_slot == mirror_slot + 1);
     gpu::TextureSamplerBinding bound_samplers[march_result_slot + 1] = {};
     uint32_t bound_set = UINT32_MAX;
     // What the maps' slot holds: 0 nothing yet, 1 the maps, 2 white; a receiver's reads the maps as a shadow
@@ -10741,7 +10942,9 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                     bindings[t] = {white_, white_sampler_};
                 bindings[shadow_slot] = maps ? gpu::TextureSamplerBinding{shadow_.maps, shadow_.sampler}
                                              : gpu::TextureSamplerBinding{white_, white_sampler_};
-                count = shadow_slot + 1;
+                bindings[blocker_slot] = maps ? gpu::TextureSamplerBinding{shadow_.blocker, shadow_.sampler}
+                                              : gpu::TextureSamplerBinding{white_, white_sampler_};
+                count = blocker_slot + 1;
             }
             if (reflects) {
                 bindings[mirror_slot] = mirror_.drawn ? gpu::TextureSamplerBinding{mirror_.color, reflect_sampler_}

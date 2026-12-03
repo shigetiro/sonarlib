@@ -532,6 +532,8 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.w_row[k] = projection.m[3][k];
     out.info[0] = static_cast<float>(fit.count);
     out.info[1] = std::clamp(shade.ambient, 0.0f, 1.0f);
+    // The sink marks the blocker map drawn.
+    out.info[3] = 0.0f;
     fill_disc(out.disc);
     // The eye position of a clip position.
     if (!clip_eye_rows(projection, out.eye))

@@ -85,6 +85,16 @@ constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
 // it sharper; under the sky sky_penumbra of it at every level, the spread of the sky's light. 0 for no maps (size 0).
 double shadow_penumbra(double radius, bool sky, uint32_t size);
 
+// The blocker map (gpu_sink.cpp, draw_shadows): after the cascades, the world that occludes but does not cast, a
+// prelit floor, wall or ceiling, drawn once more in each cascade's projection into a layer of its own, a
+// blocker_scale-th of the maps' side a side, both faces, keeping a fragment only beyond the nearest caster in the
+// cascade's map: so each layer holds the nearest such surface past the nearest caster. A receiver past it in its
+// cascade's layer by more than blocker_margin of its texels is lit where the maps shadow it, as the world in between
+// keeps the caster's light from it: a lit panel the game parks inside a ceiling or under a floor casts nothing through
+// them, and a character's shadow on the floor stays.
+constexpr uint32_t blocker_scale = 2;
+constexpr double blocker_margin = 3.0;
+
 // The luminance of a color, 0 to 255 a part: 0.2126, 0.7152 and 0.0722 of its red, green and blue.
 double color_luminance(const float (&color)[3]);
 
@@ -180,7 +190,8 @@ struct ShadowUniforms {
     float texels[4];                // how far each cascade moves a point along its normal, in eye units: its
                                     // texel, or the filter's radius in the world where that is more
     float info[4];  // the count of cascades; the share of a lit receiver's ambient light the shadow takes, for the
-                    // sky (sky_share), 0 for a key light; then 0
+                    // sky (sky_share), 0 for a key light; 0; and 1 where the blocker map was drawn for the view,
+                    // else 0
     float radii[4]; // each cascade's filter radius in its map's u and v: the filter's radius in the world, at least
                     // 1.5 texels
     float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, within the unit

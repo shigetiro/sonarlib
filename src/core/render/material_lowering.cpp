@@ -121,9 +121,9 @@ bool evaluate(Op op, Scalar s, uint32_t a, uint32_t b, uint32_t c, uint32_t* r) 
 // What a program declares beside its textures, which are those its samples use.
 struct ProgramResources {
     uint32_t storage_buffers;
-    uint32_t uniform_rows;   // 0: no uniform buffer
-    uint32_t shadow_texture; // a receiver's shadow texture's slot, declared whether it is read or not; UINT32_MAX: none
-    bool ray_scene;          // a ray receiver's scene of rays, declared after the storage buffers, read or not
+    uint32_t uniform_rows;    // 0: no uniform buffer
+    uint32_t shadow_textures; // a receiver's shadow textures' slots, a bit each, declared whether read or not
+    bool ray_scene;           // a ray receiver's scene of rays, declared after the storage buffers, read or not
 };
 
 // The varyings a fragment program reads: each location's type, interpolation and the components read.
@@ -881,7 +881,7 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
         }
     }
     uint32_t textures = 0;
-    uint32_t shadow = resources.shadow_texture; // the shadow texture's slot, where one is declared or read
+    uint32_t shadows = resources.shadow_textures; // the shadow textures' slots, a bit each, declared or read
     Varyings read{};
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = nodes_[i];
@@ -891,8 +891,8 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
         if (is_sample(in.op)) {
             textures = std::max(textures, in.literals[0] + 1u);
         }
-        if (in.op == Op::sample_compare) {
-            shadow = in.literals[0];
+        if (in.op == Op::sample_compare && in.literals[0] < 32) {
+            shadows |= 1u << in.literals[0];
         }
         for (uint32_t k = 0; k < in.operand_count; ++k) {
             const ir::Instruction& v = nodes_[in.operands[k]];
@@ -907,12 +907,12 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
         }
     }
     ir::Builder builder(stage_);
-    // Every slot to the last read or the shadow texture's, read or not, in order: the shadow texture at its own.
-    if (shadow != UINT32_MAX) {
-        textures = std::max(textures, shadow + 1);
+    // Every slot to the last read or the last shadow texture's, read or not, in order: each shadow texture at its own.
+    if (shadows != 0) {
+        textures = std::max(textures, 32u - static_cast<uint32_t>(std::countl_zero(shadows)));
     }
     for (uint32_t t = 0; t < textures; ++t) {
-        if (t == shadow) {
+        if (t < 32 && (shadows >> t & 1u) != 0) {
             builder.declare_shadow_texture();
         } else {
             builder.declare_texture();
@@ -1551,9 +1551,9 @@ constexpr uint32_t shadow_eye_row = offsetof(ShadowUniforms, eye) / 16,
                    shadow_key_row = offsetof(ShadowUniforms, key) / 16;
 static_assert(offsetof(ShadowUniforms, maps) == 0 && shadow_disc_row + shadow_disc_taps / 2 == shadow_eye_row &&
               shadow_key_row + 1 == shadow_uniform_rows);
-// The maps' slot: after the material's 8 textures.
+// The maps' slot: after the material's 8 textures; the blocker map's after it.
 constexpr uint32_t shadow_texture_slot = 8;
-static_assert(reflect_texture_slot == shadow_texture_slot + 1);
+static_assert(blocker_texture_slot == shadow_texture_slot + 1 && reflect_texture_slot == blocker_texture_slot + 1);
 // A reflects variant's block, after ShadowUniforms (shadows.hpp, ReflectUniforms).
 constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUniforms, eye) / 16,
                    reflect_plane_row = shadow_uniform_rows + offsetof(ReflectUniforms, plane) / 16,
@@ -1865,6 +1865,40 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     g.loop_end();
     const Value toward = g.sel(is_last, one, next);
     visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
+    // Where the maps shadow it, the blocker map at the point in its cascade's layer: past the nearest occluder there
+    // that casts nothing, beyond the caster, by more than the margin, the light the caster would keep from the point
+    // is kept by that occluder already, and its shadow is not drawn. Within the map's square alone, where it was
+    // drawn. The margin is blocker_margin of the blocker map's texels, as far as the point was moved, in the
+    // cascade's depth: its depth row's length is the depth an eye unit. The occluder is kept only where the caster is
+    // over it, so the filter's rim past the caster's edge, which its taps darken, is read at the filter's corners
+    // too: blocked at any of them, the point is, wholly, though the tap's texels block in part.
+    const Value info = row(g.cu(shadow_info_row));
+    const Value drawn = g.gt(g.extract(info, 3), g.cf(0.5f));
+    g.loop_begin(g.sel(g.land(drawn, g.lt(visibility, one)), g.cu(1), g.cu(0)));
+    const Value unblocked = g.loop_carry(one);
+    {
+        const Value inside =
+            g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
+        const Value depth_row = row(g.add(g.mul(cascade, g.cu(3)), g.cu(2)));
+        Value slope = g.mul(g.extract(depth_row, 0), g.extract(depth_row, 0));
+        for (uint32_t k = 1; k < 3; ++k) {
+            slope = g.add(slope, g.mul(g.extract(depth_row, k), g.extract(depth_row, k)));
+        }
+        const Value margin = g.mul(
+            g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), pick(texels, cascade)), g.sqrt(slope));
+        const Value depth = g.sub(here.depth, margin);
+        Value open = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}), depth);
+        for (uint32_t k = 0; k < 4; ++k) {
+            const Value du = (k & 1) ? here.radius : g.neg(here.radius);
+            const Value dv = (k & 2) ? here.radius : g.neg(here.radius);
+            open =
+                g.min(open, g.sample_compare(blocker_texture_slot,
+                                             g.construct({g.add(here.u, du), g.add(here.v, dv), here.layer}), depth));
+        }
+        g.loop_next(unblocked, g.sel(g.land(inside, g.lt(open, one)), zero, one));
+    }
+    g.loop_end();
+    visibility = g.sub(one, g.mul(g.sub(one, visibility), unblocked));
     return g.sel(g.eq(count, g.cu(0)), one, visibility);
 }
 
@@ -2945,9 +2979,18 @@ void FragmentLowering::finish(Value color, Value z) {
         }
         return;
     }
-    // A caster writes the maps' depth alone: its discards stay, and what they read.
+    // A caster writes the maps' depth alone: its discards stay, and what they read. A blocker's fragment is kept only
+    // beyond the nearest caster: its cascade's layer of the maps at its position, compared with its depth, shows a
+    // caster in front of it on any of the four texels it reads, whose corner its center is. Its depth is written after
+    // its discards.
     if (variant_.caster) {
-        if (variant_.combiner == combiner_early_depth) {
+        if (variant_.blocker) {
+            const Value frag = g_.frag_coord();
+            const Value row = g_.cast(g_.uniform_load(0, g_.cu(0)), f32);
+            const Value at = g_.construct({g_.mul(g_.extract(frag, 0), g_.extract(row, 1)),
+                                           g_.mul(g_.extract(frag, 1), g_.extract(row, 2)), g_.extract(row, 0)});
+            g_.discard_if(g_.gt(g_.sample_compare(shadow_texture_slot, at, g_.extract(frag, 2)), g_.cf(0.999f)));
+        } else if (variant_.combiner == combiner_early_depth) {
             g_.set_early_fragment_tests();
         }
         return;
@@ -4220,6 +4263,10 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     if (out == nullptr || (variant.caster && (variant.particles || variant.combiner == combiner_writes_depth))) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // The blocker map's: a caster's, read with the maps.
+    if (variant.blocker && !variant.caster) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     if (variant.coverage != 0 &&
         (!coverage_fits(variant.coverage) || variant.caster || variant.combiner == combiner_early_depth)) {
         return SL_ERROR_INVALID_ARGUMENT;
@@ -4268,6 +4315,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // A reflects variant's block follows the receiver's, whether or not it receives: the sink pushes both.
     const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
                                    : receiver                        ? shadow_uniform_rows
+                                   : variant.blocker                 ? sizeof(BlockerRow) / 16
                                                                      : 0;
     // At SL_SHADOWS_RAYS no maps, but the scene of rays.
     const bool rays = ray_receiver(variant);
@@ -4275,9 +4323,12 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // that place whether or not it reads it, then the cut-outs' records and words.
     const bool eye_point = reads_eye_point(special, variant);
     const uint32_t fragment_buffers = rays ? ray_receiver_buffers : adds_lights(variant) && eye_point ? 2 : 1;
-    const uint32_t shadow_texture = receiver && !rays ? shadow_texture_slot : UINT32_MAX;
+    // The maps and the blocker map; a blocker reads the maps alone.
+    const uint32_t shadow_textures = receiver && !rays ? (1u << shadow_texture_slot | 1u << blocker_texture_slot)
+                                     : variant.blocker ? 1u << shadow_texture_slot
+                                                       : 0u;
     sl_result result =
-        fs->finish({fragment_buffers, fragment_rows, shadow_texture, rays}, &lowered.fragment, &varyings, error);
+        fs->finish({fragment_buffers, fragment_rows, shadow_textures, rays}, &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }
@@ -4288,7 +4339,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         }
     }
     Graph vertex(Stage::vertex);
-    ProgramResources vertex_resources{1, 0, UINT32_MAX, false};
+    ProgramResources vertex_resources{1, 0, 0, false};
     Value row{};
     if (variant.particles) {
         ParticleVertex lowering(vertex, varyings, variant);
@@ -4362,8 +4413,10 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                       : 0u,
                       unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
     // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
-    // the caster and the shadows; smooth_text; edges; the coverage; the mirror and reflects; reflect_rough.
-    const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, variant.caster,
+    // the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and reflects;
+    // reflect_rough.
+    const unsigned caster = variant.blocker ? 2u : unsigned{variant.caster};
+    const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, caster,
                                 variant.shadows,  variant.smooth_text, variant.edges,        variant.coverage,
                                 variant.mirrored, variant.reflects,    variant.reflect_rough};
     const uint32_t extras = variant.reflect_rough != 0                                      ? 11
@@ -4415,9 +4468,9 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
-    // then the caster and the shadows, when either is not 0; then smooth_text, when it is 1, after all five; then
-    // edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven; then the mirror and
-    // reflects, when either is not 0, after all eight; then reflect_rough, when it is not 0, after all ten.
+    // then the caster, 2 for a blocker, and the shadows, when either is not 0; then smooth_text, when it is 1, after
+    // all five; then edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven; then the
+    // mirror and reflects, when either is not 0, after all eight; then reflect_rough, when it is not 0, after all ten.
     uint32_t extra[11] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
     while (extras < 11 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
@@ -4431,7 +4484,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     }
     const uint32_t cover = extra[0];
     if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_vertices_added || extra[2] > 1 ||
-        extra[3] > 1 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
+        extra[3] > 2 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
         (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
@@ -4473,6 +4526,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->lighting = static_cast<uint8_t>(extra[1]);
     variant->made_normals = extra[2] != 0;
     variant->caster = extra[3] != 0;
+    variant->blocker = extra[3] == 2;
     variant->shadows = static_cast<uint8_t>(extra[4]);
     variant->smooth_text = extra[5] != 0;
     variant->edges = extra[6] != 0;

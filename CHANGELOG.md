@@ -848,6 +848,13 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- Huge wedges and boxes of shadow fell over floors and walls of caves, mines and ruins: a lit model the game parks inside the
+  prelit world, a door shut into a wall or a gate's leaf in its frame, cast its shadow through the wall onto the floor
+  beside it, where the console shows only the wall's baked light. The prelit world, which casts no shadow, now stops
+  one: each cascade draws it into a map of its own at half the maps' side, beyond the nearest caster only, and a
+  surface it lies in front of, back from the caster by more than a few of the cascade's texels, takes no shadow from
+  that caster. A character under a prelit roof keeps its own, and with shadows off nothing more is drawn
+  ([Rendering](docs/rendering.md)).
 - A game whose pipeline list had grown over many runs kept drawing new materials with the general shader, with no
   shadows, lights or reflections: the GPU sink made every listed pipeline at start and wrote every pipeline it held
   back, so the list never lost one, and once it filled three quarters of the sink's table, no specialized pipeline
